@@ -85,6 +85,13 @@ rules:
   - '!secrets::delete'
   - '!secrets::access'
   - '!secrets::import'
+  # One-use values: the console saves them and the harness follows them; an
+  # agent only ever gets a reference.
+  - '!secrets::once::set'
+  - '!secrets::once::status'
+  - '!secrets::once::forget'
+  - '!secrets::once::handed-out'
+  - '!secrets::once::on-handed-out'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
   # chat-client: who may read a person's private messages (machines, keys, the
@@ -331,6 +338,11 @@ rules:
   - '!harness::on-config-change'
   - '!harness::sweep-pending'
   - '!harness::on-session-deleted'
+  - '!harness::on-session-archived'
+  # The console asks it for an open card for a secret.
+  - '!harness::ask::secret-card'
+  # The person opens a card for a failed command from its row in the chat.
+  - '!harness::ask::secret-for'
   # The target of every agent-created observer: iii delivers to it, agents
   # never call it. Agents name their real target in harness::observe's
   # `target`, which is checked against their own policy when they observe.

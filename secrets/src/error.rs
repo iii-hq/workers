@@ -15,6 +15,14 @@ pub mod codes {
     pub const SECRET_NOT_FOUND: &str = "SECRET_NOT_FOUND";
     /// The calling worker is not in the secret's `consumers`.
     pub const SECRET_FORBIDDEN: &str = "SECRET_FORBIDDEN";
+    /// A one-use value was already handed out.
+    pub const SECRET_USED: &str = "SECRET_USED";
+    /// A one-use value was not read in time.
+    pub const SECRET_EXPIRED: &str = "SECRET_EXPIRED";
+    /// `secrets::once::set`: the `request_id` was used before.
+    pub const ONCE_EXISTS: &str = "ONCE_EXISTS";
+    /// `secrets::once::set`: as many requests are open as the store keeps.
+    pub const ONCE_FULL: &str = "ONCE_FULL";
     /// `secrets::import`: the named source has no non-empty value for the name.
     pub const SOURCE_NOT_FOUND: &str = "SOURCE_NOT_FOUND";
     /// The master key is missing, unreadable or malformed.

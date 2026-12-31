@@ -58,6 +58,14 @@ describe('resultSummary', () => {
         questions: [{ header: 'Pet' }],
       }),
     ).toBe('1 question')
+    // A card for a secret has no questions to count.
+    expect(
+      resultSummary({
+        status: 'awaiting_answer',
+        question_id: 'q1',
+        secret: { label: 'npm token', fields: [{ name: 'token' }] },
+      }),
+    ).toBeNull()
   })
 
   it('unwraps the iii result envelope', () => {

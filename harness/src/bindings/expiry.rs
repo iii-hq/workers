@@ -165,6 +165,34 @@ async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u3
             }
             return false;
         }
+        match crate::child_report::renewed_deadline(deps, &binding).await {
+            Ok(None) => {}
+            Ok(Some(at)) => {
+                let mut next = binding.clone();
+                next.lifecycle.expires_at = Some(at);
+                match store.replace_if_unchanged(&binding, &next).await {
+                    Ok(true) => {
+                        // The engine ends an observer at the deadline it was
+                        // made with. What happens between the two is caught up
+                        // when the new one is there.
+                        super::dispose_observer(deps, &next.id).await;
+                        super::observe_binding(deps, &next);
+                        schedule_deadline(deps, &next);
+                        return false;
+                    }
+                    // Moved meanwhile: look again.
+                    Ok(false) => continue,
+                    Err(error) => {
+                        retry_later(deps, binding_id, due, attempt, &error.to_string());
+                        return false;
+                    }
+                }
+            }
+            Err(error) => {
+                retry_later(deps, binding_id, due, attempt, &error.to_string());
+                return false;
+            }
+        }
         if retire_spent(deps, &store, &binding).await {
             return true;
         }

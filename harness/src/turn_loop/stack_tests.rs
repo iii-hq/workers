@@ -24,6 +24,67 @@ fn completion_future_keeps_finalization_out_of_its_inline_state() {
     );
 }
 
+/// What a turn takes of its thread's stack in a debug build. Every change to the
+/// loop takes a little more, and at the 2 MiB of a test thread whoever comes
+/// last sees some other test end the program: this one says so at half of it.
+#[test]
+fn a_step_of_a_turn_fits_half_a_default_stack() {
+    let call = |id: &str, function: &str, payload: Value| {
+        json!({"type": "function_call", "id": id, "function_id": "agent_call",
+            "arguments": {"function": function, "payload": payload}})
+    };
+    // A dispatched call, then a deep one: a send to its own session runs inside
+    // the step that made it.
+    let mut reply = worktree_reply(false);
+    reply["content"] = json!([
+        call("call_exec", "shell::exec", json!({})),
+        call(
+            "call_send",
+            "harness::send",
+            json!({"session_id": "s", "message": "hi"})
+        ),
+    ]);
+    let hooks =
+        json!({"session::ensure": {"created": false, "meta": {"session_id": "s", "metadata": {}}}});
+    let (result, calls, _) = on_a_stack_of(1024, || generate_observed(reply, hooks));
+    assert_eq!(result.unwrap().next_step, Some(2));
+    assert!(calls.iter().any(|(f, _)| f == "shell::exec"), "{calls:?}");
+    let queued = |(f, data): &(String, Value)| {
+        f == "state::set" && data["scope"] == crate::state::QUEUE_SCOPE
+    };
+    assert!(
+        calls.iter().any(queued),
+        "the send ran in the step: {calls:?}"
+    );
+
+    let (result, _, _) = on_a_stack_of(1024, || generate(text_reply(0.1)["message"].clone()));
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+}
+
+/// Runs `make`'s future on a thread with `kib` of stack. When that is not
+/// enough, the program ends with the thread's name.
+fn on_a_stack_of<F: Future>(kib: usize, make: impl FnOnce() -> F + Send) -> F::Output
+where
+    F::Output: Send,
+{
+    let name = format!("over {kib} KiB of stack, see src/stack.rs");
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name(name)
+            .stack_size(kib * 1024)
+            .spawn_scoped(scope, || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(boxed(make))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    })
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn generated_child_completes_on_a_default_thread_stack() {
     complete_child(true).await;
@@ -386,6 +447,101 @@ async fn a_redelivered_step_with_a_dispatched_call_closes_it_and_does_not_regene
     );
     assert_eq!(turn["calls"]["call_hold"]["state"], "done");
     assert_eq!(turn["turn_count"], 2, "no new generation is counted");
+}
+
+/// A harness that died while it was asking comes back to the same question:
+/// its call id keeps the card already stored. A new reply would ask again,
+/// beside a card that no row of the chat shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redelivered_step_that_was_asking_asks_the_same_question() {
+    let mut reply = hold_reply();
+    reply["message"]["content"][0]["id"] = json!("call_ask");
+    reply["message"]["content"][0]["arguments"] = json!({"function": "harness::ask", "payload": {
+        "questions": [{"header": "Builds", "question": "How?",
+            "options": [{"label": "Isolate"}, {"label": "Allow-list"}]}],
+        "keep_working": true}});
+    let (result, calls, turn) = redeliver(
+        json!({"call_ask": {"state": "dispatched", "function_id": "harness::ask"}}),
+        json!([reply]),
+    )
+    .await;
+    let result = result.expect("the step finishes with the stored reply");
+    assert_eq!(result.next_step, Some(2));
+    assert!(!regenerated(&calls), "{calls:?}");
+    assert!(!interrupted(&calls, "call_ask"), "{calls:?}");
+    assert!(
+        calls.iter().any(|(f, data)| {
+            f == "harness::state::compare-and-set" && data["key"] == "s/call_ask"
+        }),
+        "{calls:?}"
+    );
+    let asked = calls
+        .iter()
+        .find(|(f, data)| f == "session::append" && data["entry_id"] == "e_t1_call_ask")
+        .expect("the question's result");
+    assert_eq!(
+        asked.1["message"]["details"]["status"], "awaiting_answer",
+        "{asked:?}"
+    );
+    assert_eq!(turn["calls"]["call_ask"]["state"], "done");
+}
+
+/// A request for a secret opens a card that holds no value, and the model reads
+/// what the card is for. Without a `secrets` worker, or with an argument it
+/// does not know, it is refused: nothing is stored, the argument is not
+/// repeated, and nobody is asked to repair the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_for_a_secret_opens_its_card_or_is_refused() {
+    const MARKER: &str = "Zebra-marker-word";
+    let shell = json!({"functions": [{"function_id": "shell::exec", "worker_name": "ide",
+        "request_schema": {"properties": {"secret_env": {}}}}]});
+    let no_secrets = json!({ "engine::functions::info": shell });
+    let mut running = no_secrets.clone();
+    running["secrets::once::status"] = json!({"state": "unknown"});
+    for (secrets, value, accepted) in [
+        (running.clone(), None, true),
+        (no_secrets, None, false),
+        (running, Some(MARKER), false),
+    ] {
+        let mut ask = json!({"label": "npm token", "reason": "To publish the package.",
+            "command": {"command": "npm", "args": ["publish"], "cwd": "/w"},
+            "fields": [{"name": "NPM_TOKEN", "label": "Token"}], "keep_working": true});
+        if let Some(value) = value {
+            ask["value"] = json!(value);
+        }
+        let mut reply = hold_reply();
+        reply["message"]["content"][0]["id"] = json!("call_ask");
+        reply["message"]["content"][0]["arguments"] =
+            json!({"function": crate::ask_secret::ID, "payload": ask});
+        let checkpoint = json!({"state": "dispatched", "function_id": crate::ask_secret::ID});
+        let (result, calls, _) = run_on_fake_engine(
+            json!({ "call_ask": checkpoint }),
+            json!([reply]),
+            None,
+            secrets,
+            step_one,
+        )
+        .await;
+        assert_eq!(result.unwrap().next_step, Some(2));
+        let stored = calls.iter().find(|(f, data)| {
+            f == "harness::state::compare-and-set" && data["key"] == "s/call_ask"
+        });
+        assert_eq!(stored.is_some(), accepted, "{calls:?}");
+        let shown = calls
+            .iter()
+            .find(|(f, data)| f == "session::append" && data["entry_id"] == "e_t1_call_ask")
+            .map(|(_, data)| &data["message"])
+            .expect("the call's result");
+        assert_eq!(shown["is_error"], !accepted, "{shown}");
+        assert!(!shown.to_string().contains(MARKER), "{shown}");
+        if let Some((_, stored)) = stored {
+            let entry = &stored["value"];
+            assert_eq!(shown["details"]["status"], "awaiting_answer");
+            assert_eq!(shown["details"]["secret"], json!({"label": "npm token"}));
+            assert_eq!(entry["secret"]["reader"], "ide");
+            assert_eq!(entry["secret"]["expires_at"], entry["expires_at"]);
+        }
+    }
 }
 
 /// With no dispatched call (none checkpointed yet, or all done) the
@@ -762,6 +918,62 @@ fn restored_checkpoints_keep_a_spawns_child_and_an_accepted_ask() {
     assert!(ask_accepted_this_step(&record));
     assert_eq!(record.calls["call_open"].state, CallState::Dispatched);
     assert_eq!(record.watermark_entry_id.as_deref(), Some("e_user"));
+
+    // An ask that keeps the turn going leaves no marker that ends it, and
+    // still uses up the step's one ask.
+    record.ask_step = None;
+    record.ask_seen_step = None;
+    record.calls.clear();
+    let mut entries = entries;
+    let Some(AgentMessage::FunctionResult(ask)) = &mut entries[3].message else {
+        panic!("the ask's result");
+    };
+    ask.details = json!({"status": "awaiting_answer", "keep_working": true});
+    assert!(restore_checkpoints(&mut record, &entries).is_some());
+    assert!(!ask_accepted_this_step(&record));
+    assert_eq!(record.ask_seen_step, Some(record.step));
+}
+
+/// A turn that kept working beside its question finishes: the session waits
+/// for the answer while the question is open, and not once it is closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_turn_awaits_the_question_it_left_open() {
+    for (state, reason) in [
+        ("open", json!("awaiting answer")),
+        ("answered", Value::Null),
+    ] {
+        let entry = json!({"session_id": "s", "question_id": "q", "turn_id": "t1",
+            "questions": [{"header": "Builds", "question": "How?",
+                "options": [{"label": "Isolate"}, {"label": "Allow-list"}]}],
+            "about": {}, "asked_at": 1, "on_expiry": "block", "keep_working": true,
+            "state": state});
+        // Every private list answers the question; only the ask store reads it.
+        let lists = json!({ "harness::state::list": [entry] });
+        let (result, calls, turn) =
+            run_on_fake_engine(json!({}), json!([]), None, lists, |deps| async move {
+                let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                finalize_completed(&deps, &deps.session().await, &mut record, None).await
+            })
+            .await;
+        assert_eq!(result.unwrap().status, TurnStatus::Completed);
+        let written = calls
+            .iter()
+            .rev()
+            .find(|(function, _)| function == "session::set-status")
+            .map(|(_, data)| data.clone())
+            .expect("a status");
+        assert_eq!(written["status"], "done", "{state}");
+        assert_eq!(written["reason"], reason, "{state}");
+        let marker = if state == "open" {
+            json!(1)
+        } else {
+            Value::Null
+        };
+        assert_eq!(turn["ask_step"], marker, "{state}");
+    }
 }
 
 /// A redelivered text-only step regenerates over its billed reply, and keeps

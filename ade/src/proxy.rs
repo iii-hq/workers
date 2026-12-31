@@ -16,13 +16,14 @@
 //!    stamped on (see [`enforce_worker_namespace`]). This is authoritative at
 //!    the proxy boundary, so stale/cached bundles cannot reconnect in
 //!    `default` while the ADE worker runs in a project namespace.
-//! 2. `registerfunction` messages get `metadata.internal = true` stamped
-//!    on, and `private`, `args_format`, `observable` and the 0.25 `observe`
-//!    descriptor stripped (see [`stamp_internal_registration`]). Everything
-//!    a console page registers is a live-update target for that page's own
-//!    observers, never a discoverable API or an event source, and stamping
-//!    here (not just in the SPA) means stale/cached bundles can't pollute
-//!    `engine::functions::list` either.
+//! 2. `registerfunction` messages get `metadata.internal = true` and
+//!    `observable = false` stamped on, and `private`, `args_format` and the
+//!    0.25 `observe` descriptor stripped (see
+//!    [`stamp_internal_registration`]). Everything a console page registers
+//!    is a live-update target for that page's own observers, never a
+//!    discoverable API or an event source: what arrives there, such as a
+//!    terminal's output, goes to the page alone. Stamping here (not just in
+//!    the SPA) covers stale/cached bundles too.
 //! 3. A `registerfunction` for one of the functions this worker hosts
 //!    (`ade::ui::*`, `ade::workspace::on-changed`,
 //!    `ade::compose::on-changed`) is dropped (see
@@ -32,7 +33,7 @@
 //!    observer. The SPA never registers these ids, so dropping breaks
 //!    nothing.
 //! 4. A call that changes a secret (`secrets::set`, `access`, `import`,
-//!    `delete`) gets the secrets worker's manager token (see
+//!    `delete`, `once::set`) gets the secrets worker's manager token (see
 //!    [`present_manager_token`]): the page acts for the person, and a page
 //!    cannot read the file the token is in.
 
@@ -509,15 +510,15 @@ pub(crate) fn is_provider_registration(text: &str) -> bool {
 }
 
 /// What a page's registration may not declare: an event source's settings
-/// (`private`, `args_format`), `observable`, and the 0.25 `observe`
-/// descriptor that carries the same.
-const STRIPPED_REGISTRATION_KEYS: &[&str] = &["private", "args_format", "observable", "observe"];
+/// (`private`, `args_format`), and the 0.25 `observe` descriptor that
+/// carries the same.
+const STRIPPED_REGISTRATION_KEYS: &[&str] = &["private", "args_format", "observe"];
 
 /// If `text` is a wire `registerfunction` message, return a copy with
-/// `metadata.internal = true` merged in and [`STRIPPED_REGISTRATION_KEYS`]
-/// removed; `None` means "forward the original untouched" (not a
-/// registration, unparseable, or nothing to change — a metadata shape we
-/// don't understand is left as it is).
+/// `metadata.internal = true` merged in (a metadata shape we don't
+/// understand is left as it is), `observable` set to `false` and
+/// [`STRIPPED_REGISTRATION_KEYS`] removed; `None` means "forward the
+/// original untouched" (not a registration, or unparseable).
 pub(crate) fn stamp_internal_registration(text: &str) -> Option<String> {
     // Fast path: skip the JSON parse for the overwhelming majority of
     // frames (invocations, results, stream sends).
@@ -529,27 +530,23 @@ pub(crate) fn stamp_internal_registration(text: &str) -> Option<String> {
         return None;
     }
     let obj = msg.as_object_mut()?;
-    let mut changed = false;
     match obj.get_mut("metadata") {
         Some(serde_json::Value::Object(meta)) => {
             meta.insert("internal".into(), serde_json::Value::Bool(true));
-            changed = true;
         }
         // Unexpected metadata shape — don't rewrite what we don't understand.
         Some(_) => {}
         None => {
             obj.insert("metadata".into(), serde_json::json!({ "internal": true }));
-            changed = true;
         }
     }
-    // A page's function is a target for the page's own observers: plain,
-    // callable, observable. A private one could not be a target at all.
+    // A page's function is a target for the page's own observers: plain and
+    // callable, but nobody observes it. A private one could not be a target
+    // at all.
     for key in STRIPPED_REGISTRATION_KEYS {
-        changed |= obj.remove(*key).is_some();
+        obj.remove(*key);
     }
-    if !changed {
-        return None;
-    }
+    obj.insert("observable".into(), serde_json::Value::Bool(false));
     serde_json::to_string(&msg).ok()
 }
 
@@ -717,21 +714,14 @@ mod tests {
         );
         // Not JSON.
         assert!(stamp_internal_registration("registerfunction{").is_none());
-        // Metadata of an unexpected shape is left alone.
-        assert!(
-            stamp_internal_registration(
-                r#"{"type":"registerfunction","id":"x","metadata":"weird"}"#
-            )
-            .is_none()
-        );
     }
 
     #[test]
     fn stamp_strips_event_source_settings() {
-        let wire = r#"{"type":"registerfunction","id":"x","private":true,"args_format":{"type":"object"},"observable":false,"observe":{"delivery":"owner","allow":false},"description":"d"}"#;
+        let wire = r#"{"type":"registerfunction","id":"x","private":true,"args_format":{"type":"object"},"observe":{"delivery":"owner","allow":false},"description":"d"}"#;
         let out = stamp_internal_registration(wire).unwrap();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-        for key in ["private", "args_format", "observable", "observe"] {
+        for key in ["private", "args_format", "observe"] {
             assert!(v.get(key).is_none(), "`{key}` survived");
         }
         assert_eq!(v["description"], "d");
@@ -746,16 +736,35 @@ mod tests {
     }
 
     #[test]
+    fn a_pages_function_takes_no_observers() {
+        for says in [
+            "",
+            r#","observable":true"#,
+            r#","observable":false"#,
+            r#","observable":"yes""#,
+            r#","metadata":"weird""#,
+            r#","metadata":null,"observable":true"#,
+        ] {
+            let wire = format!(r#"{{"type":"registerfunction","id":"x"{says}}}"#);
+            let out = stamp_internal_registration(&wire).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(v["observable"], serde_json::json!(false), "{wire}: {out}");
+        }
+    }
+
+    #[test]
     fn only_calls_that_change_a_secret_take_the_token() {
         let frame = |kind: &str, id: &str| {
             serde_json::json!({"type": kind, "function_id": id, "data": {"name": "A"}}).to_string()
         };
-        for id in ["set", "access", "import", "delete"] {
+        for id in ["set", "access", "import", "delete", "once::set"] {
             assert!(secret_change(&frame("invokefunction", &format!("secrets::{id}"))).is_some());
         }
         for (kind, id) in [
             ("invokefunction", "secrets::list"),
             ("invokefunction", "secrets::resolve"),
+            ("invokefunction", "secrets::once::status"),
+            ("invokefunction", "secrets::once::forget"),
             ("invokefunction", "myapp::secrets::set"),
             ("registerfunction", "secrets::set"),
         ] {

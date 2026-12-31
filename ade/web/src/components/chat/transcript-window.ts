@@ -11,6 +11,7 @@ import {
   type TimelineMessageListRow,
   timelineActivityPresentationKey,
 } from '@/components/observer-activity/grouping'
+import { isQuestionCardFunction } from '@/lib/chat-activity'
 import type { AssistantMessage, Message } from '@/types/chat'
 
 /** A chat this short keeps every row mounted: windowing it saves nothing. */
@@ -116,7 +117,8 @@ export function isObserverFireRow(flat: FlatTimelineRow | undefined): boolean {
  * unmounting one would drop an in-flight approval (the keyboard commands read
  * those from the DOM) or a reply being written out. An ask card counts for as
  * long as it exists: it only knows it was answered while mounted, and remounted
- * it would offer its form, and a stale answer, again.
+ * it would offer its form, and a stale answer, again. A secret's card would
+ * also lose what is typed in it.
  */
 export function isLiveRow(flat: FlatTimelineRow): boolean {
   if (flat.kind === 'activity-group') {
@@ -125,7 +127,7 @@ export function isLiveRow(flat: FlatTimelineRow): boolean {
         item.kind === 'function-call' &&
         (item.message.running === true ||
           item.message.pendingApproval === true ||
-          item.message.functionId === 'harness::ask'),
+          isQuestionCardFunction(item.message.functionId)),
     )
   }
   const { message } = flat

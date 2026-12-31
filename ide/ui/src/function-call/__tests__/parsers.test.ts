@@ -161,11 +161,23 @@ describe('shell::exec request', () => {
     if (valid.success) expect(valid.data.timeout_ms).toBe(1500)
   })
 
+  it('keeps secret_env, whose names the card shows', () => {
+    const parsed = shellExecRequestSchema.safeParse({
+      command: 'npm',
+      args: ['publish'],
+      secret_env: { TOKEN: 'secret://once.00ff' },
+    })
+    expect(parsed.success).toBe(true)
+    if (parsed.success)
+      expect(parsed.data.secret_env).toEqual({ TOKEN: 'secret://once.00ff' })
+  })
+
   it('accepts explicit nulls for cwd/env/stdin (Option + serde default)', () => {
     const ok = shellExecRequestSchema.safeParse({
       command: 'ls',
       cwd: null,
       env: null,
+      secret_env: null,
       stdin: null,
     })
     expect(ok.success).toBe(true)

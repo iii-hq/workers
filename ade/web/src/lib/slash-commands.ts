@@ -73,6 +73,19 @@ export async function fetchHarnessCommands(
 
 export const COMPACT_COMMAND = '/compact'
 
+/**
+ * `/secret` for a chat whose agent can ask for one, as a command of the page.
+ * Only picked: typed out and sent it is a word like any other.
+ */
+export function secretCommand(run: () => void): SlashCommand {
+  return {
+    command: '/secret',
+    description: 'add a secret: the agent reads only its name',
+    anywhere: true,
+    run,
+  }
+}
+
 export const SLASH_COMMANDS: SlashCommand[] = [
   {
     command: COMPACT_COMMAND,

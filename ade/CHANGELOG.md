@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- **A pasted API key stays out of the message.** A key pasted into the draft, alone or as
+  `NAME=value`, one per line, becomes a chip above it. "Keep out of the chat" puts only its name into
+  the message. When the agent asks for that secret with `harness::ask::secret`, the card shows the
+  command and has the key filled in; Save stays the person's. The key is only in the memory of that
+  browser tab: a chip until you decide, a kept key for up to an hour. A reload forgets both, and the
+  card then asks for it. "Paste as is" and ⌘⇧V / Ctrl+Shift+V put the key into the draft as before. For chats with iii's own agent,
+  where the harness has `harness::ask::secret` and `secrets` has `secrets::once::set`.
+- **Add a secret to a message on purpose.** `/secret` in the message box opens a dialog for a value of
+  any kind and its name. It goes the way of a pasted key: only the name is in the message, and the
+  card of `harness::ask::secret` has the value filled in.
+
 ### Changed
 
 - **A story preview has an origin of its own**, as has every page a worker serves under `/ui-files`.
@@ -77,6 +90,10 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
+- **A key is no longer stored while the console can't read who may use it.** It wrote the key for the
+  asking worker alone then, and the others lost it without a word. Now it writes nothing and says why.
+- The `/ws` proxy adds the same token to `secrets::once::set`, which saves a value one worker may
+  read once.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
@@ -87,12 +104,24 @@
 
 ### Added
 
+- **The private card a person opened has its row in the chat** (`secret_card`), and
+  a worker's call renderer can put something under a call's row, folded or open
+  (`metadata.display: 'beside'`).
+- **Every open console says when a saved secret went to a worker for one command**, until
+  somebody dismisses it, also after a reload (`secrets::once::on-handed-out` and
+  `secrets::once::handed-out`). A provider's key says when that last was.
+- **A chat that waits for a secret says so.** The harness's private card for a key or a password
+  (`harness::ask::secret`) counts as a question: the chat reads "waiting for your answer", the
+  notice above the composer names it and jumps to it, and the card stays open while you scroll, with
+  what you typed in it. Once its time is up it no longer counts.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **A chat whose agent goes on beside its question reads as working.** A card with
+  `keep_working` no longer makes it say "waiting for your answer" while the agent works.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **`/side` and `/model`.** `/side why is it red?` opens a new side chat, asks there and shows it,
@@ -186,6 +215,10 @@
   "unparseable url". The ADE's log no longer has the SDK's "iii connected" line, the debug lines of
   its telemetry connection or the trace lines of the WebSocket handshake, which repeat the address;
   the ADE's lines at the start name the engine.
+- **What a page of the console observes goes to that page alone.** The functions a page registers
+  for its own updates, such as the output of a terminal, a file watch or a chat, can no longer be
+  observed by another worker, a script or an agent (`NOT_OBSERVABLE`). The page receives them as
+  before. The ADE sees to it for every page, on this computer's engine and on a saved one.
 - **The auto-mode allowlist in Settings lists only functions allowed whatever their arguments.** An
   approval rule with argument limits stays a rule: it isn't ticked there or added to new chats as
   trust, and saving the default mode or the allowlist leaves it as it was written.

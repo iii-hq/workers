@@ -80,6 +80,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<CompactRequest, CompactOutcome>(COMPACT_ID),
         spec::<SpawnRequest, SpawnResponse>(SPAWN_ID),
         spec::<AskRequest, AskResponse>(ASK_ID),
+        spec::<crate::ask_secret::SecretRequest, crate::ask_secret::SecretResponse>(
+            crate::ask_secret::ID,
+        ),
+        spec::<crate::ask_store::parent::ReplyRequest, crate::ask_store::parent::ReplyResponse>(
+            crate::ask_store::parent::REPLY_ID,
+        ),
         spec::<crate::ask_store::AnswerRequest, crate::ask_store::Entry>(
             crate::ask_store::ANSWER_ID,
         ),
@@ -91,6 +97,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<crate::ask_store::ListRequest, crate::ask_store::ListResponse>(
             crate::ask_store::LIST_ID,
+        ),
+        spec::<crate::ask_secret::SecretCardRequest, crate::ask_secret::SecretCardResponse>(
+            crate::ask_store::SECRET_CARD_ID,
+        ),
+        spec::<crate::ask_secret::failed_call::FailedCallRequest, crate::ask_secret::SecretResponse>(
+            crate::ask_secret::failed_call::ID,
         ),
         spec::<crate::ask_store::RelayRequest, crate::ask_store::Entry>(crate::ask_store::RELAY_ID),
         spec::<crate::needs_you::ListRequest, crate::needs_you::ListResponse>(

@@ -22,6 +22,7 @@ use crate::functions::spawn::{SpawnRequest, SubagentDisplay};
 use crate::ids;
 use crate::policy;
 use crate::prompt;
+use crate::stack::boxed;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::{Model, ThinkingLevel};
@@ -99,26 +100,30 @@ pub async fn spawn_from_turn(
     // A child another harness runs (chat-harnesses H32): same link, guards
     // and report, through that harness's turn path.
     if let Some(harness) = crate::delegation::foreign_harness(&req) {
-        return crate::delegation::spawn(
-            deps,
-            &cfg,
-            &req,
-            harness,
-            &parent_link,
-            parent,
-            reuses_existing,
-        )
+        return boxed(|| {
+            crate::delegation::spawn(
+                deps,
+                &cfg,
+                &req,
+                harness,
+                &parent_link,
+                parent,
+                reuses_existing,
+            )
+        })
         .await
         .map_err(|e| is_error(e.code(), e.to_string()));
     }
-    seed_child(
-        deps,
-        &cfg,
-        &req,
-        Some(&parent_link),
-        Some(parent),
-        reuses_existing,
-    )
+    boxed(|| {
+        seed_child(
+            deps,
+            &cfg,
+            &req,
+            Some(&parent_link),
+            Some(parent),
+            reuses_existing,
+        )
+    })
     .await
     .map_err(|e| is_error(e.code(), e.to_string()))
 }
@@ -581,6 +586,18 @@ async fn seed_child(
     let session = deps.session().await;
     if let Some(id) = req.session_id.as_deref() {
         crate::functions::delete_session_tree::ensure_live(deps, id).await?;
+        // As for a child in another harness (`ext_turn`).
+        if crate::ask_store::holds_child(deps, id).await? {
+            return Err(HarnessError::rejected(
+                "child_waits_on_person",
+                format!(
+                    "Session {id} waits for the answer to its question. If the question came to \
+                     you, reply with `harness::ask::reply-to-child`. Its end notifies you: spawn \
+                     into it again after that."
+                ),
+                json!({ "session_id": id }),
+            ));
+        }
     }
     if let Some(id) = parent
         .map(|p| p.session_id.as_str())
@@ -1667,6 +1684,7 @@ mod tests {
             length_cuts: 0,
             native_json_refused: false,
             ask_step: None,
+            ask_of_agent: false,
             ask_seen_step: None,
             kept_reply: None,
             created_at: 1,
