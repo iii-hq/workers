@@ -243,12 +243,14 @@ describe('ModelsStep installing Claude Code', () => {
     expect(reread).not.toHaveBeenCalled()
     await tell(status('succeeded', { path: '/home/me/.local/bin/claude' }))
     expect(reread).toHaveBeenCalledTimes(1)
-    // By its path, which a shell may not have; also before the scan answered.
-    for (const [tool, path] of [
-      [MISSING, '/home/me/.local/bin/claude'],
-      [SIGNED_OUT, '~/.local/bin/claude'],
+    // By its path, which a shell may not have; also before the scan answered,
+    // and when that scan failed.
+    for (const [tools, path] of [
+      [[MISSING], '/home/me/.local/bin/claude'],
+      [[], '/home/me/.local/bin/claude'],
+      [[SIGNED_OUT], '~/.local/bin/claude'],
     ] as const) {
-      await render([tool])
+      await render([...tools])
       expect(container.textContent).toContain(`$ ${path}  # then type /login`)
       expect(container.textContent).not.toContain(COMMAND)
       expect(container.textContent).not.toContain(INSTALLING)

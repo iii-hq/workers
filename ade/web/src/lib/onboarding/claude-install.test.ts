@@ -311,36 +311,68 @@ describe('installClaude', () => {
   })
 
   it.each([
-    ['success, but the worker is gone', SUCCEEDED, GONE, INTERRUPTED],
-    ['idle, and the worker is gone', IDLE, GONE, INTERRUPTED],
-    [
-      'success is believed',
-      SUCCEEDED,
-      new Error('timeout'),
-      { kind: 'succeeded' },
-    ],
-    [
-      'failure is believed',
-      FAILED,
-      new Error('timeout'),
-      { kind: 'failed', error: 'claude.ai could not be reached.' },
-    ],
-  ])('ends when the read fails: %s', async (_, event, says, outcome) => {
-    worker(RUNNING, says)
+    ['success', SUCCEEDED],
+    ['idle', IDLE],
+  ])('is interrupted by %s when the worker is gone', async (_, event) => {
+    worker(RUNNING, GONE)
     const { ended } = run()
     await tell(RUNNING, event)
-    expect(await ended).toMatchObject(outcome)
+    expect(await ended).toMatchObject(INTERRUPTED)
     expect(calls(CLAUDE_INSTALL_STATUS_FN)).toBe(1)
   })
 
-  it('goes on waiting after idle when the read fails', async () => {
-    worker(RUNNING, new Error('timeout'))
+  it.each([
+    ['the end of an older install', FAILED],
+    ['success', SUCCEEDED],
+    ['idle', IDLE],
+  ])(
+    'does not believe %s when the read fails, and reads again after a silence',
+    async (_, event) => {
+      worker(RUNNING, new Error('timeout'))
+      const { ended, settled } = run()
+      await vi.advanceTimersByTimeAsync(CLAUDE_INSTALL_SILENCE_MS - 1)
+      await tell(RUNNING, event)
+      expect(calls(CLAUDE_INSTALL_STATUS_FN)).toBe(1)
+      // The silence starts again at the read that failed.
+      await vi.advanceTimersByTimeAsync(CLAUDE_INSTALL_SILENCE_MS - 1)
+      expect(calls(CLAUDE_INSTALL_STATUS_FN)).toBe(1)
+      expect(settled).not.toHaveBeenCalled()
+      read = SUCCEEDED
+      await vi.advanceTimersByTimeAsync(1)
+      expect(calls(CLAUDE_INSTALL_STATUS_FN)).toBe(2)
+      expect(await ended).toMatchObject({ kind: 'succeeded' })
+    },
+  )
+
+  it('reads again after a silence when the end, told late, cannot be read', async () => {
+    worker(RUNNING)
     const { ended, settled } = run()
-    await tell(RUNNING, IDLE)
-    expect(calls(CLAUDE_INSTALL_STATUS_FN)).toBe(1)
+    await tell(RUNNING)
+    await silence()
+    read = new Error('timeout')
+    await tell(SUCCEEDED)
+    expect(calls(CLAUDE_INSTALL_STATUS_FN)).toBe(2)
     expect(settled).not.toHaveBeenCalled()
-    await finish(SUCCEEDED)
+    read = SUCCEEDED
+    await silence()
+    expect(calls(CLAUDE_INSTALL_STATUS_FN)).toBe(3)
     expect(await ended).toMatchObject({ kind: 'succeeded' })
+  })
+
+  it('arms no silence for a read that fails after the end', async () => {
+    worker(RUNNING)
+    const { ended, abort } = run()
+    await tell(RUNNING)
+    let fail!: (error: Error) => void
+    read = new Promise((_, reject) => {
+      fail = reject
+    })
+    await tell(FAILED)
+    abort.abort()
+    expect(await ended).toBeNull()
+    fail(new Error('timeout'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it.each([

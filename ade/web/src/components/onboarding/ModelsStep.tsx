@@ -887,9 +887,10 @@ function SubscriptionRow({
   const installing = installs && !install.outcome
   const failure =
     installs && install.outcome?.kind === 'failed' ? install.outcome : null
-  // Installed a moment ago, before the scan that follows has seen it.
+  // Installed a moment ago, before the scan that follows has seen it; a scan
+  // that fails does not undo it.
   const installed =
-    installs && install.outcome?.kind === 'succeeded' ? install.outcome : null
+    install.outcome?.kind === 'succeeded' ? install.outcome : null
   const cliInstalled = tool?.installed || installed !== null
   const claudePath =
     tool?.binary_path ??

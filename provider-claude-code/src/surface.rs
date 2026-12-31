@@ -54,7 +54,8 @@ pub const INSTALL_STATUS_DESC: &str = "Where provider::claude-code::install is: 
 pub const INSTALL_ON_CHANGED_ID: &str = "provider::claude-code::install::on-changed";
 pub const INSTALL_ON_CHANGED_DESC: &str = "The status of provider::claude-code::install, each time it changes: running when an \
      install starts, then succeeded or failed when it ends (a run that ends at once may give only \
-     its end). Observe it to follow an install: a new observer first receives the current status. \
+     its end). Observe it to follow an install: a new observer is also sent the current status. \
+     Calls arrive in no sure order, so confirm an end with provider::claude-code::install::status. \
      Only this worker calls it. Takes no args.";
 
 /// One function's complete agent-facing wire surface: id, registration

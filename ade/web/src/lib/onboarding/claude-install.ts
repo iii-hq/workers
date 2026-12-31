@@ -134,7 +134,7 @@ function addClaudeWorker(): Promise<void> {
  *
  * A new observer is told the status from before this install, and that may
  * arrive after this install's `running`. So no event ends the wait by itself:
- * one read decides, and an event is believed only when that read fails.
+ * one read decides, and one that fails is asked again after a silence.
  *
  * A worker that goes away tells nobody. A read that finds its function gone
  * ends the wait, and so does the worker's own limit, after one last read.
@@ -167,11 +167,13 @@ async function followInstall(
         // A worker that is gone took its installer with it.
         isFunctionNotFound(error) ? IDLE : null,
       )
-  const onEnded = async (event: ClaudeInstallStatus) => {
+  const onEnded = async () => {
     const status = await read()
-    if (status ? status.state !== 'running' : event.state !== 'idle') {
-      end(status ?? event)
+    if (status) {
+      if (status.state !== 'running') end(status)
     }
+    // Unread, the event may be older than this install: ask again later.
+    else if (!over) quiet()
   }
   const onLimit = async () => {
     const status = await read()
@@ -189,10 +191,13 @@ async function followInstall(
       limit ??= setTimeout(onLimit, CLAUDE_INSTALL_LIMIT_MS + LIMIT_MARGIN_MS)
     }
   }
-  const keepWaiting = (status: ClaudeInstallStatus) => {
-    onRunning(status)
+  const quiet = () => {
     clearTimeout(silence)
     silence = setTimeout(onSilence, CLAUDE_INSTALL_SILENCE_MS)
+  }
+  const keepWaiting = (status: ClaudeInstallStatus) => {
+    onRunning(status)
+    quiet()
   }
 
   // Without live events, the read after the silence still ends the wait.
@@ -204,7 +209,7 @@ async function followInstall(
       if (!running) return
       const event = parseClaudeInstallStatus(payload)
       if (event.state === 'running') keepWaiting(event)
-      else void onEnded(event)
+      else void onEnded()
     },
     { handler: 'iii::console::onboarding::claude_install' },
   ).catch(() => undefined)

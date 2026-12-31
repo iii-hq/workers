@@ -215,8 +215,10 @@ functions take no input: no caller chooses an address or a version.
 To follow an install, observe `provider::claude-code::install::on-changed`
 instead of reading the status in a loop. Only this worker calls it, with that
 same status: when an install starts and when it ends (one that ends at once may
-give only its end). A new observer first receives the current status, `idle`
-when no install ran since the worker started.
+give only its end). A new observer is also sent the current status, `idle`
+when no install ran since the worker started. Calls arrive in no sure order,
+and a worker that stops calls nothing: read `install::status` once to confirm
+an end, and once more when nothing arrives for a while.
 
 - **Already there:** a `claude` on `PATH` or in the usual folders
   (`~/.local/bin`, Homebrew's, `/usr/local/bin`) is the answer, `succeeded` at
@@ -225,13 +227,16 @@ when no install ran since the worker started.
   does not count: the install puts one in `~/.local/bin` beside it. The harness
   itself runs only the one at `harness.claude` ([Configuration](#configuration)).
 - **A worker that stops:** stopping the worker in the middle of an install
-  stops the download and the installer with it.
+  stops the download and the installer with it. A worker that is killed
+  outright (`SIGKILL`) leaves the installer running.
 - **`state`:** `idle` (no install ran since the worker started; also a worker
   that restarted mid-install), `running` since `started_at_ms`, `succeeded` with
   the `path` and the `version`, or `failed` with one sentence in `error` and the
   installer's last lines in `log`. A run is stopped after 10 minutes. Calling
   `install` after a failure starts over, and installs again over a `claude`
-  that does not start.
+  that does not start. The installer writes to `~/.local/bin` only: a `claude`
+  that does not start and is found first, earlier on `PATH`, is not replaced,
+  and the install fails again, naming that file, until you remove it.
 - **Who calls them:** the ADE. Its setup starts the install when the person
   chooses Claude Code and this computer has no `claude`, and its Claude Code
   sign-in does when `tmux::accounts::login_start` answers `not_installed`.

@@ -1,5 +1,5 @@
 {
-  "description": "The status of provider::claude-code::install, each time it changes: running when an install starts, then succeeded or failed when it ends (a run that ends at once may give only its end). Observe it to follow an install: a new observer first receives the current status. Only this worker calls it. Takes no args.",
+  "description": "The status of provider::claude-code::install, each time it changes: running when an install starts, then succeeded or failed when it ends (a run that ends at once may give only its end). Observe it to follow an install: a new observer is also sent the current status. Calls arrive in no sure order, so confirm an end with provider::claude-code::install::status. Only this worker calls it. Takes no args.",
   "function_id": "provider::claude-code::install::on-changed",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
