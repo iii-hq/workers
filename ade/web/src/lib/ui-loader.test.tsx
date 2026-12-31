@@ -38,6 +38,7 @@ import {
   getUiAssetsStatus,
   getWorkerPagesOff,
   setUiAssetsStatus,
+  whenWorkerUiLoaded,
 } from './ui-slots'
 
 const wakeLockMocks = vi.hoisted(() => ({ acquire: vi.fn() }))
@@ -323,8 +324,71 @@ describe('injectable UI loader readiness', () => {
 
     expect(getUiAssetsStatus()).toBe('loading')
     await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('unavailable'))
+    // Off on purpose is not a failure.
+    await whenWorkerUiLoaded()
 
     harness.stop()
+  })
+
+  it('says which page did not load, until it does', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockRejectedValueOnce(new Error('broken module'))
+      .mockResolvedValueOnce(setupForm('fixed'))
+      .mockRejectedValueOnce(new Error('broken again'))
+    const harness = createHarness({ importModule })
+    const asset = (hash: string) => ({
+      path: 'llm-router/page.js',
+      kind: 'script' as const,
+      hash,
+    })
+    harness.emit({ op: 'sync', assets: [asset('one')] })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    await expect(whenWorkerUiLoaded()).rejects.toThrow('llm-router/page.js')
+
+    harness.emit({ op: 'set', asset: asset('two') })
+    await vi.waitFor(() => whenWorkerUiLoaded())
+    // The version before still stands.
+    harness.emit({ op: 'set', asset: asset('three') })
+    await vi.waitFor(() => expect(error).toHaveBeenCalledTimes(2))
+    await whenWorkerUiLoaded()
+
+    harness.stop()
+  })
+
+  it('waits for a page that arrives later, and forgets a failed one that left', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const late = deferred<UiModule>()
+    const harness = createHarness({ importModule: () => late.promise })
+    harness.emit({ op: 'sync', assets: [] })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    harness.emit({
+      op: 'set',
+      asset: { path: 'llm-router/page.js', kind: 'script', hash: 'one' },
+    })
+    const settled = vi.fn()
+    const loaded = whenWorkerUiLoaded().finally(settled)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(settled).not.toHaveBeenCalled()
+    late.reject(new Error('broken module'))
+    await expect(loaded).rejects.toThrow('llm-router/page.js')
+
+    harness.emit({ op: 'sync', assets: [] })
+    await whenWorkerUiLoaded()
+    harness.stop()
+  })
+
+  it('knows when nobody could say whether the engine serves pages', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const manifest = deferred<{ disabled: boolean }>()
+    const harness = createHarness({ manifest: manifest.promise })
+    manifest.reject(new Error('engine offline'))
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('unavailable'))
+    await expect(whenWorkerUiLoaded()).rejects.toThrow('did not load')
+
+    harness.stop()
+    await whenWorkerUiLoaded()
   })
 })
 

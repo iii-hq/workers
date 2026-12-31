@@ -1,12 +1,12 @@
 /**
- * "With sub-agents" export: bundles the open session plus every descendant
- * sub-agent session (linked via `metadata.parent_session_id`) into one
- * markdown file. Best-effort throughout — discovery or per-transcript
- * failures degrade to `_(unavailable)_` markers, never a failed download.
+ * "With sub-agents" export: bundles the chat plus every descendant sub-agent
+ * session (linked via `metadata.parent_session_id`) into one Markdown file.
+ * A sub-agent whose transcript cannot be read is marked in the file and
+ * named to the caller; the chat itself, or the list, fails the export.
  */
 
-import { getIiiClient } from '@/lib/iii-client'
-import { fetchTranscript } from '@/lib/sessions/api'
+import { loadExportRedactor } from '@/lib/export-redaction'
+import { fetchTranscript, listEverySession } from '@/lib/sessions/api'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
 import type { SessionMeta } from '@/lib/sessions/types'
 import type { Conversation, Message } from '@/types/chat'
@@ -14,59 +14,17 @@ import {
   buildExportFilename,
   conversationForExport,
   conversationToMarkdown,
-  fetchWorkerVersions,
   formatTimestamp,
   messagesToMarkdown,
   startMarkdownDownload,
 } from './export-session'
 
-const SESSIONS_LIST_RPC = 'session::list'
-const SESSIONS_PAGE_LIMIT = 200
-const SESSIONS_MAX_PAGES = 10
-/** Bound on the `session::list` discovery call — sessions sidebar RPC. */
-const SESSIONS_LIST_TIMEOUT_MS = 10_000
-/** Bound on each per-sub-agent `fetchTranscript` call. */
+/** Bound on each page of a sub-agent's transcript. */
 const TRANSCRIPT_TIMEOUT_MS = 30_000
 
 export interface DescendantSession {
   meta: SessionMeta
   depth: number
-}
-
-/**
- * All sessions, paged `updated_desc` up to `SESSIONS_MAX_PAGES`; `null` on
- * any failure. Descendants older than the page window are silently missed
- * (accepted in the spec's Known limits).
- */
-export async function listAllSessions(): Promise<SessionMeta[] | null> {
-  try {
-    const client = await getIiiClient()
-    const sessions: SessionMeta[] = []
-    let cursor: string | undefined
-    for (let page = 0; page < SESSIONS_MAX_PAGES; page++) {
-      const resp = await client.call<{
-        sessions?: SessionMeta[]
-        next_cursor?: string | null
-      }>(
-        SESSIONS_LIST_RPC,
-        {
-          limit: SESSIONS_PAGE_LIMIT,
-          order: 'updated_desc',
-          ...(cursor ? { cursor } : {}),
-        },
-        { timeoutMs: SESSIONS_LIST_TIMEOUT_MS },
-      )
-      const batch = resp?.sessions
-      if (!Array.isArray(batch)) return null
-      sessions.push(...batch)
-      const next = resp?.next_cursor
-      if (!next || batch.length === 0) break
-      cursor = next
-    }
-    return sessions
-  } catch {
-    return null
-  }
 }
 
 /**
@@ -128,55 +86,45 @@ export function subagentSectionToMarkdown(
 }
 
 /**
- * Everything but the DOM: fetch versions + descendants, render one markdown
- * document. Separated from the download so tests can cover the
- * assembly without a browser click.
+ * Everything but the DOM, so tests can cover the assembly without a browser
+ * click. `missing` names the sub-agents whose transcript could not be read.
  */
 export async function assembleFullExport(
   windowed: Conversation,
-): Promise<{ markdown: string; filename: string }> {
-  const workers = await fetchWorkerVersions()
-  // The root section renders the conversation record, which the chat keeps
-  // as a paged window; the export wants the whole transcript.
-  const conversation = await conversationForExport(windowed)
-  const filename = buildExportFilename(conversation, 'full')
-  const sessions = await listAllSessions()
-  if (sessions === null) {
-    return {
-      markdown: conversationToMarkdown(conversation, workers, null),
-      filename,
-    }
-  }
-  const descendants = collectDescendants(sessions, conversation.id)
+): Promise<{ markdown: string; filename: string; missing: string[] }> {
+  const redact = await loadExportRedactor()
+  const [whole, sessions] = await Promise.all([
+    conversationForExport(windowed),
+    listEverySession(),
+  ])
+  const descendants = collectDescendants(sessions, whole.id)
+  const missing: string[] = []
   const sections: string[] = []
   for (const sub of descendants) {
     let messages: Message[] | null = null
     try {
-      // An export is the one reader that must carry the pictures themselves:
-      // a markdown file cannot fetch a thumbnail later.
       const items = await fetchTranscript(sub.meta.session_id, {
         timeoutMs: TRANSCRIPT_TIMEOUT_MS,
-        includeImageData: true,
       })
-      messages = transcriptToMessages(items, sub.meta.session_id)
+      messages = redact(transcriptToMessages(items, sub.meta.session_id))
     } catch {
-      messages = null
+      missing.push(sub.meta.title || sub.meta.session_id)
     }
     sections.push(subagentSectionToMarkdown(sub, messages))
   }
-  const main = conversationToMarkdown(conversation, workers, descendants.length)
+  const main = conversationToMarkdown(
+    { ...whole, messages: redact(whole.messages) },
+    descendants.length,
+  )
   const markdown = `${[main.trimEnd(), ...sections.map((s) => s.trimEnd())].join('\n\n')}\n`
-  return { markdown, filename }
+  return { markdown, filename: buildExportFilename(whole, 'full'), missing }
 }
 
-/**
- * Dropdown's "with sub-agents" action. Returns the filename so callers can
- * announce it, mirroring `downloadConversationAsMarkdown`.
- */
-export async function downloadConversationWithSubagents(
+/** "Download with sub-agents"; answers with the sub-agents left out. */
+export async function downloadChatWithSubagents(
   conversation: Conversation,
-): Promise<string> {
-  const { markdown, filename } = await assembleFullExport(conversation)
+): Promise<string[]> {
+  const { markdown, filename, missing } = await assembleFullExport(conversation)
   startMarkdownDownload(markdown, filename)
-  return filename
+  return missing
 }

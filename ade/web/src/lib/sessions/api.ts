@@ -66,6 +66,25 @@ function setListPosition(cursor: string | null, loaded: number): void {
   setListHasMore(cursor !== null)
 }
 
+/** The store holds more sessions than one page, so sub-agents can be missing
+ * from the list even once every conversation is on it. */
+let listLeavesOut = false
+
+function setListLeavesOut(next: boolean): void {
+  if (next === listLeavesOut) return
+  listLeavesOut = next
+  for (const listener of listHasMoreListeners) listener()
+}
+
+/** Changes are told to `subscribeSessionListHasMore`. */
+export function sessionListLeavesOut(): boolean {
+  return listLeavesOut
+}
+
+export function setSessionListLeavesOutForTests(next: boolean): void {
+  setListLeavesOut(next)
+}
+
 export function sessionListHasMore(): boolean {
   return listHasMore
 }
@@ -158,6 +177,7 @@ export async function listSessions(
 ): Promise<SessionMeta[]> {
   const place = options.keepPosition ? () => {} : setListPosition
   const recent = await readSessionPage()
+  if (!options.keepPosition) setListLeavesOut(recent.next !== null)
   // The whole store fits on one page: there is nothing else to read.
   if (!recent.next) {
     place(null, 0)
@@ -236,6 +256,39 @@ export async function searchSessions(
   } catch (err) {
     if (isMissingFunctionError(err)) return []
     throw err
+  }
+}
+
+/**
+ * Every session the engine has, archived ones, sub-agents and automations
+ * too, oldest first: new chats join at the end, so no page skips one.
+ * Rejects when a page cannot be read; a short list would look complete.
+ */
+export async function listEverySession(): Promise<SessionMeta[]> {
+  const client = await getIiiClient()
+  const sessions = new Map<string, SessionMeta>()
+  let cursor: string | undefined
+  for (;;) {
+    const resp = await client.call<{
+      sessions?: SessionMeta[]
+      next_cursor?: string | null
+    }>(
+      'session::list',
+      {
+        limit: LIST_PAGE_LIMIT,
+        order: 'created_asc',
+        ...(cursor ? { cursor } : {}),
+      },
+      { timeoutMs: 10_000 },
+    )
+    if (!Array.isArray(resp?.sessions)) {
+      throw new Error('Could not read the list of chats')
+    }
+    for (const meta of resp.sessions) sessions.set(meta.session_id, meta)
+    if (!resp.next_cursor || resp.sessions.length === 0) {
+      return [...sessions.values()]
+    }
+    cursor = resp.next_cursor
   }
 }
 
@@ -402,6 +455,9 @@ export async function getAttachment(input: {
   session_id: string
   attachment_id: string
   include_data?: boolean
+  /** Read one piece, from this byte; at most 8 MiB. */
+  offset?: number
+  length?: number
 }): Promise<GetAttachmentResponse | null> {
   const client = await getIiiClient()
   const resp = await client.call<GetAttachmentResponse | null>(
@@ -442,12 +498,18 @@ export async function deleteAttachment(input: {
  */
 export async function fetchTranscript(
   sessionId: string,
-  opts?: { timeoutMs?: number; includeImageData?: boolean },
+  opts?: {
+    timeoutMs?: number
+    includeImageData?: boolean
+    /** Stops before the next page. */
+    signal?: AbortSignal
+  },
 ): Promise<TranscriptItem[]> {
   const client = await getIiiClient()
   const items: TranscriptItem[] = []
   let cursor: string | undefined
   for (;;) {
+    opts?.signal?.throwIfAborted()
     const resp = await client.call<{
       messages?: TranscriptItem[]
       next_cursor?: string | null

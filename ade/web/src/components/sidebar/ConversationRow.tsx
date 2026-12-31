@@ -7,6 +7,7 @@ import {
   Pin,
   PinOff,
   Trash2,
+  Upload,
 } from '@iii-workers/icons'
 import type { CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
@@ -34,6 +35,7 @@ import {
 import { DotMatrix } from '@/components/ui/DotMatrix'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
+import type { ChatExportKind } from '@/hooks/use-chat-export'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import {
@@ -115,6 +117,9 @@ interface ConversationRowProps {
   archived?: boolean
   /** Archive or unarchive from the row's menu. */
   onToggleArchive?: () => void
+  onExport?: (kind: ChatExportKind) => void
+  /** The chat has sub-agents, or may have some: Export offers them. */
+  hasSubagents?: boolean
   /**
    * The chat's folder, for a chat with a folder but no project (under No
    * project): in a card while the title is hovered.
@@ -171,6 +176,8 @@ export function ConversationRow({
   finishedUnseen = false,
   archived = false,
   onToggleArchive,
+  onExport,
+  hasSubagents = false,
   folder,
 }: ConversationRowProps) {
   // "Conversation details" opens a centred dialog (the row is too narrow to
@@ -428,6 +435,29 @@ export function ConversationRow({
                   archived={archived}
                   onToggleArchive={onToggleArchive}
                 />
+                {onExport ? (
+                  <DropdownMenuSub>
+                    <ChatMenuSubTrigger>
+                      <Upload aria-hidden />
+                      Export
+                    </ChatMenuSubTrigger>
+                    <ChatMenuSubContent data-row-menu="" className="min-w-44">
+                      <ChatMenuItem onClick={() => onExport('copy')}>
+                        Copy as Markdown
+                      </ChatMenuItem>
+                      <ChatMenuItem onClick={() => onExport('download')}>
+                        Download as Markdown
+                      </ChatMenuItem>
+                      {hasSubagents ? (
+                        <ChatMenuItem
+                          onClick={() => onExport('download-with-subagents')}
+                        >
+                          Download with sub-agents
+                        </ChatMenuItem>
+                      ) : null}
+                    </ChatMenuSubContent>
+                  </DropdownMenuSub>
+                ) : null}
                 <DropdownMenuSeparator className="my-1.5" />
                 <ChatMenuItem variant="destructive" onClick={onRemove}>
                   <Trash2 aria-hidden />

@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "iii-chat",
+  "description": "One chat exported from the ADE (json/ in the zip of Export all chats). Version 1. A field may be added within a version, so ignore the ones you don't know; one that changes its meaning or goes away raises it. What a worker keeps out of its raw view is replaced by that worker before the export, so an input or output can differ from what was sent.",
+  "type": "object",
+  "required": [
+    "format",
+    "version",
+    "id",
+    "title",
+    "created_at",
+    "updated_at",
+    "messages"
+  ],
+  "properties": {
+    "format": {
+      "const": "iii-chat"
+    },
+    "version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "description": "The session id."
+    },
+    "parent_id": {
+      "type": "string",
+      "description": "The chat that started this one as a sub-agent, or that this is a side chat of. It has a file of its own."
+    },
+    "title": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": ["user", "automation", "e2e"],
+      "description": "Who the chat is for. Absent from chats older than kinds: read it as user."
+    },
+    "model": {
+      "type": "string",
+      "description": "The model chosen last, as provider::model."
+    },
+    "archived": {
+      "const": true,
+      "description": "Present on the root of an archived conversation."
+    },
+    "created_at": {
+      "$ref": "#/$defs/time"
+    },
+    "updated_at": {
+      "$ref": "#/$defs/time"
+    },
+    "messages": {
+      "type": "array",
+      "description": "Oldest first. A thought, the calls and the text of one reply are messages of their own.",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/user"
+          },
+          {
+            "$ref": "#/$defs/assistant"
+          },
+          {
+            "$ref": "#/$defs/thinking"
+          },
+          {
+            "$ref": "#/$defs/function_call"
+          },
+          {
+            "$ref": "#/$defs/system"
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO 8601, UTC."
+    },
+    "attachment": {
+      "type": "object",
+      "required": ["name", "type", "size"],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "description": "The MIME type, or text/x-… for something mentioned, such as a file of the project."
+        },
+        "size": {
+          "type": "number",
+          "description": "Bytes; 0 when not known."
+        },
+        "file": {
+          "type": "string",
+          "description": "Its path in the zip. Absent when the chat only names it, or its bytes could not be read."
+        }
+      }
+    },
+    "user": {
+      "type": "object",
+      "description": "What was said to the agent.",
+      "required": ["role", "text", "created_at"],
+      "properties": {
+        "role": {
+          "const": "user"
+        },
+        "automated": {
+          "const": true,
+          "description": "Written by an observer, another agent or iii, not typed by a person."
+        },
+        "text": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "minItems": 1,
+          "description": "What was attached, in order.",
+          "items": {
+            "$ref": "#/$defs/attachment"
+          }
+        },
+        "created_at": {
+          "$ref": "#/$defs/time"
+        }
+      }
+    },
+    "assistant": {
+      "type": "object",
+      "description": "Text of a reply.",
+      "required": ["role", "text", "created_at"],
+      "properties": {
+        "role": {
+          "const": "assistant"
+        },
+        "model": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "minItems": 1,
+          "description": "What was attached, in order.",
+          "items": {
+            "$ref": "#/$defs/attachment"
+          }
+        },
+        "created_at": {
+          "$ref": "#/$defs/time"
+        }
+      }
+    },
+    "thinking": {
+      "type": "object",
+      "description": "What the model thought before it went on.",
+      "required": ["role", "text", "created_at"],
+      "properties": {
+        "role": {
+          "const": "thinking"
+        },
+        "text": {
+          "type": "string"
+        },
+        "created_at": {
+          "$ref": "#/$defs/time"
+        }
+      }
+    },
+    "function_call": {
+      "type": "object",
+      "description": "A function the agent called, with its answer.",
+      "required": ["role", "function", "created_at"],
+      "properties": {
+        "role": {
+          "const": "function_call"
+        },
+        "function": {
+          "type": "string",
+          "description": "The function id, as shell::exec."
+        },
+        "description": {
+          "type": "string",
+          "description": "What the agent said the call is for."
+        },
+        "input": {
+          "description": "Any JSON. Absent when the call had none."
+        },
+        "output": {
+          "description": "Any JSON. Absent when no answer was recorded."
+        },
+        "created_at": {
+          "$ref": "#/$defs/time"
+        }
+      }
+    },
+    "system": {
+      "type": "object",
+      "description": "A note of the ADE or iii: a folder change, a failed turn, a compaction.",
+      "required": ["role", "text", "created_at"],
+      "properties": {
+        "role": {
+          "const": "system"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string",
+          "description": "What the model was shown."
+        },
+        "created_at": {
+          "$ref": "#/$defs/time"
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "format": "iii-chat",
+      "version": 1,
+      "id": "s_7821714f35a1",
+      "title": "Tidy the README",
+      "kind": "user",
+      "model": "openai::gpt-5",
+      "created_at": "2026-12-30T10:00:00.000Z",
+      "updated_at": "2026-12-30T10:01:00.000Z",
+      "messages": [
+        {
+          "role": "user",
+          "text": "Make it look like this.",
+          "attachments": [
+            {
+              "name": "shot.png",
+              "type": "image/png",
+              "size": 20480,
+              "file": "files/2026-12-30 Tidy the README/shot.png"
+            }
+          ],
+          "created_at": "2026-12-30T10:00:00.000Z"
+        },
+        {
+          "role": "thinking",
+          "text": "I should read the file first.",
+          "created_at": "2026-12-30T10:00:02.000Z"
+        },
+        {
+          "role": "function_call",
+          "function": "shell::exec",
+          "description": "Read the README",
+          "input": {
+            "command": "cat README.md"
+          },
+          "output": {
+            "stdout": "# Shop\n"
+          },
+          "created_at": "2026-12-30T10:00:03.000Z"
+        },
+        {
+          "role": "assistant",
+          "model": "openai::gpt-5",
+          "text": "The README has the new layout.",
+          "created_at": "2026-12-30T10:00:40.000Z"
+        },
+        {
+          "role": "system",
+          "kind": "working-dir",
+          "text": "Working directory changed",
+          "created_at": "2026-12-30T10:01:00.000Z"
+        }
+      ]
+    }
+  ]
+}

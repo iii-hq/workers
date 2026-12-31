@@ -130,3 +130,80 @@ describe('ConversationSidebar side chats', () => {
     expect(html).not.toContain('Helper inside side')
   })
 })
+
+describe('ConversationSidebar export', () => {
+  const button = (list: Conversation[], exporting = false) => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <ConversationSidebar
+          conversations={list}
+          activeId={null}
+          onSelect={vi.fn()}
+          onRename={vi.fn()}
+          onRemove={vi.fn()}
+          onExportAll={vi.fn()}
+          exporting={exporting}
+        />
+      </TooltipProvider>,
+    )
+    return html.match(/<button[^>]*aria-label="Export all chats"[^>]*>/)?.[0]
+  }
+  const isDisabled = (tag?: string) => /\sdisabled(=|\s|>)/.test(tag ?? '')
+
+  it('offers every chat beside Import, unless an export runs', () => {
+    const list = [conversation('a', 'A chat')]
+    expect(button(list)).toBeDefined()
+    expect(isDisabled(button(list))).toBe(false)
+    expect(isDisabled(button(list, true))).toBe(true)
+    // The list leaves archived chats out; the export has them.
+    expect(button([])).toBeDefined()
+    expect(isDisabled(button([]))).toBe(false)
+  })
+})
+
+describe('ConversationSidebar drafts', () => {
+  it('leaves an unsent new chat off the list until its first send', () => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <ConversationSidebar
+          conversations={[
+            { ...conversation('draft', 'new chat'), draft: true },
+          ]}
+          activeId="draft"
+          onSelect={vi.fn()}
+          onRename={vi.fn()}
+          onRemove={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    expect(html).not.toContain('open new chat')
+    expect(html).toContain('No chats yet.')
+  })
+})
+
+describe('ConversationSidebar side chats', () => {
+  it('hides a side chat and what it spawned until it is kept', () => {
+    const list: Conversation[] = [
+      conversation('main', 'Main chat'),
+      {
+        ...conversation('side', 'Side chat · Main chat'),
+        sessionMetadata: { side_chat_of: 'main' },
+      },
+      { ...conversation('helper', 'Helper inside side'), parentId: 'side' },
+    ]
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <ConversationSidebar
+          conversations={list}
+          activeId={null}
+          onSelect={vi.fn()}
+          onRename={vi.fn()}
+          onRemove={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    expect(html).toContain('aria-label="open Main chat"')
+    expect(html).not.toContain('Side chat · Main chat')
+    expect(html).not.toContain('Helper inside side')
+  })
+})

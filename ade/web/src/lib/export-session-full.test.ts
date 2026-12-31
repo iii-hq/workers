@@ -12,7 +12,6 @@ import type { Conversation } from '@/types/chat'
 import {
   assembleFullExport,
   collectDescendants,
-  listAllSessions,
   subagentSectionToMarkdown,
 } from './export-session-full'
 
@@ -61,46 +60,6 @@ describe('collectDescendants', () => {
 
   it('returns [] when the root has no descendants', () => {
     expect(collectDescendants([meta('root', null)], 'root')).toEqual([])
-  })
-})
-
-describe('listAllSessions', () => {
-  beforeEach(() => {
-    mockCall.mockReset()
-  })
-
-  it('follows next_cursor until exhausted', async () => {
-    mockCall
-      .mockResolvedValueOnce({
-        sessions: [meta('s1', null)],
-        next_cursor: 'c1',
-      })
-      .mockResolvedValueOnce({
-        sessions: [meta('s2', null)],
-        next_cursor: null,
-      })
-    const out = await listAllSessions()
-    expect(out?.map((s) => s.session_id)).toEqual(['s1', 's2'])
-    expect(mockCall).toHaveBeenCalledTimes(2)
-    expect(mockCall).toHaveBeenLastCalledWith(
-      'session::list',
-      {
-        limit: 200,
-        order: 'updated_desc',
-        cursor: 'c1',
-      },
-      { timeoutMs: 10000 },
-    )
-  })
-
-  it('returns null when the call rejects', async () => {
-    mockCall.mockRejectedValue(new Error('offline'))
-    await expect(listAllSessions()).resolves.toBeNull()
-  })
-
-  it('returns null on a malformed page', async () => {
-    mockCall.mockResolvedValue({ nope: true })
-    await expect(listAllSessions()).resolves.toBeNull()
   })
 })
 
@@ -203,7 +162,7 @@ describe('assembleFullExport', () => {
     expect(markdown).toContain('- Sub-agents: 1')
     expect(markdown).toContain('# Sub-agent: title-child')
     expect(markdown).toContain('child msg')
-    expect(markdown).toContain('- Workers:')
+    expect(markdown).not.toContain('Workers')
     expect(mockCall).toHaveBeenCalledWith(
       'session::messages',
       expect.objectContaining({ session_id: 'child' }),
@@ -211,12 +170,9 @@ describe('assembleFullExport', () => {
     )
   })
 
-  it('degrades to _(unavailable)_ when session discovery fails', async () => {
+  it('fails when the list of chats cannot be read', async () => {
     routeCalls({ sessions: new Error('offline') })
-    const { markdown } = await assembleFullExport(conv('root'))
-    expect(markdown).toContain('- Sub-agents: _(unavailable)_')
-    expect(markdown).not.toContain('# Sub-agent:')
-    expect(markdown).toContain('root msg')
+    await expect(assembleFullExport(conv('root'))).rejects.toThrow('offline')
   })
 
   it('keeps other sections when one transcript fails', async () => {
@@ -228,7 +184,8 @@ describe('assembleFullExport', () => {
       ],
       transcripts: { bad: new Error('boom'), good: childTranscript },
     })
-    const { markdown } = await assembleFullExport(conv('root'))
+    const { markdown, missing } = await assembleFullExport(conv('root'))
+    expect(missing).toEqual(['title-bad'])
     expect(markdown).toContain('- Sub-agents: 2')
     expect(markdown).toContain('# Sub-agent: title-bad')
     expect(markdown).toContain('_(transcript unavailable)_')

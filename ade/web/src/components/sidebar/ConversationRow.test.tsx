@@ -356,6 +356,8 @@ describe('ConversationRow menu', () => {
     onTogglePin: () => void
     onSelect: () => void
     pinned?: boolean
+    onExport?: Parameters<typeof ConversationRow>[0]['onExport']
+    hasSubagents?: boolean
     reorder?: Parameters<typeof ConversationRow>[0]['reorder']
   }) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -412,6 +414,47 @@ describe('ConversationRow menu', () => {
     ).toBe('Delete')
     // Opening the menu is not opening the chat.
     expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  const item = (text: string) =>
+    [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"]',
+      ),
+    ].find((el) => el.textContent?.trim() === text) as HTMLElement
+
+  it.each([
+    ['Copy as Markdown', 'copy'],
+    ['Download as Markdown', 'download'],
+    ['Download with sub-agents', 'download-with-subagents'],
+  ])('Export: %s, without opening the chat', async (label, kind) => {
+    const onExport = vi.fn()
+    const onSelect = vi.fn()
+    mount({
+      onRemove: vi.fn(),
+      onTogglePin: vi.fn(),
+      onSelect,
+      onExport,
+      hasSubagents: true,
+    })
+    open()
+    await act(async () => item('Export').click())
+    await act(async () => item(label).click())
+    expect(onExport).toHaveBeenCalledExactlyOnceWith(kind)
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('offers sub-agents only on a chat that has some', async () => {
+    mount({
+      onRemove: vi.fn(),
+      onTogglePin: vi.fn(),
+      onSelect: vi.fn(),
+      onExport: vi.fn(),
+    })
+    open()
+    await act(async () => item('Export').click())
+    expect(item('Download as Markdown')).toBeDefined()
+    expect(item('Download with sub-agents')).toBeUndefined()
   })
 
   it('opens the chat from a tap on its time, which touch keeps on show', () => {

@@ -10,6 +10,7 @@ import {
   listSessions,
   loadMoreSessions,
   sessionListHasMore,
+  sessionListLeavesOut,
   setSessionDraft,
 } from './api'
 
@@ -136,6 +137,22 @@ describe('listSessions', () => {
     await listSessions({ keepPosition: true })
     store(chats(450))
     expect((await loadMoreSessions())[0].session_id).toBe('chat-200')
+  })
+
+  it('knows that sub-agents can be missing once every conversation is loaded', async () => {
+    store([
+      ...chats(1),
+      ...Array.from({ length: 300 }, (_, i) => ({
+        id: `sub-${i}`,
+        parent: 'chat-0',
+      })),
+    ])
+    await listSessions()
+    expect(sessionListHasMore()).toBe(false)
+    expect(sessionListLeavesOut()).toBe(true)
+    store(chats(3))
+    await listSessions()
+    expect(sessionListLeavesOut()).toBe(false)
   })
 
   it('keeps its place when a page fails', async () => {
