@@ -660,6 +660,43 @@ async fn a_long_message_goes_as_the_paste_it_is() {
     assert_eq!(rig.sent().len(), 3);
 }
 
+// Prevents: the name of a command with long arguments, a paste of its own, left
+// there when it is stopped before its Enter: Claude Code runs the next message
+// as that command (2.1.358, each of six times).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_stopped_before_its_enter_goes_with_its_name() {
+    let mut rig = Rig::new();
+    rig.send("first").await;
+    rig.w.end_turn("c1", "completed", json!({}), false).await;
+    let pane = rig.w.pane("c1").unwrap();
+    for (behind, theirs) in [(" ", ""), ("\n", ""), (" ", "mine: "), ("\n", "mine: ")] {
+        let command = format!("/plain{behind}{}", long());
+        if !theirs.is_empty() && rig.read("box").is_empty() {
+            std::fs::write(rig.root.join("type"), theirs).unwrap();
+            rig.until("not written", |rig| rig.read("box") == theirs)
+                .await;
+        }
+        let entered = pane.paste_command_and_enter(&command, || true).await;
+        assert!(!entered.unwrap());
+        rig.until("not erased", |rig| rig.read("box") == theirs)
+            .await;
+        sleep_ms(300).await;
+        assert_eq!(rig.read("box"), theirs, "{behind:?}");
+
+        // And one that waits under a dialog to be erased.
+        let draft = |before: &str| Draft {
+            text: format!("{before}/plain[Pastedtext#1+4lines]"),
+            cut: false,
+            moved: false,
+        };
+        let texts = [command];
+        let found = draft("").find(&texts, None);
+        assert!(found.unwrap().keys > "/plain ".len(), "{behind:?}");
+        assert_eq!(draft("mine:").find(&texts, None), None);
+    }
+    assert_eq!(rig.sent(), ["first"]);
+}
+
 // Prevents: a long paste of the person's, in the place of the Chat's message,
 // erased for having as many lines.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -402,12 +402,17 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         format!("The chat is still in {from_name}. Try the switch again.")
     };
     let waited = crate::child_report::waited_after(deps, id).await;
-    if let Err(error) = super::ext_turn::forget(deps, id).await {
+    // The old harness's key ends here; none is taken until the chat has moved.
+    let cleared = async {
+        let key = crate::chat_key::end(deps, id).await?;
+        super::ext_turn::forget(deps, id).await.map(|()| key)
+    };
+    let _key = cleared.await.map_err(|error| {
         tracing::warn!(session_id = id, %error, "harness switch: turn record not cleared");
-        return Err(HarnessError::State(format!(
+        HarnessError::State(format!(
             "The switch to {to_name} did not finish: the harness could not clear its record of the chat's last turn. {tail}"
-        )));
-    }
+        ))
+    })?;
     // What was said is in the transcript, which the next harness is given.
     crate::said::told(deps, id).await;
     // It waited for the old agent's usage limit: nobody carries that turn on, also

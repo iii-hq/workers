@@ -27,7 +27,7 @@ import {
 import type { Conversation, Person } from '../api'
 import { act, call } from '../api'
 import { LEAD, Section } from '../parts'
-import { conversation, openWith, people, readLists, setOpen } from '../state'
+import { conversation, invitePeople, openWith, outside, people, readLists, setOpen } from '../state'
 
 const why = (p: Person) => (!p.in_chat ? 'Has not opened the chat yet' : p.key_changed ? 'Security key changed' : null)
 
@@ -45,7 +45,12 @@ function PeoplePicker(props: { chosen: string[]; onChange: (names: string[]) => 
         <EmptyState
           icon="users"
           title="Nobody else is here yet"
-          description="An admin invites people in Team chat, in the ADE."
+          description="Whoever your team's computer lets in finds the team in Team chat, and taps Join."
+          actions={
+            <Button testTag="invite" icon="user-plus" onPress={() => void invitePeople()}>
+              Invite people
+            </Button>
+          }
         />
       }
     >
@@ -234,9 +239,9 @@ export function MembersPage(props: { params: JsonObject }) {
                 title={p.me ? `${p.display_name} (you)` : p.display_name}
                 subtitle={says(p)[0]}
                 subtitleTone={says(p)[1]}
-                chevron={!p.me && p.in_chat}
+                chevron={!p.me && p.in_chat && !outside()}
                 onPress={() => {
-                  if (!p.me && p.in_chat) void look(p)
+                  if (!p.me && p.in_chat && !outside()) void look(p)
                 }}
                 leading={<Avatar name={p.display_name} size={LEAD} />}
               />
