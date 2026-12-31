@@ -1081,6 +1081,7 @@ pub async fn send(
             let row = QueuedMessage {
                 alone: None,
                 after_turn: options.after_turn && was_running,
+                model_follows: options.model_follows,
                 picks: None,
                 id,
                 session_id: session_id.clone(),
@@ -1468,6 +1469,7 @@ pub(crate) async fn delegate(
         let row = QueuedMessage {
             alone: None,
             after_turn: false,
+            model_follows: false,
             picks: None,
             id: ids::new_queued_id(),
             session_id: session_id.to_string(),
@@ -1532,6 +1534,7 @@ async fn queue_notification(
     let row = QueuedMessage {
         alone: None,
         after_turn: false,
+        model_follows: false,
         picks: None,
         id,
         session_id: session_id.to_string(),

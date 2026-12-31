@@ -25,6 +25,7 @@ pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
 pub mod projects;
+pub mod repick_queued;
 pub mod resume;
 pub mod send;
 pub mod send_queued;
@@ -138,6 +139,8 @@ pub const MOVE_QUEUED_DESC: &str = "Internal control-plane: move a still-parked 
 
 pub const HOLD_QUEUED_ID: &str = "harness::hold_queued";
 pub const HOLD_QUEUED_DESC: &str = "Internal control-plane: `held: true` holds one still-parked queued message by entry_id at its place while the person edits it, `held: false` lets it go on.";
+pub const REPICK_QUEUED_ID: &str = "harness::repick_queued";
+pub const REPICK_QUEUED_DESC: &str = "Internal control-plane: the person picked another model, effort or speed for the conversation: puts it into the still-parked queued messages that follow the conversation's (`options.model_follows` of their send), held or not. Nothing else of them changes. `changed` says how many.";
 pub const SEND_QUEUED_ID: &str = "harness::send_queued";
 pub const SEND_QUEUED_DESC: &str = "Internal control-plane: send one still-parked queued message now by entry_id (the console's Send now): a running turn takes it in, an idle session starts a turn with it. `sent` says what became of it.";
 
@@ -604,6 +607,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         HOLD_QUEUED_ID,
         HOLD_QUEUED_DESC,
         |d, r| async move { hold_queued::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        REPICK_QUEUED_ID,
+        REPICK_QUEUED_DESC,
+        |d, r| async move { repick_queued::handle(&d, r).await },
     );
     register_internal(
         iii,

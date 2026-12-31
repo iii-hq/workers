@@ -1112,6 +1112,10 @@
           "message": {
             "$ref": "#/definitions/AgentMessage"
           },
+          "model_follows": {
+            "description": "The model and the effort in `picks` or `turn_opts` are what the conversation was set to (`options.model_follows` of its send), so `harness::repick_queued` changes them. Without the mark they are the message's own.",
+            "type": "boolean"
+          },
           "origin": true,
           "picks": {
             "anyOf": [

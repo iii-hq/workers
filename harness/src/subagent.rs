@@ -1129,6 +1129,7 @@ async fn seed_child(
             spoken: false,
             hold_on_restart: false,
             after_turn: false,
+            model_follows: false,
         },
     )
     .await;

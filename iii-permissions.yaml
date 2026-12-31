@@ -322,6 +322,8 @@ rules:
   - '!harness::resume_queued'
   - '!harness::send_queued'
   - '!harness::hold_queued'
+  # The model the person picked, for what waits there too.
+  - '!harness::repick_queued'
   # What a chat does at its usage limit (wait, or not) is the person's call;
   # the change event is delivered by iii.
   - '!harness::usage-limits::*'

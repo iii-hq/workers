@@ -1194,6 +1194,11 @@ pub struct QueuedMessage {
     /// its own (`options.after_turn`). `harness::send_queued` takes the mark off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub after_turn: bool,
+    /// The model and the effort in `picks` or `turn_opts` are what the conversation was
+    /// set to (`options.model_follows` of its send), so `harness::repick_queued` changes
+    /// them. Without the mark they are the message's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_follows: bool,
     /// What its send picked for that turn, in iii's own loop: any other queued message
     /// runs on the session's turn options.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1946,6 +1951,7 @@ mod tests {
             QueuedMessage {
                 alone: None,
                 after_turn: false,
+                model_follows: false,
                 picks: None,
                 id: id.into(),
                 session_id: "s_1".into(),

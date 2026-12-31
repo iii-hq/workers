@@ -1248,6 +1248,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             spoken: false,
             hold_on_restart: false,
             after_turn: false,
+            model_follows: false,
         };
         seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d, false)
             .await
@@ -1292,6 +1293,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         spoken: false,
         hold_on_restart: false,
         after_turn: false,
+        model_follows: false,
     };
     seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d, false)
         .await
@@ -3399,6 +3401,7 @@ async fn deliver_on_ledger(
             spoken: false,
             hold_on_restart: false,
             after_turn: false,
+            model_follows: false,
         },
     )
     .await
@@ -5827,6 +5830,7 @@ mod sent_again_after_a_crash {
                 spoken: false,
                 hold_on_restart: false,
                 after_turn: false,
+                model_follows: false,
             };
             let (outcome, _) = deliver(&stack.deps, &cfg, "s", options, copy)
                 .await

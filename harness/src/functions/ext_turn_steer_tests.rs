@@ -666,3 +666,6 @@ async fn nothing_is_claimed_for_a_worker_that_does_not_tell() {
 
 #[path = "ext_turn_send_queued_tests.rs"]
 mod send_queued;
+
+#[path = "ext_turn_repick_tests.rs"]
+mod repick;
