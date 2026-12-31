@@ -1063,9 +1063,8 @@
   opacity: 0.45;
 }
 /* The options are dimmed already: the console's own 50% on a disabled box
-   and field would dim them a second time. */
-[data-iii-ui="harness"] .harness-ui-ask-q[data-skipped] .harness-ui-ask-choice [data-slot="checkbox"],
-[data-iii-ui="harness"] .harness-ui-ask-q[data-skipped] .harness-ui-ask-other-input {
+   would dim it a second time. */
+[data-iii-ui="harness"] .harness-ui-ask-q[data-skipped] .harness-ui-ask-choice [data-slot="checkbox"] {
   opacity: 1;
 }
 [data-iii-ui="harness"] .harness-ui-ask-options {
