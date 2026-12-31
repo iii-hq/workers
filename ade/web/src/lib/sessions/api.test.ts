@@ -171,6 +171,74 @@ describe('listSessions', () => {
     expect(sessionListHasMore()).toBe(false)
   })
 
+  /** Holds back the calls `held` picks, until `release` lets them answer. */
+  const holdBack = (
+    call: ReturnType<typeof store>,
+    held: (req: { roots?: boolean; kinds?: string[] }) => boolean,
+  ) => {
+    const answer = call.getMockImplementation()
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    call.mockImplementation(async (fn, req) => {
+      if (held(req)) await gate
+      return answer ? answer(fn, req) : { sessions: [], next_cursor: null }
+    })
+    return () => {
+      if (answer) call.mockImplementation(answer)
+      release()
+    }
+  }
+  /** Until everything that isn't held back has answered. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve))
+
+  it('does not go back when Load more finishes while the list is read again', async () => {
+    const call = store([...runs(700), ...chats(700)])
+    await listSessions()
+    // The chats are read by then, the runs are not.
+    const release = holdBack(
+      call,
+      (req) => req.kinds?.includes('automation') === true && !('cursor' in req),
+    )
+    const again = listSessions()
+    await settle()
+    await loadMoreSessions()
+    release()
+    const metas = await again
+    expect([count(metas, 'chat-'), count(metas, 'run-')]).toEqual([400, 400])
+    const third = await loadMoreSessions()
+    expect(third[0].session_id).toBe('chat-400')
+    expect([count(third, 'chat-'), count(third, 'run-')]).toEqual([200, 200])
+  })
+
+  const newer = Array.from({ length: 300 }, (_, i) => ({ id: `new-${i}` }))
+
+  it('goes on from the newest read of the list, whichever answers last', async () => {
+    const release = holdBack(store(chats(900)), (req) => req.roots === true)
+    const old = listSessions()
+    await settle()
+    store([...newer, ...chats(900)])
+    await listSessions()
+    release()
+    await old
+    const metas = await loadMoreSessions()
+    expect(metas[0].session_id).toBe('new-200')
+  })
+
+  it('skips nothing new when the list is read again during Load more', async () => {
+    const call = store(chats(900))
+    await listSessions()
+    const release = holdBack(call, (req) => 'cursor' in req)
+    const older = loadMoreSessions()
+    await settle()
+    store([...newer, ...chats(900)])
+    await listSessions()
+    release()
+    await older
+    expect((await loadMoreSessions())[0].session_id).toBe('new-200')
+  })
+
   it('takes each session once from a session-manager that knows no kinds', async () => {
     const call = store(chats(450))
     const answer = call.getMockImplementation()
