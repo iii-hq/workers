@@ -1,7 +1,7 @@
 /** A part of a page that a person held: what to call it, where it is, and what an agent is told of it. */
 
 import type { Picked } from './api'
-import { fenced, MOST_URL, oneLine, quoted, short } from './format'
+import { addressOf, fenced, oneLine, quoted, short } from './format'
 
 export interface Held {
   name: string
@@ -29,6 +29,7 @@ const KINDS: Record<string, string> = {
   input: 'A field',
   textarea: 'A field',
   select: 'A list to choose from',
+  option: 'A choice',
 }
 
 /** More tags than these in it: it is a place with things in it, whose words together say nothing. */
@@ -83,6 +84,8 @@ export function markOf(held: Held, width: number, height: number): [number, numb
 const TAG = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-z][^\s<>"/]*)((?:[^">]|"[^"]*(?:"|$))*)>?/gi
 /** Nothing is in these: what comes after one is beside it. */
 const VOID = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/
+/** What is typed is in these: the choices of a list can be somebody's own, such as tags. */
+const WRITTEN_IN = /^(?:textarea|select|datalist|optgroup|option)$/
 /** What the worker's steps take for a field too; `contenteditable="false"` is what stays as it is within an editor. */
 const WRITTEN =
   /\s(?:contenteditable="|aria-haspopup="listbox"|role="[^"]*\b(?:textbox|searchbox|combobox|spinbutton|listbox|slider)\b)/i
@@ -95,7 +98,7 @@ const isOwnField = (tag: string): boolean =>
 
 /** Whether its `value` is what somebody wrote: a button's is its name. */
 const isValued = (tag: string, attributes: string): boolean =>
-  tag.includes('-') || (tag === 'input' && !/\stype="(?:submit|button|reset)"/i.test(attributes))
+  tag.includes('-') || tag === 'option' || (tag === 'input' && !/\stype="(?:submit|button|reset)"/i.test(attributes))
 
 const withoutValue = (tag: string): string =>
   tag.replace(/([^\s"=]+)="[^"]*(?:"|$)/g, (whole, name: string) =>
@@ -139,7 +142,7 @@ function withoutWritten(html: string): { html: string; found: boolean; isOne: bo
     if (closes || !tag || VOID.test(tag)) continue
     const isOwn = isOwnField(tag)
     open.push(isOwn)
-    if (tag === 'textarea' || WRITTEN.test(attributes)) field = { tag, open: 1 }
+    if (WRITTEN_IN.test(tag) || WRITTEN.test(attributes)) field = { tag, open: 1 }
     if (m.index === 0) isOne = isOwn || field !== null
   }
   text(html.length)
@@ -159,19 +162,31 @@ export const unfilled = (html: string): string => withoutWritten(html).html
  */
 export function toChange(url: string, tab: string, held: Held, wish: string): string {
   const name = held.named ? quoted(held.name) : `“${held.name}”`
-  const what = `On ${short(url, MOST_URL)} (browser tab ${tab}), ${name} (${quoted(held.selector)})`
+  const what = `On ${quoted(addressOf(url))} (browser tab ${tab}), ${name} (${quoted(held.selector)})`
   const html = short(unfilled(held.html), 600)
   return `${what}:\n\n${wish || 'Change this: '}${html && `\n\nIts HTML on the page:\n\n${fenced(html, 'html')}`}`
 }
 
+/** FNV-1a of a text: tells it from others. */
+function printOf(text: string): number {
+  let print = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) print = Math.imul(print ^ text.charCodeAt(i), 0x01000193)
+  return print
+}
+
 /**
  * The part on its page, whose code begins with `begins`: the one at the finger's
- * place, or, on a page that moved since, the first that is the same.
+ * place, or, on a page that moved since, the first that is the same. The engine's
+ * traces keep what is asked: the page's code isn't in it, only its length and a
+ * print of it, which the page makes in the same way as {@link printOf}.
  */
 const onPage = ({ x, y, tag }: Held, begins: string): string => {
   const all = `[document.elementFromPoint(${x}, ${y}), ...document.querySelectorAll(${JSON.stringify(tag)})]`
+  const next = 'Math.imul(print ^ html.charCodeAt(i), 0x01000193)'
+  const print = `(html) => { let print = 0x811c9dc5; for (let i = 0; i < html.length; i++) print = ${next}; return print }`
   // `find`: what an element's HTML is takes long on a large page, and the first one is most often it.
-  return `${all}.find((e) => e?.outerHTML.startsWith(${JSON.stringify(begins)}))`
+  const isIt = `(e) => e && printOf(e.outerHTML.slice(0, ${begins.length})) === ${printOf(begins)}`
+  return `((printOf) => ${all}.find(${isIt}))(${print})`
 }
 
 /**

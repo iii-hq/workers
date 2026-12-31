@@ -5,7 +5,7 @@ import type { Conversation } from './api'
 import { sessionOf, since } from './state'
 
 /** The conversation of tab `id`: whose agent has the page, else whose opened it. */
-const talkOf = (id: string): Conversation | undefined => {
+export const talkOf = (id: string): Conversation | undefined => {
   const s = sessionOf(id)
   return s?.holder?.conversation ?? s?.conversation
 }
@@ -15,25 +15,27 @@ const wayOf = (talk: Conversation | undefined): 'open' | 'start' | 'copy' =>
   talk ? (since(9) ? 'open' : 'copy') : since(6) ? 'start' : 'copy'
 
 /** `Ask Checkout redesign to fix it`, or what happens where a text can't go there. */
-export function askWords(id: string, what: string): string {
-  const talk = talkOf(id)
-  if (wayOf(talk) === 'copy') return 'Copy for the chat'
-  return `Ask ${talk ? (talk.name ?? 'its agent') : 'an agent'} to ${what}`
-}
+export const askWords = (id: string, what: string): string => wordsFor(talkOf(id), (name) => `Ask ${name} to ${what}`)
+
+/** What `says` of the agent of `talk`, or what happens where a text can't go there. */
+export const wordsFor = (talk: Conversation | undefined, says: (name: string) => string): string =>
+  wayOf(talk) === 'copy' ? 'Copy for the chat' : says(talk ? (talk.name ?? 'its agent') : 'an agent')
 
 /** Whether a text is on its way there: the app asks the engine for the conversation first. */
 const [asking, setAsking] = createSignal(false)
 
 export { asking }
 
-/** Takes `text` to the Chat. False: it is only copied, for there is nowhere to write it. */
-export async function ask(id: string, text: string): Promise<boolean> {
+/** Takes `text` to the Chat, for the agent of tab `id`. False: it is only copied, for there is nowhere to write it. */
+export const ask = (id: string, text: string): Promise<boolean> => tell(talkOf(id), text)
+
+/** The same for conversation `talk`, or for a new one. */
+export async function tell(talk: Conversation | undefined, text: string): Promise<boolean> {
   if (asking()) {
     // The buttons for it turn meanwhile; a menu and the keyboard's own key don't.
     iii.ui.toast('The chat is still opening')
     return false
   }
-  const talk = talkOf(id)
   const way = wayOf(talk)
   setAsking(true)
   try {
