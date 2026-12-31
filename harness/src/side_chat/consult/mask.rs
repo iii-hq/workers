@@ -150,10 +150,20 @@ pub fn result(turn: &TurnRecord, mut data: ResultData) -> ResultData {
     data
 }
 
+/// Where a key file starts and ends, to follow one over a list of lines.
+static KEY_EDGES: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    ["BEGIN", "END"].map(|edge| {
+        Regex::new(&format!("-----{edge} [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"))
+            .expect("static pattern")
+    })
+});
+
 /// Mask each text in `value`, the names of its fields too, and what stands
-/// under a secret's `name`.
-/// shortcut: each text stands alone, so a key file in a list of lines is masked
-/// in its first line only; join the lines when an answer gives a model a list.
+/// under a secret's `name`. A key file held as a list of lines is masked up to
+/// its last line.
+/// shortcut: a key file split over fields (a match and the lines around it) is
+/// masked from its first line to the end of that list only; follow it over the
+/// fields when a card shows such an answer's `details`.
 fn mask_value(name: Option<&str>, value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -164,7 +174,26 @@ fn mask_value(name: Option<&str>, value: &mut Value) {
             });
             *map = fields.collect();
         }
-        Value::Array(items) => items.iter_mut().for_each(|item| mask_value(None, item)),
+        Value::Array(items) => {
+            let [begin, end] = &*KEY_EDGES;
+            let mut in_key = false;
+            for item in items {
+                match item {
+                    Value::String(line) if in_key => {
+                        in_key = !end.is_match(line);
+                        *line = MASK.to_string();
+                    }
+                    Value::String(line) => {
+                        in_key = begin
+                            .find_iter(line)
+                            .last()
+                            .is_some_and(|open| !end.is_match(&line[open.end()..]));
+                        *line = masked(line).into_owned();
+                    }
+                    other => mask_value(None, other),
+                }
+            }
+        }
         Value::String(_) | Value::Number(_)
             if name.is_some_and(|name| names_a_secret(name, value)) =>
         {
@@ -354,5 +383,22 @@ mod tests {
         let mut details = plain.clone();
         mask_value(None, &mut details);
         assert_eq!(details, plain);
+
+        // Put together here, so that the file holds no line that reads as a key.
+        let edge = |edge: &str, kind: &str| format!("-----{edge} {kind}PRIVATE KEY-----");
+        let mut lines = json!({ "lines": [
+            "a",
+            edge("BEGIN", ""),
+            "MIIabc123",
+            edge("END", ""),
+            "b",
+            edge("BEGIN", "RSA "),
+            "MIIEow",
+        ] });
+        mask_value(None, &mut lines);
+        assert_eq!(
+            lines,
+            json!({ "lines": ["a", MASK, MASK, MASK, "b", MASK, MASK] })
+        );
     }
 }
