@@ -7,7 +7,7 @@
 //! capability-secret, and routing must not depend on reading it.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -292,7 +292,7 @@ impl Manager {
         if let Some(file) = &self.compose_file {
             let declared = std::fs::read_to_string(file)
                 .map_err(|e| e.to_string())
-                .and_then(|yaml| declares_worker(&yaml, namespace));
+                .and_then(|yaml| declares_worker(&yaml, file, namespace));
             match declared {
                 Ok(false) => {}
                 Ok(true) => {
@@ -808,17 +808,38 @@ const HANDLER_CHECK: &str = r#"if not callable(globals().get("handler")):
         "taking one argument. Found: " + repr(globals().get("handler"))
     )"#;
 
-/// Whether a compose file declares a worker called `name`: a container, or the
-/// package or folder one runs (`package://host/name@version`, `path://../name`).
-fn declares_worker(compose: &str, name: &str) -> Result<bool, String> {
+/// Whether the compose file `file` declares a worker called `name`: a container,
+/// or the package or folder one runs (`package://host/name@version`,
+/// `path://../name`). A `${VAR}` in it is not expanded.
+fn declares_worker(compose: &str, file: &Path, name: &str) -> Result<bool, String> {
     use serde_yaml_ng::Value;
     let compose = serde_yaml_ng::from_str::<Value>(compose).map_err(|e| e.to_string())?;
     let containers = compose.get("containers").and_then(Value::as_mapping);
     Ok(containers.into_iter().flatten().any(|(key, container)| {
         let worker = container.get("worker").and_then(Value::as_str);
-        let last = worker.and_then(|worker| worker.trim_end_matches('/').rsplit('/').next());
-        key.as_str() == Some(name) || last.and_then(|last| last.split('@').next()) == Some(name)
+        let runs = worker.and_then(|worker| match worker.strip_prefix("path://") {
+            Some(path) => folder_name(&file.parent()?.join(path)),
+            None => Some(worker.trim_end_matches('/').rsplit('/').next()?.to_string()),
+        });
+        let runs = runs.as_deref().and_then(|runs| runs.split('@').next());
+        key.as_str() == Some(name) || runs == Some(name)
     }))
+}
+
+/// The name of the folder a path leads to, also when it ends in `.` or `..`.
+/// By the path alone: no link in it is followed.
+fn folder_name(path: &Path) -> Option<String> {
+    let mut parts = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(name) => parts.push(name),
+            Component::ParentDir => {
+                parts.pop();
+            }
+            _ => {}
+        }
+    }
+    Some(parts.pop()?.to_str()?.to_string())
 }
 
 fn normalize_namespace(ns: &str) -> String {
@@ -1451,11 +1472,17 @@ mod router_tests {
     #[tokio::test]
     async fn a_worker_of_the_compose_file_keeps_its_name() {
         let (mut m, bus) = manager_and_bus();
-        let file = std::env::temp_dir().join(format!("code-runner-{}.yaml", std::process::id()));
+        let root = std::env::temp_dir().join(format!("code-runner-{}", std::process::id()));
+        let project = root.join("shop/orders");
+        std::fs::create_dir_all(&project).unwrap();
+        let file = project.join("worker-compose.yaml");
         std::fs::write(
             &file,
             "containers:\n  billing:\n    worker: path://../services/bills/\n  \
-             mail:\n    worker: package://example.com/mailer@^1.2\n  bare:\n",
+             mail:\n    worker: package://example.com/mailer@^1.2\n  bare:\n  \
+             here:\n    worker: path://.\n  above:\n    worker: path://..\n  \
+             inside:\n    worker: path://./stock/\n  \
+             elsewhere:\n    worker: path:///srv/ledger\n",
         )
         .unwrap();
         Arc::get_mut(&mut m).unwrap().compose_file = Some(file.clone());
@@ -1466,6 +1493,10 @@ mod router_tests {
             "mail::x",
             "mailer::send",
             "bare::x",
+            "orders::x",
+            "shop::x",
+            "stock::x",
+            "ledger::x",
         ] {
             for (lang, source) in [
                 (Lang::Node, "export function handler() { return 1 }"),
@@ -1503,6 +1534,7 @@ mod router_tests {
             assert!(err.to_string().contains(&path), "{err}");
         }
         assert_eq!(bus.ids(), ["my-app::charge"]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Both languages must deliver the wire's formats to the bus

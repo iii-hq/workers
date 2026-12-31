@@ -6,9 +6,10 @@ namespace, whether that worker is connected or not. code-runner tells by a list,
 runs on every pull request and fails when a worker is added, or registers under
 a new namespace, that the list doesn't have.
 
-It reads ids that are written out. A namespace that a worker makes up as it runs,
-such as acp-client's `acp-<agent>`, is not found here: how it starts goes into
-`WORKER_PREFIXES`, in the same file, by hand.
+It reads ids that are written out in a constant or directly in a register call,
+not in a list or in the call of a helper that registers. A namespace that a worker
+makes up as it runs, such as acp-client's `acp-<agent>`, is not found here: how it
+starts goes into `WORKER_PREFIXES`, in the same file, by hand.
 """
 from __future__ import annotations
 
@@ -17,13 +18,19 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 LIST = "crates/node-core/src/worker_namespaces.rs"
 
-# A function id in a constant, or in the call that registers it.
+# A function id in a constant of Rust, TypeScript, JavaScript or Go (there also
+# a line of a `const (` block, which a tab starts), or in the call that registers
+# it, where Go's first argument is the client.
 FUNCTION_ID = re.compile(
-    r"(?:const \w+: &str\s*=|(?i:register_?function\w*)(?:<[^>]*>)?\()"
-    r"\s*['\"`]([a-z0-9][a-z0-9._-]*)::[a-z]"
+    r"(?:(?:const |^\t)\w+(?:: &str|:? string)?\s*="
+    r"|(?i:register_?function\w*)(?:<[^>]*>)?\((?:\s*[\w.]+,)?)"
+    r"\s*['\"`]([a-z0-9][a-z0-9._-]*)::[a-z]",
+    re.M,
 )
 # Files that only tests and examples use.
 NOT_SHIPPED = re.compile(
@@ -37,6 +44,7 @@ NOT_WORKERS: dict[str, str] = {
     "agent": "steps of another harness's agent, as acp-client writes them in a transcript",
     "bench": "sandbox-libkrun's load test",
     "generated-a2ui": "the worker a2ui writes for a person who exports a surface",
+    "my-worker": "the worker of the project template that ide's own tests read",
     "test": "the harness's own tests",
 }
 
@@ -64,6 +72,24 @@ def namespaces() -> dict[str, str]:
         for namespace in FUNCTION_ID.findall(shipped):
             found.setdefault(namespace, rel)
     return found
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'const FN: &str = "orders::list";',
+        'pub const FN: &str =\n    "orders::list";',
+        "export const FN = 'orders::list'",
+        "const FN: string =\n  'orders::list' as const",
+        'const listFn = "orders::list"',
+        'const listFn string = "orders::list"',
+        'const (\n\tlistFn   = "orders::list"\n)',
+        "iii.registerFunction<In, Out>(\n  'orders::list', list)",
+        'iii.RegisterFunctionTyped(client, "orders::list", list)',
+    ],
+)
+def test_an_id_is_found_in_each_form_the_workers_write_it(source: str) -> None:
+    assert FUNCTION_ID.findall(source) == ["orders"]
 
 
 def test_code_runner_knows_every_worker_namespace() -> None:
