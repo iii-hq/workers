@@ -1,7 +1,8 @@
 //! Which functions a widget may have in its lists, and which of them run
 //! without a touch. The rules of its conversation come after these.
 
-use iii_read_functions::{READ, TELLS};
+use iii_read_functions::{READ, TELLS, more_in};
+use serde_json::Value;
 
 use crate::others::Function;
 
@@ -61,6 +62,16 @@ pub fn never(function_id: &str, observes: bool) -> Option<String> {
 /// only reads, or its own worker does. The agent's word is not asked.
 pub fn only_reads(function_id: &str, known: Option<&Function>) -> bool {
     READ.contains(&function_id) || known.is_some_and(|known| known.read_only)
+}
+
+/// The name in `given` that makes more of a function than reading it, or than hearing
+/// of its calls, by the same two: with it, it runs at a touch, and isn't observed.
+pub fn does_more(function_id: &str, known: Option<&Function>, given: &Value) -> Option<String> {
+    more_in(
+        function_id,
+        known.map_or(&[], |known| &known.more_with),
+        given,
+    )
 }
 
 /// Why no widget observes `function_id`, unless it is known to only tell of what
@@ -136,6 +147,7 @@ mod tests {
             title: Some("List and get".to_string()),
             read_only,
             tells_only: !read_only,
+            ..Function::default()
         };
         assert!(only_reads("state::get", None));
         assert!(only_reads("orders::list", Some(&says(true))));

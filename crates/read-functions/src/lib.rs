@@ -6,7 +6,9 @@
 //! The engine has no word for either, and a function's name proves nothing, so
 //! these are tables of exact ids. What is not here asks. A worker says the same of
 //! a function of its own by registering it with `metadata.read_only: true`
-//! ([`says_it_reads`]) or `metadata.tells_only: true` ([`says_it_tells`]).
+//! ([`says_it_reads`]) or `metadata.tells_only: true` ([`says_it_tells`]), and
+//! names with `metadata.more_with: ["fresh"]` ([`says_more_with`]) what it may be
+//! given that makes it do more than that.
 
 use serde_json::Value;
 
@@ -226,6 +228,18 @@ pub const READ_AND_MORE: &[&str] = &[
     "iii-cloud::version::changes",
 ];
 
+/// What some of [`READ`] may be given that makes more of it than a read. An answer
+/// that was kept is asked for anew, which takes from the calls GitHub gives the
+/// person in an hour.
+const MORE_WITH: &[(&str, &[&str])] = &[
+    ("github::item", &["fresh"]),
+    ("github::pending", &["fresh"]),
+    ("github::pr::artifact", &["fresh"]),
+    ("github::pr::artifacts", &["fresh"]),
+    ("github::pr::files", &["fresh"]),
+    ("github::repo::overview", &["fresh"]),
+];
+
 /// Called when something happened, and observing them does nothing but hear it.
 /// Not here, and so in no widget: what makes something as it is observed (a route,
 /// a trigger on a table, a schedule, a webhook, a place in a queue), what waits for
@@ -265,13 +279,72 @@ pub const TELLS: &[&str] = &[
 /// It is its worker's own word, which binds nobody: whoever trusts it still asks
 /// the rules of the conversation.
 pub fn says_it_reads(metadata: &Value) -> bool {
-    metadata["read_only"] == true
+    metadata["read_only"] == true && names(&metadata["more_with"]).is_some()
 }
 
 /// Whether it says that observing the function does nothing but hear of its calls.
 /// Its worker's own word, as [`says_it_reads`] is.
 pub fn says_it_tells(metadata: &Value) -> bool {
-    metadata["tells_only"] == true
+    metadata["tells_only"] == true && names(&metadata["more_with"]).is_some()
+}
+
+/// `None`: something is named there that can't be read, so nothing is known.
+fn names(more_with: &Value) -> Option<Vec<String>> {
+    let one =
+        |name: &Value| Some(name.as_str()?.to_string()).filter(|name| !plain(name).is_empty());
+    match more_with {
+        Value::Null => Some(Vec::new()),
+        Value::Array(all) => all.iter().map(one).collect(),
+        _ => None,
+    }
+}
+
+/// What the function's own worker names as making more of it than a read.
+pub fn says_more_with(metadata: &Value) -> Vec<String> {
+    names(&metadata["more_with"]).unwrap_or_default()
+}
+
+/// The name in `given` that makes more of `function_id` than a read, by the table
+/// here or by `said`, its worker's ([`says_more_with`]). It is one wherever it
+/// stands in `given` and however it is written, unless it is `false` or `null`:
+/// what a worker takes for a yes is not known here.
+pub fn more_in(function_id: &str, said: &[String], given: &Value) -> Option<String> {
+    let table = MORE_WITH.iter().find(|(id, _)| *id == function_id);
+    let table = table
+        .into_iter()
+        .flat_map(|(_, names)| names.iter().copied());
+    let names: Vec<String> = table
+        .chain(said.iter().map(String::as_str))
+        .map(plain)
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    named(&names, given)
+}
+
+fn named(names: &[String], given: &Value) -> Option<String> {
+    match given {
+        Value::Object(fields) => fields.iter().find_map(|(name, value)| {
+            let no = value.is_null() || *value == false;
+            match names.contains(&plain(name)) && !no {
+                true => Some(name.clone()),
+                false => named(names, value),
+            }
+        }),
+        Value::Array(items) => items.iter().find_map(|item| named(names, item)),
+        // Some workers take an object written as text.
+        Value::String(text) if text.trim_start().starts_with(['{', '[']) => {
+            named(names, &serde_json::from_str(text).ok()?)
+        }
+        _ => None,
+    }
+}
+
+/// A name as every way of writing it: `no_cache`, `noCache`, `NO-CACHE`.
+fn plain(name: &str) -> String {
+    let letters = name.chars().filter(|c| c.is_alphanumeric());
+    letters.flat_map(char::to_lowercase).collect()
 }
 
 #[cfg(test)]
@@ -333,6 +406,65 @@ mod tests {
         ] {
             assert!(!READ.contains(&id), "{id}");
         }
+    }
+
+    #[test]
+    fn what_makes_more_of_a_read_can_not_be_hidden() {
+        let own = says_more_with(&json!({ "read_only": true, "more_with": ["no_cache"] }));
+        for (id, given) in [
+            ("github::pending", json!({ "fresh": true })),
+            ("github::pending", json!({ "fresh": "true" })),
+            ("github::pending", json!({ "fresh": "false" })),
+            ("github::pending", json!({ "fresh": 1 })),
+            ("github::pending", json!({ "Fresh": true })),
+            ("github::pending", json!({ "FRESH ": true })),
+            ("github::pending", json!({ "options": { "fresh": true } })),
+            (
+                "github::pending",
+                json!({ "all": [{ "a": [{ "fresh": true }] }] }),
+            ),
+            ("github::pending", json!([{ "fresh": true }])),
+            ("github::pending", json!("{\"fresh\": true}")),
+            (
+                "github::pending",
+                json!({ "options": " {\"fresh\": true}" }),
+            ),
+            ("github::pending", json!({ "fresh": { "fresh": false } })),
+            ("orders::list", json!({ "noCache": true })),
+            ("orders::list", json!({ "no-cache": {} })),
+        ] {
+            assert!(more_in(id, &own, &given).is_some(), "{id} {given}");
+        }
+        for (id, given) in [
+            ("github::pending", json!({ "repo": "acme/shop" })),
+            ("github::pending", json!({ "fresh": false })),
+            ("github::pending", json!({ "fresh": null })),
+            ("github::pending", json!({ "state": "fresh" })),
+            ("github::search::issues", json!({ "query": "{fresh" })),
+            ("orders::list", json!({ "fresh": true })),
+            ("orders::list", json!(null)),
+        ] {
+            assert_eq!(more_in(id, &own, &given), None, "{id} {given}");
+        }
+        assert!(MORE_WITH.iter().all(|(id, _)| READ.contains(id)));
+    }
+
+    /// A worker that says it in a way that can't be read said that there is
+    /// something, and not what.
+    #[test]
+    fn a_word_that_can_not_be_read_makes_it_no_read() {
+        for more_with in [
+            json!("fresh"),
+            json!(true),
+            json!([1]),
+            json!([""]),
+            json!({}),
+        ] {
+            let said = json!({ "read_only": true, "tells_only": true, "more_with": more_with });
+            assert!(!says_it_reads(&said) && !says_it_tells(&said), "{said}");
+        }
+        let said = json!({ "read_only": true, "tells_only": true, "more_with": [] });
+        assert!(says_it_reads(&said) && says_it_tells(&said));
     }
 
     #[test]

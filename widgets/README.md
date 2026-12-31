@@ -99,6 +99,18 @@ query that takes any SQL has one, and so has a list that marks what it lists as
 read. The functions of iii's own workers that only read are in
 `crates/read-functions`, and everything else needs the finger.
 
+A read that does more when it is asked to names what it is asked with:
+
+```rust
+RegisterFunction::new_async(pending)
+    .metadata(json!({ "read_only": true, "more_with": ["fresh"] }))
+```
+
+Given that, it needs the finger as well: a widget would ask for it anew once a
+second, and what that takes (calls that GitHub counts, a model that is paid for) is
+the person's. It is found wherever it stands in what the function is given, however it
+is written, with any value but `false` and `null`.
+
 An event function says `"tells_only": true` when observing it does nothing but
 hear of its calls:
 
@@ -112,7 +124,8 @@ Don't say it when observing makes something (`http::on-request` makes a route,
 `queue::on-message` takes a place in a queue, `database::on-row-changed` puts a
 trigger on a table) or when an event waits for what its observers answer. A widget
 that observes one that nobody says this of is refused as it is written. Those of
-iii's own workers that only tell are in the same table.
+iii's own workers that only tell are in the same table. `more_with` counts here too:
+with one of its names in `args`, the function isn't observed.
 
 ## Functions
 

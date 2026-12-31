@@ -28,7 +28,7 @@ use tokio::sync::mpsc;
 
 use crate::broker::{No, codes, not_put_away};
 use crate::functions::{About, Spec};
-use crate::lists::{never, not_told};
+use crate::lists::{does_more, never, not_told};
 use crate::shelf::Widget;
 use crate::worker::Worker;
 
@@ -202,7 +202,15 @@ impl Feeds {
         let ids = std::slice::from_ref(id);
         let why = match never(id, true) {
             Some(why) => Some(why),
-            None => not_told(id, others.functions(ids).await.map_err(away)?.get(id)),
+            None => {
+                let known = others.functions(ids).await.map_err(away)?;
+                let more = args
+                    .args
+                    .as_ref()
+                    .and_then(|given| does_more(id, known.get(id), given));
+                let more = more.map(|name| format!("with `{name}` it does more than tell"));
+                not_told(id, known.get(id)).or(more)
+            }
         };
         if let Some(why) = why {
             return Err(no("not_allowed", format!("'{id}' was refused: {why}.")));

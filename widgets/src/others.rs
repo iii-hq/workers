@@ -110,6 +110,8 @@ pub struct Function {
     pub read_only: bool,
     /// Its worker says that observing it does nothing but hear of its calls.
     pub tells_only: bool,
+    /// What its worker says makes more of either.
+    pub more_with: Vec<String>,
 }
 
 /// A conversation.
@@ -301,6 +303,7 @@ impl Others for Engine {
                 title: text(&row["metadata"]["title"]),
                 read_only: iii_read_functions::says_it_reads(&row["metadata"]),
                 tells_only: iii_read_functions::says_it_tells(&row["metadata"]),
+                more_with: iii_read_functions::says_more_with(&row["metadata"]),
             };
             // One that says neither may be about to: an agent that was refused for it
             // registers its function again.

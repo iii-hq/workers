@@ -65,9 +65,22 @@ impl Fake {
             tells_only: true,
             ..Function::default()
         };
-        let functions = functions
-            .into_iter()
-            .chain([("orders::on-new".to_string(), tells)]);
+        // Each reads, or tells, unless it is given this.
+        let more_with = vec!["no_cache".to_string()];
+        let [reads, tells_more] = [true, false].map(|read_only| Function {
+            read_only,
+            tells_only: !read_only,
+            more_with: more_with.clone(),
+            ..Function::default()
+        });
+        let functions = functions.into_iter().chain(
+            [
+                ("orders::on-new", tells),
+                ("orders::list", reads),
+                ("orders::on-each", tells_more),
+            ]
+            .map(|(id, function)| (id.to_string(), function)),
+        );
         Arc::new(Self {
             said: Mutex::new(Said {
                 talks: Some(HashMap::from([(TALK.to_string(), talk)])),

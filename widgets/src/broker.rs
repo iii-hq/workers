@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
-use crate::lists::{never, only_reads};
+use crate::lists::{does_more, never, only_reads};
 use crate::others::{Called, Made, Others, Outcome};
 use crate::shelf::Widget;
 
@@ -251,11 +251,16 @@ impl Broker {
             may_ask: asked.tap.is_some(),
             yes: asked.yes,
         };
-        match (only_reads(function_id, known), asked.tap) {
+        let more = does_more(function_id, known, &made.arguments);
+        match (only_reads(function_id, known) && more.is_none(), asked.tap) {
             (true, _) => self.read(&asked.pass, &made).await,
             (false, None) => {
+                let what = match more {
+                    Some(name) => format!("does more than read with `{name}`"),
+                    None => "may change something".to_string(),
+                };
                 let why = format!(
-                    "'{function_id}' may change something, so it runs only when the person touches the widget: call it from onPress."
+                    "'{function_id}' {what}, so it runs only when the person touches the widget: call it from onPress."
                 );
                 no(codes::NEEDS_A_TAP, why).into()
             }

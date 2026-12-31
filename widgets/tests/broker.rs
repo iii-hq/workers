@@ -82,6 +82,47 @@ async fn it_reads_by_itself_and_changes_at_a_touch() {
     assert!(!made[0].may_ask && made[1].may_ask);
 }
 
+/// By the table (GitHub's `fresh` takes from what the person may ask in an hour) and
+/// by the word of the function's own worker.
+#[tokio::test]
+async fn a_read_that_is_given_more_to_do_needs_a_touch() {
+    const LIST: &str = "orders::list";
+    const PENDING: &str = "github::pending";
+    let screen = screen(&[LIST, PENDING]).await;
+    let asked = |id: &str, payload: Value, tap| Asked {
+        payload,
+        ..screen.asked(id, tap)
+    };
+    let worker = &screen.bench.worker;
+    for (id, given) in [
+        (PENDING, json!({ "fresh": true })),
+        (PENDING, json!({ "fresh": "true" })),
+        (PENDING, json!({ "Fresh": true })),
+        (PENDING, json!({ "options": [{ "fresh": true }] })),
+        (LIST, json!({ "noCache": 1 })),
+    ] {
+        let called = call(worker, asked(id, given.clone(), None)).await;
+        refused(&called, "needs_a_tap");
+        let why = called.message.unwrap();
+        assert!(why.contains(id) && why.contains("does more"), "{why}");
+        assert_eq!(screen.made(), 0, "{given}");
+    }
+    for (id, given) in [
+        (PENDING, json!({ "fresh": false })),
+        (LIST, json!({ "fresh": true })),
+    ] {
+        let called = call(worker, asked(id, given, None)).await;
+        assert_eq!(called.outcome, Outcome::Done);
+    }
+    let called = call(
+        worker,
+        asked(PENDING, json!({ "fresh": true }), Some("tap-1")),
+    )
+    .await;
+    assert_eq!(called.outcome, Outcome::Done);
+    assert!(screen.bench.fake.made()[2].may_ask);
+}
+
 #[tokio::test]
 async fn it_reaches_only_what_is_in_its_list() {
     let screen = screen(&[READS]).await;

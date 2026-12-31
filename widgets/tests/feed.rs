@@ -168,6 +168,22 @@ async fn what_is_so_no_longer_is_not_observed() {
     );
 }
 
+/// Nobody touches anything for an observer.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_makes_more_of_an_event_function_is_not_observed() {
+    for (args, code) in [
+        (json!({ "album": "Lisbon" }), Value::Null),
+        (
+            json!({ "options": { "NO-CACHE": true } }),
+            json!("not_allowed"),
+        ),
+    ] {
+        let more = json!({ "args": args });
+        let drawn = observed_by_the_app("orders::on-each", more, |_| {}).await;
+        assert_eq!(drawn.answered().await, code);
+    }
+}
+
 /// Without a touch and unasked, a route, a trigger on a table and a place in a
 /// queue's group would be made as the widget is drawn.
 #[tokio::test]
