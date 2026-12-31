@@ -527,6 +527,19 @@ export interface TeamEmoji {
   can_remove: boolean
 }
 
+/** Those that everybody has, as a picker groups them. */
+export interface EmojiGroup {
+  /** "Smileys", "People". */
+  name: string
+  emoji: {
+    emoji: string
+    /** What stands between the colons, the usual name first: `thumbsup` for `:thumbsup:`. */
+    names: string[]
+    /** What it is: "thumbs up". */
+    label: string
+  }[]
+}
+
 /** What can be typed after a `/`. */
 export interface Command {
   name: string

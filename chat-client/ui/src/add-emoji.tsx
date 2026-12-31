@@ -4,7 +4,7 @@ import { Button, Input } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
 import { useEffect, useRef, useState } from 'react'
 import { useTeamEmoji } from './custom'
-import { emojiName } from './emoji'
+import { asEmojiName, emojiName } from './emoji'
 import { Field, Foot, FormDialog, useSubmit } from './form'
 import { say } from './say'
 import { useScreen } from './screen'
@@ -162,9 +162,7 @@ export function AddEmoji({ onClose }: { onClose: () => void }) {
             autoComplete="off"
             id={id}
             maxLength={40}
-            onChange={(value: string) =>
-              setTyped(value.toLowerCase().replace(/[:\s]+/g, (all) => (all.includes(':') ? '' : '_')))
-            }
+            onChange={(value: string) => setTyped(asEmojiName(value))}
             ref={field}
             spellCheck={false}
             value={name}

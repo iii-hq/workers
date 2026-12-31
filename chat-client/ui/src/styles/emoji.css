@@ -12,6 +12,28 @@
   max-height: 232px;
   overflow-y: auto;
 }
+[data-iii-ui="chat-client"] .tc-emoji__all {
+  height: 232px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+[data-iii-ui="chat-client"] .tc-emoji__all > div {
+  position: relative;
+}
+[data-iii-ui="chat-client"] .tc-emoji__row {
+  position: absolute;
+  inset-inline: 0;
+  display: flex;
+}
+[data-iii-ui="chat-client"] .tc-emoji__row h3 {
+  align-self: end;
+  margin: 0;
+  padding: 0 8px 4px;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-medium);
+  line-height: 16px;
+}
 [data-iii-ui="chat-client"] .tc-emoji__one {
   height: 36px;
   padding: 0;
@@ -28,6 +50,30 @@
 [data-iii-ui="chat-client"] .tc-emoji__own {
   position: relative;
   display: grid;
+}
+[data-iii-ui="chat-client"] .tc-emoji__off {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--color-card-edge);
+  border-radius: var(--radius-full);
+  background: var(--color-panel-raised);
+  color: var(--color-ink);
+  opacity: 0;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-emoji__own:hover .tc-emoji__off,
+[data-iii-ui="chat-client"] .tc-emoji__own:focus-within .tc-emoji__off {
+  opacity: 1;
+}
+[data-iii-ui="chat-client"] .tc-emoji__off:hover {
+  background: var(--color-alert-muted);
+  color: var(--color-alert-strong);
 }
 /* Where the menu of the one under it opens. */
 [data-iii-ui="chat-client"] .tc-emoji__menu {
@@ -95,5 +141,11 @@
   }
   [data-iii-ui="chat-client"] .tc-emoji__one {
     height: 44px;
+  }
+  /* Nothing hovers here. */
+  [data-iii-ui="chat-client"] .tc-emoji__off {
+    width: 20px;
+    height: 20px;
+    opacity: 1;
   }
 }

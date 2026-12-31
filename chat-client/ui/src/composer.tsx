@@ -12,6 +12,7 @@ import { Custom, useTeamEmoji } from './custom'
 import { addFile, type Draft, getDraft, placeDraft, saveDraft, sendDraft, setDraft, useDraft } from './drafts'
 import { emojiNamed, withEmoji } from './emoji'
 import { EmojiPicker } from './emoji-picker'
+import { useEmoji } from './every-emoji'
 import { FileGlyph } from './files'
 import { format, type Mark, markOfKey, marksAt, newLine, type Written, withoutEmpty } from './format'
 import { FormatRow, useFormatting } from './format-row'
@@ -157,7 +158,7 @@ export function Composer({
         conversation: conversation.id,
         ...(thread ? { thread } : {}),
         // Typed, it is an emoji already; pasted it is still its name.
-        text: withEmoji(text.trim(), emoji),
+        text: withEmoji(text.trim(), emoji, known),
         ...model.clock,
         id: uuid(),
       })
@@ -212,14 +213,15 @@ export function Composer({
   /* people, channels, emoji and commands while they are written */
 
   const word = editing && text.startsWith('/') ? null : wordAt(text, caret)
+  const known = useEmoji(model, word?.mark === ':')
   const choices = useMemo(
     () =>
       choicesFor(
-        { conversation, people, conversations, emoji, commands, presence: status.can.people },
+        { conversation, people, conversations, emoji, known, commands, presence: status.can.people },
         word ? text : '',
         caret,
       ),
-    [conversation, people, conversations, emoji, commands, status.can.people, word === null, text, caret],
+    [conversation, people, conversations, emoji, known, commands, status.can.people, word === null, text, caret],
   )
   const open = !!word && choices.length > 0 && hidden !== `${word.start}${word.mark}`
   const at = Math.min(chosen, choices.length - 1)
@@ -380,9 +382,9 @@ export function Composer({
             enterKeyHint={touch ? 'enter' : 'send'}
             onChange={(e) => {
               const { value, selectionStart: at } = e.target
-              const name = /(?:^|[\s(]):([\p{L}\p{N}_+-]{2,}):$/u.exec(value.slice(0, at))?.[1]
+              const name = /(?:^|[\s(]):([\p{L}\p{N}_+-]+):$/u.exec(value.slice(0, at))?.[1]
               const ours = emoji.some((e) => e.name === name)
-              const letter = name && !ours && value.length > text.length ? emojiNamed(name) : undefined
+              const letter = name && !ours && value.length > text.length ? emojiNamed(name, known) : undefined
               if (name && letter) {
                 const from = at - name.length - 2
                 place(`${value.slice(0, from)}${letter}${value.slice(at)}`, from + letter.length)

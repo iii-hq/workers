@@ -8,13 +8,16 @@ import {
   PopoverContent,
   PopoverTrigger,
   SearchField,
+  useConfirm,
 } from '@iii-dev/console-ui'
-import { Plus, Trash2 } from '@iii-workers/icons'
-import { type ReactElement, useMemo, useState } from 'react'
+import { Plus, Trash2, X } from '@iii-workers/icons'
+import { type ReactElement, useMemo, useRef, useState } from 'react'
 import { AddEmoji } from './add-emoji'
 import type { TeamEmoji } from './api'
 import { Custom, useTeamEmoji } from './custom'
-import { findEmoji, findTeamEmoji, QUICK } from './emoji'
+import { findEmoji, findTeamEmoji } from './emoji'
+import { EmojiGrid, type EmojiGridHandle } from './emoji-grid'
+import { useEmoji } from './every-emoji'
 import { PanelTabs } from './panels/panel'
 import { useScreen } from './screen'
 
@@ -45,7 +48,13 @@ export function EmojiPicker({
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState<'emoji' | 'team'>('emoji')
   const [adding, setAdding] = useState(false)
-  const found = useMemo(() => findEmoji(query), [query])
+  const known = useEmoji(model, open)
+  const { confirm, dialog } = useConfirm()
+  const opener = useRef<HTMLButtonElement>(null)
+  const field = useRef<HTMLDivElement>(null)
+  const grid = useRef<EmojiGridHandle>(null)
+  const found = useMemo(() => findEmoji(query, known), [query, known])
+  const groups = useMemo(() => (query.trim() ? [{ name: '', emoji: found }] : known.groups), [query, found, known])
   const ours = useMemo(() => findTeamEmoji(team, query), [team, query])
   // What the team has is shown also when its server takes no new ones any more.
   const hasTeam = status.can.emoji || team.length > 0
@@ -61,49 +70,58 @@ export function EmojiPicker({
     onPick(emoji)
     setOpen(false)
   }
+  /** Once a dialog that the picker opened is gone, the keyboard goes on where the picker was opened. */
+  const goBack = () => setTimeout(() => opener.current?.focus())
+  const remove = async (emoji: TeamEmoji) => {
+    setOpen(false)
+    const yes = await confirm({
+      title: `Remove :${emoji.name}: for everyone?`,
+      description: 'Messages that use it show its name.',
+      confirmLabel: 'Remove',
+      tone: 'danger',
+    })
+    if (yes) await act(() => model.call('emoji::remove', { name: emoji.name }))
+    goBack()
+  }
   return (
     <>
       <Popover onOpenChange={setOpen} open={open}>
-        <PopoverTrigger render={trigger} />
+        <PopoverTrigger ref={opener} render={trigger} />
         <PopoverContent align={align} className="tc-emoji" side="top">
           {hasTeam ? <PanelTabs onChange={setTab} tabs={TABS} value={tab} /> : null}
-          <SearchField
-            aria-label="Search emoji"
-            autoFocus
-            onChange={setQuery}
-            onKeyDown={(e) => {
-              const first = ours[0] ? `:${ours[0].name}:` : found[0]?.emoji
-              if (e.key === 'Enter' && query && first) {
-                e.preventDefault()
-                pick(first)
-              }
-            }}
-            placeholder="Search emoji"
-            value={query}
-          />
+          <div ref={field}>
+            <SearchField
+              aria-label="Search emoji"
+              autoFocus
+              onChange={setQuery}
+              onKeyDown={(e) => {
+                const first = ours[0] ? `:${ours[0].name}:` : found[0]?.emoji
+                if (e.key === 'Enter' && query && first) {
+                  e.preventDefault()
+                  pick(first)
+                } else if (e.key === 'ArrowDown' && showsOthers) {
+                  e.preventDefault()
+                  grid.current?.enter()
+                }
+              }}
+              placeholder="Search emoji"
+              value={query}
+            />
+          </div>
           {showsTeam && ours.length > 0 ? (
             <div className="tc-emoji__grid">
               {ours.map((emoji) => (
-                <TeamChoice
-                  emoji={emoji}
-                  key={emoji.name}
-                  onPick={pick}
-                  onRemove={() => void act(() => model.call('emoji::remove', { name: emoji.name }))}
-                />
+                <TeamChoice emoji={emoji} key={emoji.name} onPick={pick} onRemove={() => void remove(emoji)} />
               ))}
             </div>
           ) : null}
           {showsOthers ? (
-            <div className="tc-emoji__grid">
-              {query
-                ? null
-                : QUICK.map((emoji) => <Choice emoji={emoji} key={`quick-${emoji}`} onPick={pick} words={emoji} />)}
-              {found.map((e) =>
-                !query && QUICK.includes(e.emoji) ? null : (
-                  <Choice emoji={e.emoji} key={e.emoji} onPick={pick} words={e.words} />
-                ),
-              )}
-            </div>
+            <EmojiGrid
+              groups={groups}
+              onLeave={() => field.current?.querySelector('input')?.focus()}
+              onPick={pick}
+              ref={grid}
+            />
           ) : null}
           {query && !showsTeam && !showsOthers ? <p className="tc-emoji__none">No emoji for “{query}”</p> : null}
           {showsTeam && ours.length === 0 ? (
@@ -126,20 +144,20 @@ export function EmojiPicker({
           ) : null}
         </PopoverContent>
       </Popover>
-      {adding ? <AddEmoji onClose={() => setAdding(false)} /> : null}
+      {dialog}
+      {adding ? (
+        <AddEmoji
+          onClose={() => {
+            setAdding(false)
+            goBack()
+          }}
+        />
+      ) : null}
     </>
   )
 }
 
-function Choice({ emoji, words, onPick }: { emoji: string; words: string; onPick: (emoji: string) => void }) {
-  return (
-    <button aria-label={words} className="tc-emoji__one" onClick={() => onPick(emoji)} title={words} type="button">
-      {emoji}
-    </button>
-  )
-}
-
-/** One of the team's. The right button, or its key, offers to take away what this person may. */
+/** One of the team's. What this person may take away has a button for it, and a menu under the right button of the mouse. */
 function TeamChoice({
   emoji,
   onPick,
@@ -172,6 +190,15 @@ function TeamChoice({
   return (
     <span className="tc-emoji__own">
       {one}
+      <button
+        aria-label={`Remove ${name}`}
+        className="tc-emoji__off"
+        onClick={onRemove}
+        title={`Remove ${name}`}
+        type="button"
+      >
+        <X size={16} />
+      </button>
       <DropdownMenu onOpenChange={setMenu} open={menu}>
         <DropdownMenuTrigger aria-hidden className="tc-emoji__menu" tabIndex={-1} />
         <DropdownMenuContent align="start" className="tc-menu--sub">
