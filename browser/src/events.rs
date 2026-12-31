@@ -127,7 +127,7 @@ impl EventKind {
             }
             EventKind::SessionUpdated => {
                 "A browser tab woke up (page open again), went to sleep (page closed, tab kept), \
-                 or its page's title changed. Returns the SessionUpdatedEvent it is called with. \
+                 its page's title changed, or somebody else has the page now (`holder`). Returns the SessionUpdatedEvent it is called with. \
                  No args; filter on input.session_id. Private: only the browser worker calls it."
             }
             EventKind::Navigated => {
@@ -151,13 +151,13 @@ impl EventKind {
                  worker calls it."
             }
             EventKind::HandoffRequested => {
-                "A tab is paused waiting for a human to complete a step (CAPTCHA, 2FA, payment). \
+                "An agent asked a human for a step on a tab's page (CAPTCHA, 2FA, payment). \
                  Returns the HandoffRequestedEvent it is called with. No args; filter on \
                  input.session_id. Private: only the browser worker calls it."
             }
             EventKind::HandoffResolved => {
-                "A paused handoff finished (confirmed in page, by call, timed out, or \
-                 cancelled). Returns the HandoffResolvedEvent it is called with. No args; filter \
+                "What an agent asked a human for is over (confirmed in page or by call, no longer \
+                 waited for, or cancelled). Returns the HandoffResolvedEvent it is called with. No args; filter \
                  on input.session_id. Private: only the browser worker calls it."
             }
             EventKind::DownloadChanged => {
@@ -338,6 +338,10 @@ pub struct SessionStartedEvent {
     /// the new one, unless the page opened it on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<crate::field::By>,
+    /// The conversation the tab was opened for, if any: see
+    /// `browser::sessions::list`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
     pub timestamp: i64,
 }
 
@@ -352,10 +356,11 @@ pub struct SessionStoppedEvent {
 }
 
 /// `browser::on-session-updated` — a tab woke up (`active: true`, its page is
-/// open again), went to sleep (`active: false`, page closed, tab kept), or
-/// its live page's title changed (`active: true`; reported by an in-page
-/// title watcher the page cannot see). The tab strip re-reads
-/// `browser::sessions::list` on this; URL moves arrive as
+/// open again), went to sleep (`active: false`, page closed, tab kept), its
+/// live page's title changed (`active: true`; reported by an in-page title
+/// watcher the page cannot see), its `holder` did, or how many things are wrong
+/// on it (what goes wrong within a second comes in one event). The tab strip
+/// re-reads `browser::sessions::list` on this; URL moves arrive as
 /// `browser::on-navigated`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionUpdatedEvent {
@@ -363,6 +368,13 @@ pub struct SessionUpdatedEvent {
     pub active: bool,
     pub url: String,
     pub title: String,
+    /// Who has the page now, as in `browser::sessions::list`. Null: nobody.
+    #[serde(default)]
+    pub holder: Option<crate::holder::Holder>,
+    /// Things that went wrong on the page since it was opened, as in
+    /// `browser::sessions::list`.
+    #[serde(default)]
+    pub wrong: u64,
     pub timestamp: i64,
 }
 
@@ -460,25 +472,26 @@ pub struct PickedEvent {
     pub timestamp: i64,
 }
 
-/// `browser::on-handoff-requested` — a session is paused waiting for a human to
-/// complete a step (CAPTCHA, 2FA, payment). The console surfaces this beside
-/// the live viewport; resolve it with `browser::handoff::confirm` (or the
+/// `browser::on-handoff-requested` — an agent asked a human for a step on a
+/// tab's page (CAPTCHA, 2FA, payment). The console surfaces this beside the
+/// live viewport; resolve it with `browser::handoff::confirm` (or the
 /// human clicks the banner in a tab that has its own window). A viewer that
 /// was not there yet reads it from `browser::sessions::list`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct HandoffRequestedEvent {
     pub session_id: String,
     pub handoff_id: String,
-    /// What the human must do before the paused call continues.
+    /// What the human must do.
     pub instructions: String,
     /// The words on the button that confirms.
     pub confirm_label: String,
     pub timestamp: i64,
 }
 
-/// `browser::on-handoff-resolved` — a paused handoff finished, however it
-/// finished. The console clears its banner on this; `via` is `in_page`,
-/// `confirm_call`, `timeout`, or `cancelled`.
+/// `browser::on-handoff-resolved` — what an agent asked a human for is over,
+/// however it ended. The console clears its banner on this; `via` is `in_page`,
+/// `confirm_call`, `timeout` (no call waited for it for ten minutes), or
+/// `cancelled` (the tab closed, or the agent asked for something else).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct HandoffResolvedEvent {
     pub session_id: String,

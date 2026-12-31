@@ -310,6 +310,10 @@ pub struct FullState {
     pub left: Vec<Signed>,
     /// The person's shared secrets, sealed to the calling machine.
     pub boxes: Vec<PersonBox>,
+    /// Only for a machine that waits to be let in, which gets the open channels alone: how many private conversations
+    /// of this person there are besides.
+    #[serde(default)]
+    pub locked: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
