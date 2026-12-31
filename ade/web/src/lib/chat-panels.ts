@@ -232,7 +232,8 @@ export function chatPanelIds(all: ChatPanels): string[] {
 }
 
 /** Pages that belong to a chat but may come from a worker released before it
-    could say so. */
+    could say so (`CHAT_PAGES` in the ADE worker). Both lists can go once the
+    ADE no longer runs beside a `browser` or an `ide` without `belongsTo`. */
 const CHAT_PAGES_BEFORE_BELONGS_TO = new Set(['browser', 'ide'])
 
 /** Whether `screen` is every chat's: the console's own pages, and every
