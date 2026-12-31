@@ -463,6 +463,58 @@ describe('a menu that was closed', () => {
     expect(rows()).toEqual(['review'])
   })
 
+  it.each([
+    ['Escape', () => press('Escape'), 'see /rev'],
+    ['a paste', () => paste(' /rev'), 'see'],
+  ])('stays closed by %s when the caret is back', async (_, close, text) => {
+    await open(text)
+    await close()
+    const end = editor().state.selection.from
+    for (const at of [1, end]) {
+      await act(async () => void editor().commands.setTextSelection(at))
+    }
+    await settle()
+    expect(rows()).toEqual([])
+    await press('Enter')
+    expect(onSubmit.mock.lastCall?.[0].text).toBe('see /rev')
+  })
+
+  it('stays closed when what was typed behind it is deleted', async () => {
+    await open('see /rev')
+    await press('Escape')
+    await type(' x')
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        const { view } = editor()
+        const { from } = view.state.selection
+        view.dispatch(view.state.tr.delete(from - 1, from))
+      })
+    }
+    await settle()
+    expect(words()).toBe('see /rev')
+    expect(rows()).toEqual([])
+  })
+
+  it('stays closed after an undo to a line a page has added', async () => {
+    await open('see /rev')
+    await press('Escape')
+    await act(async () => insertIntoComposer('More.', { focus: false }))
+    now += 5_000
+    await type(' x')
+    await history()
+    expect(words()).toBe('see /rev\nMore.')
+    expect(rows()).toEqual([])
+  })
+
+  it('is still open when the caret is back in one that was typed', async () => {
+    await open('see /rev')
+    for (const at of [1, editor().state.selection.from]) {
+      await act(async () => void editor().commands.setTextSelection(at))
+    }
+    await settle()
+    expect(rows()).toEqual(['review'])
+  })
+
   it('stays closed when its line goes back by an undo', async () => {
     await render(undefined, undefined, { initialText: '- a\n  - b\n- /rev' })
     await type('i')

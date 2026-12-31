@@ -7,6 +7,12 @@ import { caretShift, isDraftLoad, isWrittenElsewhere } from './draft'
 import { isPasted } from './paste'
 import { atCaret, type ComposerTrigger, findTrigger } from './trigger'
 
+/** Whether it put something in that the draft had not. */
+function isTyped(tr: Transaction): boolean {
+  if (!tr.docChanged || isHistoryTransaction(tr)) return false
+  return tr.doc.content.size >= tr.before.content.size
+}
+
 /**
  * The half-typed sign at the caret, followed through every edit and caret
  * move; null while no menu belongs there.
@@ -34,19 +40,16 @@ export function useComposerTrigger(
   const trigger = caught?.kind === 'mention' && !at.trigger ? null : caught
   /** Where the signs stand that Escape was pressed on. */
   const dismissed = useRef<number[]>([])
-  /** The drafts in which a sign was closed: an undo or redo can bring one back. */
+  /** The drafts in which a sign was closed, for when the caret or an undo is
+   *  back there. The latest are enough. */
   const closedIn = useRef<Array<{ doc: EditorState['doc']; from: number }>>([])
   const remember = useCallback((doc: EditorState['doc'], signs: number[]) => {
-    const added = signs
-      .filter(
-        (from) =>
-          !closedIn.current.some(
-            (known) => known.from === from && known.doc.eq(doc),
-          ),
-      )
-      .map((from) => ({ doc, from }))
-    // The latest are enough: an undo seldom goes back further.
-    closedIn.current = [...closedIn.current, ...added].slice(-100)
+    if (signs.length === 0) return
+    const added = [...new Set(signs)].map((from) => ({ doc, from }))
+    const older = closedIn.current.filter(
+      (known) => !signs.includes(known.from) || !known.doc.eq(doc),
+    )
+    closedIn.current = [...older, ...added].slice(-100)
   }, [])
   /** Where the signs stand that were followed before this edit. */
   const followed = useRef<Array<number | null>>([])
@@ -133,7 +136,8 @@ export function useComposerTrigger(
       dismissed.current = dismissed.current.filter(
         (from) => from === next?.from || from === searched,
       )
-      if (all.some(isHistoryTransaction)) {
+      // Only what is typed asks anew: not the caret, a deletion or an undo.
+      if (!all.some(isTyped)) {
         for (const known of closedIn.current) {
           const there = known.from === next?.from || known.from === searched
           if (!there || dismissed.current.includes(known.from)) continue
@@ -153,13 +157,13 @@ export function useComposerTrigger(
       const closed = !next || dismissed.current.includes(next.from)
       const shown = editor.isFocused && !closed ? next : null
       followed.current = [shown?.from ?? null, searched]
-      if (all.some((tr) => tr.docChanged)) {
+      if (shown && all.some((tr) => tr.docChanged)) {
         // The same words typed anew are a question of their own.
         closedIn.current = closedIn.current.filter(
-          (known) => known.from !== shown?.from || !known.doc.eq(doc),
+          (known) => known.from !== shown.from || !known.doc.eq(doc),
         )
-        remember(doc, dismissed.current)
       }
+      remember(doc, dismissed.current)
       setTrigger((current) =>
         current?.kind === shown?.kind &&
         current?.query === shown?.query &&
