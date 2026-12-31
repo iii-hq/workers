@@ -511,6 +511,8 @@ pub struct Sess {
     pub inputs: BoundedMap<String, Value>,
     /// The calls a hook refused: they end without having run.
     pub refused: BoundedSet<String>,
+    /// A hook had to agree to its calls, and none had to at the last one.
+    pub hook_missing: bool,
     /// What its client tells Claude Code about it, after the iii note in the
     /// system prompt (chat-harnesses Part 9, H47). Claude Code keeps the
     /// system prompt of the conversation's first request until it compacts
@@ -721,6 +723,7 @@ impl Sess {
             hears_ended: false,
             inputs: BoundedMap::new(500),
             refused: BoundedSet::new(500),
+            hook_missing: false,
             parent: None,
             agent_id: None,
             file: None,

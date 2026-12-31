@@ -137,7 +137,7 @@ async fn a_chat_the_harness_has_not_answered_for_is_refused_while_it_is_away() {
 async fn between_two_calls_the_last_word_of_the_harness_counts() {
     let root = tempfile::tempdir().unwrap();
     let w = worker(root.path());
-    for (must_agree, then) in [(true, "deny"), (false, "none"), (true, "deny")] {
+    for (must_agree, then) in [(false, "none"), (true, "deny")] {
         let said = json!({ "observed": must_agree, "must_answer": must_agree });
         harness(&w, true, Some(said));
         assert_eq!(gate(&w, event("Bash")).await, None);
@@ -166,6 +166,10 @@ async fn a_harness_that_runs_and_knows_no_hooks_lets_only_this_call_go_on() {
     let updated = json!({ "observed": true, "must_answer": true, "decision": "deny" });
     harness(&w, true, Some(updated));
     assert_eq!(decision(&gate(&w, event("Bash")).await), "deny");
+    assert_eq!(w.known.refuses("c1"), Some(UNREACHABLE));
+    // Back to the older one: it can't know the hook that had to agree.
+    harness(&w, true, None);
+    assert_eq!(decision(&gate(&w, event("Bash")).await), "ask");
     assert_eq!(w.known.refuses("c1"), Some(UNREACHABLE));
 }
 
@@ -208,9 +212,9 @@ async fn a_call_waits_for_a_harness_that_restarts() {
         ),
         // It was away before the call, and is not complete at the first look.
         (true, vec![none(), none(), denies.clone()], "deny", 3),
-        // It has none any more.
-        (true, vec![gone(), none()], "none", 0),
-        (true, vec![none()], "none", 0),
+        // It has none any more: the person decides.
+        (true, vec![gone(), none()], "ask", 0),
+        (true, vec![none()], "ask", 0),
         (false, vec![none()], "none", 1),
         // Nobody has to agree: it goes on at once.
         (false, vec![gone()], "none", 1),
@@ -230,6 +234,123 @@ async fn a_call_waits_for_a_harness_that_restarts() {
             assert_eq!(tries.load(Ordering::SeqCst), asked);
         }
     }
+}
+
+/// The request of the card the PermissionRequest of `event("Bash")` opens, and
+/// the hook's answer once the person chose `label`.
+async fn card(w: &Arc<Worker>, label: &str) -> (Value, Value) {
+    let opened = |w: &Worker| {
+        let open = |(function, _): &(String, Value)| function == "harness::ask::open";
+        calls(w).into_iter().filter(open).collect::<Vec<_>>()
+    };
+    let before = opened(w).len();
+    w.with("c1", |s| {
+        s.turn = Some(crate::cli::sess::Turn::new("t1", 1))
+    });
+    let mut asks = event("Bash");
+    asks["hook_event_name"] = json!("PermissionRequest");
+    // As Claude Code sends it: no gate, and no id of its call.
+    for key in [GATE, WAITS, "tool_use_id"] {
+        asks.as_object_mut().unwrap().remove(key);
+    }
+    asks["permission_suggestions"] = json!([{ "type": "addRules", "behavior": "allow",
+        "destination": "localSettings",
+        "rules": [{ "toolName": "Bash", "ruleContent": "git push" }] }]);
+    let hook = {
+        let w = w.clone();
+        tokio::spawn(async move { w.on_hook(asks, Abort::default()).await })
+    };
+    for _ in 0..200 {
+        if opened(w).len() > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (_, asked) = opened(w).pop().unwrap();
+    let answer = json!({ "session_id": "c1", "question_id": asked["question_id"],
+        "answers": [{ "choice": label }] });
+    w.on_answer(answer).await;
+    let given = hook.await.unwrap().unwrap();
+    (asked["request"].clone(), given)
+}
+
+// Prevents: a chat going on without the hook that had to agree because it was
+// taken out, with nobody told; a yes for one call taken for all; and a hook
+// that is back passed over because the person said yes meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_the_hook_that_had_to_agree_the_person_decides() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let none = || json!({ "observed": false, "must_answer": false });
+    let back = |decision: &str| json!({ "observed": true, "must_answer": true, "decision": decision, "reason": "Not now." });
+    let behavior = |given: &Value| {
+        let decision = &given["hookSpecificOutput"]["decision"];
+        decision["behavior"].as_str().unwrap().to_string()
+    };
+    w.known.set("c1", true);
+    harness(&w, true, Some(none()));
+    let asks = gate(&w, event("Bash")).await;
+    assert_eq!(decision(&asks), "ask");
+    assert_eq!(
+        asks.unwrap()["hookSpecificOutput"]["permissionDecisionReason"],
+        GONE
+    );
+
+    let (request, given) = card(&w, "Allow once").await;
+    let question = request["questions"][0]["question"].as_str().unwrap();
+    assert!(question.starts_with(GONE), "{question}");
+    let options = request["questions"][0]["options"].as_array().unwrap();
+    let labels: Vec<_> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["Allow once", "Go on without the hook", "Deny"]);
+    assert_eq!(request["permission"]["risk"]["marks"][0]["text"], GONE);
+    assert_eq!(behavior(&given), "allow");
+    assert_eq!(w.known.refuses("c1"), Some(UNREACHABLE), "that call alone");
+    assert_eq!(decision(&gate(&w, event("Bash")).await), "ask");
+
+    let (_, given) = card(&w, "Deny").await;
+    assert_eq!(behavior(&given), "deny");
+    assert_eq!(w.known.refuses("c1"), Some(UNREACHABLE));
+
+    // Nobody can be asked any more once the person answers.
+    assert_eq!(decision(&gate(&w, event("Bash")).await), "ask");
+    harness(&w, false, None);
+    let (_, given) = card(&w, "Go on without the hook").await;
+    assert_eq!(behavior(&given), "deny");
+    assert_eq!(w.known.refuses("c1"), Some(UNREACHABLE));
+
+    // The hook is back once the person answers.
+    harness(&w, true, Some(back("deny")));
+    let (_, given) = card(&w, "Go on without the hook").await;
+    assert_eq!(behavior(&given), "deny");
+    assert!(given.to_string().contains("Not now."));
+    let (request, _) = card(&w, "Allow once").await;
+    let question = request["questions"][0]["question"].as_str().unwrap();
+    assert!(!question.contains(GONE), "it is there again");
+
+    harness(&w, true, Some(none()));
+    assert_eq!(decision(&gate(&w, event("Bash")).await), "ask");
+    let (_, given) = card(&w, "Go on without the hook").await;
+    assert_eq!(behavior(&given), "allow");
+    assert_eq!(w.known.refuses("c1"), None);
+    assert_eq!(gate(&w, event("Bash")).await, None);
+    harness(&w, true, Some(back("deny")));
+    assert_eq!(decision(&gate(&w, event("Bash")).await), "deny");
+}
+
+// Prevents: another hook's refusal clearing what is known of the one that is
+// gone.
+#[tokio::test]
+async fn a_refusal_of_another_hook_leaves_the_missing_one_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    w.known.set("c1", true);
+    let other = json!({ "observed": true, "must_answer": false, "decision": "deny" });
+    harness(&w, true, Some(other));
+    assert_eq!(decision(&gate(&w, event("Bash")).await), "deny");
+    assert_eq!(w.known.refuses("c1"), Some(UNREACHABLE));
 }
 
 // Prevents: a chat of iii's going on with nobody to ask because its entry is

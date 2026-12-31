@@ -18,6 +18,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use crate::cli::iii_hooks::GONE;
 use crate::cli::js::clip;
 use crate::cli::labels::{self, LabelCtx};
 
@@ -270,6 +271,9 @@ pub struct Request {
     /// The choice the harness gives a call of iii's in a conversation with
     /// limits (`limited.rs`): it keeps what that one says, not Claude Code.
     pub here: Option<Value>,
+    /// A hook of iii's had to agree to the chat's calls and is gone
+    /// (`iii_hooks.rs`): why the card asks, and it offers to go on without it.
+    pub hook_missing: bool,
 }
 
 impl Request {
@@ -293,6 +297,7 @@ impl Request {
             asked_ms,
             subagent: None,
             here: None,
+            hook_missing: false,
         }
     }
 
@@ -1439,7 +1444,11 @@ pub fn object(req: &Request, place: &Place) -> Value {
     let project = place.project_name();
     let plain = labels::plain(&req.tool, &req.input, &ctx, &project, exists);
     let (kind, kind_label) = kind(&req.tool, exists);
-    let risk = risk(marks(req, place, exists, &plain));
+    let mut marks = marks(req, place, exists, &plain);
+    if req.hook_missing {
+        marks.insert(0, mark(HOOK_MISSING, "caution", GONE.into()));
+    }
+    let risk = risk(marks);
     let mut choices = choices(req, place);
     if no_always(kind, &risk) {
         choices.retain(|c| c["kind"] != "allow_always");
@@ -1485,6 +1494,9 @@ pub fn object(req: &Request, place: &Place) -> Value {
     }))
 }
 
+/// The mark of a card that asks since a hook is gone ([`Request::hook_missing`]).
+const HOOK_MISSING: &str = "hook_missing";
+
 /// Why, in `about.why`: the tool and what it touches.
 fn why(perm: &Value) -> String {
     let d = &perm["details"];
@@ -1505,6 +1517,14 @@ fn why(perm: &Value) -> String {
 /// The `harness::ask::open` request for a `permission` object: the generic
 /// question (one per choice, same labels) and the object itself.
 pub fn card(perm: &Value) -> Value {
+    let plain = perm["plain"].as_str().unwrap_or_default();
+    let marks = perm["risk"]["marks"].as_array();
+    let gone = marks.is_some_and(|marks| marks.iter().any(|m| m["mark"] == HOOK_MISSING));
+    let question = if gone {
+        format!("{GONE} Go on without it? Claude Code asks: {plain}")
+    } else {
+        format!("Claude Code asks: {plain}")
+    };
     let options: Vec<Value> = perm["choices"]
         .as_array()
         .into_iter()
@@ -1524,7 +1544,7 @@ pub fn card(perm: &Value) -> Value {
     json!({
         "questions": [{
             "header": "Permission",
-            "question": format!("Claude Code asks: {}", perm["plain"].as_str().unwrap_or_default()),
+            "question": question,
             "multi_select": false,
             "options": options,
         }],

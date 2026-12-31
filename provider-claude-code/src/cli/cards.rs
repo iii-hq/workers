@@ -1110,7 +1110,15 @@ impl Worker {
             req.suggestions.clear();
             req.here = Some(limits["choice"].clone()).filter(Value::is_object);
         }
+        // No rule of the person's stands for a hook that had to agree.
+        let gone = self.hook_missing(id);
+        if gone {
+            req.suggestions.clear();
+            req.here = Some(crate::cli::iii_hooks::without_it());
+            req.hook_missing = true;
+        }
         if limits.is_none()
+            && !gone
             && let Some((text, mut entries)) = self.rearm_rule(id, &req.suggestions, &tool, file)
         {
             entries.extend(self.undo_entries(id));
@@ -1139,7 +1147,7 @@ impl Worker {
                 }),
             )
             .await?;
-        let decision = if answer.cancelled {
+        let mut decision = if answer.cancelled {
             Decision::Cancelled {
                 stopped: answer.stopped,
             }
@@ -1149,9 +1157,16 @@ impl Worker {
                 &req.suggestions,
             )
         };
-        if let Some(limits) = &limits
-            && !answer.cancelled
-            && permission::chose_here(&request, &card_answer_json(&answer))
+        let here =
+            !answer.cancelled && permission::chose_here(&request, &card_answer_json(&answer));
+        if gone && decision.allows() {
+            if let Some(reason) = self.go_on_without_hook(id, event, here).await {
+                decision = Decision::Deny {
+                    message: Some(reason),
+                };
+            }
+        } else if let Some(limits) = &limits
+            && here
         {
             self.allow_here(id, limits).await;
         }

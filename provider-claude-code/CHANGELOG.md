@@ -45,7 +45,8 @@
   call, and one that wants it changed refuses it here. A hook that fails
   refuses the call unless it says `on_error: "fail_open"`. While the harness or
   this worker is away, a call goes on only where the harness has said that no
-  hook has to agree. A conversation's limits are asked after the hooks. Needs
+  hook has to agree. Where one had to and is gone, a permission card asks
+  whether to go on without it. A conversation's limits are asked after the hooks. Needs
   a harness with `harness::hook::report`: update it first, or together with this
   worker. With an older one, calls go on while it runs, and are refused while
   it, this worker or the engine is away. The PreToolUse
