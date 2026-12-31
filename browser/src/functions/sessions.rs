@@ -6,7 +6,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::caller::Conversation;
 use crate::config::{WorkerConfig, normalize_proxy};
+use crate::holder::Holder;
 use crate::session::{TabProxy, proxy_engine_check};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -51,8 +53,9 @@ pub struct StartInput {
     #[serde(default)]
     pub proxy_bypass: Option<String>,
     /// Optional lifetime in milliseconds: the tab closes on its own this
-    /// long after it opened, even while in use. Omit for a tab that stays
-    /// until stopped (what the console does).
+    /// long after it opened, even while in use, but not while a person has it
+    /// or was asked for something there, nor in the two minutes after. Omit
+    /// for a tab that stays until stopped (what the console does).
     #[serde(default)]
     pub ttl_ms: Option<u64>,
     /// Whether consoles pop a live preview of the new tab (default true).
@@ -60,6 +63,13 @@ pub struct StartInput {
     /// the tab already shows it, in every console window. Agents leave it.
     #[serde(default)]
     pub preview: Option<bool>,
+    /// The conversation this tab belongs to: an agent in a shell passes
+    /// `$III_SESSION_ID`. A call from a harness turn carries it by itself, and
+    /// that wins. It says whose page this is to whoever watches it, and which
+    /// conversation hears once a person is done with it, never what may be done
+    /// with it.
+    #[serde(default)]
+    pub conversation_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -115,8 +125,24 @@ pub struct SessionInfo {
     pub last_used_ms: i64,
     /// Console entries captured since the page opened; 0 while asleep.
     pub console_entries: u64,
+    /// Things that went wrong on the page since it was opened, each counted
+    /// once however often it happened (`browser::wrong::read`); 0 while asleep.
+    pub wrong: u64,
     /// Steps this tab waits for a human to do, oldest first.
     pub handoffs: Vec<super::handoff::WaitingHandoff>,
+    /// The conversation the tab was opened for, if any. Not a permission: any
+    /// caller can use any tab.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    /// The same as a person knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<Conversation>,
+    /// Who has the page now: the agent that acts in it, or the person who took
+    /// it or was asked for something there. Null: nobody.
+    pub holder: Option<Holder>,
+    /// How many questions of the page wait for the person who watches it
+    /// (`browser::ask::get`).
+    pub asks: u32,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -128,6 +154,25 @@ pub struct ListOutput {
 pub struct StopInput {
     /// Tab to close. Closing an unknown or already-closed id succeeds.
     pub session_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TakeInput {
+    pub session_id: String,
+    /// The screen it is taken on, as in `browser::screencast::start`.
+    pub viewer_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GiveBackInput {
+    pub session_id: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TakeOutput {
+    pub ok: bool,
+    /// Who has the page now, as in `browser::sessions::list`.
+    pub holder: Option<Holder>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

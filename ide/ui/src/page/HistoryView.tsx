@@ -23,6 +23,7 @@ import { type GitCommitDetails, type GitLogCommit, gitCommitDetails, gitLog, rev
 import { FileList, type Load } from './StashView'
 import { TextDialog } from './TextDialog'
 import { useSpin } from './use-spin'
+import { writeBranchForCommit } from './written-texts'
 
 interface HistoryViewProps {
   host: Host
@@ -309,6 +310,11 @@ export function HistoryView({
         description={branchFor ? `Creates a branch at ${branchFor.short} without switching to it.` : undefined}
         label="Branch name"
         placeholder="feat/login-form"
+        write={
+          branchFor === null
+            ? undefined
+            : (revision) => writeBranchForCommit(host, root ?? '', branchFor.subject, revision)
+        }
         confirmLabel="Create branch"
         onCancel={() => setBranchFor(null)}
         onConfirm={(name) => {
