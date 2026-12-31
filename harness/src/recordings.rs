@@ -357,7 +357,7 @@ impl Recordings {
                 continue;
             }
             let transcript = tokio::select! {
-                made = transcribe(deps, session, record, &id) => made,
+                made = transcribe(deps, session, record, &id, deadline) => made,
                 _ = tokio::time::sleep_until(deadline) => Err(Why::TooSlow),
                 // Nothing is decided: the step ends at its next check.
                 _ = stopped(deps, &record.turn_id) => return Ok(this),
@@ -569,6 +569,7 @@ fn why(error: &iii_sdk::errors::Error) -> Why {
     match problem["code"].as_str() {
         Some("not_agreed" | "stays_on_engine") => Why::Service,
         Some("model_missing") => Why::NoModel,
+        Some("too_slow") => Why::TooSlow,
         _ => Why::Refused,
     }
 }
@@ -590,6 +591,7 @@ async fn transcribe(
     session: &SessionClient,
     record: &TurnRecord,
     attachment_id: &str,
+    deadline: tokio::time::Instant,
 ) -> Result<Transcript, Why> {
     let info = json!({ "function_id": TRANSCRIBE_FN });
     let info = call(deps, "engine::functions::info", info, 5_000)
@@ -609,14 +611,15 @@ async fn transcribe(
     let (data, _) = bytes(session, record, attachment_id)
         .await
         .ok_or(Why::Failed)?;
-    let request = json!({ "audio_base64": data, "agreed": [] });
-    let said = call(
-        deps,
-        TRANSCRIBE_FN,
-        request,
-        TRANSCRIBE_LIMIT.as_millis() as u64,
-    )
-    .await?;
+    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+    // Whole seconds, so that `voice` stops first: nobody tells it that this
+    // call gave up, and it would write on for nobody.
+    let seconds = left.as_secs();
+    if seconds == 0 {
+        return Err(Why::TooSlow);
+    }
+    let request = json!({ "audio_base64": data, "agreed": [], "give_up_after_secs": seconds });
+    let said = call(deps, TRANSCRIBE_FN, request, left.as_millis() as u64).await?;
     match said["backend"].as_str() {
         Some("local" | "whisper_cpp") => cut(&said).ok_or(Why::NoWords),
         _ => Err(Why::Service),
@@ -792,6 +795,7 @@ mod tests {
             (problem("not_agreed"), Why::Service),
             (problem("stays_on_engine"), Why::Service),
             (problem("model_missing"), Why::NoModel),
+            (problem("too_slow"), Why::TooSlow),
             (problem("anything_new"), Why::Refused),
         ] {
             assert_eq!(why(&error), want, "{error:?}");

@@ -268,6 +268,11 @@ fn expect_asked_once(run: &RunEvidence) -> anyhow::Result<()> {
         asked["audio_base64"] == HEARD && asked["agreed"] == json!([]),
         "voice was asked {asked}"
     );
+    let limit = asked["give_up_after_secs"].as_u64();
+    anyhow::ensure!(
+        limit.is_some_and(|seconds| (1..=120).contains(&seconds)),
+        "voice was not told when to give up: {asked}"
+    );
     let requests = run.step_zero_requests();
     anyhow::ensure!(
         requests.iter().all(|request| audio(request).is_empty()),
