@@ -118,6 +118,8 @@ fn mistakes_that_agents_make_have_words_of_their_own() {
     );
     let video = "import { Video } from '@iii-dev/native-ui'";
     says(video, "", &["a widget has no Video."]);
+    let sheet = "import { Sheet } from '@iii-dev/native-ui'";
+    says(sheet, "", &["a widget has no Sheet.", "with <Show>"]);
     says(
         "import { format } from 'date-fns'",
         "",

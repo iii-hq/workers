@@ -68,7 +68,15 @@ mod tests {
         for name in ["Column", "Text", "Button", "Chart", "createSignal", "iii"] {
             assert!(TABLE.values.iter().any(|value| value == name), "{name}");
         }
-        for name in ["defineApp", "HtmlView", "RemoteScreen", "Video", "Canvas"] {
+        for name in [
+            "defineApp",
+            "Page",
+            "Sheet",
+            "HtmlView",
+            "RemoteScreen",
+            "Video",
+            "Canvas",
+        ] {
             assert!(!TABLE.values.iter().any(|value| value == name), "{name}");
             assert!(TABLE.left_out.contains_key(name), "{name}");
         }
