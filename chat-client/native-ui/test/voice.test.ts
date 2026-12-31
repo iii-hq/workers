@@ -124,6 +124,38 @@ describe('speaking', () => {
     expect([ended, did('message::send').length]).toEqual([[{ id: 'r1', as: 'voice' }], 1])
   })
 
+  test('that waits for the person becomes a file before the worker throws it away', async () => {
+    for (const then of ['send-spoken', 'words', 'throw-away']) {
+      const w = world()
+      const { ended, calls } = listener()
+      let away = true
+      const { host, did } = await general(w, {
+        ...calls,
+        'file::drop': () => ({}),
+        'voice::end': (p: { id: string; as: string }) => {
+          if (away) throw new HostError('NOT_READY', 'NOT_READY: The team is away.')
+          return calls['voice::end'](p)
+        },
+      })
+      await tap(host, 'speak')
+      await host.tick(301_000)
+      await host.tick(4 * 60_000)
+      expect([did('voice::end').length, ended]).toEqual([1, []])
+      away = false
+      await host.tick(31_000)
+      expect(ended).toEqual([{ id: 'r1', as: 'voice' }])
+      expect([has(host, 'waves'), did('file::drop')]).toEqual([true, []])
+      if (then === 'words') await host.select('as', 1)
+      await tap(host, then === 'words' ? 'send-spoken' : then)
+      // Asked for once. Its file stays only with a message.
+      expect(ended.filter((e) => e.as !== 'drop')).toEqual([{ id: 'r1', as: 'voice' }])
+      expect([did('message::send').length, did('file::drop')]).toEqual(
+        then === 'send-spoken' ? [1, []] : [0, [{ id: 'v1' }]],
+      )
+      if (then === 'words') expect(host.prop('message', 'value')).toBe('We ship on Thursday')
+    }
+  })
+
   test('that ends because the person left the app says so', async () => {
     const { host } = await general()
     await tap(host, 'speak')

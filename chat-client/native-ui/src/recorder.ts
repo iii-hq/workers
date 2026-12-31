@@ -10,6 +10,9 @@ import { newId } from './uuid'
 const MOST = 5 * 60
 /** Somebody listens to the end of it, and may write it anew. */
 const LAST_WORDS_MS = 120_000
+/** The worker throws away after five minutes what waits for the person. As a voice message it stays. */
+const BECOMES_A_FILE = 4 * 60_000
+const TRIES_AGAIN = 30_000
 
 const WHY: Record<string, string> = {
   denied: 'The microphone is not allowed. Allow Team chat to use it when you are asked, or in the settings.',
@@ -63,20 +66,54 @@ export function createRecorder(conversation: string) {
   let message = ''
   /** The worker has it as a voice message, and as nothing else after that. */
   let spoken: Spoken | undefined
+  let filing: ReturnType<typeof setTimeout> | undefined
+  /** On its way to that. */
+  let filed: Promise<void> | undefined
   let deaf = () => {}
 
   const close = () => {
     turn += 1
     clearInterval(ticks)
+    clearTimeout(filing)
     deaf()
     mic = null
     id = null
+    spoken = undefined
     setOn(false)
     setBusy(false)
+  }
+  /** Its file is one like any other, once the worker forgot the recording. */
+  const unfile = () => {
+    if (spoken) void call('file::drop', { id: spoken.file }).catch(() => {})
+    spoken = undefined
+  }
+  const file = async () => {
+    if (!id || spoken || busy()) return
+    const mine = turn
+    try {
+      const { voice } = await call<{ voice: Spoken }>('voice::end', { id, as: 'voice' }, LAST_WORDS_MS)
+      if (mine !== turn) return
+      spoken = voice
+      // Its sound is not at hand any more: nobody can write it down now.
+      const none = asks()
+      batch(() => {
+        if (none) setWhy(`You did not let the sound go to ${none.name}.`)
+        setAsks(null)
+      })
+    } catch {
+      if (mine === turn) waits(TRIES_AGAIN)
+    }
+  }
+  const waits = (ms: number) => {
+    clearTimeout(filing)
+    filing = setTimeout(() => {
+      filed = file()
+    }, ms)
   }
   /** Throws it away. */
   const drop = () => {
     const [was, sound] = [id, mic]
+    unfile()
     close()
     void sound?.stop().catch(() => {})
     if (was) void call('voice::end', { id: was, as: 'drop' }).catch(() => {})
@@ -101,6 +138,7 @@ export function createRecorder(conversation: string) {
       heard = 0
       message = newId()
       spoken = undefined
+      filed = undefined
       deaf = hear((event) => {
         // The engine may bring them in another order.
         if (event.type !== 'voice' || event.id !== id || event.seq <= heard) return
@@ -122,6 +160,7 @@ export function createRecorder(conversation: string) {
       void now.done.then(({ reason, seconds: all }) => {
         if (mine !== turn) return
         clearInterval(ticks)
+        waits(BECOMES_A_FILE)
         batch(() => {
           setOver(true)
           setSeconds(all)
@@ -173,6 +212,7 @@ export function createRecorder(conversation: string) {
     try {
       await mic?.stop()
       const over = await mic?.done
+      await filed
       if (mine !== turn) return null
       if (!knows && over?.reason === 'failed') throw new Error(OVER.failed)
       const what = as()
@@ -185,9 +225,13 @@ export function createRecorder(conversation: string) {
       if (what === 'voice') return ended
       const text = spoken?.words ?? ended.text
       if (!text) throw new Error('No words were heard. Send it as a voice message, or say it again.')
+      unfile()
       return { text }
     } catch (error) {
-      if (mine === turn) setNote(say(error))
+      if (mine === turn) {
+        setNote(say(error))
+        waits(BECOMES_A_FILE)
+      }
       return null
     } finally {
       if (mine === turn) setBusy(false)
