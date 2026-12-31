@@ -42,10 +42,9 @@ import {
   setOpen,
   start,
   status,
-  threads,
-  unreadThreads,
   waiting,
 } from '../state'
+import { VIEWS, type View } from '../views'
 import { ConversationView } from './conversation'
 import { Setup } from './setup'
 
@@ -116,14 +115,13 @@ function line(c: Conversation, selected: boolean): Line {
 
 const section = (title: string): Line => ({ ...EMPTY, key: `section ${title}`, kind: 1, title })
 
-const THREADS = 'threads'
-const threadsLine = (unread: number): Line => ({
+const viewLine = (view: View): Line => ({
   ...EMPTY,
-  key: THREADS,
-  title: 'Threads',
-  icon: 'message-square',
-  count: String(unread),
-  hasCount: unread > 0,
+  key: view.id,
+  title: view.label,
+  icon: view.icon,
+  count: String(view.count()),
+  hasCount: view.count() > 0,
 })
 
 const LOCKED = 'locked'
@@ -152,13 +150,14 @@ function Conversations() {
   const list = createList<Line>({ key: 'key', kind: 'kind' })
   createEffect(() =>
     list.set([
-      ...(threads().length > 0 ? [threadsLine(unreadThreads())] : []),
+      ...VIEWS.filter((view) => view.when()).map(viewLine),
       ...lines(conversations(), open()),
       ...lockedLines(status()),
     ]),
   )
   const press = (key: string) => {
-    if (key === THREADS) void iii.nav.push('threads')
+    const view = VIEWS.find((v) => v.id === key)
+    if (view) void iii.nav.push(view.id)
     else if (key === LOCKED) void iii.nav.push('let-in')
     else setOpen(key)
   }

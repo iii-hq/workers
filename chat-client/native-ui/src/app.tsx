@@ -13,14 +13,14 @@ import { ChannelPage, DirectPage, MembersPage } from './pages/new'
 import { RootPage } from './pages/root'
 import { SearchPage } from './pages/search'
 import { LetInPage } from './pages/setup'
-import { ThreadsPage } from './pages/threads'
+import { viewPages } from './views'
 
 defineApp({
   catalog: 7,
   pages: {
+    ...viewPages,
     root: RootPage,
     thread: ThreadPage,
-    threads: ThreadsPage,
     search: SearchPage,
     picture: PicturePage,
     machines: MachinesPage,

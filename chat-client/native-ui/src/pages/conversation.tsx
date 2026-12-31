@@ -19,9 +19,11 @@ import {
 } from '@iii-dev/native-ui'
 import type { Conversation, Message } from '../api'
 import { act, call } from '../api'
-import { conversation, me, outside, readLists, setOpen } from '../state'
+import { menuOf } from '../conversation-actions'
+import { conversation, me, outside, readLists } from '../state'
 import { type Talk, useTalk } from '../talk'
-import { Composer, Messages } from './messages'
+import { Composer } from './composer'
+import { Messages } from './messages'
 
 /** What stands in place of the field, with the one thing to do about it. */
 const Instead = (props: { testTag: string; title: string; words?: string; children: JSX.Element }) => (
@@ -105,37 +107,7 @@ export function ConversationView(props: { id: string }) {
   const menu = async () => {
     const now = c()
     if (!now) return
-    const actions = [
-      {
-        label: now.muted ? 'Unmute' : 'Mute',
-        icon: now.muted ? 'bell' : 'volume-x',
-        run: () => call('conversation::mute', { conversation: now.id, muted: !now.muted }),
-      },
-      { label: 'People', icon: 'users', run: () => iii.nav.push('members', { conversation: now.id }) },
-      ...(now.kind === 'direct' || now.main
-        ? []
-        : [
-            {
-              label: 'Leave channel',
-              icon: 'log-out',
-              destructive: true,
-              run: async () => {
-                const yes = await iii.ui.confirm({
-                  title: `Leave #${now.title}?`,
-                  message:
-                    now.kind === 'private'
-                      ? 'To come back, somebody in it has to add you.'
-                      : 'You can join again when you want.',
-                  confirm: 'Leave',
-                  destructive: true,
-                })
-                if (!yes) return
-                await call('conversation::leave', { conversation: now.id })
-                setOpen(null)
-              },
-            },
-          ]),
-    ]
+    const actions = menuOf(now)
     const which = await iii.ui.actionMenu(more ?? null, {
       title: now.title,
       actions: actions.map(({ run: _, ...a }) => a),
