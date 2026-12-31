@@ -250,6 +250,20 @@ fn booted_on(mini: Mini, bench: &Bench) -> (Mini, Arc<IIIClient>, Arc<Worker>) {
     (mini, iii, worker)
 }
 
+/// What puts an end to a widget is heard of from the start, before anybody looks at one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_listens_for_archived_and_deleted_conversations() {
+    let bench = bench();
+    let (mini, _iii, _worker) = booted(&bench).await;
+    for id in [
+        "widgets-conversation-archived",
+        "widgets::on-conversation-deleted",
+    ] {
+        let observes = |frame: &Value| frame["type"] == "observe" && frame["id"] == id;
+        mini.wait(id, observes).await;
+    }
+}
+
 /// What was deleted while the worker was off, it hears of from nobody. `null` is
 /// what session-manager says of a conversation it doesn't have, and nothing else is.
 #[tokio::test(flavor = "multi_thread")]
