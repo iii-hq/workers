@@ -707,8 +707,8 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
             .description(
                 "Console-only: the live `commit_messages` settings behind the Commit panel's \
                  Generate button. Returns { model: string|null, thinking: string, instructions: \
-                 string }; `model` is null when unset: the `writing` worker then writes the \
-                 message.",
+                 string }; `model` is null when unset: `router::draft` then writes the message, \
+                 with the model of the router's `writing` settings or else its small model.",
             )
             .metadata(serde_json::json!({ "internal": true })),
         );
@@ -731,10 +731,10 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
             .description(
                 "Console-only: write a git commit message for the diff text `changes` (stat + \
                  unified diff; of a long one, 60000 chars are read). The model set in \
-                 commit_messages.model writes it; when that is unset, writing::draft does, or \
-                 `fallback_model` (provider::model) when no `writing` worker runs. Optional \
+                 commit_messages.model writes it; when that is unset, router::draft does, or \
+                 `fallback_model` (provider::model) when there is no such function. Optional \
                  `recent_subjects` give the repository's style; `scope` names the project and \
-                 repository whose `writing` settings count; `previous` is a message to \
+                 repository whose `writing` settings in the router count; `previous` is a message to \
                  change and `change` says how: shorter, or again for another version. Returns \
                  { message, model }. Errors return { code, message }: NO_MODEL no model is set \
                  up or can write now, EMPTY_CHANGES blank diff, ROUTER_FAILED the call failed, \

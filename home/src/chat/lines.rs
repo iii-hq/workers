@@ -97,6 +97,7 @@ const READ: &[&str] = &[
     "router::models::get",
     "router::models::budget",
     "router::models::supports",
+    "router::kinds",
     "tmux::status",
     "tmux::sessions::list",
     "tmux::ports::list",
@@ -271,6 +272,8 @@ const EACH_TIME: &[&str] = &[
     // Spends: a model, a service, a download.
     "router::chat",
     "router::complete",
+    "router::draft",
+    "router::title",
     "router::talk",
     "router::speak",
     "router::embed",

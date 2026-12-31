@@ -50,6 +50,10 @@ rules:
   - '!router::talk'
   - '!router::abort'
   - '!router::route'
+  # Both spend like router::complete. Workers ask for a text when the person
+  # wants it; an agent writes its texts itself.
+  - '!router::draft'
+  - '!router::title'
   - '!router::on_config_changed'
   # Internal: re-reads a rotated or revoked secret:// key and nudges its providers.
   - '!router::on_secret_changed'
@@ -202,11 +206,6 @@ rules:
   # that name a branch or a stash. All of them are console plumbing a page calls
   # on the person's behalf.
   - '!shell::scm::*'
-  # A draft or a title spends an LLM call through router::complete, outside the
-  # harness loop's accounting too. Workers ask for one when the person wants it;
-  # an agent writes its texts itself.
-  - '!writing::draft'
-  - '!writing::title'
   - '!run::start'
   - '!ade::conversations::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
@@ -262,7 +261,6 @@ rules:
   # defense-in-depth: they close the agent-callable surface so a future handler
   # change cannot inadvertently re-open the injection path.
   - '!storage::on-config-change'
-  - '!writing::on-config-change'
   - '!database::on-config-change'
   # database: the secrets::on-changed sink, connection management (rewrites
   # servers and credentials, like configuration::set; getConnection exposes
