@@ -1,4 +1,4 @@
-/** What a Face shows (catalogue 11): the reference of vectors/face.json. */
+/** What a Face shows (catalogue 12): the reference of vectors/face.json. */
 export type FaceKind =
   | 'picture'
   | 'drawing'

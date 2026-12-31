@@ -384,13 +384,13 @@ export interface HostFile {
   key?: string
 }
 
-/** The words over a FileFace that stands for more than itself (catalogue 11): `+48`, `nightly`. */
+/** The words over a FileFace that stands for more than itself (catalogue 12): `+48`, `nightly`. */
 export interface FaceOver {
   title: string
   detail?: string
 }
 
-/** How a Mosaic places its pieces (catalogue 11; catalog.json › mosaic.rule). */
+/** How a Mosaic places its pieces (catalogue 12; catalog.json › mosaic.rule). */
 export interface MosaicRule {
   /** How many share the width, 1 to 24. */
   columns: number
@@ -405,7 +405,7 @@ export interface MosaicRule {
   gap?: number
 }
 
-/** What a Mosaic's button says when items wait (catalogue 11): `1 new file`, `{n} new files`. */
+/** What a Mosaic's button says when items wait (catalogue 12): `1 new file`, `{n} new files`. */
 export interface ArrivedWords {
   one: string
   many: string

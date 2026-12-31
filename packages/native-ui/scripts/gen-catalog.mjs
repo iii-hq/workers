@@ -234,7 +234,8 @@ const ADDED = {
   ],
   9: ['Image.mark', 'RemoteScreen.foot', 'RemoteScreen.mark', 'RemoteScreen.onDrag'],
   10: ['Band', 'Crew', 'Head', 'Message', 'Places'],
-  11: ['Band.ground', 'FileFace', 'Mosaic', 'Page.titleEnd'],
+  // 11: photos and files of the person's (iii-hq/workers#3748), not here yet (catalog.json › missing).
+  12: ['Band.ground', 'FileFace', 'Mosaic', 'Page.titleEnd'],
 }
 
 /** Props an SDK component owns itself instead of passing straight through. */

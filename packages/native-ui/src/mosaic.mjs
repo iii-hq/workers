@@ -1,5 +1,5 @@
 /**
- * How a Mosaic places its pieces and what waits (catalogue 11, `mosaic` in catalog.json), in plain JS. The iii apps have
+ * How a Mosaic places its pieces and what waits (catalogue 12, `mosaic` in catalog.json), in plain JS. The iii apps have
  * their own; this is the reference their test vectors are worked out with (vectors/mosaic.json). Lengths are in dp.
  */
 

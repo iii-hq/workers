@@ -58,7 +58,7 @@ export interface Env {
    * worker's: `filesTo` on a node takes what is dropped there, and
    * `iii.openUrl` of such an address with `?upload=files` or `?upload=folder`
    * lets them choose. A computer's; false on a phone and on an iii app older
-   * than catalogue 11, where a button for it isn't shown.
+   * than catalogue 12, where a button for it isn't shown.
    */
   sendsFiles: boolean
   /**

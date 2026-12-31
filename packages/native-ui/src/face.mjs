@@ -1,5 +1,5 @@
 /**
- * What a Face shows (catalogue 11, `face` in catalog.json), in plain JS: the kind a name and a type say, how much of the
+ * What a Face shows (catalogue 12, `face` in catalog.json), in plain JS: the kind a name and a type say, how much of the
  * file is read, and what the face makes of it. The iii apps have their own; this is the reference their test vectors are
  * worked out with (vectors/face.json). A script never runs any of it: the host reads the file and draws the face.
  */

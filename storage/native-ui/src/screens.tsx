@@ -5,7 +5,7 @@
  * `III_STORAGE_SCREENS=<that directory>` serves them, with an app in its descriptor (src/native_ui.rs).
  */
 import { defineApp } from '@iii-dev/native-ui'
-import { file } from './message'
+import { file, hasPages } from './message'
 import { BucketPage } from './pages/bucket'
 import { EditorPage } from './pages/editor'
 import { FilePage } from './pages/file'
@@ -13,8 +13,12 @@ import { FindPage } from './pages/find'
 import { FolderPage } from './pages/folder'
 import { RootPage } from './pages/root'
 
+/** What the pages are drawn by, written here and nowhere else: the worker's descriptor reads it (src/native_ui.rs). */
+const CATALOG = 12
+
+hasPages(CATALOG)
 defineApp({
-  catalog: 11,
+  catalog: CATALOG,
   pages: {
     root: RootPage,
     bucket: BucketPage,

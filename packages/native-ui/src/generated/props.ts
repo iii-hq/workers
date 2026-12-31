@@ -118,7 +118,7 @@ export interface CommonProps {
   padding?: Prop<Padding>
   /** Overrides the parent's cross-axis alignment for this child; null = the parent's. */
   alignSelf?: Prop<CrossAlign>
-  /** Catalogue 11. Where files of the person's that are dropped on this node go: an address of the worker's own, iii://<ns>/…, that the app itself can send files to (env.sendsFiles; today iii://storage/<bucket>/<folder>/, a bucket's root iii://storage/<bucket>/, and iii://storage/, where the app asks which bucket). The innermost node under the pointer that has one takes them, outlined, and the app says in its own words where they go. The app does all of it, questions, progress and failures included, and goes on when the page closes. The script is never told that files are held over the page, nor what they are: it says where a place leads as it draws the place. They go where the app's words said as the pointer last moved, or nowhere: when what is under it changed since, the app takes none and says so. null, an address of another worker's or one the app can't send to: the node takes none, and the one around it does. Not in a Sheet, a widget or a message. */
+  /** Catalogue 12. Where files of the person's that are dropped on this node go: an address of the worker's own, iii://<ns>/…, that the app itself can send files to (env.sendsFiles; today iii://storage/<bucket>/<folder>/, a bucket's root iii://storage/<bucket>/, and iii://storage/, where the app asks which bucket). The innermost node under the pointer that has one takes them, outlined, and the app says in its own words where they go. The app does all of it, questions, progress and failures included, and goes on when the page closes. The script is never told that files are held over the page, nor what they are: it says where a place leads as it draws the place. They go where the app's words said as the pointer last moved, or nowhere: when what is under it changed since, the app takes none and says so. null, an address of another worker's or one the app can't send to: the node takes none, and the one around it does. Not in a Sheet, a widget or a message. */
   filesTo?: Prop<string>
   /** The node, as an anchor for `iii.ui.actionMenu` or a target for `iii.ui.focus` (`ref={variable}` assigns it). */
   ref?: NodeRef | ((node: NodeRef) => void)
@@ -187,7 +187,7 @@ export interface BandProps extends CommonProps {
   align?: Prop<CrossAlign>
   /** As Column.justify. */
   justify?: Prop<MainArrange>
-  /** Catalogue 11. worker: as above. black: #0A0A0A with #FAFAFA for its ink, in both themes, for words over a picture or a FileFace: what it is called, the buttons it has. Everything else is as in any Band (message.band, with this ground and this ink); one inside it is a shade lighter. With alignSelf start it is as wide as its words. */
+  /** Catalogue 12. worker: as above. black: #0A0A0A with #FAFAFA for its ink, in both themes, for words over a picture or a FileFace: what it is called, the buttons it has. Everything else is as in any Band (message.band, with this ground and this ink); one inside it is a shade lighter. With alignSelf start it is as wide as its words. */
   ground?: Prop<BandGround>
   children?: JSX.Element
 }
@@ -627,7 +627,7 @@ export interface SpineProps extends CommonProps {
   children?: JSX.Element
 }
 
-/** Mosaic (37). Catalogue 11: pieces of different sizes that touch, as many as a List may have, scrolling together. The script gives the items, as a List's (createList), and a rule that says how large the first, the second and every other piece is; the host places them (mosaic.rule), draws those near the screen, moves them and finds the next one an arrow takes. So one item more is one item sent, and another width sends nothing. piece fills a place (a FileFace, an Image, a Column); label stands on it at its bottom start corner: always on the piece in the first place, on another only under the pointer or with the keyboard's focus. actions stands at the bottom end corner of the first piece, on a wide Mosaic: its buttons. It takes the height it is given and scrolls inside it. Not in a List's template, and in a widget it is its first pieces, still. */
+/** Mosaic (37). Catalogue 12: pieces of different sizes that touch, as many as a List may have, scrolling together. The script gives the items, as a List's (createList), and a rule that says how large the first, the second and every other piece is; the host places them (mosaic.rule), draws those near the screen, moves them and finds the next one an arrow takes. So one item more is one item sent, and another width sends nothing. piece fills a place (a FileFace, an Image, a Column); label stands on it at its bottom start corner: always on the piece in the first place, on another only under the pointer or with the keyboard's focus. actions stands at the bottom end corner of the first piece, on a wide Mosaic: its buttons. It takes the height it is given and scrolls inside it. Not in a List's template, and in a widget it is its first pieces, still. */
 export interface MosaicBaseProps extends CommonProps {
   /** The rule on a wide Mosaic (mosaic.rule). Without one: narrow. */
   wide?: Prop<MosaicRule>
@@ -1090,7 +1090,7 @@ export interface PageProps extends CommonProps {
   top?: JSX.Element
   bottom?: JSX.Element
   leading?: JSX.Element
-  /** Catalogue 11: right after the title and before the space: what chooses between two ways to see the page. The title stays the page's, for a screen reader, the tab and the way back. */
+  /** Catalogue 12: right after the title and before the space: what chooses between two ways to see the page. The title stays the page's, for a screen reader, the tab and the way back. */
   titleEnd?: JSX.Element
   /** Slot 0 (`body`). */
   children?: JSX.Element
@@ -1267,7 +1267,7 @@ export interface CanvasProps extends CommonProps {
   children?: JSX.Element
 }
 
-/** FileFace (69). Catalogue 11: what a file looks like, small: a picture, the first page of a PDF, the bars of a table, the colours of a palette, the wave of a sound, its first words. The host reads it, draws it and keeps it; the script says which file it is. It is never blank and never spins: until something is read, and when nothing can be, it is the title face (face.title). It fills the box its parent gives (a Box or a Column with a height, a piece of a Mosaic), 160 dp tall where nothing says how tall; it has no corners and no border of its own, and what doesn't fit is cut. In a List's template and a Mosaic's too. A screen reader says a11yLabel, else the name and the kind (kyoto.png, picture); the words on a face are neither read out nor selected. */
+/** FileFace (69). Catalogue 12: what a file looks like, small: a picture, the first page of a PDF, the bars of a table, the colours of a palette, the wave of a sound, its first words. The host reads it, draws it and keeps it; the script says which file it is. It is never blank and never spins: until something is read, and when nothing can be, it is the title face (face.title). It fills the box its parent gives (a Box or a Column with a height, a piece of a Mosaic), 160 dp tall where nothing says how tall; it has no corners and no border of its own, and what doesn't fit is cut. In a List's template and a Mosaic's too. A screen reader says a11yLabel, else the name and the kind (kyoto.png, picture); the words on a face are neither read out nor selected. */
 export interface FileFaceProps extends CommonProps {
   /** The file's name, without its folders. Its ending says the kind when mime doesn't (face.kinds). */
   name?: Prop<string>

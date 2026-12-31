@@ -344,7 +344,7 @@ export interface MosaicProps<T extends object> extends Omit<MosaicBaseProps, 'ch
 const MOSAIC_OWN = new Set(['source', 'piece', 'label', 'actions'])
 
 /**
- * Pieces of different sizes that touch (catalogue 11), placed by the app from a rule: the script sends the items and
+ * Pieces of different sizes that touch (catalogue 12), placed by the app from a rule: the script sends the items and
  * says what a piece looks like, and works out no place. `onSelect(key)` asks for another first piece (`lead`).
  */
 export function Mosaic<T extends object>(props: MosaicProps<T>): JSX.Element {

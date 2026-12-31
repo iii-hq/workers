@@ -65,6 +65,7 @@ describe('the declaration of a message', () => {
       'message "a": reads: must be functions of demo (demo::…), not other::get',
     ],
     [`[defineMessage({ id: 'a', ${MADE}, when: 'soon' })]`, `message "a": when is 'done' or 'started', got "soon"`],
+    [`[defineMessage({ id: 'a', ${MADE}, catalog: 9 })]`, 'message "a": catalog is a version from 10 to'],
     [`[defineMessage({ id: 'a', ${MADE}, text: undefined })]`, 'message "a": has no text'],
     [
       `Array.from({ length: 25 }, (_, i) => defineMessage({ id: 'm' + i, ${MADE} }))`,
@@ -81,6 +82,28 @@ describe('the declaration of a message', () => {
          defineApp({ pages: { root: () => <Page title="x" /> }, messages: ${messages} as never })`,
       )
       await expect(buildNativeUi({ entry, outfile: join(dir, 'native.js'), ns: 'demo' })).rejects.toThrow(error)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('needs the catalogue of the pages, or the one it says itself', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'native-ui-messages-'))
+    try {
+      const entry = join(dir, 'app.tsx')
+      const newest = catalog.catalogVersion
+      writeFileSync(
+        entry,
+        `import { defineApp, defineMessage, Page } from '@iii-dev/native-ui'
+         const made = (id: string) => ({ id, of: ['demo::' + id], params: () => ({}), text: () => 'x', view: () => null })
+         defineApp({
+           catalog: ${newest},
+           pages: { root: () => <Page title="x" /> },
+           messages: [defineMessage(made('a')), defineMessage({ ...made('b'), catalog: 10 })],
+         })`,
+      )
+      const built = await buildNativeUi({ entry, outfile: join(dir, 'native.js'), ns: 'demo' })
+      expect(built.messages.map((m) => m.catalog)).toEqual([newest, 10])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

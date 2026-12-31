@@ -23,7 +23,7 @@ import {
   useMessage,
   Video,
 } from '@iii-dev/native-ui'
-import { detail, filesOf, nameOf, type Put, putBy, sharedPlace, sizeOf, words } from './files'
+import { detail, filesOf, nameOf, type Put, placeOf, putBy, sharedPlace, sizeOf, words } from './files'
 
 /** Narrower than this there is room for one button beside the name. */
 const WIDE = 420
@@ -34,8 +34,29 @@ const ROWS = 3
 /** A file in parts, or a light copy of a picture; the message shows it before anybody touches it. */
 const READ = 'storage::readForMessage'
 
+/** The catalogue of this bundle's own pages; null in the one that has none. */
+let pages: number | null = null
+/** The bundle has Storage's pages, and `catalog` draws them. */
+export const hasPages = (catalog: number) => {
+  pages = catalog
+}
+
+/**
+ * Where the file or the folder of a reference opens: the page of this bundle that shows it, or the iii app's own Storage
+ * where there is none, as in an app that draws the message and not the pages.
+ */
 const open = (uri: string) => {
-  iii.openUrl(uri).catch(iii.reportError)
+  const own = pages !== null && iii.env.catalog >= pages
+  // A bucket alone has no slash after it.
+  const at = own ? (placeOf(uri) ?? placeOf(`${uri}/`)) : null
+  if (!at) return void iii.openUrl(uri).catch(iii.reportError)
+  const { bucket, key } = at
+  const [page, params] = !key
+    ? (['bucket', { bucket }] as const)
+    : key.endsWith('/')
+      ? (['folder', { bucket, prefix: key }] as const)
+      : (['file', { bucket, key }] as const)
+  iii.nav.push(page, params).catch(iii.reportError)
 }
 
 /** A picture or a video, `edge` px of a picture being enough. `onGone`: it isn't the file that was put any more. */
@@ -100,6 +121,8 @@ export const file = defineMessage({
     'storage::moveObject',
   ],
   reads: [READ],
+  // Its own: the pages need a newer one, and an app that can't draw them has this message all the same.
+  catalog: 10,
   params: putBy,
   text: words,
   view: () => {

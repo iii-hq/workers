@@ -681,7 +681,7 @@ export const Canvas = /* @__PURE__ */ asking<CanvasProps>('Canvas', 'view')
 export const Compare = /* @__PURE__ */ make<CompareProps>('Compare')
 
 /**
- * What a file looks like, small (catalogue 11): its picture, its first page, the bars of a table, a palette, a sound's
+ * What a file looks like, small (catalogue 12): its picture, its first page, the bars of a table, a palette, a sound's
  * wave, its first words, and its ending and name when there is nothing better. The app reads it and draws it, in
  * colours that are the same in both themes; the script says which file it is. It fills the box it is in.
  */

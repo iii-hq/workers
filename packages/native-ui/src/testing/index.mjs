@@ -57,7 +57,7 @@ export const DEFAULT_ENV = Object.freeze({
   locale: 'en-US',
   online: true,
   timeZone: 'UTC',
-  // width and height (catalogue 5), hinge (catalogue 7) and sendsFiles (catalogue 11) only when a test gives them: an
+  // width and height (catalogue 5), hinge (catalogue 7) and sendsFiles (catalogue 12) only when a test gives them: an
   // app reads 0, null and false by default, as before a host has measured its pages, and the recorded flows stay as they were.
 })
 
@@ -518,7 +518,7 @@ class TestHost {
       delete env.height
     }
     if (this.catalog < 7) delete env.hinge
-    if (this.catalog < 11) delete env.sendsFiles
+    if (this.catalog < 12) delete env.sendsFiles
     return {
       catalog: this.catalog,
       features: [...catalog.features],

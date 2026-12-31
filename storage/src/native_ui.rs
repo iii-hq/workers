@@ -50,8 +50,8 @@ const SCREENS_ENV: &str = "III_STORAGE_SCREENS";
 #[cfg(debug_assertions)]
 fn pages_catalog() -> u32 {
     let script = include_str!("../native-ui/src/screens.tsx");
-    let said = script.split("\n  catalog: ").nth(1);
-    let number = said.and_then(|s| s.split(',').next());
+    let said = script.split("\nconst CATALOG = ").nth(1);
+    let number = said.and_then(|s| s.lines().next());
     number
         .and_then(|n| n.parse().ok())
         .expect("screens.tsx says its catalogue")

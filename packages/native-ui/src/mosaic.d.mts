@@ -1,4 +1,4 @@
-/** How a Mosaic places its pieces and what waits (catalogue 11): the reference of vectors/mosaic.json. */
+/** How a Mosaic places its pieces and what waits (catalogue 12): the reference of vectors/mosaic.json. */
 import type { MosaicRule } from './types'
 
 export type Place = [x: number, y: number, w: number, h: number]

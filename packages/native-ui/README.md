@@ -129,7 +129,7 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `Sentence` that counts, `Lanes.marks` and `folded`, `Pin.size`), `catalog: 9`
 for catalogue 9 (`RemoteScreen.foot`, `mark` and `onDrag`, `Image.mark`),
 `catalog: 10` for catalogue 10 in a page (`Band`; a message says 10 by itself),
-`catalog: 11` for catalogue 11 (`FileFace`, `Mosaic`, `Band.ground`,
+`catalog: 12` for catalogue 12 (`FileFace`, `Mosaic`, `Band.ground`,
 `Page.titleEnd`), and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
@@ -185,7 +185,7 @@ and `Flow`; catalogue 6 adds `Video` and `HtmlView`; catalogue 7 adds
   means the default. Every component takes the common props `visible`,
   `testTag`, `a11yLabel`, `weight`, `width`, `height` (-1 = fill),
   `padding` (a number, `[v, h]` or `[top, end, bottom, start]`),
-  `alignSelf`, `filesTo` (catalogue 11), and `ref` (a `NodeRef`, the anchor of `iii.ui.actionMenu`
+  `alignSelf`, `filesTo` (catalogue 12), and `ref` (a `NodeRef`, the anchor of `iii.ui.actionMenu`
   and the target of `iii.ui.focus`).
 - **Events** are `on<Event>` props (`onPress`, `onLongPress`, `onChange`,
   `onSubmit`, `onSelect`, `onFocus`, `onDismiss`, `onRefresh`,
@@ -1461,6 +1461,7 @@ const report = defineMessage({
   of: ['reports::render'],                         // 1–32 functions of this worker, each in one message only
   reads: ['reports::cover'],                       // what the view calls or shows before anybody touches it
   when: 'done',                                    // the default; 'started' draws it from a call's first moment
+  catalog: 10,                                     // what this view needs, when the pages need a newer one
   params: ({ input, output }) => {                 // a call → what the view needs of it; null leaves it out
     const made = output as { id?: string; pages?: number } | null
     return made?.id ? { id: made.id, name: String(input.name), pages: made.pages ?? 0 } : null
@@ -1588,7 +1589,7 @@ defineApp({ messages: [report], pages: { root: Root } })
   without a second Storage beside it; one from before catalogue 10 refuses
   `v: 2` whole and stays as it was.
 
-### Catalogue 11: what files look like, and a wall of them
+### Catalogue 12: what files look like, and a wall of them
 
 - **`FileFace`** is what a file looks like, small: its picture, the first page of a PDF, the bars of a table, the
   strips of a palette, the wave of a sound, its first words. The app reads the file (`file`, as in an `Image`) and
@@ -1813,7 +1814,7 @@ the host checks:
 | `iii.call(fn, payload?, { timeoutMs? })` | A function of the app's own namespace (`<ns>::…`; never `iii::…` or `engine::…`). Any other is refused here, before it reaches the host, with `IiiError` `forbidden`; the host checks again. `timeoutMs` defaults to 30 000, at most 120 000. |
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
 | `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. A page keeps its place (Pitfalls, below). From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
-| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host), `hinge` (catalogue 7: where the screen bends; `null` on an older host), `sendsFiles` (catalogue 11: the app sends files itself, `filesTo`; `false` on a phone and an older host); `catalog` (the catalogue the iii app draws, sent by every one; 1 as the bundle loads; it never changes, so `onEnv` doesn't tell of it); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
+| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host), `hinge` (catalogue 7: where the screen bends; `null` on an older host), `sendsFiles` (catalogue 12: the app sends files itself, `filesTo`; `false` on a phone and an older host); `catalog` (the catalogue the iii app draws, sent by every one; 1 as the bundle loads; it never changes, so `onEnv` doesn't tell of it); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
 | `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index, or -1 when it was dismissed or, from the iii app that draws catalogue 6 on, went with its page), `confirm`, `prompt`, `focus`. The three questions, `openUrl`, `share` and `saveFile` take no press and no key until half a second has gone by with none (Pitfalls, below). From a widget the three questions are `forbidden` (Home widgets, above). |
 | `iii.clipboard`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `clipboard.writeText(text)`, and `writeFile(file, 'image' \| 'text')` (catalogue 7) for one the worker has, within 60 s of a touch. `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB, or a `file` of the worker's up to 100 MiB (catalogue 7), within 60 s of a touch too; with nothing to share or save, `invalid`. From a widget the three are `forbidden`, and `writeFile` too (Home widgets, above). |
 | `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session, { text? })`: one that exists, with `text` in its field (catalogue 9; `unsupported` in an older app). Resolve true when the Chat opened, which a Sheet of the app's never holds. From a widget: as `iii.nav.push`. |
@@ -2233,7 +2234,7 @@ The catalogue 9 one:
 await host.drag('live', 'up')                      // a finger scrolls the page of a RemoteScreen: drag [way]
 ```
 
-The catalogue 11 ones, a Mosaic's:
+The catalogue 12 ones, a Mosaic's:
 
 ```ts
 await host.select('wall', 'kyoto.png')             // a press on a piece that isn't the first: select [key]

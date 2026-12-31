@@ -1,4 +1,4 @@
-/** Catalogue 11: a Mosaic of FileFaces with a label and buttons on a black Band, in a Page with something beside its title. */
+/** Catalogue 12: a Mosaic of FileFaces with a label and buttons on a black Band, in a Page with something beside its title. */
 import {
   Band,
   Button,
