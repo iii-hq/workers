@@ -62,6 +62,7 @@ export function markOf(held: Held, width: number, height: number): [number, numb
   return [left / width, top / height, (right - left) / width, (bottom - top) / height]
 }
 
+/** A tag from its name to its end: a `>` in a value is none. */
 const TAG = '(?:[^">]|"[^"]*(?:"|$))*'
 /** Also the fields that a site makes itself: their names have a hyphen. */
 const FIELD = new RegExp(`<(?:input\\b|[a-z][^\\s<>"/]*-)${TAG}`, 'gi')

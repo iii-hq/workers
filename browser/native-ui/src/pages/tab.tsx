@@ -623,8 +623,7 @@ export function TabPage(props: TabPageProps) {
 
   // A page that sees a computer is as wide as one, also where the screen isn't: it is shown smaller, and can be
   // enlarged. How tall it is then goes by the place it has, which is asked for first. As a phone's it is as large as
-  // its place, so what it said then holds; a picture still on its way from when it was a computer's is too wide to.
-  createEffect(on(wide, () => setAcross(0), { defer: true }))
+  // its place, so what it said then holds. A picture still on its way from when it was a computer's is too wide to count.
   const place = () => `${iii.env.windowClass} ${iii.env.width} ${props.tabsHidden()}`
   const shrunk = createMemo(() => {
     const at = tab.room()
