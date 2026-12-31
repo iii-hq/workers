@@ -14,7 +14,7 @@ export const isLetter = (char: string | undefined) =>
   char !== undefined && /[\p{L}\p{N}]/u.test(char)
 
 /** Where `words` can end in `text` when they begin at `start`. At `added` it
- *  may have a character that they don't. */
+ *  may have characters that they don't. */
 function endsOf(
   words: string,
   text: string,
@@ -26,7 +26,9 @@ function endsOf(
     const next = new Set<number>()
     for (const at of ends) {
       if (text[at] === words[n]) next.add(at + 1)
-      if (added.has(at) && text[at + 1] === words[n]) next.add(at + 2)
+      // Several in a row stand in front of files right behind a command.
+      for (let to = at; added.has(to); to++)
+        if (text[to + 1] === words[n]) next.add(to + 2)
     }
     ends = next
   }

@@ -23,11 +23,15 @@ it('finds a draft in what was sent, also when it was written on', () => {
     expect(isDraftIn(draft, words(sent)), sent).toBe(false)
 })
 
-/** `text` as it goes out with a file at `offset`, and is read back. */
-const sentWith = (text: string, offset: number, before = '') => {
-  const { prompt } = writeMarks(text, [
-    { attachment_id: 'a', offset } as Parameters<typeof writeMarks>[1][number],
-  ])
+/** `text` as it goes out with `files` at `offset`, and is read back. */
+const sentWith = (text: string, offset: number, before = '', files = ['a']) => {
+  const { prompt } = writeMarks(
+    text,
+    files.map((attachment_id) => ({
+      attachment_id,
+      offset,
+    })) as unknown as Parameters<typeof writeMarks>[1],
+  )
   const [sent] = sentMessages([
     {
       entry_id: 'e_1',
@@ -35,12 +39,12 @@ const sentWith = (text: string, offset: number, before = '') => {
         role: 'user',
         content: [
           { type: 'text', text: before + prompt },
-          {
+          ...files.map((id) => ({
             type: 'file',
-            attachment_id: 'a',
-            name: 'a.png',
+            attachment_id: id,
+            name: `${id}.png`,
             mime: 'image/png',
-          },
+          })),
         ],
       },
     } as unknown as TranscriptItem,
@@ -64,6 +68,14 @@ it.each([
     expect(isDraftIn(words(text, 'a'), quoted)).toBe(true)
   },
 )
+
+it('finds one with two files right behind its command', () => {
+  const text = '/review these two'
+  const sent = sentWith(text, 7, '', ['a', 'b'])
+  expect(sent.added).toHaveLength(2)
+  expect(isDraftIn(words(text, 'a', 'b'), sent)).toBe(true)
+  expect(isDraftIn(words('/reviewthese two', 'a', 'b'), sent)).toBe(false)
+})
 
 // Prevents: words nobody sent that leave the box, for a space's sake.
 it('does not take words for others that differ in a space', () => {
