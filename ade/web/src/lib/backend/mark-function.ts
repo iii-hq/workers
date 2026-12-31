@@ -65,6 +65,9 @@ export type MarkResult = Pick<SaveResult, 'notSaved' | 'known' | 'notice'> & {
   change: MarkChange | null
   /** It is stored since this answer, and wasn't before. */
   made: boolean
+  /** Whether agents may write configuration, where this answer or its undo
+   *  changed that. */
+  settings?: 'closed' | 'open'
 }
 
 const CHANGED = 'This changed meanwhile.'
@@ -162,7 +165,12 @@ async function readFacts(
   return { entry, facts: { known, registered } satisfies Facts }
 }
 
-const FLOOR = ['never', 'always_ask', 'needs_no_human'] as const
+const FLOOR = [
+  'never',
+  'always_ask',
+  'always_judge',
+  'needs_no_human',
+] as const
 
 /** While it has one, the gate denies agents every configuration write. */
 const hasFloor = (entry: GateEntry) =>
@@ -278,12 +286,15 @@ export async function markFunction(
   const { stored, notSaved, known, notice, base } =
     await updateApprovalGateEntry(make, { refuse })
   const change = !notSaved && base ? difference(base, make(base)) : null
+  const closed =
+    change && base && effectOf(base, make(base)).configurationDenied
   return {
     notSaved,
     known,
     notice,
     changed: changed && notSaved === CHANGED,
     made: change !== null,
+    ...(closed ? { settings: 'closed' } : {}),
     // An undo that could only refuse is none.
     change: change && stored && holds(stored, change.after) ? change : null,
   }
@@ -310,14 +321,17 @@ export async function undoMark({
   before,
   after,
 }: MarkChange): Promise<MarkResult> {
+  let opens = false
   const { notSaved, known, notice } = await updateApprovalGateEntry(
     (entry) => {
+      opens = false
       if (holds(entry, before)) return entry
       const next = { ...entry }
       for (const field of Object.keys(before)) {
         if (before[field] === null) delete next[field]
         else next[field] = before[field]
       }
+      opens = hasFloor(entry) && !hasFloor(next)
       return next
     },
     {
@@ -333,6 +347,7 @@ export async function undoMark({
     notice,
     changed: false,
     made: !notSaved,
+    ...(opens && !notSaved ? { settings: 'open' } : {}),
     change: null,
   }
 }

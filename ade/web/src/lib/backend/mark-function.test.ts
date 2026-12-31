@@ -3,6 +3,7 @@ import type { JsonValue } from '@/pages/Configuration/tabs/WorkersTab/api'
 import {
   type LastingAnswer,
   loadMarkOffer,
+  type MarkChange,
   type MarkEffect,
   type MarkedCall,
   markFunction,
@@ -255,8 +256,10 @@ describe('what the person reads', () => {
     store(bare)
     expect(await stop('runs_unasked')).toBe(false)
     expect(await stop('always_ask')).toBe(true)
-    store({ ...bare, never: ['db::drop'] })
-    expect(await stop('always_ask')).toBe(false)
+    for (const list of ['never', 'always_judge', 'needs_no_human']) {
+      store({ ...bare, [list]: ['db::drop'] })
+      expect(await stop('always_ask'), list).toBe(false)
+    }
   })
 })
 
@@ -460,7 +463,7 @@ describe('"doesn\'t need me" is not offered', () => {
 
   const last = { rules: ['!approval::*'], always_ask: ['laptop/mail::list'] }
 
-  it('when it would take the last entry off all three lists', async () => {
+  it('when it would take the last entry off all four lists', async () => {
     store(last)
     await refused(LIST, "It's the last entry on your lists.")
   })
@@ -468,6 +471,7 @@ describe('"doesn\'t need me" is not offered', () => {
   it.each<[string, Entry]>([
     ['always_ask', { always_ask: ['laptop/mail::list', 'a::b'] }],
     ['never', { never: ['db::drop'] }],
+    ['always_judge', { always_judge: ['a::b'] }],
     ['needs_no_human', { needs_no_human: ['a::b'] }],
   ])('but it is while %s has another entry', async (_, other) => {
     store({ ...last, ...other })
@@ -513,6 +517,27 @@ describe('undo', () => {
     store(before)
     await undoMark(await made(LIST, 'always_ask'))
     expect(engine.stored).toEqual(before)
+  })
+
+  it('says when it lets agents write configuration again', async () => {
+    const bare: Entry = { rules: ['!approval::*'] }
+    const answered = async () =>
+      markFunction(LIST, 'always_ask', await effect(LIST, 'always_ask'))
+    store(bare)
+    const first = await answered()
+    expect(first.settings).toBe('closed')
+    // Another list got an entry since: that one still keeps agents out.
+    store({ ...(engine.stored as Entry), never: ['db::drop'] })
+    expect((await undoMark(first.change as MarkChange)).settings).toBe(
+      undefined,
+    )
+
+    store(bare)
+    const again = await answered()
+    expect((await undoMark(again.change as MarkChange)).settings).toBe('open')
+
+    store({ ...bare, never: ['db::drop'] })
+    expect((await answered()).settings).toBe(undefined)
   })
 
   it('makes a function ask again that was on "always ask" before', async () => {

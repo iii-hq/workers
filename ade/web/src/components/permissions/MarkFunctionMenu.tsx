@@ -63,6 +63,8 @@ interface Question {
   again: boolean
 }
 
+const WRITES = 'configuration::set, ensure, register and migrate'
+
 /** What an answer changes besides, in sentences. */
 function effects(effect: MarkEffect): string[] {
   const { asksOff, answersOff, configurationDenied } = effect
@@ -77,7 +79,7 @@ function effects(effect: MarkEffect): string[] {
     )
   if (configurationDenied)
     texts.push(
-      'Agents can then no longer call configuration::set, ensure, register and migrate.',
+      `Agents can then no longer call ${WRITES}.`,
     )
   return texts
 }
@@ -287,12 +289,15 @@ function Answers({
 }
 
 function outcomeText(outcome: Exclude<Outcome, { state: 'saving' }>): string {
-  const { notSaved, known, made } = outcome.result
+  const { notSaved, known, made, settings } = outcome.result
   const undone = outcome.state === 'undone'
   if (notSaved && !known)
     return `Not known to be ${undone ? 'undone' : 'saved'}: ${notSaved}`
   if (notSaved) return `${undone ? 'Not undone' : 'Not saved'}: ${notSaved}`
-  if (undone) return 'Undone.'
+  if (undone)
+    return settings === 'open'
+      ? `Undone. Agents can call ${WRITES} again.`
+      : 'Undone.'
   return made
     ? ANSWERS[outcome.answer].saved
     : 'Nothing to change: it was set that way already.'
@@ -312,7 +317,7 @@ function OutcomeLine({
         Saving
       </p>
     )
-  const { notSaved, notice, change } = outcome.result
+  const { notSaved, notice, change, settings } = outcome.result
   const undoable =
     outcome.state === 'undone' ? (notSaved ? outcome.change : null) : change
   return (
@@ -325,6 +330,11 @@ function OutcomeLine({
           {outcomeText(outcome)}
         </p>
         {notice ? <p className="text-destructive">{notice}</p> : null}
+        {undoable && settings === 'closed' ? (
+          <p className="text-muted-foreground">
+            Undo also lets agents call {WRITES} again.
+          </p>
+        ) : null}
       </div>
       {undoable ? (
         <Button

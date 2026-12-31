@@ -45,7 +45,10 @@ export interface GateListChange {
   listed: boolean
 }
 
-export function gateList(entry: GateEntry, list: keyof GateLists): string[] {
+export function gateList(
+  entry: GateEntry,
+  list: keyof GateLists | 'always_judge',
+): string[] {
   const value: JsonValue | undefined = entry[list]
   if (value === undefined || value === null) return []
   if (

@@ -184,6 +184,20 @@ describe('an answer', () => {
     expect(one('button', 'Undo')).toBeUndefined()
   })
 
+  it('says before and after what Undo opens for agents', async () => {
+    gate.mark.mockResolvedValue({ ...SAVED, settings: 'closed' })
+    gate.undo.mockResolvedValue({ ...OK, made: true, settings: 'open' })
+    await render({ functionId: 'mail::list' })
+    await choose(ALWAYS)
+    expect(status()).toContain(
+      'Undo also lets agents call configuration::set, ensure, register and migrate again.',
+    )
+    await click(one('button', 'Undo'))
+    expect(status()).toBe(
+      'Undone. Agents can call configuration::set, ensure, register and migrate again.',
+    )
+  })
+
   it('that needs nobody any more always asks once more', async () => {
     expect(await ask()).toBe(
       'From the next call on, mail::list in namespace laptop runs without asking in every chat, whatever the agent gives it, unless one of your rules denies the call. This also counts for another worker that registers the same function there later. A chat with limits of its own can still ask, and if its worker says later that it needs a person, it asks again in Manual and Auto, except in chats where you approved it always. If its worker only takes back that it needs nobody, it stays like this until you change it in Settings.',
