@@ -1,4 +1,4 @@
-//! `tailscale::egress::status`, `verify` and `use`, and the `tailscale::egress::on-changed`
+//! `tailscale::egress::status`, `verify`, `use` and `exit-nodes::list`, and the `tailscale::egress::on-changed`
 //! event.
 
 use std::net::{IpAddr, SocketAddr};
@@ -13,17 +13,19 @@ use super::exit_address::{self, Expected, ExpectedBy};
 use super::routes::{
     self, ListInput, ListOutput, RemoveInput, RemoveOutput, RouteSummary, SetInput,
 };
-use super::{Egress, Emit, RouteState};
+use super::{Egress, Emit, RouteState, decide};
 use crate::functions::{FunctionSpec, spec};
 
 pub const STATUS_ID: &str = "tailscale::egress::status";
 pub const VERIFY_ID: &str = "tailscale::egress::verify";
 pub const ON_CHANGED_ID: &str = "tailscale::egress::on-changed";
 pub const USE_ID: &str = "tailscale::egress::use";
+pub const EXIT_NODES_ID: &str = "tailscale::egress::exit-nodes::list";
 
 const STATUS_DESC: &str = "Whether an egress route is up: its own userspace node runs, its exit node is in use and online. Returns the route's proxy (socks5h on loopback), which forwards only while the route is up and refuses otherwise. `listening` says the worker holds the route's ports, bound as soon as the route is defined, so nothing else on the host answers there. Call it before sending through the route; when `up` is false, `reason` says why.";
 const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. The page is also fetched straight from this machine (`direct_address`). `ok` is false when the route is down, the fetch fails, the address matches neither, nothing can prove it (an empty list never passes on its own), or the route's address is this machine's own, so the exit node cannot be told apart. When the page cannot be fetched from this machine, `direct_note` says why, and only an address in `expect_addresses` still passes.";
 const USE_DESC: &str = "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down. A locked route is refused.";
+const EXIT_NODES_DESC: &str = "The exit nodes an egress route can use: the devices its own node sees offering themselves as one, whether each is online or in use, and under which name the route lists it. For choosing what to put into the route's `exit_nodes`. `reason` says why when the route's node could not be asked; an empty list without it means that no device offers itself.";
 const ON_CHANGED_DESC: &str = "Called with an egress route's state whenever it changes (up or down, exit node, reason). Observe it; only this worker calls it.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -73,6 +75,34 @@ pub struct VerifyOutput {
     pub direct_note: Option<String>,
 }
 
+/// A device that offers itself as an exit node to a route's own node.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct RouteExitNode {
+    /// Its host name; two devices can share one.
+    pub name: String,
+    /// Its MagicDNS name, without the final dot.
+    pub dns_name: String,
+    /// Its Tailscale addresses.
+    pub addresses: Vec<String>,
+    /// Whether it is online.
+    pub online: bool,
+    /// Whether the route's node uses it now.
+    pub in_use: bool,
+    /// The first entry of the route's `exit_nodes` that names this device and no other; null when
+    /// there is none.
+    pub listed_as: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ExitNodesOutput {
+    /// Route name.
+    pub route: String,
+    /// The devices, by MagicDNS name.
+    pub exit_nodes: Vec<RouteExitNode>,
+    /// Why the route's node could not be asked; null when it was.
+    pub reason: Option<String>,
+}
+
 /// Why `verify` fails when the route's address is this machine's own.
 pub const SAME_AS_DIRECT: &str = "the route's exit address is the same as this machine's own; the exit node cannot be told apart";
 
@@ -92,6 +122,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<RouteInput, RouteState>(STATUS_ID, STATUS_DESC),
         spec::<RouteInput, VerifyOutput>(VERIFY_ID, VERIFY_DESC),
         spec::<UseInput, RouteState>(USE_ID, USE_DESC),
+        spec::<RouteInput, ExitNodesOutput>(EXIT_NODES_ID, EXIT_NODES_DESC),
         spec::<ListInput, ListOutput>(routes::LIST_ID, routes::LIST_DESC),
         spec::<SetInput, RouteSummary>(routes::SET_ID, routes::SET_DESC),
         spec::<RemoveInput, RemoveOutput>(routes::REMOVE_ID, routes::REMOVE_DESC),
@@ -159,6 +190,15 @@ pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {
     );
     let shared = egress.clone();
     iii.register_function(
+        EXIT_NODES_ID,
+        RegisterFunction::new_async(move |input: RouteInput| {
+            let egress = shared.clone();
+            async move { exit_nodes(&egress, input).await.map_err(Error::Handler) }
+        })
+        .description(EXIT_NODES_DESC),
+    );
+    let shared = egress.clone();
+    iii.register_function(
         routes::LIST_ID,
         RegisterFunction::new_async(move |input: ListInput| {
             let egress = shared.clone();
@@ -207,6 +247,39 @@ pub async fn use_exit_node(egress: &Egress, input: UseInput) -> Result<RouteStat
     egress.set_by_hand(&input.route, choice).await?;
     egress.tick().await;
     status(egress, RouteInput { route: input.route })
+}
+
+pub async fn exit_nodes(egress: &Egress, input: RouteInput) -> Result<ExitNodesOutput, String> {
+    known(egress, &input.route)?;
+    let settings = egress.settings();
+    let listed = settings.egress.routes.get(&input.route);
+    let listed = listed.map_or(&[][..], |route| route.exit_nodes.as_slice());
+    let (mut exit_nodes, reason) = match egress.seen_by(&input.route).await {
+        Ok(status) => {
+            let nodes = status.peers.iter().filter(|peer| peer.exit_option);
+            let nodes = nodes.map(|peer| RouteExitNode {
+                name: peer.host_name.clone(),
+                dns_name: peer.dns_name.trim_end_matches('.').to_string(),
+                addresses: peer.addresses.clone(),
+                online: peer.online,
+                in_use: peer.in_use,
+                listed_as: listed
+                    .iter()
+                    .find(|name| {
+                        decide::find_peer(&status, name).is_some_and(|p| std::ptr::eq(p, peer))
+                    })
+                    .cloned(),
+            });
+            (nodes.collect::<Vec<_>>(), None)
+        }
+        Err(reason) => (Vec::new(), Some(reason)),
+    };
+    exit_nodes.sort_by(|a, b| a.dns_name.cmp(&b.dns_name));
+    Ok(ExitNodesOutput {
+        route: input.route,
+        exit_nodes,
+        reason,
+    })
 }
 
 fn known(egress: &Egress, route: &str) -> Result<(), String> {

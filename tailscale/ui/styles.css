@@ -135,6 +135,18 @@
   gap: 0.5rem;
 }
 
+[data-iii-ui='tailscale'] .ts-routes {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+[data-iii-ui='tailscale'] .ts-routes-head {
+  flex-wrap: nowrap;
+  justify-content: space-between;
+}
+
 [data-iii-ui='tailscale'] .ts-updated {
   color: var(--color-ink-faint);
   font-family: var(--font-sans);

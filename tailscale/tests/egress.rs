@@ -1450,6 +1450,88 @@ async fn an_exit_node_cleared_from_outside_replaces_the_daemon_when_only_a_pass_
     assert_ne!(daemon_gone::pid(&rig.dir).unwrap(), first);
 }
 
+async fn exit_nodes(rig: &Rig) -> functions::ExitNodesOutput {
+    let route = "home".into();
+    functions::exit_nodes(&rig.egress, RouteInput { route })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_route_lists_the_exit_nodes_its_own_node_sees() {
+    let rig = rig(OnDown::FailOver, &["home", "twin", "twin.example.ts.net"]).await;
+    let before = exit_nodes(&rig).await;
+    assert!(before.exit_nodes.is_empty());
+    assert_eq!(
+        before.reason.as_deref(),
+        Some("the route's node does not run")
+    );
+
+    start(&rig).await;
+    let signed_out = exit_nodes(&rig).await;
+    assert_eq!(
+        signed_out.reason.as_deref(),
+        Some("the route's node is not connected to its tailnet")
+    );
+
+    let peer = |host: &str, dns: &str, ip: &str, online: bool, offers: bool, in_use: bool| {
+        json!({"HostName": host, "DNSName": format!("{dns}.example.ts.net."), "TailscaleIPs": [ip],
+               "Online": online, "ExitNodeOption": offers, "ExitNode": in_use})
+    };
+    write_state(
+        &rig.dir,
+        json!({"BackendState": "Running", "Peer": {
+            "nodekey:1": peer("twin", "twin-1", "100.64.0.4", true, true, false),
+            "nodekey:2": peer("home", "home", "100.64.0.1", true, true, true),
+            "nodekey:3": peer("laptop", "laptop", "100.64.0.2", true, false, false),
+            "nodekey:4": peer("twin", "twin", "100.64.0.3", false, true, false),
+        }}),
+    );
+    let seen = exit_nodes(&rig).await;
+    assert_eq!(seen.reason, None);
+    // Without the laptop, which offers nothing. `twin` alone names two devices, so it lists none.
+    let seen: Vec<_> = seen
+        .exit_nodes
+        .iter()
+        .map(|n| {
+            let dns = n.dns_name.as_str();
+            (dns, n.online, n.in_use, n.listed_as.as_deref())
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("home.example.ts.net", true, true, Some("home")),
+            ("twin-1.example.ts.net", true, false, None),
+            (
+                "twin.example.ts.net",
+                false,
+                false,
+                Some("twin.example.ts.net")
+            ),
+        ]
+    );
+
+    // The node answers, and no device offers itself.
+    write_status(&rig.dir, &[]).await;
+    let none = exit_nodes(&rig).await;
+    assert!(none.exit_nodes.is_empty() && none.reason.is_none());
+
+    // The node runs, and the CLI that asks it cannot.
+    let mut settings = (*rig.config.load_full()).clone();
+    settings.tailscale_binary = rig.root.join("missing").display().to_string();
+    rig.config.store(Arc::new(settings));
+    let reason = exit_nodes(&rig).await.reason.unwrap();
+    assert!(
+        reason.starts_with("could not run the Tailscale CLI:"),
+        "{reason}"
+    );
+
+    let route = "office".into();
+    let error = functions::exit_nodes(&rig.egress, RouteInput { route }).await;
+    assert!(error.unwrap_err().starts_with("unknown_route:"));
+}
+
 /// How many exit node changes the daemon's bus has told the worker of.
 fn bus_changes(rig: &Rig) -> usize {
     std::fs::read_to_string(rig.dir.join("bus.changes")).map_or(0, |told| told.lines().count())

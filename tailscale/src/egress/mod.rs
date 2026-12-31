@@ -37,7 +37,7 @@ use tokio::process::Command;
 use tokio::task::JoinHandle;
 
 use self::config::RouteConfig;
-use self::decide::{OnlineSince, choose, parse_status};
+use self::decide::{OnlineSince, Status, choose, parse_status};
 use self::gate::{Gate, Upstream};
 use self::listeners::{Kind, Listeners, Listening};
 use crate::api::EngineCall;
@@ -1273,6 +1273,32 @@ impl Egress {
         let gates = self.gates.lock().unwrap();
         let behind = gates.get(route).filter(|behind| &behind.config == config)?;
         behind.gate.admit()
+    }
+
+    /// What the route's own daemon sees of its tailnet now; `Err` says why it cannot tell.
+    pub(super) async fn seen_by(&self, route: &str) -> Result<Status, String> {
+        if !self.daemons.lock().unwrap().contains(route) {
+            return Err("the route's node does not run".to_string());
+        }
+        let settings = self.settings();
+        let socket = settings
+            .egress
+            .state_root()
+            .join(route)
+            .join("tailscaled.sock");
+        // `status` exits non-zero while the node is not signed in; its JSON may still say so.
+        let answer = cli(&settings, &socket, &["status", "--json"]).await;
+        let (Ok(text) | Err(text)) = &answer;
+        let status = serde_json::from_str::<Value>(text)
+            .map(|value| parse_status(&value))
+            .map_err(|_| match &answer {
+                Err(error) if !error.is_empty() => error.chars().take(200).collect::<String>(),
+                _ => "the route's daemon does not answer".to_string(),
+            })?;
+        if status.backend_state != "Running" {
+            return Err("the route's node is not connected to its tailnet".to_string());
+        }
+        Ok(status)
     }
 
     /// The public endpoints the route's own daemon shows for `exit`, the exit node it must be

@@ -36,7 +36,8 @@ import {
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Activity, Check, Copy, ExternalLink, Globe, Laptop, QrCode, Radio, RefreshCw, Send, SlidersHorizontal as Sliders, Square, User } from '@iii-workers/icons'
+import { Activity, Check, Copy, ExternalLink, Globe, Laptop, QrCode, Radio, RefreshCw, Route as RouteIcon, Send, SlidersHorizontal as Sliders, Square, User } from '@iii-workers/icons'
+import { EgressRoutes, useRouteFocus } from './EgressRoutes'
 
 type Props = PageRenderProps & { host: Host }
 
@@ -148,13 +149,14 @@ type LockStatus = { enabled: boolean; node_key?: string | null; node_signed?: bo
 
 type Version = { version: string; long?: string | null; os_variant?: string | null; upstream?: string | null }
 
-type Section = 'overview' | 'share' | 'devices' | 'network' | 'settings' | 'files' | 'account'
+type Section = 'overview' | 'share' | 'devices' | 'network' | 'egress-routes' | 'settings' | 'files' | 'account'
 
 const sections: { id: Section; label: string; description: string; icon: (props: { className?: string }) => ReactNode }[] = [
   { id: 'overview', label: 'Overview', description: 'This device on the tailnet', icon: Globe },
   { id: 'share', label: 'Share', description: 'Links, QR codes, routes', icon: QrCode },
   { id: 'devices', label: 'Devices', description: 'Peers, ping, paths', icon: Laptop },
   { id: 'network', label: 'Network', description: 'Exit node, DNS, netcheck', icon: Radio },
+  { id: 'egress-routes', label: 'Egress routes', description: 'Programs behind an exit node', icon: RouteIcon },
   { id: 'settings', label: 'Settings', description: 'Node preferences', icon: Sliders },
   { id: 'files', label: 'Files', description: 'Taildrop, certificates', icon: Send },
   { id: 'account', label: 'Account', description: 'Accounts, client, lock', icon: User },
@@ -225,8 +227,10 @@ function LoadingRows({ rows = 3 }: { rows?: number }) {
   )
 }
 
-export function TailscalePage({ host, onRequestClose, panelSide, commands }: Props) {
+export function TailscalePage({ host, onRequestClose, panelSide, commands, panelContext }: Props) {
   const [section, setSection] = useState<Section>('overview')
+  const openEgressRoutes = useCallback(() => setSection('egress-routes'), [])
+  const [routeFocus, routeShown] = useRouteFocus(panelContext, openEgressRoutes)
   const [status, setStatus] = useState<Status | null>(null)
   const [configuration, setConfiguration] = useState<Configuration | null>(null)
   const [busy, setBusy] = useState(false)
@@ -1187,6 +1191,8 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
             </SectionCard>
           </>
         )
+      case 'egress-routes':
+        return <EgressRoutes host={host} focus={routeFocus} onShown={routeShown} />
       case 'settings':
         return (
           <SectionCard
@@ -1447,8 +1453,8 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
         <PageMain className="ts-main">
           {error && <StatusPanel variant="alert" headline="Tailscale request failed" detail={error} />}
           {notice && !error && <StatusPanel variant="success" headline="Done" detail={notice} />}
-          {status?.error && !error && <StatusPanel variant="warn" headline="Tailscale is not available" detail={status.error} />}
-          {status && status.installed && !status.error && !online && section !== 'overview' && (
+          {status?.error && !error && section !== 'egress-routes' && <StatusPanel variant="warn" headline="Tailscale is not available" detail={status.error} />}
+          {status && status.installed && !status.error && !online && section !== 'overview' && section !== 'egress-routes' && (
             <StatusPanel variant="warn" headline="Tailscale is not connected" detail="Connect from the Overview section; most actions need the node online." />
           )}
           <div key={section} className="ts-section">

@@ -46,3 +46,4 @@ rules:
   - tailscale::egress::status
   - tailscale::egress::verify
   - tailscale::egress::routes::list
+  - tailscale::egress::exit-nodes::list
