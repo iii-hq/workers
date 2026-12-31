@@ -947,8 +947,12 @@ describe('mergePages', () => {
       },
       {
         ...page(['b', 'c'], null),
-        skipped: 1,
-        skipped_histories: [{ id: 'y', reason: 'No messages' }],
+        skipped: 2,
+        // `x` shifted onto this page, as `b` did.
+        skipped_histories: [
+          { id: 'x', reason: 'No messages' },
+          { id: 'y', reason: 'No messages' },
+        ],
       },
     )
     expect(merged.conversations.map((c) => c.id)).toEqual(['a', 'b', 'c'])

@@ -242,8 +242,9 @@ fn adopt_refusal(answer: &Value) -> Option<String> {
 fn adopt_failed(harness: &str, error: &Error) -> anyhow::Error {
     if matches!(error, Error::Remote { code, .. } if code == "function_not_found") {
         return anyhow!(
-            "The worker that runs {harness} is too old to continue a session: it has no \
-             {harness}::harness::adopt. Update it, then try again. The session was not changed."
+            "No running worker has {harness}::harness::adopt, so the session cannot be \
+             continued. Check that the worker of {harness} is running and up to date, then try \
+             again. The session was not changed."
         );
     }
     anyhow!("Could not ask {harness} to continue the session: {error}")
@@ -846,7 +847,7 @@ mod tests {
 
     // Prevents: "Function not found" as all that says why a session cannot be continued.
     #[test]
-    fn a_worker_without_adopt_is_said_to_need_an_update() {
+    fn a_missing_adopt_says_what_to_check() {
         let failed = |code: &str| {
             let error = Error::Remote {
                 code: code.into(),
@@ -857,8 +858,9 @@ mod tests {
         };
         assert_eq!(
             failed("function_not_found"),
-            "The worker that runs claude-code is too old to continue a session: it has no \
-             claude-code::harness::adopt. Update it, then try again. The session was not changed."
+            "No running worker has claude-code::harness::adopt, so the session cannot be \
+             continued. Check that the worker of claude-code is running and up to date, then try \
+             again. The session was not changed."
         );
         assert!(
             failed("TIMEOUT").starts_with("Could not ask claude-code to continue the session: ")
@@ -1239,7 +1241,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .starts_with("Could not ask acp-nothing to continue the session:")
+                .starts_with("No running worker has acp-nothing::harness::adopt")
         );
         assert_eq!(sessions.lock().unwrap().len(), 8);
         iii.shutdown_async().await;

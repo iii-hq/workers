@@ -158,8 +158,8 @@
   line N". The line is left out now, and the preview says so. The same goes for a Claude Code history
   in which a message follows one that is not in the file.
 - **The import says why it leaves a history out.** The count under the list names the reasons, and
-  the search finds a history by its id. Continuing in an agent whose worker is too old for it says to
-  update that worker, instead of "Function not found".
+  the search finds a history by its id. Continuing in an agent whose worker cannot do it says to check
+  that the worker is running and up to date, instead of "Function not found".
 - **The engine's address is shown without its credentials, query and fragment** in the ADE's own log
   lines, in `ade::status` and in `/runtime`, which the engine indicator shows. The ADE still connects
   with the whole address. An address that can't be read, or has an `@` after its host, is shown as

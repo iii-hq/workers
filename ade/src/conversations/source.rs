@@ -721,7 +721,8 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
             1 => "1 line of this history could not be read and was left out.".into(),
             n => format!("{n} lines of this history could not be read and were left out."),
         });
-    } else if unread.gap {
+    }
+    if unread.gap {
         warnings
             .push("This history has a gap: a message follows one that is not in its file.".into());
     }
@@ -1455,7 +1456,10 @@ mod tests {
         assert_eq!(texts(&result), ["hello", "hi", "done"]);
         assert_eq!(
             result.warnings,
-            ["1 line of this history could not be read and was left out."]
+            [
+                "1 line of this history could not be read and was left out.",
+                "This history has a gap: a message follows one that is not in its file.",
+            ]
         );
     }
 
