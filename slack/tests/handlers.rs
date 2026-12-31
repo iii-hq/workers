@@ -110,3 +110,47 @@ async fn use_user_token_sends_the_user_token_and_never_reaches_slack() {
     let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(sent, json!({ "channel": "C1", "text": "hi" }));
 }
+
+/// What an approval gate goes by: a function names its describer in its metadata,
+/// and that one lies under the same prefix and only reads.
+#[tokio::test]
+async fn whoever_is_asked_about_has_a_describer_that_only_reads() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let engine = fake_engine::start(move |message| {
+        if message["type"] == "registerfunction" {
+            let _ = tx.send((message["id"].clone(), message["metadata"].clone()));
+        }
+        vec![]
+    })
+    .await;
+    let iii = Arc::new(register_worker(&engine.url, InitOptions::default()));
+    let deps = Arc::new(Deps::with_secret_fetch(
+        iii.clone(),
+        Arc::new(RwLock::new(Arc::new(WorkerConfig::default()))),
+        fetch(Arc::default()),
+    ));
+    slack::functions::chat::register(&iii, &deps);
+    slack::functions::reactions::register(&iii, &deps);
+    let asked = [
+        "slack::chat::post-message",
+        "slack::reactions::add",
+        "slack::reactions::remove",
+    ];
+    let mut all = std::collections::HashMap::new();
+    let is_there = |all: &std::collections::HashMap<String, Value>, id: &str| {
+        all.contains_key(id) && all.contains_key(&format!("{id}::describe"))
+    };
+    // They come in any order.
+    while !asked.iter().all(|id| is_there(&all, id)) || !all.contains_key("slack::reactions::get") {
+        let next = timeout(Duration::from_secs(5), rx.recv()).await;
+        let (id, metadata) = next.expect("all are registered").unwrap();
+        all.insert(id.as_str().unwrap().to_string(), metadata);
+    }
+    iii.shutdown_async().await;
+    for id in asked {
+        let describer = format!("{id}::describe");
+        assert_eq!(all[id]["approval_describe"], json!(describer));
+        assert_eq!(all[&describer]["read_only"], true, "{describer}");
+    }
+    assert!(all["slack::reactions::get"]["approval_describe"].is_null());
+}

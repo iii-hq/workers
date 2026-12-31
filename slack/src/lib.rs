@@ -13,6 +13,7 @@ pub mod kv;
 pub mod manifest;
 pub mod progress;
 pub mod response;
+pub mod said;
 pub mod secrets;
 pub mod signing;
 pub mod stream;

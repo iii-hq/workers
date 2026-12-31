@@ -7,7 +7,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::deps::Deps;
-use crate::slack_method;
+use crate::{said, slack_method};
+
+pub const ADD_ID: &str = "slack::reactions::add";
+pub const REMOVE_ID: &str = "slack::reactions::remove";
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ReactionReq {
@@ -25,20 +28,6 @@ pub struct GetReq {
 }
 
 slack_method!(
-    add,
-    "slack::reactions::add",
-    "reactions.add",
-    "Add an emoji reaction to a message.",
-    ReactionReq
-);
-slack_method!(
-    remove,
-    "slack::reactions::remove",
-    "reactions.remove",
-    "Remove an emoji reaction from a message.",
-    ReactionReq
-);
-slack_method!(
     get,
     "slack::reactions::get",
     "reactions.get",
@@ -47,7 +36,19 @@ slack_method!(
 );
 
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
-    add(iii, deps);
-    remove(iii, deps);
+    said::register::<ReactionReq>(
+        iii,
+        deps,
+        ADD_ID,
+        "reactions.add",
+        "Add an emoji reaction to a message.",
+    );
+    said::register::<ReactionReq>(
+        iii,
+        deps,
+        REMOVE_ID,
+        "reactions.remove",
+        "Remove an emoji reaction from a message.",
+    );
     get(iii, deps);
 }
