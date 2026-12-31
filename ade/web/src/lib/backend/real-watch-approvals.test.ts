@@ -51,6 +51,19 @@ describe('approval cards after a break in the connection', () => {
     stop()
   })
 
+  it('ignores both the pages and the missing cards of an older read', async () => {
+    let answer!: (list: unknown) => void
+    call.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    engineReturned()
+    call.mockResolvedValue({ pending: [waits('b')] })
+    engineReturned()
+    await vi.waitFor(() => expect(seen).toEqual(['fcall-approval-cleared a']))
+    answer({ pending: [waits('a')] })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(seen).toEqual(['fcall-approval-cleared a'])
+    stop()
+  })
+
   it('keeps one that comes in while it reads', async () => {
     let answer: (list: unknown) => void = () => {}
     call.mockReturnValue(new Promise((resolve) => (answer = resolve)))

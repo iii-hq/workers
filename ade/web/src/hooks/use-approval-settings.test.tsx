@@ -2,7 +2,8 @@
 
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { loadApprovalGateDefaults } from '@/lib/backend/approval-gate-config'
 import {
   type ApprovalSettings,
   getApprovalSettings,
@@ -38,6 +39,9 @@ async function mount() {
     return null
   }
   const root = createRoot(document.createElement('div'))
+  onTestFinished(() => {
+    act(() => root.unmount())
+  })
   await act(async () => root.render(<Probe />))
   return () => hook as ReturnType<typeof useApprovalSettings>
 }
@@ -61,6 +65,27 @@ describe('approveAlways optimistic entry', () => {
     ])
     expect(get().settings.approved_always[2]).not.toHaveProperty('namespace')
   })
+})
+
+it('shows a mode changed elsewhere during a break', async () => {
+  const get = await mount()
+  expect(get().settings.mode).toBe('manual')
+  vi.mocked(getApprovalSettings).mockResolvedValueOnce({
+    ...base,
+    mode: 'auto',
+  })
+  await act(async () => engineReturned())
+  expect(get().settings.mode).toBe('auto')
+})
+
+it('does not seed a loaded session again on return', async () => {
+  await mount()
+  vi.mocked(getApprovalSettings).mockResolvedValueOnce({
+    ...base,
+    mode_set_at: 0,
+  })
+  await act(async () => engineReturned())
+  expect(loadApprovalGateDefaults).not.toHaveBeenCalled()
 })
 
 it('claims no mode without a connection, and reads it once that is back', async () => {

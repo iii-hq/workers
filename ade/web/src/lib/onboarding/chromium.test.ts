@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { engineReturned, notConnectedError } from '@/lib/engine-return'
 
 const presence = vi.hoisted(() => ({ registered: new Set<string>() }))
 
@@ -341,6 +342,25 @@ describe('followChromiumInstall', () => {
     })
     afterEach(() => {
       vi.useRealTimers()
+    })
+
+    it('checks on return and retries a failed check until it gets an answer', async () => {
+      const fake = bus({ status: { ...MISSING, job: event('done') } })
+      const done = followChromiumInstall({
+        client: fake as never,
+        subscribe: fake.subscribe as never,
+        onProgress: () => undefined,
+      })
+      await flush()
+      fake.call.mockRejectedValueOnce(notConnectedError())
+      await vi.advanceTimersByTimeAsync(30_000)
+      fake.call.mockRejectedValueOnce(new Error('busy'))
+      engineReturned()
+      expect(fake.call).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(30_000)
+      await expect(done).resolves.toMatchObject({ ok: true })
+      engineReturned()
+      expect(fake.call).toHaveBeenCalledTimes(4)
     })
 
     it('reads status once and finishes on its terminal job', async () => {

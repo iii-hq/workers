@@ -376,10 +376,8 @@ export function wrapSdk(
   /** A socket can be open before anybody is behind it: while the connection
    *  counts as gone only the question whether it is back goes out. */
   const settleHeld = () => {
-    if (failed || (connected && !isConnectionGone()))
-      release(({ send }) => send())
-    else if (!connected && isConnectionGone())
-      release(({ fail }) => fail(notConnectedError()))
+    if (isConnectionGone()) release(({ fail }) => fail(notConnectedError()))
+    else if (failed || connected) release(({ send }) => send())
   }
   const offGone = watchConnectionGone(settleHeld)
   sdk.addConnectionStateListener?.((state) => {
@@ -409,13 +407,9 @@ export function wrapSdk(
     evenIfGone = false,
   ): Promise<T> {
     // Again when it breaks once more in the same moment.
-    while (
-      hasConnected &&
-      !failed &&
-      !evenIfGone &&
-      (!connected || isConnectionGone())
-    ) {
-      if (!connected && isConnectionGone()) throw notConnectedError()
+    while (!evenIfGone) {
+      if (isConnectionGone()) throw notConnectedError()
+      if (!hasConnected || failed || connected) break
       let timer: ReturnType<typeof setTimeout> | undefined
       await new Promise<void>((send, fail) => {
         const call: Held = { send, fail }

@@ -8,6 +8,7 @@
  * in `onEngineReturned`.
  */
 
+import { errorCode } from '@iii-dev/console-ui/format'
 import { useSyncExternalStore } from 'react'
 
 type Listener = (briefly: boolean) => void
@@ -134,6 +135,47 @@ export async function askTwice<T>(ask: () => Promise<T>): Promise<T> {
   } catch (error) {
     if (!isConnectionLost(error)) throw error
     return ask()
+  }
+}
+
+/** A missed final event leaves nobody to ask again if the first read fails. */
+export function readOnReturn<T>(
+  read: () => Promise<T>,
+  accept: (value: T) => void,
+  fail?: (error: unknown) => void,
+): () => void {
+  let cancel = () => {}
+  const off = onEngineReturned(() => {
+    cancel()
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    cancel = () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+    const attempt = async (delay: number) => {
+      let value: T
+      try {
+        value = await read()
+      } catch (error) {
+        if (stopped || gone) return
+        const code = errorCode(error)
+        const retry = !code || code === 'TIMEOUT' || isNotConnected(error)
+        if (!retry || delay > 4_000) fail?.(error)
+        else timer = setTimeout(() => void attempt(delay * 2), delay)
+        return
+      }
+      if (!stopped) accept(value)
+    }
+    if (!gone) void attempt(1_000)
+  })
+  const offGone = watchConnectionGone(() => {
+    if (gone) cancel()
+  })
+  return () => {
+    off()
+    offGone()
+    cancel()
   }
 }
 

@@ -13,10 +13,15 @@
  * notice says so and opens Engines.
  */
 
+import { useEffect } from 'react'
 import { engineUi } from '@/components/engine/engine-ui'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { PageHeader, PageShell } from '@/components/ui/PageChrome'
-import { usePanelContext } from '@/lib/panel-context'
+import {
+  panelContextDelivered,
+  setPanelContextPending,
+  usePanelContext,
+} from '@/lib/panel-context'
 import {
   useExtPages,
   useWorkerPagesOff,
@@ -79,6 +84,10 @@ export function ExtPage({
   const pagesOff = useWorkerPagesOff()
   const page = [...pages].reverse().find((p) => p.id === pageId)
 
+  useEffect(() => {
+    if (page && panelContext) panelContextDelivered(panelContext)
+  }, [page, panelContext])
+
   if (!page) {
     return (
       <PageShell aria-label={pageId}>
@@ -115,6 +124,7 @@ export function ExtPage({
         onRequestClose={onRequestClose}
         workingDir={workingDir}
         panelContext={panelContext}
+        setPanelContextPending={setPanelContextPending}
         conversationId={conversationId}
         setDirty={setDirty}
         commands={commands}

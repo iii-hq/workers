@@ -27,6 +27,7 @@ import {
   isConnectionLost,
   isNotConnected,
   onEngineReturned,
+  readOnReturn,
 } from '@/lib/engine-return'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
@@ -410,7 +411,7 @@ function realWatchApprovals(
         seenPending.delete(key)
       }
       // What an event told during a read is newer than the read's answer.
-      const reads = new Set<Map<string, 'asked' | 'answered'>>()
+      let reading: Map<string, 'asked' | 'answered'> | undefined
 
       const offEvents = startApprovalEventsSubscription(
         client,
@@ -419,13 +420,12 @@ function realWatchApprovals(
           onCreated: (record) => {
             // One that was known already says nothing new.
             if (!emitPending(record)) return
-            for (const told of reads)
-              told.set(pendingApprovalKey(record), 'asked')
+            reading?.set(pendingApprovalKey(record), 'asked')
           },
           onResolved: (event) => {
             if (matcher(event)) {
               const key = pendingApprovalKey(event)
-              for (const told of reads) told.set(key, 'answered')
+              reading?.set(key, 'answered')
               settled(key)
               emit({ kind: 'approval-resolved', event })
             }
@@ -437,12 +437,13 @@ function realWatchApprovals(
         // not in the answer yet.
         const before = [...waiting]
         const told = new Map<string, 'asked' | 'answered'>()
-        reads.add(told)
+        reading = told
         try {
           const records = await listPendingApprovals(
             client,
             subscriptionSessionId,
             (page) => {
+              if (disposed || reading !== told) return
               for (const record of page) {
                 const key = pendingApprovalKey(record)
                 const shown = waiting.get(key)
@@ -453,7 +454,7 @@ function realWatchApprovals(
               }
             },
           )
-          if (disposed) return
+          if (disposed || reading !== told) return
           const still = new Set(records.map(pendingApprovalKey))
           for (const [key, record] of before) {
             if (still.has(key) || told.has(key)) continue
@@ -471,7 +472,7 @@ function realWatchApprovals(
             console.warn('[real-backend] approval::list-pending recovery', err)
           }
         } finally {
-          reads.delete(told)
+          if (reading === told) reading = undefined
         }
       }
       const offReturned = onEngineReturned(() => void recover())
@@ -565,28 +566,25 @@ async function* realStream(
   // with it. Only once the send was answered: before, the status is of an
   // earlier turn. How it ended is in the transcript.
   let sent = false
-  const offReturned = onEngineReturned(() => {
-    if (!sent) return
-    void getTurnStatus(client, sessionId).then(
-      (status) => {
-        if (!status?.turn_id || isTurnActive(status.status)) return
-        // Ours may still be waiting its turn.
-        if (status.queued?.length) return
-        // A turn that observes goes on when it is notified.
-        if (isObserving(status)) return
-        push({
-          kind: 'turn-completed',
-          event: {
-            session_id: sessionId,
-            turn_id: status.turn_id,
-            status: status.status === 'cancelled' ? 'cancelled' : 'completed',
-            timestamp: Date.now(),
-          },
-        })
-      },
-      () => undefined,
-    )
-  })
+  const offReturned = readOnReturn(
+    async () => (sent ? getTurnStatus(client, sessionId) : null),
+    (status) => {
+      if (!status?.turn_id || isTurnActive(status.status)) return
+      // Ours may still be waiting its turn.
+      if (status.queued?.length) return
+      // A turn that observes goes on when it is notified.
+      if (isObserving(status)) return
+      push({
+        kind: 'turn-completed',
+        event: {
+          session_id: sessionId,
+          turn_id: status.turn_id,
+          status: status.status === 'cancelled' ? 'cancelled' : 'completed',
+          timestamp: Date.now(),
+        },
+      })
+    },
+  )
 
   const onAbort = () => wake()
   signal?.addEventListener('abort', onAbort, { once: true })

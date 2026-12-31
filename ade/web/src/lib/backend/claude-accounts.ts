@@ -811,7 +811,13 @@ function start(): void {
       const c = await getIiiClient()
       if (cancelled) return
       const localFnId = `${WATCH_FN}::${Math.random().toString(36).slice(2, 10)}`
-      off.push(onEngineReturned(() => void refreshClaudeAccounts()))
+      off.push(
+        onEngineReturned(() => {
+          if (splitWanted && state.splitsError !== null)
+            void refreshAccountSplits()
+          void refreshClaudeAccounts()
+        }),
+      )
       off.push(
         c.on(localFnId, (overview: unknown) => {
           applyUsageSnapshot(parseUsageSnapshot(record(overview).usage))

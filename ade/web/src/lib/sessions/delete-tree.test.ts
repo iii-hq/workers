@@ -276,6 +276,18 @@ describe('deleteSessionTree', () => {
     cleaned()
   })
 
+  it.each(['abort', 'timeout'])('does not retry after %s', async (end) => {
+    const controller = new AbortController()
+    const { result } = await start({ signal: controller.signal })
+    if (end === 'abort') controller.abort()
+    else await vi.advanceTimersByTimeAsync(DELETE_TREE_WAIT_MS)
+    await expect(result).rejects.toThrow(/waiting/)
+    accepted.reject(connectionLostError())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.call).toHaveBeenCalledOnce()
+    cleaned()
+  })
+
   it('does not start after unmount while the SDK is still loading', async () => {
     const loading = deferred<IiiClient>()
     vi.mocked(getIiiClient).mockReturnValueOnce(loading.promise)

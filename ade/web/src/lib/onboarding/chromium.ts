@@ -9,7 +9,7 @@
  *
  * Progress arrives as `browser::on-chromium-install-progress` events — no
  * polling. A follower observes them before it starts the download, and reads
- * `browser::chromium::status` exactly once if the events go quiet for a while
+ * `browser::chromium::status` on return or if the events go quiet for a while
  * (a missed terminal event, a worker that restarted mid-download).
  *
  * A browser worker older than these functions (0.2.25) only has
@@ -18,6 +18,7 @@
  */
 
 import { useSyncExternalStore } from 'react'
+import { onEngineReturned } from '@/lib/engine-return'
 import { functionRegistered } from '@/lib/function-presence'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import { subscribeObserved } from '@/lib/observe-events'
@@ -277,8 +278,7 @@ function withoutMarker(message: string): string {
  * Start a download and follow it to its end. Observes the progress
  * function first, then calls `browser::chromium::install`, and resolves on
  * the job's `done` or `failed` event. If no event arrives for `silenceMs`,
- * it reads `browser::chromium::status` once; the silence timer restarts only
- * when a new event arrives, never after that read.
+ * read status once. A failed read or a new event restarts the wait.
  */
 export function followChromiumInstall(
   options: FollowInstallOptions,
@@ -295,6 +295,7 @@ export function followChromiumInstall(
     let jobId: string | null = null
     let silence: ReturnType<typeof setTimeout> | undefined
     let unsubscribe: (() => void) | undefined
+    let offReturned: (() => void) | undefined
     /** Events of this job that reached us; none means they cannot. */
     let seen = 0
     // Events that land before `install` answered with the job id.
@@ -305,6 +306,7 @@ export function followChromiumInstall(
       if (settled) return
       settled = true
       if (silence !== undefined) clearTimeout(silence)
+      offReturned?.()
       unsubscribe?.()
       signal?.removeEventListener('abort', onAbort)
       resolve(outcome)
@@ -327,13 +329,13 @@ export function followChromiumInstall(
       return null
     }
 
-    const checkOnce = async () => {
+    const checkOnce = async (onReturn = false) => {
       if (settled || !client) return
       let status: ChromiumState | null
       try {
         status = await readChromiumState(client)
       } catch {
-        // The worker did not answer; keep waiting for its events.
+        if (!settled) armSilence()
         return
       }
       if (settled) return
@@ -342,6 +344,7 @@ export function followChromiumInstall(
         onProgress(job)
         const outcome = outcomeOf(job)
         if (outcome) finish(outcome)
+        else if (onReturn) armSilence()
         else if (seen === 0) {
           // Still running, but not one event reached this page: there is
           // nothing to wait on, and asking again would be polling.
@@ -438,6 +441,10 @@ export function followChromiumInstall(
         return
       }
       jobId = started.job_id
+      offReturned = onEngineReturned(() => {
+        clearTimeout(silence)
+        void checkOnce(true)
+      })
       armSilence()
       for (const progress of early.splice(0)) accept(progress)
     })()

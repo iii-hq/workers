@@ -43,7 +43,10 @@ beforeEach(async () => {
   })()
   await settle()
 })
-afterEach(() => abort.abort())
+afterEach(() => {
+  abort.abort()
+  vi.useRealTimers()
+})
 
 const accept = async () => {
   answer({ session_id: 's-1', turn_id: 't-1', accepted: true })
@@ -60,6 +63,18 @@ it('an answer that ended during a break ends the stream', async () => {
   expect(over).toBe(false)
   status = { turn_id: 't-1', status: 'completed' }
   await back()
+  expect(over).toBe(true)
+})
+
+it('finds the end when the first status read on return fails', async () => {
+  await accept()
+  vi.useFakeTimers()
+  status = { turn_id: 't-1', status: 'completed' }
+  call.mockRejectedValueOnce(new Error('busy'))
+  engineReturned()
+  await vi.advanceTimersByTimeAsync(999)
+  expect(over).toBe(false)
+  await vi.advanceTimersByTimeAsync(1)
   expect(over).toBe(true)
 })
 

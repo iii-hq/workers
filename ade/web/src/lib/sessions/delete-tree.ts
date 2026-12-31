@@ -141,12 +141,13 @@ export function deleteSessionTree(
         `${handlerId}::${client.browserId}`,
       )
       // Asked twice, the harness goes on with the deletion it has begun.
-      const accepted = await askTwice(() =>
-        client.call<SessionTreeDeletionSnapshot>(
+      const accepted = await askTwice(async () => {
+        if (settled) return
+        return client.call<SessionTreeDeletionSnapshot>(
           'harness::delete-session-tree',
           { session_id: sessionId },
-        ),
-      )
+        )
+      })
       if (settled) return
       if (!isSnapshot(accepted) || accepted.session_id !== sessionId) {
         throw new Error(

@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
+import { act, useEffect } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as decisionHost from '@/components/chat/decision/host'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { PageHeader } from '@/components/ui/PageChrome'
+import { ExtPage } from '@/pages/Ext'
 import type {
   ConfigFormProps,
   ConsoleApi,
@@ -858,6 +861,18 @@ describe('injectable UI script updates', () => {
       default(host: Parameters<SetupFn>[0]) {
         const label = `visit ${++visit}`
         host.pages.register({ id: 'voice', title: 'Voice', render: () => null })
+        host.pages.register({
+          id: 'ide',
+          title: 'IDE',
+          render: function Editor({ panelContext, setPanelContextPending }) {
+            useEffect(() => {
+              if (panelContext)
+                setPanelContextPending?.(panelContext, label === 'visit 1')
+            }, [panelContext, setPanelContextPending])
+            return null
+          },
+        })
+        host.pages.register({ id: 'other', title: 'Other', render: () => null })
         host.configForms.register('llm-router', () => <p>{label}</p>)
         return () => teardown(label)
       },
@@ -876,16 +891,42 @@ describe('injectable UI script updates', () => {
 
     // What a page was opened with it has done: "start dictation", "new tab".
     requestPanelOpen({ pageId: 'voice', context: { dictate: true } })
+    const file = requestPanelOpen({
+      pageId: 'ide',
+      context: { type: 'file', path: '/a' },
+    })
+    const other = requestPanelOpen({ pageId: 'other' })
+    const showPages = async () => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+      const root = createRoot(document.createElement('div'))
+      await act(async () =>
+        root.render(
+          <>
+            <ExtPage pageId="voice" />
+            <ExtPage pageId="ide" />
+          </>,
+        ),
+      )
+      await act(async () => root.unmount())
+      vi.unstubAllGlobals()
+    }
+    await showPages()
     engineReturned()
     await vi.waitFor(() => expect(renderCurrentForm()).toContain('visit 2'))
     expect(getPanelContext('voice')).toBeUndefined()
+    expect(getPanelContext('ide')).toBe(file)
+    expect(getPanelContext('other')).toBe(other)
     expect(importModule).toHaveBeenCalledOnce()
     expect(teardown).toHaveBeenCalledExactlyOnceWith('visit 1')
+    await showPages()
+    engineReturned()
+    await vi.waitFor(() => expect(renderCurrentForm()).toContain('visit 3'))
+    expect(getPanelContext('ide')).toBeUndefined()
 
     harness.stop()
     engineReturned()
     await Promise.resolve()
-    expect(visit).toBe(2)
+    expect(visit).toBe(3)
   })
 
   it('takes no page away that somebody began to write in meanwhile', async () => {

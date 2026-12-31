@@ -43,27 +43,27 @@ export function useApprovalSettings(
   )
   const [loaded, setLoaded] = useState(!enabled)
   const activeRef = useRef(sessionId)
-  // Asked for without a connection: once more when it is back.
   const [reads, setReads] = useState(0)
-  const isOwed = useRef(false)
-  useEffect(
-    () =>
-      onEngineReturned(() => {
-        if (isOwed.current) setReads((n) => n + 1)
-      }),
-    [],
-  )
+  const loadedSession = useRef<string | null>(null)
+  useEffect(() => {
+    if (enabled) return onEngineReturned(() => setReads((n) => n + 1))
+  }, [enabled])
 
   useEffect(() => {
     activeRef.current = sessionId
     if (!enabled) {
+      loadedSession.current = null
       setSettings(DEFAULT_APPROVAL_SETTINGS)
       setLoaded(true)
       return
     }
     void reads
-    isOwed.current = false
-    setLoaded(false)
+    // A refresh must not seed the session again.
+    const refresh = loadedSession.current === sessionId
+    if (!refresh) {
+      loadedSession.current = null
+      setLoaded(false)
+    }
     let cancelled = false
     void (async () => {
       try {
@@ -76,11 +76,12 @@ export function useApprovalSettings(
         // sessions return a non-zero mode_set_at and skip this branch
         // entirely so the user's later edits don't retroactively touch
         // conversations already in flight.
-        const isFirstTouch = fetched.mode_set_at === 0
+        const isFirstTouch = !refresh && fetched.mode_set_at === 0
         if (isFirstTouch) {
           let next = fetched
           try {
             const deployment = await loadApprovalGateDefaults()
+            if (cancelled) return
             if (deployment.defaultMode !== 'manual') {
               next = await setApprovalMode(sessionId, deployment.defaultMode)
               if (cancelled || activeRef.current !== sessionId) return
@@ -99,13 +100,13 @@ export function useApprovalSettings(
         } else {
           setSettings(fetched)
         }
+        loadedSession.current = sessionId
         setLoaded(true)
       } catch (err) {
         if (cancelled) return
         // Never asked, or the answer is lost and the connection is back.
-        if (isNotConnected(err)) isOwed.current = true
         if (isConnectionLost(err)) setReads((n) => n + 1)
-        if (isNotConnected(err) || isConnectionLost(err)) return
+        if (refresh || isNotConnected(err) || isConnectionLost(err)) return
         console.error(
           '[approval-settings] load failed — is approval-gate running with the new handlers? mode picker will default to "manual" and writes will fail.',
           err,
