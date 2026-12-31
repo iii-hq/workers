@@ -6,11 +6,18 @@
 //! wrote on last. Nothing is kept for it, and a project that a person picked
 //! somewhere says nothing here.
 //!
+//! The harness told the session of a change (`Activity::session_known`), or
+//! the call only said it, as an agent outside iii does, by itself or because
+//! what runs it filled the field in (`III_CALL_DEFAULTS`). Any other agent
+//! could say the same. So once one change of a session is known to be its own,
+//! only such changes count; with none, those that were said do.
+//!
 //! `kanban::sessions::on-project-changed` is called when the answer for a
 //! session that somebody asked about may be another one: because it wrote, or
 //! because anybody else changed the same project.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -27,6 +34,7 @@ use crate::dispatch::{parse_session_id, runs_card};
 use crate::events::Which;
 use crate::for_you::cut;
 use crate::functions::Ctx;
+use crate::inbox::{read_json, write_private};
 use crate::milestones::StageCounts;
 use crate::overview::by_project;
 use crate::remote::Link;
@@ -53,6 +61,8 @@ const DAY: i64 = 24 * 3_600_000;
 const BESIDE: i64 = 12 * 3_600_000;
 /// Sessions whose last answer is known, the one asked for last at the end.
 const REMEMBERED: usize = 64;
+/// Sessions of one team's board that are remembered.
+const MOST_THERE: usize = 2_000;
 /// Changes closer together than this are looked at once.
 const SETTLE: Duration = Duration::from_millis(300);
 /// The team's board has this long to say its part.
@@ -111,6 +121,9 @@ pub struct SessionProject {
     pub ticket: Option<OnTicket>,
     /// When the session last wrote in it, epoch ms.
     pub at: i64,
+    /// That it was this session only the calls said: for the machine that asks its team's board.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub said: bool,
     /// When anybody last changed something in it, epoch ms.
     pub changed: i64,
 }
@@ -167,28 +180,36 @@ fn millis(at: &str) -> i64 {
     instant(at).map_or(0, |at| at.timestamp_millis())
 }
 
-/// The tickets a session wrote on, each with when it last did. A plan is a write, and so is a ticket it made. One the
-/// dispatch started it for counts from the claim on, before it wrote a word.
-fn written<'a>(board: &'a Board, session_id: &str) -> Vec<(&'a Ticket, i64)> {
+/// The tickets a session wrote on, each with when it last did, and whether that it was this one was only said. A plan is
+/// a write, and so is a ticket it made. One the dispatch started it for counts from the claim on, before it wrote a word.
+fn written<'a>(board: &'a Board, session_id: &str) -> (Vec<(&'a Ticket, i64)>, bool) {
     let started = parse_session_id(session_id).and_then(|(key, seq)| {
         find_ticket(board, &key).filter(|ticket| runs_card(ticket, session_id, seq))
     });
-    let last = |ticket: &'a Ticket| {
+    let last = |ticket: &'a Ticket, only_known: bool| {
         let entries = (ticket.activity.iter())
             .filter(|entry| entry.session_id.as_deref() == Some(session_id))
-            .map(|entry| entry.at.as_str());
+            // Only the harness tells a turn: that is how older entries say it.
+            .map(|entry| (&*entry.at, entry.session_known || entry.turn_id.is_some()));
         let plans = plan_writes(board.plans.get(&ticket.id))
-            .filter(|(session, _, _)| *session == session_id)
-            .map(|(_, _, at)| at);
+            .filter(|(session, ..)| *session == session_id)
+            .map(|(_, _, at, known)| (at, known));
         let claimed = started.filter(|started| started.id == ticket.id);
         let claimed = claimed.map(|ticket| ticket.updated_at.as_str());
         // Stored stamps have one form: their order is the order of time.
-        entries.chain(plans).max().or(claimed)
+        let writes = (entries.chain(plans)).filter(|(_, known)| *known || !only_known);
+        writes.map(|(at, _)| at).max().or(claimed)
     };
-    (board.tickets.values())
-        .filter(|ticket| ticket.deleted_at.is_none())
-        .filter_map(|ticket| Some((ticket, millis(last(ticket)?))))
-        .collect()
+    let all = |only_known: bool| -> Vec<_> {
+        (board.tickets.values())
+            .filter(|ticket| ticket.deleted_at.is_none())
+            .filter_map(|ticket| Some((ticket, millis(last(ticket, only_known)?))))
+            .collect()
+    };
+    match all(true) {
+        known if known.is_empty() => (all(false), true),
+        known => (known, false),
+    }
 }
 
 /// When the ticket came into the stage it is in.
@@ -231,7 +252,8 @@ pub fn projects_of(
 ) -> Vec<SessionProject> {
     let stages = BoardContext::from(config).stages();
     let mut by_id: BTreeMap<&str, Vec<(&Ticket, i64)>> = BTreeMap::new();
-    for (ticket, at) in written(board, session_id) {
+    let (wrote, said) = written(board, session_id);
+    for (ticket, at) in wrote {
         if let Some(project) = ticket.project_id.as_deref() {
             by_id.entry(project).or_default().push((ticket, at));
         }
@@ -335,6 +357,7 @@ pub fn projects_of(
                 before,
                 ticket,
                 at,
+                said,
                 changed: (tickets.iter())
                     .map(|ticket| changed_at(ticket, board.plans.get(&ticket.id)))
                     .max()
@@ -351,6 +374,12 @@ pub fn about(
     today: chrono::NaiveDate,
     now: i64,
 ) -> Option<About> {
+    // As on one board: what is known to be its own goes before what was said to be.
+    if projects.iter().any(|project| !project.said) {
+        projects.retain(|project| !project.said);
+    }
+    // It was to choose by, between two boards.
+    projects.iter_mut().for_each(|project| project.said = false);
     projects.sort_by_key(|project| std::cmp::Reverse(project.at));
     projects.truncate(MOST);
     let mut projects = projects.into_iter();
@@ -395,6 +424,51 @@ async fn here(ctx: &Ctx, session_id: &str) -> Result<Vec<SessionProject>, Error>
     Ok(projects_of(&board, &config, session_id, chrono::Utc::now()))
 }
 
+/// The sessions this machine called each team's board for, by its server, the last one at the end. In the file as well,
+/// so that they are known after a restart.
+type There = HashMap<String, VecDeque<String>>;
+
+fn there_file(ctx: &Ctx) -> PathBuf {
+    let folder = ctx.store.config().data_path_resolved();
+    folder.join("team-sessions.json")
+}
+
+async fn read_there<'a>(ctx: &Ctx, known: &'a mut Option<There>) -> &'a mut There {
+    if known.is_none() {
+        let read = read_json(&there_file(ctx)).await;
+        *known = Some(read.unwrap_or_else(|error| {
+            tracing::warn!(%error, "which conversations worked on the team's board could not be read");
+            There::default()
+        }));
+    }
+    known.get_or_insert_default()
+}
+
+/// This machine is about to tell `server`'s board that `session_id` calls it.
+pub(crate) async fn went_there(ctx: &Ctx, server: &str, session_id: &str) {
+    let mut known = ctx.session_projects.there.lock().await;
+    let known = read_there(ctx, &mut known).await;
+    let of = known.entry(server.to_string()).or_default();
+    if of.iter().any(|one| one == session_id) {
+        return;
+    }
+    of.push_back(session_id.to_string());
+    if of.len() > MOST_THERE {
+        of.pop_front();
+    }
+    if let Err(error) = write_private(&there_file(ctx), known).await {
+        tracing::warn!(%error, "that a conversation worked on the team's board could not be kept");
+    }
+}
+
+/// Whether the team's board can know the session: nobody opens a conversation without this being asked, and the team has
+/// no use for the ids of those that never went there.
+async fn was_there(ctx: &Ctx, server: &str, session_id: &str) -> bool {
+    let mut known = ctx.session_projects.there.lock().await;
+    let known = read_there(ctx, &mut known).await;
+    (known.get(server)).is_some_and(|of| of.iter().any(|one| one == session_id))
+}
+
 /// The same on the team's board. It says nothing while it is away, too old to know, or slow.
 async fn there(link: &Link, session_id: &str) -> Vec<SessionProject> {
     let asked = link.call_if_ready(PROJECT_FN, json!({ "session_id": session_id }));
@@ -424,8 +498,10 @@ pub async fn session_project(ctx: Arc<Ctx>, input: ProjectInput) -> Result<Optio
     let link = ctx.remote.link();
     let (here, there) = tokio::join!(here(&ctx, session_id), async {
         match &link {
-            Some(link) => there(link, session_id).await,
-            None => Vec::new(),
+            Some(link) if was_there(&ctx, link.team(), session_id).await => {
+                there(link, session_id).await
+            }
+            _ => Vec::new(),
         }
     });
     let here = here?;
@@ -455,6 +531,8 @@ pub struct ProjectChanged {
 #[derive(Default)]
 pub struct Watch {
     asked: Mutex<VecDeque<Asked>>,
+    /// Absent until it is read.
+    there: tokio::sync::Mutex<Option<There>>,
 }
 
 impl Watch {

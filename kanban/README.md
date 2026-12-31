@@ -163,8 +163,8 @@ the catch-up feed for the control plane.
 Every change also records **which agent session made it**. The harness runs
 each agent turn with `iii.session.id` (and the turn id, `iii.message.id`) in
 the call's baggage; the activity entry a write appends carries them as
-`session_id` and `turn_id`. A change made outside an agent turn — a person on
-the console board, cron, a workflow — carries neither.
+`session_id` and `turn_id`, with `session_known: true`. A change made outside an
+agent turn — a person on the console board, cron, a workflow — carries neither.
 
 An agent that runs outside iii (Claude Code, Codex) calls with the `iii`
 command, which says nothing of its turn: it gives its conversation in
@@ -172,9 +172,11 @@ command, which says nothing of its turn: it gives its conversation in
 it: `kanban::ticket::create`, `update`, `claim`, `move`, `criterion` and `plan`,
 `kanban::comment::create`, `kanban::question::record`,
 `kanban::milestone::create` and `update`. The session of the turn wins when
-both are there. A conversation that iii runs (Claude Code or Codex in the Chat)
-shows as working on the ticket while its turn runs. One that iii doesn't know
-(an agent in a terminal of its own) is only linked, and never shows as working:
+both are there. What a call says is the caller's word, also when what runs the
+agent filled it in (`III_CALL_DEFAULTS`): such an entry has no `session_known`.
+A conversation that iii runs (Claude Code or Codex in the Chat) shows as working
+on the ticket while its turn runs. One that iii doesn't know (an agent in a
+terminal of its own) is only linked, and never shows as working:
 
 ```bash
 iii call kanban::ticket::plan --json '{"id":"KAN-64","doing":"Reading the header","actor":"frontend-engineer","session_id":"<what printenv III_SESSION_ID prints>"}'
@@ -202,7 +204,12 @@ app asks of a worker with a widget in the Context of a conversation
 their counts, when it is due and the ticket the conversation is on,
 `params.more` the projects it changed before, `line` the same in a few words.
 Only what the conversation wrote counts: not what a person or another agent
-did, nor its subagents, which have a session of their own.
+did, nor its subagents, which have a session of their own. Any agent can say
+any `session_id`, so once a write of the conversation is known to be its own
+(the harness told it) only such writes count; a conversation that only ever said
+who it is has the last one. The team's board is asked only about a conversation
+that wrote there from this machine, which `team-sessions.json` in the data folder
+remembers.
 `kanban::sessions::on-project-changed { session_id }` is called when the answer
 for a conversation asked about may be another one.
 

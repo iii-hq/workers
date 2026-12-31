@@ -96,12 +96,23 @@ impl Acme {
         }));
     }
 
+    /// The harness told whose the last write on the ticket was.
+    fn known(&mut self, n: u64) {
+        let ticket = &mut self.0["tickets"][format!("t-{n}")];
+        let last = ticket["activity"].as_array_mut().unwrap().last_mut();
+        last.unwrap()["session_known"] = json!(true);
+    }
+
     fn found(&self) -> Vec<SessionProject> {
         self.found_for(SESSION)
     }
 
     fn found_for(&self, session: &str) -> Vec<SessionProject> {
-        let board: Board = serde_json::from_value(self.0.clone()).unwrap();
+        let mut board: Board = serde_json::from_value(self.0.clone()).unwrap();
+        // The plans have a file of their own.
+        if let Some(plans) = self.0.get("plans") {
+            board.plans = serde_json::from_value(plans.clone()).unwrap();
+        }
         projects_of(&board, &KanbanConfig::default(), session, now())
     }
 
@@ -234,12 +245,7 @@ fn a_plan_is_a_write_too() {
         "doing": "Moving", "by": "backend", "at": ago(1),
         "writers": [{ "session_id": SESSION, "by": "backend", "at": ago(1) }, { "session_id": "s-other", "by": "backend", "at": ago(0) }],
     } });
-    let raw = board.0.clone();
-    let mut read: Board = serde_json::from_value(raw).unwrap();
-    // The plans have a file of their own.
-    read.plans = serde_json::from_value(board.0["plans"].clone()).unwrap();
-    let found = projects_of(&read, &KanbanConfig::default(), SESSION, now());
-    assert_eq!(found[0].name, "Photos in Storage");
+    assert_eq!(board.found()[0].name, "Photos in Storage");
 }
 
 #[test]
@@ -289,6 +295,37 @@ fn a_long_project_leaves_out_what_was_completed_first() {
 }
 
 #[test]
+fn what_is_known_to_be_its_own_goes_before_what_was_said_to_be() {
+    let names = |board: &Acme| -> Vec<String> {
+        let found = board.found().into_iter();
+        found.map(|project| project.name).collect()
+    };
+    let (checkout, photos) = ("Checkout in one page", "Photos in Storage");
+    // Only said: the last one, as ever.
+    let mut board = Acme::new();
+    board.wrote(Some(SESSION), 14, 25, Some("in_progress"));
+    board.wrote(Some(SESSION), 31, 5, None);
+    assert_eq!(names(&board), [photos, checkout]);
+    // One write is known to be its own: what others say in its name moves nothing.
+    let mut one = board.clone();
+    one.known(14);
+    assert_eq!(names(&one), [checkout]);
+    one.wrote(Some(SESSION), 15, 1, Some("in_progress"));
+    assert_eq!(one.on().unwrap().0, "ACME-14");
+    // An entry from before the field says it by its turn.
+    let mut older = board.clone();
+    older.0["tickets"]["t-14"]["activity"][0]["turn_id"] = json!("turn-1");
+    assert_eq!(names(&older), [checkout]);
+    // And so does a plan.
+    let writer = |known: bool| json!({ "session_id": SESSION, "by": "backend", "at": ago(20), "known": known });
+    let plan = |known: bool| json!({ "steps": [], "doing": "Coupons", "by": "backend", "at": ago(20), "writers": [writer(known)] });
+    board.0["plans"] = json!({ "t-14": plan(false) });
+    assert_eq!(names(&board), [photos, checkout]);
+    board.0["plans"] = json!({ "t-14": plan(true) });
+    assert_eq!(names(&board), [checkout]);
+}
+
+#[test]
 fn it_is_quiet_when_nothing_changes() {
     let mut board = at_work();
     let later = |board: &Acme, days: i64| {
@@ -327,6 +364,15 @@ fn the_teams_board_is_as_good_as_this_ones() {
     let answer = about(both(), today, now().timestamp_millis()).unwrap();
     assert_eq!(answer.params.project.name, "Checkout in one page");
     assert_eq!(answer.params.more[0].name, "Photos in Storage");
+    // What is known on one board goes before what was said on the other.
+    ours.known(31);
+    let both = ours.found().into_iter().chain(theirs.found()).collect();
+    let answer = about(both, today, now().timestamp_millis()).unwrap();
+    assert_eq!(answer.params.project.name, "Photos in Storage");
+    assert_eq!(
+        (answer.params.more.len(), answer.params.project.said),
+        (0, false)
+    );
 }
 
 #[test]
