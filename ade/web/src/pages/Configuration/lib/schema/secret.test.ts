@@ -110,6 +110,9 @@ describe('describeSetting', () => {
     expect(describeSetting(args, ['args'], null)).toBe(
       '["--port","3111","--api-key","Hidden","--quiet"]',
     )
+    expect(describeSetting(['-token', 'x1'], ['args'], null)).toBe(
+      '["-token","Hidden"]',
+    )
     const off = ['--no-auth', '--port', '3111']
     expect(describeSetting(off, ['args'], null)).toBe(JSON.stringify(off))
   })
@@ -140,6 +143,9 @@ describe('describeSetting', () => {
     for (const value of [
       'postgres://ada:x1@db/shop',
       'host=db password=x1',
+      'redis://auth:x/1@cache',
+      'redis://auth:12/x1@cache',
+      'vault://token:x1',
       'https://example.com/?token=x1',
       'https://example.com/?page=2&access_token=x1',
       'https://example.com/?refresh_token=x1',
