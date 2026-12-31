@@ -30,9 +30,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   network, a chat on Auto in Auto review, and a chat on Full in the mode it
   started in. So a Codex chat nobody watches, such as a delegated one, waits
   for a card at its first use of the network, `iii call` included. A mode
-  picked in Codex's Mode list, a `mode` in its entry and an `auto_allow`
-  written out leave its mode alone, and so does an engine without
-  approval-gate. If approval-gate goes away, a chat whose mode it had set
+  picked in Codex's Mode list, a `mode` in its entry and an `auto_allow` of
+  `true`, `"edits"` or `false` leave its mode alone, and so does an engine
+  without approval-gate. If approval-gate goes away, a chat whose mode it had set
   counts as Manual. Other agents
   keep their own mode. The options view has a new `mode_follows`.
 - **A permission request that needs a card while one is open waits for its
