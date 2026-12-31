@@ -26,7 +26,7 @@ time, since two agents may choose the same `watch_id`.
 
 | Flag | Default |
 |---|---|
-| `--model`, `--provider` | `codex/gpt-6.2-sol`, `openai-codex`: the pinned model. Name another one with its result |
+| `--model`, `--provider` | `claude-haiku-5-5`, `anthropic`: the pinned model, which the results below are from. Name another one with its result |
 | `--runs`, `--rate` | 5 sessions a case, of which 0.8 must pass |
 | `--only` | every case; else ids with commas between them |
 | `--parallel`, `--timeout` | 3 sessions at a time, 900 seconds each |
@@ -80,7 +80,7 @@ machine that runs the eval, with `allow_loopback` on.
 
 ## Results
 
-One small Claude model, 27 to 29 December 2026, five sessions a case and one at a time (`--parallel 1`), on Harness
+`claude-haiku-5-5`, 27 to 29 December 2026, five sessions a case and one at a time (`--parallel 1`), on Harness
 1.28.1 and `iii-directory` 1.5.4 as released, with the skills as they stood in #2725 and #3063. Every session was also
 read beside its grade, by Claude and not by a person, so there are four kinds and not two:
 
