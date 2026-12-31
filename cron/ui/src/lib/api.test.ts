@@ -5,6 +5,7 @@ import {
   createSchedule,
   listAllSchedules,
   scheduleSessionAllow,
+  sendToSession,
   waitForSchedule,
 } from './api'
 
@@ -47,6 +48,20 @@ describe('createSchedule', () => {
       'cron::on-tick',
       'state::get',
     ])
+  })
+})
+
+describe("the person's own words to a chat", () => {
+  it('say the device they were written on, where the console tells it', async () => {
+    const from = { device: { form: 'phone' }, app: 'iii in Chrome' }
+    const { host, call } = fakeHost({ 'harness::send': () => ({ session_id: 's1' }) })
+    const told = { ...host, sentFrom: () => from }
+    await sendToSession(told, 's1', 'later')
+    await createSchedule(told, { title: 't', instruction: 'i', model: 'm' })
+    await sendToSession(host, 's1', 'later')
+    const options = call.mock.calls.map(([, payload]) => (payload as { options?: { from?: unknown } }).options)
+    expect(options.map((sent) => sent?.from)).toEqual([from, from, undefined])
+    expect(options[2]).toBeUndefined()
   })
 })
 

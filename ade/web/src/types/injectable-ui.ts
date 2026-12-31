@@ -18,6 +18,7 @@ import type {
   ObserverOptions,
   ObserveSource,
 } from '@/lib/iii-client'
+import type { SentFrom } from '@/lib/sent-from'
 import type { FunctionCallMessage } from '@/types/chat'
 
 export type { ObserverOptions, ObserveSource }
@@ -879,6 +880,14 @@ export interface Host {
    */
   importModule?<T = unknown>(path: string): Promise<T>
   workspace?: { recentDirectories(): string[] }
+  /**
+   * The device this page is open on, as `harness::send` (`options.from`) and
+   * `harness::ask::answer` (`from`) take it. Call it when a person sends or
+   * answers something, and pass the result on, so that their agent knows what
+   * "here" means. A claim of the browser: never decide anything by it.
+   * Absent on older consoles; feature-detect.
+   */
+  sentFrom?(): SentFrom
   /** Best-effort visible-screen lease for finite foreground work (e.g. dictation).
    * Release on completion/error/cancel; also auto-released on script dispose. */
   screen?: { keepAwake(): () => void }

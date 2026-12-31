@@ -809,6 +809,14 @@ export interface MentionRendererRegistration {
   Preview: React.ComponentType<MentionRendererProps>
 }
 
+/** The device and app something is written on; every part only when it is known. */
+export interface SentFrom {
+  /** `name` is what the person calls it; `form` is `computer`, `phone` or `tablet`. */
+  device?: { name?: string; form?: string }
+  system?: string
+  app?: string
+}
+
 export interface Host {
   iii: ExtensionIii
   /** The curated component record — same components as the named exports below. */
@@ -834,6 +842,14 @@ export interface Host {
    * lists them so both pickers agree on where work happens.
    */
   workspace?: { recentDirectories(): string[] }
+  /**
+   * The device this page is open on, as `harness::send` (`options.from`) and
+   * `harness::ask::answer` (`from`) take it. Call it when a person sends or
+   * answers something, and pass the result on, so that their agent knows what
+   * "here" means. A claim of the browser: never decide anything by it.
+   * Absent on older consoles; feature-detect.
+   */
+  sentFrom?(): SentFrom
   /** Best-effort visible-screen lease for finite foreground work (e.g. dictation).
    * Release on completion/error/cancel; also auto-released on script dispose.
    * Absent on older consoles; feature-detect. Not a background-execution API. */

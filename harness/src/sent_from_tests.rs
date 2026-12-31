@@ -361,3 +361,29 @@ fn a_command_goes_to_another_agent_as_it_was_written() {
     assert_eq!(line.as_deref(), Some(UNKNOWN));
     assert_eq!(for_agent(None, &message, None, None, None), None);
 }
+
+/// Prevents: an eval that goes on testing a line the harness no longer sends.
+#[test]
+fn the_eval_has_the_lines_of_the_harness() {
+    let cases: Value = serde_json::from_str(include_str!("../evals/sent-from/cases.json")).unwrap();
+    for case in cases.as_array().unwrap() {
+        let said = case["messages"].as_array().unwrap();
+        let entries: Vec<_> = (said.iter().enumerate())
+            .map(|(at, said)| match said["text"].as_str() {
+                Some(text) => LoadedEntry {
+                    message: Some(AgentMessage::user_text(text)),
+                    ..entry(
+                        &at.to_string(),
+                        serde_json::from_value(said["from"].clone()).unwrap(),
+                    )
+                },
+                None => reply(&at.to_string()),
+            })
+            .collect();
+        let mut teller = Teller::default();
+        for (entry, said) in entries.iter().zip(said) {
+            let line = teller.line(entry);
+            assert_eq!(line.as_deref(), said["line"].as_str(), "{}", case["id"]);
+        }
+    }
+}

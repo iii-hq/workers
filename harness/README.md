@@ -498,6 +498,9 @@ device. Every field is optional and a client sends what it knows:
 - The Chat setting `tell_device` (`harness::chat-settings`, on by default) turns it off for
   every device at once: the harness then drops the field from new messages. Those sent
   before keep theirs, and the model goes on reading it there.
+- A page in the Console gets it from `host.sentFrom()`.
+- Whether a real model understands the line is tried every Monday:
+  [`evals/sent-from`](evals/sent-from/README.md).
 
 A conversation in a folder (`metadata.fs_scope.root` on its first send) starts
 with the `folder_preload` contracts in a `<preloaded_functions>` block, those

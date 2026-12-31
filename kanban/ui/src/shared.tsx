@@ -1,4 +1,4 @@
-import { type ExtensionIii, ShadcnBadge, StatusDot } from '@iii-dev/console-ui'
+import { type ExtensionIii, type SentFrom, ShadcnBadge, StatusDot } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import * as lucide from '@iii-workers/icons'
 import { type LucideIcon, Tag } from '@iii-workers/icons'
@@ -473,7 +473,7 @@ export const api = {
     iii.call<{ comment: Comment; ticket: Ticket }>('kanban::comment::create', payload),
   answerQuestion: (
     iii: ExtensionIii,
-    payload: { ticket_id: string; comment_id: string; user: string } & (
+    payload: { ticket_id: string; comment_id: string; user: string; from?: SentFrom } & (
       | { answers: StructuredAnswer[] }
       | { dismissed: true }
     ),

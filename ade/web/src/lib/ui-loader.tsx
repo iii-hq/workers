@@ -32,7 +32,7 @@ import { registerPaletteSource } from '@/lib/palette/providers'
 import { PaneConfigurationProvider } from '@/lib/pane-configuration'
 import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
-import { answeringFromHere } from '@/lib/sent-from'
+import { thisDevice } from '@/lib/sent-from'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import {
@@ -241,7 +241,7 @@ function makeHost(
     return handle
   }
   return {
-    iii: answeringFromHere(api.iii),
+    iii: api.iii,
     components: api.components,
     useTheme: api.useTheme,
     uiClasses: api.uiClasses,
@@ -293,6 +293,7 @@ function makeHost(
         return recentFolderPaths()
       },
     },
+    sentFrom: thisDevice,
     palette: {
       registerSource(source) {
         return track(registerPaletteSource(scope, source))

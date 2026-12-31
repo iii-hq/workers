@@ -583,6 +583,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
           question_id: view.questionId,
           ...(outcome === 'dismissed' ? { dismissed: true } : { answers: structuredAnswers(view, selections) }),
           by: { channel: 'chat' },
+          ...(host.sentFrom ? { from: host.sentFrom() } : {}),
         })
         acceptEntry(answered as AskEntry)
         pending.current = false

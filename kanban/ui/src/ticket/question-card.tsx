@@ -71,6 +71,7 @@ export function QuestionCard({
         ticket_id: ticketId,
         comment_id: comment.id,
         user: 'user',
+        ...(host.sentFrom ? { from: host.sentFrom() } : {}),
         ...next,
       })
       setResult(delivered)

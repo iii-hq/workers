@@ -145,6 +145,7 @@ export function NeedsYou({
   narrow = false,
   onFocusDecision,
   iii,
+  sentFrom,
   chat,
   user,
   paneId = 'control-plane',
@@ -158,6 +159,7 @@ export function NeedsYou({
   narrow?: boolean
   onFocusDecision?: () => void
   iii?: ControlPlaneActions
+  sentFrom?: Host['sentFrom']
   chat?: Pick<NonNullable<Host['chat']>, 'openDecisionChat' | 'rebindDecisionChat'>
   user: string
   paneId?: string
@@ -465,6 +467,7 @@ export function NeedsYou({
         question_id: item.questionId,
         ...(dismissed ? { dismissed: true } : { answers }),
         by: { channel: 'control-plane', user },
+        ...(sentFrom ? { from: sentFrom() } : {}),
       }),
     )
   }
@@ -507,6 +510,7 @@ export function NeedsYou({
           await iii.call('harness::send', {
             session_id: selected.sessionId,
             message: 'continue',
+            ...(sentFrom ? { options: { from: sentFrom() } } : {}),
             idempotency_key: `control-plane:resume:${selected.sessionId}:${stallVersion(selected, data.runs)}`,
           })
           return undefined

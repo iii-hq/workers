@@ -645,6 +645,9 @@ describe('@iii-dev/console-ui surface', () => {
     expectTypeOf<
       NonNullable<ConsoleUi.Host['chat']>['rebindDecisionChat']
     >().toEqualTypeOf<Host['chat']['rebindDecisionChat']>()
+    expectTypeOf<ConsoleUi.Host['sentFrom']>().toEqualTypeOf<
+      Host['sentFrom']
+    >()
   })
   it('the curated components record matches the package manifest', () => {
     expectSameNames(

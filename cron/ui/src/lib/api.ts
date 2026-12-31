@@ -129,6 +129,7 @@ export async function sendToSession(host: Host, sessionId: string, message: stri
     session_id: sessionId,
     message,
     ...(model ? { model } : {}),
+    ...(host.sentFrom ? { options: { from: host.sentFrom() } } : {}),
   })
 }
 
@@ -331,6 +332,7 @@ export async function createSchedule(
       metadata: SCHEDULE_SESSION_METADATA,
     },
     options: {
+      ...(host.sentFrom ? { from: host.sentFrom() } : {}),
       max_turns: 6,
       functions: {
         allow: scheduleSessionAllow(input.target),

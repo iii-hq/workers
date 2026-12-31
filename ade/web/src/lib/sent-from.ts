@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from 'react'
-import type { IiiClient } from '@/lib/iii-client'
 
 /**
  * Which device and app a message is written on, so that the agent knows what
@@ -83,28 +82,6 @@ export function describeBrowser(facts: BrowserFacts, name = ''): SentFrom {
 export function thisDevice(): SentFrom {
   if (typeof navigator === 'undefined') return { app: 'iii' }
   return describeBrowser(navigator, loadDeviceName())
-}
-
-/** What a card calls with the person's answer; the board hands it on. */
-const ANSWERS = ['harness::ask::answer', 'kanban::question::answer']
-
-/**
- * `iii` for a worker's page, whose question cards say this device with the
- * answer: it is the person's next message. Here for all of them, as only the
- * console knows the name the person gave the device.
- */
-export function answeringFromHere<T extends Pick<IiiClient, 'call'>>(
-  iii: T,
-): T {
-  const call: IiiClient['call'] = (functionId, payload, ...options) =>
-    iii.call(
-      functionId,
-      ANSWERS.includes(functionId)
-        ? { from: thisDevice(), ...payload }
-        : payload,
-      ...options,
-    )
-  return { ...iii, call, trigger: call }
 }
 
 /** "Studio Mac · macOS · iii in Chrome", for a person to read. */

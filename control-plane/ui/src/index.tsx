@@ -347,6 +347,7 @@ function ControlPlaneScreenContent({
               onFocusDecision={() => setView('needs-you')}
               data={data}
               iii={iii}
+              sentFrom={host.sentFrom}
               chat={chat}
               user={user}
               paneId={paneId}
