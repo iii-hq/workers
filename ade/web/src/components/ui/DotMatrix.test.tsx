@@ -32,7 +32,7 @@ describe('a chat’s dots', () => {
     '%s moves as one piece, however many dots it has',
     (state) => {
       const html = renderToStaticMarkup(<DotMatrix activity={state} />)
-      expect(html.match(/animation-duration/g) ?? []).toHaveLength(
+      expect(html.match(/--dm-duration/g) ?? []).toHaveLength(
         moving.includes(state) ? 1 : 0,
       )
       // Two dozen paths at most: opacities, not dots and not frames.
@@ -90,6 +90,6 @@ describe('a chat’s dots', () => {
       <DotMatrix activity="thinking" shape={HARNESS_SHAPES.codex} />,
     )
     expect(html).toContain('data-shape')
-    expect(html.match(/animation-duration/g)).toHaveLength(1)
+    expect(html.match(/--dm-duration/g)).toHaveLength(1)
   })
 })

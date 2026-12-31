@@ -87,8 +87,7 @@
 /* ── motion ──────────────────────────────────────────────────────────── */
 
 .dot-matrix__strip {
-  animation-name: dot-matrix-run;
-  animation-iteration-count: infinite;
+  animation: dot-matrix-run var(--dm-duration) steps(var(--dm-steps)) infinite;
 }
 
 .dot-matrix__strip[data-once] {

@@ -412,8 +412,7 @@ const Row = React.forwardRef<
           className={cn(
             'size-2 rounded-full',
             DOT[tone.dot],
-            item.state === 'starting' &&
-              'pulse-dot [--pulse-dot-color:var(--color-warn)]',
+            item.state === 'starting' && 'pulse-dot pulse-dot-warn',
           )}
         />
       </span>

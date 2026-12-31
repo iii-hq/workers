@@ -299,8 +299,8 @@ export function DotMatrix({
             style={
               {
                 '--dm-end': `${-steps * FRAME}px`,
-                animationDuration: `${strip.duration}ms`,
-                animationTimingFunction: `steps(${steps})`,
+                '--dm-duration': `${strip.duration}ms`,
+                '--dm-steps': steps,
               } as CSSProperties
             }
           >

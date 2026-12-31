@@ -1545,6 +1545,11 @@
   }
 }
 
+/* The ring of an amber dot. */
+@utility pulse-dot-warn {
+  --pulse-dot-color: var(--color-warn);
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --motion-duration-fast: 0ms;
