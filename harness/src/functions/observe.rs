@@ -669,6 +669,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             // provider-claude-code's Chat harness: the observer that ends a
             // conversation's background session, the list of its terminals.
             "claude-code::",
+            // It runs Anthropic's installer on the person's computer.
+            "provider::claude-code::install",
             // The hand-off text is for the worker that opens an agent session.
             crate::handoff::HANDOFF_PREFIX,
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
@@ -762,15 +764,23 @@ async fn agent_send_refusal(deps: &Deps, arguments: &Value, caller: &str) -> Opt
     }
 }
 
-/// `workflow::start` trusts the `caller_fs_root` its pre-call hook stamps from
-/// the caller's turn, and `workflow-result::submit` the caller session it
-/// stamps. A delivered call skips that hook, so a binding's payload could pick
-/// the folder every node of a run works in, or deliver another node's result.
-pub(crate) fn unstamped_target_refusal(target: &str) -> Option<String> {
+/// Why only the agent's own turn calls `target`, whatever its policy says: not
+/// a delivery, nor a queue. The harness answers `harness::*` there itself, by
+/// the limits of the conversation that calls. `workflow::start` trusts the
+/// `caller_fs_root` its pre-call hook stamps from the caller's turn, and
+/// `workflow-result::submit` the caller session it stamps: a call that skips
+/// that hook could pick the folder every node of a run works in, or deliver
+/// another node's result.
+pub(crate) fn own_turn_only(target: &str) -> Option<String> {
+    if target.starts_with("harness::") {
+        return Some(format!(
+            "`{target}` goes by the conversation that calls it: call it from a turn"
+        ));
+    }
     matches!(target, "workflow::start" | "workflow-result::submit").then(|| {
         format!(
-            "`{target}` is not a binding target: a delivered call skips the pre-call hook \
-             that stamps the caller; call it from a turn"
+            "a `{target}` that no turn makes skips the pre-call hook that stamps the caller: call \
+             it from a turn"
         )
     })
 }
@@ -1646,6 +1656,15 @@ async fn resolve_target(
             if let Some(reason) = crate::limits::persons_only(&target.function_id, &arguments) {
                 return Err(HarnessError::InvalidRequest(reason));
             }
+            crate::limits::queues(
+                deps,
+                session_id,
+                Some(policy),
+                &target.function_id,
+                &arguments,
+            )
+            .await
+            .map_err(HarnessError::InvalidRequest)?;
             let limited = policy.asks();
             approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
@@ -1877,6 +1896,9 @@ async fn observe_post_turn(
     if let Some(reason) = crate::limits::persons_only_without_folder(&validator, &template) {
         return Err(HarnessError::InvalidRequest(reason));
     }
+    crate::limits::queues(deps, session_id, Some(policy), &validator, &template)
+        .await
+        .map_err(HarnessError::InvalidRequest)?;
     crate::limits::still_runs(functions, &validator, &template).map_err(|e| {
         let why = e.trim_end_matches('.');
         HarnessError::InvalidRequest(format!("{why}. {VALIDATOR_ADVICE}"))
@@ -2005,11 +2027,11 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
     if target.is_empty() {
         return Err("`function_id` must name the function to call".into());
     }
-    if target.starts_with("harness::") {
+    if let Some(reason) = own_turn_only(target) {
         return Err(format!(
-            "`{target}` is not a binding target: a binding can notify you (omit `target`) or \
-             call a plain non-harness function — it never starts an agent. Spawn children \
-             directly from a turn and observe what they write."
+            "`{target}` is not a binding target: {reason}. A binding can notify you (omit \
+             `target`) or call a plain non-harness function; it never starts an agent. Spawn \
+             children directly from a turn and observe what they write."
         ));
     }
     if agent_call_forbidden(target) {
@@ -2019,9 +2041,6 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
     }
     if let Some(reason) = crate::limits::persons_only(target, &Value::Null) {
         return Err(reason);
-    }
-    if let Some(e) = unstamped_target_refusal(target) {
-        return Err(e);
     }
     if !policy.allows(target) {
         return Err(format!(
@@ -2099,7 +2118,7 @@ pub(crate) async fn approval_allows(
     limited: bool,
     advice: &str,
 ) -> Result<(), String> {
-    match approval_verdict(deps, target, session_id, arguments, limited).await {
+    match approval_verdict(deps, target, None, session_id, arguments, limited).await {
         Ok(Verdict::Allow) => Ok(()),
         Ok(Verdict::Withheld { verdict, reason }) => Err(format!(
             "`{target}` is `{verdict}` for this session: {reason}. {advice}"
@@ -2109,6 +2128,29 @@ pub(crate) async fn approval_allows(
             Err(format!(
                 "could not check whether `{target}` needs approval ({problem}); refusing a call \
                  that would run unattended"
+            ))
+        }
+    }
+}
+
+/// Why the approval gate refuses `target` to `session_id`'s agent, or can't say
+/// whether it does; `None` when it would let it run or ask the person.
+pub(crate) async fn approval_denies(
+    deps: &Deps,
+    target: &str,
+    namespace: &str,
+    session_id: &str,
+    arguments: &Value,
+    limited: bool,
+) -> Option<String> {
+    let namespace = Some(namespace);
+    match approval_verdict(deps, target, namespace, session_id, arguments, limited).await {
+        Ok(Verdict::Withheld { verdict, reason }) if verdict == "deny" => Some(reason),
+        Ok(_) => None,
+        Err(problem) => {
+            tracing::warn!(target, error = %problem, "approval probe failed; refusing the call");
+            Some(format!(
+                "could not check whether {target} is denied ({problem})"
             ))
         }
     }
@@ -2129,6 +2171,7 @@ enum Verdict {
 async fn approval_verdict(
     deps: &Deps,
     target: &str,
+    namespace: Option<&str>,
     session_id: &str,
     arguments: &Value,
     limited: bool,
@@ -2143,7 +2186,7 @@ async fn approval_verdict(
         .iii
         .call(CallRequest {
             function_id: APPROVAL_EVALUATE_ID.to_string(),
-            payload: approval_probe_payload(session_id, target, arguments, limited),
+            payload: approval_probe_payload(session_id, target, namespace, arguments, limited),
             action: None,
             timeout_ms: Some(deps.cfg().await.dispatch_timeout_ms),
         })
@@ -2190,7 +2233,7 @@ pub(crate) async fn scaffold_start_approval(
         return call::StartGate::Pass;
     }
     let (id, limited) = (COMPOSE_ADD_ID, policy.asks());
-    let verdict = approval_verdict(deps, id, session_id, &json!({}), limited).await;
+    let verdict = approval_verdict(deps, id, None, session_id, &json!({}), limited).await;
     start_after_approval(arguments, verdict)
 }
 
@@ -2222,16 +2265,17 @@ pub(crate) const COMPOSE_ADD_ID: &str = "compose::add";
 fn approval_probe_payload(
     session_id: &str,
     target: &str,
+    namespace: Option<&str>,
     arguments: &Value,
     limited: bool,
 ) -> Value {
-    let namespace = crate::clients::engine::resolve_namespace(target, None);
+    let implicit = crate::clients::engine::resolve_namespace(target, None);
     json!({
         "session_id": session_id,
         "function_id": target,
         "arguments": arguments,
-        "namespace": namespace,
-        "implicit_namespace": namespace,
+        "namespace": namespace.unwrap_or(&implicit),
+        "implicit_namespace": implicit,
         "limited": limited,
     })
 }
@@ -3454,6 +3498,8 @@ pub(crate) mod tests {
         "acp-client::sessions::preview",
         "claude-code::sessions::list",
         "claude-code::on-session-deleted",
+        "provider::claude-code::install",
+        "provider::claude-code::install::status",
         // A foreign harness's release, adopt and session list, moving a chat,
         // and its hand-off text (refused as a prefix) are the person's and the
         // agent worker's.
@@ -3860,6 +3906,42 @@ pub(crate) mod tests {
                 _ => String::new(),
             };
             assert_eq!(reason.contains("only a person"), refused, "{id}: {reason}");
+        }
+    }
+
+    /// What the queue would call is the conversation's to call, or it isn't queued.
+    #[tokio::test]
+    async fn a_target_that_queues_what_the_policy_refuses_is_refused_when_it_is_made() {
+        let deps = disconnected_deps();
+        let policy = policy_allowing(&["queue::enqueue", "shop::ship", "harness::*"]);
+        for (id, refused) in [
+            ("shop::refund", Some("is not allowed in")),
+            ("shop::ship", None),
+            // Its own to call, but not a queue's.
+            (
+                "harness::spawn",
+                Some("call it from a turn, not from a queue"),
+            ),
+        ] {
+            let r = req(json!({
+                "function_id": STATE_ON_CHANGED_FN,
+                "target": { "function_id": "queue::enqueue",
+                    "payload": { "queue": "later", "function_id": id, "data": {} } }
+            }));
+            // What is not refused waits for the approval-gate's answer.
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                resolve_target(&deps, &r, "owner", &policy),
+            )
+            .await;
+            let reason = match result {
+                Ok(Err(HarnessError::InvalidRequest(reason))) => reason,
+                _ => String::new(),
+            };
+            match refused {
+                Some(why) => assert!(reason.contains(why), "{id}: {reason}"),
+                None => assert!(!reason.contains("queue::enqueue was"), "{id}: {reason}"),
+            }
         }
     }
 
@@ -4443,7 +4525,7 @@ pub(crate) mod tests {
     #[test]
     fn approval_probe_carries_the_arguments_it_authorizes() {
         let arguments = json!({ "command": "rm", "path": "/tmp/x" });
-        let payload = approval_probe_payload("s_1", "shell::exec", &arguments, true);
+        let payload = approval_probe_payload("s_1", "shell::exec", None, &arguments, true);
         assert_eq!(payload["limited"], true);
         assert_eq!(payload["session_id"], "s_1");
         assert_eq!(payload["function_id"], "shell::exec");
