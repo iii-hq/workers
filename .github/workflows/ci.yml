@@ -1574,6 +1574,9 @@ jobs:
           pnpm --filter chat-app exec playwright install --with-deps chromium firefox
           pnpm --filter chat-app test:marks
 
+      - name: A chat is printed and copied whole, and a table as a picture
+        run: pnpm --filter chat-app test:taking
+
       - name: ade/ui tests
         run: pnpm --filter '@iii-workers/console-worker-ui' test
 
