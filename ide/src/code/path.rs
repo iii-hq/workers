@@ -38,6 +38,7 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 
 use crate::code::config::CoderConfig;
 use crate::code::error::CoderError;
+use crate::filesystem_access::{OwnFiles, own_files_refusal};
 use crate::path::canonicalize_with_fallback;
 
 #[derive(Debug)]
@@ -66,6 +67,8 @@ pub struct PathResolver {
     /// rejected with the redacted C211 in every mode — the same operator
     /// denylist `shell::fs::*` enforces.
     denylist_canon: Vec<PathBuf>,
+    /// The folder iii runs in: where [`OwnFiles`] are.
+    project_dir: PathBuf,
 }
 
 /// Effective roots when `base_paths` is empty: the engine workspace cwd
@@ -165,7 +168,20 @@ impl PathResolver {
             grant_roots_canon: Vec::new(),
             unjailed: cfg.unjailed,
             denylist_canon,
+            project_dir: iii_worker_paths::project_path(""),
         })
+    }
+
+    /// What an agent's write leaves alone: an agent's calls carry the scope the
+    /// harness stamps, a person's (the console, the IDE page) none.
+    pub fn own_files(&self, scope: Option<&crate::fs::FsScope>) -> Option<OwnFiles> {
+        scope.map(|_| OwnFiles::at(&self.project_dir))
+    }
+
+    #[cfg(test)]
+    pub fn in_project(mut self, dir: &Path) -> Self {
+        self.project_dir = dir.to_path_buf();
+        self
     }
 
     /// True when the operator opted into the deny-only permissive mode
@@ -233,6 +249,7 @@ impl PathResolver {
             grant_roots_canon,
             unjailed: self.unjailed,
             denylist_canon: self.denylist_canon.clone(),
+            project_dir: self.project_dir.clone(),
         })
     }
 
@@ -564,6 +581,40 @@ impl PathResolver {
             return Err(CoderError::not_found_or_denied(path));
         }
         Ok(abs)
+    }
+
+    /// [`Self::require_writable_scope`] for a call that changes `path`: an
+    /// agent's leaves [`OwnFiles`] alone. That comes first, so a file outside
+    /// the chat's folder asks for no access it would not open. `tree`: the call
+    /// takes a whole folder along.
+    pub fn require_changeable_scope(
+        &self,
+        scope: Option<&crate::fs::FsScope>,
+        path: &str,
+        tree: bool,
+    ) -> Result<PathBuf, CoderError> {
+        if let (Some(own), Some(scope)) = (self.own_files(scope), scope)
+            && own.holds(&Path::new(scope.root()).join(path), tree)
+        {
+            return Err(CoderError::OutsideSession(own_files_refusal(path)));
+        }
+        self.require_writable_scope(scope, path)
+    }
+
+    /// Refuses an agent's write that would make `abs` a permission entry
+    /// ([`OwnFiles::holds_entry`]).
+    pub fn check_entry(
+        &self,
+        scope: Option<&crate::fs::FsScope>,
+        abs: &Path,
+        content: impl FnOnce() -> std::io::Result<Vec<u8>>,
+    ) -> Result<(), CoderError> {
+        match self.own_files(scope) {
+            Some(own) if own.holds_entry(abs, content) => Err(CoderError::OutsideSession(
+                own_files_refusal(&abs.display().to_string()),
+            )),
+            _ => Ok(()),
+        }
     }
 }
 

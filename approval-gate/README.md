@@ -85,6 +85,12 @@ iii call approval::resolve session_id=s_1 function_call_id=c_1 decision=allow
 iii call approval::resolve session_id=s_1 function_call_id=c_1 decision=deny reason="not on prod"
 ```
 
+A call can be held again under the same ids, for example for a folder. Send the
+`pending_at` of the record the person was shown and the answer settles that hold
+only: when the call is held at another time by then, it changes nothing and
+returns `resolved: false`. It returns that too when the harness no longer waits
+on the call. Without `pending_at` it settles the hold there is.
+
 ## Permission model
 
 Per-session mode plus two allow-lists, under a deployment floor no mode
@@ -112,7 +118,8 @@ implementation):
 8. no rule matched: ask the configured **`policy`** function —
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
-   **deny** (`gate_unavailable`). With no `policy` configured → **hold**.
+   **deny** (`gate_unavailable`). With no `policy` configured → **hold**,
+   or allow where the person left the asking to the session's own limits (below)
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
@@ -252,6 +259,21 @@ call was held, so a console cannot tell an `always_ask` hold from any other.
 To make a function ask every time again in a session that has a grant for
 it, clear the session's settings (`approval::clear-settings`).
 
+`approval::let-through { session_id, limits: true }` is how the person says
+once that a conversation's own limits (the harness's `functions.ask`, which
+say what runs by itself and what waits for a yes) do the asking in it: a
+client calls it for such a conversation, so that a deployment in the default
+mode does not ask first, on a card that can't keep the answer. It is no
+grant: it answers only the hold of step 8, of a call that `never`,
+`always_ask`, the mode and the `rules` all left undecided, with no `policy`
+configured and a `rules` list valid as a whole, and only while the harness
+says with the call that the session has limits (`limited: true` in the hook's
+input and in `approval::evaluate`): it judges the call by them right after the
+gate. In such a session the mode is what the limits stand in for, so `manual`
+asks about nothing they don't. `limits: false`, or clearing the session's
+settings, takes it back. A sub-agent's session is its own: the gate asks
+there as before. Human-only, as the rest of `approval::*`.
+
 | Mode | `never` | `always_ask` | `always_ask` + `approved_always` | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
 |---|---|---|---|---|---|---|---|---|
 | `manual` | deny | hold | allow¹ | allow | allow | dormant | deny | policy / hold |
@@ -278,13 +300,46 @@ runs with the person's own permissions in that harness (their Claude Code
 rules), so the person approves each one; the harness starts it only on the
 release of this hold. `approval::evaluate` answers `needs_approval` for it
 (or `deny`).
-Without approval-gate on the engine, delegation follows the engine's trust
+In a project without approval-gate, delegation follows the engine's trust
 like every other agent call: the harness starts it with no approval, and
 its permission questions still come to the person as cards.
+
+Stopping this worker does not turn approvals off. While the gate of a project
+is stopped, crashed or updating, agents' calls wait for it, about 10 seconds,
+and are then refused until it is back. To go on without approvals, remove the
+worker from the project (`compose::remove`). A gate started by hand, which the
+project's compose file does not declare, is expected until the harness restarts.
 
 When the configuration entry omits `rules`, the gate denies only this
 worker's own `approval::*` surface; every other call **holds**. On startup the
 worker seeds/backfills the stored entry so `rules` are editable in the console.
+
+An `allow` rule with `"modes": ["auto"]` and no `args` seeds the auto-mode trust
+list: in auto mode its function runs whatever the arguments, before `rules` are
+read. One with `args` stays a rule, checked on every call, so in auto mode:
+
+- a `deny` line above it in `rules` wins over it;
+- a call its `args` do not cover goes on to the lines below it, then to the
+  `policy` function, which may allow or deny it; without one it holds (or the
+  chat's own limits judge it, where the person said they do the asking);
+- a caller of `approval::evaluate` that cannot show a card (an observer or its
+  condition, a restricted read in `mcp-server`) refuses such a call.
+
+The rule decides in chats that stored trust in its function from an earlier
+configuration too. An `always_allow` entry marked `seed` does not count while
+`rules` has an `allow` with `args` for exactly that pattern that applies in auto
+mode (`"modes": ["auto"]`, or no `modes`), or an entry for it the gate cannot
+read, and no `allow` with `"modes": ["auto"]` and no `args`; the next change to
+that chat's settings removes it. Until then it counts again once that rule is
+deleted or becomes a `deny`: to end the trust itself, use
+`approval::remove-always-allow` or `approval::clear-settings` for the chat, or
+put the function in `never`.
+
+An entry marked `user_click` (from `approval::add-always-allow`) counts as
+before. The ADE reads these rules too: update it before the gate, or with it. An
+earlier ADE could add such an entry for a rule with `args`, or save the rule
+without them, so after the update check `rules` and the `always_allow` lists of
+existing chats for a function you meant to limit.
 
 Rule patterns may name an engine namespace: prefix `<namespace>/` to match
 one namespace (`laptop/shell::*`); a bare pattern matches every namespace.
@@ -296,9 +351,10 @@ lines (each that compiles), so a typo in one line never loosens another's
 deny; the list itself allows nothing (a call a deny line matches is denied,
 even one an earlier `allow` shadowed; any other holds), a
 grant does not lift `always_ask`, and nothing is seeded into auto mode; mode
-`full`, grants and auto-mode trust already stored still apply as they do
-before any list, while a session first stored during that time starts with
-no auto-mode trust and keeps none after the list is fixed. The gate logs which entry broke it by its place in the
+`full`, grants and auto-mode trust already stored (but for the `seed` entries
+above) still apply as they do before any list, while a session first stored
+during that time starts with no auto-mode trust and keeps none after the list is
+fixed. The gate logs which entry broke it by its place in the
 list, never its content. The
 `policy` function is not asked about an unmatched call then (it would decide
 calls the broken lines meant to deny); on the `always_ask` path, where it
@@ -394,6 +450,11 @@ prompt) whenever:
   (`approval_filesystem_access_denied/<session_id>`);
 - the call has already been re-asked `grant_reask_limit` times (default `3`,
   configurable — see below);
+- the call's own card still waits for an answer: only an allowed call asks for a
+  folder;
+- the call was already released for this dir: it carries the dir and is refused
+  all the same, or it cannot carry it (a session with no folder of its own: the
+  harness stamps no scope there);
 - the harness doesn't implement the workspace-grant control plane at all
   (`harness::filesystem::grants` fails) — the watch stands down entirely
   rather than looping.
@@ -404,10 +465,11 @@ Resolving a `filesystem_access` record's `allow` decision takes an additional
 | Scope | Effect |
 |---|---|
 | `once` | The release carries `extra_roots: [dir]` — trusted for just this one call. |
-| `session` | `harness::filesystem::grant` first (durable for the rest of the session), THEN release with no `extra_roots` — the harness stamps the grant on every subsequent call itself. Falls back to `once`-style `extra_roots` if the grant call fails, so the user's click still works. |
+| `session` | Released like `once`, THEN `harness::filesystem::grant` (durable for the rest of the session) once the harness took the answer — the harness stamps the grant on every subsequent call itself. If the grant call fails, the folder was open for this one call and the next one asks again. |
 | `always` | Same as `session`, PLUS a best-effort append of `dir` to the `shell` deployment configuration's `fs.host_roots` (`configuration::get`/`configuration::set {id: "shell"}`). A persist failure is logged and never blocks the release. |
 
 For a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots.
+When the harness did not take the answer (the call already runs, or is over), they grant nothing.
 
 `deny` records the dir in `approval_filesystem_access_denied/<session_id>` (so the same
 session won't be re-asked about it again) before delivering a denial whose

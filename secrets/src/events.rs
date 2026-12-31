@@ -35,25 +35,16 @@ pub struct ChangedEvent {
     #[serde(rename = "ref")]
     pub reference: String,
     pub action: ChangeAction,
-    /// The current fingerprint; absent after a deletion and for the env store.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fingerprint: Option<String>,
     pub updated_at: String,
 }
 
 impl ChangedEvent {
     /// A vault secret's event.
-    pub fn new(
-        name: &str,
-        action: ChangeAction,
-        fingerprint: Option<String>,
-        updated_at: &str,
-    ) -> Self {
+    pub fn new(name: &str, action: ChangeAction, updated_at: &str) -> Self {
         Self {
             name: name.to_owned(),
             reference: reference_for(StoreKind::Vault, name),
             action,
-            fingerprint,
             updated_at: updated_at.to_owned(),
         }
     }
@@ -64,7 +55,6 @@ impl ChangedEvent {
             name: name.to_owned(),
             reference: reference_for(StoreKind::Env, name),
             action,
-            fingerprint: None,
             updated_at: updated_at.to_owned(),
         }
     }
@@ -77,7 +67,7 @@ impl ChangedEvent {
     }
 }
 
-pub const ON_CHANGED_DESCRIPTION: &str = "Called after a secret is created, rotated, deleted or its consumers change, and after an edit to .env changes a shared variable; returns the event: name, ref, action, fingerprint and updated_at, never the value. Observe it with filters on input.name (both stores) or input.ref (secret://NAME, env://NAME). Only the secrets worker calls it.";
+pub const ON_CHANGED_DESCRIPTION: &str = "Called after a secret is created, rotated, deleted or its consumers change, and after an edit to .env changes a shared variable; returns the event: name, ref, action and updated_at, never the value. Observe it with filters on input.name (both stores) or input.ref (secret://NAME, env://NAME). Only the secrets worker calls it.";
 
 /// Registers `secrets::on-changed`: private (only this worker calls it) and
 /// observable by any worker.
@@ -119,17 +109,10 @@ mod tests {
 
     #[test]
     fn event_shape_never_has_a_value() {
-        let event = ChangedEvent::new("A", ChangeAction::AccessChanged, Some("00ff".into()), "t");
+        let event = ChangedEvent::new("A", ChangeAction::AccessChanged, "t");
         assert_eq!(
             serde_json::to_value(&event).unwrap(),
-            json!({"name":"A","ref":"secret://A","action":"access_changed","fingerprint":"00ff","updated_at":"t"})
-        );
-        let deleted = ChangedEvent::new("A", ChangeAction::Deleted, None, "t");
-        assert!(
-            serde_json::to_value(deleted)
-                .unwrap()
-                .get("fingerprint")
-                .is_none()
+            json!({"name":"A","ref":"secret://A","action":"access_changed","updated_at":"t"})
         );
         let env = ChangedEvent::env("A", ChangeAction::Rotated, "t");
         assert_eq!(env.store(), StoreKind::Env);

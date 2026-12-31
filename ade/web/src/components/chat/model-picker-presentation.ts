@@ -8,11 +8,22 @@ export function providerForModel(modelId: ModelId | undefined): string | null {
   return modelId?.split(CATALOG_MODEL_KEY_SEP)[0] || null
 }
 
-/** The family mark beside the name already says Claude: `Fable 5`. */
+/**
+ * A version as an id spells it: `4-5`, but no date (`20251001`, `2025-08-07`,
+ * `03-25`), size (`70b`, `1.7b`) or number behind another.
+ */
+const ID_VERSION =
+  /(?<!\d[-.]?)([1-9])-(\d{1,2})(?![\da-z_]|\.\d|-\d{1,2}(?![\da-z]))/gi
+
+/**
+ * The family mark beside the name already says Claude: `Fable 5`. A model whose
+ * provider gives it no name is called by its id, `claude-sonnet-5-6`.
+ */
 export function formatModelLabel(label: string): string {
   return label
     .replace(/\s+\([^)]+\)\s*$/, '')
     .replace(/^claude[\s-]+(?=\S)/i, '')
+    .replace(ID_VERSION, '$1.$2')
     .replace(/-/g, ' ')
     .replace(/\b[a-z]/g, (character) => character.toUpperCase())
     .replace(/\bGpt\b/g, 'GPT')
