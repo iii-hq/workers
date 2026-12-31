@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use browser::config::{RenderChromium, WorkerConfig};
 use browser::configuration::{PinnedBy, for_drawing, held, pin_at_start, pinned_by};
+use browser::html_render::pin_problem;
 
 fn naming(executable: &str) -> WorkerConfig {
     WorkerConfig {
@@ -32,6 +33,20 @@ async fn it_wins_over_whatever_the_settings_say_or_dont() {
         .await
         .expect("the tabs go on");
     assert_eq!(pinned_by(), PinnedBy::Start);
+    // What it says then sends nobody to the settings.
+    let pin = |executable: &str, sha256: String| RenderChromium {
+        executable: executable.into(),
+        sha256,
+    };
+    for wrong in [
+        pin("/opt/gone/chrome", "a".repeat(64)),
+        pin("chrome", "a".into()),
+    ] {
+        let said = pin_problem(&wrong).await.expect("a problem");
+        assert!(said.contains("`--render-chromium`"), "{said}");
+        assert!(!said.contains("settings"), "{said}");
+    }
+
     let holds = |config: &WorkerConfig| {
         config.render_chromium.as_ref().map(|pin| &pin.executable) == gone.as_ref()
     };

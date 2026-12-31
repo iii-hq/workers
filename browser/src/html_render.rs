@@ -89,14 +89,24 @@ fn lock(idle: &Idle) -> std::sync::MutexGuard<'_, Vec<(Sealed, Instant)>> {
 }
 
 /// Why nothing is drawn by the Chromium `pin` names, if that is so. Reads it
-/// whole.
+/// whole, but not again while the file is the one that was in order. Only for
+/// telling somebody: what draws is read before each start.
 pub async fn pin_problem(pin: &RenderChromium) -> Option<String> {
+    static IN_ORDER: Mutex<Option<pinned::Mark>> = Mutex::new(None);
+    let known = || IN_ORDER.lock().unwrap_or_else(|p| p.into_inner());
     let config = WorkerConfig {
         render_chromium: Some(pin.clone()),
         ..WorkerConfig::default()
     };
     match Pinned::of(&config) {
-        Ok(Some(pinned)) => pinned.check().await.err(),
+        Ok(Some(pinned)) if known().as_ref() == Some(&pinned.mark) => None,
+        Ok(Some(pinned)) => match pinned.check().await {
+            Ok(pinned) => {
+                *known() = Some(pinned.mark);
+                None
+            }
+            Err(error) => Some(error),
+        },
         Ok(None) => None,
         Err(error) => Some(error),
     }

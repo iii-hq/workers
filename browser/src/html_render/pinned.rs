@@ -1,7 +1,7 @@
-//! The one Chromium the settings name for drawing (`render_chromium`), by its
-//! path and its SHA-256. With it set, only that program draws, for every
-//! caller, and whatever is wrong with it is a refusal: no other browser on the
-//! machine takes its place.
+//! The one Chromium that is named for drawing, when the worker starts or in the
+//! settings (`render_chromium`), by its path and its SHA-256. With it set, only
+//! that program draws, for every caller, and whatever is wrong with it is a
+//! refusal: no other browser on the machine takes its place.
 
 use std::fs::{File, Metadata};
 use std::io::{Read, Seek};
@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::chromium::MISSING_CODE;
 use crate::config::WorkerConfig;
+use crate::configuration::{PinnedBy, pinned_by};
 
 /// The pinned program, opened: what is looked at is what is started.
 pub(super) struct Pinned {
@@ -57,15 +58,34 @@ impl Mark {
 }
 
 fn refused(path: &Path, why: &str) -> String {
+    let named = match pinned_by() {
+        PinnedBy::Start => "`--render-chromium` named when the worker started",
+        PinnedBy::Settings => "`render_chromium` names in the browser settings",
+    };
     format!(
-        "{MISSING_CODE}: the Chromium for drawing {why} ({}); it is the one `render_chromium` \
-         names in the browser settings, and no other takes its place",
+        "{MISSING_CODE}: the Chromium for drawing {why} ({}); it is the one {named}, and no other \
+         takes its place",
         path.display()
     )
 }
 
+/// What is wrong with a pin that names no program.
+fn unusable() -> String {
+    let needs = match pinned_by() {
+        PinnedBy::Start => {
+            "the start options for drawing can't be used: `--render-chromium` needs an absolute \
+             path and `--render-chromium-sha256` its checksum"
+        }
+        PinnedBy::Settings => {
+            "the settings for drawing can't be used: `render_chromium` needs both an absolute \
+             `executable` and its `sha256`"
+        }
+    };
+    format!("{MISSING_CODE}: {needs}, 64 hexadecimal characters")
+}
+
 impl Pinned {
-    /// `None` where the settings name none. Opens it, and doesn't read it.
+    /// `None` where none is named. Opens it, and doesn't read it.
     pub fn of(config: &WorkerConfig) -> Result<Option<Self>, String> {
         let Some(pin) = &config.render_chromium else {
             return Ok(None);
@@ -74,10 +94,7 @@ impl Pinned {
         let path = PathBuf::from(pin.executable.trim());
         let is_whole = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit());
         if !is_whole || !path.is_absolute() {
-            return Err(format!(
-                "{MISSING_CODE}: the settings for drawing can't be used: `render_chromium` needs \
-                 both an absolute `executable` and its `sha256`, 64 hexadecimal characters"
-            ));
+            return Err(unusable());
         }
         let unread = |error: std::io::Error| match error.kind() {
             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
@@ -294,6 +311,24 @@ mod tests {
         assert!(Pinned::of(&WorkerConfig::default()).unwrap().is_none());
         let said = error(&program.pin(&sha256(b"another"))).await;
         assert!(said.contains("isn't the one that is pinned"), "{said}");
+    }
+
+    // Prevents: a program that was changed after it was looked at once told as
+    // the right one.
+    #[tokio::test]
+    async fn what_is_known_of_it_ends_with_the_file() {
+        let program = Program::new(ELF);
+        let config = program.pin(&sha256(ELF));
+        let named = config.render_chromium.as_ref().expect("a pin");
+        for _ in 0..2 {
+            assert_eq!(super::super::pin_problem(named).await, None);
+        }
+        std::fs::write(&program.0, b"\x7fELF another program").unwrap();
+        let said = super::super::pin_problem(named).await.expect("a problem");
+        assert!(said.contains("isn't the one that is pinned"), "{said}");
+        assert!(said.contains("in the browser settings"), "{said}");
+        std::fs::write(&program.0, ELF).unwrap();
+        assert_eq!(super::super::pin_problem(named).await, None);
     }
 
     #[tokio::test]
