@@ -1986,7 +1986,8 @@ async fn a_stop_ends_a_command_that_is_reported_as_failed_there() {
         })
         .await;
         let started = |method: &str| agent.log().iter().filter(|f| f["method"] == method).count();
-        let before = started("initialize");
+        // The worker's first look at the agent counts here too.
+        let (before, opened) = (started("initialize"), started("session/new"));
         let stop = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-commands"});
         let id = "acp-commands::harness::cancel";
         s.host.invoke(id, stop).await.unwrap();
@@ -2000,7 +2001,7 @@ async fn a_stop_ends_a_command_that_is_reported_as_failed_there() {
         let anew = usize::from(ends);
         assert_eq!(started("initialize"), before + anew);
         assert_eq!(started("session/resume"), anew);
-        assert_eq!(started("session/new"), 1);
+        assert_eq!(started("session/new"), opened);
     }
 }
 
