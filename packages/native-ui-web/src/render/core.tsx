@@ -505,6 +505,11 @@ export function hueText(hue: string | null | undefined): string | null {
   return hue && (HUES as readonly string[]).includes(hue) ? `var(--nui-hue-${hue}-text)` : null
 }
 
+/** The hue something is filled with whole (`solid`), the same in both themes. */
+export function hueSolid(hue: string | null | undefined): string | null {
+  return hueColor(hue) && `var(--nui-solid-${hue})`
+}
+
 /** The series colours where none are given: blue, purple, teal, green, amber, rose in turn. */
 export function seriesHue(hues: (string | null)[] | null, i: number): string {
   const given = hues?.[i]

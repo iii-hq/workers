@@ -23,6 +23,7 @@ import {
   dotColor,
   HUES,
   hueColor,
+  hueSolid,
   hueText,
   Icon,
   mix,
@@ -101,7 +102,15 @@ export function renderHighlighted(code: string, language: string | null): ReactN
 // ── Markdown ─────────────────────────────────────────────────────────────────
 
 interface MdContext {
+  /** What the address of a name begins with. */
+  names: string | null
   onLink: (href: string, e: MouseEvent | null) => void
+}
+
+/** The running text at `size`, a line of it 1.5 times as tall to a whole px; headings, code and tables by as much. */
+function mdSizeCss(size: number, dense: boolean): CSSProperties {
+  const px = Math.min(20, Math.max(12, size))
+  return { '--nui-md-k': px / (dense ? 12 : 14), lineHeight: `${Math.round(px * 1.5)}px` } as CSSProperties
 }
 
 function Markdown({ p, parent }: NodeProps): ReactNode {
@@ -121,10 +130,15 @@ function Markdown({ p, parent }: NodeProps): ReactNode {
     },
     [fire, node, linkable],
   )
-  const ctx = useMemo<MdContext>(() => ({ onLink }), [onLink])
+  const names = p.str('names') || null
+  const ctx = useMemo<MdContext>(() => ({ onLink, names }), [onLink, names])
+  const size = p.num('size')
   return (
     <div
-      {...common(p, parent, dense ? 'nui-md nui-md-dense' : 'nui-md', blockStyle(parent))}
+      {...common(p, parent, dense ? 'nui-md nui-md-dense' : 'nui-md', {
+        ...blockStyle(parent),
+        ...(size !== null && mdSizeCss(size, dense)),
+      })}
       data-selectable={selectable || undefined}
     >
       <Blocks blocks={blocks} ctx={ctx} tight={false} />
@@ -295,7 +309,7 @@ function InlineView({ inl, ctx }: { inl: Inline; ctx: MdContext }): ReactNode {
       const safe = SAFE_HREF.test(href)
       return (
         <a
-          className="nui-md-link"
+          className={ctx.names && href.startsWith(ctx.names) ? 'nui-md-name' : 'nui-md-link'}
           href={safe ? href : undefined}
           title={inl.title ?? undefined}
           role={safe ? undefined : 'link'}
@@ -469,6 +483,7 @@ export function AvatarFace({
   image: file,
   size,
   radius = size / 2,
+  solid = false,
 }: {
   name: string
   icon?: string | null
@@ -476,6 +491,8 @@ export function AvatarFace({
   image?: string | null
   size: number
   radius?: number
+  /** Filled with the whole hue. */
+  solid?: boolean
 }): ReactNode {
   const src = avatarImage(file ?? null)
   const [broken, setBroken] = useState<string | null>(null)
@@ -483,9 +500,12 @@ export function AvatarFace({
   const hue = given && given !== 'none' ? given : hueOfName(name)
   const initials = initialsOf(name)
   const tint = hueColor(hue)
-  const face: CSSProperties = tint
-    ? { background: mix(tint, 16), color: hueText(hue) ?? tint, borderRadius: radius }
-    : { background: 'var(--nui-elevated)', color: 'var(--nui-muted)', borderRadius: radius }
+  const whole = solid ? hueSolid(hue) : null
+  const face: CSSProperties = whole
+    ? { background: whole, color: 'var(--nui-on-solid)', borderRadius: radius }
+    : tint
+      ? { background: mix(tint, 16), color: hueText(hue) ?? tint, borderRadius: radius }
+      : { background: 'var(--nui-elevated)', color: 'var(--nui-muted)', borderRadius: radius }
   let content: ReactNode
   if (image)
     content = <img className="nui-avatar-img" src={image} alt="" draggable={false} onError={() => setBroken(src)} />
@@ -520,6 +540,7 @@ function Avatar({ p, parent }: NodeProps): ReactNode {
         image={p.str('image')}
         size={size}
         radius={p.en('shape') === 'rounded' ? size * 0.25 : undefined}
+        solid={p.bool('solid')}
       />
       {status ? (
         <span className="nui-avatar-dot" style={{ width: dot, height: dot, background: dotColor(status) }} />

@@ -21,7 +21,10 @@ interface Flow {
   fromVm?: string[]
   toVm?: string[]
   tree?: Record<string, unknown>
-  host?: { droppedWrites?: { node: number; text: string; count: number; hostCount: number; hostText: string }[] }
+  host?: {
+    droppedLooks?: { node: number; count: number }[]
+    droppedWrites?: { node: number; text: string; count: number; hostCount: number; hostText: string }[]
+  }
 }
 
 const flows = readdirSync(dir)
@@ -43,28 +46,41 @@ describe('conformance flows replay into the host tree', () => {
       })
       // The person's edit, as the host counts it: keystrokes go out coalesced, so the count can jump.
       const type = (e: Json[]) => {
-        const [, id, count, text] = e as [number, number, number, string]
+        const [, id, count, text, caret] = e as [number, number, number, string, [number, number]]
+        const field = tree.nodes.get(id)?.field
+        if (field) {
+          // With the count it has only the caret moved; edits that went out as one come again as so many.
+          if (count === field.count) field.select(...caret)
+          else {
+            while (field.count < count - 1) field.type('.')
+            field.edit(text, caret)
+          }
+          expect([field.count, field.text, field.caret]).toEqual([count, text, caret])
+          return
+        }
         let got = 0
         do got = tree.edit(id, text)
         while (got < count)
         expect(got).toBe(count)
       }
       const done = new Set<Json[]>()
+      const dropped = [...(flow.host?.droppedWrites ?? []), ...(flow.host?.droppedLooks ?? [])]
       for (const [i, step] of steps.entries()) {
         if (step.dir === 'fromVm') {
-          // A write that crossed the person's next edit in flight: that edit was the host's first.
+          // A write or a look the flow says was dropped crossed the person's next edit in flight: that edit was the
+          // host's first.
+          const crossed = step.entries.some(
+            (w) =>
+              w[0] === 2 &&
+              Array.isArray(w[3]) &&
+              dropped.some((d) => d.node === w[1] && d.count === (w[3] as Json[])[1]),
+          )
           const next = steps[i + 1]
-          if (next?.dir === 'toVm') {
+          if (crossed && next?.dir === 'toVm') {
             for (const e of next.entries) {
-              const crossed =
-                e[0] === 4 &&
-                step.entries.some(
-                  (w) => w[0] === 2 && w[1] === e[1] && Array.isArray(w[3]) && (w[3][1] as number) < (e[2] as number),
-                )
-              if (crossed) {
-                type(e)
-                done.add(e)
-              }
+              if (e[0] !== 4) continue
+              type(e)
+              done.add(e)
             }
           }
           for (const e of step.entries) if (typeof e[0] === 'number' && e[0] >= 1 && e[0] <= 8) tree.apply(e)
@@ -83,6 +99,7 @@ describe('conformance flows replay into the host tree', () => {
         expect(root, `page ${inst} has a root`).toBeDefined()
         expect(tree.view(root as number)).toEqual(expected)
       }
+      if (flow.host?.droppedLooks) expect(tree.droppedLooks).toEqual(flow.host.droppedLooks)
       if (flow.host?.droppedWrites) expect(tree.droppedWrites).toEqual(flow.host.droppedWrites)
     })
   }

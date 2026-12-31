@@ -17,6 +17,14 @@
   --nui-radius-md: 8px;
   --nui-radius-lg: 12px;
   --nui-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  /* The hues a Badge or an Avatar is filled with (`solid`): the dark theme's in both. */
+  --nui-solid-blue: #3b82f6;
+  --nui-solid-purple: #8b5cf6;
+  --nui-solid-teal: #14b8a6;
+  --nui-solid-green: #22c55e;
+  --nui-solid-amber: #eab308;
+  --nui-solid-rose: #f43f5e;
+  --nui-on-solid: #0a0a0a;
 }
 
 .nui-root,
