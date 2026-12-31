@@ -101,6 +101,17 @@
             "description": "Whether the project's Claude Code conversations skip permission prompts (claude-code-skip-permissions §2): `{mode: \"inherit\"}` (the default: the global Chat setting), `{mode: \"on\"}` or `{mode: \"off\"}`. A record stored before it reads as inherit; a stored value this harness cannot read is kept as written, and counts (and lists) as off (D10).",
             "type": "object"
           },
+          "tools": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ToolSwitches"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its skills and MCP servers that are not as everywhere, by name: `{skills: {<name>: true | false}, servers: {<name>: true | false}}`. Absent while none differs. Kept whole, whatever fields it carries."
+          },
           "updated_at_ms": {
             "format": "int64",
             "type": "integer"
@@ -129,6 +140,14 @@
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "tool_switches": {
+            "default": [],
+            "description": "What a project's `tools` can switch: `skills` and `servers`. Absent: an older harness, which drops `tools` without a word, so show no switches.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "version": {
             "description": "Always 2.",
@@ -163,6 +182,28 @@
           "name",
           "path"
         ],
+        "type": "object"
+      },
+      "ToolSwitches": {
+        "description": "The switches of one level. Names count without regard to case.",
+        "properties": {
+          "servers": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "default": {},
+            "description": "MCP servers, by their name in mcp-client (`mcp::<name>::*`).",
+            "type": "object"
+          },
+          "skills": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "default": {},
+            "description": "Skills, by the name agents call them (`name` in `directory::skills::list`): `true` is on, `false` is off.",
+            "type": "object"
+          }
+        },
         "type": "object"
       }
     },

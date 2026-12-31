@@ -26,6 +26,7 @@ workers:
       # can't leak machine-dependent skills into assertions.
       agents_skills_folder: __E2E_DIR__/agents-skills
       global_agents_skills_folder: __E2E_DIR__/global-agents-skills
+      global_claude_skills_folder: __E2E_DIR__/global-claude-skills
       # A kit's skills for coding agents would land in the developer's real
       # ~/.claude/skills and ~/.agents/skills by default.
       claude_skills_folder: __E2E_DIR__/claude-skills

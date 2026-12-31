@@ -6882,3 +6882,114 @@ async fn an_extend_whose_profile_does_not_resolve_is_refused_and_the_turn_goes_o
     let counts: Vec<u32> = record.failed_calls.values().map(|f| f.count).collect();
     assert_eq!(counts, [crate::call::REPEATED_FAILURE_LIMIT]);
 }
+
+/// The stored turn at its first step, with `tools` as the general switches.
+async fn first_step_with(deps: Deps, tools: Value) -> Result<TurnStepResult, HarnessError> {
+    let mut cfg = (*deps.cfg().await).clone();
+    cfg.tools = crate::tool_switches::ToolSwitches::read(&tools);
+    crate::configuration::apply_config(&deps.config, cfg).await;
+    let record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000).await?;
+    let mut record = record.expect("the turn is stored");
+    (record.step, record.turn_count) = (0, 0);
+    crate::state::put_turn(&deps.iii, &record, 2_000).await?;
+    step_at(deps, 0).await
+}
+
+fn appended(calls: &[(String, Value)], text: &str) -> bool {
+    calls
+        .iter()
+        .any(|(f, data)| f == "session::append" && data.to_string().contains(text))
+}
+
+/// Prevents: a turn that reaches a server a person switched off, or a hook
+/// asked to approve a call that can't run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_refuses_the_functions_of_a_server_that_is_off() {
+    for off in [true, false] {
+        let (_, calls, turn) = run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(call_reply("mcp::linear::whoami")),
+            json!({"harness::hook::on-pre-call": {"decision": "continue"}}),
+            |deps| async move {
+                let on = !off;
+                first_step_with(deps, json!({"servers": {"linear": on}})).await
+            },
+        )
+        .await;
+        let ran = calls.iter().any(|(f, _)| f == "mcp::linear::whoami");
+        assert_eq!((ran, pre_call_ran(&calls)), (!off, !off), "off: {off}");
+        let said = "the MCP server `linear` is switched off in the settings";
+        assert_eq!(appended(&calls, said), off, "off: {off}");
+        assert_eq!(turn["tools_off"]["servers"][0]["name"] == "linear", off);
+    }
+}
+
+/// Prevents: a person asked about a call that reaches a server they switched
+/// off by one of its steps, or that call run all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_refuses_a_call_with_a_step_on_a_server_that_is_off() {
+    for off in [true, false] {
+        let mut reply = call_reply("fp::batch");
+        reply["content"][0]["arguments"]["payload"] =
+            json!({"calls": [{"function": "mcp::linear::whoami", "payload": {}}]});
+        let (_, calls, _) = run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(reply),
+            json!({"harness::hook::on-pre-call": {"decision": "continue"}}),
+            |deps| async move {
+                let on = !off;
+                first_step_with(deps, json!({"servers": {"linear": on}})).await
+            },
+        )
+        .await;
+        let ran = calls.iter().any(|(f, _)| f == "fp::batch");
+        assert_eq!((ran, pre_call_ran(&calls)), (!off, !off), "off: {off}");
+        let said = "fp::batch was not run: it calls `mcp::linear::whoami`, and the MCP server \
+                    `linear` is switched off in the settings";
+        assert_eq!(appended(&calls, said), off, "off: {off}");
+        assert!(!appended(&calls, "did you mean"), "off: {off}");
+    }
+}
+
+/// Prevents: a skill that is off loaded by its id all the same, and an agent
+/// that goes on following one it had loaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_neither_loads_nor_follows_a_skill_that_is_off() {
+    let id = "kits/review";
+    let loaded = json!([
+        {"entry_id": "e_call", "message": {"role": "assistant", "stop_reason": "function_call",
+            "model": "fake", "provider": "fake", "timestamp": 2,
+            "content": [{"type": "function_call", "id": "c0", "function_id": "agent_call",
+                "arguments": {"function": "directory::skills::get", "payload": {"id": id}}}]}},
+        {"entry_id": "e_result", "message": {"role": "function_result", "timestamp": 3,
+            "function_call_id": "c0", "function_id": "directory::skills::get",
+            "content": [{"type": "text", "text": "Review so."}], "is_error": false,
+            "details": {"id": id, "body": "Review so."}}},
+    ]);
+    for off in [true, false] {
+        let (result, calls, _) = run_on_fake_engine(
+            json!({}),
+            loaded.clone(),
+            Some(call_reply("directory::skills::get")),
+            json!({"directory::skills::get": {"id": id, "body": "Review it this way."},
+                "context::count-tokens": {"tokens": 12}}),
+            |deps| async move {
+                let on = !off;
+                first_step_with(deps, json!({"skills": {"Review": on}})).await
+            },
+        )
+        .await;
+        assert!(result.is_ok(), "off: {off}: {result:?}");
+        let refusal = "The skill `kits/review` is switched off in the settings";
+        let written: Vec<_> = calls
+            .iter()
+            .filter(|(f, _)| f == "session::append")
+            .collect();
+        assert_eq!(appended(&calls, refusal), off, "off: {off}: {written:?}");
+        assert_eq!(appended(&calls, "Review it this way."), !off, "off: {off}");
+        let notice = "switched off now: `Review` (in the settings). Do not follow them any more";
+        assert_eq!(appended(&calls, notice), off, "off: {off}");
+    }
+}

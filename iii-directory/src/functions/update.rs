@@ -1023,6 +1023,7 @@ mod tests {
                 .join("global-agents-empty")
                 .to_string_lossy()
                 .into_owned(),
+            global_claude_skills_folder: None,
             ..SkillsConfig::default()
         }
     }

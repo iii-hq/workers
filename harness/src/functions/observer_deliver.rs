@@ -808,6 +808,11 @@ async fn call_target(
     if let Some(reason) = crate::limits::persons_only(target, &payload) {
         return (payload, Err(reason));
     }
+    let session_id = &binding.owner.session_id;
+    let off = crate::tool_switches::unattended_refusal(deps, session_id, target, &payload).await;
+    if let Some(e) = off {
+        return (payload, Err(format!("`{target}` was not run: {e}")));
+    }
     let cfg = deps.cfg().await;
     let turn =
         match crate::state::get_turn(&deps.iii, &binding.owner.session_id, cfg.session_timeout_ms)

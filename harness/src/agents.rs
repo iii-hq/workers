@@ -142,18 +142,20 @@ pub struct ResolvedAgent {
 /// id, a profile whose `extends` chain does not resolve, or a policy that does
 /// not compile maps to `InvalidRequest` (the directory's D41x messages already
 /// carry the did-you-mean and next-action hints); any other failure is
-/// `Dependency`.
+/// `Dependency`. A skill or MCP server that is `off` is left out of the
+/// preloaded blocks, which name it as switched off.
 pub async fn resolve(
     deps: &Deps,
     cfg: &WorkerConfig,
     id: &str,
     functions: &mut Option<FunctionPolicy>,
+    off: &crate::tool_switches::ToolsOff,
 ) -> Result<ResolvedAgent, HarnessError> {
     let (mut agent, unknown_skills) = fetch(deps, cfg, id).await?;
     clamp_to_profile(&agent.identity, functions)?;
-    let policy = crate::policy::CompiledPolicy::from(functions.as_ref());
+    let policy = crate::tool_switches::policy_with(deps, functions.as_ref(), Some(off)).await;
     attach_preloaded_functions(deps, &mut agent, &policy).await;
-    attach_preloaded_skills(deps, &mut agent, &unknown_skills).await;
+    attach_preloaded_skills(deps, &mut agent, &policy, &unknown_skills).await;
     Ok(agent)
 }
 
@@ -178,7 +180,7 @@ pub(crate) async fn resolve_extension(
         .retain(|function| preloaded.is_none_or(|ids| !ids.contains_key(function)));
     agent.skills_index = skills_index;
     attach_preloaded_functions(deps, &mut agent, policy).await;
-    attach_preloaded_skills(deps, &mut agent, &unknown_skills).await;
+    attach_preloaded_skills(deps, &mut agent, policy, &unknown_skills).await;
     Ok(agent)
 }
 
@@ -222,13 +224,14 @@ pub(crate) struct PreloadedSkill {
 /// functions). Ids the directory cannot serve — the ones it already reported
 /// in `unknown_skills` (skipped without a call), a hidden or renamed id, or
 /// a failed call — are named in the block as unavailable so the model never
-/// hunts for them. Best effort and resolved ONCE, like the rest of the
-/// identity: a skill edited mid-session reaches the next session, not this
-/// one.
+/// hunts for them, and one that is switched off is named as that. Best
+/// effort and resolved ONCE, like the rest of the identity: a skill edited
+/// mid-session reaches the next session, not this one.
 // ponytail: one sequential bus call per id — a profile preloads a handful; batch in the directory if that stops being true
 async fn attach_preloaded_skills(
     deps: &Deps,
     agent: &mut ResolvedAgent,
+    policy: &crate::policy::CompiledPolicy,
     unknown_skills: &[String],
 ) {
     if agent.skills.is_empty() {
@@ -237,7 +240,13 @@ async fn attach_preloaded_skills(
     let cfg = deps.cfg().await;
     let mut loaded = Vec::with_capacity(agent.skills.len());
     let mut unavailable = Vec::new();
+    let mut switched_off = Vec::new();
     for id in &agent.skills {
+        let off = policy.switched_off();
+        if off.is_some_and(|off| off.skill_is_off(id)) {
+            switched_off.push(id.clone());
+            continue;
+        }
         if unknown_skills.contains(id) {
             unavailable.push(id.clone());
             continue;
@@ -252,7 +261,12 @@ async fn attach_preloaded_skills(
             })
             .await;
         match response {
-            Ok(value) => match skill_in_get_response(id, &value) {
+            Ok(mut value) => match skill_in_get_response(id, &value) {
+                Some(_)
+                    if off.is_some_and(|off| off.strip(SKILLS_GET_ID, &mut value).is_some()) =>
+                {
+                    switched_off.push(id.clone())
+                }
                 Some(skill) => loaded.push(skill),
                 None => unavailable.push(id.clone()),
             },
@@ -276,7 +290,7 @@ async fn attach_preloaded_skills(
     }
     agent.prompt = append_block(
         &agent.prompt,
-        &render_preloaded_skills(&loaded, &unavailable, agent.skills_index),
+        &render_preloaded_skills(&loaded, &unavailable, &switched_off, agent.skills_index),
     );
 }
 
@@ -309,14 +323,16 @@ fn skill_in_get_response(id: &str, response: &Value) -> Option<PreloadedSkill> {
 
 /// The `<preloaded_skills>` block: an instruction line, then one
 /// `<skill id="…">` section per loaded skill in the profile's declaration
-/// order, then the ids the directory could not serve. The `<skill id>` shape
-/// is the one the skills index already describes as "already loaded", so
-/// the two blocks agree on what the model must not fetch again.
+/// order, then the ids the directory could not serve, then what is said of
+/// the ones that are switched off. The `<skill id>` shape is the one the
+/// skills index already describes as "already loaded", so the two blocks
+/// agree on what the model must not fetch again.
 /// `index` is false for a profile with `skills_index: false`: the session has
 /// no skills index, so the block does not point at one.
 pub(crate) fn render_preloaded_skills(
     skills: &[PreloadedSkill],
     unavailable: &[String],
+    switched_off: &[String],
     index: bool,
 ) -> String {
     let mut body = String::from(
@@ -350,6 +366,21 @@ pub(crate) fn render_preloaded_skills(
         body.push_str(
             ". If the task needs one of them, say so rather than improvising a substitute.",
         );
+    }
+    if !switched_off.is_empty() {
+        let ids: Vec<_> = switched_off.iter().map(|id| format!("`{id}`")).collect();
+        let (them, are) = match ids.len() {
+            1 => ("it", "it is"),
+            _ => ("them", "one is"),
+        };
+        body.push_str("\n\nDeclared by the profile, but not loaded: ");
+        body.push_str(&ids.join(", "));
+        // The prompt stays as it is when the person switches one on.
+        body.push_str(&format!(
+            ". A person had switched {them} off when this conversation began, and only a person \
+             can switch {them} on. Go on without {them}. If the task needs {them}, call \
+             `directory::skills::get`, which says whether {are} still off.",
+        ));
     }
     body.push_str("\n</preloaded_skills>");
     body
@@ -1198,7 +1229,7 @@ mod tests {
                 body: "Checksum last.".into(),
             },
         ];
-        let block = render_preloaded_skills(&skills, &["harness/missing".to_string()], true);
+        let block = render_preloaded_skills(&skills, &["harness/missing".to_string()], &[], true);
         assert!(block.starts_with("<preloaded_skills>\n"));
         assert!(block.ends_with("\n</preloaded_skills>"));
         assert!(block.contains("already in context"));
@@ -1218,16 +1249,42 @@ mod tests {
         );
 
         // Nothing unavailable → no such paragraph; the block still explains itself.
-        let clean = render_preloaded_skills(&skills, &[], true);
+        let clean = render_preloaded_skills(&skills, &[], &[], true);
         assert!(!clean.contains("NOT available"));
         assert_eq!(clean.matches("</skill>").count(), 2);
         assert!(clean.contains("Every other skill still goes through the skills index"));
 
         // A profile with `skills_index: false` has no index to point at.
-        let alone = render_preloaded_skills(&skills, &[], false);
+        let alone = render_preloaded_skills(&skills, &[], &[], false);
         assert!(!alone.contains("skills index"), "got: {alone}");
         assert!(alone.contains("do not call `directory::skills::get` for these ids"));
         assert_eq!(alone.matches("</skill>").count(), 2);
+    }
+
+    /// Prevents: a profile that brings the text of a skill its project has
+    /// switched off, or one that leaves the agent looking for it.
+    #[tokio::test]
+    async fn a_profile_names_a_skill_that_is_off_in_place_of_its_text() {
+        // Nothing answers here: a skill that is off is not even asked for.
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let off = serde_json::from_value(json!({
+            "skills": [{ "name": "review", "by": "project" }]
+        }))
+        .unwrap();
+        let policy = crate::tool_switches::policy_with(&deps, None, Some(&off)).await;
+        let wire = json!({ "id": "reviewer", "name": "Reviewer", "description": "",
+            "system_prompt": "You review.", "skills": ["kits/Review"] });
+        let mut agent = normalize("reviewer", serde_json::from_value(wire).unwrap());
+        attach_preloaded_skills(&deps, &mut agent, &policy, &["kits/Review".to_string()]).await;
+        assert!(
+            agent.prompt.contains(
+                "Declared by the profile, but not loaded: `kits/Review`. A person had switched \
+                 it off when this conversation began"
+            ),
+            "{}",
+            agent.prompt
+        );
+        assert!(!agent.prompt.contains("NOT available"), "{}", agent.prompt);
     }
 
     #[test]

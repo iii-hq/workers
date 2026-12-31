@@ -4,7 +4,7 @@
 //!
 //!   * `directory::skills::list` — enriched listing of every markdown
 //!     skill under `skills_folder`, sorted by id. Each row carries
-//!     `id`, `title`, `type`, `function_id`, `disable_model_invocation`, `description`, `bytes`, and `modified_at`
+//!     `id`, `name`, `title`, `type`, `function_id`, `disable_model_invocation`, `description`, `bytes`, and `modified_at`
 //!     so a consumer can render a picker / index in one round trip
 //!     without follow-up `get` calls per row.
 //!   * `directory::skills::get`  — fetch one skill by id. Returns
@@ -110,6 +110,9 @@ pub(crate) struct SkillEntry {
     /// `directory::skills::index`; never serialized, never in the schema.
     #[serde(skip)]
     on_disk_id: String,
+    /// The name agents call the skill by: frontmatter `name:`, otherwise the
+    /// last part of the `id`. Two skills can have the same one.
+    pub(crate) name: String,
     /// Frontmatter `title:` when present and non-empty, otherwise the
     /// first `# H1` line in the body, otherwise the bare `id`.
     pub(crate) title: String,
@@ -141,7 +144,12 @@ struct ListSkillsOutput {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-struct IndexSkillsInput {}
+struct IndexSkillsInput {
+    /// Skills to leave out, by the `name` that directory::skills::list gives
+    /// them; capitals don't count.
+    #[serde(default)]
+    without: Vec<String>,
+}
 
 #[derive(Debug, Serialize, JsonSchema)]
 struct IndexSkillsOutput {
@@ -155,6 +163,10 @@ struct IndexSkillsOutput {
     /// overview rows that survived the filter). Cheap sanity check that
     /// doesn't require re-parsing the body.
     workers_count: usize,
+    /// The names of `without`, which are left out. Not there when none was asked
+    /// for: so a caller can tell a directory that knows `without`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    without: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -582,7 +594,7 @@ fn register_list_skills(
             }
         })
         .description(
-            "List skills, one row per skill (id, title, type, function_id, \
+            "List skills, one row per skill (id, name, title, type, function_id, \
              description, bytes, modified_at). Filters: `search` (substring on \
              id/title/description), `prefix` (worker namespace), `type`; \
              `include_description: false` for lighter rows. Pass a row's \
@@ -678,7 +690,7 @@ fn register_index_skills(
     let cache_inner = cache.clone();
     iii.register_function(
         "directory::skills::index",
-        RegisterFunction::new_async(move |_input: IndexSkillsInput| {
+        RegisterFunction::new_async(move |IndexSkillsInput { without }| {
             let cfg = cfg_inner.load_full();
             let iii = iii_inner.clone();
             let cache = cache_inner.clone();
@@ -701,12 +713,14 @@ fn register_index_skills(
                             .any(|root| fs.abs_path.starts_with(root))
                     })
                     .map(|fs| skill_entry_from_fs(fs, &siblings))
+                    .filter(|row| !is_named(&without, &row.name))
                     .collect();
                 let body = render_index_markdown(&rows);
                 let workers_count = rows.iter().filter(|e| is_index_overview(e)).count();
                 Ok::<_, Error>(IndexSkillsOutput {
                     body,
                     workers_count,
+                    without,
                 })
             }
         })
@@ -1276,6 +1290,12 @@ fn is_index_overview(entry: &SkillEntry) -> bool {
     entry.kind.as_deref() == Some("index") || is_worker_overview(&entry.on_disk_id)
 }
 
+/// Whether `names` has `name`; capitals and blanks around it don't count.
+fn is_named(names: &[String], name: &str) -> bool {
+    let key = |name: &str| name.trim().to_lowercase();
+    names.iter().any(|one| key(one) == key(name))
+}
+
 /// Render a `directory::skills::index` markdown document from already
 /// title/description-resolved rows. Keeps one block per installed worker
 /// — every worker's root overview doc (`<ns>/index`), whether or not it
@@ -1482,6 +1502,12 @@ pub(crate) fn levenshtein(a: &str, b: &str) -> usize {
     prev[b_chars.len()]
 }
 
+/// The last part of a skill id; an overview's is its worker's or folder's.
+fn last_part(id: &str) -> &str {
+    let id = id.strip_suffix("/index").unwrap_or(id);
+    id.rsplit('/').next().unwrap_or(id)
+}
+
 /// Build a `SkillEntry` for `list` output. Reads the file body and
 /// frontmatter so the row carries title + type + function_id +
 /// description; on read failure the row still surfaces the id with
@@ -1500,10 +1526,11 @@ pub(crate) fn skill_entry_from_fs(
     // to the same display id. Filtering already ran against the raw on-disk
     // id (see list_skills_filtered), so stripping here is display-only.
     let display = display_id(&fs.id, siblings);
-    let (title, kind, function_id, disable_model_invocation, description) =
+    let (name, title, kind, function_id, disable_model_invocation, description) =
         match fs_source::read_skill_with_frontmatter(&fs.abs_path) {
             Ok((fm, body)) => {
                 let title = resolve_title(&fm, &body, &display);
+                let name = clean_optional(fm.name);
                 let kind = clean_optional(fm.kind);
                 let function_id = clean_optional(fm.function_id);
                 let disable_model_invocation = fm.disable_model_invocation;
@@ -1518,6 +1545,7 @@ pub(crate) fn skill_entry_from_fs(
                     .or_else(|| extract_description(&body))
                     .unwrap_or_default();
                 (
+                    name,
                     title,
                     kind,
                     function_id,
@@ -1525,9 +1553,10 @@ pub(crate) fn skill_entry_from_fs(
                     description,
                 )
             }
-            Err(_) => (display.clone(), None, None, false, String::new()),
+            Err(_) => (None, display.clone(), None, None, false, String::new()),
         };
     SkillEntry {
+        name: name.unwrap_or_else(|| last_part(&display).to_string()),
         id: display,
         on_disk_id: fs.id,
         title,
@@ -1928,6 +1957,32 @@ First paragraph.
         assert_eq!(entry.description, "First paragraph.");
         assert!(entry.bytes > 0);
         assert!(!entry.modified_at.is_empty());
+    }
+
+    /// Prevents: a client that has to guess a skill's name from its id, or
+    /// one that takes the title for it.
+    #[test]
+    fn list_row_carries_the_name_agents_call_the_skill_by() {
+        let tmp = tempfile::tempdir().unwrap();
+        let name = |id: &str, content: Option<&str>| {
+            let abs_path = tmp.path().join(format!("{}.md", id.replace('/', "-")));
+            if let Some(content) = content {
+                std::fs::write(&abs_path, content).unwrap();
+            }
+            let fs = FsSkill {
+                id: id.into(),
+                abs_path,
+            };
+            let row = serde_json::to_value(skill_entry_from_fs(fs, &HashSet::new())).unwrap();
+            row["name"].as_str().unwrap().to_string()
+        };
+        let named = "---\ntitle: Review a change\nname: \" review \"\n---\nBody.\n";
+        assert_eq!(name("iii/base/code-review", Some(named)), "review");
+        let blank = "---\nname: \" \"\n---\n# Heading\n";
+        assert_eq!(name("iii/base/review", Some(blank)), "review");
+        assert_eq!(name("impeccable/index", Some("# Heading\n")), "impeccable");
+        assert_eq!(name("index", Some("# Heading\n")), "index");
+        assert_eq!(name("a/missing", None), "missing");
     }
 
     #[test]
@@ -2616,6 +2671,7 @@ First paragraph.
         SkillEntry {
             id: id.into(),
             on_disk_id: id.into(),
+            name: last_part(id).into(),
             title: title.into(),
             kind: kind.map(String::from),
             function_id: None,
@@ -2802,6 +2858,7 @@ First paragraph.
         let entries = vec![SkillEntry {
             id: "agent-memory".into(),
             on_disk_id: "agent-memory/index".into(),
+            name: "agent-memory".into(),
             title: "agent-memory".into(),
             kind: Some("index".into()),
             function_id: None,
