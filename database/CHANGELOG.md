@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-Update if you use PostgreSQL.
+Update if you use PostgreSQL, or to see the rows an agent was asked for in the
+iii app's Chat.
 
 ### Changed
 

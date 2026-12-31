@@ -15,9 +15,9 @@ import {
   Column,
   createMemo,
   createSignal,
+  Divider,
   defineApp,
   defineMessage,
-  Divider,
   For,
   Head,
   iii,
@@ -83,7 +83,7 @@ function Value(props: { cell: Cell; veiled: boolean; personal: boolean; lines?: 
       tone={veiled() || props.cell === null ? 'faint' : 'default'}
       still={props.personal && props.cell ? HIDDEN : undefined}
     >
-      {veiled() ? HIDDEN : (props.cell || '–')}
+      {veiled() ? HIDDEN : props.cell || '–'}
     </Text>
   )
 }
@@ -116,7 +116,8 @@ function One(props: { answer: Answer; wide: boolean; children?: JSX.Element }) {
   )
   return (
     <Column gap={0}>
-      <Head title={a().title} testTag="head">
+      {/* With no title of its own the head says who answers, Database: what the rows are called is the agent's word. */}
+      <Head testTag="head">
         <Button small icon="copy" testTag="copy" onPress={copy}>
           {done() ? 'Copied' : 'Copy'}
         </Button>
@@ -150,9 +151,7 @@ function One(props: { answer: Answer; wide: boolean; children?: JSX.Element }) {
                       <Column gap={0}>
                         <Divider />
                         <Row gap={14} padding={[8, 0]}>
-                          <For each={seen()}>
-                            {(i) => cell(row, i, { end: a().columns[i].number })}
-                          </For>
+                          <For each={seen()}>{(i) => cell(row, i, { end: a().columns[i].number })}</For>
                         </Row>
                       </Column>
                     )}
@@ -209,7 +208,14 @@ const rows = defineMessage({
       <Show when={shown()} keyed>
         {(answer: Answer) => (
           <One answer={answer} wide={m.width() >= WIDE}>
-            <Show when={answers().length > 1}>
+            <Show
+              when={answers().length > 1}
+              fallback={
+                <Text role="strong" maxLines={2} padding={[0, 0, 10, 0]} testTag="title">
+                  {answer.title}
+                </Text>
+              }
+            >
               <Row wrap gap={6} padding={[0, 0, 12, 0]} testTag="titles">
                 <For each={answers()}>
                   {(a) => <Chip text={a.title} selected={a === answer} onPress={() => setPicked(a.title)} />}

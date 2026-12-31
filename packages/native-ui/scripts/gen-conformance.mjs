@@ -715,7 +715,7 @@ export const FLOWS = [
     name: 'catalog10-message',
     app: 'catalog10-message',
     description:
-      'Catalogue 10, a message of the Chat: ready carries the declaration of "kept" (of two functions, when done, catalog 10) while the app declares 1. The host mounts it for the calls of one answer ([6, inst, "kept", {calls: [{fn, input, output, state}]}, {kind: "message", w: 660, h: 480, session: "s1"}]): the root is a Message (43) whose text (16) is the words, over an Image and a Band (7). One call more is [11, inst, {calls}], which changes the text and adds an Image in place; a third call says nothing (its input has no key): left (17) is [2], and its row stays. Another width is [10, inst, {w, h}]. Open asks openUrl for an address of its own worker, answered without a question. A second message whose view throws is a Message with its text and an empty body, after a reportError that isn\'t fatal; a third, whose call says nothing, has neither, and left is [0].',
+      'Catalogue 10, a message of the Chat: ready carries the declaration of "kept" (of two functions, when done, catalog 10, and reads: the function of its picture) while the app declares 1. The host mounts it for the calls of one answer ([6, inst, "kept", {calls: [{fn, input, output, state}]}, {kind: "message", w: 660, h: 480, session: "s1"}]): the root is a Message (43) whose text (16) is the words, over an Image and a Band (7). One call more is [11, inst, {calls}], which changes the text and adds an Image in place; a third call says nothing (its input has no key): left (17) is [2], and its row stays. Another width is [10, inst, {w, h}]. Open asks openUrl for an address of its own worker, answered without a question. A second message whose view throws is a Message with its text and an empty body, after a reportError that isn\'t fatal; a third, whose call says nothing, has neither, and left is [0].',
     host: { ns: 'demo', ...HOST },
     async run(h) {
       const put = (key, size) => ({ fn: 'demo::put', input: { bucket: 'shop', key }, output: { size } })
@@ -745,7 +745,7 @@ export const FLOWS = [
   },
 ]
 
-/** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns. */
+/** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns, long ones of numbers in full lines. */
 export function formatJson(value, indent = '') {
   const inner = `${indent}  `
   if (Array.isArray(value)) {
@@ -754,6 +754,7 @@ export function formatJson(value, indent = '') {
       const line = oneLine(value)
       if (indent.length + line.length <= 116) return line
     }
+    if (value.every((v) => typeof v === 'number')) return `[\n${filled(value, inner)}\n${indent}]`
     return `[\n${value.map((v) => inner + formatJson(v, inner)).join(',\n')}\n${indent}]`
   }
   if (value && typeof value === 'object') {
@@ -762,6 +763,18 @@ export function formatJson(value, indent = '') {
     return `{\n${keys.map((k) => `${inner}${JSON.stringify(k)}: ${formatJson(value[k], inner)}`).join(',\n')}\n${indent}}`
   }
   return JSON.stringify(value)
+}
+
+/** Numbers one after another, as many as a line of 120 columns has room for. */
+function filled(numbers, indent) {
+  const lines = ['']
+  numbers.forEach((n, i) => {
+    const word = i < numbers.length - 1 ? `${n},` : `${n}`
+    const line = lines[lines.length - 1]
+    if (line && indent.length + line.length + 1 + word.length > 120) lines.push(word)
+    else lines[lines.length - 1] = line ? `${line} ${word}` : word
+  })
+  return lines.map((line) => indent + line).join('\n')
 }
 
 const isFlat = (a) =>

@@ -46,6 +46,7 @@ describe('a file', () => {
         ),
         when: 'done',
         catalog: 10,
+        reads: ['storage::readForMessage'],
       },
     ])
   })

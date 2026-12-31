@@ -480,7 +480,9 @@ it needs a newer one.
   how often, when it runs next, and the runs of its day, an i each, with
   Pause or Resume and Open. What it calls with, and what it asks an agent,
   are never in it. Several of one answer are a list. The Chat shows it in an
-  app with catalogue 10.
+  app with catalogue 10. An agent of the iii harness cannot make a schedule yet
+  (`HARNESS_OUTDATED`, see [Saved schedules](#saved-schedules)): today it is
+  there for one that runs `iii call` in a shell.
 
 Times are the device's, from the `clock` the functions answer. The app
 follows `cron::on-run` and `cron::on-schedule-changed` while it is on screen.

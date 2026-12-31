@@ -441,7 +441,8 @@ Chat"). It is the same three steps: `dist/native.messages.json` in the
 mounts each message with real inputs and answers of the function
 (`host.mountMessage`). A worker that has messages and no page of its own
 leaves `.app(…)` out. The functions a message reads its pictures from (section
-8) are as any other's.
+8) are as any other's, and are named in the message's `reads` with the ones it
+calls by itself: the app asks for no other before somebody touches it.
 
 ## 8. Files and sound
 

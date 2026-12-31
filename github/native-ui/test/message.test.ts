@@ -36,6 +36,12 @@ function checks(w: World, ...outcomes: string[]) {
   item.pull.merge_state = n('passed') === 5 ? 'CLEAN' : 'BLOCKED'
   return item
 }
+/** Mira, who had approved it, asks for a change. */
+function changes(w: World) {
+  const item = itemOf(w, 482)
+  item.read_at = new Date(NOW + 90 * SECOND).toISOString()
+  for (const o of item.card.pr.opinions) o.approved = false
+}
 async function chat(w: World, calls: MessageCall[] = [OPENED], width = 660) {
   host = await app(w)
   used = true
@@ -94,7 +100,11 @@ describe('one pull request', () => {
     expect(read(host, 'asks')[0]).toBe('Squash into main?')
     // The last button is where Merge was.
     const row = host.find('asks')
-    expect(Object.values(row.slots ?? {}).flat().map((n) => n.props?.testTag)).toEqual([undefined, 'yes', 'no'])
+    expect(
+      Object.values(row.slots ?? {})
+        .flat()
+        .map((n) => n.props?.testTag),
+    ).toEqual([undefined, 'yes', 'no'])
     await host.press('no')
     expect([called(host, 'github::pr::merge'), shown(host, 'merge')]).toEqual([[], true])
     await host.press('merge')
@@ -105,6 +115,52 @@ describe('one pull request', () => {
     ])
     expect(read(host, 'stands')).toEqual(['Merged into main'])
     expect(shown(host, 'merge')).toBe(false)
+  })
+
+  it('is read again before it asks: what a review said since is in sight at the second press', async () => {
+    const w = world()
+    checks(w)
+    await chat(w)
+    expect(read(host, 'line')).toEqual(['Mira approved. 52 lines more, 12 less'])
+    changes(w)
+    await host.press('merge')
+    await host.settle()
+    expect(called(host, 'github::item').at(-1)).toEqual({ repo: 'acme/shop', number: 482, fresh: true })
+    expect(read(host, 'line')).toEqual(['Mira asked for a change. 52 lines more, 12 less'])
+    expect(shown(host, 'asks')).toBe(true)
+  })
+
+  it('asks nothing when a check failed again on the same commit, before the press or after it', async () => {
+    const w = world()
+    checks(w)
+    await chat(w)
+    checks(w, 'failed')
+    await host.press('merge')
+    await host.settle()
+    expect([shown(host, 'asks'), shown(host, 'merge')]).toEqual([false, false])
+    expect(read(host, 'stands')).toEqual(['1 of 5 checks failed'])
+    host.dispose()
+
+    checks(w)
+    await chat(w)
+    await host.press('merge')
+    await host.settle()
+    expect(shown(host, 'asks')).toBe(true)
+    checks(w, 'failed')
+    await host.tick(10 * 60 * SECOND)
+    expect([shown(host, 'asks'), read(host, 'stands')]).toEqual([false, ['1 of 5 checks failed']])
+    expect(called(host, 'github::pr::merge')).toEqual([])
+  })
+
+  it('asks nothing when GitHub can’t be asked again, and says so', async () => {
+    const w = world()
+    checks(w)
+    await chat(w)
+    w.broken['github::item'] = new HostError('offline', 'No network')
+    await host.press('merge')
+    await host.settle()
+    expect(shown(host, 'asks')).toBe(false)
+    expect(JSON.stringify(host.toasts)).toContain('Couldn’t look at #482 again')
   })
 
   it('that didn’t go in keeps its button', async () => {
@@ -165,7 +221,11 @@ describe('several of one answer', () => {
 
 describe('what a call says', () => {
   it('its number is read off the address gh prints, also of another host', () => {
-    const there = call('create', { repo: 'git.acme.example/shop/web' }, { output: 'https://git.acme.example/shop/web/pull/7' })
+    const there = call(
+      'create',
+      { repo: 'git.acme.example/shop/web' },
+      { output: 'https://git.acme.example/shop/web/pull/7' },
+    )
     expect(toldBy(there)).toMatchObject({ repo: 'git.acme.example/shop/web', number: 7, did: 'opened' })
     expect(toldBy(call('create', {}, { output: 'a pull request already exists' }))).toBeNull()
     expect(toldBy(call('merge', {}, { unchanged: true }))).toBeNull()

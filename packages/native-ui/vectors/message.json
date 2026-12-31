@@ -1243,206 +1243,15 @@
           "id": "file",
           "at": 0,
           "calls": [
-            0,
-            1,
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9,
-            10,
-            11,
-            12,
-            13,
-            14,
-            15,
-            16,
-            17,
-            18,
-            19,
-            20,
-            21,
-            22,
-            23,
-            24,
-            25,
-            26,
-            27,
-            28,
-            29,
-            30,
-            31,
-            32,
-            33,
-            34,
-            35,
-            36,
-            37,
-            38,
-            39,
-            40,
-            41,
-            42,
-            43,
-            44,
-            45,
-            46,
-            47,
-            48,
-            49,
-            50,
-            51,
-            52,
-            53,
-            54,
-            55,
-            56,
-            57,
-            58,
-            59,
-            60,
-            61,
-            62,
-            63,
-            64,
-            65,
-            66,
-            67,
-            68,
-            69,
-            70,
-            71,
-            72,
-            73,
-            74,
-            75,
-            76,
-            77,
-            78,
-            79,
-            80,
-            81,
-            82,
-            83,
-            84,
-            85,
-            86,
-            87,
-            88,
-            89,
-            90,
-            91,
-            92,
-            93,
-            94,
-            95,
-            96,
-            97,
-            98,
-            99,
-            100,
-            101,
-            102,
-            103,
-            104,
-            105,
-            106,
-            107,
-            108,
-            109,
-            110,
-            111,
-            112,
-            113,
-            114,
-            115,
-            116,
-            117,
-            118,
-            119,
-            120,
-            121,
-            122,
-            123,
-            124,
-            125,
-            126,
-            127,
-            128,
-            129,
-            130,
-            131,
-            132,
-            133,
-            134,
-            135,
-            136,
-            137,
-            138,
-            139,
-            140,
-            141,
-            142,
-            143,
-            144,
-            145,
-            146,
-            147,
-            148,
-            149,
-            150,
-            151,
-            152,
-            153,
-            154,
-            155,
-            156,
-            157,
-            158,
-            159,
-            160,
-            161,
-            162,
-            163,
-            164,
-            165,
-            166,
-            167,
-            168,
-            169,
-            170,
-            171,
-            172,
-            173,
-            174,
-            175,
-            176,
-            177,
-            178,
-            179,
-            180,
-            181,
-            182,
-            183,
-            184,
-            185,
-            186,
-            187,
-            188,
-            189,
-            190,
-            191,
-            192,
-            193,
-            194,
-            195,
-            196,
-            197,
-            198,
-            199
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
+            29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
+            56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82,
+            83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107,
+            108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128,
+            129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149,
+            150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170,
+            171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191,
+            192, 193, 194, 195, 196, 197, 198, 199
           ]
         },
         {
@@ -1780,6 +1589,674 @@
         "height": 0,
         "again": null
       }
+    }
+  ],
+  "rules": [
+    {
+      "name": "by itself a message has only what its declaration reads",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::readForMessage",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::readForMessage",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "copy",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "a declaration with no reads has nothing",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "bare"
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::readForMessage",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::getRun",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "a press lets it have the rest for five seconds",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 1000,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 1000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 1000,
+          "may": "copy",
+          "is": true
+        },
+        {
+          "at": 6000,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 6000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 6000,
+          "may": "copy",
+          "is": true
+        },
+        {
+          "at": 6001,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 6001,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 6001,
+          "may": "copy",
+          "is": false
+        },
+        {
+          "at": 6001,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::readForMessage",
+          "is": true
+        }
+      ]
+    },
+    {
+      "name": "a piece reads what its own message declares, not what another one does",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "message": 2,
+          "id": "run"
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::getRun",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::getRun",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::getRun",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::readForMessage",
+          "is": true
+        }
+      ]
+    },
+    {
+      "name": "a press is on one message: the pieces of the other go on waiting, a request says of neither",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "message": 2,
+          "id": "file"
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 1500,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 1500,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 1500,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        }
+      ]
+    },
+    {
+      "name": "with a page or a widget there a request is taken for its own, and a piece is still judged by its message",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "beside": 1
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "copy",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": null,
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 1000,
+          "press": 0
+        },
+        {
+          "at": 1000,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "when the last page or widget closes nothing is let through that nobody pressed",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "beside": 2
+        },
+        {
+          "at": 8000,
+          "beside": 1
+        },
+        {
+          "at": 8000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 9000,
+          "beside": 0
+        },
+        {
+          "at": 9000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 9000,
+          "may": "copy",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "one that was pressed just before it closed says what it has to for five seconds",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "beside": 1
+        },
+        {
+          "at": 6000,
+          "press": 0
+        },
+        {
+          "at": 10000,
+          "beside": 0
+        },
+        {
+          "at": 10500,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 15000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 15001,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "what a press began goes on when the message leaves the screen; its last picture has its files, and the next begins anew",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 2000,
+          "gone": 1
+        },
+        {
+          "at": 3000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 3000,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 3000,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::readForMessage",
+          "is": true
+        },
+        {
+          "at": 3500,
+          "press": 1
+        },
+        {
+          "at": 3500,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 6500,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 7000,
+          "message": 2,
+          "id": "file"
+        },
+        {
+          "at": 7000,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "a hold that was taken back asked for nothing",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 1500,
+          "takenBack": 1
+        },
+        {
+          "at": 1500,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 1500,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "a RemoteScreen is in no message, pressed or not",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 10,
+          "may": "stream",
+          "message": 1,
+          "is": false
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 1000,
+          "may": "stream",
+          "message": 1,
+          "is": false
+        },
+        {
+          "at": 1000,
+          "may": "stream",
+          "message": null,
+          "is": true
+        }
+      ]
+    },
+    {
+      "name": "a worker of which no message was drawn has no such rule",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "beside": 1
+        },
+        {
+          "at": 5000,
+          "beside": 0
+        },
+        {
+          "at": 20000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 20000,
+          "may": "copy",
+          "is": true
+        }
+      ]
     }
   ]
 }

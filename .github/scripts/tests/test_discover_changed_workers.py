@@ -110,19 +110,23 @@ def test_shared_test_support_runs_the_workers_that_compile_it(
 
 
 @pytest.mark.parametrize(
-    "path",
-    ["memory/tests/fixtures/automatic-model-cases.json", "memory/tests/fixtures/ticket-key-cases.json"],
+    ("path", "reader"),
+    [
+        ("memory/tests/fixtures/automatic-model-cases.json", "memory-consolidate"),
+        ("memory/tests/fixtures/ticket-key-cases.json", "memory-consolidate"),
+        ("llm-router/tests/writing_prompts/kinds/ide.json", "ide"),
+    ],
 )
-def test_the_shared_case_tables_run_memory_consolidate(
-    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_shared_case_table_runs_the_worker_that_reads_it(
+    path: str, reader: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(SCRIPTS.parents[1])
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
     assert discover.main(["--base", "main"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert {"memory", "memory-consolidate"} <= set(payload["changed_workers"])
-    assert "memory-consolidate" not in payload["source_changed"]
+    assert {path.split("/")[0], reader} <= set(payload["changed_workers"])
+    assert reader not in payload["source_changed"]
 
 
 @pytest.mark.parametrize(

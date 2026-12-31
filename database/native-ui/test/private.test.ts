@@ -12,14 +12,23 @@ describe('a credential', () => {
   })
 
   it('by its name, however it is written, and not a word that only looks like one', () => {
-    for (const name of ['password', 'password_hash', 'stripe_api_key', 'apiKey', 'API-Key', 'accessToken', 'reset_token', 'Pwd'])
+    for (const name of [
+      'password',
+      'password_hash',
+      'stripe_api_key',
+      'apiKey',
+      'API-Key',
+      'accessToken',
+      'reset_token',
+      'Pwd',
+    ])
       expect(isSecretName(name), name).toBe(true)
     for (const name of ['author', 'tokens_used_total'.replace('tokens', 'tok'), 'key', 'secretary', 'country'])
       expect(isSecretName(name), name).toBe(false)
   })
 
   it('by what it is, under any name', () => {
-    const made = (start: string) => start + 'a1B2c3D4e5F6g7H8'
+    const made = (start: string) => `${start}a1B2c3D4e5F6g7H8`
     for (const value of [
       made('sk-'),
       made('ghp_'),

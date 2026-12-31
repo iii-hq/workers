@@ -50,6 +50,10 @@ rules:
   - '!router::talk'
   - '!router::abort'
   - '!router::route'
+  # Both spend like router::complete. Workers ask for a text when the person
+  # wants it; an agent writes its texts itself.
+  - '!router::draft'
+  - '!router::title'
   - '!router::on_config_changed'
   # Internal: re-reads a rotated or revoked secret:// key and nudges its providers.
   - '!router::on_secret_changed'
@@ -202,11 +206,6 @@ rules:
   # that name a branch or a stash. All of them are console plumbing a page calls
   # on the person's behalf.
   - '!shell::scm::*'
-  # A draft or a title spends an LLM call through router::complete, outside the
-  # harness loop's accounting too. Workers ask for one when the person wants it;
-  # an agent writes its texts itself.
-  - '!writing::draft'
-  - '!writing::title'
   - '!run::start'
   - '!ade::conversations::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
@@ -218,8 +217,9 @@ rules:
   - '!session::ensure'
   - '!session::set-meta'
   - '!session::patch-meta'
-  # Archiving takes a conversation out of the person's lists: their choice,
-  # never an agent's. session::sizes is a read and follows session::list.
+  # Archiving takes a conversation out of the person's lists. The harness
+  # refuses its agents the other writes here whatever a policy says, and leaves
+  # these two to the policy. session::sizes is a read and follows session::list.
   - '!session::archive'
   - '!session::unarchive'
   - '!session::set-harness'
@@ -262,7 +262,6 @@ rules:
   # defense-in-depth: they close the agent-callable surface so a future handler
   # change cannot inadvertently re-open the injection path.
   - '!storage::on-config-change'
-  - '!writing::on-config-change'
   - '!database::on-config-change'
   # database: the secrets::on-changed sink, connection management (rewrites
   # servers and credentials, like configuration::set; getConnection exposes
@@ -362,6 +361,10 @@ rules:
   - '!harness::folders::delete'
   - '!harness::chat-settings::set'
   - '!harness::chat-settings::on-changed'
+  # The folders a chat may use beside its own: the person's yes, and their
+  # taking it back.
+  - '!harness::filesystem::grant'
+  - '!harness::filesystem::revoke'
   # Chat harnesses: the change event of a harness's model list is delivered
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'

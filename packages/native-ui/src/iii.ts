@@ -183,6 +183,7 @@ export interface ShareHostFile {
 }
 
 export interface Clipboard {
+  /** Puts words on it. A message of the Chat does within 5 s of a touch on it, else `forbidden`. */
   writeText(text: string): Promise<void>
   /**
    * Puts a file the worker has on the clipboard (catalogue 7): a PNG, JPEG or
@@ -341,8 +342,8 @@ export interface Iii {
   /**
    * Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm`
    * does): http, https and mailto. And an address of this worker's own, `iii://<ns>/…` (catalogue 10), where the iii
-   * app shows such a thing, without asking; false where it has no place for it. From a widget or a message only the
-   * second, within 5 s of a touch on it.
+   * app shows such a thing, without asking; false where it has no place for it. From a widget only the second, from a
+   * message both, within 5 s of a touch on it.
    */
   openUrl(url: string): Promise<boolean>
   /**

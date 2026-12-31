@@ -597,6 +597,7 @@ async function attachDebugger(tabId) {
       frames: new Map(),
       known: null,
       touches: new Set(),
+      presses: new Set(),
       holds: false,
     }
     debuggees.set(tabId, debuggee)
@@ -1166,11 +1167,16 @@ function dispatchTouch({ target, touches }, type, touchPoints, timestamp) {
   const sent = chrome.debugger
     .sendCommand(target, 'Input.dispatchTouchEvent', { type, touchPoints, timestamp })
     .catch(() => {})
+  onItsWay(touches, sent)
+  return sent
+}
+
+/** `sent` is one of `all` until the page has answered, or would have. */
+function onItsWay(all, sent) {
   const lost = new Promise((resolve) => setTimeout(resolve, FRAMES_LOST_MS))
   const known = Promise.race([sent, lost])
-  touches.add(known)
-  known.then(() => touches.delete(known))
-  return sent
+  all.add(known)
+  known.then(() => all.delete(known))
 }
 
 /** The viewer is gone, or may be: fingers, mouse buttons and keys it holds
@@ -1208,6 +1214,76 @@ function letGo(stream) {
   keys.clear()
   const all = sent.filter(Boolean)
   return all.length ? Promise.all(all) : undefined
+}
+
+/** The pictures the worker takes, by id, from when it asks until they are over;
+ * and the one of each tab that a press there waits for. */
+const pictures = new Map()
+const posing = new Map()
+/** The longest that a press and a picture wait for each other, both from when
+ * the picture is asked for. */
+const POSE_MS = 500
+
+/**
+ * A picture can take a page to another scale for a moment, and what is pressed
+ * meanwhile lands elsewhere than the person put it (`session/pose.rs`, which
+ * keeps an agent's clicks out of it). So a press and a finger that lands wait
+ * until it is `posed`, and the picture waits for those on the page already:
+ * the worker takes it once this is back.
+ */
+async function pose({ target_id: targetId, picture }) {
+  const tabId = [...streams.values()].find((stream) => stream.targetId === targetId)?.tabId
+  if (tabId == null) return
+  const one = { tabId, over: false }
+  one.ended = new Promise((resolve) => {
+    one.end = () => {
+      one.over = true
+      pictures.delete(picture)
+      if (posing.get(tabId) === one) {
+        posing.delete(tabId)
+        for (const stream of streams.values()) if (stream.tabId === tabId) stream.goOn?.()
+      }
+      resolve()
+    }
+  })
+  pictures.set(picture, one)
+  // Of a page that is stuck, or a worker that is gone, nobody hears the end.
+  setTimeout(one.end, POSE_MS)
+  // What waited for the one before goes first. This one may be over by then:
+  // the worker takes it without an answer, too.
+  while (!one.over && posing.has(tabId)) await posing.get(tabId).ended
+  if (one.over) return
+  posing.set(tabId, one)
+  const pressed = () => {
+    const { hand, touches, presses } = debuggees.get(tabId) ?? {}
+    // Without an answer to its last touch the page makes no click of a tap.
+    if (hand || touches?.size || presses?.size) return true
+    return [...streams.values()].some((one) => one.tabId === tabId && one.held.buttons.size)
+  }
+  while (!one.over && pressed()) await new Promise((resolve) => setTimeout(resolve, 8))
+}
+
+/** The picture is taken. Over frames of other sites it still counts until the
+ * page has painted again. */
+async function posed({ picture }) {
+  const one = pictures.get(picture)
+  if (!one) return
+  const { frames, target } = debuggees.get(one.tabId) ?? {}
+  if (frames?.size) {
+    // Two are not always enough for the browser to have the first of them. A
+    // page that nobody sees paints none.
+    const expression = `document.hidden || new Promise((painted) => {
+      const next = (left) => requestAnimationFrame(() => (left ? next(left - 1) : painted()))
+      next(2)
+    })`
+    try {
+      const params = { expression, awaitPromise: true }
+      await chrome.debugger.sendCommand(target, 'Runtime.evaluate', params)
+    } catch {
+      // The page is gone, and nobody presses there.
+    }
+  }
+  one.end()
 }
 
 /** A wheel that turns is told of this often. */
@@ -1261,6 +1337,13 @@ function inputPump(stream) {
       waiting = null
     }
     return go
+  }
+  /** A mouse button for the page, which has it once this resolves. */
+  const sendButton = (params) => {
+    const sent = send('Input.dispatchMouseEvent', params).catch(() => {})
+    const { presses } = debuggees.get(stream.tabId) ?? {}
+    if (presses) onItsWay(presses, sent)
+    return sent
   }
   const move = lane((_, next) => next)
   // A wheel run: ticks less than a frame or two apart. A long one locks
@@ -1337,13 +1420,7 @@ function inputPump(stream) {
       if (type === 'mousePressed') stream.held.buttons.add(0)
       else stream.held.buttons.delete(0)
       const buttons = type === 'mousePressed' ? 1 : 0
-      return send('Input.dispatchMouseEvent', {
-        type,
-        ...point,
-        button: 'left',
-        buttons,
-        clickCount: 1,
-      }).catch(() => {})
+      return sendButton({ type, ...point, button: 'left', buttons, clickCount: 1 })
     }
     const press = () => {
       move.drop()
@@ -1612,10 +1689,20 @@ function inputPump(stream) {
   let writing = 0
   let patience = 0
   let after = []
+  /** A press also waits for a picture (`pose`), and all that follows for it. */
+  const waits = ({ t, k }) => {
+    if (writing) return t !== 'e'
+    if (!posing.has(stream.tabId)) return false
+    if (t === 't') return k === 's' && !debuggees.get(stream.tabId)?.hand
+    return t === 'd' && !stream.held.buttons.size
+  }
+  stream.goOn = () => {
+    while (stream.inputAllowed && after.length && !waits(after[0])) give(after.shift())
+  }
   const written = () => {
     clearTimeout(patience)
     writing = 0
-    while (after.length && !writing) take(after.shift())
+    stream.goOn()
   }
   const wait = () => {
     clearTimeout(patience)
@@ -1642,10 +1729,11 @@ function inputPump(stream) {
 
   const take = (message) => {
     if (!stream.inputAllowed) return
-    if (writing && (message.t !== 'e' || after.length)) {
-      after.push(message)
-      return
-    }
+    if (after.length || waits(message)) after.push(message)
+    else give(message)
+  }
+
+  const give = (message) => {
     const modifiers = message.m | 0
     const { held } = stream
     if (Number.isFinite(message.x)) held.at = onPage(message)
@@ -1677,14 +1765,14 @@ function inputPump(stream) {
         pressed(message.t === 'd' ? 'touch' : 'up')
         if (message.t === 'd') held.buttons.add(message.button | 0)
         else held.buttons.delete(message.button | 0)
-        send('Input.dispatchMouseEvent', {
+        sendButton({
           type: message.t === 'd' ? 'mousePressed' : 'mouseReleased',
           ...onPage(message),
           modifiers,
           buttons: message.b | 0,
           button: BUTTONS[message.button] ?? 'left',
           clickCount: message.c || 1,
-        }).catch(() => {})
+        })
         kick()
         return
       case 'w':
@@ -2305,6 +2393,8 @@ globalThis.iiiLive = {
   open: openStream,
   answer: answerStream,
   resize: resizeTab,
+  pose,
+  posed,
   close: ({ stream_id: id, reason }) => closeStream(id, reason ?? 'stopped'),
   applied: ({ stream_id: id, batch }) => streams.get(id)?.applied?.(batch),
   stats: streamStats,

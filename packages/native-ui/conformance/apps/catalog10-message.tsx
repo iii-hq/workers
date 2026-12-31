@@ -7,8 +7,8 @@ import {
   defineMessage,
   For,
   Icon,
-  iii,
   Image,
+  iii,
   Page,
   Text,
   useMessage,
@@ -17,6 +17,7 @@ import {
 const kept = defineMessage({
   id: 'kept',
   of: ['demo::put', 'demo::finish'],
+  reads: ['demo::read'],
   params: ({ input, output }) => {
     const size = (output as { size?: number } | null)?.size
     return typeof input.key === 'string' ? { key: input.key, size: size ?? 0 } : null

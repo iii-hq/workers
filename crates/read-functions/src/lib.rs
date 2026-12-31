@@ -57,6 +57,7 @@ pub const READ: &[&str] = &[
     "router::models::get",
     "router::models::budget",
     "router::models::supports",
+    "router::kinds",
     "tmux::status",
     "tmux::sessions::list",
     "tmux::ports::list",

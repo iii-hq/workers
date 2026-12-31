@@ -1458,6 +1458,7 @@ import { Band, Button, Column, defineApp, defineMessage, Icon, iii, Image, Row, 
 const report = defineMessage({
   id: 'report',                                    // ^[a-z][a-z0-9-]{0,31}$
   of: ['reports::render'],                         // 1–32 functions of this worker, each in one message only
+  reads: ['reports::cover'],                       // what the view calls or shows before anybody touches it
   when: 'done',                                    // the default; 'started' draws it from a call's first moment
   params: ({ input, output }) => {                 // a call → what the view needs of it; null leaves it out
     const made = output as { id?: string; pages?: number } | null
@@ -1512,10 +1513,11 @@ defineApp({ messages: [report], pages: { root: Root } })
 - **`useMessage()`** gives `inst`, `message` (the id), `session`, `items()` and
   `width()`. For a view that a widget has too, `useSurface()` gives `{ place,
   width(), session? }`, with `place` `'message'` or `'dashboard'`.
-- **`Band`** is a Column in the worker's own colour, its tile's, with that colour's ink on it: text, icons and buttons
-  need nothing said. A `primary` Button in it is filled with the ink, its words white on black or black on white, never
-  the worker's colour; the others are a wash of the ink. One in another is a shade deeper. Give the reader one, at the
-  foot.
+- **`Band`** is a Column in the worker's own colour, with that colour's ink on it: text, icons and buttons need nothing
+  said. The colour is the bright one the worker has in the dark theme, and its ink black, in the light theme too; only
+  a worker whose mark has no colour gets the theme's own ink. A `primary` Button in it is filled with the ink, its
+  words white on black, never the worker's colour; the others are a wash of the ink. `tone="muted"` is read on every
+  colour, `faint` isn't: keep it for signs. One Band in another is a shade deeper. Give the reader one, at the foot.
 - **`Head`** is the first line of a message that is about a thing with a name: the worker's glyph on its tile, a title
   (the worker's name without one), the `code` the thing has there (`ACME-23`), a link with `onPress`, and room for one
   small control. It brings its own height and padding.
@@ -1535,19 +1537,33 @@ defineApp({ messages: [report], pages: { root: Root } })
   neighbours or its owner. What a call was told to keep out of a conversation isn't in its answer either: never go and
   fetch it.
 - **By itself it changes nothing.** A message starts because somebody reads a
-  conversation, maybe an old one, so nobody has pressed anything. Until a touch
-  on it, within the last 5 s, `iii.call` of a function that the message doesn't
-  name in `reads` is `forbidden`:
+  conversation, maybe an old one, so nobody has pressed anything. What the view
+  calls and shows by itself is named in `reads`; the rest waits for a touch, and
+  one counts for 5 s:
 
   ```tsx
-  reads: ['reports::get'],                         // what the view calls by itself; these only read
+  reads: ['reports::get', 'reports::cover'],       // what it calls and shows by itself; these only read
   ```
 
   Name only functions that change nothing, and start no work: the app takes your
-  word for it. The same goes for the function of an `Image`'s `file` or a
-  `Video`'s `src`, which the app calls as it draws. The app can't tell which
-  view asked, so the rule holds while nothing but messages of the worker's is
-  on screen; don't count on a page beside it to let a call through.
+  word for it. The function of an `Image`'s `file`, a `Compare`'s two, a
+  `Markdown`'s pictures or a `Video`'s `src` is one of them, since the app calls
+  it as it draws: left out, the picture fails with `forbidden` (the test host
+  reports a violation). The play button is a touch.
+  - **A file is judged by its message.** The app knows which message a piece is
+    in: it counts what that message declares, and a touch on it, whatever else of
+    the worker's is open.
+  - **A call is judged by the worker.** There is one script for all the views of a
+    worker, and a request doesn't say which of them asked. So `iii.call` has the
+    `reads` of all its messages, a touch on one of them lets it call the rest, and
+    while a page or a widget of the worker's is open nothing waits. Don't count
+    on that: a view that calls what it doesn't name in `reads` fails as soon as it is
+    alone.
+  - **A page saves as somebody writes, not only as it closes.** Once a message of the
+    worker's was drawn, what a page calls in `onCleanup` goes out only if somebody
+    touched it, or wrote in it, in the 5 s before it closed.
+  - `iii.clipboard.writeText` waits for a touch as a call does.
+  - A `RemoteScreen` isn't drawn in a message.
 - **What it may ask** is what a widget may (below), and one thing more: a link.
   Within 5 s of a touch on it `iii.openUrl` asks and opens the web, as in a
   page, and `iii.openUrl('iii://<ns>/…')`, an address of the worker's own, opens
@@ -2322,7 +2338,7 @@ and what it is made of go, Tiles at a width; compare within 1e-6 too),
 row it goes on from, its eight colours and when they are read, a mark's part
 and outline, and when one that is scrolled starts and stops) and
 `vectors/message.json` (that of `message`: which calls of an answer are one
-message, and when it may take another height).
+message, when it may take another height, and what waits for a touch).
 `scripts/gen-vectors.mjs` writes them from its own implementation of the
 rules, and its first comment says what each key of them means. Surface's is
 [`src/surface.mjs`](src/surface.mjs), plain JS with no dependency, which a
