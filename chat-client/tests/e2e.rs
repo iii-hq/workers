@@ -740,7 +740,11 @@ async fn a_machine_is_updated_and_what_is_ones_own_is_on_the_other_one() {
         list(&desktop).await[0]["starred"] == true
     })
     .await;
-    assert!(told(&desktop, "personal"));
+    // The page hears of it a moment after it can be read.
+    until("the page of the other machine is told", async || {
+        told(&desktop, "personal")
+    })
+    .await;
     // It makes no conversation appear, and the server does not know what it is.
     assert_eq!(list(&desktop).await.len(), 1);
     assert_eq!(server.files_with(&star), [""; 0]);
