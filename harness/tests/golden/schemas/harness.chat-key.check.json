@@ -1,0 +1,41 @@
+{
+  "function_id": "harness::chat-key::check",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "digest": {
+        "description": "SHA-256 of the whole key, 64 lowercase hex characters.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "digest"
+    ],
+    "title": "CheckRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "harness": {
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "turn_id": {
+        "description": "Null between turns: the key is good, but opens nothing then.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "harness",
+      "session_id"
+    ],
+    "title": "CheckResponse",
+    "type": "object"
+  }
+}

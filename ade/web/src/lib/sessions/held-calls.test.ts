@@ -412,3 +412,38 @@ describe('the request that will run, where it is not what the agent wrote', () =
     expect(request(again)).toEqual(sent)
   })
 })
+
+describe('the hold an answer names', () => {
+  const at = (c: Conversation) =>
+    c.messages.map((m) => m.role === 'function-call' && m.pendingAt)
+
+  it("is the gate's newest, whichever way it reached the row", () => {
+    const reply = applyEntryUpsert([], call('e_1'), { sessionId: CHAT })
+    let c = appendMessageToConversation(
+      chat({ messages: reply }),
+      gateRow({ pendingAt: 4 }),
+    )
+    expect(at(c)).toEqual([4])
+    // Held again, for a folder it reached.
+    c = appendMessageToConversation(c, gateRow({ id: 'k2', pendingAt: 9 }))
+    expect(at(c)).toEqual([9])
+    // A revision of the reply, and a read of it.
+    c = {
+      ...c,
+      messages: applyEntryUpsert(c.messages, call('e_1'), { sessionId: CHAT }),
+    }
+    expect(at(c)).toEqual([9])
+    expect(
+      at(mergeHydratedConversation(c, [call('e_1')], [], page)),
+    ).toEqual([9])
+  })
+
+  it('stays when the reply comes after the gate', () => {
+    const waiting = appendMessageToConversation(
+      chat(),
+      gateRow({ pendingAt: 4 }),
+    )
+    const read = mergeHydratedConversation(waiting, [call('e_1')], [], page)
+    expect(at(read)).toEqual([4])
+  })
+})

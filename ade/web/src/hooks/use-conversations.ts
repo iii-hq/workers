@@ -33,7 +33,14 @@
  * in-memory drafts with the same API surface.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { normalizeComposerPlaceholder } from '@/components/chat/agent-defaults'
 import {
   agentIdFromSystemPrompt,
@@ -101,9 +108,12 @@ import {
   isInvalidCursorError,
   isMissingFunctionError,
   listSessions,
+  loadMoreSessions,
   patchSessionMeta,
+  sessionListHasMore,
   setSessionDraft,
   setSessionMeta,
+  subscribeSessionListHasMore,
   TRANSCRIPT_OLDER_PAGE_LIMIT,
   TRANSCRIPT_TAIL_PAGE_LIMIT,
 } from '@/lib/sessions/api'
@@ -128,6 +138,7 @@ import {
   subscribeSessionTranscript,
 } from '@/lib/sessions/events'
 import { appendWaitingCall, keepCalls } from '@/lib/sessions/held-calls'
+import { parentSessionIdOf } from '@/lib/sessions/parent'
 import type {
   MessageAddedEvent,
   MessageUpdatedEvent,
@@ -680,18 +691,6 @@ export function isArchivedMetadata(
   metadata: Readonly<Record<string, unknown>> | null | undefined,
 ): boolean {
   return typeof metadata?.archived_at === 'number'
-}
-
-/** The parent a session's metadata names, the link the archive's tree walk
- * follows: `parent_session_id`, else `side_chat_of` (non-empty strings). */
-export function parentSessionIdOf(
-  metadata: Readonly<Record<string, unknown>> | null | undefined,
-): string | undefined {
-  for (const key of ['parent_session_id', 'side_chat_of']) {
-    const value = metadata?.[key]
-    if (typeof value === 'string' && value.length > 0) return value
-  }
-  return undefined
 }
 
 /** What this client knows of archived conversations (chat-archive §7).
@@ -1884,6 +1883,10 @@ export interface ConversationsApi {
   conversationsError: string | null
   conversationLoadErrors: Readonly<Record<string, string>>
   retryConversations: () => void
+  /** Conversations older than the listed ones are left to load. */
+  conversationsHasMore: boolean
+  /** Add the next page of older conversations; rejects when the read fails. */
+  loadMoreConversations: () => Promise<void>
   /** Exact session ids confirmed absent/deleted by session-manager. */
   missingConversationIds: ReadonlySet<string>
   createNew: (draft?: { text: string; title?: string }) => string
@@ -2731,7 +2734,7 @@ export function useConversations(
     const attempt = (retries: number) => {
       const began = archiveReadBegins(archiveRef.current)
       const deletesBefore = deletesRef.current.count
-      void listSessions()
+      void listSessions({ keepPosition: true })
         .then((metas) => {
           const archive = archiveRef.current
           if (archive.roots.has(rootId)) return
@@ -2760,6 +2763,35 @@ export function useConversations(
         })
     }
     attempt(1)
+  }, [])
+
+  const conversationsHasMore = useSyncExternalStore(
+    subscribeSessionListHasMore,
+    sessionListHasMore,
+    sessionListHasMore,
+  )
+  /** The page being read: every chat list on screen shares it. */
+  const loadMoreRef = useRef<Promise<void> | null>(null)
+  const loadMoreConversations = useCallback(() => {
+    const read = async () => {
+      const began = archiveReadBegins(archiveRef.current)
+      const deletesBefore = deletesRef.current.count
+      const page = await loadMoreSessions()
+      const archive = archiveRef.current
+      reconcileListedArchives(archive, page, began)
+      setArchiveVersion(archive.version)
+      // A chat deleted while the page was read, or known missing, stays gone.
+      const metas = page.filter(
+        (meta) =>
+          !missingSessionLookupGenerationRef.current.has(meta.session_id) &&
+          (deletesRef.current.at.get(meta.session_id) ?? 0) <= deletesBefore,
+      )
+      setConversations((prev) => mergeSessionListSnapshot(prev, metas))
+    }
+    loadMoreRef.current ??= read().finally(() => {
+      loadMoreRef.current = null
+    })
+    return loadMoreRef.current
   }, [])
 
   const lookupSessionMeta = useCallback(
@@ -5064,6 +5096,8 @@ export function useConversations(
       ...transcriptSubscriptionErrors,
     },
     retryConversations,
+    conversationsHasMore,
+    loadMoreConversations,
     missingConversationIds,
     createNew,
     restoreDraft,

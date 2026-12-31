@@ -108,7 +108,7 @@ databases:
 ```
 
 - `display` and `folder` are metadata for clients; the worker validates and stores them, never reads the folder. `folder` must be absolute; neither `folder` nor a sqlite `database` path may contain `..` segments.
-- `pool.max` is 1–500, `pool.idle_timeout_ms` at most 24 h, `pool.acquire_timeout_ms` 1 ms–10 min (the schema and `saveConnection` refuse anything else).
+- `pool.max` is 1–500, `pool.idle_timeout_ms` at most 24 h, `pool.acquire_timeout_ms` 1 ms–10 min (the schema and `saveConnection` refuse anything else). `pool.reset_on_return` and `pool.statement_cache` are for Postgres: see [What a Postgres call costs](#what-a-postgres-call-costs).
 - Connection names written through `database::saveConnection` are 1–64 letters, digits, `_`, `-` or `.`, starting with a letter, digit or `_`.
 - A `url` names its server in the authority, once: postgres urls may not carry `host`, `hostaddr`, `port`, `service` or `password` parameters or list several hosts, mysql urls may not carry `socket` or `password` (`CONFIG_ERROR`). Put the password in `password` (or the request's `credentials`); for several hosts or a socket, use one entry per server.
 - `saveConnection` and `testConnection` refuse keys an entry does not define (`pasword`, `tls.clientkey` — `CONFIG_ERROR` naming each path), so a mistyped credential is neither stored nor sent where its value would be traced. An entry already stored with unknown keys still loads; the worker logs a warning naming the paths (never their values).
@@ -196,6 +196,8 @@ databases:
 
 Neon's default `?channel_binding=require` cannot work through the pooler endpoint: TLS terminates at the pooler, so SCRAM-SHA-256-PLUS isn't advertised by the inner server, and `tokio-postgres` refuses to fall back. Leaving the URL param in surfaces as `pool connection failed (auth)`.
 
+A pooler in transaction mode must support prepared statements, because the worker prepares every statement by name. For PgBouncer that is 1.21 or later with `max_prepared_statements` above 0. Without it calls fail with `42P05` or `26000`, and one can even get the answer of another client's statement. Leave `pool.statement_cache` at `0` there: see [What a Postgres call costs](#what-a-postgres-call-costs).
+
 SQLite ignores the `tls` block (local-file driver).
 
 ### SSH tunnel (postgres + mysql)
@@ -224,6 +226,31 @@ The worker opens one SSH session per connection (pure Rust, no OpenSSL), listens
 - **Host key.** With `ssh.host_key` (the OpenSSH SHA-256 fingerprint, as `ssh-keygen -lf` prints it) any other key is refused, and the error names both fingerprints. Without it any key is accepted (trust on first use) and `database::testConnection` returns `ssh_host_key: {algorithm, fingerprint}` so a client can pin it.
 - **Authentication.** `private_key` (with `passphrase` when encrypted) is tried first, then `password`. Errors name the SSH server and user, never a credential.
 - The local listener accepts connections only on loopback; any process on the engine host could use it while the pool is up, as with `ssh -L`.
+
+### What a Postgres call costs
+
+Between two callers a connection's session is reset, so that no call sees what another one left ([Isolation between callers](#isolation-between-callers)). A read leaves nothing: it is rolled back, and its locks are released. So the reset runs only for a connection whose last call was something else. A connection that finished a read less than 500 ms ago is not asked either whether it still answers. If the server closed it, it is replaced all the same, unless it closed it in the moment before the call: that call fails with a connection error. And one that was cut without a word (a cable, a firewall) within that time reaches a caller: a read then fails with `QUERY_TIMEOUT`, and a write waits until the operating system gives the connection up. The same happens to a statement that was running when the connection was cut.
+
+Two settings of `pool` change what else a call costs. Both are off by default:
+
+```yaml
+databases:
+  primary:
+    url: postgres://app@db.example.com:5432/app
+    pool:
+      reset_on_return: true       # default false
+      statement_cache: 128        # default 0: off
+```
+
+**`reset_on_return`**. The reset after a write or a transaction runs when the next call draws the connection, and that call waits for it. With `true` it runs right after the write, while nobody waits. This helps calls that come with a pause between them. A client that writes without a pause gets no faster: its next call comes before the reset is done and takes another connection, and two busy connections cost the server more than one. There are never more than `pool.max`. That reset then also releases a session lock that `database::execute` took, and the caller doesn't wait for it: the lock may still be held for a moment after the answer.
+
+**`statement_cache`** (default `0`, at most `1000`). How many statements each connection keeps prepared, the last ones used, so that the server does not parse and plan them for every call. It helps an application that sends the same SQL again and again with other `params`. `query`, `execute`, `transaction` and `executeBatch` use it; interactive transactions and prepared handles do not. In a transaction only the first statement is a kept one. The others are prepared for the call, because what runs before them can change what they mean, without a word of it in the SQL if a function does it: a temporary table hides the permanent one of the same name, `search_path` leads to another schema, and `'2026-01-01'::timestamptz` depends on the time zone of that moment. Before you turn it on:
+
+- **Not behind a pooler in transaction mode** (PgBouncer, Supavisor on port 6543, Neon's `-pooler` host), unless you know that it supports prepared statements. A prepared statement stays on one server connection, and there each transaction may get another one. The driver names its statements `s0`, `s1`, …, in every process, so a call can run **a statement of another client** under the same name. That can happen without the cache too, but with it most calls are hit. PgBouncer 1.21 or later with `max_prepared_statements` above 0 keeps them apart.
+- **When another program changes a column's type.** A statement that no longer fits is prepared again and the call repeated, without an error for the caller. But a value that still fits its old type goes through it: into a column that was `timestamp` and is `timestamptz` now, the offset in `'2026-01-01T00:00:00+02'` is ignored. This lasts 60 seconds at most, then each statement is prepared again. After a schema change made through this worker they all are at once.
+- **What stays readable.** The SQL of a kept statement can be read in `pg_prepared_statements` by whoever draws the connection, for as long as it is kept. All callers of a connection share one role, which can read its last statements in `pg_stat_activity` without the cache too. Send secrets as `params`: their values are not kept.
+- **One plan for all values.** After five runs PostgreSQL may keep one plan for whatever the parameters are. For a table where that is a bad idea: `ALTER ROLE app SET plan_cache_mode = force_custom_plan`.
+- **Memory.** The server keeps every statement and its plan, for each of the `pool.max` connections.
 
 ## Quick start (SQLite)
 
@@ -575,9 +602,9 @@ Worth knowing:
 
 ## Isolation between callers
 
-- **Postgres** pooled connections are reset when the next call draws them (`RESET ALL`, `UNLISTEN *`, `pg_advisory_unlock_all()`, temporary tables and sequences, open cursors), so one call's `set_config(…, false)` or advisory lock never reaches the next caller. A named `dblink` connection and the seed of `setseed()` are not reset: they stay on the pooled session. Until then a session lock that `database::execute` took still blocks other clients of the server. A read releases its locks when it ends. A read that timed out or was cancelled is cancelled on the server too, and its connection is closed.
+- **Postgres** pooled connections are reset when the next call draws them (`RESET ALL`, `UNLISTEN *`, `pg_advisory_unlock_all()`, temporary tables and sequences, open cursors), so one call's `set_config(…, false)` or advisory lock never reaches the next caller. A named `dblink` connection and the seed of `setseed()` are not reset: they stay on the pooled session. Until then a session lock that `database::execute` took still blocks other clients of the server. `pool.reset_on_return` resets right after the write instead. A read releases its locks when it ends. A read that timed out or was cancelled is cancelled on the server too, and its connection is closed. So is a `database::transaction` that was cancelled: nothing of it stays.
 - **MySQL** pooled connections are reset (`COM_RESET_CONNECTION`) when they come back. A read that timed out or was cancelled closes its connection instead; the server may still finish that statement.
-- **Postgres prepared statements.** Session-level `PREPARE` / `EXECUTE` / `DEALLOCATE` are refused in every statement a call carries — `query`, `execute`, `transaction` / `executeBatch`, the interactive transaction calls and `prepareStatement` (`INVALID_PARAM`): a named statement would outlive the call on the pooled session (the reset cannot `DEALLOCATE ALL`: the driver's own cached statements live there too), where the next caller could run it. Use `prepareStatement` / `runStatement`, which pin a connection.
+- **Postgres prepared statements.** Session-level `PREPARE` / `EXECUTE` / `DEALLOCATE` are refused in every statement a call carries — `query`, `execute`, `transaction` / `executeBatch`, the interactive transaction calls and `prepareStatement` (`INVALID_PARAM`): a named statement would outlive the call on the pooled session (the reset cannot `DEALLOCATE ALL`: the statements that the worker keeps live there too), where the next caller could run it. Use `prepareStatement` / `runStatement`, which pin a connection.
 - **SQLite** connections refuse `ATTACH` (and so `VACUUM`, which attaches underneath): a call can only ever see and write its own database file. They also refuse setting `writable_schema`, `schema_version`, `ignore_check_constraints`, `trusted_schema`, `legacy_alter_table`, `temp_store_directory` and `data_store_directory` (reading them is fine), and run with double-quoted string literals off, so `"name"` is always an identifier — a misspelt column is an error, not the string `'name'`.
 - **`saveConnection` is not bound to a server.** `testConnection` sends a stored credential only to that connection's own server, but `saveConnection` writes whatever entry it is given: a client allowed to call it can save an entry that points a `secret://` reference the `database` consumer can read at a server of its choosing, and the next connection attempt delivers it. That is the function's purpose (connection editors save new servers), so it is gated by permission instead: agents are denied `saveConnection`, `deleteConnection`, `getConnection` and `testConnection` (`iii-permissions.yaml`); grant them through RBAC only to clients you would let manage your connections, and share secrets with the `database` consumer only when every such client may use them.
 - **Observers.** `database::query`, `execute`, `browseTable`, `insertRow` and the other data functions are ordinary observable functions: an observer capturing `input` / `output` sees other clients' SQL and rows — the same reach as calling `database::query` itself, so grant `observe` on them as you would grant the call. `testConnection`, `saveConnection` and `getConnection` are registered with `observable: false`: observing them fails with `NOT_OBSERVABLE`.
