@@ -46,15 +46,23 @@ function useLinked(to: LinkTo): Linked | null | undefined {
 export function LinkChip({ to }: { to: LinkTo }) {
   const { conversations, openLink } = useScreen()
   const when = useWhen()
-  const linked = useLinked(to)
-  const c = conversations.find((c) => c.id === linked?.conversation)
+  const answer = useLinked(to)
+  const c = conversations.find((c) => c.id === answer?.conversation)
+  // What they can read is in the list. A channel they were taken out of since is named to them nowhere.
+  const linked = answer && !c ? null : answer
+  if (linked === null) {
+    return (
+      <span className="tc-link-chip" data-gone="" title="This message is not in your chat.">
+        <MessageSquareText size={16} />
+        <span>Not in your chat</span>
+      </span>
+    )
+  }
   // A channel can be called otherwise since.
   const title = c ? (c.kind === 'direct' ? c.title : `#${c.title}`) : linked?.title
   const words = linked
     ? [title, linked.person?.display_name, linked.at ? when.short(linked.at) : null].filter(Boolean).join(', ')
-    : linked === null
-      ? 'Not in your chat'
-      : 'A message'
+    : 'A message'
   const Glyph = !linked?.kind
     ? MessageSquareText
     : linked.kind === 'direct'
@@ -65,9 +73,8 @@ export function LinkChip({ to }: { to: LinkTo }) {
   return (
     <button
       className="tc-link-chip"
-      data-gone={linked === null ? '' : undefined}
       onClick={() => openLink(to)}
-      title={linked === null ? 'This message is not in your chat.' : linked?.at ? when.full(linked.at) : undefined}
+      title={linked?.at ? when.full(linked.at) : undefined}
       type="button"
     >
       <Glyph size={16} />

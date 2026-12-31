@@ -387,3 +387,11 @@
   z-index: 2;
   background: var(--color-panel);
 }
+/* A link to what is not in one's chat leads nowhere, and does not look like something to press. */
+[data-iii-ui="chat-client"] .tc-link-chip[data-gone] {
+  padding: 0;
+  background: none;
+  color: var(--color-ink-faint);
+  font-weight: inherit;
+  cursor: default;
+}
