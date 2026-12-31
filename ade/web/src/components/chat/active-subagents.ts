@@ -78,6 +78,7 @@ export interface ActiveSubagentChipModel {
 }
 
 export interface SubagentCollectionOptions {
+  maxConversations?: number
   maxDescendants?: number
   maxDepth?: number
 }
@@ -87,8 +88,10 @@ export interface ActiveSubagentChipModelOptions
   maxVisible?: number
 }
 
-// Headroom, so that old terminal children don't hide a newer active one
-// before status filtering.
+export const DEFAULT_MAX_SUBAGENT_CONVERSATIONS = 512
+// The sidebar's list brings at most 200 sub-agents; 512 leaves headroom
+// for live-created descendants without letting old terminal children hide a
+// newer active one before status filtering.
 export const DEFAULT_MAX_SUBAGENT_DESCENDANTS = 512
 export const DEFAULT_MAX_SUBAGENT_DEPTH = 16
 // Keep every normally collected active descendant actionable. Callers may
@@ -96,7 +99,8 @@ export const DEFAULT_MAX_SUBAGENT_DEPTH = 16
 // the composer from hostile or corrupt session graphs.
 export const DEFAULT_MAX_VISIBLE_SUBAGENTS = DEFAULT_MAX_SUBAGENT_DESCENDANTS
 
-const HARD_MAX_DESCENDANTS = 2_048
+const HARD_MAX_CONVERSATIONS = 2_048
+const HARD_MAX_DESCENDANTS = HARD_MAX_CONVERSATIONS
 const HARD_MAX_DEPTH = 32
 const HARD_MAX_VISIBLE = HARD_MAX_DESCENDANTS
 const MAX_APPEARANCE_NAME_LENGTH = 48
@@ -126,6 +130,11 @@ export function collectSubagentDescendants(
 ): CollectedSubagents {
   if (!rootSessionId) return { descendants: [], truncated: false }
 
+  const maxConversations = boundedLimit(
+    options.maxConversations,
+    DEFAULT_MAX_SUBAGENT_CONVERSATIONS,
+    HARD_MAX_CONVERSATIONS,
+  )
   const maxDescendants = boundedLimit(
     options.maxDescendants,
     DEFAULT_MAX_SUBAGENT_DESCENDANTS,
@@ -136,18 +145,25 @@ export function collectSubagentDescendants(
     DEFAULT_MAX_SUBAGENT_DEPTH,
     HARD_MAX_DEPTH,
   )
+  // Only sub-agents count against the cap: the chats of a long sidebar list
+  // must not push them out. A side chat of a sub-agent copies its parent
+  // link; it is not a sibling.
+  const children = conversations.filter(
+    (conversation) => conversation?.parentId && !isSideChat(conversation),
+  )
+  const scannedCount = Math.min(children.length, maxConversations)
   const childrenByParent = new Map<string, Conversation[]>()
 
-  for (const conversation of conversations) {
-    // A side chat of a sub-agent copies its parent link; it is not a sibling.
-    if (!conversation?.parentId || isSideChat(conversation)) continue
+  for (let index = 0; index < scannedCount; index += 1) {
+    const conversation = children[index]
+    if (!conversation.parentId) continue
     const siblings = childrenByParent.get(conversation.parentId)
     if (siblings) siblings.push(conversation)
     else childrenByParent.set(conversation.parentId, [conversation])
   }
 
-  for (const siblings of childrenByParent.values()) {
-    siblings.sort(compareConversations)
+  for (const children of childrenByParent.values()) {
+    children.sort(compareConversations)
   }
 
   const queue: Array<{ conversation: Conversation; relativeDepth: number }> = (
@@ -184,7 +200,8 @@ export function collectSubagentDescendants(
 
   return {
     descendants,
-    truncated: cursor < queue.length || depthTruncated,
+    truncated:
+      scannedCount < children.length || cursor < queue.length || depthTruncated,
   }
 }
 

@@ -2,12 +2,20 @@
 
 mod support;
 
-use iii_chat_client::session::{Note, Stage, offline, text};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use iii_chat_client::session::{Fut, Note, Remote, Session, Stage, offline, text};
 use iii_chat_client::store::Item;
-use iii_chat_protocol::codes;
+use iii_chat_client::view;
+use iii_chat_protocol::api::STATE;
 use iii_chat_protocol::conversation::{Kind, Op};
 use iii_chat_protocol::entry::Content;
-use support::{Device, Hub, pair, people};
+use iii_chat_protocol::keys::MachineKeys;
+use iii_chat_protocol::{Res, codes};
+use serde_json::Value;
+use support::{Device, Hub, Line, pair, people};
 
 #[tokio::test]
 async fn whoever_comes_first_finds_general_and_the_others_are_in_it() {
@@ -90,6 +98,178 @@ async fn a_machine_is_not_let_in_with_another_code() {
     assert_eq!(other.session.enter().await.unwrap(), Stage::Refused);
     let error = other.session.create(true).await.unwrap_err();
     assert_eq!(error.code, "MACHINE_REFUSED");
+}
+
+#[tokio::test]
+async fn a_new_machine_reads_the_open_channels_until_it_is_let_in() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let general = ana.general();
+    ana.hear().await;
+    ana.say(&general, "bom dia").await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    ana.say(&direct, "só para você").await;
+    bia.hear().await;
+    bia.say(&general, "oi, @ana").await;
+
+    let new = hub.device("ana", "new");
+    assert_eq!(new.session.enter().await.unwrap(), Stage::NewMachine);
+    assert_eq!(new.said(&general), ["ana: bom dia", "bia: oi, @ana"]);
+    assert_eq!(new.session.locked(), Some(1));
+    // Not even with whom.
+    assert!(new.session.conversation(&direct).is_err());
+    assert_eq!(new.session.core().store.talks().unwrap().len(), 1);
+    assert_eq!(new.session.since(), i64::MAX, "it makes no notification");
+
+    // What comes meanwhile is heard as it comes, and only what everybody reads.
+    new.line.heard.lock().unwrap().clear();
+    bia.say(&direct, "segredo").await;
+    assert!(new.line.heard.lock().unwrap().is_empty());
+    bia.say(&general, "mais uma").await;
+    let events = std::mem::take(&mut *new.line.heard.lock().unwrap());
+    assert_eq!(events.len(), 1);
+    assert!(new.session.hear(events[0].clone()).unwrap());
+    assert_eq!(new.said(&general).len(), 3);
+    let words = text("eu", None, vec![], vec![], false);
+    let refused = new
+        .session
+        .queue(&general, Item::Content { content: words });
+    assert_eq!(refused.unwrap_err().code, "NOT_READY");
+    let shown = |device: &Device| view::conversations(&device.session.core()).unwrap();
+    let blocked = shown(&new)[0].blocked.clone();
+    assert!(blocked.unwrap().contains("Let this machine in"));
+
+    pair(&new, &ana).await;
+    assert!(shown(&new).iter().all(|c| c.blocked.is_none()));
+    assert_eq!(new.session.locked(), None);
+    assert_eq!(new.said(&direct), ["ana: só para você", "bia: segredo"]);
+    assert_eq!(new.said(&general).len(), 3);
+    new.say(&general, "daqui também").await;
+    assert_eq!(new.said(&general).len(), 4);
+}
+
+/// Something happens once, just before the machine reads the state.
+struct Before<F> {
+    line: Arc<Line>,
+    once: Mutex<Option<F>>,
+}
+
+impl<F: Future<Output = ()> + Send> Remote for Before<F> {
+    fn call<'a>(&'a self, function_id: &'a str, payload: Value) -> Fut<'a, Res<Value>> {
+        Box::pin(async move {
+            let first = (function_id == STATE).then(|| self.once.lock().unwrap().take());
+            if let Some(first) = first.flatten() {
+                first.await;
+            }
+            self.line.call(function_id, payload).await
+        })
+    }
+
+    fn prove<'a>(&'a self, keys: &'a MachineKeys) -> Fut<'a, Res<()>> {
+        self.line.prove(keys)
+    }
+}
+
+fn before(device: &Device, what: impl Future<Output = ()> + Send + 'static) {
+    device.session.set_remote(Some(Arc::new(Before {
+        line: device.line.clone(),
+        once: Mutex::new(Some(what)),
+    })));
+}
+
+async fn lets_in(session: Arc<Session>) {
+    session.sync().await.unwrap();
+    let (id, code) = {
+        let core = session.core();
+        let machine = &core.asks[0].machine;
+        let code = codes::pairing(&core.own().unwrap().genesis, machine);
+        (machine.id.clone(), code)
+    };
+    session.approve(&id, &code).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_machine_that_is_let_in_while_it_looks_opens_everything() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (_bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    ana.say(&direct, "segredo").await;
+    let new = hub.device("ana", "new");
+    new.session.enter().await.unwrap();
+    // The look knows the version that let it in, and nothing newer comes to make it read the keys.
+    before(&new, lets_in(ana.session.clone()));
+    assert_eq!(new.session.enter().await.unwrap(), Stage::NewMachine);
+    assert_eq!(new.session.enter().await.unwrap(), Stage::Ready);
+    let shown = view::conversations(&new.session.core()).unwrap();
+    assert!(shown.iter().all(|c| c.blocked.is_none()));
+    assert_eq!(new.said(&direct), ["ana: segredo"]);
+}
+
+#[tokio::test]
+async fn the_code_shows_while_there_is_much_to_read() {
+    let hub = Hub::new();
+    let (_ana, _) = hub.person("ana").await;
+    let new = hub.device("ana", "new");
+    let go = Arc::new(tokio::sync::Notify::new());
+    let (wait, read) = (go.clone(), Arc::new(AtomicBool::new(false)));
+    before(&new, async move { wait.notified().await });
+    let (session, done) = (new.session.clone(), read.clone());
+    let entering = tokio::spawn(async move {
+        session.enter().await.unwrap();
+        done.store(true, Ordering::SeqCst);
+    });
+    for _ in 0..100 {
+        if new.session.stage() == Stage::NewMachine {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(new.session.pairing_code().is_some());
+    assert!(!read.load(Ordering::SeqCst), "it still reads");
+    go.notify_one();
+    entering.await.unwrap();
+    assert_eq!(new.session.locked(), Some(0));
+}
+
+#[tokio::test]
+async fn a_machine_that_was_taken_out_or_turned_away_does_not_look_in_as_a_new_one() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let old = hub.device("ana", "old");
+    pair(&old, &ana).await;
+    let general = ana.general();
+    ana.hear().await;
+    let id = old.session.core().keys.id();
+    ana.session.remove_machine(&id).await.unwrap();
+    ana.say(&general, "depois").await;
+    old.disconnect();
+    // The same place on the team, with keys that nobody saw.
+    let seed = MachineKeys::generate().to_text().to_string();
+    let again = Device::start(&hub, "ana", old.folder.join("again"), seed, false);
+    let line = Line {
+        hub: hub.clone(),
+        name: "ana".into(),
+        machine: Default::default(),
+        door: old.line.door.clone(),
+        heard: Default::default(),
+    };
+    again.session.set_remote(Some(Arc::new(line)));
+    assert_eq!(again.session.enter().await.unwrap(), Stage::NewMachine);
+    assert_eq!(again.session.locked(), None);
+    assert!(again.session.core().store.talks().unwrap().is_empty());
+
+    let stranger = hub.device("ana", "stranger");
+    assert_eq!(stranger.session.enter().await.unwrap(), Stage::NewMachine);
+    assert_eq!(stranger.said(&general), ["ana: depois"]);
+    let id = stranger.session.core().keys.id();
+    ana.hear().await;
+    ana.session.dismiss(&id).await.unwrap();
+    assert_eq!(stranger.session.enter().await.unwrap(), Stage::Refused);
+    let kept = stranger.session.core().store.talks().unwrap();
+    assert!(kept.is_empty(), "what it read is gone");
 }
 
 fn machines_told(device: &Device) -> Vec<(String, bool)> {

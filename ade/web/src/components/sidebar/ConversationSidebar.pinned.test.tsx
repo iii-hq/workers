@@ -31,16 +31,8 @@ function render(
       <TooltipProvider>
         <ConversationSidebar
           conversations={[chat('listed')]}
-          older={{
-            hasMore,
-            loading: false,
-            failed: false,
-            load: vi.fn(),
-            read,
-            unread,
-            readingUnread,
-            readUnread,
-          }}
+          onLoadMore={hasMore ? async () => {} : undefined}
+          single={{ read, unread, readingUnread, readUnread }}
           activeId={null}
           onSelect={vi.fn()}
           onRename={vi.fn()}
