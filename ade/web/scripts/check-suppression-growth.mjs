@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * A baseline of known findings only shrinks. ESLint accepts whatever counts
+ * The design-lint baseline only shrinks. ESLint accepts whatever counts
  * `eslint-suppressions.json` holds, so a change that adds a violation and
  * bumps its count would pass `lint:design`; this compares every count with
  * the base revision's file and fails on any growth (a new file or rule in
@@ -8,13 +8,9 @@
  *
  *   node scripts/check-suppression-growth.mjs <base.json> <head.json>
  *
- * `react-compiler-skips.json` goes through the same check; it holds one
- * number per file.
- *
  * No base file (the gate's first baseline) passes.
  */
 import { existsSync, readFileSync } from 'node:fs'
-import { basename } from 'node:path'
 
 const [basePath, headPath] = process.argv.slice(2)
 if (!basePath || !headPath) {
@@ -28,17 +24,7 @@ if (!existsSync(basePath)) {
   process.exit(0)
 }
 
-const read = (path) =>
-  Object.fromEntries(
-    Object.entries(JSON.parse(readFileSync(path, 'utf8'))).map(
-      ([file, rules]) => [
-        file,
-        typeof rules === 'number'
-          ? { 'react-compiler': { count: rules } }
-          : rules,
-      ],
-    ),
-  )
+const read = (path) => JSON.parse(readFileSync(path, 'utf8'))
 const base = read(basePath)
 const head = read(headPath)
 
@@ -53,7 +39,7 @@ for (const [file, rules] of Object.entries(head)) {
 if (grown.length > 0) {
   console.error(
     [
-      `${basename(headPath)} grew. Fix the new findings instead of counting them:`,
+      'eslint-suppressions.json grew. Fix the new findings instead of counting them:',
       ...grown.map((line) => `  ${line}`),
       'See ade/web/AGENTS.md.',
     ].join('\n'),

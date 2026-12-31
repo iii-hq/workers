@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from 'react'
 import { makeCatalogModelKey } from '@/lib/catalog-model-key'
 import { getIiiClient } from '@/lib/iii-client'
 import { subscribeObserved } from '@/lib/observe-events'
@@ -484,7 +483,6 @@ export interface ProviderListEntry {
 }
 
 let lastProviderList: ReadonlyMap<string, ProviderListEntry> = new Map()
-const providerListListeners = new Set<() => void>()
 
 /**
  * Keep the latest provider list where message-level UI can reach it without
@@ -493,24 +491,10 @@ const providerListListeners = new Set<() => void>()
  */
 export function rememberProviderList(entries: ProviderListEntry[]): void {
   lastProviderList = new Map(entries.map((entry) => [entry.id, entry]))
-  for (const notify of providerListListeners) notify()
 }
 
 export function rememberedProvider(id: string): ProviderListEntry | undefined {
   return lastProviderList.get(id)
-}
-
-/** The same while drawing: the list can arrive after the message is drawn. */
-export function useRememberedProvider(
-  id: string | null | undefined,
-): ProviderListEntry | undefined {
-  const read = () => (id ? rememberedProvider(id) : undefined)
-  return useSyncExternalStore(subscribeProviderList, read, read)
-}
-
-function subscribeProviderList(listener: () => void): () => void {
-  providerListListeners.add(listener)
-  return () => providerListListeners.delete(listener)
 }
 
 const CREDENTIAL_SOURCES = new Set(['config', 'env', 'secret', 'none'])

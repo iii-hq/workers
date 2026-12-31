@@ -7,7 +7,6 @@
  * actually used), and `non_accessible` is a plain bool, always
  * serialized, unlike tree's omit-when-false.
  */
-
 import { formatBytes, formatMtime } from '@/components/chat/sandbox/format'
 import { Chip, FooterPill } from '@/components/chat/sandbox/terminal/Terminal'
 import {
@@ -18,7 +17,6 @@ import {
   TableRow,
   TableViewport,
 } from '@/components/ui/Table'
-import { LiveText } from '@/hooks/use-live-text'
 import { iconForEntry, LockedBadge } from './entryShared'
 import {
   type EntryKind,
@@ -136,7 +134,7 @@ function EntriesTable({ path, entries }: EntriesTableProps) {
                     {e.kind === 'dir' ? '—' : formatBytes(e.size)}
                   </TableCell>
                   <TableCell className="whitespace-nowrap text-ink-faint tabular-nums">
-                    <LiveText read={() => formatMtime(e.mtime)} />
+                    {formatMtime(e.mtime)}
                   </TableCell>
                 </TableRow>
               )

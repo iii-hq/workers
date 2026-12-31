@@ -7,7 +7,6 @@
  * responses populate only `results` (request order). `total_lines`
  * ABSENT means "not fully traversed" — distinct from 0.
  */
-
 import { TriangleAlert } from '@iii-workers/icons'
 import {
   formatBytes,
@@ -16,7 +15,6 @@ import {
   inferLangFromPath,
 } from '@/components/chat/sandbox/format'
 import { Chip, FooterPill } from '@/components/chat/sandbox/terminal/Terminal'
-import { LiveText } from '@/hooks/use-live-text'
 import { CodeHighlight } from '@/lib/syntax'
 import {
   type ReadEntryResult,
@@ -245,9 +243,7 @@ function StatBody({ result }: { result: ReadEntryResult }) {
         {result.mode != null ? formatNumericMode(result.mode) : '—'}
       </Chip>
       <Chip label="mtime">
-        <LiveText
-          read={() => (result.mtime != null ? formatMtime(result.mtime) : '—')}
-        />
+        {result.mtime != null ? formatMtime(result.mtime) : '—'}
       </Chip>
       {result.total_lines != null ? (
         <Chip label="lines">{result.total_lines}</Chip>
@@ -354,9 +350,7 @@ function SingleRead({
             <Chip label="mode">{formatNumericMode(r.mode)}</Chip>
           ) : null}
           {r.mtime != null ? (
-            <Chip label="mtime">
-              <LiveText read={() => formatMtime(r.mtime as number)} />
-            </Chip>
+            <Chip label="mtime">{formatMtime(r.mtime)}</Chip>
           ) : null}
           <MoreLinesPill entry={entry} />
         </div>

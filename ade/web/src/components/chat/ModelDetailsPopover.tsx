@@ -115,7 +115,6 @@ export function ModelDetails({
   unavailable,
   onNavigate,
 }: ModelDetailsProps & { onNavigate?: () => void }) {
-  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const kind = connectionKindOf(providerId, provider, account)
   const status = statusOf(provider, unavailable, kind)

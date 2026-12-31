@@ -69,7 +69,7 @@ export default defineConfig({
   // proxy that mounts the console at an arbitrary subpath.
   base: './',
   plugins: [
-    react({ compiler: true }),
+    react(),
     tailwindcss(),
     workerUiOverrides(),
     mathFonts(),

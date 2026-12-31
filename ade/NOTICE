@@ -35,7 +35,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 T3 Code's too, under the same license (commit 77834a41996): the ranges of the
-appearance settings and the two wider chat columns
+appearance settings, the two wider chat columns and the see-through menus
 (web/src/lib/appearance-prefs.ts, web/src/index.css).
 
 And, under the same license (commits 65724f4a03d, ce36e44cc90 for a lone

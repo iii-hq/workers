@@ -129,7 +129,6 @@ const QUOTA_COLORS = ['blue', 'orange', 'green', 'violet', 'pink'] as const
  * where the worker shows its quota.
  */
 function ProviderQuotaRow({ quota }: { quota: ProviderQuota }) {
-  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const ctx = useConversationsCtxOptional()
   const entry = ctx?.presentProviders.find((p) => p.id === quota.id)

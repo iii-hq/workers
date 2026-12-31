@@ -108,6 +108,25 @@ export function chartRange(data: ChartData, bars: boolean, min: number | null, m
   return [lo, hi]
 }
 
+/**
+ * Opposed bars, on one scale: the first series up from zero and every other one down, in order. `to` is where each
+ * bar ends and `from` where it starts, which is where the one before it ended.
+ */
+export function opposedStacks(data: ChartData): { from: ChartData; to: ChartData } {
+  const depth = Array<number>(data.points).fill(0)
+  const from: (number | null)[][] = []
+  const to = data.series.map((values, s) => {
+    from.push(values.map((_, i) => (s === 0 ? 0 : -depth[i])))
+    return values.map((v, i) => {
+      if (v === null) return null
+      if (s === 0) return Math.abs(v)
+      depth[i] += Math.abs(v)
+      return -depth[i]
+    })
+  })
+  return { from: { ...data, series: from }, to: { ...data, series: to } }
+}
+
 /** A sparkline's y range: the data's own (bars from 0), so its shape fills its height; a flat line sits in the middle. */
 export function sparkRange(data: ChartData, bars: boolean): [number, number] {
   if (bars) return chartRange(data, true, null, null)

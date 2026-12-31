@@ -34,7 +34,6 @@ import {
   StateFunctionView,
 } from '@/components/chat/state'
 import { WebFunctionIdLabel, WebFunctionView } from '@/components/chat/web'
-import { LiveCard } from '@/components/function-call/live-card'
 import { normalizeRowSummary } from '@/components/function-call/row-summary'
 import { ExtErrorChip, ScopedExtension } from '@/lib/ui-loader'
 import { type RegisteredRenderer, useExtRenderers } from '@/lib/ui-slots'
@@ -166,9 +165,15 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
   const wrap = (
     render: (message: FunctionCallMessage) => React.ReactNode | null,
   ) => {
-    const draw = (message: FunctionCallMessage): React.ReactNode | null => {
+    return (message: FunctionCallMessage): React.ReactNode | null => {
+      // A React element is already a non-null dispatch result even when the
+      // component later renders null. Gate before calling worker code so a
+      // renderer cannot accidentally claim every function and starve the
+      // matching injected/first-party renderer behind it.
+      if (!matches(message.functionId)) return null
+      let node: React.ReactNode | null = null
       try {
-        return render(message)
+        node = render(message)
       } catch (error) {
         console.error(`[iii-ui] renderer ${renderer.id} threw`, error)
         return (
@@ -178,18 +183,10 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
           />
         )
       }
-    }
-    return (message: FunctionCallMessage): React.ReactNode | null => {
-      // A React element is already a non-null dispatch result even when the
-      // component later renders null. Gate before calling worker code so a
-      // renderer cannot accidentally claim every function and starve the
-      // matching injected/first-party renderer behind it.
-      if (!matches(message.functionId)) return null
-      const node = draw(message)
       if (node == null) return null
       return (
         <ScopedExtension scope={scope} path={path}>
-          <LiveCard node={node} draw={() => draw(message)} />
+          {node}
         </ScopedExtension>
       )
     }

@@ -248,7 +248,6 @@ export function AccountCard({
   onRemove,
   className,
 }: AccountCardProps) {
-  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const plan = claudePlan(a.plan, a.tier)
   const missing = noReading(a)

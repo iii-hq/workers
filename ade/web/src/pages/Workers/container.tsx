@@ -504,7 +504,6 @@ function LogTab({
   name: string
   logPath?: string
 }) {
-  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const [lines, setLines] = useState<Line[] | null>(null)
   const [error, setError] = useState<string | null>(null)

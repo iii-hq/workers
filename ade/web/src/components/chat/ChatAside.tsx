@@ -268,7 +268,6 @@ export function ChatAside({
   engineSideChats = false,
   onSideChatsChanged,
 }: ChatAsideProps) {
-  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const ctx = useConversationsCtx()
   const [tab, setTabState] = useState<AsideTab>(readStoredTab)
@@ -1494,7 +1493,6 @@ function SideChatBar({
   onKeep: () => void
   onDiscard: () => void
 }) {
-  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   return (
     <div
@@ -1573,7 +1571,6 @@ function SideChatIntro({
   since?: number
   action?: { label: string; onClick: () => void }
 }) {
-  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const facts: { icon: typeof History; label: string; value: string }[] = [
     {
@@ -2012,7 +2009,6 @@ function SideChatOptions({
   onKeep: () => void
   onDiscard: () => void
 }) {
-  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const [open, setOpen] = useState(false)
   const row =

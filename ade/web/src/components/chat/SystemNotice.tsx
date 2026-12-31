@@ -31,7 +31,7 @@ import {
 import { Fact, FactList } from '@/components/ui/FactCard'
 import { Card, CardHighlight } from '@/components/ui/Surface'
 import { LockedAccountContext } from '@/lib/limit-card'
-import { useRememberedProvider } from '@/lib/models-catalog'
+import { rememberedProvider } from '@/lib/models-catalog'
 import { skillUpdateSummary } from '@/lib/skill-update'
 import {
   classifyTurnFailure,
@@ -180,7 +180,9 @@ const OWNER_CHIP: Record<TurnFailureOwner, ChipTone> = {
 function TurnFailureCard({ message }: { message: SystemMessage }) {
   const titleId = useId()
   const details = message.technicalDetails
-  const known = useRememberedProvider(details?.provider)
+  const known = details?.provider
+    ? rememberedProvider(details.provider)
+    : undefined
   const lockedAccount = useContext(LockedAccountContext)
   const presentation = classifyTurnFailure(message, {
     lockedAccount,
