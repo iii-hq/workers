@@ -839,7 +839,7 @@
         "description": "Why a message is held ([`QueuedMessage::held_for`]). It decides who releases it ([`Release`]).",
         "oneOf": [
           {
-            "description": "The harness started again.",
+            "description": "The harness, or the worker of the chat's agent, started again.",
             "enum": [
               "restart"
             ],
@@ -1086,6 +1086,10 @@
           "entry_id": {
             "description": "Deterministic transcript entry id the drain appends under, so a redelivered drain is a no-op.",
             "type": "string"
+          },
+          "goes_on": {
+            "description": "With `held_for: \"restart\"`: it goes on by itself once its agent is there (`queue.go_on_after_restart`).",
+            "type": "boolean"
           },
           "held": {
             "description": "Held: it keeps its place, and no turn reads it until `harness::resume_queued` or the person's next message.",
