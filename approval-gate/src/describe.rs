@@ -8,7 +8,7 @@
 //! changes nothing: another function of the very connection that serves the
 //! called one, marked `read_only`, that no list, deny rule or mark this gate
 //! knows covers. Where a policy function decides what no rule does, it decides
-//! about this one too. The harness's rules and other pre-call hooks are not
+//! about this one too, and first of all when `always_judge` lists it. The harness's rules and other pre-call hooks are not
 //! asked about it. No sentence is never a reason to deny.
 
 use std::time::Duration;
@@ -101,7 +101,19 @@ async fn ask(
         return Err("its contract can't be followed, so any argument may be a credential".into());
     }
     let ruled = crate::ladder::is_allowed_by_rule(cfg, Some(namespace), describer, &question);
-    if let Some(policy) = cfg.policy.as_ref().filter(|_| !ruled) {
+    let judged = cfg
+        .always_judge_patterns()?
+        .matching(Some(namespace), None, describer)
+        .is_some();
+    if judged && cfg.policy.is_none() {
+        return Ok(None);
+    }
+    let checks = [
+        cfg.policy.as_ref().filter(|_| judged),
+        cfg.policy_for_the_rest().filter(|_| !ruled),
+    ];
+    for (judged, policy) in [true, false].into_iter().zip(checks) {
+        let Some(policy) = policy else { continue };
         let left = u64::try_from(left(deadline).as_millis()).unwrap_or(u64::MAX);
         let mut policy = policy.clone();
         policy.timeout_ms = policy.timeout_ms.min(left);
@@ -111,6 +123,7 @@ async fn ask(
             implicit_namespace: None,
             session_id: held.session_id,
             args: &question,
+            judged,
         };
         match policy::consult(client, &policy, &subject).await {
             PolicyVerdict::Allow => {}

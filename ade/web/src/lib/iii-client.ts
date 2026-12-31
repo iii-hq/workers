@@ -109,13 +109,15 @@ export interface EngineConnectionInfo {
   /**
    * Set when this page is on an engine saved in the switcher, reached
    * straight from the browser rather than through the ADE worker's proxy.
-   * Its injected UI assets come over the engine (`ade::ui::serve`): this
-   * origin's `/ui` serves the ADE worker's own engine's.
+   * `trusted`: the person lets its worker pages run here, as answered when
+   * this page booted. They then come over the engine (`ade::ui::serve`):
+   * this origin's `/ui` serves the ADE worker's own engine's.
    */
-  saved?: { id: string; name: string }
+  saved?: { id: string; name: string; trusted: boolean }
   /**
-   * Where the injected UI is read instead, when it can't come over the
-   * engine: an iii Cloud computer's console, through this ADE's worker.
+   * Where a trusted engine's injected UI is read instead, when it can't come
+   * over the engine: an iii Cloud computer's console, through this ADE's
+   * worker.
    */
   assetBase?: string
 }
@@ -287,7 +289,11 @@ function bootstrapSaved(deps: Deps, saved: SavedEngine): IiiClient {
     wsUrl: redactEngineUrl(socketUrl),
     ...(saved.namespace ? { namespace: saved.namespace } : {}),
     engineUrl: saved.url,
-    saved: { id: saved.id, name: saved.name },
+    saved: {
+      id: saved.id,
+      name: saved.name,
+      trusted: saved.trusted === true,
+    },
     ...(saved.cloud
       ? { assetBase: cloudConsoleBase(saved.cloud.team, saved.cloud.computer) }
       : {}),

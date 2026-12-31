@@ -125,6 +125,13 @@
         "format": "int64",
         "type": "integer"
       },
+      "policy_reason": {
+        "description": "Why the deployment's `policy` wants a person for this call: the reason it gave, on one line and clipped, or the gate's own when the policy could not see the arguments. The policy's own text, not redacted, so only `approval::get-pending` returns it, not the event or the list. Absent when something else held the call.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_description": {
         "type": [
           "string",
@@ -297,6 +304,13 @@
         "description": "ms epoch",
         "format": "int64",
         "type": "integer"
+      },
+      "policy_reason": {
+        "description": "Why the deployment's `policy` wants a person for this call: the reason it gave, on one line and clipped, or the gate's own when the policy could not see the arguments. The policy's own text, not redacted, so only `approval::get-pending` returns it, not the event or the list. Absent when something else held the call.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "session_description": {
         "type": [

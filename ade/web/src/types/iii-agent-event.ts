@@ -101,6 +101,9 @@ export interface PendingApprovalRecord {
   arguments_excerpt?: unknown
   /** A person allows each call of this function anew: no "always" covers it. */
   each_time?: boolean
+  /** One line from the function's worker that describes the function. Absent
+   * from a gate that sends none. */
+  summary?: string | null
   assistant_excerpt?: string | null
   depth?: number
   pending_at: number

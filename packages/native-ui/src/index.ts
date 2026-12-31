@@ -72,6 +72,7 @@ export type {
   Curve,
   DiffKind,
   DotTone,
+  DragWay,
   ErrorCode,
   GaugeKind,
   HoldPhase,

@@ -17,7 +17,7 @@ For maintainers changing this worker. The integration contract lives in
 | `credentials.rs` | Which argument values the policy may see: values under credential-named keys and values the called function's request schema marks `writeOnly` (through `$ref`, `allOf` / `anyOf` / `oneOf`, nesting and arrays) are replaced, every value when the schema could not be read. |
 | `permissions/` | Inline rule compiler + evaluator (first match wins; no match → hold). Built-in default: deny `approval::*` only. |
 | `denial.rs` | `DenialEnvelope` assembly + text rendering; reason strings ported verbatim from the prior art. |
-| `redact.rs` | Recursive argument redaction (pure port of the proven `redact.ts`), and `redact_secrets`, which replaces only the values under credential-named keys for the policy, with a wider key rule (case and `-` / `_` ignored). |
+| `redact.rs` | Recursive argument redaction for the excerpt, and `redact_secrets`, which replaces only the values under credential-named keys for the policy. Both use the same credential names (case and `-` / `_` ignored). |
 | `settings.rs` | Effective-settings computation, lazy seeding, immutable mutation helpers, tolerant vs strict reads. |
 | `pending.rs` | Inbox record store: `get`/`put`/`list_all` and **`delete_with_gate`** — the single deletion helper. |
 | `config.rs` | The single `WorkerConfig` (Path B): serde + schemars schema, `from_yaml`/`from_json` (parse, then the checks serde cannot express)/`to_json`/`json_schema` and `permissions()` (compiles the inline `rules`). |
@@ -49,7 +49,7 @@ adapt to).
 3. **One** config + settings snapshot: `deps.config().await` for the live
    `WorkerConfig`, then `state::get approval_settings/<sid>` (tolerant — an
    outage degrades to configuration defaults, which never widen beyond what the
-   operator configured). Between the two, only with a `policy` configured: a
+   operator configured). Between the two, only with a `policy` that may be asked about the call: a
    pending record for this `function_call_id` already exists (a redelivered
    at-least-once step) → **hold** again, before anything below runs, so a
    redelivered step does not ask the policy twice and a second answer cannot
@@ -59,15 +59,17 @@ adapt to).
    a call added to `never` after it was held is denied, not held again, and
    the record it left is removed with a `pending_resolved` deny. Anything
    stored under the key counts as a waiting call, a record that does not
-   parse included, except a record a person approved for this call (see the
-   hold path), which falls through so a deny below still denies it; the
-   policy is not asked again for it (`Asker::Approved`: the person's allow
-   stands over the policy). The record is matched as the hold path matches
+   parse included. A folder request holds too, and the call's own card replaces
+   it (see the hold path). Only a record a person approved for this call (see
+   there too) falls through, so a deny below still denies it; the policy is
+   not asked again for it (`Asker::Approved`: the person's allow stands over
+   the policy). The record is matched as the hold path matches
    it, on function, namespace and turn, not on arguments: a hook between
    bindings may rewrite them, and the harness's hook chain is trusted. A failed read denies (`gate_unavailable`) rather than ask
    the policy again. Without a policy the ladder runs again, as it always
    has. `approval::evaluate` runs the same ladder but reports a policy
-   `allow` as `needs_approval` (a probe's arguments are not the call's), and
+   `allow` as `needs_approval` (a probe's arguments are not the call's, unless
+   the caller vouches for them with `exact: true`, `Asker::ExactProbe`), and
    an `always_ask` call an `approved_always` grant covers as a hold while a
    policy applies or a `rules` line for the function constrains arguments
    (`Permissions::turns_on_arguments`: neither has judged the real
@@ -77,10 +79,10 @@ adapt to).
    `execute`.
 4. The deployment floor, which no mode lifts: a `never` match → deny (the
    permissions envelope, the pattern as `rule_id`), in every mode, whatever
-   the grants; while `never`, `always_ask` or `needs_no_human` is non-empty, a call to one of
+   the grants; while `never`, `always_ask`, `always_judge` or `needs_no_human` is non-empty, a call to one of
    `ladder::CONFIGURATION_WRITES` (`configuration::set` / `ensure` /
    `register` / `migrate`, any namespace) → deny `floor_protects_itself`, so
-   no agent rewrites the entry that holds the floor (with all three empty,
+   no agent rewrites the entry that holds the floor (with all four empty,
    one to the gate's own entry that everything below allows → **hold**, past
    every grant: `ladder::writes_own_entry`); a sub-agent in another
    harness (`decision::is_foreign_spawn`: `harness::spawn` whose
@@ -99,7 +101,18 @@ adapt to).
    is valid as a whole (a probe of it still reports a hold while a policy
    applies or a `rules` line for the function constrains arguments). Such a grant is
    honoured whenever it was made, including before the function joined
-   `always_ask`; only `approval::approve-always` writes one. `never` wins. Both lists compile through the rule
+   `always_ask`; only `approval::approve-always` writes one. `never` wins;
+   an `always_judge` match (`ladder::judged`, after `never` and before the
+   holds of `always_ask` and a sub-agent elsewhere) asks the policy with
+   `judged: true` in every mode: `deny` → deny, `needs_approval` → **hold**,
+   and no policy, a failure or a timeout → **hold** (`HoldCause::Unjudged`),
+   not deny; no grant lifts either. `allow` → the ladder goes on as if the
+   call were not listed; where the policy is asked about other calls too, it is
+   asked again there without `judged`, in what is left of its budget
+   (`PolicyConfig::after`). An inline
+   `deny` that matches first denies before the policy is asked. With
+   `policy.judged_only` no other step asks the policy
+   (`WorkerConfig::policy_for_the_rest`). The lists compile through the rule
    compiler (`permissions::PatternList`, each pattern a deny rule, so a
    qualified pattern fails closed for a call without namespace).
    Pure short-circuits (`decision::pre_policy_allow`): `full` → continue;
@@ -131,7 +144,7 @@ adapt to).
    lets through what a broken `deny` was meant to stop; the policy is not
    asked about an unmatched call, though on the `always_ask` path its deny
    still stands. With one, call
-   `policy.function_id` with `{ function_id, namespace?, session_id, args }`
+   `policy.function_id` with `{ function_id, namespace?, session_id, args, judged? }`
    (args whole but for credentials, `credentials::for_policy`: credential-keyed
    values, values the called function's request schema marks `writeOnly`,
    read first with `engine::functions::info`, in the call's namespace or else
@@ -154,13 +167,14 @@ Steps 4-6 live in `ladder::decide`, which `approval::evaluate` runs too
 (asking the policy, never writing).
 
 7. Hold path:
-   - Idempotency backstop: an existing record (any redelivered step without a
-     policy; a duplicate that raced past step 3 with one) returns
-     `{"decision": "hold"}` without rewriting or re-emitting. A `function`
-     record marked approved for the same function id, namespace and turn
-     instead lets the gate continue: the resumed call reaches a later binding
-     of the gate, which must not hold it again. A record marked approved in
-     another turn still holds.
+   - Idempotency backstop: an existing `function` record (any redelivered step
+     without a policy; a duplicate that raced past step 3 with one) returns
+     `{"decision": "hold"}` without rewriting or re-emitting. A
+     `filesystem_access` record is not this call's card: the write below
+     replaces it and emits. A `function` record marked approved for the same
+     function id, namespace and turn instead lets the gate continue: the
+     resumed call reaches a later binding of the gate, which must not hold it
+     again. A record marked approved in another turn still holds.
    - `session::get` soft-fetch, detached, under what is left of the hook's
      5 s after 750 ms is kept back for the write (at most 1 s); context
      fields are omitted on any failure. Beside it the gate reads the
@@ -169,8 +183,10 @@ Steps 4-6 live in `ladder::decide`, which `approval::evaluate` runs too
      the record has none). With nothing left, the call is
      denied (`gate_unavailable`) and no record is written.
    - Record written **synchronously before returning hold** — write failure
-     → deny (`gate_unavailable`), never hold blind. A non-null `old_value`
-     on the write means a concurrent duplicate won the race: skip emission.
+     → deny (`gate_unavailable`), never hold blind. The write is a
+     `state::compare-and-set` against what the backstop read: one that finds
+     another value means a concurrent duplicate won the race. Its record
+     stays, with the `pending_at` people answer with: skip emission.
    - `approval::on-pending-created` is called via `tokio::spawn` **after**
      the hook returns — the notification call never blocks the hook's hot
      path.
@@ -202,9 +218,13 @@ Why not `state::delete` alone? The engine's delete handler is get-then-delete
 (non-atomic at the worker layer) — two racing deleters could both read the
 live value and double-emit.
 
-Resolve order: read the record, then the approval mark (an `allow` on a
-`function` record only), then `harness::function::resolve`, then delete,
-then emit. An `allow` the floor refuses asks the harness to deny the call;
+Resolve order: read the record, compare its `pending_at` with the one the
+answer names, if any (another one ends it here: `resolved: false`, nothing
+written), then the approval mark (an `allow` on a `function` record only), then `harness::function::resolve`, then delete,
+then emit, then the lasting folder grant of a `session` or `always` answer, only
+when the harness took it. When the harness answers `resolved: false`, an answer that names its
+hold returns that too, and the event's outcome is `aborted`. An `allow` the
+floor refuses asks the harness to deny the call;
 when the harness answers `resolved: false` (it no longer holds the call),
 resolve answers `resolved: false` too, and still removes a record that
 describes that hold and emits its event with outcome `aborted` (the call
@@ -234,18 +254,26 @@ carries the mark, so a `deny` that read it unmarked still settles it.
 
 Crash ordering in resolve: `harness::function::resolve` **first**, then
 delete, then emit. A crash between resolve and delete leaks one record until
-turn/session cleanup collects it; a decision is never lost.
+turn/session cleanup collects it; a decision is never lost. A crash before the
+lasting folder grant leaves the folder open for that one call.
 
 ## Settings: lazy seeding
 
 `effective(stored, cfg)`: a stored record wins; otherwise the settings
-are computed in memory from the live `WorkerConfig` (`default_mode` +
-`always_allow_seed`; seed entries carry
-`granted_by: "seed"`). Reads — including the gate's hot path and
+are computed in memory from the live `WorkerConfig` (`default_mode` + the
+`allow` rules scoped to `auto` that have no `args`; their entries carry
+`granted_by: "seed"`). Of a stored record, a `seed` entry does not count
+while the configuration has an `allow` with `args` that applies in auto mode
+(scoped to `auto`, or with no `modes`) for exactly its pattern, or an
+unreadable rule for it, and no `allow` scoped to `auto` without `args`
+(`WorkerConfig::auto_allow_limited`): the rule is checked on every call
+instead. `user_click` entries always count. Reads — including the gate's hot path and
 `get_settings` — never write. The first mutation materializes the record
 from the **current** defaults, applies the change, and writes the whole
 record once (`materialize_and`); from then on the stored record wins and
-later seed changes don't retroactively edit it. Mutations use a **strict**
+later seed changes don't retroactively edit it, except that a mutation starts
+from `effective`, so it drops the seeds that no longer count (one left in
+would swallow a person's `add-always-allow` for the same function). Mutations use a **strict**
 read (a state outage errors rather than re-seeding over an unreadable
 record); the gate uses a **tolerant** read (outage degrades to defaults —
 manual mode allows nothing extra, so degradation can't widen access).
@@ -272,7 +300,7 @@ update it **re-fetches** via `configuration::get` (ignoring the delivered
 event) and swaps the cell, only for a stored value that validates: a failed
 read, an invalid value and a `null` entry all keep the previous snapshot
 (`configuration::reloaded`), since the built-in default after startup would
-drop `never`, `always_ask`, `needs_no_human`, `ask_unmarked_in_full`, `allow_listing_commands` and `policy`. The observer of `harness::hook::on-pre-call` is
+drop `never`, `always_ask`, `always_judge`, `needs_no_human`, `ask_unmarked_in_full`, `allow_listing_commands` and `policy`. The observer of `harness::hook::on-pre-call` is
 fixed at worker startup (`["*"]`, 5s, fail-closed). The config
 parse is **strict** (`deny_unknown_fields`): an unparseable stored value is
 rejected and the last-good snapshot kept, so a typo'd operator edit can't
@@ -281,13 +309,15 @@ read — see *Settings: lazy seeding*.)
 
 ## Redaction (`redact.rs`)
 
-Behavior-for-behavior port of the proven `redact.ts`: secret-keyed values
-(11 keys + case-insensitive `_<key>` suffix match) collapse to
-`"<redacted>"` whatever their type; strings clip at 256 **code points**
-(`char`, not bytes — multi-byte-heavy strings within the cap must not be
-clipped) with `…`; recursion is capped at depth 64 → `"<max-depth>"`
-sentinel; the walk never mutates its input. Applied once, at record-build
-time — `resolve` passes the stored excerpt through without re-redacting.
+Values under a credential-named key collapse to `"<redacted>"`, objects and
+numbers included; a `true`, `false` or `null` stays, since it is a switch. The
+names are those hidden from the policy function (`is_credential_key`), plus the
+older `is_secret_key` list, which also hides `page_token` and `*_page_token`.
+Strings clip at 256 **code points** (`char`, not bytes — multi-byte-heavy
+strings within the cap must not be clipped) with `…`; recursion is capped at
+depth 64 → `"<max-depth>"` sentinel; the walk never mutates its input. Applied
+once, at record-build time — `resolve` passes the stored excerpt through
+without re-redacting.
 
 ## Engine facts this code depends on
 
