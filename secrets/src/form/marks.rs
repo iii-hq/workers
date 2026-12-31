@@ -1183,8 +1183,8 @@ mod tests {
     }
 
     /// A list that is held back says that the value is in it, if the same list
-    /// without it goes through: by halves, fourteen lists say a number of four
-    /// digits. So every half is a list, whichever has the value.
+    /// without it goes through: by halves, a few lists say the number. So every
+    /// half is a list, whichever has the value.
     #[test]
     fn a_list_is_one_with_the_value_and_without() {
         type Guess = fn(usize) -> String;
