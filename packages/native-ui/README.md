@@ -131,10 +131,12 @@ for catalogue 9 (`RemoteScreen.foot`, `mark` and `onDrag`, `Image.mark`),
 `catalog: 10` for catalogue 10 (`iii.files`), and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
-generated `SINCE` table says which version added what), except for a file
-given to a request, a `text` given to `iii.chat.open` and `iii.files.pick`,
-which fail (`unsupported`); an app that needs none of it keeps 1, as the browser does,
-and runs on older apps too.
+generated `SINCE` table says which version added what). Three fail instead
+(`unsupported`): a file given to a request, which needs 7 both declared and
+drawn; a `text` given to `iii.chat.open`, in an iii app that draws less than 9;
+and `iii.files.pick`, in one that draws less than 10. The last two ask nothing
+of what the app declared. An app that needs none of it keeps 1, as the browser
+does, and runs on older apps too.
 
 **Or keep running on older apps and ask.** `iii.env.catalog` is the catalogue
 the iii app draws. An app that has another way where a piece is missing goes on

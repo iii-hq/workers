@@ -1194,6 +1194,7 @@ class TestHost {
     const inst = this.nextInst++
     this._forgetTouch()
     this.deck.push({ inst, name, params, reqId: null })
+    this._otherPage()
     this._enqueue([6, inst, name, params])
     await this.settle()
     return inst
