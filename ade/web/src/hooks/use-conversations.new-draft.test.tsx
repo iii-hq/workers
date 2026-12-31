@@ -950,6 +950,42 @@ describe('unsent chats', () => {
     expect(files.get(id)?.size).toBe(1)
   })
 
+  it('hands over what another tab attaches while the files go to the session too', async () => {
+    const [first, second] = ['first', 'second'].map(chipOf)
+    const named = [first, second].map(({ file: _file, ...chip }) => chip)
+    files.set('console-listed', new Map([['first', first.file]]))
+    let stored = () => {}
+    vi.mocked(putAttachment).mockImplementationOnce(
+      ({ name }) =>
+        new Promise((resolve) => {
+          stored = () =>
+            resolve({ block: { attachment_id: 'at-1', name } } as never)
+        }),
+    )
+    const id = await listed({ files: named.slice(0, 1) })
+    await settle()
+    expect(putAttachment).toHaveBeenCalledTimes(1)
+    // The other tab has written it; its news has yet to come.
+    files.get(id)?.set('second', second.file)
+    localStorage.setItem(
+      KEY + id,
+      JSON.stringify({ id, text: 'my words', createdAt: 5, files: named }),
+    )
+    await act(async () => stored())
+    await wait(100)
+    expect(vi.mocked(setSessionDraft).mock.lastCall?.[2]).toEqual([
+      'at-1',
+      'at-second.txt',
+    ])
+    expect(api.getDraftAttachments(id)).toMatchObject([
+      { id: 'first', attachmentId: 'at-1' },
+      { id: 'second', attachmentId: 'at-second.txt' },
+    ])
+    expect(api.getDraftText(id)).toBe('my words')
+    expect(record(id)).toBeNull()
+    expect(files.has(id)).toBe(false)
+  })
+
   it('keeps record and files while the browser cannot read them', async () => {
     const chip = chipOf('unreadable')
     const { file, ...named } = chip
