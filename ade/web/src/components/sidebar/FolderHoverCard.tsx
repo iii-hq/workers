@@ -38,7 +38,8 @@ export function FolderHoverCard({
 }) {
   if (folders.length === 0) return trigger
   return (
-    <Tooltip disabled={disabled}>
+    // It lies over the row's buttons: the pointer goes through it to them.
+    <Tooltip disabled={disabled} disableHoverablePopup>
       <TooltipTrigger render={trigger} />
       <TooltipContent side="right" align="start" sideOffset={10}>
         <span

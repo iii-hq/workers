@@ -24,6 +24,11 @@
   (`fs_scope { root, own: true }`), in every open window, and on hover in the list. The next new
   chat doesn't start in it. "Start a new chat" with another agent goes on in it, without a project.
   A title or a model written before the console has heard of the folder no longer removes it.
+- **Turn into project.** The menu of a chat without a project makes a project of the folder it works
+  in, with one click: named after the chat, in place, and the other chats without a project in that
+  folder come along. Only for a folder of the chat's own, not for the one that chats without a folder
+  share.
+- The card that names a chat's folder no longer lies in the way of the row's menu and pin.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

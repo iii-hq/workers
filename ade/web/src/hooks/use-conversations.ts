@@ -1966,6 +1966,11 @@ export interface ConversationsApi {
   setClaudeAccount: (id: string, account: string | null) => Promise<void>
   /** Move a conversation (and its subagents and sidechats) to a project, or `none`. */
   moveToProject: (id: string, projectId: string) => Promise<void>
+  /** Several at once; ones this list doesn't hold are moved as well. */
+  moveChatsToProject: (
+    ids: readonly string[],
+    projectId: string,
+  ) => Promise<void>
   remove: (id: string, options?: DeleteSessionTreeOptions) => Promise<void>
   setModel: (id: string, model: ModelId) => void
   /** Persist this session's reasoning effort and remember it for new chats. */
@@ -4141,12 +4146,24 @@ export function useConversations(
     [patchConversation, editMeta],
   )
 
-  const moveToProject = useCallback(
-    async (id: string, projectId: string) => {
-      const conv = conversationsRef.current.find((c) => c.id === id)
-      if (!conv) return
-      const previous = conv.projectId
-      const edit = (c: Conversation): Conversation => ({
+  const moveChatsToProject = useCallback(
+    async (ids: readonly string[], projectId: string) => {
+      const before = new Map(
+        conversationsRef.current
+          .filter((c) => ids.includes(c.id))
+          .map((c) => [c.id, c]),
+      )
+      const patchEach = (
+        chats: Iterable<string>,
+        edit: (c: Conversation) => Conversation,
+      ) => {
+        const patched = new Set(chats)
+        conversationsRef.current = conversationsRef.current.map((c) =>
+          patched.has(c.id) ? edit(c) : c,
+        )
+        for (const id of patched) patchConversation(id, edit)
+      }
+      const inProject = (c: Conversation): Conversation => ({
         ...c,
         projectId,
         sessionMetadata: {
@@ -4154,29 +4171,53 @@ export function useConversations(
           project_id: projectId,
         },
       })
-      conversationsRef.current = conversationsRef.current.map((c) =>
-        c.id === id ? edit(c) : c,
-      )
-      patchConversation(id, edit)
-      if (!serverEnabled || conv.draft) return
+      patchEach(before.keys(), inProject)
+      const sent = ids.filter((id) => !before.get(id)?.draft)
+      if (!serverEnabled || sent.length === 0) return
       try {
-        await assignProject([id], projectId)
+        await assignProject(sent, projectId)
       } catch (err) {
-        const undo = (c: Conversation): Conversation => ({
-          ...c,
-          projectId: previous,
-          sessionMetadata: patchSessionMetadata(c.sessionMetadata, {
-            project_id: previous,
-          }),
+        patchEach(before.keys(), (c) => {
+          const was = before.get(c.id)
+          // The engine told of it meanwhile: that is how it is.
+          if (c.serverMetadataUpdatedAt !== was?.serverMetadataUpdatedAt)
+            return c
+          return {
+            ...c,
+            projectId: was?.projectId,
+            sessionMetadata: patchSessionMetadata(c.sessionMetadata, {
+              project_id: was?.projectId,
+            }),
+          }
         })
-        conversationsRef.current = conversationsRef.current.map((c) =>
-          c.id === id ? undo(c) : c,
-        )
-        patchConversation(id, undo)
+        // It writes one after the other, sub-agents too: some may be there.
+        for (const id of sent) {
+          const asked = conversationsRef.current.find((c) => c.id === id)
+          void getSession(id).then(
+            (session) => {
+              if (session?.metadata?.project_id !== projectId) return
+              // What the engine told since the question is newer.
+              patchEach([id], (c) =>
+                c.serverMetadataUpdatedAt === asked?.serverMetadataUpdatedAt
+                  ? inProject(c)
+                  : c,
+              )
+            },
+            () => undefined,
+          )
+        }
         throw err
       }
     },
     [serverEnabled, patchConversation],
+  )
+
+  const moveToProject = useCallback(
+    async (id: string, projectId: string) => {
+      if (conversationsRef.current.some((c) => c.id === id))
+        await moveChatsToProject([id], projectId)
+    },
+    [moveChatsToProject],
   )
 
   const saveDetails = useCallback(
@@ -5072,6 +5113,7 @@ export function useConversations(
     saveDetails,
     setClaudeAccount,
     moveToProject,
+    moveChatsToProject,
     remove,
     setModel,
     setThinkingLevel,

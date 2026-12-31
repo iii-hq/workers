@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -155,5 +157,85 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(html).not.toContain('No conversations yet')
     expect(html).toContain('No project')
     expect(html).not.toContain('data-kind="folder"')
+  })
+})
+
+describe('Turn into project (a chat without a project)', () => {
+  /** The items in the menu of the chat `title`. */
+  async function menuOf(
+    title: string,
+    props: Partial<Parameters<typeof ConversationSidebar>[0]> = {},
+  ) {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    const onTurnIntoProject = vi.fn()
+    await act(async () =>
+      root.render(
+        <TooltipProvider>
+          <ConversationSidebar
+            conversations={list}
+            activeId={null}
+            onSelect={vi.fn()}
+            onRename={vi.fn()}
+            onRemove={vi.fn()}
+            chatProjects={[acme, mobile]}
+            sharedFolders={['/home/u/stack']}
+            onTurnIntoProject={onTurnIntoProject}
+            {...props}
+          />
+        </TooltipProvider>,
+      ),
+    )
+    const trigger = container.querySelector<HTMLElement>(
+      `[aria-label="more actions for ${title}"]`,
+    )
+    await act(async () => trigger?.click())
+    const item = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-slot="dropdown-menu-item"]',
+      ),
+    ].find((el) => el.textContent?.trim() === 'Turn into project')
+    await act(async () => item?.click())
+    await act(async () => root.unmount())
+    container.remove()
+    vi.unstubAllGlobals()
+    return { found: trigger !== null, clicked: onTurnIntoProject.mock.calls }
+  }
+  const view = (grouping: string) =>
+    window.localStorage.setItem(
+      'iii-chat-list-view',
+      JSON.stringify({ kinds: ['user'], grouping, sort: 'activity' }),
+    )
+
+  it('is in the menu however the list is grouped', async () => {
+    window.localStorage.setItem('iii-chat-grouping-chosen', '1')
+    for (const grouping of ['project', 'date', 'none']) {
+      view(grouping)
+      expect(await menuOf('Regex for log lines'), grouping).toEqual({
+        found: true,
+        clicked: [['Regex for log lines']],
+      })
+    }
+  })
+
+  it('makes the first project as well', async () => {
+    const { clicked } = await menuOf('Regex for log lines', {
+      chatProjects: [],
+    })
+    expect(clicked).toEqual([['Regex for log lines']])
+  })
+
+  it('is not there for a chat in a project, nor in the shared folder', async () => {
+    const none = { found: true, clicked: [] }
+    expect(await menuOf('Flaky e2e on CI')).toEqual(none)
+    expect(
+      await menuOf('Regex for log lines', {
+        sharedFolders: ['/home/u/scratch'],
+      }),
+    ).toEqual(none)
+    expect(
+      await menuOf('Regex for log lines', { sharedFolders: null }),
+    ).toEqual(none)
   })
 })

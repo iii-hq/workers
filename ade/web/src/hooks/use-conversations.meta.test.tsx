@@ -117,6 +117,104 @@ afterEach(async () => {
 })
 
 describe('session metadata writes', () => {
+  it('shows each chat where it is when only some of them could be moved', async () => {
+    const other: SessionMeta = { ...meta, session_id: 'other-chat' }
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    vi.mocked(listSessions).mockResolvedValue([meta, other])
+    await act(async () => root.render(<Probe />))
+    vi.mocked(getIiiClient).mockResolvedValue({
+      call: vi.fn().mockRejectedValue(new Error('the engine is away')),
+    } as never)
+    // The engine moved the first one, then failed.
+    vi.mocked(getSession).mockImplementation(async (asked) =>
+      asked === id
+        ? { ...meta, metadata: { ...meta.metadata, project_id: 'prj_1' } }
+        : other,
+    )
+    await act(async () => {
+      await expect(
+        api.moveChatsToProject([id, 'other-chat'], 'prj_1'),
+      ).rejects.toThrow('the engine is away')
+    })
+    const projectOf = (chat: string) =>
+      api.conversations.find((c) => c.id === chat)?.projectId
+    expect(projectOf(id)).toBe('prj_1')
+    expect(projectOf('other-chat')).toBeUndefined()
+  })
+
+  it('keeps what the engine told of a chat while its move failed', async () => {
+    vi.mocked(getSession).mockRejectedValue(new Error('the engine is away'))
+    vi.mocked(getIiiClient).mockResolvedValue({
+      // The chat was written, a sub-agent of it was not.
+      call: vi.fn(async () => {
+        handlers.onMetaUpdated?.({
+          session_id: id,
+          title: 'Saved chat',
+          description: '',
+          metadata: { ...meta.metadata, project_id: 'prj_1' },
+          timestamp: 9,
+        })
+        throw new Error('the engine is away')
+      }),
+    } as never)
+    await act(async () => {
+      await expect(api.moveToProject(id, 'prj_1')).rejects.toThrow(
+        'the engine is away',
+      )
+    })
+    expect(api.conversations.find((c) => c.id === id)?.projectId).toBe('prj_1')
+  })
+
+  it('reads one chat back too, unless the engine told something newer', async () => {
+    vi.mocked(getIiiClient).mockResolvedValue({
+      call: vi.fn().mockRejectedValue(new Error('the engine is away')),
+    } as never)
+    const moved = {
+      ...meta,
+      metadata: { ...meta.metadata, project_id: 'prj_1' },
+    }
+    const project = () => api.conversations.find((c) => c.id === id)?.projectId
+    const fail = () =>
+      act(async () => {
+        await expect(api.moveToProject(id, 'prj_1')).rejects.toThrow()
+      })
+
+    let answer: (session: SessionMeta) => void = () => {}
+    vi.mocked(getSession).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    await fail()
+    await act(async () =>
+      handlers.onMetaUpdated?.({
+        session_id: id,
+        title: 'Saved chat',
+        description: '',
+        metadata: { ...meta.metadata, project_id: 'prj_2' },
+        timestamp: 9,
+      }),
+    )
+    await act(async () => answer(moved))
+    expect(project()).toBe('prj_2')
+
+    vi.mocked(getSession).mockResolvedValue(moved)
+    await fail()
+    expect(project()).toBe('prj_1')
+  })
+
+  it('puts a chat back when nothing of its move was written', async () => {
+    vi.mocked(getIiiClient).mockResolvedValue({
+      call: vi.fn().mockRejectedValue(new Error('the engine is away')),
+    } as never)
+    await act(async () => {
+      await expect(api.moveToProject(id, 'prj_1')).rejects.toThrow()
+    })
+    const chat = api.conversations.find((c) => c.id === id)
+    expect(chat?.projectId).toBeUndefined()
+  })
+
   // "Continue in Work" on the limit card: the account alone, never the
   // conversation's other fields from a stale draft, never through set-meta.
   it("pins a conversation's Claude Code account with a patch of that key alone", async () => {

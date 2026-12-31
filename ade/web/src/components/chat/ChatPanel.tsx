@@ -7,6 +7,7 @@ import {
 import { OpenFolderPicker } from '@/components/chat/OpenFolderPicker'
 import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
+import { useTurnIntoProject } from '@/components/projects/useTurnIntoProject'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -22,6 +23,7 @@ import {
   useConversationsWithWaiting,
   useObserverWaiting,
 } from '@/hooks/use-observer-waiting'
+import { useSharedFolders } from '@/hooks/use-shared-folders'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -134,6 +136,7 @@ export function ChatPanel({
     rename,
     saveDetails,
     moveToProject,
+    moveChatsToProject,
     remove,
     setModel,
     setThinkingLevel,
@@ -164,6 +167,9 @@ export function ChatPanel({
   const chatProjects = useChatProjects(realBackend)
   // The launch folder: under No project, a chat there shows no folder line.
   const defaultFolder = useDefaultWorkingDir(
+    chatProjects.available && chatProjects.loaded,
+  )
+  const sharedFolders = useSharedFolders(
     chatProjects.available && chatProjects.loaded,
   )
   const chatCaps = useChatCapabilities(realBackend)
@@ -535,6 +541,11 @@ export function ChatPanel({
     [pinned, ownKey],
   )
 
+  const { turnIntoProject, turnIntoProjectDialog } = useTurnIntoProject(
+    conversationRecords ?? conversations,
+    moveChatsToProject,
+  )
+
   const handleBack = useCallback(() => {
     setNarrowView('list')
   }, [])
@@ -681,6 +692,7 @@ export function ChatPanel({
         onOpenChange={setAddProjectOpen}
         onAdded={handleProjectAdded}
       />
+      {turnIntoProjectDialog}
       {chatProjects.available ? (
         <ProjectDialogHost
           projects={chatProjects.projects}
@@ -779,6 +791,8 @@ export function ChatPanel({
               defaultFolder={defaultFolder}
               onSaveDetails={saveDetails}
               onMoveToProject={moveToProject}
+              sharedFolders={sharedFolders}
+              onTurnIntoProject={turnIntoProject}
               agentSwitch={agentSwitch}
               onNewProject={() => requestProjectDialog({ mode: 'new' })}
               onEditProject={(projectId) =>
