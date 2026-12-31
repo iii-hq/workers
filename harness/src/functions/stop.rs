@@ -206,7 +206,7 @@ async fn kill_jobs_in(deps: &Deps, namespace: Option<String>, payload: serde_jso
     }
 }
 
-const KILL_SESSION_JOBS: &str = "shell::kill-session-jobs";
+pub(crate) const KILL_SESSION_JOBS: &str = "shell::kill-session-jobs";
 
 /// The kill only flags jobs and notifies their drain tasks; it never waits on
 /// process exit, so a slow answer means the shell worker is unhealthy.

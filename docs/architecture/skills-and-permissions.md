@@ -42,8 +42,9 @@ stable version.
 ## iii-permissions.yaml
 
 Repo-root [`iii-permissions.yaml`](../../iii-permissions.yaml) defines default
-agent-callable surfaces. Harness loads it via `permissions_path` and hot-reloads
-on save.
+agent-callable surfaces. No worker loads it when it runs: the policy in force is
+the `approval-gate` configuration entry, which a person changes in the console.
+Tests of `fp` keep the calls it refuses as steps in line with the denies here.
 
 ### Rule syntax
 
@@ -66,7 +67,8 @@ rules:
 | Sensitive reads | Leave unmatched → approval-gated |
 
 Precedent: `session-manager` block — deny all writes and `session::store::*`;
-reads stay at default approval.
+reads stay at default approval. The harness refuses these writes to its agents
+whatever the policy says, all but `session::archive` and `session::unarchive`.
 
 For the configuration worker, `configuration::list` and
 `configuration::schema` are read-only and allowed. `configuration::get` is a
