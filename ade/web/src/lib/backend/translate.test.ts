@@ -20,7 +20,7 @@ function pendingRecord(
     session_id: 'sess-a',
     turn_id: 't-1',
     arguments_excerpt: { path: '/tmp/x' },
-    pending_at: 0,
+    pending_at: 7,
     expires_at: 1_000,
     status: 'pending',
     ...over,
@@ -41,6 +41,7 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        pendingAt: 7,
       },
     ])
   })
@@ -70,6 +71,7 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        pendingAt: 7,
       },
     ])
   })
@@ -95,6 +97,7 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        pendingAt: 7,
         filesystemAccess: {
           requestedRoot: '/abs/existing/dir',
           attemptedPath: '/abs/existing/dir/secret.txt',
