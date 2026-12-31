@@ -8,6 +8,7 @@ import {
   isInvalidCursorError,
   isMissingFunctionError,
   listSessions,
+  loadMoreSessions,
   sessionListHasMore,
   setSessionDraft,
 } from './api'
@@ -15,22 +16,135 @@ import {
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 
 describe('listSessions', () => {
-  // The Projects tab counts from this one page: "N+" when more are left.
-  // Archived conversations never reach the sidebar (chat-archive §7).
-  it('says whether the page stopped short of the whole list', async () => {
-    const call = vi.fn()
-    vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
-    call.mockResolvedValueOnce({ sessions: [], next_cursor: 'c2' })
-    await listSessions()
-    expect(call).toHaveBeenCalledWith(
-      'session::list',
-      { limit: 200, order: 'updated_desc', archived: 'exclude' },
-      { timeoutMs: 10_000 },
+  // As session-manager does it: `roots` leaves out only what is marked
+  // `spawned_by`, and a workflow's sub-agents are not.
+  const store = (
+    rows: { id: string; parent?: string; workflow?: boolean }[],
+  ) => {
+    const call = vi.fn(
+      async (_fn: string, req: { roots?: boolean; cursor?: string }) => {
+        const kept = rows.filter(
+          (row) => !req.roots || !row.parent || row.workflow,
+        )
+        // A cursor names the last row read, not how many were.
+        const start = kept.findIndex((row) => row.id === req.cursor) + 1
+        const end = start + 200
+        return {
+          sessions: kept.slice(start, end).map((row) => ({
+            session_id: row.id,
+            metadata: row.parent
+              ? {
+                  parent_session_id: row.parent,
+                  ...(row.workflow
+                    ? { workflow_run_id: 'run' }
+                    : { spawned_by: 'agent' }),
+                }
+              : {},
+          })),
+          next_cursor: end < kept.length ? kept[end - 1].id : null,
+        }
+      },
     )
-    expect(sessionListHasMore()).toBe(true)
-    call.mockResolvedValueOnce({ sessions: [], next_cursor: null })
+    vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+    return call
+  }
+  const chats = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({ id: `chat-${i}` }))
+  const agents = Array.from({ length: 250 }, (_, i) => ({
+    id: `agent-${i}`,
+    parent: 'chat-0',
+  }))
+  const count = (metas: { session_id: string }[], prefix: string) =>
+    metas.filter((meta) => meta.session_id.startsWith(prefix)).length
+
+  // How far Load more went outlives a list read: back to one page.
+  beforeEach(async () => {
+    store([])
     await listSessions()
+  })
+
+  it('reads a store that fits on one page once', async () => {
+    const call = store(chats(3))
+    expect(await listSessions()).toHaveLength(3)
+    // Archived conversations never reach the sidebar (chat-archive §7).
+    expect(call.mock.calls).toEqual([
+      [
+        'session::list',
+        { limit: 200, order: 'updated_desc', archived: 'exclude' },
+        { timeoutMs: 10_000 },
+      ],
+    ])
     expect(sessionListHasMore()).toBe(false)
+    expect(await loadMoreSessions()).toEqual([])
+  })
+
+  it('lists 200 conversations however many sub-agents are newer', async () => {
+    const call = store([...agents, ...chats(200)])
+    const metas = await listSessions()
+    expect(count(metas, 'chat-')).toBe(200)
+    expect(count(metas, 'agent-')).toBe(200)
+    expect(new Set(metas.map((meta) => meta.session_id)).size).toBe(400)
+    expect(call.mock.calls[1][1]).toEqual({
+      limit: 200,
+      order: 'updated_desc',
+      archived: 'exclude',
+      roots: true,
+      side_chats: false,
+    })
+    // Only sub-agents are left out: there is no older chat to load.
+    expect(sessionListHasMore()).toBe(false)
+  })
+
+  it('loads the older conversations a page at a time, and a refresh keeps them', async () => {
+    store([...agents, ...chats(450)])
+    expect(count(await listSessions(), 'chat-')).toBe(200)
+    expect(sessionListHasMore()).toBe(true)
+    const second = await loadMoreSessions()
+    expect(second[0].session_id).toBe('chat-200')
+    expect(second).toHaveLength(200)
+    expect(sessionListHasMore()).toBe(true)
+    expect(count(await listSessions(), 'chat-')).toBe(400)
+    expect(await loadMoreSessions()).toHaveLength(50)
+    expect(sessionListHasMore()).toBe(false)
+  })
+
+  it('fills every page with conversations when a workflow ran sub-agents between them', async () => {
+    store(
+      chats(450).flatMap((chat) => [
+        ...[1, 2, 3].map((n) => ({
+          id: `node-${chat.id}-${n}`,
+          parent: 'chat-0',
+          workflow: true,
+        })),
+        chat,
+      ]),
+    )
+    expect(count(await listSessions(), 'chat-')).toBe(200)
+    const second = await loadMoreSessions()
+    expect(count(second, 'chat-')).toBe(200)
+    expect(count(second, 'node-')).toBe(0)
+    expect(count(await listSessions(), 'chat-')).toBe(400)
+    expect(await loadMoreSessions()).toHaveLength(50)
+    expect(sessionListHasMore()).toBe(false)
+  })
+
+  it('does not move Load more on for a caller that shows only some rows', async () => {
+    store(chats(450))
+    await listSessions()
+    // Nine listed chats went: the first page would now end nine further on.
+    store(chats(450).slice(9))
+    await listSessions({ keepPosition: true })
+    store(chats(450))
+    expect((await loadMoreSessions())[0].session_id).toBe('chat-200')
+  })
+
+  it('keeps its place when a page fails', async () => {
+    const call = store(chats(450))
+    await listSessions()
+    call.mockRejectedValueOnce(new Error('offline'))
+    await expect(loadMoreSessions()).rejects.toThrow('offline')
+    expect(sessionListHasMore()).toBe(true)
+    expect((await loadMoreSessions())[0].session_id).toBe('chat-200')
   })
 })
 
