@@ -8,6 +8,7 @@ import {
   reviewLook,
   StateGlyph,
 } from '../list/presentation'
+import { waitsFor } from '../list/rows'
 import type { ItemAnswer, TiedItem } from '../types'
 import { useItemActions } from './item-actions'
 import { MetaRow, None, Section } from './Section'
@@ -24,9 +25,7 @@ export function mergeWords({ item }: ItemAnswer): string | null {
     case 'conflict':
       return `Conflicts with ${item.branch?.base ?? 'its base'}`
     case 'waiting':
-      return item.merge.name === 'queued' || item.merge.queue
-        ? 'Waits its turn'
-        : 'Waits for its checks'
+      return waitsFor(item)
     case 'blocked':
       return "Can't be merged yet"
     case 'unknown':
