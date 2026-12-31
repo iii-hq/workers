@@ -636,7 +636,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id.ends_with(crate::functions::stop::KILL_SESSION_JOBS)
         // It calls what an MCP client from outside names, with that worker's
         // authority: no conversation is in it.
-        || function_id.ends_with("mcp-server::handler")
+        || crate::limits::function_of("mcp-server::", function_id) == Some("handler")
         // It writes in a conversation as the person.
         || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
@@ -3443,6 +3443,7 @@ pub(crate) mod tests {
         "state::claim-namespace",
         "engine::observers::dispose",
         "mcp-server::handler",
+        "laptop::mcp-server::handler",
         "harness::child-report",
         crate::chat_key::REGISTER_ID,
         crate::chat_key::REVOKE_ID,
@@ -4005,6 +4006,18 @@ pub(crate) mod tests {
                 validate_call_target(id, &policy).is_err(),
                 "{id} must be denied"
             );
+        }
+    }
+
+    /// A person's own worker may have a name that ends like another's.
+    #[test]
+    fn a_worker_whose_name_only_ends_like_mcp_servers_is_an_ordinary_one() {
+        for id in [
+            "acme-mcp-server::handler",
+            "laptop::acme-mcp-server::handler",
+        ] {
+            assert!(!agents_never_call(id), "{id}");
+            assert_eq!(validate_call_target(id, &policy_allowing(&["*"])), Ok(()));
         }
     }
 

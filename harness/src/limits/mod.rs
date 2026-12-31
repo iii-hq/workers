@@ -127,7 +127,7 @@ fn allowed_here(each: bool, always: &[String], function_id: &str, namespace: &st
 
 /// The function of `family` (`state::`) that `function_id` is, on whichever
 /// machine.
-fn function_of<'a>(family: &str, function_id: &'a str) -> Option<&'a str> {
+pub(crate) fn function_of<'a>(family: &str, function_id: &'a str) -> Option<&'a str> {
     let (machine, function) = function_id.rsplit_once(family)?;
     (machine.is_empty() || machine.ends_with("::")).then_some(function)
 }
