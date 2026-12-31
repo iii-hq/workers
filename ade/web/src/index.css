@@ -1571,6 +1571,25 @@
   }
 }
 
+/* The text of a row one can choose, and of the chosen one: a style's
+   `--row-ink` or `--selected-ink`, else the colour named after it
+   (`ink-row-muted-foreground`), else whatever the row inherits. */
+@utility ink-row {
+  color: var(--row-ink, inherit);
+}
+
+@utility ink-row-* {
+  color: var(--row-ink, --value(--color-*));
+}
+
+@utility ink-selected {
+  color: var(--selected-ink, inherit);
+}
+
+@utility ink-selected-* {
+  color: var(--selected-ink, --value(--color-*));
+}
+
 @utility pulse-dot {
   animation: pulse-dot 1.6s ease-out infinite;
 }

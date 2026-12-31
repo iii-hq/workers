@@ -133,7 +133,8 @@ A row's height is a token apart from the controls in it: `row-sm` 28 px (menus, 
 32 (navigation, the console's `Select`), `row-lg` 36 (lists, `ShadcnSelect`, Settings' navigation),
 `row-xl` 48 (settings rows; the Settings page is half as tall again), as `h-row-md` or
 `var(--spacing-row-md)`. Its padding follows. Rows on a phone and rows of two lines keep their own. `--spacing-row-gap` is the space
-between two rows of a list, `--spacing-group-gap` the one between two groups.
+between two rows of a list, `--spacing-group-gap` the one between two groups (in a
+menu above and below the line).
 
 The chosen one is marked by more than its fill:
 

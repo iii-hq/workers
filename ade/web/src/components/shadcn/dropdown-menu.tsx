@@ -119,7 +119,7 @@ function DropdownMenuItem({
       data-inset={inset}
       data-variant={variant}
       className={cn(
-        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-sm px-1.5 py-[calc((var(--spacing-row-sm)-1.25rem)/2)] text-sm text-[color:var(--row-ink,inherit)] outline-hidden select-none focus:bg-surface-hover focus:text-foreground not-data-[variant=destructive]:focus:**:text-foreground data-inset:pl-7 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive",
+        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-sm px-1.5 py-[calc((var(--spacing-row-sm)-1.25rem)/2)] text-sm ink-row outline-hidden select-none focus:bg-surface-hover focus:text-foreground not-data-[variant=destructive]:focus:**:text-foreground data-inset:pl-7 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive",
         className,
       )}
       {...props}
@@ -145,7 +145,7 @@ function DropdownMenuSubTrigger({
       {...part('menu.submenu-trigger')}
       data-inset={inset}
       className={cn(
-        "flex cursor-default items-center gap-1.5 rounded-sm px-1.5 py-[calc((var(--spacing-row-sm)-1.25rem)/2)] text-sm text-[color:var(--row-ink,inherit)] outline-hidden select-none focus:bg-surface-hover focus:text-foreground not-data-[variant=destructive]:focus:**:text-foreground data-inset:pl-7 data-popup-open:bg-surface-selected data-popup-open:text-foreground data-open:bg-surface-selected data-open:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "flex cursor-default items-center gap-1.5 rounded-sm px-1.5 py-[calc((var(--spacing-row-sm)-1.25rem)/2)] text-sm ink-row outline-hidden select-none focus:bg-surface-hover focus:text-foreground not-data-[variant=destructive]:focus:**:text-foreground data-inset:pl-7 data-popup-open:bg-surface-selected data-popup-open:text-foreground data-open:bg-surface-selected data-open:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}
@@ -200,7 +200,7 @@ function DropdownMenuCheckboxItem({
       {...part('menu.checkbox-item')}
       data-inset={inset}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-sm py-[calc((var(--spacing-row-sm)-1.25rem)/2)] pr-8 pl-1.5 text-sm text-[color:var(--row-ink,inherit)] data-checked:text-[color:var(--selected-ink,inherit)] data-checked:[font-weight:var(--selected-weight,inherit)] outline-hidden select-none focus:bg-surface-hover focus:text-foreground focus:**:text-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-1.5 rounded-sm py-[calc((var(--spacing-row-sm)-1.25rem)/2)] pr-8 pl-1.5 text-sm ink-row data-checked:ink-selected data-checked:[font-weight:var(--selected-weight,inherit)] outline-hidden select-none focus:bg-surface-hover focus:text-foreground focus:**:text-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       checked={checked}
@@ -243,7 +243,7 @@ function DropdownMenuRadioItem({
       {...part('menu.radio-item')}
       data-inset={inset}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-sm py-[calc((var(--spacing-row-sm)-1.25rem)/2)] pr-8 pl-1.5 text-sm text-[color:var(--row-ink,inherit)] data-checked:text-[color:var(--selected-ink,inherit)] data-checked:[font-weight:var(--selected-weight,inherit)] outline-hidden select-none focus:bg-surface-hover focus:text-foreground focus:**:text-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-1.5 rounded-sm py-[calc((var(--spacing-row-sm)-1.25rem)/2)] pr-8 pl-1.5 text-sm ink-row data-checked:ink-selected data-checked:[font-weight:var(--selected-weight,inherit)] outline-hidden select-none focus:bg-surface-hover focus:text-foreground focus:**:text-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}

@@ -29,7 +29,15 @@ const merge = createCn({
       radius: ['field', 'composer'],
       text: ['meta', 'body'],
     },
-    classGroups: { 'font-size': [{ text: ['meta', 'body'] }] },
+    classGroups: {
+      'font-size': [{ text: ['meta', 'body'] }],
+      'text-color': [
+        {
+          'ink-row': ['', 'muted-foreground'],
+          'ink-selected': ['', 'foreground', 'sidebar-accent-foreground'],
+        },
+      ],
+    },
   },
 })
 

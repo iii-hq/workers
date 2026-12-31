@@ -620,8 +620,8 @@ function SelectItem({
         // `pr-8` keeps long labels clear of it (8px inset + 16px check + gap).
         'relative flex min-h-12 cursor-pointer select-none items-center rounded-md py-2 pr-8 pl-2 outline-none sm:min-h-0 sm:py-[calc((var(--spacing-row-md)-1.25rem)/2)]',
         'data-highlighted:bg-surface-hover data-highlighted:text-foreground',
-        'text-[color:var(--row-ink,inherit)]',
-        'data-selected:[font-weight:var(--selected-weight,inherit)] data-selected:text-[color:var(--selected-ink,var(--foreground))]',
+        'ink-row',
+        'data-selected:[font-weight:var(--selected-weight,inherit)] data-selected:ink-selected-foreground',
         'data-disabled:pointer-events-none data-disabled:opacity-40',
       )}
     >
