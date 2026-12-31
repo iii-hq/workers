@@ -8,7 +8,7 @@ import { batch, createSignal, createStore, iii, reconcile, unwrap } from '@iii-d
 import { isBlank, tabTitle } from './address'
 import { browser, EVENT, listen, type Recording } from './api'
 import { readable } from './format'
-import { type OpenTab, selected, since } from './state'
+import { draft, type OpenTab, selected, since } from './state'
 
 /** What didn't work of a recording, until it is put aside. */
 export interface Fault {
@@ -247,7 +247,8 @@ export async function stopRecording(id: string, quiet = false): Promise<void> {
 /** It is there to be seen: where the person still is, else when they say so. */
 function done(rec: Recording, here: string | null): void {
   if (!iii.env.visible) return
-  if (selected() === here) void show(rec.id)
+  // A new tab's screen over it is somewhere else: they are writing there.
+  if (selected() === here && !draft()) void show(rec.id)
   else offer('The recording is ready', rec.id)
 }
 

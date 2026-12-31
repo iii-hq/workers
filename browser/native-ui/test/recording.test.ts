@@ -441,6 +441,20 @@ describe('a recording that ends without a press', () => {
     expect(exists(host, 'recording')).toBe(false)
     expect(host.toasts.at(-1)?.text).toBe('The recording is ready')
   })
+
+  it('nor does it take the place of a new tab’s screen, where something is typed', async () => {
+    const { host, fake } = await opened({ env: { windowClass: 'wide' }, ui: { toast: () => false } })
+    await record(host)
+    fake.hold('browser::recording::stop')
+    await host.press('recorder-stop')
+    await host.press('new-tab')
+    await host.type('new-tab-field', 'oak shelf')
+    await fake.release('browser::recording::stop')
+    await host.settle()
+    expect(exists(host, 'recording')).toBe(false)
+    expect(props(host, 'new-tab-field').value).toBe('oak shelf')
+    expect(host.toasts.at(-1)?.text).toBe('The recording is ready')
+  })
 })
 
 describe('a recording that doesn’t come to be', () => {
@@ -458,6 +472,24 @@ describe('a recording that doesn’t come to be', () => {
     await host.press('record-ask')
     expect(host.chats.at(-1)).toMatchObject({ session: 'c1', text: expect.stringContaining('Install ffmpeg') })
     expect(exists(host, 'record-error')).toBe(false)
+  })
+
+  it('what is wrong by the time the Chat opens stays in view', async () => {
+    let answer: (opened: boolean) => void = () => {}
+    const ui = { chat: () => new Promise<boolean>((resolve) => (answer = resolve)) }
+    const { host, fake } = await opened({ tab: { conversation: TALK }, ui })
+    fake.ffmpeg = false
+    await record(host)
+    await host.press('record-ask')
+    await host.press('load-dismiss')
+    fake.ffmpeg = true
+    fake.overrides['browser::recording::start'] = () =>
+      Promise.reject(new HostError('invocation_failed', 'No room left'))
+    await record(host)
+    expect(words(host, 'line-sub')).toBe('No room left')
+    answer(true)
+    await host.settle()
+    expect(words(host, 'line-sub')).toBe('No room left')
   })
 
   it('another reason is said in the worker’s words, and can be put aside or tried again', async () => {
@@ -718,6 +750,22 @@ describe('a recording', () => {
     await host.itemPress('recordings-list', 'r1')
     expect(callsOf(host, 'browser::steps::read')).toHaveLength(read)
     expect(props(host, 'recording-video').marks ?? []).toEqual([])
+  })
+
+  it('of two readings of those steps the later one is so', async () => {
+    const fake = new FakeBrowser([LAMP])
+    fake.recordings = [film({ recording_id: 'r1', session_id: 's1', started_ms: 1000, ended_ms: 9000 })]
+    const { host } = await start({ fake })
+    await host.press('recordings')
+    fake.hold('browser::steps::read')
+    await host.itemPress('recordings-list', 'r1')
+    await fake.tell('r1', 'saved')
+    const [first, last] = fake.waiting('browser::steps::read')
+    last.resolve({ steps: [{ id: 2, rev: 1, text: 'Step 2', began: 2000, ended: 2000, ok: true }] })
+    await host.settle()
+    first.resolve({ steps: [] })
+    await host.settle()
+    expect(props(host, 'recording-video').marks).toEqual([{ at: 1, label: 'Step 2' }])
   })
 
   it('is shown to whose agent made it, though its tab is gone', async () => {

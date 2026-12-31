@@ -34,7 +34,7 @@ import { asking, talkOf, tell, wordsFor } from '../chat'
 import { day, long, readable, size } from '../format'
 import { fileOf, keep, madeIn, momentsOf, SHARE_MOST, toShow } from '../keep'
 import { byWhom, filmOf, isYours, nameOf, readRecordings, recordings, stopRecording, whoOf } from '../recordings'
-import { desk, sessionOf, since } from '../state'
+import { desk, inOrder, sessionOf, since } from '../state'
 import { When } from './dock'
 import { Clock } from './recorder'
 
@@ -64,6 +64,7 @@ export function RecordingPage(props: { params: JsonObject }) {
     here = false
   })
   let asked = 0
+  const stepReads = inOrder()
 
   const load = async () => {
     const ask = ++asked
@@ -98,7 +99,11 @@ export function RecordingPage(props: { params: JsonObject }) {
   createEffect(() => {
     const r = rec()
     if (!r || r.state === 'recording' || r.moments || !untrack(() => sessionOf(r.tab))) return
-    browser.steps(r.tab).then(setSteps, () => {})
+    const isNew = stepReads()
+    browser.steps(r.tab).then(
+      (read) => isNew() && setSteps(read),
+      () => {},
+    )
   })
   const moments = createMemo(() => {
     const r = rec()

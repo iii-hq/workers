@@ -270,7 +270,11 @@ export function TabPage(props: TabPageProps) {
               tag: 'record-ask',
               text: askWords(tab.id, 'install it'),
               loading: asking(),
-              press: () => void run(tab, async () => (await ask(tab.id, INSTALL)) && dismissFault(tab.id)),
+              press: () =>
+                void run(tab, async () => {
+                  // Something else may be wrong by the time the Chat is there.
+                  if ((await ask(tab.id, INSTALL)) && faultOf(tab.id)?.of === 'ffmpeg') dismissFault(tab.id)
+                }),
             },
             wide: true,
             dismiss: () => dismissFault(tab.id),
