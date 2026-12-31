@@ -309,7 +309,10 @@ it('settles several and opens them again, but none that waits', async () => {
   await click(entry(await menu('a'), 'Settle (1)'))
   expect(settle.settle).toHaveBeenCalledExactlyOnceWith(
     ['a'],
-    expect.objectContaining({ order: ['a', 'b', 'c', 'd', 'e'] }),
+    expect.objectContaining({
+      order: ['a', 'b', 'c', 'd', 'e'],
+      group: true,
+    }),
   )
   expect(selected()).toBe('')
   await press('c', { shiftKey: true })
