@@ -83,6 +83,8 @@ export interface Linked {
   thread: string | null
   person: PersonRef | null
   at: number | null
+  /** `at` in words, where a `zone` was given. */
+  when: string | null
 }
 
 /** What `message::forward` answers. */
@@ -311,6 +313,14 @@ export interface Invite {
 
 /** What a moment is for: each has its usual ones. */
 export type Purpose = 'send' | 'remind' | 'pause' | 'status'
+
+/** One day where the person is, up to the first moment of the next. */
+export interface Day {
+  from: number
+  to: number
+  /** `Today`, `Thursday 14 January`. */
+  label: string
+}
 
 export interface Moment {
   at: number

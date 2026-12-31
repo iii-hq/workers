@@ -13,8 +13,10 @@ use super::{MessageInput, add, by_agent, conversation, the_message, yes};
 use crate::chat::{self, Chat};
 use crate::forward;
 use crate::links::Linked;
+use crate::now_ms;
 use crate::session::{Session, new_id};
 use crate::view::{self, MessageView};
+use crate::when::Clock;
 
 /// To how many conversations a message is passed on at a time.
 const PLACES: usize = 5;
@@ -42,7 +44,7 @@ struct Pins {
     messages: Vec<MessageView>,
 }
 
-/// One of the two.
+/// `message` or `conversation`.
 #[derive(Debug, Deserialize, JsonSchema)]
 struct LinkInput {
     /// A message, by its id.
@@ -51,6 +53,12 @@ struct LinkInput {
     /// A conversation: its id, `#channel` or `@person`.
     #[serde(default)]
     conversation: Option<String>,
+    /// Such as `America/Sao_Paulo`: to be told when it was written as one reads it there.
+    #[serde(default)]
+    zone: Option<String>,
+    /// Times are written as 9:00 AM.
+    #[serde(default)]
+    hour12: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -195,16 +203,22 @@ pub(super) fn register(chat: &Arc<Chat>) {
         "The link to a message or a conversation, and what it leads to. It has ids in it and no words, and opens only for who can read the conversation.",
         async |chat: Arc<Chat>, input: LinkInput| -> Res<Linked> {
             let session = chat.session()?;
-            match (&input.message, &input.conversation) {
-                (Some(message), _) => session.core().link_to_message(message),
+            let mut to = match (&input.message, &input.conversation) {
+                (Some(message), _) => session.core().link_to_message(message)?,
                 (None, Some(reference)) => {
                     let id = conversation(&session, reference, false).await?;
-                    session.core().link_to_conversation(&id)
+                    session.core().link_to_conversation(&id)?
                 }
-                (None, None) => Err(ChatError::invalid(
-                    "Say which `message`, or `conversation`.",
-                )),
+                (None, None) => {
+                    return Err(ChatError::invalid(
+                        "Say which `message`, or `conversation`.",
+                    ));
+                }
+            };
+            if let (Some(zone), Some(at)) = (&input.zone, to.at) {
+                to.when = Some(Clock::new(now_ms(), zone, input.hour12)?.brief(at));
             }
+            Ok(to)
         },
     );
     add(

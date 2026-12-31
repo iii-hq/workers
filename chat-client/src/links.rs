@@ -30,6 +30,8 @@ pub struct Linked {
     /// Who wrote it.
     pub person: Option<PersonRef>,
     pub at: Option<i64>,
+    /// The same in words, "9:41" or "yesterday at 9:41", where a `zone` was given.
+    pub when: Option<String>,
 }
 
 /// The page of the ADE with something to open. The pages read it (ui/src/links.ts).
@@ -59,6 +61,7 @@ impl Core {
             thread: None,
             person: None,
             at: None,
+            when: None,
         })
     }
 
