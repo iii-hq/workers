@@ -10,6 +10,7 @@ const engine = {
   calls: [] as string[],
   fail: false,
   volumes: [] as { mount: string; used: number; available: number }[],
+  memory: { total: 64e9, used: 48e9 },
   /** The targets that observe `system::on-sample`. */
   targets: [] as string[],
   handlers: new Map<string, (payload: unknown) => void>(),
@@ -21,7 +22,7 @@ const iii = {
     if (engine.fail) throw new Error('away')
     return {
       cpu: { usage: 34, threads: 16 },
-      memory: { total: 64e9, used: 48e9 },
+      memory: engine.memory,
       volumes: engine.volumes,
     }
   },
@@ -58,9 +59,12 @@ async function render({ active = true, panels = 1 } = {}) {
   await settle()
 }
 const text = () => view.textContent ?? ''
-const sample = (values: Record<string, number>, volumes?: typeof engine.volumes) =>
+const sample = (
+  values: Record<string, number>,
+  rest: { volumes?: typeof engine.volumes; interval_ms?: number } = {},
+) =>
   act(async () => {
-    for (const target of engine.targets) engine.handlers.get(target)?.({ at: 1, values, volumes })
+    for (const target of engine.targets) engine.handlers.get(target)?.({ at: 1, values, ...rest })
   })
 const setTab = (state: 'visible' | 'hidden') =>
   act(async () => {
@@ -72,6 +76,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   engine.calls = []
   engine.fail = false
+  engine.memory = { total: 64e9, used: 48e9 }
   engine.volumes = [
     { mount: '/', used: 700e9, available: 200e9 },
     { mount: '/data', used: 1e12, available: 1e12 },
@@ -128,7 +133,7 @@ describe('Machine in the side panel', () => {
     expect(text()).toContain('Disk200 GB left')
     for (let i = 0; i < 20; i += 1) {
       await later(5_000)
-      await sample({ cpu: 34 }, [{ mount: '/', used: 899.1e9, available: 0.9e9 }])
+      await sample({ cpu: 34 }, { volumes: [{ mount: '/', used: 899.1e9, available: 0.9e9 }] })
     }
     expect(text()).toContain('Disk900 MB left')
     expect(text()).not.toContain('Show 1 more')
@@ -168,14 +173,43 @@ describe('Machine in the side panel', () => {
 
   it('keeps its figures between samples that are a minute apart', async () => {
     vi.useFakeTimers()
+    const later = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms))
     await render()
-    for (let i = 0; i < 2; i += 1) {
-      await act(async () => vi.advanceTimersByTimeAsync(60_000))
-      await sample({ cpu: 34 })
-      await settle()
-    }
-    await act(async () => vi.advanceTimersByTimeAsync(60_000))
+    // A new observer gets the latest sample at once.
+    await sample({ cpu: 34 }, { interval_ms: 60_000 })
+    await later(59_000)
     expect(text()).toContain('Processor34%')
+    await later(1_000)
+    await sample({ cpu: 35 }, { interval_ms: 60_000 })
+    await later(119_000)
+    expect(text()).toContain('Processor35%')
+    await later(2_000)
+    expect(text()).toBe('No figures right now')
+  })
+
+  it('asks for the memory again once a sample could read it', async () => {
+    vi.useFakeTimers()
+    const later = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms))
+    engine.memory = { total: 0, used: 0 }
+    await render()
+    expect(text()).not.toContain('Memory')
+    engine.memory = { total: 64e9, used: 48e9 }
+    await later(4_000)
+    await sample({ cpu: 34 })
+    expect(engine.calls).toHaveLength(1)
+    // A read that fails takes nothing away.
+    engine.fail = true
+    await later(4_000)
+    await sample({ cpu: 34, ram: 75 })
+    await settle()
+    expect(engine.calls).toHaveLength(2)
+    expect(text()).toContain('Processor34%')
+    engine.fail = false
+    await later(4_000)
+    await sample({ cpu: 34, ram: 75 })
+    await settle()
+    expect(engine.calls).toHaveLength(3)
+    expect(text()).toContain('Memory48 GB of 64 GB')
   })
 
   it('takes a sample every few seconds, not every one', async () => {

@@ -263,6 +263,7 @@ impl State {
             at: self.at,
             values,
             volumes: self.volumes_now(),
+            interval_ms: self.config.observed_interval_ms,
         }
     }
 

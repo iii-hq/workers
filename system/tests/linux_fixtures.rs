@@ -379,6 +379,7 @@ fn an_arm_board_reads_cpu_thermal_and_its_sd_card() {
     assert!(mounts.contains(&"/"));
     // A sample carries them too, in bytes.
     assert_eq!(state.event().volumes, s.volumes);
+    assert_eq!(state.event().interval_ms, 1_000);
     assert!(s.gpus.is_empty());
 }
 

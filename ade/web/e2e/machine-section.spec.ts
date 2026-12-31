@@ -33,6 +33,7 @@ test('Machine is off until ticked, follows the worker, and goes with it', async 
     ['--config', config, '--url', stack.ready.engine_url],
     { cwd: home, stdio: 'inherit' },
   )
+  let filler: ChildProcess | undefined
   try {
     const ended = stack.waitForTurnCompleted()
     await stack.send()
@@ -53,15 +54,25 @@ test('Machine is off until ticked, follows the worker, and goes with it', async 
     await expect(machine).toContainText(/Processor\d+%/)
     await expect(machine).toContainText(/Memory[\d.]+ .B of [\d.]+ .B/)
     await expect(machine).toContainText(/[\d.]+ .B left/)
-    // The samples reach it.
-    const before = await machine.textContent()
+    // The samples reach it: 3 GB more in use is a change no rounding hides.
+    const memoryUsed = async () => {
+      const text = (await machine.textContent()) ?? ''
+      return Number(/Memory([\d.]+) GB of/.exec(text)?.[1])
+    }
+    const before = await memoryUsed()
+    expect(before).toBeGreaterThan(0)
+    filler = spawn(process.execPath, [
+      '-e',
+      'globalThis.held = Buffer.alloc(3e9, 1); setInterval(() => {}, 1000)',
+    ])
     await expect
-      .poll(() => machine.textContent(), { timeout: 15_000 })
-      .not.toBe(before)
+      .poll(memoryUsed, { timeout: 30_000 })
+      .toBeGreaterThan(before + 1)
 
     await stop(worker)
     await expect(machine).toHaveCount(0)
   } finally {
+    if (filler) await stop(filler)
     await stop(worker)
     await rm(home, { recursive: true, force: true })
   }

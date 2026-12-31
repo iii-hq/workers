@@ -91,6 +91,10 @@ pub struct SampleEvent {
     /// large disk its last digit is more than the little that is left.
     #[serde(default)]
     pub volumes: Vec<Volume>,
+    /// The time between samples while observed, ms (`observed_interval_ms`):
+    /// an observer that hears nothing for much longer has old figures.
+    #[serde(default)]
+    pub interval_ms: u64,
 }
 
 /// A device list for a picker: the `param.from` contract.

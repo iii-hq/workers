@@ -49,6 +49,16 @@ function volumesOf(value: unknown): MachineVolume[] | null {
   })
 }
 
+/** The time between samples, ms, as a sample of `system::on-sample` says it. */
+export function intervalOf(event: unknown): number {
+  return (isObject(event) && number(event.interval_ms)) || 0
+}
+
+/** Whether the worker could read the memory for this sample. */
+export function hasMemory(event: unknown): boolean {
+  return isObject(event) && isObject(event.values) && number(event.values.ram) !== null
+}
+
 /** `load` with a sample's figures; what the sample leaves out stays. */
 export function withSample(load: MachineLoad, event: unknown): MachineLoad {
   const values = isObject(event) && isObject(event.values) ? event.values : {}
