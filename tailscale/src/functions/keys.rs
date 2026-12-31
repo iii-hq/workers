@@ -205,7 +205,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
 
 /// The input, without quoting it back: serde's own message repeats a value or a
 /// field it cannot use, and an error's text goes into the call's trace.
-fn parse<T: DeserializeOwned>(mut input: Value) -> Result<T, String> {
+pub(crate) fn parse<T: DeserializeOwned>(mut input: Value) -> Result<T, String> {
     // Names with a leading `_` are the engine's, such as `_caller_worker_id`, which it adds
     // to a call. Every other unknown field is refused.
     if let Some(fields) = input.as_object_mut() {
@@ -221,7 +221,7 @@ fn parse<T: DeserializeOwned>(mut input: Value) -> Result<T, String> {
     })
 }
 
-fn schema<T: JsonSchema>() -> Value {
+pub(crate) fn schema<T: JsonSchema>() -> Value {
     serde_json::to_value(schema_of::<T>()).expect("schema serializes")
 }
 

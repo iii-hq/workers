@@ -233,16 +233,19 @@ pub(super) fn unlocked(
 
 pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, String> {
     // Whoever asks for a confined route here must not get an open one without a word.
-    if let Some(other) = input.others.keys().find(|name| !name.starts_with('_')) {
-        return Err(format!(
-            "invalid_request: `{other}` is not a field of this function (`confined`, `ports` and `locked` are set in the worker's settings); nothing was changed"
-        ));
+    // What it wrote is not repeated, here and below: it may be a key in the wrong place.
+    if input.others.keys().any(|name| !name.starts_with('_')) {
+        return Err(
+            "invalid_request: a field is not one of this function's (`confined`, `ports` and `locked` are set in the worker's settings); nothing was changed"
+                .to_string(),
+        );
     }
     let name = input.route.trim().to_string();
     if !valid_route_name(&name) {
-        return Err(format!(
-            "invalid_request: `{name}` is not a route name (lowercase letters, digits and `-`, starting with a letter, 32 at most)"
-        ));
+        return Err(
+            "invalid_request: `route` is not a route name (lowercase letters, digits and `-`, starting with a letter, 32 at most)"
+                .to_string(),
+        );
     }
     let _saving = egress.saving.lock().await;
     let mut settings = current(egress).await?;

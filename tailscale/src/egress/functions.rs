@@ -14,7 +14,7 @@ use super::routes::{
     self, ListInput, ListOutput, RemoveInput, RemoveOutput, RouteSummary, SetInput,
 };
 use super::{Egress, Emit, RouteState, decide};
-use crate::functions::{FunctionSpec, spec};
+use crate::functions::{FunctionSpec, keys, spec};
 
 pub const STATUS_ID: &str = "tailscale::egress::status";
 pub const VERIFY_ID: &str = "tailscale::egress::verify";
@@ -209,11 +209,19 @@ pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {
     let shared = egress.clone();
     iii.register_function(
         routes::SET_ID,
-        RegisterFunction::new_async(move |input: SetInput| {
+        // As with `keys::*`: a key pasted in place of its secret's name is in no error, and
+        // nobody may observe the function, since an observer would get a copy.
+        RegisterFunction::new_async(move |input: serde_json::Value| {
             let egress = shared.clone();
-            async move { routes::set(&egress, input).await.map_err(Error::Handler) }
+            async move {
+                let input = keys::parse::<SetInput>(input).map_err(Error::Handler)?;
+                routes::set(&egress, input).await.map_err(Error::Handler)
+            }
         })
-        .description(routes::SET_DESC),
+        .description(routes::SET_DESC)
+        .request_format(keys::schema::<SetInput>())
+        .response_format(keys::schema::<RouteSummary>())
+        .observable(false),
     );
     let shared = egress.clone();
     iii.register_function(
