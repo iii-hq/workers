@@ -1247,7 +1247,9 @@ async fn handle(
     // can gate its own completions but never anyone else's.
     if req.function_id == crate::hooks::ON_POST_TURN_FN {
         let functions = caller.and_then(|caller| caller.functions);
-        return observe_post_turn(deps, req, session_id, policy, functions).await;
+        // Boxed: every observe would hold this path in its future, and a debug
+        // build's default thread stack has no room for both.
+        return Box::pin(observe_post_turn(deps, req, session_id, policy, functions)).await;
     }
     reject_forbidden_source(&req.function_id)?;
     reject_own_end(&req, session_id)?;

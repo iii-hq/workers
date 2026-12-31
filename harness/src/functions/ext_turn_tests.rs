@@ -80,8 +80,9 @@ pub(crate) struct Data {
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
-    /// What the approval gate says of a function: `allow` unless it is listed;
-    /// `"down"`, it does not answer. Unset, there is no gate.
+    /// Where `verdict` is unset, what the approval gate says of a function:
+    /// `allow` unless it is listed; `"down"`, it does not answer. Both unset,
+    /// there is no gate.
     pub(crate) gate: Option<BTreeMap<String, &'static str>>,
     /// The connected workers `engine::workers::info` knows, by name: the
     /// connection's id and the functions it registered.
@@ -300,6 +301,9 @@ impl Data {
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
             })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
+            "approval::evaluate" if !self.verdict.is_null() => {
+                Ok(json!({"verdict": self.verdict, "reason": "a rule"}))
+            }
             "approval::evaluate" => {
                 let gate = self.gate.as_ref().ok_or("function_not_found")?;
                 let function = p["function_id"].as_str().unwrap_or_default();
@@ -311,9 +315,6 @@ impl Data {
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
             | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),
-            "approval::evaluate" if !self.verdict.is_null() => {
-                Ok(json!({"verdict": self.verdict, "reason": "a rule"}))
-            }
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
