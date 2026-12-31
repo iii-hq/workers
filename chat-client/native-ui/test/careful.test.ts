@@ -67,19 +67,21 @@ describe('a second press while the first is on its way does nothing', () => {
     const leaving = slow()
     const { host, did } = await open(
       w,
-      { confirm: () => true, actionMenu: pick('Leave', 'More…') },
+      { confirm: () => true, actionMenu: pick('Leave') },
       { 'conversation::leave': leaving.answer },
     )
     await into(host)
     await host.itemPress('messages', 'c', 'menu')
     await host.tick(20)
-    await press(host, 'more-delete').catch(() => {})
+    await twice(() => press(host, 'menu-delete'))
+    expect(did('message::delete')).toHaveLength(1)
     await host.mount('details', { conversation: 'secret' })
     await host.tick(20)
     await twice(() => host.press('do-leave'))
     leaving.go()
     await host.tick(20)
-    expect(host.dialogs).toHaveLength(1)
+    // One question for each.
+    expect(host.dialogs).toHaveLength(2)
     expect(did('conversation::leave')).toHaveLength(1)
   })
 })
@@ -252,12 +254,12 @@ describe('a half-done edit', () => {
   const editing = async (discard: boolean) => {
     const w = world()
     w.messages = [message('c', 1, 'as it was', { person: ana, mine: true })]
-    const opened = await open(w, { confirm: () => discard, actionMenu: pick('More…') })
+    const opened = await open(w, { confirm: () => discard })
     const { host } = opened
     await into(host)
     await host.itemPress('messages', 'c', 'menu')
     await host.tick(20)
-    await press(host, 'more-edit')
+    await press(host, 'menu-edit')
     return opened
   }
 
@@ -377,15 +379,15 @@ describe('small words', () => {
   test('marked unread is said, and so is that copies stay', async () => {
     const w = world()
     w.messages = [message('b', 1, 'theirs'), message('c', 2, 'mine', { person: ana, mine: true })]
-    const { host } = await open(w, { actionMenu: pick('More…', 'More…') })
+    const { host } = await open(w)
     await into(host)
     await host.itemPress('messages', 'b', 'menu')
     await host.tick(20)
-    await press(host, 'more-unread')
+    await press(host, 'menu-unread')
     expect(host.toasts.at(-1)?.text).toBe('Marked unread')
     await host.itemPress('messages', 'c', 'menu')
     await host.tick(20)
-    await press(host, 'more-delete')
+    await press(host, 'menu-delete')
     expect((host.dialogs[0] as { message: string }).message).toContain('Copies that somebody forwarded stay')
   })
 
@@ -409,11 +411,11 @@ describe('small words', () => {
   test('the sheet of a reminder has the words, not their marks', async () => {
     const w = world()
     w.messages = [message('b', 1, 'run **`make`** now', { person: bia })]
-    const { host } = await open(w, { actionMenu: pick('More…') })
+    const { host } = await open(w)
     await into(host)
     await host.itemPress('messages', 'b', 'menu')
     await host.tick(20)
-    await press(host, 'more-remind')
+    await press(host, 'menu-remind')
     expect(host.findAll({ type: 'Text' }).map((t) => t.props?.text)).toContain('Bia Ramos: run make now')
   })
 })

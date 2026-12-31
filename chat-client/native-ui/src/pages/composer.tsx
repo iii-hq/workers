@@ -11,7 +11,6 @@ import {
   For,
   Icon,
   IconButton,
-  Image,
   Index,
   iii,
   type NodeRef,
@@ -24,76 +23,33 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
-import { beginsCommand, commandLine, readCommand } from '../../../ui/src/commands'
-import { asksBefore, type Choice, choicesFor, peopleWords, wordAt } from '../../../ui/src/complete'
+import { beginsCommand, commandLine, readCommand, saidIn } from '../../../ui/src/commands'
+import { asksBefore, type Choice, choicesFor, wordAt } from '../../../ui/src/complete'
 import { withEmoji } from '../../../ui/src/emoji'
 import type { Mark } from '../../../ui/src/format'
 import { goesOut, NEEDS_A_MACHINE, waitsIn } from '../../../ui/src/later'
 import { plain } from '../../../ui/src/plain'
 import type { Command, Conversation, Message, Ran } from '../api'
 import { act, call, say, silent } from '../api'
-import { type Attached, allThere, attach, canAttach, filesIn, takeFiles, takeOut } from '../attached'
+import { allThere, attach, canAttach, filesIn, takeFiles, takeOut } from '../attached'
 import { leave } from '../conversation-actions'
 import { askEmoji, known } from '../emoji'
 import { EmojiSheet } from '../emoji-sheet'
+import { Going, Offer, Tray } from '../field'
 import { askLeft, discards } from '../half-done'
 import { closed, goesOn, isOn, lastWord, MARKS, withLink, withMark } from '../marks'
 import { used } from '../own'
 import { Paused } from '../paused'
 import { quoted, setQuoted } from '../quote'
-import { fileIcon, size } from '../rows'
-import { conversation, conversations, people, setOpen, status } from '../state'
+import { conversation, conversations, me, people, setOpen, status } from '../state'
 import { pickTime, place, WhenChips } from '../when'
 import { commandsOf, drafts, emoji, scheduled, textIn, write } from '../writing'
 
 /** The buttons under the words: five and the one that sends fit a small phone, each wide enough for a thumb. */
 const TOOL = 42
 
-/** What a chip says: the field is narrow, so only what tells one from another. */
-const chip = (c: Choice) => {
-  if (c.person) return `@${c.label}`
-  if (c.tells !== undefined) return `${c.label}, ${peopleWords(c.tells)}`
-  if (c.emoji) return `${c.emoji} ${c.label.replace(/:/g, '')}`
-  return c.command ? c.label.split(' ')[0] : c.label
-}
-
-/** A file on its way into the message. */
-function Waiting(props: { of: Attached; onOut: () => void }) {
-  const how = () => {
-    const { error, file, part, size: bytes } = props.of
-    return error ?? (file ? size(bytes) : `${Math.round(part * 100)}%`)
-  }
-  return (
-    <Card testTag={`attached-${props.of.id}`} padding={[6, 4, 6, 8]} width={220}>
-      <Row gap={8} align="center">
-        <Show
-          when={props.of.preview}
-          fallback={
-            <Icon
-              name={props.of.error ? 'circle-alert' : fileIcon(props.of)}
-              size={18}
-              tone={props.of.error ? 'danger' : 'muted'}
-            />
-          }
-        >
-          <Image src={props.of.preview ?? ''} width={36} height={36} radius={6} fit="cover" a11yLabel="Picture" />
-        </Show>
-        <Column gap={0} weight={1}>
-          <Text role="smallStrong" maxLines={1} overflow="middle" text={props.of.name} />
-          <Text testTag="how" role="small" tone={props.of.error ? 'danger' : 'faint'} maxLines={2} text={how()} />
-        </Column>
-        <IconButton
-          testTag={`take-out-${props.of.id}`}
-          icon="x"
-          label={`Take ${props.of.name} out`}
-          size={32}
-          tone="faint"
-          onPress={props.onOut}
-        />
-      </Row>
-    </Card>
-  )
-}
+/** A message has up to so many letters; the worker refuses more. */
+const MAX_TEXT = 12_000
 
 export function Composer(props: {
   conversation: Conversation
@@ -109,6 +65,8 @@ export function Composer(props: {
   /** Told when something comes or goes over the field, or the field grows. */
   onUnder: (what: string) => void
   onSent: (message: string) => void
+  /** Given what sends it, for the page's own keys. */
+  onReady: (send: () => void) => void
 }) {
   const key = props.thread ?? props.conversation.id
   const at = () => ({ conversation: props.conversation.id, ...(props.thread ? { thread: props.thread } : {}) })
@@ -217,13 +175,18 @@ export function Composer(props: {
   const over = () => {
     const now = answer()
     if (now) return now.words
-    const [first] = choices()
-    return unknown() ?? (first?.command ? `${first.label}  ${first.hint}` : '')
+    return unknown()
   }
 
   /** The marks that were begun with a button: what is left open is closed when it goes. */
   const begun = new Set<Mark>()
   const finished = () => closed(text(), begun).trim()
+  /** Of what goes out, as the worker counts it: an emoji is one letter, not two. */
+  const left = () => {
+    const goes = text().length > MAX_TEXT / 2 ? finished() : text()
+    const said = mayBeCommand() ? saidIn(goes) : goes
+    return MAX_TEXT - (said.length > MAX_TEXT / 2 ? [...said].length : said.length)
+  }
   const mark = async (which: Mark) => {
     if (which !== 'link') {
       change(withMark(text(), which))
@@ -274,14 +237,15 @@ export function Composer(props: {
 
   let asking = false
   const send = async (asText = false) => {
-    if (!ready() && !(asText && text().trim() && !busy())) return
+    if (!ready() && !(asText && text().trim() && !busy() && left() >= 0)) return
     const editing = props.editing
     if (!editing && files().length > 0) {
       // It goes by itself once they are there, with what is written by then.
       setBusy(true)
       const there = await allThere(key)
       setBusy(false)
-      if (!there) return
+      // What was written meanwhile may be too long.
+      if (!there || left() < 0) return
     }
     const words = finished()
     const both = !!props.thread && also()
@@ -371,11 +335,12 @@ export function Composer(props: {
   const files = () => (props.editing ? [] : filesIn(key))
   /** What makes the page's foot tall. The field grows with its words, nobody says when: every few letters may do it. */
   const stands = createMemo(() => {
-    const parts = [!!(props.editing || waits()), !!over(), formatting() || choices().length > 0, files().length > 0]
+    const parts = [!!props.editing, !!waits(), !!over(), formatting(), files().length > 0].map(Number)
+    const offered = choices().length
     const [letters, lines] = [text().length, text().split('\n').length]
     const isTall = letters > 50 || lines > 2
-    if (!isTall && !parts.some(Boolean)) return ''
-    return [...parts.map(Number), isTall ? `${lines} ${Math.ceil(letters / 8)}` : ''].join('')
+    if (!isTall && !offered && !parts.some(Boolean)) return ''
+    return [...parts, offered, isTall ? `${lines} ${Math.ceil(letters / 8)}` : ''].join('')
   })
   createEffect(() => {
     const what = stands()
@@ -388,7 +353,9 @@ export function Composer(props: {
     !busy() &&
     (text().trim() !== '' || !!props.editing?.forward || files().length > 0) &&
     !files().some((f) => f.error) &&
+    left() >= 0 &&
     isWhole()
+  props.onReady(() => void send())
   return (
     <Column gap={8} padding={[8, props.side]}>
       <Paused conversation={props.conversation} />
@@ -406,20 +373,15 @@ export function Composer(props: {
           <Icon name="chevron-right" size={14} tone="faint" />
         </Row>
       </Show>
-      <Show when={props.editing}>
-        <Row gap={8} align="center">
-          <Icon name="pencil" size={14} tone="muted" />
-          <Text role="small" tone="secondary" weight={1}>
-            Editing your message
-          </Text>
-          <Button testTag="cancel-edit" small kind="ghost" onPress={() => void cancel()}>
-            Cancel
-          </Button>
-        </Row>
-      </Show>
       <Show when={over()}>
         <Row gap={8} align="center">
-          <Text testTag="over" role="small" tone={answer()?.wrong ? 'warning' : 'muted'} weight={1} text={over()} />
+          <Text
+            testTag="over"
+            role="small"
+            tone={answer()?.wrong ? 'warning' : 'muted'}
+            weight={1}
+            text={over() ?? ''}
+          />
           <Show when={!answer() && unknown()}>
             <Button testTag="as-message" small onPress={() => void send(true)}>
               Send as a message
@@ -427,32 +389,23 @@ export function Composer(props: {
           </Show>
         </Row>
       </Show>
-      <Show when={formatting() && choices().length === 0}>
-        <Scroll testTag="formatting" axis="horizontal" gap={8}>
-          <For each={MARKS}>
-            {({ mark: which, label }) => (
-              <Chip
-                testTag={`mark-${which}`}
-                text={label}
-                selected={isOn(text(), which)}
-                onPress={() => void mark(which)}
-              />
-            )}
-          </For>
-        </Scroll>
-      </Show>
       <Show when={choices().length > 0}>
-        <Scroll testTag="choices" axis="horizontal" gap={8}>
-          <For each={choices()}>
-            {(c) => <Chip testTag={`choice-${c.key}`} text={chip(c)} onPress={() => choose(c)} />}
-          </For>
-        </Scroll>
+        <Offer mark={word()?.mark ?? ''} choices={choices()} onChoose={choose} />
       </Show>
-      <Card padding={[8, 10]} gap={6}>
-        <Show when={files().length > 0}>
-          <Scroll testTag="attached" axis="horizontal" gap={8}>
-            <Index each={files()}>{(f) => <Waiting of={f()} onOut={() => takeOut(key, f().id)} />}</Index>
-          </Scroll>
+      <Card padding={[10, 10, 8, 10]} gap={6}>
+        <Show when={props.conversation.kind !== 'open' && !props.editing}>
+          <Tray who={me()?.display_name ?? ''} icon="lock" rule="Encrypted end to end" />
+        </Show>
+        <Show when={props.editing}>
+          <Row gap={8} align="center">
+            <Icon name="pencil" size={14} tone="muted" />
+            <Text role="small" tone="secondary" weight={1}>
+              Editing your message
+            </Text>
+            <Button testTag="cancel-edit" small kind="ghost" onPress={() => void cancel()}>
+              Cancel
+            </Button>
+          </Row>
         </Show>
         <TextField
           testTag={props.thread ? 'reply' : 'message'}
@@ -469,6 +422,25 @@ export function Composer(props: {
           value={text()}
           onChange={(typed) => change(goesOn(text(), typed))}
         />
+        <Show when={files().length > 0}>
+          <Scroll testTag="attached" axis="horizontal" gap={8}>
+            <Index each={files()}>{(f) => <Going of={f()} onOut={() => takeOut(key, f().id)} />}</Index>
+          </Scroll>
+        </Show>
+        <Show when={formatting() && choices().length === 0}>
+          <Scroll testTag="formatting" axis="horizontal" gap={8}>
+            <For each={MARKS}>
+              {({ mark: which, label }) => (
+                <Chip
+                  testTag={`mark-${which}`}
+                  text={label}
+                  selected={isOn(text(), which)}
+                  onPress={() => void mark(which)}
+                />
+              )}
+            </For>
+          </Scroll>
+        </Show>
         <Row align="center">
           <Show when={!props.editing}>
             <IconButton
@@ -479,31 +451,42 @@ export function Composer(props: {
               size={TOOL}
               onPress={() => void attach(key, props.conversation.id)}
             />
-            <IconButton testTag="mention" icon="at-sign" label="Mention somebody" size={TOOL} onPress={mention} />
-            <IconButton testTag="add-emoji" icon="heart" label="Emoji" size={TOOL} onPress={() => setSheet('emoji')} />
-            <IconButton
-              testTag="format"
-              icon="type"
-              label="Formatting"
-              size={TOOL}
-              active={formatting()}
-              onPress={() => setFormatting((on) => !on)}
-            />
+          </Show>
+          <IconButton
+            testTag="format"
+            icon="case-sensitive"
+            label="Formatting"
+            size={TOOL}
+            active={formatting()}
+            onPress={() => setFormatting((on) => !on)}
+          />
+          <IconButton testTag="add-emoji" icon="heart" label="Emoji" size={TOOL} onPress={() => setSheet('emoji')} />
+          <IconButton testTag="mention" icon="at-sign" label="Mention somebody" size={TOOL} onPress={mention} />
+          <Text
+            testTag="left"
+            visible={left() < MAX_TEXT / 5}
+            role="small"
+            tone={left() < 0 ? 'danger' : 'muted'}
+            weight={1}
+            maxLines={1}
+            text={`${left()} left`}
+          />
+          <Spacer visible={left() >= MAX_TEXT / 5} weight={1} />
+          <Show when={!props.editing}>
             <IconButton
               testTag="wait"
-              icon="calendar-clock"
+              icon="chevron-up"
               label="Send later"
               size={TOOL}
               enabled={mayWait()}
               onPress={() => setSheet('later')}
             />
           </Show>
-          <Spacer weight={1} />
           <Button
             testTag={props.thread ? 'send-reply' : 'send'}
             small
             width={44}
-            height={36}
+            height={40}
             a11yLabel={props.editing ? 'Save' : 'Send'}
             icon={props.editing ? 'check' : 'arrow-up'}
             kind={ready() ? 'primary' : 'outline'}

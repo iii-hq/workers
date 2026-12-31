@@ -25,6 +25,7 @@ import {
   PenLine,
   Plus,
   Trash2,
+  X,
 } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Bookmark, Conversation } from './api'
@@ -205,6 +206,44 @@ export function BookmarksBar({ conversation: c }: { conversation: Conversation }
         </IconButton>
       ) : null}
     </nav>
+  )
+}
+
+/** A change that went out later and was not taken: why, and the links that were typed, until the person puts it away. */
+export function BookmarksRefused({ conversation: c }: { conversation: Conversation }) {
+  const screen = useScreen()
+  const [copied, setCopied] = useState(false)
+  const refused = c.bookmarks_refused
+  if (!refused) return null
+  const { reason, links } = refused
+  const copy = async () => {
+    if (!(await copyText(links.map((b) => b.url).join('\n'))))
+      throw new Error('This browser did not let them be copied.')
+    setCopied(true)
+  }
+  return (
+    <div className="tc-refused" role="status">
+      <p>
+        <strong>Your change to the bookmarks was not saved.</strong> {reason}
+        {links.map((b, i) => (
+          <span key={`${i} ${b.url}`} title={b.url}>
+            {b.title}
+          </span>
+        ))}
+      </p>
+      {links.length > 0 ? (
+        <Button onClick={() => void screen.act(copy)} size="sm" variant="secondary">
+          {copied ? 'Copied' : links.length > 1 ? 'Copy links' : 'Copy link'}
+        </Button>
+      ) : null}
+      <IconButton
+        label="Put away"
+        onClick={() => void screen.act(() => setBookmarks(screen, c, c.bookmarks, c.bookmarks))}
+        size="sm"
+      >
+        <X size={16} />
+      </IconButton>
+    </div>
   )
 }
 

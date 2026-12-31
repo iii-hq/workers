@@ -71,7 +71,7 @@ describe('files', () => {
     host.files.pace = 1_000
     await tap(host, 'attach')
     await host.tick(2_100)
-    expect(waiting(host)).toEqual(['40%'])
+    expect(waiting(host)).toEqual(['40% of 3.8 MB'])
     await tap(host, 'send')
     expect([did('message::send'), host.prop('send', 'enabled')]).toEqual([[], false])
     await host.type('message', 'the film')

@@ -417,6 +417,11 @@ mod tests {
         assert!(wants("new", &for_new) && !wants("other", &for_new));
     }
 
+    /// An installer that waits for `go`, so that `running` is told before the
+    /// end is there. It ends by itself when a failed test took its folder away.
+    #[cfg(unix)]
+    const HELD: &str = r#"until [ -e go ] || [ ! -d "$PWD" ]; do sleep 0.02; done"#;
+
     /// The first frame the worker sends that `wanted` takes.
     #[cfg(unix)]
     async fn sent(
@@ -452,8 +457,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
-        // It waits for `go`, so that `running` is told before the end is there.
-        let script = format!("until [ -e go ]; do sleep 0.02; done; {PUT_CLAUDE}");
+        let script = format!("{HELD}; {PUT_CLAUDE}");
         let (dir, installer) = computer(&script, Duration::from_secs(60));
         register_install(&iii, installer);
 
@@ -506,5 +510,208 @@ mod tests {
         assert_eq!(ended["data"], succeeded);
 
         iii.shutdown_async().await;
+    }
+
+    /// The same feed through a real engine, which finds the observers of each
+    /// call and carries it to them.
+    #[cfg(unix)]
+    mod through_an_engine {
+        use std::process::{Child, Command, Stdio};
+        use std::sync::Mutex;
+
+        use iii_sdk::runtime::WorkerMetadata;
+        use iii_sdk::{Capture, InitOptions, Source, register_worker};
+
+        use super::*;
+        use crate::install::tests::{PUT_CLAUDE, computer};
+
+        const WAIT: Duration = Duration::from_secs(15);
+
+        struct RealEngine {
+            child: Child,
+            url: String,
+            _dir: tempfile::TempDir,
+        }
+
+        impl RealEngine {
+            /// `III_ENGINE_BIN` with only its worker manager, on a free port of
+            /// 127.0.0.1. `None` when the variable is not set, except in CI,
+            /// where a green run must have run the test.
+            fn start() -> Option<Self> {
+                let Some(binary) = std::env::var_os("III_ENGINE_BIN") else {
+                    assert!(
+                        std::env::var("CI").as_deref() != Ok("true"),
+                        "CI=true and no iii engine: set III_ENGINE_BIN to one"
+                    );
+                    return None;
+                };
+                let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = free.local_addr().unwrap().port();
+                drop(free);
+                let dir = tempfile::tempdir().unwrap();
+                let config = dir.path().join("engine.yaml");
+                let only_workers = format!(
+                    "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
+                );
+                std::fs::write(&config, only_workers).unwrap();
+                let child = Command::new(binary)
+                    .args(["--no-update-check", "--config"])
+                    .arg(&config)
+                    .current_dir(dir.path())
+                    // It keeps files of its own there.
+                    .env("HOME", dir.path())
+                    .env("III_TELEMETRY_ENABLED", "false")
+                    .env("OTEL_ENABLED", "false")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("III_ENGINE_BIN starts");
+                Some(Self {
+                    child,
+                    url: format!("ws://127.0.0.1:{port}"),
+                    _dir: dir,
+                })
+            }
+
+            /// A worker connection named `name`, once the engine registered it.
+            async fn client(&self, name: &str) -> IIIClient {
+                let metadata = WorkerMetadata {
+                    name: name.into(),
+                    ..WorkerMetadata::default()
+                };
+                let options = InitOptions {
+                    metadata: Some(metadata),
+                    ..InitOptions::default()
+                };
+                let iii = register_worker(&self.url, options);
+                let registered = iii.wait_until_registered(Duration::from_secs(30)).await;
+                registered.expect("registered with the engine");
+                iii
+            }
+        }
+
+        impl Drop for RealEngine {
+            fn drop(&mut self) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+
+        /// An observer of on-changed, and every status it received.
+        struct Page {
+            name: &'static str,
+            received: Arc<Mutex<Vec<Value>>>,
+        }
+
+        impl Page {
+            async fn open(watcher: &IIIClient, name: &'static str) -> Self {
+                let received = Arc::new(Mutex::new(Vec::new()));
+                let target = format!("install-test::{name}");
+                let inbox = received.clone();
+                let keep = move |envelope: Value| {
+                    inbox.lock().unwrap().push(envelope["output"].clone());
+                    Ok::<_, Error>(Value::Null)
+                };
+                watcher.register_function(&target, RegisterFunction::new(keep));
+                let changes = Source::function(surface::INSTALL_ON_CHANGED_ID);
+                let observer = watcher.observe(changes.capture([Capture::Output]), &target);
+                let ready = tokio::time::timeout(WAIT, observer.ready()).await;
+                ready.expect("the observer is added").unwrap();
+                Self { name, received }
+            }
+
+            /// Waits for as many statuses as `told` has: those, and no more.
+            async fn received(&self, told: &[Value]) {
+                let all = async {
+                    while self.received.lock().unwrap().len() < told.len() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                };
+                let _ = tokio::time::timeout(WAIT, all).await;
+                assert_eq!(*self.received.lock().unwrap(), told, "page {}", self.name);
+            }
+        }
+
+        /// Long enough for a delivery that should not happen to show up.
+        async fn settle() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_new_observer_receives_the_status_alone_and_every_observer_each_change() {
+            let Some(engine) = RealEngine::start() else {
+                eprintln!("skipped: III_ENGINE_BIN is not set");
+                return;
+            };
+            let worker = engine.client("provider-claude-code").await;
+            let script = format!("{HELD}; {PUT_CLAUDE}");
+            let (dir, installer) = computer(&script, Duration::from_secs(60));
+            register_install(&worker, installer);
+
+            let watcher = engine.client("install-test").await;
+            let call = |id: &str, data: Value| watcher.call(CallRequest::new(id, data));
+            let on_changed = surface::INSTALL_ON_CHANGED_ID;
+            let listed = async {
+                let wanted = json!({ "function_id": on_changed });
+                while call("engine::functions::info", wanted.clone())
+                    .await
+                    .is_err()
+                {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            };
+            let listed = tokio::time::timeout(WAIT, listed).await;
+            listed.expect("the engine lists on-changed");
+            let idle = json!({
+                "state": "idle", "started_at_ms": null, "path": null,
+                "version": null, "error": null, "log": [],
+            });
+            // Private: a status can only come from this worker.
+            let forged = call(on_changed, idle.clone()).await;
+            assert!(
+                matches!(&forged, Err(Error::Remote { code, .. }) if code == "FORBIDDEN"),
+                "{forged:?}"
+            );
+
+            // What A and B are told, from the first status to the last.
+            let mut told = vec![idle];
+            let a = Page::open(&watcher, "A").await;
+            a.received(&told).await;
+            let b = Page::open(&watcher, "B").await;
+            b.received(&told).await;
+            settle().await;
+            a.received(&told).await;
+            b.received(&told).await;
+
+            let running = call(surface::INSTALL_ID, json!({})).await.unwrap();
+            assert_eq!(running["state"], "running", "{running}");
+            assert!(running["started_at_ms"].is_i64(), "{running}");
+            told.push(running);
+            a.received(&told).await;
+            b.received(&told).await;
+
+            std::fs::write(dir.path().join("go"), "").unwrap();
+            let succeeded = json!({
+                "state": "succeeded", "started_at_ms": null, "path": dir.path().join("claude"),
+                "version": "9.9.9 (Claude Code)", "error": null, "log": [],
+            });
+            told.push(succeeded.clone());
+            a.received(&told).await;
+            b.received(&told).await;
+
+            let c = Page::open(&watcher, "C").await;
+            c.received(std::slice::from_ref(&succeeded)).await;
+            settle().await;
+            a.received(&told).await;
+            b.received(&told).await;
+            c.received(std::slice::from_ref(&succeeded)).await;
+
+            let status = call(surface::INSTALL_STATUS_ID, json!({})).await.unwrap();
+            assert_eq!(status, succeeded);
+
+            for client in [watcher, worker] {
+                client.shutdown_async().await;
+            }
+        }
     }
 }

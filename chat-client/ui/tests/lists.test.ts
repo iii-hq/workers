@@ -53,6 +53,11 @@ describe('the parts of the list', () => {
     expect(shown(listed(talks, [], all, 'old'))[0]).toBe('Channels: old')
     expect(shown(listed(talks, [], all, 'Dani'))[1]).toBe('Direct messages: Dani')
   })
+  it('an archived channel stays while a change to its bookmarks was not saved', () => {
+    const refused = { reason: 'This channel is archived.', links: [] }
+    const talks = [talk('old', { archived: true, bookmarks_refused: refused }), talk('older', { archived: true })]
+    expect(shown(listed(talks, [], all, null))[0]).toBe('Channels: old')
+  })
   it('sorts by the last message, or by name as people read it', () => {
     const talks = [talk('zebra', { at: 9 }), talk('água', { at: 1 }), talk('b10', { at: 2 }), talk('b9', { at: 3 })]
     expect(shown(listed(talks, [], all, null))[0]).toBe('Channels: zebra b9 b10 água')

@@ -70,6 +70,7 @@ import {
   importConversation,
   listAgentSessions,
   listedHarnesses,
+  openElsewhereNote,
   type PreviewMessage,
   previewAgentSession,
   previewConversation,
@@ -1149,6 +1150,8 @@ export function ImportFooter({
   /** The agent the source's sessions can continue in; null when they cannot. */
   continueIn: {
     name: string
+    /** What to do about a session still open elsewhere. */
+    openElsewhere: string
     checked: boolean
     onChange: (checked: boolean) => void
   } | null
@@ -1243,7 +1246,7 @@ export function ImportFooter({
           {listedIn
             ? `Each chat opens with the session's earlier messages when ${listedIn} can replay them, and ${listedIn} picks the session up with everything it remembers. Close the session where it is open first.`
             : continueIn?.checked
-              ? `${continueIn.name} picks each session up with everything it remembers. Close the session where it is open first.`
+              ? `${continueIn.name} picks each session up with everything it remembers. ${continueIn.openElsewhere}`
               : LEFT_BEHIND}
         </p>
       </div>
@@ -2202,6 +2205,7 @@ export function ImportConversationsDialog({
               !listedAgent && agent
                 ? {
                     name: agent.name,
+                    openElsewhere: openElsewhereNote(agent.id),
                     checked: continueInAgent,
                     onChange: setContinueInAgent,
                   }
