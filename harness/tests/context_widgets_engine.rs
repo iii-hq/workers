@@ -94,6 +94,12 @@ impl Shop {
         self.asked.lock().unwrap().len()
     }
 
+    /// How often it was asked about `session`.
+    fn about(&self, session: &str) -> usize {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().filter(|of| *of == session).count()
+    }
+
     async fn tell(&self, event: Value) {
         let function_id = format!("{}::on-changed", self.ns);
         let request = CallRequest {
@@ -258,22 +264,27 @@ async fn who_knows_nothing_or_fails_is_left_out_and_one_ask_serves_all() {
             "line": "Checkout, 13 of 22", "quiet": false,
             "pip": { "done": 13, "all": 22, "text": "13 of 22 tickets are done" } })
     );
-    let before = [&shop, &board, &none, &broken].map(Shop::asked);
+    let all = [&shop, &board, &none, &broken];
+    // Nobody waits for one that is slow, so its ask may come after the answer. The first error of a process is: the SDK
+    // reads the whole program for its backtrace.
+    let asked = |session: &'static str| async move {
+        until("all are asked", || all.iter().all(|s| s.about(session) > 0)).await;
+        all.map(|shop| shop.about(session))
+    };
+    assert_eq!(asked("s-2").await, [1; 4]);
     // Ten at once and one after them: one ask each, and one answer for all.
     let many = (0..10).map(|_| harness.widgets("s-3"));
     for said in futures_util::future::join_all(many).await {
         assert_eq!(said, widgets);
     }
     assert_eq!(harness.widgets("s-3").await, widgets);
-    let after = [&shop, &board, &none, &broken].map(Shop::asked);
-    assert_eq!(after, before.map(|n| n + 1));
-    assert_eq!(shop.asked.lock().unwrap().last().unwrap(), "s-3");
+    assert_eq!(asked("s-3").await, [1; 4]);
     // Another conversation is asked about by itself, and this one again later.
     harness.widgets("s-4").await;
-    assert_eq!(shop.asked(), after[0] + 1);
+    assert_eq!([shop.about("s-4"), shop.about("s-3")], [1, 1]);
     tokio::time::sleep(QUICK.again).await;
     harness.widgets("s-3").await;
-    assert_eq!(shop.asked(), after[0] + 2);
+    assert_eq!([shop.about("s-4"), shop.about("s-3")], [1, 2]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
