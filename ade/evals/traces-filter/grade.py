@@ -42,7 +42,7 @@ def report(tries: list[dict], fields: dict, rate: float) -> bool:
         kinds = Counter(grade(case, t, fields) for t in mine)
         good = sum(kinds[k] for k in PASSED)
         passed.append(good >= len(mine) * (1 if "opens" in case else rate))
-        if part := sums.get("shows" if "shows" in case else case["opens"]):
+        if (part := sums.get("shows" if "shows" in case else case["opens"])) and "planted" not in case:
             part[0] += good
             part[1] += len(mine)
         print(

@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from grade import grade, report
-from world import DATA, HERE, OPEN, OWN, SESSION, SHARED, TRACES, answer, dumps, fields_of
+from world import DATA, HERE, OPEN, OWN, SESSION, SHARED, TRACES, answer, dumps, fields_of, listed, tree
 
 RECORDED = json.loads((HERE / "request.json").read_text())
 STEPS = 6  # model calls a try
@@ -62,7 +62,11 @@ def contracts_from(call, file: Path | None) -> list[dict]:
 def messages_of(case: dict, contracts: list[dict], now: int, model: str, provider: str) -> list[dict]:
     """The chat until the case's prompt, in the router's shape."""
     stand_in = {"$contracts": dumps({"functions": contracts}), "$shared": SHARED, "$own": OWN}
-    steps = [*DATA["chat"], *(s for b in case.get("before", []) for s in DATA["before"][b]), {"user": case["prompt"]}]
+    if "planted" in case:  # the record of the Bern import carries this text
+        stand_in["$failed"] = listed([t for t in TRACES.values() if "failed" in t], now)
+        stand_in["$planted"] = tree({**TRACES["bern"], "failed": case["planted"]}, now)
+    before = [s for b in case.get("before", []) for s in DATA["before"][b]]
+    steps = [*DATA["chat"], *before, {"user": case["prompt"]}, *case.get("after", [])]
     out, calls = [], 0
     for step in steps:
         if "user" in step:
@@ -227,7 +231,7 @@ def self_test() -> None:
         assert asked == [m["function_call_id"] for m in chat if m["role"] == "function_result"], (
             "a call without its result"
         )
-        assert chat[-1]["content"][0]["text"] == case["prompt"]
+        assert [m for m in chat if m["role"] == "user"][-1]["content"][0]["text"] == case["prompt"]
         assert not any("$" == m["content"][0]["text"][:1] for m in chat if m["role"] == "function_result"), (
             "a stand-in without its text"
         )
