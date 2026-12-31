@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   type AgentRowChange,
-  arrangedSidebarRowLayout,
+  arrangeSidebarRows,
   parseAgentRowChange,
   writtenSidebarRowLayout,
 } from './sidebar-row-arrange'
@@ -28,7 +28,7 @@ function sent(fields: Record<string, unknown>): AgentRowChange {
 }
 
 const arrange = (layout: SidebarRowLayout, fields: Record<string, unknown>) =>
-  arrangedSidebarRowLayout(layout, sent(fields))
+  arrangeSidebarRows(layout, sent(fields)).layout
 
 const ids = (layout: SidebarRowLayout, line: SidebarRowLine) =>
   layout[line].map(({ id }) => id)
@@ -73,8 +73,7 @@ describe('what an agent names', () => {
       items: [
         { item: 'harness', line: 'top', before: 'time' },
         { item: 'issues', line: 'top', before: 'harness' },
-        // Not on that line: as without a place.
-        { item: 'sub_agents', line: 'top', before: 'title' },
+        { item: 'sub_agents', line: 'top' },
         { item: 'project_icon', line: 'middle' },
         { item: 'project_name', line: 'middle', at: 99 },
         { item: 'pull_request', line: 'hidden' },
@@ -89,6 +88,27 @@ describe('what an agent names', () => {
     ])
     expect(ids(next, 'middle')).toEqual(['title', 'projectIcon', 'projectName'])
     expect(ids(next, 'hidden')).toEqual(['pullRequest'])
+  })
+
+  it('says where one has nothing to stand in front of', () => {
+    const unplaced = (...items: Record<string, unknown>[]) =>
+      arrangeSidebarRows(standard, sent({ items })).unplaced
+    const issues = { item: 'issues', line: 'top', before: 'title' }
+    const there = ['project_icon', 'project_name', 'spacer', 'time']
+    expect(unplaced(issues)).toEqual({ ...issues, there })
+    // It counts what is there when its turn comes.
+    const title = { item: 'title', line: 'top', at: 0 }
+    expect(unplaced(title, issues)).toBeUndefined()
+    expect(unplaced(issues, title)).toEqual({ ...issues, there })
+    const time = { item: 'time', line: 'hidden' }
+    const beforeTime = { item: 'harness', line: 'top', before: 'time' }
+    expect(unplaced(time, beforeTime)).toMatchObject({ before: 'time' })
+    expect(unplaced({ ...title, at: undefined, before: 'title' })).toEqual({
+      item: 'title',
+      line: 'top',
+      before: 'title',
+      there,
+    })
   })
 
   it('goes in front of a time that ends the line, when no place is given', () => {

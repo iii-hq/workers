@@ -29,7 +29,7 @@ use super::themes::{Done, asking_chat, no_others};
 pub const ON_CHANGED_FN: &str = "ade::chat-rows::on-changed";
 
 /// What an agent reads about `arrange`.
-const ARRANGE: &str = "Arrange what a row of the chat list shows, and where. Only when the person \
+pub const ARRANGE_DOES: &str = "Arrange what a row of the chat list shows, and where. Only when the person \
     asked for it, never on your own idea. Name only what moves; everything else stays. Items: \
     `title`, `project_icon`, `project_name`, `pull_request`, `issues`, `harness`, `sub_agents`, \
     `time` and `spacer`. Lines: `top`, `middle`, `bottom` and `hidden`; `title` and `spacer` are \
@@ -105,7 +105,8 @@ pub struct MoveInput {
     pub item: String,
     #[schemars(with = "Line")]
     pub line: String,
-    /// Put it in front of this item, if that one is on the same line.
+    /// Put it in front of this item, which has to stand on the same line by
+    /// then; if it doesn't, the call is refused.
     #[serde(default)]
     #[schemars(with = "Option<Item>")]
     pub before: Option<String>,
@@ -218,7 +219,8 @@ fn checked_move(input: MoveInput) -> Result<Move, String> {
     })
 }
 
-fn checked(input: ArrangeInput) -> Result<Rearrange, String> {
+/// What an agent asked for, or why it is refused.
+pub fn checked(input: ArrangeInput) -> Result<Rearrange, String> {
     no_others(
         &input.others,
         "`items`, `same_height`, `title_wraps`, `reset` and `session_id`",
@@ -275,9 +277,21 @@ pub struct Arrangement {
     pub title_wraps: bool,
 }
 
+/// A move whose `before` isn't on the line it goes to. Only a window knows that.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Unplaced {
+    pub item: Item,
+    pub line: Line,
+    pub before: Item,
+    /// What is on that line when `item` would go there.
+    pub there: Vec<Item>,
+}
+
 /// What a window says about the change it took.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Seen {
+    /// Set when the window refuses the change, all of it.
+    pub(super) unplaced: Option<Unplaced>,
     arrangement: Arrangement,
     /// False when the rows were like that already.
     changed: bool,
@@ -337,6 +351,28 @@ fn answer(seen: Option<Seen>, named: bool) -> ArrangeOutput {
     }
 }
 
+fn name(of: impl Serialize) -> String {
+    json!(of).as_str().unwrap_or_default().to_string()
+}
+
+/// What to tell the agent about a move with nothing to stand in front of.
+fn refused_by_window(unplaced: Unplaced) -> Refused {
+    let there: Vec<_> = unplaced.there.iter().map(name).collect();
+    let there: Vec<_> = there.iter().map(String::as_str).collect();
+    let has = match there.as_slice() {
+        [] => "is empty".to_string(),
+        names => format!("has {}", quoted(names)),
+    };
+    let line = name(unplaced.line);
+    Refused::Invalid(format!(
+        "`{}` can't go before `{}` on `{line}`: when its turn comes, `{line}` {has}. What `items` \
+         names leaves its old place first and goes in one after the other. Name one that is there, \
+         or leave `before` out for the end of the line. Nothing was changed",
+        name(unplaced.item),
+        name(unplaced.before),
+    ))
+}
+
 async fn arrange(
     showing: &Showing,
     bell: &watch::Sender<()>,
@@ -358,6 +394,9 @@ async fn arrange(
         }
         None => None,
     };
+    if let Some(unplaced) = seen.as_ref().and_then(|seen| seen.unplaced.clone()) {
+        return Err(refused_by_window(unplaced));
+    }
     if seen.is_some() {
         showing.count();
     }
@@ -402,12 +441,17 @@ pub struct ReadOutput {
 pub struct ShownInput {
     /// The `id` of one of the `changes` of `ade::chat-rows::read`.
     pub change: String,
-    /// What the window's rows have with the change.
+    /// What the window's rows have with the change, or still have if it is
+    /// `unplaced`.
     pub arrangement: Arrangement,
     /// Whether they were different before.
     pub changed: bool,
     /// Whether the window's list shows compact rows.
     pub compact: bool,
+    /// The first move whose `before` isn't on its line. The window changes
+    /// nothing then, and the agent's call is refused.
+    #[serde(default)]
+    pub unplaced: Option<Unplaced>,
 }
 
 pub(super) fn register(iii: &Arc<IIIClient>, showing: Arc<Showing>) {
@@ -437,7 +481,7 @@ pub(super) fn register(iii: &Arc<IIIClient>, showing: Arc<Showing>) {
                     .map_err(remote)
             }
         })
-        .description(ARRANGE),
+        .description(ARRANGE_DOES),
     );
 
     let windows = showing.clone();
@@ -458,6 +502,7 @@ pub(super) fn register(iii: &Arc<IIIClient>, showing: Arc<Showing>) {
         "ade::chat-rows::shown",
         RegisterFunction::new_async(move |input: ShownInput| {
             let seen = showing::Seen::Rows(Seen {
+                unplaced: input.unplaced,
                 arrangement: input.arrangement,
                 changed: input.changed,
                 compact: input.compact,

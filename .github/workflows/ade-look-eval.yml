@@ -2,8 +2,9 @@ name: ADE look eval
 run-name: Eval · ade_look · ${{ github.event_name }}
 
 # Whether a real model sets a theme when a person asks for another look of the
-# console, and only then: 16 fixed requests, three times each. The result is in
-# the run's summary. About 70 short calls to a small model.
+# console, and arranges the chat list's rows when they ask for that, and only
+# then: 32 fixed requests, three times each. The result is in the run's summary.
+# About 130 short calls to a small model.
 
 on:
   schedule:

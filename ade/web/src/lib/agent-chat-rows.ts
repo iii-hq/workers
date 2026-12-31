@@ -2,7 +2,7 @@ import { loadConversationListView } from './conversation-view'
 import type { IiiClient } from './iii-client'
 import {
   type AgentRowChange,
-  arrangedSidebarRowLayout,
+  arrangeSidebarRows,
   parseAgentRowChange,
   writtenSidebarRowLayout,
 } from './sidebar-row-arrange'
@@ -40,8 +40,9 @@ export async function showAgentRowChanges(
 /**
  * Arrange the rows as an agent asked, if this window has its chat open. The
  * window says so first: only if the agent still waits for an answer do the
- * rows change, so what the agent tells the person is what happened. The
- * browser's other tabs follow, as when the person arranges them.
+ * rows change, so what the agent tells the person is what happened. A change
+ * that can't be done as asked is refused, and changes nothing. The browser's
+ * other tabs follow, as when the person arranges them.
  */
 async function showAgentRowChange(
   change: AgentRowChange,
@@ -51,18 +52,21 @@ async function showAgentRowChange(
   const isTaken = () => takenAgentRowChanges().includes(change.id)
   if (isTaken() || !hasChat(change.sessionId)) return
   const before = readSidebarRowLayout()
-  const next = arrangedSidebarRowLayout(before, change)
+  const { layout, unplaced } = arrangeSidebarRows(before, change)
+  const next = unplaced ? before : layout
   const { ok } = await client.call<{ ok: boolean }>('ade::chat-rows::shown', {
     change: change.id,
     arrangement: writtenSidebarRowLayout(next),
     changed: next !== before,
     compact: loadConversationListView().rows === 'compact',
+    unplaced,
   })
+  if (unplaced) return
   // Another tab may have taken it meanwhile, and the person undone it there.
   if (!ok || isTaken()) return
   // From what is there now: the person may have moved something meanwhile.
   takeAgentRows(
     change.id,
-    arrangedSidebarRowLayout(readSidebarRowLayout(), change),
+    arrangeSidebarRows(readSidebarRowLayout(), change).layout,
   )
 }

@@ -44,6 +44,7 @@ fn on_screen() -> Arrangement {
 
 fn seen(changed: bool, compact: bool) -> Seen {
     Seen {
+        unplaced: None,
         arrangement: on_screen(),
         changed,
         compact,
@@ -378,6 +379,53 @@ async fn a_slow_window_finds_every_change_and_the_agent_hears_the_first() {
     assert!(!showing.take(&three.id, rows(true)));
 }
 
+/// Only a window knows what is on a line, so it finds out.
+#[tokio::test(start_paused = true)]
+async fn a_place_before_what_is_not_on_the_line_is_refused() {
+    let bench = bench();
+    let asks = || json!({ "items": [{ "item": "issues", "line": "top", "before": "title" }] });
+    for (there, says) in [
+        (
+            vec![Item::ProjectIcon, Item::Time],
+            "`top` has `project_icon`, `time`",
+        ),
+        (vec![], "`top` is empty"),
+    ] {
+        let mut rung = bench.bell.subscribe();
+        let asking = Some("chat-1".to_string());
+        let asked = arrange(&bench.showing, &bench.bell, input(asks()), asking, true);
+        let windows = async {
+            rung.changed().await.unwrap();
+            let change = changes(&bench.showing).pop().unwrap();
+            let mut refuses = seen(false, false);
+            refuses.unplaced = Some(Unplaced {
+                item: Item::Issues,
+                line: Line::Top,
+                before: Item::Title,
+                there,
+            });
+            assert!(!bench.showing.take(&change.id, showing::Seen::Rows(refuses)));
+            // Nor does a window with other rows show what the agent hears was refused.
+            let other = showing::Seen::Rows(seen(true, false));
+            assert!(!bench.showing.take(&change.id, other));
+        };
+        let (Err(Refused::Invalid(why)), ()) = tokio::join!(asked, windows) else {
+            panic!("it was taken");
+        };
+        assert!(
+            why.contains("`issues` can't go before `title` on `top`"),
+            "{why}"
+        );
+        assert!(why.contains(says), "{why}");
+        assert!(why.ends_with("Nothing was changed"), "{why}");
+    }
+    // Neither counted.
+    for _ in 1..MOST_CHANGES {
+        bench.showing.count();
+    }
+    assert!(bench.showing.room().is_ok());
+}
+
 /// The names stand in the refusals, in the description and in the types.
 #[test]
 fn the_names_are_the_same_everywhere() {
@@ -386,9 +434,9 @@ fn the_names_are_the_same_everywhere() {
     assert_eq!(of("Item"), json!(ITEMS));
     assert_eq!(of("Line"), json!(LINES));
     for name in ITEMS.iter().chain(&LINES) {
-        assert!(ARRANGE.contains(&format!("`{name}`")), "{name}");
+        assert!(ARRANGE_DOES.contains(&format!("`{name}`")), "{name}");
     }
-    assert!(ARRANGE.contains(&format!("At most {MOST_CHANGES} changes")));
+    assert!(ARRANGE_DOES.contains(&format!("At most {MOST_CHANGES} changes")));
     let fields = |schema: &Value| {
         let fields = schema["properties"].as_object().unwrap();
         fields.keys().cloned().collect::<Vec<_>>()

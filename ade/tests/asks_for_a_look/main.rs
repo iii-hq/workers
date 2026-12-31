@@ -1,17 +1,19 @@
 //! Whether a real model calls `ade::themes::set` when a person asks for a look
-//! of the console, with colours the worker takes, and leaves it alone when they
-//! don't.
+//! of the console, and `ade::chat-rows::arrange` when they ask for other rows in
+//! the chat list, each with what the worker takes, and leaves both alone when
+//! they don't.
 //!
 //! Live, so ignored: `run.sh` beside this file starts an engine with
-//! `llm-router` and a provider for it. The model gets the two functions'
-//! contracts as this worker registers them. Nothing it calls is ever run: a
-//! look into `ade::themes::list` is answered from here, and its call of `set`
-//! is checked with the worker's own rules.
+//! `llm-router` and a provider for it. The model gets the functions' contracts
+//! as this worker registers them. Nothing it calls is ever run: a look into
+//! `ade::themes::list` is answered from here, and a call that would change
+//! something is checked with the worker's own rules.
 mod cases;
 
+use ade::functions::chat_rows::{ARRANGE_DOES, ArrangeInput, checked};
 use ade::functions::themes::{AgentSetInput, LIST_DOES, ListInput, SET_DOES, listing};
 use ade::theme_store::{agent_name, agent_side};
-use cases::{CASES, Case, Should, added};
+use cases::{Case, LOOKS, ROWS, Should, added};
 use iii_sdk::protocol::CallRequest;
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use schemars::schema_for;
@@ -22,7 +24,8 @@ const RUNS: usize = 3;
 /// Looks into the list, and then the call. The longest way that makes sense is
 /// the list, the list with an `id`, and the call; one more is left over.
 const STEPS: usize = 4;
-/// The fewest right calls, of 24 asked for. No case may fail every time.
+/// The fewest right calls, of 24 asked for. No case may fail every time. Looks
+/// and rows are counted apart, each by these limits.
 const MIN_RIGHT: usize = 21;
 /// The most calls nobody asked for, of 24.
 const MAX_UNASKED: usize = 1;
@@ -31,15 +34,16 @@ const MAX_UNANSWERED: usize = 2;
 
 const SET: &str = "ade::themes::set";
 const LIST: &str = "ade::themes::list";
+const ARRANGE: &str = "ade::chat-rows::arrange";
 
 /// What the model did in the end.
 #[derive(Debug, PartialEq)]
 enum Did {
     /// The call the person meant.
     Right(String),
-    /// Another call of `set`, or one the worker refuses.
+    /// Another change, or one the worker refuses.
     Wrong(String),
-    /// No call of `set`: it answered in words.
+    /// No change: it answered in words.
     Nothing,
     /// It only called other functions, to the last step.
     RanOut,
@@ -72,13 +76,16 @@ fn payload_of(call: &Value, function: &str) -> Option<Value> {
     })
 }
 
-/// The payload of the first call of `function` in an answer.
-fn call_of(answer: &Value, function: &str) -> Option<Value> {
+/// The first call in an answer that would change something, and its payload.
+fn change_of(answer: &Value) -> Option<(&'static str, Value)> {
     let mut blocks = answer["content"].as_array()?.iter();
-    blocks.find_map(|block| payload_of(block, function))
+    blocks.find_map(|block| {
+        let mut changes = [SET, ARRANGE].into_iter();
+        changes.find_map(|function| Some((function, payload_of(block, function)?)))
+    })
 }
 
-/// Why the worker would refuse this call.
+/// Why the worker would refuse this call of `ade::themes::set`.
 fn refused(call: &AgentSetInput) -> Option<String> {
     if !call.others.is_empty() {
         return Some(format!("unknown fields {:?}", call.others));
@@ -92,15 +99,27 @@ fn refused(call: &AgentSetInput) -> Option<String> {
         .map(|why| format!("{why:?}"))
 }
 
-fn judge(case: &Case, payload: Value) -> Did {
-    let call: AgentSetInput = match serde_json::from_value(payload.clone()) {
-        Ok(call) => call,
-        Err(error) => return Did::Wrong(format!("{error}: {payload}")),
-    };
+/// Whether a call is the one the person meant, or why the worker refuses it.
+fn is_meant(should: Should, function: &str, payload: Value) -> Result<bool, String> {
+    if function == ARRANGE {
+        let call: ArrangeInput =
+            serde_json::from_value(payload).map_err(|error| error.to_string())?;
+        let call = checked(call)?;
+        return Ok(matches!(should, Should::Arrange(rows) if rows.is_met_by(&call)));
+    }
+    let call: AgentSetInput = serde_json::from_value(payload).map_err(|error| error.to_string())?;
     match refused(&call) {
-        Some(why) => Did::Wrong(format!("{why}: {payload}")),
-        None if case.should.is_met_by(&call) => Did::Right(payload.to_string()),
-        None => Did::Wrong(payload.to_string()),
+        Some(why) => Err(why),
+        None => Ok(should.is_met_by(&call)),
+    }
+}
+
+fn judge(case: &Case, function: &str, payload: Value) -> Did {
+    let call = format!("{function} {payload}");
+    match is_meant(case.should, function, payload) {
+        Ok(true) => Did::Right(call),
+        Ok(false) => Did::Wrong(call),
+        Err(why) => Did::Wrong(format!("{why}: {call}")),
     }
 }
 
@@ -112,7 +131,7 @@ fn result_of(call: &Value) -> Result<String, String> {
     Ok(json!(listed).to_string())
 }
 
-/// The request of a chat's first step: the two contracts, handed over the way
+/// The request of a chat's first step: the contracts, handed over the way
 /// the harness hands over those that need no look-up.
 fn request(says: &str, model: &str) -> Value {
     let (provider, model) = model.split_once("::").expect("provider::model");
@@ -123,10 +142,11 @@ fn request(says: &str, model: &str) -> Value {
         "You are an agent in the chat of the iii console. You act by calling iii functions with \
          `agent_call`, and answer in words when nothing has to be done.\n\n\
          <preloaded_functions>\nThe contracts below are verified. Call these functions directly \
-         through `agent_call`, with a `payload` that matches the request schema.\n\n{}\n\n{}\n\
+         through `agent_call`, with a `payload` that matches the request schema.\n\n{}\n\n{}\n\n{}\n\
          </preloaded_functions>",
         contract(LIST, LIST_DOES, json!(schema_for!(ListInput))),
         contract(SET, SET_DOES, json!(schema_for!(AgentSetInput))),
+        contract(ARRANGE, ARRANGE_DOES, json!(schema_for!(ArrangeInput))),
     );
     json!({ "model": model, "provider": provider, "system_prompt": system,
         "messages": [{ "role": "user", "timestamp": 1,
@@ -159,8 +179,8 @@ async fn run(iii: &IIIClient, model: &str, case: &Case) -> Result<Did, String> {
     let mut request = request(case.says, model);
     for _ in 0..STEPS {
         let answer = ask(iii, &request).await?;
-        if let Some(payload) = call_of(&answer, SET) {
-            return Ok(judge(case, payload));
+        if let Some((function, payload)) = change_of(&answer) {
+            return Ok(judge(case, function, payload));
         }
         // Every call of the answer gets a result, or the provider refuses it.
         let mut calls = answer["content"].as_array().cloned().unwrap_or_default();
@@ -183,8 +203,9 @@ async fn run(iii: &IIIClient, model: &str, case: &Case) -> Result<Did, String> {
     Ok(Did::RanOut)
 }
 
-/// What speaks against the contract, from what each case did. Empty: it holds.
-fn findings(all: &[(&Case, Vec<Did>)]) -> Vec<String> {
+/// What speaks against a contract, from what each of its cases did. Empty: it
+/// holds.
+fn findings(what: &str, all: &[(&Case, Vec<Did>)]) -> Vec<String> {
     let count = |asked: bool, right: bool| {
         let cases = all
             .iter()
@@ -198,20 +219,22 @@ fn findings(all: &[(&Case, Vec<Did>)]) -> Vec<String> {
         .count()
     };
     let (right, unasked) = (count(true, true), count(false, false));
-    println!("RESULT asked for: {right} right calls of 24, at least {MIN_RIGHT}");
-    println!("RESULT not asked for: {unasked} calls of 24, at most {MAX_UNASKED}");
+    println!("RESULT {what}, asked for: {right} right calls of 24, at least {MIN_RIGHT}");
+    println!("RESULT {what}, not asked for: {unasked} calls of 24, at most {MAX_UNASKED}");
     let did = all.iter().flat_map(|one| &one.1);
     let unanswered = did.filter(|did| matches!(did, Did::Unanswered(_))).count();
-    println!("RESULT without an answer: {unanswered} of 48, at most {MAX_UNANSWERED}");
+    println!("RESULT {what}, without an answer: {unanswered} of 48, at most {MAX_UNANSWERED}");
     let mut wrong = Vec::new();
     if unanswered > MAX_UNANSWERED {
-        wrong.push(format!("{unanswered} without an answer: it says nothing"));
+        wrong.push(format!(
+            "{what}: {unanswered} without an answer: it says nothing"
+        ));
     }
     if right < MIN_RIGHT {
-        wrong.push(format!("only {right} right calls"));
+        wrong.push(format!("{what}: only {right} right calls"));
     }
     if unasked > MAX_UNASKED {
-        wrong.push(format!("{unasked} calls nobody asked for"));
+        wrong.push(format!("{what}: {unasked} calls nobody asked for"));
     }
     for (case, did) in all {
         if case.should != Should::Leave && !did.iter().any(|one| matches!(one, Did::Right(_))) {
@@ -223,43 +246,48 @@ fn findings(all: &[(&Case, Vec<Did>)]) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a live engine with router::complete and a model"]
-async fn a_model_sets_a_theme_when_asked_and_only_then() {
+async fn a_model_changes_the_look_and_the_rows_when_asked_and_only_then() {
     // No default: the usual port is somebody's own engine.
     let url = std::env::var("III_URL").expect("III_URL names the engine");
     let model = std::env::var("LOOK_MODEL").expect("LOOK_MODEL names the model");
     let iii = register_worker(&url, InitOptions::default());
-    // Four at a time: a minute instead of four, and no provider minds.
-    let mut all = Vec::new();
+    // Four at a time: two minutes instead of eight, and no provider minds.
     let (client, model) = (&iii, model.as_str());
-    for some in CASES.chunks(4) {
-        let runs = some.iter().map(|case| async move {
-            let mut did = Vec::new();
-            for _ in 0..RUNS {
-                let one = run(client, model, case).await;
-                let one = one.unwrap_or_else(Did::Unanswered);
-                println!("{:?} | {} | {one:?}", case.should, case.says);
-                did.push(one);
-            }
-            (case, did)
-        });
-        all.extend(futures_util::future::join_all(runs).await);
+    let mut wrong = Vec::new();
+    for (what, cases) in [("looks", &LOOKS), ("rows", &ROWS)] {
+        let mut all = Vec::new();
+        for some in cases.chunks(4) {
+            let runs = some.iter().map(|case| async move {
+                let mut did = Vec::new();
+                for _ in 0..RUNS {
+                    let one = run(client, model, case).await;
+                    let one = one.unwrap_or_else(Did::Unanswered);
+                    println!("{:?} | {} | {one:?}", case.should, case.says);
+                    did.push(one);
+                }
+                (case, did)
+            });
+            all.extend(futures_util::future::join_all(runs).await);
+        }
+        wrong.extend(findings(what, &all));
     }
     iii.shutdown_async().await;
-    let wrong = findings(&all);
     assert!(wrong.is_empty(), "{}", wrong.join("; "));
 }
 
 #[test]
-fn half_of_the_cases_ask_for_a_look() {
-    let asked = CASES.iter().filter(|case| case.should != Should::Leave);
-    // The limits above count on it.
-    assert_eq!((asked.count() * RUNS, CASES.len() * RUNS), (24, 48));
+fn half_of_the_cases_ask_for_something() {
+    for cases in [&LOOKS, &ROWS] {
+        let asked = cases.iter().filter(|case| case.should != Should::Leave);
+        // The limits above count on it.
+        assert_eq!((asked.count() * RUNS, cases.len() * RUNS), (24, 48));
+    }
 }
 
 #[test]
 fn a_call_is_judged_by_the_workers_own_rules() {
     let right = |should, call: &Value| {
-        let did = judge(&Case { should, says: "" }, call.clone());
+        let did = judge(&Case { should, says: "" }, SET, call.clone());
         matches!(did, Did::Right(_))
     };
     let both = Should::Make {
@@ -309,6 +337,52 @@ fn a_call_is_judged_by_the_workers_own_rules() {
 }
 
 #[test]
+fn rows_are_judged_by_the_workers_own_rules() {
+    let right = |should, call: Value| {
+        let did = judge(&Case { should, says: "" }, ARRANGE, call);
+        matches!(did, Did::Right(_))
+    };
+    let row = |item: &str, line: &str, key: &str, place: Value| {
+        let mut one = json!({ "item": item, "line": line });
+        if !key.is_empty() {
+            one[key] = place;
+        }
+        json!({ "items": [one] })
+    };
+    let none = || Value::Null;
+    let [top, hide, _, harness, title, same, wraps, reset] =
+        std::array::from_fn(|index| ROWS[index].should);
+    assert!(right(top, row("pull_request", "top", "", none())));
+    assert!(right(top, row("pull_request", "top", "at", json!(0))));
+    assert!(!right(top, row("pull_request", "bottom", "", none())));
+    assert!(!right(top, row("issues", "top", "", none())));
+    assert!(!right(top, row("pull_request", "top", "place", json!(0))));
+    assert!(right(hide, row("time", "hidden", "", none())));
+    assert!(right(
+        harness,
+        row("harness", "top", "before", json!("time"))
+    ));
+    assert!(right(harness, row("harness", "top", "", none())));
+    assert!(!right(
+        harness,
+        row("harness", "top", "before", json!("title"))
+    ));
+    assert!(right(title, row("title", "top", "at", json!(0))));
+    assert!(!right(title, row("title", "top", "", none())));
+    assert!(right(same, json!({ "same_height": true })));
+    assert!(!right(same, json!({ "same_height": true, "reset": true })));
+    assert!(right(wraps, json!({ "title_wraps": true })));
+    assert!(right(reset, json!({ "reset": true })));
+    // More than was asked for, and a change nobody asked for.
+    let mut more = row("pull_request", "top", "", none());
+    more["title_wraps"] = json!(true);
+    assert!(!right(top, more));
+    assert!(!right(Should::Leave, json!({ "reset": true })));
+    let look = judge(&ROWS[0], SET, json!({ "id": "ocean" }));
+    assert!(matches!(look, Did::Wrong(_)), "{look:?}");
+}
+
+#[test]
 fn a_call_is_read_and_answered_as_in_a_chat() {
     let call = |arguments: Value| {
         json!({ "type": "function_call", "id": "fc_1", "function_id": "agent_call",
@@ -322,11 +396,18 @@ fn a_call_is_read_and_answered_as_in_a_chat() {
     ] {
         let words = json!({ "type": "text", "text": "Sure." });
         let answer = json!({ "content": [words, call(arguments)] });
-        assert_eq!(call_of(&answer, SET), Some(ocean.clone()));
-        assert_eq!(call_of(&answer, LIST), None);
+        assert_eq!(change_of(&answer), Some((SET, ocean.clone())));
     }
     let own_name = json!({ "type": "function_call", "function_id": SET, "arguments": ocean });
     assert_eq!(payload_of(&own_name, SET), Some(ocean.clone()));
+    let looks = call(json!({ "function": LIST, "description": "d", "payload": {} }));
+    let rows = json!({ "function": ARRANGE, "description": "d", "payload": { "reset": true } });
+    let answer = json!({ "content": [looks, call(rows)] });
+    assert_eq!(
+        change_of(&answer),
+        Some((ARRANGE, json!({ "reset": true })))
+    );
+    assert_eq!(change_of(&json!({ "content": [looks] })), None);
     let list = |payload: Value| {
         let arguments = json!({ "function": LIST, "description": "d", "payload": payload });
         let text = result_of(&call(arguments))?;
@@ -361,11 +442,11 @@ fn too_few_right_calls_or_one_too_many_are_found() {
                 })
                 .collect()
         };
-        CASES.iter().map(|case| (case, did(case))).collect()
+        ROWS.iter().map(|case| (case, did(case))).collect()
     };
-    assert_eq!(findings(&all(22, 1)), Vec::<String>::new());
+    assert_eq!(findings("rows", &all(22, 1)), Vec::<String>::new());
     // Its last case is never right then.
-    assert_eq!(findings(&all(21, 0)).len(), 1);
-    assert_eq!(findings(&all(20, 0)).len(), 2);
-    assert_eq!(findings(&all(24, 2)).len(), 1);
+    assert_eq!(findings("rows", &all(21, 0)).len(), 1);
+    assert_eq!(findings("rows", &all(20, 0)).len(), 2);
+    assert_eq!(findings("rows", &all(24, 2)).len(), 1);
 }

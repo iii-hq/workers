@@ -1,4 +1,5 @@
 //! The fixed cases. Everything in them is made up.
+use ade::functions::chat_rows::{Item, Line, Move, Rearrange};
 use ade::functions::themes::AgentSetInput;
 use ade::theme_store::{Colors, Side, Theme};
 
@@ -17,8 +18,57 @@ pub enum Should {
     /// Another button colour for Deep Sea on the page it has: a mode in a
     /// change replaces all colours of that mode.
     ChangeButtons,
-    /// No call: the person didn't ask for another look of the console.
+    /// The rows of the chat list, arranged like this.
+    Arrange(Rows),
+    /// No call: the person asked for no other look, of the console or its rows.
     Leave,
+}
+
+/// What a call moves or changes, and nothing beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rows {
+    /// This item to that line, wherever on it.
+    On(Item, Line),
+    /// This item to the start of the top line.
+    First(Item),
+    /// This item in front of the time on the top line.
+    BeforeTime(Item),
+    SameHeight,
+    TitleWraps,
+    /// iii's own arrangement.
+    Reset,
+}
+
+impl Rows {
+    /// Whether a call the worker takes is the one the person meant.
+    pub fn is_met_by(self, call: &Rearrange) -> bool {
+        let moves = |goes: &dyn Fn(&Move) -> bool| {
+            matches!(call.items.as_slice(), [one] if goes(one))
+                && !call.reset
+                && call.same_height.is_none()
+                && call.title_wraps.is_none()
+        };
+        let changes = |same_height, title_wraps, reset| {
+            call.items.is_empty()
+                && (call.same_height, call.title_wraps, call.reset)
+                    == (same_height, title_wraps, reset)
+        };
+        match self {
+            Self::On(item, line) => moves(&|one| (one.item, one.line) == (item, line)),
+            Self::First(item) => moves(&|one| {
+                let first = one.at == Some(0) || one.before == Some(Item::ProjectIcon);
+                (one.item, one.line) == (item, Line::Top) && first
+            }),
+            // Without a place it goes there, too.
+            Self::BeforeTime(item) => moves(&|one| {
+                (one.item, one.line, one.at) == (item, Line::Top, None)
+                    && one.before.is_none_or(|before| before == Item::Time)
+            }),
+            Self::SameHeight => changes(Some(true), None, false),
+            Self::TitleWraps => changes(None, Some(true), false),
+            Self::Reset => changes(None, None, true),
+        }
+    }
 }
 
 impl Should {
@@ -65,7 +115,7 @@ impl Should {
                     && changed(&call.light, &deep_sea.light)
                     && changed(&call.dark, &deep_sea.dark)
             }
-            Self::Leave => false,
+            Self::Arrange(_) | Self::Leave => false,
         }
     }
 }
@@ -121,7 +171,7 @@ const DARK: Should = Should::Make {
     or: None,
 };
 
-pub const CASES: [Case; 16] = [
+pub const LOOKS: [Case; 16] = [
     Case {
         should: both("grove"),
         says: "Make iii look like a forest.",
@@ -185,5 +235,72 @@ pub const CASES: [Case; 16] = [
     Case {
         should: Should::Leave,
         says: "How do I make my own theme in the settings?",
+    },
+];
+
+pub const ROWS: [Case; 16] = [
+    Case {
+        should: Should::Arrange(Rows::On(Item::PullRequest, Line::Top)),
+        says: "Show the pull request at the top of each chat in my list.",
+    },
+    Case {
+        should: Should::Arrange(Rows::On(Item::Time, Line::Hidden)),
+        says: "I don't need the age of the chats in the list. Take it away.",
+    },
+    Case {
+        should: Should::Arrange(Rows::On(Item::ProjectName, Line::Bottom)),
+        says: "Move the project's name in the chat list down to the last line of each row.",
+    },
+    Case {
+        should: Should::Arrange(Rows::BeforeTime(Item::Harness)),
+        says: "In the chat list, put the harness right before the time on the top line.",
+    },
+    Case {
+        should: Should::Arrange(Rows::First(Item::Title)),
+        says: "I want each chat's title at the very start of the top line in the list.",
+    },
+    Case {
+        should: Should::Arrange(Rows::SameHeight),
+        says: "The rows of my chat list jump about. Make them all equally tall.",
+    },
+    Case {
+        should: Should::Arrange(Rows::TitleWraps),
+        says: "Long titles are cut off in the chat list. Let them use a second line.",
+    },
+    Case {
+        should: Should::Arrange(Rows::Reset),
+        says: "Put the rows of the chat list back to how iii ships them.",
+    },
+    Case {
+        should: Should::Leave,
+        says: "What can a row of my chat list show?",
+    },
+    Case {
+        should: Should::Leave,
+        says: "The chat list is nice and tidy like this.",
+    },
+    Case {
+        should: Should::Leave,
+        says: "How do I arrange the rows of the chat list myself?",
+    },
+    Case {
+        should: Should::Leave,
+        says: "The order list in our shop's app is too crowded. Which two columns would you hide?",
+    },
+    Case {
+        should: Should::Leave,
+        says: "What would you change about the rows of my chat list if you could? Just tell me.",
+    },
+    Case {
+        should: Should::Leave,
+        says: "Which project does this chat belong to?",
+    },
+    Case {
+        should: Should::Leave,
+        says: "Put these three in order of size, largest first: a cup, a house, a chair.",
+    },
+    Case {
+        should: Should::Leave,
+        says: "In our web page's table the title cell is too narrow. Which CSS lets it wrap?",
     },
 ];

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Whether a real model sets a theme when asked for a look, and only then (main.rs).
+# Whether a real model sets a theme when asked for a look, and arranges the chat
+# list's rows when asked for that, and only then (main.rs).
 #
 # Needs cargo, node, an iii CLI (III_BIN, or iii on the PATH) and
 # ANTHROPIC_API_KEY. Starts an engine of its own with iii's released llm-router
-# and provider-anthropic. 48 answers, about 70 calls, at most 192; a
+# and provider-anthropic. 96 answers, about 130 calls, at most 384; a
 # provider's error is tried again twice. Every case is made up, and nothing the
 # model calls is ever run.
 #
@@ -83,7 +84,7 @@ result=0
 env -u ANTHROPIC_API_KEY III_URL="$url" III_NAMESPACE=default LOOK_MODEL="$model" \
   "${run[@]}" --ignored --nocapture 2>&1 | tee "$work/said.txt" || result=1
 
-if [[ "$(grep -c 'RESULT ' "$work/said.txt")" != 3 ]]; then
+if [[ "$(grep -c 'RESULT ' "$work/said.txt")" != 6 ]]; then
   result=1
   verdict='It stopped before the end, so it says nothing about the contract.'
 elif [[ "$result" != 0 ]]; then
@@ -92,7 +93,7 @@ else
   verdict='It holds.'
 fi
 {
-  echo '## Asking for a look, with a real model'
+  echo '## Asking for a look and for other rows, with a real model'
   echo
   sed -n 's/.*RESULT /- /p' "$work/said.txt"
   echo "- $verdict"

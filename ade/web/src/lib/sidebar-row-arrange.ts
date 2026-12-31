@@ -31,8 +31,10 @@ const IDS: ReadonlyMap<unknown, SidebarRowItemId> = new Map(
   (Object.keys(NAMES) as SidebarRowItemId[]).map((id) => [NAMES[id], id]),
 )
 
-/** Where one item goes. Without `at`, or `before` an item that isn't on the
- *  line, it goes to the line's end, but in front of a time that stands there. */
+const nameOf = (id: SidebarRowItemId) => NAMES[id] ?? id
+
+/** Where one item goes. Without `at` and `before` it goes to the line's end, but
+ *  in front of a time that stands there. */
 export interface RowMove {
   id: SidebarRowItemId
   line: SidebarRowLine
@@ -51,6 +53,15 @@ export interface RowChange {
 export interface AgentRowChange extends RowChange {
   id: string
   sessionId: string
+}
+
+/** A move whose `before` isn't on the line it goes to, in an agent's words. */
+export interface UnplacedMove {
+  item: string
+  line: SidebarRowLine
+  before: string
+  /** What is on that line when the item would go there. */
+  there: string[]
 }
 
 /** A layout as `ade::chat-rows::arrange` takes it. */
@@ -108,7 +119,7 @@ export function writtenSidebarRowLayout(
   const shown = offeredSidebarRowLayout(layout)
   return {
     items: SIDEBAR_ROW_LINES.flatMap((line) =>
-      shown[line].map(({ id }, at) => ({ item: NAMES[id] ?? id, line, at })),
+      shown[line].map(({ id }, at) => ({ item: nameOf(id), line, at })),
     ),
     same_height: layout.keepLines.length > 0,
     title_wraps: findSidebarRowToken(layout, 'title')?.token.form === 'wrap',
@@ -121,11 +132,12 @@ export const looksLike = (a: SidebarRowLayout, b: SidebarRowLayout) =>
   JSON.stringify(writtenSidebarRowLayout(b))
 
 /** `layout` with an agent's change; `layout` itself where that changes nothing
- *  a person could see. */
-export function arrangedSidebarRowLayout(
+ *  a person could see. With an `unplaced` move the change can't be done as it
+ *  was asked for; here the item goes to the line's end then. */
+export function arrangeSidebarRows(
   layout: SidebarRowLayout,
   { items, sameHeight, titleWraps, reset }: RowChange,
-): SidebarRowLayout {
+): { layout: SidebarRowLayout; unplaced?: UnplacedMove } {
   const from = reset ? DEFAULT_SIDEBAR_ROW_LAYOUT : layout
   const shown = offeredSidebarRowLayout(from)
   const moved = new Set(items.map(({ id }) => id))
@@ -139,9 +151,17 @@ export function arrangedSidebarRowLayout(
     bottom: shown.bottom.filter(stays('bottom')),
     hidden: shown.hidden.filter(stays('hidden')),
   }
+  let unplaced: UnplacedMove | undefined
   for (const { id, line, before, at } of items) {
     const tokens = lines[line]
     const named = tokens.findIndex((token) => token.id === before)
+    if (before && named < 0)
+      unplaced ??= {
+        item: nameOf(id),
+        line,
+        before: nameOf(before),
+        there: tokens.map((token) => nameOf(token.id)),
+      }
     const end = tokens.length - (tokens.at(-1)?.id === 'time' ? 1 : 0)
     const token = findSidebarRowToken(from, id)?.token ?? {
       id,
@@ -167,7 +187,8 @@ export function arrangedSidebarRowLayout(
     )
   next = settledSidebarRowLayout(next)
   // Read again as if stored, which numbers the spacers.
-  return looksLike(next, layout)
+  const settled = looksLike(next, layout)
     ? layout
     : resolveSidebarRowLayout(storedSidebarRowLayout(next))
+  return { layout: settled, unplaced }
 }

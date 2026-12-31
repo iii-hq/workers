@@ -108,6 +108,26 @@ it('says so when the rows are like that already, and offers no Undo', async () =
   expect(localStorage.getItem(AGENT_ROW_LAYOUT_KEY)).not.toContain('top')
 })
 
+it('refuses a place before what is not on the line, and changes nothing', async () => {
+  const ade = worker({
+    items: [
+      ...pullRequestFirst.items,
+      { item: 'issues', line: 'top', before: 'title' },
+    ],
+  })
+  await ring(ade)
+  expect(ade.said).toMatchObject([
+    { changed: false, unplaced: { item: 'issues', before: 'title' } },
+  ])
+  expect(ade.said[0].arrangement).toMatchObject({
+    items: expect.arrayContaining([
+      { item: 'project_icon', line: 'top', at: 0 },
+    ]),
+  })
+  expect(isShown()).toBe(false)
+  expect(takenAgentRowChanges()).toEqual([])
+})
+
 it('says when the list shows compact rows', async () => {
   localStorage.setItem(
     CONVERSATION_LIST_VIEW_KEY,

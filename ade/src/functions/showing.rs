@@ -59,6 +59,11 @@ impl Seen {
             (Self::Look(_), What::Look(_)) | (Self::Rows(_), What::Rows(_))
         )
     }
+
+    /// Whether the window can't do it, and changes nothing.
+    fn refuses(&self) -> bool {
+        matches!(self, Self::Rows(seen) if seen.unplaced.is_some())
+    }
 }
 
 /// A change windows can still take, and what the first that did says about it.
@@ -169,7 +174,8 @@ impl Showing {
         change
     }
 
-    /// A window is about to show `id`; false if it is too late for that.
+    /// A window is about to show `id`; false if it is too late for that, or if a
+    /// window refused it: the agent heard that nothing changed.
     pub(super) fn take(&self, id: &str, seen: Seen) -> bool {
         let mut open = held(&self.open);
         let Some(one) = open
@@ -179,12 +185,10 @@ impl Showing {
             return false;
         };
         // The agent hears the first; a second window may have other rows.
-        if one.seen.is_none() {
-            one.seen = Some(seen);
-        }
+        let shows = !one.seen.get_or_insert(seen).refuses();
         drop(open);
         self.taken.send_replace(());
-        true
+        shows
     }
 
     /// Wait until a window took `change`; `None` if there is no such window.

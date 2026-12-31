@@ -8,7 +8,7 @@ import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { BUILT_IN_HARNESS, setHarnessCatalogForTests } from '@/lib/harnesses'
 import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
 import {
-  arrangedSidebarRowLayout,
+  arrangeSidebarRows,
   parseAgentRowChange,
 } from '@/lib/sidebar-row-arrange'
 import {
@@ -354,7 +354,7 @@ describe('the chat list’s row forms', () => {
     act(() =>
       takeAgentRows(
         change.id,
-        arrangedSidebarRowLayout(readSidebarRowLayout(), change),
+        arrangeSidebarRows(readSidebarRowLayout(), change).layout,
       ),
     )
     expect(readSidebarRowLayout().top[4]?.id).toBe('time')
