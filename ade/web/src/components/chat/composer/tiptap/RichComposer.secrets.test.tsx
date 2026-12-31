@@ -409,12 +409,17 @@ it('holds a send that goes later by itself, and does not send it after', async (
   await render(true, loading)
   await type('publish it')
   await press('Enter')
+  const waits = () =>
+    document.querySelector('[aria-label="waiting to send"]') !== null
+  expect(waits()).toBe(true)
   await paste(NPM)
+  expect(waits()).toBe(false)
   await render(true, { submitBlocked: false, holdSubmit: true })
   expect(onSubmit).not.toHaveBeenCalled()
+  // An Enter that is refused leaves nothing waiting either.
+  await press('Enter')
   expect(strip()?.textContent).toContain('then send')
-  const waits = '[aria-label="waiting to send"]'
-  expect(document.querySelector(waits)).toBeNull()
+  expect(waits()).toBe(false)
   await removeKey()
   await render(true, loading)
   await render(true, { submitBlocked: false, holdSubmit: true })
@@ -433,11 +438,21 @@ it('takes back what it said of a send that waited for a file', async () => {
   await press('Enter')
   expect(document.body.textContent).toContain('as soon as its files are here')
   await paste(NPM)
-  await press('Enter')
   expect(document.body.textContent).not.toContain('as soon as its files')
   await act(async () => arrive([null]))
   expect(onSubmit).not.toHaveBeenCalled()
   await removeKey()
+})
+
+// Prevents: a message that leaves by itself once the key after its Enter is gone.
+it('calls off a send that waited when a key is pasted and removed', async () => {
+  await render(true, { submitBlocked: true, holdSubmit: true })
+  await type('publish it')
+  await press('Enter')
+  await paste(NPM)
+  await removeKey()
+  await render(true, { submitBlocked: false, holdSubmit: true })
+  expect(onSubmit).not.toHaveBeenCalled()
 })
 
 // Prevents: a chip that says more than its sentence does.

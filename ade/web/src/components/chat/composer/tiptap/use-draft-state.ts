@@ -184,14 +184,18 @@ export function useDraftState(
     }
   }, [editorRef])
 
+  // A send that waited is the person's to send again, never goes by itself.
+  const callOff = useCallback(() => {
+    setWaiting(null)
+    // It said that the send goes once its files are here.
+    if (waitsForFiles.current !== null) setNotice(null)
+    waitsForFiles.current = null
+  }, [setWaiting])
+
   const submit = useCallback(
     (beforeSend?: () => void) => {
       if (holdsSendRef.current()) {
-        // The person sends again once it is decided, never the draft by itself.
-        setWaiting(null)
-        // It said that the send goes once its files are here.
-        if (waitsForFiles.current !== null) setNotice(null)
-        waitsForFiles.current = null
+        callOff()
         return
       }
       const { send: now, queue } = hostRef.current
@@ -233,7 +237,7 @@ export function useDraftState(
       // `remove` would delete the files the message now carries.
       reportFiles([], { reason: browsed === null ? 'submit' : 'edit' })
     },
-    [browse, clear, editorRef, read, reportFiles, setWaiting],
+    [browse, callOff, clear, editorRef, read, reportFiles, setWaiting],
   )
 
   // The queued message as it was put into the editor.
@@ -686,6 +690,7 @@ export function useDraftState(
     say: setNotice,
     dismissNotice: () => setNotice(null),
     submit,
+    callOff,
     attach,
     attachFiles,
     history,

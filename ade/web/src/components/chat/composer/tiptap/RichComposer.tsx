@@ -102,6 +102,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     draft: () => editorRef.current?.read().text ?? '',
     append: (text) => appendReference(editorRef.current, text),
     insert: (text) => insertReference(editorRef.current, text),
+    // Like any other change of the draft.
+    onCaught: () => state.callOff(),
   })
   const state = useDraftState(host, editorRef, pastedKeys.holdsSend)
   // The menu and the height follow the editor on the page.
