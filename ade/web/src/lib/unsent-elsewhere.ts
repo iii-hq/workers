@@ -32,6 +32,43 @@ export function isDraftIn(
   )
 }
 
+/** The last message a person sent, not one of an agent or an observer. */
+export function newestSent(
+  items: readonly TranscriptItem[],
+): DraftContent | undefined {
+  const own = transcriptToMessages([...items]).findLast(
+    (message) =>
+      message.role === 'user' &&
+      !message.notification &&
+      !message.reaction &&
+      !message.spawn &&
+      !message.validation,
+  )
+  return own?.role === 'user'
+    ? {
+        text: own.content,
+        files: (own.attachments ?? []).flatMap((a) => a.attachmentId ?? []),
+      }
+    : undefined
+}
+
+/**
+ * Whether `sent` holds all of `draft`, which another browser went on writing
+ * after it was read here: it may end in the middle of a word. Spaces don't
+ * count, sending puts one beside a file.
+ */
+export function isBegunIn(
+  draft: DraftContent,
+  sent: DraftContent | undefined,
+): boolean {
+  const bare = (text: string) => text.replace(/\s/g, '')
+  return (
+    sent !== undefined &&
+    bare(sent.text).startsWith(bare(draft.text)) &&
+    draft.files.every((id) => sent.files.includes(id))
+  )
+}
+
 /** The person's messages among these entries. */
 export function sentMessages(items: readonly TranscriptItem[]): DraftContent[] {
   return transcriptToMessages([...items]).flatMap((message) =>
