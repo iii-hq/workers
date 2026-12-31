@@ -163,7 +163,7 @@ pub struct WorkerConfig {
     pub default_filesystem_root: Option<String>,
 
     /// The boundary stamped on scoped `shell::*`/`coder::*` calls. `auto` →
-    /// `workspace` iff approval-gate's filesystem access watch is bound, else
+    /// `workspace` iff the project has approval-gate, here or away, else
     /// `configured_roots`; `workspace` makes `fs_scope.root` plus the
     /// session's grants the boundary without approval-gate;
     /// `configured_roots` leaves it to the worker's own roots (the root only
@@ -674,6 +674,7 @@ fn default_functions() -> Option<FunctionPolicy> {
         allow: vec!["*".to_string()],
         deny: vec![],
         expose: Default::default(),
+        ..Default::default()
     })
 }
 fn default_side_chat_functions() -> Vec<String> {

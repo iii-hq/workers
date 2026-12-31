@@ -1,7 +1,8 @@
 //! Per-session settings: `approval_settings/<session_id>`, created
 //! lazily on first mutation only (approval-gate.md § State lifecycle).
 //! Reads never write — the *effective* settings are the stored record
-//! when one exists, else the configuration defaults computed in memory.
+//! when one exists (see [`effective`] for the one thing left out of it),
+//! else the configuration defaults computed in memory.
 
 use iii_sdk::IIIClient;
 use serde_json::Value;
@@ -51,16 +52,30 @@ pub fn seeded_from(cfg: &WorkerConfig, granted_at: i64) -> ApprovalSettings {
             })
             .collect(),
         approved_always: Vec::new(),
+        limits_ask: false,
         mode_set_at: 0,
     }
 }
 
+/// What the session runs on. In a stored record a seed does not count while
+/// the rule that allows its pattern in auto mode has `args`
+/// ([`WorkerConfig::auto_allow_limited`]); a person's own entry always does.
 pub fn effective(
     stored: Option<ApprovalSettings>,
     cfg: &WorkerConfig,
 ) -> (ApprovalSettings, SettingsSource) {
     match stored {
-        Some(settings) => (settings, SettingsSource::Stored),
+        Some(mut settings) => {
+            let is_seed = |e: &AlwaysAllowEntry| e.granted_by == GrantedBy::Seed;
+            if settings.always_allow.iter().any(is_seed) {
+                let limited = cfg.auto_allow_limited();
+                settings.always_allow.retain(|e| {
+                    let id = (e.namespace.as_deref(), e.function_id.as_str());
+                    !is_seed(e) || !limited.iter().any(|p| split_namespace_pattern(p) == id)
+                });
+            }
+            (settings, SettingsSource::Stored)
+        }
         None => (seeded_from(cfg, 0), SettingsSource::Defaults),
     }
 }
@@ -93,7 +108,8 @@ pub async fn read_strict(
 
 /// First mutation materializes the record from the current defaults, then
 /// applies the mutation; from then on the stored record wins (a later
-/// seed change does not retroactively edit it). The whole record is
+/// seed change does not retroactively edit it, except that a seed which no
+/// longer counts, see [`effective`], is dropped here). The whole record is
 /// written in one `state::set` — mutations are human-driven and rare, so
 /// read-modify-write of one small record is sufficient.
 pub async fn materialize_and<F>(
@@ -107,9 +123,12 @@ where
 {
     validate_id("session_id", session_id)?;
     let now = now_ms();
-    let base = read_strict(iii, session_id)
-        .await?
-        .unwrap_or_else(|| seeded_from(cfg, now));
+    let base = match read_strict(iii, session_id).await? {
+        // Without the seeds that no longer count: one of them would swallow
+        // a person's grant for the same function.
+        Some(stored) => effective(Some(stored), cfg).0,
+        None => seeded_from(cfg, now),
+    };
     let next = mutate(base, now);
     state::set(
         iii,
@@ -217,6 +236,117 @@ mod tests {
                 .all(|e| e.granted_by == GrantedBy::Seed)
         );
         assert!(settings.approved_always.is_empty());
+    }
+
+    fn entry(pattern: &str, granted_by: GrantedBy) -> AlwaysAllowEntry {
+        let (namespace, function_id) = split_namespace_pattern(pattern);
+        AlwaysAllowEntry {
+            namespace: namespace.map(str::to_string),
+            function_id: function_id.to_string(),
+            granted_at: 10,
+            granted_by,
+        }
+    }
+
+    /// What of `stored` still counts under `rules`.
+    fn honoured(stored: &[AlwaysAllowEntry], rules: Vec<Value>) -> Vec<AlwaysAllowEntry> {
+        let cfg = WorkerConfig {
+            rules,
+            ..WorkerConfig::default()
+        };
+        let stored = ApprovalSettings {
+            always_allow: stored.to_vec(),
+            approved_always: stored.to_vec(),
+            ..Default::default()
+        };
+        let (settings, source) = effective(Some(stored.clone()), &cfg);
+        assert_eq!(source, SettingsSource::Stored);
+        assert_eq!(settings.approved_always, stored.approved_always);
+        settings.always_allow
+    }
+
+    fn auto_allow(function: &str) -> Value {
+        json!({ "function": function, "action": "allow", "modes": ["auto"] })
+    }
+
+    fn limited_allow(function: &str) -> Value {
+        json!({ "function": function, "action": "allow", "modes": ["auto"],
+                "args": { "cmd": { "matches": "^ls" } } })
+    }
+
+    /// Trust a session copied from the configuration gives way to an
+    /// auto-mode allow for the same pattern that limits the arguments.
+    #[test]
+    fn a_stored_seed_yields_to_a_rule_with_args() {
+        let stored = [
+            entry("shell::exec", GrantedBy::Seed),
+            entry("laptop/shell::exec", GrantedBy::Seed),
+            entry("state::get", GrantedBy::Seed),
+        ];
+        let limited = vec![
+            limited_allow("shell::exec"),
+            limited_allow("laptop/shell::exec"),
+            auto_allow("state::get"),
+        ];
+        assert_eq!(honoured(&stored, limited), stored[2..]);
+        // The namespace is part of the pattern.
+        let limited = vec![limited_allow("shell::exec")];
+        assert_eq!(honoured(&stored, limited), stored[1..]);
+
+        // It counts while a rule without `args` stands beside it, and when
+        // the list has no rule for it.
+        let any = vec![limited_allow("shell::exec"), auto_allow("shell::exec")];
+        assert_eq!(honoured(&stored, any), stored);
+        assert_eq!(honoured(&stored, vec![]), stored);
+        // A person's own entry always does.
+        let clicked = [entry("shell::exec", GrantedBy::UserClick)];
+        assert_eq!(
+            honoured(&clicked, vec![limited_allow("shell::exec")]),
+            clicked
+        );
+    }
+
+    /// A rule without `modes` applies in auto mode as well; one for the other
+    /// modes alone does not.
+    #[test]
+    fn a_stored_seed_yields_to_a_rule_with_args_and_no_modes() {
+        let stored = [entry("shell::exec", GrantedBy::Seed)];
+        let with_modes = |modes: Value| {
+            let mut rule = limited_allow("shell::exec");
+            rule["modes"] = modes;
+            rule
+        };
+        assert_eq!(honoured(&stored, vec![with_modes(Value::Null)]), []);
+        let manual = with_modes(json!(["manual"]));
+        assert_eq!(honoured(&stored, vec![manual]), stored);
+        // It counts beside an auto-mode rule without `args`, as above.
+        let any = vec![with_modes(Value::Null), auto_allow("shell::exec")];
+        assert_eq!(honoured(&stored, any), stored);
+    }
+
+    /// A rule the gate cannot read may be one that limits the arguments.
+    #[test]
+    fn a_stored_seed_yields_to_a_rule_for_it_that_cannot_be_read() {
+        let stored = [
+            entry("shell::exec", GrantedBy::Seed),
+            entry("state::get", GrantedBy::Seed),
+        ];
+        let misspelled = json!({ "function": "shell::exec", "action": "allow", "modes": ["auto"],
+                                 "arg": { "cmd": { "matches": "^ls" } } });
+        assert_eq!(
+            honoured(&stored, vec![misspelled, auto_allow("state::get")]),
+            stored[1..]
+        );
+    }
+
+    /// Otherwise the seed, which no longer counts, would swallow the click.
+    #[test]
+    fn a_click_is_stored_where_a_seed_no_longer_counts() {
+        let stored = [entry("shell::exec", GrantedBy::Seed)];
+        let base = honoured(&stored, vec![limited_allow("shell::exec")]);
+        let granted = with_grant(&base, None, "shell::exec", 20);
+        assert_eq!(granted.len(), 1);
+        assert_eq!(granted[0].granted_by, GrantedBy::UserClick);
     }
 
     #[test]

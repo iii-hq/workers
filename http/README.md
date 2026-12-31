@@ -171,7 +171,9 @@ The worker delivers each call itself:
 3. the observer's `filters` select requests by `input` (the request above);
    a request they reject gets `422 CONDITION_NOT_MET`;
 4. the global middleware runs, then the route's middleware; a middleware
-   that responds ends the request with its response;
+   lets the request on with `{ "action": "continue" }` or ends it with
+   `{ "action": "respond", "response": { "status_code", "body", "headers" } }`.
+   Any other answer ends it with `500 MIDDLEWARE_INVALID_ANSWER`;
 5. the target runs with the `HttpRequest`, and its return value (or its
    writes to the response channel) is the response.
 

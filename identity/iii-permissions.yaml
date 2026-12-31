@@ -1,0 +1,29 @@
+# Agent permissions for the identity worker.
+version: 1
+
+rules:
+  # Who is on a team, and which teams this machine joined: names, no token and
+  # no code.
+  - identity::team::get
+  - identity::servers::list
+  # Who comes in and who goes is the person's to say, and an invite or a token
+  # opens the team to whoever reads it.
+  - '!identity::team::setup'
+  - '!identity::member::invite'
+  - '!identity::member::remove'
+  - '!identity::join'
+  - '!identity::leave'
+  - '!identity::token'
+  - '!identity::verify'
+  # The doors other machines come in by.
+  - '!identity::authenticate'
+  - '!identity::team::accept'
+  - '!identity::team::look'
+  - '!identity::team::call'
+  - '!identity::invite-page'
+  - '!identity::on-change'
+  - '!identity::on-config-change'
+  # What a provider does for this worker: tokens again, and where they open.
+  - '!identity-*::token'
+  - '!identity-*::verify'
+  - '!identity-*::servers'

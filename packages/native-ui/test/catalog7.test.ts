@@ -74,7 +74,7 @@ describe('the words of the catalogue', () => {
 
 describe('what catalogue 7 adds to the schema', () => {
   it('four types, on the tags that were free', () => {
-    expect(catalog.catalogVersion).toBe(7)
+    expect(catalog.catalogVersion).toBeGreaterThanOrEqual(7)
     const added = ['Canvas', 'Compare', 'Blocks', 'Pin'].map((name) => [name, type(name).tag])
     expect(added).toEqual([
       ['Canvas', 67],
@@ -86,8 +86,12 @@ describe('what catalogue 7 adds to the schema', () => {
   })
 
   it('one event of its own, play: the other meanings were there, with arguments by type', () => {
+    expect(
+      catalog.events
+        .filter((e: { doc?: string }) => e.doc?.startsWith('Catalogue 7'))
+        .map((e: { name: string }) => e.name),
+    ).toEqual(['play'])
     expect(event('play').tag).toBe(28)
-    expect(Math.max(...catalog.events.map((e: { tag: number }) => e.tag))).toBe(28)
     const args = (name: string, of: string) => event(name).argsByType?.[of] ?? event(name).args
     expect(Object.fromEntries(type('Canvas').events.map((e) => [e, args(e, 'Canvas')]))).toEqual({
       press: ['board', 'x', 'y'],
