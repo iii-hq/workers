@@ -13,6 +13,8 @@ use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+use crate::stamp::Stamp;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
@@ -30,6 +32,10 @@ pub struct Job {
     /// `BasicProperties` at publish time. `None` means default priority.
     #[serde(default)]
     pub priority: Option<u8>,
+    /// The conversation that published it. Beside `data`, so that it goes
+    /// wherever the job does and nobody writes it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<Stamp>,
 }
 
 impl Job {
@@ -53,6 +59,7 @@ impl Job {
             traceparent,
             baggage,
             priority: None,
+            stamp: None,
         }
     }
 
@@ -60,6 +67,11 @@ impl Job {
     /// default priority.
     pub fn with_priority(mut self, priority: Option<u8>) -> Self {
         self.priority = priority;
+        self
+    }
+
+    pub fn with_stamp(mut self, stamp: Option<Stamp>) -> Self {
+        self.stamp = stamp;
         self
     }
 

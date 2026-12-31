@@ -712,19 +712,14 @@ pub(crate) fn notification_origin(binding: &Binding, child_report: Option<Value>
 /// the target is checked against what the registrant could call WHEN IT
 /// REGISTERED — never the owner's policy now, which may have widened since.
 fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
-    if target.starts_with("harness::") {
-        return Err(format!(
-            "`{target}` is an internal harness function and cannot be a deferred call target"
-        ));
-    }
     // A binding stored before one of these refusals existed must not fire either.
+    if let Some(reason) = crate::functions::observe::own_turn_only(target) {
+        return Err(reason);
+    }
     if crate::functions::observe::agents_never_call(target) {
         return Err(format!(
             "`{target}` is not available to agents, including through bindings"
         ));
-    }
-    if let Some(e) = crate::functions::observe::unstamped_target_refusal(target) {
-        return Err(e);
     }
     if !CompiledPolicy::from(binding.capability.as_ref()).allows(target) {
         return Err(format!(
@@ -782,6 +777,8 @@ pub(crate) async fn as_agents_call(
     if target == "shell::exec_bg" {
         *payload = with_job_owner(payload, session_id, None);
     }
+    let policy = now.map(|now| CompiledPolicy::from(Some(now)));
+    crate::limits::queues(deps, session_id, policy.as_ref(), target, payload).await?;
     // Argument-constrained approval rules must see the payload that will
     // actually run, after event projection and trusted filesystem stamping.
     approval_allows(deps, target, session_id, payload, limited, advice).await?;
@@ -807,6 +804,11 @@ async fn call_target(
         return (payload, Err(e));
     }
     if let Some(reason) = crate::limits::persons_only(target, &payload) {
+        return (payload, Err(reason));
+    }
+    // What it queues is held to that policy too.
+    let set_up_with = CompiledPolicy::from(binding.capability.as_ref());
+    if let Some(reason) = crate::limits::queues_refused(&set_up_with, target, &payload) {
         return (payload, Err(reason));
     }
     let cfg = deps.cfg().await;
@@ -1335,6 +1337,55 @@ mod tests {
             let (_, outcome) = call_target(&fake.deps, &binding, scaffold, payload).await;
             let ran = fake.calls_to(scaffold).len() > before;
             assert_eq!(ran, runs, "{allow:?} {start}: {outcome:?}");
+        }
+    }
+
+    // Prevents: a function the conversation may not call, called for it by a
+    // queue that its observer fills.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_observer_queues_only_what_its_conversation_may_call() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        const QUEUE: &str = "engine::queue::enqueue";
+        let fake = Fake::with_conversation().await;
+        // What is asked about is for the gate to say of the call to the queue:
+        // here it lets that one run.
+        let all = json!({ "allow": ["*"] });
+        let refunds_not = json!({ "allow": ["*"], "deny": ["shop::refund"] });
+        for (queued, set_up_with, now, gate_denies, runs) in [
+            ("shop::refund", &all, &all, None, true),
+            ("shop::refund", &refunds_not, &all, None, false),
+            ("shop::refund", &all, &refunds_not, None, false),
+            ("shop::refund", &all, &all, Some("shop::refund"), false),
+            // No target of an observer either.
+            ("harness::spawn", &all, &all, None, false),
+            ("workflow::start", &all, &all, None, false),
+            // What it is given starts an agent.
+            ("cron::schedules::create", &all, &all, None, false),
+        ] {
+            {
+                let mut data = fake.data.lock().unwrap();
+                data.denied = gate_denies.into_iter().map(String::from).collect();
+                data.open = [QUEUE.to_string()].into();
+            }
+            let mut record = main_record();
+            record.options.functions = serde_json::from_value(now.clone()).unwrap();
+            fake.put_turn(&record).await;
+            let binding = serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "capability": set_up_with,
+                "owner": { "session_id": MAIN }, "target": { "function_id": QUEUE },
+            }))
+            .unwrap();
+            let agent = json!({ "target": { "agent": { "prompt": "x" } } });
+            let message = json!({ "queue": "later", "function_id": queued, "data": agent });
+            let before = fake.calls_to(QUEUE).len();
+            let (_, outcome) = call_target(&fake.deps, &binding, QUEUE, message).await;
+            let ran = fake.calls_to(QUEUE).len() > before;
+            assert_eq!(
+                ran, runs,
+                "{queued} {set_up_with} {now} {gate_denies:?}: {outcome:?}"
+            );
+            let told = outcome.err().unwrap_or_default();
+            assert_eq!(told.contains(queued), !runs, "{told}");
         }
     }
 

@@ -185,6 +185,10 @@ functions, and no approval changes that. The same for
 is the person's as well, your own chat's included: `session::*` but its reads,
 `harness::compact`, and `/compact` sent with `harness::send` or by a schedule.
 Tell the person what to add, rename, delete or compact. Denied as well:
+`engine::queue::enqueue` of a function you may not call yourself, or of
+`harness::*`, `workflow::start`, `workflow-result::submit` (call them directly),
+a schedule that starts an agent, or a function that another step's result names
+(write the name in the message),
 `queue::replace` (queue a corrected message with `engine::queue::enqueue` and
 discard the old one with `queue::discard`, or ask the person), a worker's
 private state (`<worker>::state::get`, `list`, `compare-and-set`) and state
