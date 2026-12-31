@@ -2163,7 +2163,7 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog8-time.json` | Catalogue 8: a Timeline with spans, one of them of blocks, picked with three arguments; a Chart with its way ahead, a cone, marks and labels, one of its points ahead picked |
 | `catalog9-screen.json` | Catalogue 9, in an app that declares 1 and asks: a RemoteScreen with a foot and a mark, a finger that goes up and down, an Image with the mark, a conversation opened with a text |
 
-Five more files are vectors, for a host's own tests of rules it writes itself:
+Six more files are vectors, for a host's own tests of rules it writes itself:
 `vectors/words.json` (`[{ name, before, after, segments, spaceBefore? }]`,
 the words of a Diff, `media.words`; `spaceBefore`, which a host may ignore,
 says before which segments it draws a space of its own), `vectors/region.json` (`[{ name, box, picture,
@@ -2174,10 +2174,14 @@ literal }]`, what goes in the Chat's composer for a stranger's words,
 of cases for each of the free area, what is drawn where, `view`, the
 person's moves, the box that changes, a view that holds, taps and what they
 meet first, the arrows, pictures, the bar, an HtmlView's page and handles, and
-a Compare's pictures; compare within 1e-6) and `vectors/parts.json` (that of
+a Compare's pictures; compare within 1e-6), `vectors/parts.json` (that of
 `parts`: a stretch shared by its parts, Rings from 72 to 290 dp with their
 arcs, chips and middle, Roads, the lines and the height of a lane, where a span
-and what it is made of go, Tiles at a width; compare within 1e-6 too).
+and what it is made of go, Tiles at a width; compare within 1e-6 too) and
+`vectors/screen.json` (a RemoteScreen's catalogue 9, `remoteScreen` and
+`media.mark`: a finger's path and the ways it says, how high the foot is, the
+row it goes on from, its eight colours and when they are read, a mark's part
+and outline, and when one that is scrolled starts and stops).
 `scripts/gen-vectors.mjs` writes them from its own implementation of the
 rules, and its first comment says what each key of them means. Surface's is
 [`src/surface.mjs`](src/surface.mjs), plain JS with no dependency, which a
