@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { Switch } from '@/components/shadcn/switch'
+import { SidebarRowLayoutRow } from '@/components/sidebar/row-layout/SidebarRowLayoutRow'
 import { Pressable } from '@/components/ui/Pressable'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
@@ -340,6 +341,7 @@ export function ConsoleSettingsTab({
             }
           />
           <DateTimeRows />
+          <SidebarRowLayoutRow id={GENERAL_ANCHOR.chatRows} />
         </SettingsList>
       </SettingsSection>
 

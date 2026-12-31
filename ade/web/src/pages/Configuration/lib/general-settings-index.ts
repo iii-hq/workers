@@ -11,6 +11,7 @@ export const GENERAL_ANCHOR = {
   theme: 'settings-general-theme',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
+  chatRows: 'settings-general-chat-rows',
   notifications: 'settings-general-notifications',
   completionBell: 'settings-general-completion-bell',
   uiSounds: 'settings-general-ui-sounds',
@@ -67,6 +68,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     trail: ['Appearance'],
     keywords: ['clock', '12-hour', '24-hour', 'AM', 'PM', 'system'],
     anchor: A.clock,
+  },
+  {
+    key: 'chat-rows',
+    label: 'Chat rows',
+    trail: ['Appearance'],
+    description: 'Choose what each chat in the sidebar shows, and where.',
+    keywords: ['sidebar', 'layout', 'customize', 'project', 'harness', 'time'],
+    anchor: A.chatRows,
   },
   {
     key: 'notifications',

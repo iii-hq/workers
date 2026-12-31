@@ -73,6 +73,14 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     reason: 'phone chrome: stacked 48px buttons in the phone dialog',
   },
   'components/sidebar/ConversationSidebar.tsx': { max: 4, reason: TOUCH },
+  'components/sidebar/row-layout/RowHeightChoice.tsx': {
+    max: 1,
+    reason: 'phone chrome: the choices stack in the phone dialog',
+  },
+  'components/sidebar/row-layout/SidebarRowLayoutRow.tsx': {
+    max: 1,
+    reason: 'phone chrome: dialog sized against the viewport',
+  },
   'components/observer-activity/ObserverActivityCard.tsx': {
     max: 18,
     reason: TOUCH,
