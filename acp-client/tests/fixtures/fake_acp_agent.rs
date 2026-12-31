@@ -40,7 +40,7 @@
 //!   `{"stopReason": stop_reason}`, default `end_turn`), `stall` (answers
 //!   `{"stopReason":"cancelled"}` once `session/cancel` names its session,
 //!   after sending `permission_after_cancel` as a request and waiting for
-//!   its answer, when set) or
+//!   its answer, when set, and then the updates in `at_cancel`) or
 //!   `exit` (exits with `exit_code`, default 1, without answering);
 //!   `exit_after_end` exits with that code right after an `end`, before
 //!   any `later`. After the answer, `later`: updates sent with `later_delay_ms` before each,
@@ -680,6 +680,7 @@ impl Agent {
                     if let Some(permission) = step.get("permission_after_cancel") {
                         self.ask(session, permission);
                     }
+                    self.updates(session, &step["at_cancel"], Duration::ZERO);
                     end("cancelled", None);
                 }
             }

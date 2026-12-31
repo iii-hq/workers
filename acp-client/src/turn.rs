@@ -363,7 +363,8 @@ pub(crate) async fn run(
         live.subagents.settled();
         // A stop that ended otherwise is one too.
         let stopped = turn.cancelling || end == TurnEnd::Stopped;
-        outlives_stop = stopped && live.left_running.running().next().is_some();
+        outlives_stop = live.left_running.outlives_stop()
+            || stopped && live.left_running.running().next().is_some();
         live.left_running.turn_over(stopped);
         let cards = turn.mapper.take_calls(live.left_running.running());
         live.left_running.hold_cards(cards);
@@ -1830,6 +1831,7 @@ impl Turn {
                         self.note(&event);
                         self.cancelling = true;
                         if kill_at.is_none() {
+                            live.left_running.stop_sent();
                             let params = json!({"sessionId": live.acp_session_id});
                             let _ = rpc.notify("session/cancel", params);
                             kill_at = Some(Instant::now() + self.timings().cancel_grace);

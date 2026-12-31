@@ -1960,6 +1960,50 @@ async fn a_stopped_chat_does_not_go_on_when_its_command_ends() {
     assert_eq!(sends(&s), Vec::<Value>::new());
 }
 
+/// Prevents: a command that goes on after Stop. Codex ends its turn there and
+/// not the command, which its adapter reports as failed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_ends_a_command_that_is_reported_as_failed_there() {
+    let failed =
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "failed"});
+    for (before, ends) in [(vec![], true), (command_ends(), false)] {
+        let mut updates = left_running();
+        updates.extend(before);
+        updates.push(msg("And that's all."));
+        let at_cancel = if ends { json!([failed]) } else { json!([]) };
+        let steps = json!([{"updates": updates, "then": "stall", "at_cancel": at_cancel},
+            {"updates": [msg("Next.")]}]);
+        let run = RunTimings {
+            idle: Some(Duration::from_secs(60)),
+            ..fast_run()
+        };
+        let (s, agent, _path) = commands_agent(v2_steps(steps), run).await;
+        s.turn_for("commands", "s1", "t1", json!({})).await.unwrap();
+        eventually("the command shows", || async {
+            let shown = s.host.transcript("s1");
+            shown.iter().any(|e| e.to_string().contains("that's all"))
+        })
+        .await;
+        let started = |method: &str| agent.log().iter().filter(|f| f["method"] == method).count();
+        let before = started("initialize");
+        let stop = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-commands"});
+        let id = "acp-commands::harness::cancel";
+        s.host.invoke(id, stop).await.unwrap();
+        assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+        // The next message goes on with the conversation, in a new process.
+        if ends {
+            agent.rewrite(v2_steps(json!([{"updates": [msg("Next.")]}])));
+        }
+        let next = run_command_turn(&s, "t2", json!({})).await;
+        assert_eq!(next["status"], "completed");
+        let anew = usize::from(ends);
+        assert_eq!(started("initialize"), before + anew);
+        assert_eq!(started("session/resume"), anew);
+        assert_eq!(started("session/new"), 1);
+    }
+}
+
 /// Speaking ACP v2 alone does not opt an agent into completion notices.
 #[tokio::test]
 async fn other_v2_agents_do_not_get_an_extra_turn_after_a_command() {

@@ -72,6 +72,9 @@ pub(crate) struct LeftRunning {
     until: Option<Instant>,
     /// Their cards, between the turn that ends and what comes after it.
     cards: Vec<Call>,
+    /// Once a stop went to the agent: the ids of the commands that ran then or
+    /// began since, but for those that ended well.
+    at_stop: Option<Vec<String>>,
 }
 
 impl LeftRunning {
@@ -123,6 +126,12 @@ impl LeftRunning {
             }
         };
         self.running[at].learn(update);
+        if let Some(at_stop) = &mut self.at_stop {
+            at_stop.retain(|known| known != id);
+            if update["status"] != "completed" {
+                at_stop.push(id.to_string());
+            }
+        }
         if let Some("completed" | "failed") = update["status"].as_str() {
             self.end(at);
         }
@@ -155,6 +164,17 @@ impl LeftRunning {
         }
     }
 
+    /// A stop goes to the agent now.
+    pub(crate) fn stop_sent(&mut self) {
+        self.at_stop = Some(self.running().map(str::to_string).collect());
+    }
+
+    /// Whether a command may still run after the stop. Codex ends its turn
+    /// there and not the command, which its adapter 2.18.0 reports as failed.
+    pub(crate) fn outlives_stop(&self) -> bool {
+        self.at_stop.as_ref().is_some_and(|ran| !ran.is_empty())
+    }
+
     /// The commands that go on after the turn that ends now.
     pub(crate) fn running(&self) -> impl Iterator<Item = &str> {
         self.running.iter().map(|command| command.id.as_str())
@@ -172,6 +192,7 @@ impl LeftRunning {
     pub(crate) fn turn_over(&mut self, stopped: bool) {
         let unseen = std::mem::take(&mut self.unseen);
         self.message = None;
+        self.at_stop = None;
         if stopped {
             self.running.clear();
             self.ended.clear();
@@ -424,6 +445,25 @@ mod tests {
             (background.take(keep), background.holds_until()),
             (None, None)
         );
+    }
+
+    /// Prevents: a command that goes on after Stop because it was reported as
+    /// failed there.
+    #[test]
+    fn a_command_that_failed_at_the_stop_may_still_run() {
+        for (status, outlives) in [("failed", true), ("completed", false)] {
+            let mut background = LeftRunning::default();
+            background.note(&started("before", "ls"), Some("t1"));
+            background.note(&ended("before", "failed", ""), Some("t1"));
+            background.note(&started("c", "make"), Some("t1"));
+            assert!(!background.outlives_stop());
+            background.stop_sent();
+            assert!(background.outlives_stop());
+            background.note(&ended("c", status, ""), Some("t1"));
+            assert_eq!(background.outlives_stop(), outlives, "{status}");
+            background.turn_over(true);
+            assert!(!background.outlives_stop());
+        }
     }
 
     /// Prevents: a night's work that stops for a number. Each of these turns has a command
