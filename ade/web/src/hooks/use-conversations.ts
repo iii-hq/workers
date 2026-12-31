@@ -33,7 +33,14 @@
  * in-memory drafts with the same API surface.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { normalizeComposerPlaceholder } from '@/components/chat/agent-defaults'
 import {
   agentIdFromSystemPrompt,
@@ -46,10 +53,11 @@ import {
   createDraftAttachmentStore,
   type DraftAttachmentChange,
   draftAttachmentIds,
-  draftAttachmentsFromMeta,
+  draftFromMeta,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
+import { inNameOrder } from '@/lib/attachments/names'
 import { uploadAttachments } from '@/lib/attachments/store'
 import { setConversationAccount } from '@/lib/backend/claude-accounts'
 import { upsertSavedFolder } from '@/lib/backend/folders'
@@ -101,9 +109,12 @@ import {
   isInvalidCursorError,
   isMissingFunctionError,
   listSessions,
+  loadMoreSessions,
   patchSessionMeta,
+  sessionListHasMore,
   setSessionDraft,
   setSessionMeta,
+  subscribeSessionListHasMore,
   TRANSCRIPT_OLDER_PAGE_LIMIT,
   TRANSCRIPT_TAIL_PAGE_LIMIT,
 } from '@/lib/sessions/api'
@@ -126,6 +137,7 @@ import {
   subscribeSessionDirectory,
   subscribeSessionTranscript,
 } from '@/lib/sessions/events'
+import { parentSessionIdOf } from '@/lib/sessions/parent'
 import type {
   MessageAddedEvent,
   MessageUpdatedEvent,
@@ -678,18 +690,6 @@ export function isArchivedMetadata(
   metadata: Readonly<Record<string, unknown>> | null | undefined,
 ): boolean {
   return typeof metadata?.archived_at === 'number'
-}
-
-/** The parent a session's metadata names, the link the archive's tree walk
- * follows: `parent_session_id`, else `side_chat_of` (non-empty strings). */
-export function parentSessionIdOf(
-  metadata: Readonly<Record<string, unknown>> | null | undefined,
-): string | undefined {
-  for (const key of ['parent_session_id', 'side_chat_of']) {
-    const value = metadata?.[key]
-    if (typeof value === 'string' && value.length > 0) return value
-  }
-  return undefined
 }
 
 /** What this client knows of archived conversations (chat-archive §7).
@@ -1348,11 +1348,7 @@ export function conversationFromMeta(
       typeof md.function_call_id === 'string' ? md.function_call_id : undefined,
     depth: typeof md.depth === 'number' ? md.depth : undefined,
     spawnedBy: spawnedByOf(md.spawned_by),
-    draftText:
-      typeof meta.draft === 'string' && meta.draft.length > 0
-        ? meta.draft
-        : undefined,
-    draftAttachments: draftAttachmentsFromMeta(meta),
+    ...draftFromMeta(meta),
     messages: [],
     status: meta.status,
     statusReason: meta.status_reason,
@@ -1884,6 +1880,10 @@ export interface ConversationsApi {
   conversationsError: string | null
   conversationLoadErrors: Readonly<Record<string, string>>
   retryConversations: () => void
+  /** Conversations older than the listed ones are left to load. */
+  conversationsHasMore: boolean
+  /** Add the next page of older conversations; rejects when the read fails. */
+  loadMoreConversations: () => Promise<void>
   /** Exact session ids confirmed absent/deleted by session-manager. */
   missingConversationIds: ReadonlySet<string>
   createNew: (draft?: { text: string; title?: string }) => string
@@ -2702,7 +2702,7 @@ export function useConversations(
     const attempt = (retries: number) => {
       const began = archiveReadBegins(archiveRef.current)
       const deletesBefore = deletesRef.current.count
-      void listSessions()
+      void listSessions({ keepPosition: true })
         .then((metas) => {
           const archive = archiveRef.current
           if (archive.roots.has(rootId)) return
@@ -2731,6 +2731,35 @@ export function useConversations(
         })
     }
     attempt(1)
+  }, [])
+
+  const conversationsHasMore = useSyncExternalStore(
+    subscribeSessionListHasMore,
+    sessionListHasMore,
+    sessionListHasMore,
+  )
+  /** The page being read: every chat list on screen shares it. */
+  const loadMoreRef = useRef<Promise<void> | null>(null)
+  const loadMoreConversations = useCallback(() => {
+    const read = async () => {
+      const began = archiveReadBegins(archiveRef.current)
+      const deletesBefore = deletesRef.current.count
+      const page = await loadMoreSessions()
+      const archive = archiveRef.current
+      reconcileListedArchives(archive, page, began)
+      setArchiveVersion(archive.version)
+      // A chat deleted while the page was read, or known missing, stays gone.
+      const metas = page.filter(
+        (meta) =>
+          !missingSessionLookupGenerationRef.current.has(meta.session_id) &&
+          (deletesRef.current.at.get(meta.session_id) ?? 0) <= deletesBefore,
+      )
+      setConversations((prev) => mergeSessionListSnapshot(prev, metas))
+    }
+    loadMoreRef.current ??= read().finally(() => {
+      loadMoreRef.current = null
+    })
+    return loadMoreRef.current
   }, [])
 
   const lookupSessionMeta = useCallback(
@@ -4906,11 +4935,18 @@ export function useConversations(
           for (;;) {
             // Re-read under the chain: the user may have removed the chip, or
             // an earlier link may have stored it, while this one waited.
-            const chip = draftAttachmentsRef.current
-              .get(id)
-              ?.find((a) => a.file && !a.attachmentId && !failed.has(a.id))
+            const chips = draftAttachmentsRef.current.get(id) ?? []
+            const chip = inNameOrder(chips).find(
+              (a) => a.file && !a.attachmentId && !failed.has(a.id),
+            )
             if (!chip) break
-            const stored = await uploadAttachments(id, [chip])
+            const stored = await uploadAttachments(
+              id,
+              [chip],
+              undefined,
+              undefined,
+              chips,
+            )
             const uploaded = stored.uploaded[0]
             if (!uploaded) {
               failed.add(chip.id)
@@ -4924,6 +4960,9 @@ export function useConversations(
             }
             const patched = draftAttachmentsRef.current.patch(id, chip.id, {
               attachmentId: uploaded.attachmentId,
+              // Only a name the store gave: the chip may have got another one
+              // while this ran.
+              ...(uploaded.name === chip.name ? {} : { name: uploaded.name }),
             })
             if (!patched) {
               // Removed from the composer while its bytes were in flight:
@@ -5027,6 +5066,8 @@ export function useConversations(
       ...transcriptSubscriptionErrors,
     },
     retryConversations,
+    conversationsHasMore,
+    loadMoreConversations,
     missingConversationIds,
     createNew,
     restoreDraft,

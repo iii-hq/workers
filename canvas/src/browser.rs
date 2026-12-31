@@ -121,7 +121,7 @@ fn readiness(status: &Value) -> Ready {
         Some(hint) => format!("{error}. {hint}"),
         None => error,
     });
-    let none = "there is no Chromium on the engine's machine";
+    let none = "there is no Chromium on the engine's machine: install Chrome there";
     Ready {
         state: match supported {
             true => State::Missing,
@@ -129,11 +129,10 @@ fn readiness(status: &Value) -> Ready {
         },
         progress: None,
         why: match supported {
-            true => Some(failed.unwrap_or_else(|| none.to_string())),
-            false => {
-                let why = said(&status["install"]["reason"]);
-                Some(why.unwrap_or_else(|| format!("{none}: install Chrome there")))
-            }
+            // Only of an install that failed: before the first one there is
+            // nothing to explain, and a screen that has a `why` says it failed.
+            true => failed,
+            false => said(&status["install"]["reason"]).or_else(|| Some(none.to_string())),
         },
     }
 }
@@ -193,8 +192,9 @@ mod tests {
         let of = |job: Value| readiness(&json!({ "found": false, "install": can, "job": job }));
         let ready = readiness(&json!({ "found": true, "install": can }));
         assert_eq!(ready.state, State::Ready);
+        // Nobody asked for one yet: that is no failure to tell of.
         assert_eq!(of(Value::Null).state, State::Missing);
-        assert!(of(Value::Null).why.is_some());
+        assert_eq!(of(Value::Null).why, None);
         let half = of(json!({ "phase": "downloading", "bytes_done": 100, "bytes_total": 200 }));
         assert_eq!((half.state, half.progress), (State::Installing, Some(0.43)));
         let unknown = of(json!({ "phase": "downloading", "bytes_done": 100 }));
