@@ -1,0 +1,112 @@
+name: image-resize native builds
+
+# image-resize compiles libjpeg-turbo from source: cmake, a C compiler and, for
+# the x86-64 SIMD the build requires, NASM. CI's lint + test job proves that on
+# Linux x86-64 alone, and the release builds eight targets. This builds the
+# worker for the other seven, on the release's systems and cross-compilers,
+# when what decides the native build changes, so that a target which cannot
+# compile or link it fails the pull request and not the release. Where the
+# runner can run the target, the image tests go through that system's SIMD and,
+# on Windows, its C runtime: libjpeg-turbo links the static one there, the
+# worker the DLL (LNK4098, a warning).
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'image-resize/Cargo.toml'
+      - 'image-resize/Cargo.lock'
+      - 'image-resize/scripts/provision-build-tools.sh'
+      - '.github/workflows/image-resize-native-builds.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-resize-native-builds-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+  CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The systems of TARGET_RUNNERS in .github/scripts/deployment_targets.py;
+          # the glibc targets on the Ubuntu of the release's build container.
+          - { target: x86_64-apple-darwin, os: macos-15-intel, runs: true }
+          - { target: aarch64-apple-darwin, os: macos-latest, runs: true }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, runs: true }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04, runs: false }
+          - { target: armv7-unknown-linux-gnueabihf, os: ubuntu-24.04, runs: false }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, runs: true }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest, runs: false }
+    defaults:
+      run:
+        # Windows runners default to pwsh; the hosted images ship bash too.
+        shell: bash
+        working-directory: image-resize
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          # Cone mode also checks out the root files, rust-toolchain.toml among them.
+          sparse-checkout: |
+            .cargo
+            crates
+            image-resize
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+          targets: ${{ matrix.target }}
+
+      # The packages of the release's "Install Linux cross-compilers" step.
+      - name: Install the Linux cross-compiler
+        if: runner.os == 'Linux'
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          case "$BUILD_TARGET" in
+            x86_64-unknown-linux-musl)
+              sudo apt-get install -y -qq musl-tools
+              ;;
+            aarch64-unknown-linux-gnu)
+              sudo apt-get install -y -qq gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+              ;;
+            armv7-unknown-linux-gnueabihf)
+              sudo apt-get install -y -qq gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+              ;;
+          esac
+
+      - name: Provision libjpeg-turbo build tools
+        run: sh scripts/provision-build-tools.sh
+
+      # The console UI is irrelevant to this proof: stubbed dist assets let
+      # build.rs skip pnpm.
+      - name: Stub the embedded console UI
+        run: mkdir -p ui/dist && touch ui/dist/page.js ui/dist/styles.css
+
+      - name: Build the release binary
+        env:
+          SKIP_UI_BUILD: '1'
+          BUILD_TARGET: ${{ matrix.target }}
+        run: cargo build --locked --release --target "$BUILD_TARGET"
+
+      - name: Run the image tests
+        if: matrix.runs
+        env:
+          SKIP_UI_BUILD: '1'
+          BUILD_TARGET: ${{ matrix.target }}
+        run: cargo test --locked --release --target "$BUILD_TARGET" --lib processing
