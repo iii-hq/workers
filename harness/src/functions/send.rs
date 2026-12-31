@@ -2453,8 +2453,9 @@ fn build_options(
 /// The options a send that names nothing would start the session's next
 /// turn on, after `prev`: its model, provider, reasoning, prompt, agent
 /// identity, skills, policy, budget, language and composer args, with the
-/// configured per-turn limits and none of the last send's own metadata
-/// (`seed_new` keeps its working folder). `harness::retry` runs a failed turn again on
+/// configured per-turn limits and none of the last send's own metadata, except
+/// that its words were said aloud (`seed_new` keeps its working folder and what
+/// marks a side chat that consults). `harness::retry` runs a failed turn again on
 /// them (chat-projects §4.2.4), with the failed turn's output contract, the
 /// part of the exchange it re-runs. The Claude Code account is left for the
 /// turn's first step to resolve.
@@ -2488,6 +2489,7 @@ pub(crate) async fn next_turn_options(
     if let Some(provider_options) = options.provider_options.as_mut() {
         crate::accounts::strip_account_option(provider_options);
     }
+    crate::side_chat::voice::keep(&mut options, &prev.options);
     Ok(options)
 }
 
@@ -3383,6 +3385,9 @@ pub(crate) async fn seed_new(
             options.budget_ledger = prior.options.budget_ledger.clone();
         }
     }
+    // Boxed: every way to start a turn wraps this future.
+    let mark = crate::side_chat::consult::keep_mark(deps, session_id, prior, &mut options);
+    Box::pin(mark).await?;
     if let Some(hold) = options.hold() {
         say_what_holds(deps, session_id, &hold).await;
     }
@@ -3468,7 +3473,7 @@ pub(crate) async fn seed_new(
         updated_at: now,
     };
     if let Some(prior) = prior {
-        // Boxed: every way to start a turn wraps this future.
+        // Boxed for the same reason.
         let timeout = cfg.session_timeout_ms;
         Box::pin(crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
