@@ -163,7 +163,7 @@ pub struct WorkerConfig {
     pub default_filesystem_root: Option<String>,
 
     /// The boundary stamped on scoped `shell::*`/`coder::*` calls. `auto` →
-    /// `workspace` iff approval-gate's filesystem access watch is bound, else
+    /// `workspace` iff the project has approval-gate, here or away, else
     /// `configured_roots`; `workspace` makes `fs_scope.root` plus the
     /// session's grants the boundary without approval-gate;
     /// `configured_roots` leaves it to the worker's own roots (the root only
@@ -273,8 +273,8 @@ pub struct ChatEntry {
     #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
     pub claude_code: ClaudeCodeConfig,
 
-    /// Whether an agent may change chats that are neither its own nor its
-    /// sub-agents' ([`crate::own_chats`]). Read and written by devices through
+    /// Whether an agent may send to, start, stop, retry and archive chats that
+    /// are neither its own nor its sub-agents' ([`crate::own_chats`]). Read and written by devices through
     /// `harness::chat-settings::get|set`. Left out while it is off, the
     /// default; what cannot be read is off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

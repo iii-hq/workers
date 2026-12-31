@@ -30,8 +30,8 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
      { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
-     `agents_manage_chats` (false by default) lets agents change chats that are neither their own nor \
-     their sub-agents'; it is always there on a harness that has it.";
+     `agents_manage_chats` (false by default) lets agents send to, start, stop, retry and archive chats \
+     that are neither their own nor their sub-agents'; it is always there on a harness that has it.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
@@ -71,9 +71,9 @@ pub struct ChatSettings {
     /// (D8), which reads here as the default.
     #[serde(default)]
     pub claude_code: ClaudeCodeConfig,
-    /// Whether agents may change chats that are neither their own nor their
-    /// sub-agents', false by default. Always in the answer: clients hide its
-    /// switch on a harness whose answer has none.
+    /// Whether agents may send to, start, stop, retry and archive chats that are
+    /// neither their own nor their sub-agents', false by default. Always in the
+    /// answer: clients hide its switch on a harness whose answer has none.
     #[serde(default)]
     pub agents_manage_chats: bool,
 }

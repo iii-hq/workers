@@ -86,9 +86,10 @@ Consumer-facing:
   (sent with an `idempotency_key`) that comes after the stop gets the next turn,
   and one that came just before it, with its turn not started yet, is stopped
   too. The stop cascades to spawned children and kills the
-  `shell::exec_bg` jobs the stopped sessions started through their own function
-  calls (the harness stamps those with the session; jobs started by observer
-  deliveries or `fp::pipe` steps are unowned and survive). It does not end a
+  `shell::exec_bg` jobs the stopped sessions started: through their own function
+  calls, a `fp::pipe` or `fp::batch` step, or an observer's delivery. Jobs that a
+  `code-runner` script, a schedule or a queue started have no owner: they survive,
+  and the person doesn't see them in the Chat. It does not end a
   session that is observing, which ends on its observer's next notification,
   deadline included. A stop that means no more turns
   passes `quiet_deadlines: true`: that observer's deadline then starts no turn, and the session
@@ -177,7 +178,23 @@ fails `side_chat_locked`), `harness::side-chat::close { session_id }`
 reply's entry id joins `side_chat_summaries`). Their refusals:
 `nested_side_chat`, `nothing_to_fork`, `side_chat_locked`, `side_chat_busy`,
 `not_side_chat`, `not_found`. Agents are denied the writes and the side-chat
-functions.
+functions, and no approval changes that. The same for
+`harness::filesystem::grant` and `revoke` and for `configuration::set`
+(`register`, `ensure`, `migrate`) on the entries `approval-gate`, `harness` and
+`harness-chat`: tell the person what to change in the console. What a chat holds
+is the person's as well, your own chat's included: `session::*` but its reads,
+`harness::compact`, and `/compact` sent with `harness::send` or by a schedule.
+Tell the person what to add, rename, delete or compact. Denied as well:
+`queue::replace` (queue a corrected message with `engine::queue::enqueue` and
+discard the old one with `queue::discard`, or ask the person), a worker's
+private state (`<worker>::state::get`, `list`, `compare-and-set`) and state
+writes in the scopes `harness_*`, `approval_*` and workflow's own. You still read
+and search chats, observe `session::on-*`, call `session::archive` and
+`session::unarchive`, describe your own chat with `harness::set-description`,
+and start an agent with `harness::spawn`. Write files with
+your own `coder::*` or `shell::fs::*` call or as a step of `fp::pipe` or
+`fp::batch`; from a schedule, a queued message, a bridge or `iii call` in a
+shell it is refused.
 
 Internal — the harness drives these; never call them directly:
 `harness::turn` (the durable loop step), `harness::function::call` /
@@ -201,7 +218,7 @@ trusted `fs_scope { root, grants, boundary }` onto every `shell::*` /
   boundary").
 
 The `filesystem_boundary` config picks it: `auto` (the default) is
-`workspace` only while approval-gate's access watch is bound; `workspace` or
+`workspace` only in a project that has approval-gate; `workspace` or
 `configured_roots` pins it. A send may ask for `workspace` for its own session
 with `options.metadata.fs_scope.boundary: "workspace"`, whatever the
 configuration is. That only narrows: any other value is ignored, and the
@@ -360,10 +377,10 @@ function ...: turn events are not agent-observable`. The two exceptions are
 target, scoped to the calling session or the children it names under the
 `<session_id>-` prefix (see [Hooks](#hooks-policy-siblings-only)).
 
-An in-run agent changes only its own session and the sub-agents it spawned.
-Sending to another iii session, starting one with `harness::send`, or stopping,
-renaming or archiving one is refused (`other_chat`) unless the person lets agents
-manage chats (Settings, General). Spawn a sub-agent instead.
+An in-run agent sends to, stops, retries and archives only its own session and the
+sub-agents it spawned. Another iii session, and starting one with `harness::send`,
+is refused (`other_chat`) unless the person lets agents manage chats (Settings,
+General). Spawn a sub-agent instead.
 
 To be notified when another iii session's turn ends (one you started with
 `harness::send`, not a child you spawn: its report notifies you), observe its
@@ -444,10 +461,13 @@ on_error?, inject_prompt?, ... }`; at each point the harness calls the function
 and its observers' targets run in `priority` order in the turn's critical path,
 where the harness acts on their answers (veto / hold / mutate).
 `on-pre-call` / `on-post-call` observers take a `functions` glob list to scope
-which calls they gate. Each hook function's `request_format` and
+which calls they gate. An `on-post-call` target that removes something from a
+result answers both `content` and `details` and asks for
+`on_error: "fail_closed"`. Each hook function's `request_format` and
 `response_format` (`engine::functions::info`) are the input its observers'
 targets receive; the harness gets back the chain's merged outcome. These are for operator-trusted policy siblings
 (`approval-gate` observes `on-pre-call`); ordinary consumers do not observe
 hooks. An agent may observe `on-post-turn` for its own session or for the
 children it names under the `<session_id>-` prefix, with a validator as the
-target.
+target. On an engine with approval-gate, the validator must be a function the gate
+allows without asking.

@@ -8,8 +8,8 @@ import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 const TITLE = 'Let agents manage chats'
 
 /**
- * Settings › Chat: whether an agent may change chats that are neither its own
- * nor its sub-agents'. Only on a harness that has the setting.
+ * Settings › Chat: whether an agent may work with chats that are neither its
+ * own nor its sub-agents'. Only on a harness that has the setting.
  */
 export function ManageChatsRow() {
   const { agentsManageChats, setAgentsManageChats } = useChatSettings(
@@ -35,7 +35,7 @@ export function ManageChatsRow() {
     <SettingsRow
       id={GENERAL_ANCHOR.manageChats}
       label={TITLE}
-      description="Off, an agent changes only its own chat and the sub-agents it started. On, it may also send to, start, stop, rename, archive and delete other chats, as far as the permission mode lets it. Agents can read other chats either way."
+      description="Off, an agent sends to, stops and archives only its own chat and the sub-agents it started. On, it may also do that with other chats and start new ones, as far as the permission mode lets it. Agents can read other chats either way."
       meta={
         error ? (
           <span role="alert" className="text-destructive">

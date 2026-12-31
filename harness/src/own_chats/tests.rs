@@ -1,11 +1,12 @@
 //! Over the side chat's fake engine: no live engine, no model.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::*;
 use crate::functions::observe::{agents_never_call, invoke};
+use crate::functions::{SEND_ID, STOP_ID, chat_settings};
 use crate::hooks::runner::PreCallOutcome;
+use crate::limits::persons_only;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::tests::{Fake, MAIN, main_record};
 use crate::types::turn::FunctionPolicy;
@@ -41,10 +42,9 @@ fn names_a_chat(schema: &Value) -> bool {
     text.contains("\"session_id\"") || text.contains("\"session_ids\"")
 }
 
-/// What the harness does with a chat's name that is no change of another one:
-/// it reads it, is the calling chat's own whatever it names, or checks for
-/// itself.
-const CHANGES_NONE: &[&str] = &[
+/// What the harness does with a chat's name that is nothing to another one: it
+/// reads it, is the calling chat's own whatever it names, or checks for itself.
+const NOTHING_TO_ANOTHER: &[&str] = &[
     "harness::ask::list",
     "harness::ask::withdraw",
     "harness::context-items",
@@ -55,8 +55,6 @@ const CHANGES_NONE: &[&str] = &[
     "harness::observers::dispose",
     "harness::observers::list",
     "harness::session-tree",
-    "harness::side-chat::consult",
-    "harness::side-chat::digest",
     "harness::side-chat::source::read",
     "harness::side-chat::source::search",
     // Only a sub-agent of its own.
@@ -67,62 +65,56 @@ const CHANGES_NONE: &[&str] = &[
 ];
 
 #[test]
-fn every_function_that_names_a_chat_is_a_change_or_known_to_be_none() {
+fn every_function_that_names_a_chat_is_held_or_known_to_do_nothing_to_it() {
     let some = json!({ "session_id": "s_1", "session_ids": ["s_1"] });
     let mut open = Vec::new();
     for (id, schema) in requests("harness") {
-        let known = CHANGES_NONE.contains(&id.as_str());
-        let changes = change(&id, &some) != Change::Nothing;
-        assert!(!(known && changes), "{id} is on both lists");
-        if names_a_chat(&schema) && !agents_never_call(&id) && !known && !changes {
+        let known = NOTHING_TO_ANOTHER.contains(&id.as_str());
+        let held = change(&id, &some) != Change::Nothing || persons_only(&id, &some).is_some();
+        assert!(!(known && held), "{id} is on the list and held");
+        if names_a_chat(&schema) && !agents_never_call(&id) && !known && !held {
             open.push(id);
         }
     }
-    assert_eq!(open, Vec::<String>::new(), "put each on one of the lists");
+    assert_eq!(open, Vec::<String>::new(), "hold each, or put it on the list");
 }
 
 #[test]
-fn a_session_function_changes_a_chat_unless_it_is_known_to_read() {
-    let ids: BTreeSet<String> = requests("session-manager")
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
-    for id in READS {
-        assert!(ids.contains(*id), "{id} is no function of session-manager");
+fn a_call_names_the_chat_it_does_something_to() {
+    let of = |id: &str, args: Value| change(id, &args);
+    let chat = Change::Chat("a".into());
+    for id in [
+        SEND_ID,
+        STOP_ID,
+        "harness::retry",
+        "session::archive",
+        "session::unarchive",
+        "laptop::session::archive",
+        "laptop::harness::stop",
+    ] {
+        assert_eq!(of(id, json!({ "session_id": "a" })), chat, "{id}");
+        assert_eq!(of(id, json!({ "session_id": 7 })), Change::Unnamed, "{id}");
     }
-    for id in ["session::archive", "session::patch-meta", "session::new"] {
-        let args = json!({ "session_id": "s_1" });
-        assert_eq!(change(id, &args), Change::Chats(vec!["s_1"]), "{id}");
-        assert_eq!(change(id, &json!({})), Change::Unnamed, "{id}");
+    assert_eq!(of(STOP_ID, json!({})), Change::Unnamed);
+    for new in [
+        json!({ "message": "hi" }),
+        json!({ "session_id": "" }),
+        json!({ "session_id": null }),
+    ] {
+        assert_eq!(of(SEND_ID, new), Change::Starts);
+    }
+    for id in [
+        "mail::send",
+        "session::messages-tail",
+        "laptop::session::get",
+        "devin::session::archive",
+    ] {
+        assert_eq!(of(id, json!({ "session_id": "a" })), Change::Nothing, "{id}");
     }
 }
 
-#[test]
-fn a_call_names_every_chat_it_changes() {
-    let of = |id: &str, args: Value| match change(id, &args) {
-        Change::Chats(chats) => chats.join(" "),
-        other => format!("{other:?}"),
-    };
-    let assign = |ids: Value| of(ASSIGN_ID, json!({ "session_ids": ids }));
-    assert_eq!(assign(json!(["a", "b"])), "a b");
-    for unclear in [json!(["a", 1]), json!(["a", ""]), json!("a"), Value::Null] {
-        assert_eq!(assign(unclear.clone()), "Unnamed", "{unclear}");
-    }
-    assert_eq!(of(SEND_ID, json!({ "message": "hi" })), "Starts");
-    assert_eq!(of(SEND_ID, json!({ "session_id": "" })), "Starts");
-    assert_eq!(of(SEND_ID, json!({ "session_id": 7 })), "Unnamed");
-    assert_eq!(of(SEND_ID, json!({ "session_id": "a" })), "a");
-    assert_eq!(of("session::create", json!({})), "Starts");
-    assert_eq!(of("mail::send", json!({ "session_id": "a" })), "Nothing");
-    // On another machine, whatever chat it names.
-    for id in ["laptop::session::archive", "laptop::harness::stop"] {
-        assert_eq!(of(id, json!({ "session_id": "a" })), "Unnamed", "{id}");
-    }
-    let read = "laptop::session::messages-tail";
-    assert_eq!(of(read, json!({ "session_id": "a" })), "Nothing");
-}
-
-async fn let_agents(fake: &Fake, on: bool) {
+/// The person's switch.
+pub(crate) async fn let_agents(fake: &Fake, on: bool) {
     let mut cfg = (*fake.deps.cfg().await).clone();
     cfg.agents_manage_chats = on;
     *fake.deps.config.write().await = std::sync::Arc::new(cfg);
@@ -143,7 +135,7 @@ async fn stops(fake: &Fake, caller: &str, chat: &str) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_changes_its_own_chat_and_its_sub_agents() {
+async fn an_agent_reaches_its_own_chat_and_its_sub_agents() {
     let fake = family().await;
     for chat in [MAIN, "child", "grandchild"] {
         assert!(stops(&fake, MAIN, chat).await, "{chat}");
@@ -153,8 +145,8 @@ async fn an_agent_changes_its_own_chat_and_its_sub_agents() {
     for chat in [MAIN, "sibling", "s_other"] {
         assert!(!stops(&fake, "child", chat).await, "{chat}");
     }
-    let assign = json!({ "session_ids": ["child", "s_other"] });
-    let refused = refusal(&fake.deps, ASSIGN_ID, &assign, MAIN).await;
+    let archive = json!({ "session_id": "s_other" });
+    let refused = refusal(&fake.deps, "session::archive", &archive, MAIN).await;
     assert!(refused.unwrap().contains("s_other is another chat"));
 }
 
@@ -189,7 +181,7 @@ async fn a_ring_of_sub_agents_ends() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn on_an_agent_changes_any_chat() {
+async fn on_an_agent_reaches_any_chat() {
     let fake = family().await;
     let_agents(&fake, true).await;
     assert!(stops(&fake, "child", MAIN).await);
@@ -212,26 +204,19 @@ async fn reading_is_not_covered() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_agent_switches_it_on() {
-    let fake = Fake::with_conversation().await;
-    let set = chat_settings::SET_ID;
-    let refused = async |id: &str, args: Value| {
-        refusal(&fake.deps, id, &args, MAIN)
-            .await
-            .is_some_and(|why| why.contains("Only the person"))
-    };
-    let patch = |value: Value| json!({ "patch": { SETTING: value } });
-    assert!(refused(set, patch(json!(true))).await);
-    assert!(refused(set, patch(json!("true"))).await);
+/// The Chat settings are the person's, and so is the entry they are kept in.
+#[test]
+fn no_agent_switches_it_on() {
     let entry = json!({ "id": "harness-chat", "value": { SETTING: true } });
-    assert!(refused("configuration::set", entry).await);
-    let first = json!({ "id": "harness-chat", "initial_value": { SETTING: true } });
-    assert!(refused("configuration::ensure", first).await);
-    // Off, and every other setting, is decided as before.
-    assert!(!refused(set, patch(json!(false))).await);
-    let other = json!({ "patch": { "descriptions": { "agent_writes": true } } });
-    assert!(!refused(set, other).await);
+    let patch = json!({ "patch": { SETTING: true } });
+    for (id, args) in [
+        (chat_settings::SET_ID, patch),
+        ("configuration::set", entry.clone()),
+        ("configuration::ensure", entry),
+    ] {
+        let why = persons_only(id, &args).expect(id);
+        assert!(why.contains("only a person"), "{id}: {why}");
+    }
 }
 
 /// Refused without a question: nothing asks the person about it, and nothing
@@ -318,45 +303,57 @@ async fn a_side_chat_is_not_a_sub_agent() {
     assert!(!stops(&fake, MAIN, &side).await);
 }
 
+/// A call inside another one is held like one of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_step_of_a_pipe_or_a_batch_changes_a_chat() {
-    // Where fp's own requests have their steps, and what a step calls.
-    for (source, steps) in [
+async fn a_call_inside_another_reaches_no_other_chat_either() {
+    let fake = family().await;
+    let step = |chat: &str| json!({ "function": STOP_ID, "payload": { "session_id": chat } });
+    let first = json!({ "function": "state::get", "payload": { "scope": "s", "key": "k" } });
+    let shell = |command: &str| ("shell::exec", json!({ "command": command }));
+    for ((id, args), refused) in [
+        (("fp::batch", json!({ "calls": [step("child")] })), false),
         (
-            include_str!("../../../fp/src/pipe.rs"),
-            "pub through: Vec<PipeStep>",
+            ("fp::batch", json!({ "calls": [step("child"), step("s_other")] })),
+            true,
+        ),
+        (("fp::pipe", json!({ "through": [step("child")] })), false),
+        // What the step before it returns lands in what this one is given.
+        (("fp::pipe", json!({ "through": [first, step("child")] })), true),
+        // Or in what the call it makes is given.
+        (
+            (
+                "fp::pipe",
+                json!({ "through": [first, { "function": "queue::enqueue",
+                    "into": "/data/session_id",
+                    "payload": { "function_id": STOP_ID, "data": { "session_id": "child" } } }] }),
+            ),
+            true,
         ),
         (
-            include_str!("../../../fp/src/batch.rs"),
-            "pub calls: Vec<BatchCall>",
+            (
+                "queue::enqueue",
+                json!({ "function_id": STOP_ID, "data": { "session_id": "child" } }),
+            ),
+            false,
+        ),
+        (shell("iii call harness::stop session_id=s_other"), true),
+        (shell("iii call harness::stop session_id=child"), false),
+        (shell("cd /tmp && iii call harness::stop session_id=s_other"), true),
+        (shell("iii call session::get session_id=s_other"), false),
+        (
+            (
+                "queue::enqueue",
+                json!({ "function_id": SEND_ID, "data": { "message": "hi" } }),
+            ),
+            true,
         ),
     ] {
-        assert!(source.contains(steps), "{steps}");
-        assert!(source.contains("pub function: String"));
-        assert!(source.contains("pub payload: Option<Value>"));
+        let why = refusal(&fake.deps, id, &args, MAIN).await;
+        assert_eq!(why.is_some(), refused, "{id} {args}: {why:?}");
     }
-    let fake = family().await;
-    let steps = |function: &str| {
-        json!([{ "function": "state::get", "payload": {} },
-               { "function": function, "payload": { "session_id": MAIN } }])
-    };
-    let refused = async |function: &str| {
-        let pipe = json!({ "through": steps(function) });
-        let batch = json!({ "calls": steps(function) });
-        let pipe = refusal(&fake.deps, "fp::pipe", &pipe, MAIN).await;
-        assert_eq!(
-            pipe.is_some(),
-            refusal(&fake.deps, "fp::batch", &batch, MAIN)
-                .await
-                .is_some()
-        );
-        pipe.is_some()
-    };
-    assert!(refused("session::append").await);
-    assert!(refused(STOP_ID).await);
-    assert!(!refused("session::messages-tail").await);
     let_agents(&fake, true).await;
-    assert!(!refused("session::append").await);
+    let batch = json!({ "calls": [step("s_other")] });
+    assert_eq!(refusal(&fake.deps, "fp::batch", &batch, MAIN).await, None);
 }
 
 /// No send can say in which permission mode its chat runs.

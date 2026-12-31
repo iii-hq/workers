@@ -14,6 +14,7 @@ use crate::accounts::{GLOBAL, tmux_env};
 use crate::model::{
     ClaudeAccount, ClaudeSnapshot, LoginBrowser, RulesMode, SwitchRules, Threshold,
 };
+use crate::terminal::protocol::text;
 use crate::tmux_cli::Tmux;
 
 pub const LIST: &str = "tmux::accounts::list";
@@ -95,10 +96,10 @@ pub struct LoginCodeInput {
     /// From tmux::accounts::login_start.
     pub login_id: String,
     /// The code the sign-in page shows (`<code>#<state>`), as copied: whitespace is taken out. Either this or `code`: iii masks a `secret_` field in its traces and logs.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text")]
     pub secret_code: Option<String>,
-    /// The same code, in the clear in iii's traces.
-    #[serde(default)]
+    /// The same code, as older apps send it: `secret_code` is the one iii masks.
+    #[serde(default, deserialize_with = "text")]
     pub code: Option<String>,
 }
 
@@ -823,7 +824,8 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         CREDENTIAL_DESC,
         CredentialInput,
         credential,
-        internal: true
+        internal: true,
+        observable: false
     );
     register_fn!(iii, ctx, LIST, LIST_DESC, EmptyInput, list);
     register_fn!(iii, ctx, ADD, ADD_DESC, AddAccountInput, add);
@@ -833,7 +835,8 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         LOGIN_START,
         LOGIN_START_DESC,
         LoginStartInput,
-        login_start
+        login_start,
+        observable: false
     );
     register_fn!(
         iii,
@@ -841,7 +844,8 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         LOGIN_CODE,
         LOGIN_CODE_DESC,
         LoginCodeInput,
-        login_code
+        login_code,
+        observable: false
     );
     register_fn!(
         iii,

@@ -34,4 +34,27 @@ describe('approval::resolve request', () => {
       expect(body).not.toHaveProperty('namespace')
     }
   })
+
+  it('names the request by its pending_at when given and omits it otherwise', async () => {
+    await resolve('s', 'c', 'allow', { pendingAt: 7 })
+    await resolve('s', 'c', 'deny')
+    expect(call.mock.calls.map(([, body]) => body)).toEqual([
+      {
+        session_id: 's',
+        function_call_id: 'c',
+        decision: 'allow',
+        pending_at: 7,
+      },
+      { session_id: 's', function_call_id: 'c', decision: 'deny' },
+    ])
+  })
+
+  it('rejects when the answer decided nothing', async () => {
+    call.mockResolvedValue({ resolved: false })
+    await expect(resolve('s', 'c', 'allow', { pendingAt: 7 })).rejects.toThrow(
+      'no longer waiting',
+    )
+    call.mockResolvedValue({ resolved: true })
+    await expect(resolve('s', 'c', 'allow')).resolves.toBeUndefined()
+  })
 })
