@@ -3,6 +3,7 @@ import { functionRegistered } from '@/lib/function-presence'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   loadApprovalGateConfig,
+  loadApprovalGateDefaults,
   saveApprovalGateDefaults,
 } from './backend/approval-gate-config'
 import { getShellHostRoots } from './backend/shell-roots'
@@ -93,6 +94,42 @@ describe('namespace-scoped configuration consumers', () => {
         ...existing,
         default_mode: 'auto',
         rules: [{ function: 'state::get', action: 'allow', modes: ['auto'] }],
+      },
+    })
+  })
+
+  it('saving the defaults keeps a rule with argument limits as written', async () => {
+    const limit = { cmd: { matches: '^ls' } }
+    const rules = [
+      { function: 'a::run', action: 'allow', modes: ['auto'], args: limit },
+      '!b::*',
+      {
+        function: 'c::run',
+        action: 'allow',
+        modes: ['auto', 'full'],
+        args: limit,
+      },
+      // The gate cannot read these: written back without the odd part, each
+      // would allow every argument.
+      { function: 'd::run', action: 'allow', modes: ['auto'], arg: limit },
+      { function: 'e::run', action: 'allow', modes: ['auto'], args: [] },
+      { function: 'f::run', action: 'allow', modes: ['auto'], args: true },
+    ]
+    const plain = { function: 'g::run', action: 'allow', modes: ['auto'] }
+    call.mockImplementation(async (fn) => {
+      if (fn === 'approval-gate::configuration-id')
+        return { id: 'project-approvals' }
+      if (fn === 'configuration::get')
+        return { value: { default_mode: 'manual', rules: [plain, ...rules] } }
+      return {}
+    })
+    const { allowlist } = await loadApprovalGateDefaults()
+    await saveApprovalGateDefaults('auto', [...allowlist, 'state::get'])
+    expect(call).toHaveBeenCalledWith('configuration::set', {
+      id: 'project-approvals',
+      value: {
+        default_mode: 'auto',
+        rules: [...rules, plain, { ...plain, function: 'state::get' }],
       },
     })
   })
