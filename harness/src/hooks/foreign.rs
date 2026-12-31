@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::runner::{ChainDecision, HookChainOutcome, globs_match};
-use super::{HookAnswer, HookBinding, HookPoint, HookRegistry};
+use super::{APPROVAL_GATE_ID, HookAnswer, HookBinding, HookPoint, HookRegistry};
 use crate::functions::ext_turn::ExtTurnRecord;
 use crate::functions::harnesses::III;
 
@@ -116,6 +116,12 @@ pub fn with_prompt_notes(declared: Option<HookReaches>, notes: bool) -> Option<H
 }
 
 impl HookBinding {
+    /// Whether it is the approval gate, asked for iii's own chats: one that
+    /// names only other harnesses checks no call here.
+    pub(crate) fn is_own_gate(&self) -> bool {
+        self.target == APPROVAL_GATE_ID && self.covers(III)
+    }
+
     /// Whether the observer is asked for the chats `harness` runs.
     pub fn covers(&self, harness: &str) -> bool {
         match self.harnesses.as_deref() {
@@ -188,8 +194,16 @@ impl HookRegistry {
         deadline: Instant,
     ) -> Option<String> {
         let input = foreign_input(HookPoint::PreCall, record, &call);
+        let observers = self.iii.observers(HookPoint::PreCall.function_id());
         let outcome = self
-            .call_point_with(HookPoint::PreCall, input, None, Some(deadline))
+            .call_point_with(
+                HookPoint::PreCall,
+                input,
+                observers,
+                None,
+                Some(deadline),
+                None,
+            )
             .await;
         refusal(outcome.unwrap_or_default(), call.arguments)
     }
@@ -212,11 +226,7 @@ impl HookRegistry {
             "details": Value::Null,
         });
         let hooks = self.clone();
-        let told = async move {
-            hooks
-                .call_point_with(HookPoint::PostCall, input, None, None)
-                .await
-        };
+        let told = async move { hooks.call_point(HookPoint::PostCall, input).await };
         // In the trace of the call that told it.
         tokio::spawn(told.with_context(Context::current()));
     }

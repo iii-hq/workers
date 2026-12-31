@@ -315,8 +315,11 @@ async fn a_hook_for_another_harness_is_none_of_iiis_own() {
         let hook = |target: &str| json!([{ "id": "h", "target": target, "args": { "harnesses": harnesses } }]);
         let gate = Stack::with_hooks(ON_PRE_CALL_FN, hook(APPROVAL_GATE_ID)).await;
         assert_eq!(gate.deps.hooks.approval_gate_bound(), own, "{harnesses}");
+        // Nor is it one that was here and went away, which iii's calls wait for.
+        let settled = gate.deps.hooks.gate_settled(None).await;
+        assert_eq!(settled, Ok(own), "{harnesses}");
         let watch = Stack::with_hooks(ON_POST_CALL_FN, hook(FILESYSTEM_ACCESS_WATCH_ID)).await;
-        let boundary = watch.deps.hooks.filesystem_boundary("shell::exec");
+        let boundary = watch.deps.hooks.filesystem_boundary("shell::exec").await;
         assert_eq!(
             boundary == FilesystemBoundary::Workspace,
             own,

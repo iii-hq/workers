@@ -22,6 +22,7 @@ use serde_json::Value;
 use crate::types::turn::TurnStatus;
 
 pub mod foreign;
+pub(crate) mod gate;
 mod point;
 pub(crate) mod prompt_note;
 pub use point::{
@@ -537,18 +538,31 @@ pub struct HookRegistry {
     owned: Arc<Mutex<HashMap<String, (String, ObserverHandle)>>>,
     /// Memory hook ownership the registry confirmed for a running turn.
     memory_owner: runner::MemoryOwnership,
+    /// What is known of the project's approval gate while it is away.
+    pub(crate) gate: Arc<gate::Gate>,
+    /// The turns' stop signals ([`crate::deps::Deps::cancels`]): a stopped
+    /// turn's call does not wait for the gate.
+    pub(crate) cancels: crate::locks::TurnCancels,
 }
 
 impl HookRegistry {
     /// Set each hook function's hooks, then register it, and return the
     /// registry.
     pub fn register(iii: &Arc<IIIClient>) -> Self {
+        let registry = Self::new(iii.clone());
         for point in HookPoint::all() {
             let id = point.function_id();
-            iii.on_observer_added_for(id, move |obs: Observer| async move {
-                HookBinding::from_observer(point, &obs)
-                    .map(|_| ())
-                    .map_err(|message| ObserveRejection::new("CONFIG_ERROR", message))
+            let gate = registry.gate.clone();
+            iii.on_observer_added_for(id, move |obs: Observer| {
+                let gate = gate.clone();
+                async move {
+                    let binding = HookBinding::from_observer(point, &obs)
+                        .map_err(|message| ObserveRejection::new("CONFIG_ERROR", message))?;
+                    if point == HookPoint::PreCall && binding.is_own_gate() {
+                        gate.added().await;
+                    }
+                    Ok(())
+                }
             });
             iii.on_observation_deliver_for(id, {
                 let iii = iii.clone();
@@ -568,7 +582,7 @@ impl HookRegistry {
             );
         }
         tracing::info!("registered the harness::hook::on-* functions");
-        Self::new(iii.clone())
+        registry
     }
 
     /// A registry over `iii` that registers nothing.
@@ -577,6 +591,8 @@ impl HookRegistry {
             iii,
             owned: Arc::new(Mutex::new(HashMap::new())),
             memory_owner: runner::MemoryOwnership::default(),
+            gate: Arc::new(gate::Gate::new()),
+            cancels: crate::locks::TurnCancels::new(),
         }
     }
 
@@ -611,7 +627,7 @@ impl HookRegistry {
     pub fn approval_gate_bound(&self) -> bool {
         self.own_bindings(HookPoint::PreCall)
             .iter()
-            .any(|b| b.target == APPROVAL_GATE_ID)
+            .any(HookBinding::is_own_gate)
     }
 
     /// The `on-pre-generate` observers with a static `inject_prompt` that
@@ -657,6 +673,12 @@ impl HookRegistry {
             .unwrap_or_else(|p| p.into_inner())
             .insert(id.clone(), (session_id.to_string(), handle));
         id
+    }
+
+    /// The session that made post-turn validator `id` and has it still.
+    pub(crate) fn owner_of(&self, id: &str) -> Option<String> {
+        let owned = self.owned.lock().unwrap_or_else(|p| p.into_inner());
+        owned.get(id).map(|(session, _)| session.clone())
     }
 
     /// Swap in `observe()`'s handle for validator `id` while an agent still
@@ -709,11 +731,24 @@ impl HookRegistry {
         count
     }
 
-    pub fn filesystem_boundary(
+    /// The boundary a call of `target_function_id` runs under. The project's
+    /// approval gate counts as watching while it is away, and while it is back
+    /// with its watch still to come: a call that waits for the gate is stamped
+    /// before the wait.
+    pub async fn filesystem_boundary(
         &self,
         target_function_id: &str,
     ) -> crate::filesystem_scope::FilesystemBoundary {
-        filesystem_boundary(&self.own_bindings(HookPoint::PostCall), target_function_id)
+        use crate::filesystem_scope::{FilesystemBoundary, is_stamped_function};
+        let watched =
+            filesystem_boundary(&self.own_bindings(HookPoint::PostCall), target_function_id);
+        if watched == FilesystemBoundary::ConfiguredRoots
+            && is_stamped_function(target_function_id)
+            && Box::pin(self.has_gate()).await
+        {
+            return FilesystemBoundary::Workspace;
+        }
+        watched
     }
 }
 

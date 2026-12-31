@@ -88,9 +88,17 @@ pub(crate) async fn ask(
     if let Some(parent) = &record.parent_session_id {
         input["parent_session_id"] = json!(parent);
     }
-    let outcome = deps
-        .hooks
-        .call_point_with(HookPoint::PrePrompt, input, None, Some(deadline))
+    let hooks = &deps.hooks;
+    let observers = hooks.iii.observers(HookPoint::PrePrompt.function_id());
+    let outcome = hooks
+        .call_point_with(
+            HookPoint::PrePrompt,
+            input,
+            observers,
+            None,
+            Some(deadline),
+            None,
+        )
         .await?;
     texts(&outcome.append_messages)
 }
