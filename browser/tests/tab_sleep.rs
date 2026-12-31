@@ -180,7 +180,11 @@ async fn all_busy_tabs_get_room_up_to_the_hard_limit_and_can_still_be_closed() {
     let mut pending = Vec::new();
     for _ in 0..3 {
         let tab = open(&sessions, None, url.clone()).await;
-        pending.push(sessions.ask_person(&tab.tab, &None, "Sign in", "Done").unwrap());
+        pending.push(
+            sessions
+                .ask_person(&tab.tab, &None, "Sign in", "Done")
+                .unwrap(),
+        );
     }
     assert_eq!(sessions.live_count(), 5);
     assert!(sessions.open(OpenRequest::default()).await.is_err());

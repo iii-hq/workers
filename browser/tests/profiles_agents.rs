@@ -428,7 +428,11 @@ async fn a_conversation_at_rest_hears_nothing_of_a_profile_closed_while_it_waite
         .await
         .expect("the worker checked whether the conversation rests");
     world
-        .ask(false, "browser::profiles::set-agents", closed_to_agents("default"))
+        .ask(
+            false,
+            "browser::profiles::set-agents",
+            closed_to_agents("default"),
+        )
         .await
         .unwrap();
     finish.notify_one();

@@ -1238,7 +1238,9 @@ impl Session {
             (false, true) => {
                 // The page hears that nothing was chosen.
                 for id in self.asks().of_fields() {
-                    let _ = self.give_answer(&id, Answer::with(false), By::Page, None).await;
+                    let _ = self
+                        .give_answer(&id, Answer::with(false), By::Page, None)
+                        .await;
                 }
                 let watch = self.fields.watch.lock().await;
                 self.fields.ask_off().await;
@@ -1528,7 +1530,9 @@ impl Session {
         let Some(why) = self.fields.denies_files(&owners) else {
             return Ok(());
         };
-        let _ = self.give_answer(id, Answer::with(false), By::Page, None).await;
+        let _ = self
+            .give_answer(id, Answer::with(false), By::Page, None)
+            .await;
         let mut inner = self.asks().lock();
         if let Some(logged) = inner.log.iter_mut().find(|logged| logged.id == id) {
             logged.denied = Some(why.clone());

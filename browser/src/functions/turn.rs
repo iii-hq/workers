@@ -71,7 +71,10 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Call<T> {
         let tab = input.get("session_id").and_then(Value::as_str);
         Ok(Self {
             tab: tab.unwrap_or_default().to_string(),
-            profile: input.get("profile").and_then(Value::as_str).map(str::to_string),
+            profile: input
+                .get("profile")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             person: by.is_some_and(|by| by == "person"),
             input: serde_json::from_value(input).map_err(D::Error::custom)?,
         })

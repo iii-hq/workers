@@ -71,7 +71,8 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 match sx.get(&req.session_id) {
                     Some(session) => {
                         let detail = session.wrong_detail(req.id).await;
-                        super::guard_closed(&sx, &crate::person::Asking::now(), &req.session_id).await?;
+                        super::guard_closed(&sx, &crate::person::Asking::now(), &req.session_id)
+                            .await?;
                         detail.map_err(handler_err)
                     }
                     None => Ok(Detail::default()),

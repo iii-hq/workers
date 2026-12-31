@@ -14,7 +14,7 @@ use super::{Sessions, Tab};
 use crate::events::ON_RECORDING_CHANGED_FN;
 use crate::functions::recording::{RECORDING_LIST_ID, RECORDING_STOP_ID};
 use crate::functions::{
-    CLEAR_BROWSER_DATA_ID, HANDOFF_ID, HANDOFF_CONFIRM_ID, SESSIONS_LIST_ID, SESSIONS_START_ID,
+    CLEAR_BROWSER_DATA_ID, HANDOFF_CONFIRM_ID, HANDOFF_ID, SESSIONS_LIST_ID, SESSIONS_START_ID,
 };
 use crate::profile::create_private_dir;
 use crate::profiles::{DEFAULT_ID, Profile, TabProfile};

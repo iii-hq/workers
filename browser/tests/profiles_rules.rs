@@ -119,6 +119,9 @@ async fn an_older_worker_is_never_shown_a_tab_in_a_profile() {
     let work = sessions.profiles.create("Work", true, 0).unwrap();
     let plain = open(&sessions, None, format!("{site}/plain")).await;
     let in_work = open(&sessions, Some("Work"), format!("{site}/work")).await;
+    // Its address is kept by now, however soon the worker stops.
+    let kept = std::fs::read_to_string(scratch.data_dir().join("profile-tabs.json")).unwrap();
+    assert!(kept.contains("/work"), "{kept}");
     sessions.stop_all().await;
     drop(sessions);
     let file = scratch.data_dir().join("tabs.json");
@@ -276,7 +279,10 @@ async fn a_handoff_is_as_hidden_as_the_tab_it_waits_in() {
     let hidden = |input| sessions.hidden_from_agents(HANDOFF_CONFIRM_ID, &input);
     let waiting = |id: &str| {
         let tab = sessions.tab(id).unwrap();
-        sessions.ask_person(&tab, &None, "Sign in", "Done").unwrap().0
+        sessions
+            .ask_person(&tab, &None, "Sign in", "Done")
+            .unwrap()
+            .0
     };
     let of = |id: &str| json!({ "handoff_id": id });
 

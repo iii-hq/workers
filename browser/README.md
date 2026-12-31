@@ -2095,7 +2095,7 @@ in `browser::on-session-updated`, says who has a page now:
   starts again keeps a page a person's (in `tabs.json`, but for an incognito
   tab, which is gone then) and counts its times anew.
 - **A window** that a page opens while a person has it is theirs with it.
-- **Thumbnails** never wake a sleeping page or restore a minimized headless
+- **Thumbnails** never reopen a sleeping page or restore a minimized headless
   window. The small screencast resumes when the window does.
 
 **Who calls.** A call that carries a conversation (`__harness_session` in its

@@ -3052,6 +3052,9 @@ impl Sessions {
             session.clear_navigation_error();
             // Before the navigation: the page that opens reports its own address.
             tab.set_location(url, None);
+            if tab.persists() {
+                self.persist();
+            }
             let cfg = self.config.load_full();
             let allow_http = cfg.allowed_schemes.iter().any(|s| s == "http");
             let budget = std::time::Duration::from_millis(cfg.default_timeout_ms);
@@ -6094,6 +6097,11 @@ fn origin_access_denial(config: &WorkerConfig, url: &str) -> Option<String> {
 /// regular tabs are saved. The tab already has the address (`Tab::arrive`):
 /// set here, after the awaits, it could land behind a later move.
 async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: &str) {
+    // At once: the worker may stop while the title is on its way. Not the blank
+    // page a sleeping tab opens on before its own.
+    if session.tab.persists() && url != "about:blank" {
+        sessions.persist();
+    }
     // A wedged renderer must not stall the navigation pump on a title read;
     // after a short wait the visit records untitled.
     let title = tokio::time::timeout(std::time::Duration::from_secs(2), session.page.get_title())
@@ -7472,7 +7480,10 @@ mod tests {
         let starts = slot.lock().await;
         assert_eq!(sessions.next_engine(DEFAULT_ID), None);
         drop(starts);
-        assert_eq!(sessions.next_engine(DEFAULT_ID), Some(BrowserEngine::Lightpanda));
+        assert_eq!(
+            sessions.next_engine(DEFAULT_ID),
+            Some(BrowserEngine::Lightpanda)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

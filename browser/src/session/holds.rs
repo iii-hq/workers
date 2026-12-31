@@ -187,9 +187,8 @@ impl Sessions {
     pub fn any_held_in(&self, profile: Option<&str>) -> bool {
         let tabs = self.list_tabs();
         let holds = self.holds();
-        tabs.iter().any(|tab| {
-            profile.is_none_or(|id| id == tab.profile_id()) && holds.is_held(&tab.id)
-        })
+        tabs.iter()
+            .any(|tab| profile.is_none_or(|id| id == tab.profile_id()) && holds.is_held(&tab.id))
     }
 
     /// What an agent has to know of a person who used the page since its last
@@ -637,10 +636,13 @@ mod tests {
         let dir = Dir::new();
         let sessions = registry(&dir);
         let work = sessions.profiles.create("Work", true, 0).unwrap();
-        let tab = open(&sessions, OpenRequest {
-            profile: Some(work.id.clone()),
-            ..Default::default()
-        });
+        let tab = open(
+            &sessions,
+            OpenRequest {
+                profile: Some(work.id.clone()),
+                ..Default::default()
+            },
+        );
         let other = sessions.agent_acts_in_profile(DEFAULT_ID).unwrap();
         let here = sessions.agent_acts_in_profile(&work.id).unwrap();
         assert!(sessions.take(&tab, "phone"));
@@ -658,15 +660,22 @@ mod tests {
         let dir = Dir::new();
         let sessions = registry(&dir);
         let work = sessions.profiles.create("Work", true, 0).unwrap();
-        let new = || open(&sessions, OpenRequest {
-            profile: Some(work.id.clone()),
-            ..Default::default()
-        });
+        let new = || {
+            open(
+                &sessions,
+                OpenRequest {
+                    profile: Some(work.id.clone()),
+                    ..Default::default()
+                },
+            )
+        };
         let (acting, asked, taken, free) = (new(), new(), new(), new());
         let who = Some("chat".to_string());
         sessions.tab_opened_by(&acting.id, &who);
         assert!(sessions.holder(&acting.id).is_some());
-        sessions.ask_person(&asked, &who, "Sign in", "Done").unwrap();
+        sessions
+            .ask_person(&asked, &who, "Sign in", "Done")
+            .unwrap();
         assert!(sessions.is_held(&asked.id));
         for tab in [&taken, &free] {
             assert!(sessions.take(tab, "phone"));
@@ -675,10 +684,14 @@ mod tests {
         }
         assert!(sessions.give_back(&free.id));
         let (hold, notice) = sessions.read_holds(|holds| {
-            holds.untold().into_iter().find_map(|item| match item {
-                Untold::Free(key) => Some((key, holds.owed(key)?.pop()?)),
-                _ => None,
-            }).unwrap()
+            holds
+                .untold()
+                .into_iter()
+                .find_map(|item| match item {
+                    Untold::Free(key) => Some((key, holds.owed(key)?.pop()?)),
+                    _ => None,
+                })
+                .unwrap()
         });
         sessions.set_agents(&work.id, false).await.unwrap();
         assert!(sessions.holder(&acting.id).is_none());
@@ -721,7 +734,9 @@ mod tests {
         let sessions = registry(&dir);
         let tab = open(&sessions, OpenRequest::default());
         for is_over in [false, true] {
-            let leave = sessions.agent_acts_in_profile(DEFAULT_ID).expect("nobody has a page");
+            let leave = sessions
+                .agent_acts_in_profile(DEFAULT_ID)
+                .expect("nobody has a page");
             let starting = sessions.activate_lock.lock().await;
             let clearing = sessions.clone();
             let clears = tokio::spawn(async move {

@@ -3685,7 +3685,9 @@ fn register_clear_browser_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 let profile = turn::profile_to_clear();
                 let may = async {
-                    profiles::to_clear(&sx, &Asking::now(), Some(&profile)).await.map_err(words_of)?;
+                    profiles::to_clear(&sx, &Asking::now(), Some(&profile))
+                        .await
+                        .map_err(words_of)?;
                     turn::may_still_act().await.map_err(words_of)
                 };
                 let closed_pages = sx.clear_if(&profile, may).await.map_err(handler_err)?;

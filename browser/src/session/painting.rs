@@ -99,7 +99,8 @@ impl Session {
         else {
             return;
         };
-        if window.bounds.window_state != Some(WindowState::Normal) || sessions.busy_for_sleep(self) {
+        if window.bounds.window_state != Some(WindowState::Normal) || sessions.busy_for_sleep(self)
+        {
             return;
         }
 

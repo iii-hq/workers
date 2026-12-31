@@ -175,7 +175,10 @@ pub fn viewer_calls(id: &Value) -> Vec<(&'static str, Value)> {
             "browser::sessions::take",
             json!({"session_id": id, "by": "person", "viewer_id": "phone"}),
         ),
-        ("browser::sessions::give_back", json!({"session_id": id, "by": "person"})),
+        (
+            "browser::sessions::give_back",
+            json!({"session_id": id, "by": "person"}),
+        ),
         ("browser::wrong::read", json!({"session_id": id})),
         ("browser::wrong::detail", json!({"session_id": id, "id": 1})),
         (

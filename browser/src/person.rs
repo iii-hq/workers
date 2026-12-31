@@ -14,7 +14,9 @@ use tokio::sync::OnceCell;
 
 /// A conversation named in the metadata or baggage of the call.
 pub fn is_agent() -> bool {
-    crate::caller::Caller::of_call(false, None).conversation.is_some()
+    crate::caller::Caller::of_call(false, None)
+        .conversation
+        .is_some()
 }
 
 #[cfg(test)]

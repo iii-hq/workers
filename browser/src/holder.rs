@@ -622,7 +622,9 @@ impl Holds {
     }
 
     pub fn held_since(&self, tab: &str, times: u64) -> bool {
-        self.pages.get(tab).is_some_and(|page| page.times > times || page.hold.is_some())
+        self.pages
+            .get(tab)
+            .is_some_and(|page| page.times > times || page.hold.is_some())
     }
 
     /// Whether a person took the page, or was asked for something there, since it
@@ -1085,10 +1087,16 @@ impl Holds {
     }
 
     pub fn tab_of(&mut self, id: &str) -> Option<String> {
-        self.request(id).map(|request| request.tab.clone())
+        self.request(id)
+            .map(|request| request.tab.clone())
             .or_else(|| self.ended(id).map(|ended| ended.tab.clone()))
-            .or_else(|| self.holds.values().filter_map(|hold| hold.taken.as_ref())
-                .find(|taken| taken.id == id).map(|taken| taken.tab.clone()))
+            .or_else(|| {
+                self.holds
+                    .values()
+                    .filter_map(|hold| hold.taken.as_ref())
+                    .find(|taken| taken.id == id)
+                    .map(|taken| taken.tab.clone())
+            })
     }
 
     pub fn is_open(&mut self, id: &str) -> bool {

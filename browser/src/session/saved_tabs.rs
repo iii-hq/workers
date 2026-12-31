@@ -162,7 +162,14 @@ mod tests {
         one.take("b1", "phone", &None, Place::default(), Now::read());
         plain.tabs[0].kept = one.kept("b1");
         let mut two = Holds::default();
-        let (id, _) = two.ask("b1", &None, "Sign in", "Done", Place::default(), Now::read());
+        let (id, _) = two.ask(
+            "b1",
+            &None,
+            "Sign in",
+            "Done",
+            Place::default(),
+            Now::read(),
+        );
         work.tabs[0].kept = two.kept("b1");
         let mut restored = Holds::default();
         for record in merge(plain, work).tabs {
