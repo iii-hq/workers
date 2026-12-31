@@ -498,6 +498,28 @@ async fn one_open_in_two_places_waits_for_both() {
     assert!(!editing(&stack, "a", false).await);
 }
 
+// Prevents: a row that grows with every tab that ever had it open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_so_many_places_are_kept() {
+    let stack = waiting(&[("a", "a")]).await;
+    for tab in 0..30 {
+        assert!(editing_in(&stack, "a", true, Some(&format!("tab-{tab}"))).await);
+    }
+    let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000).await;
+    let row = rows.unwrap().remove(0);
+    assert_eq!(row.editors.len(), 20);
+    assert_eq!(row.editors[19], "tab-29");
+
+    let long = "t".repeat(101);
+    let request = HoldQueuedRequest {
+        session_id: "s".into(),
+        entry_id: row.entry_id,
+        held: true,
+        editor: Some(long),
+    };
+    assert!(hold_queued::handle(&stack.deps, request).await.is_err());
+}
+
 // Prevents: a message moved to another place than it was asked for, because one of the
 // others was edited in that moment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

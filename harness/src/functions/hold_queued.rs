@@ -35,6 +35,10 @@ pub struct HoldQueuedResponse {
     pub held: bool,
 }
 
+const EDITOR_MAX: usize = 100;
+/// In so many places at once a message can be open.
+const EDITORS_MAX: usize = 20;
+
 pub async fn handle(
     deps: &Deps,
     req: HoldQueuedRequest,
@@ -43,6 +47,10 @@ pub async fn handle(
     let asked_at = deps.cancels.tick(None);
     let (session_id, entry_id) = (req.session_id.as_str(), req.entry_id.as_str());
     let editor = req.editor.as_deref();
+    if editor.is_some_and(|editor| editor.len() > EDITOR_MAX) {
+        let message = format!("`editor` is an id of at most {EDITOR_MAX} bytes.");
+        return Err(HarnessError::InvalidRequest(message));
+    }
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     // Nobody edits in a chat nobody may write in; what was held before can go on.
     if req.held
@@ -71,6 +79,9 @@ async fn hold(
     if row.held && row.held_for == Some(HeldFor::Edit) {
         if let Some(editor) = editor.filter(|id| !row.editors.iter().any(|open| open == id)) {
             row.editors.push(editor.into());
+            // The oldest are places that are gone without a word.
+            let over = row.editors.len().saturating_sub(EDITORS_MAX);
+            row.editors.drain(..over);
             enqueue_message(&deps.iii, &row, timeout).await?;
         }
         return Ok(true);

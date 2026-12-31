@@ -24,7 +24,8 @@
   `harness::status` lists it in `steered[]`: not read yet, read, or never confirmed before the
   turn ended. A worker takes part with `confirms_read: true` in its answer to
   `<namespace>::harness::steer` and `read` in `harness::turn::report`.
-  Messages that joined one of iii's own turns are listed as read.
+  Messages that joined one of iii's own turns are listed too, and so are the notices of
+  observers with a `rule`.
 - **A message can wait for the running turn to end.** `harness::send` with
   `options.after_turn` keeps a person's message out of the turn that runs: it gets
   one of its own afterwards, on the model it was sent with. Without the option a

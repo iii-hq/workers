@@ -2960,7 +2960,8 @@ one does not send it): a worker that can tell when answers `confirms_read: true`
 the message in `harness::turn::report { read }` once the agent has it. `harness::status`
 (verbose) lists such messages as `steered[] { entry_id, state }`: `waiting`, `read`,
 `unconfirmed` when the turn ended first or the worker reported it `lost`, `joined` when the worker does not tell. A message that
-joined one of iii's own turns is there too, as `read`, once the turn takes it from the queue. A refusal
+joined one of iii's own turns is there too: as `read` once the turn takes it from the queue, as `joined` when the turn was
+waiting for something. So is the notice of an observer with a `rule` (`origin.rule: true`), but no other notice. A refusal
 queues it as before. When the worker answers with an error or not at all, or the chat cannot
 write down what it took, the agent can have the message: a person's own then waits held
 (`held_for: "unconfirmed"`) until they send it again (`harness::send_queued`, or

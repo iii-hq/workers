@@ -14,6 +14,7 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import type { SteeredMessage, SteeredState } from '@/lib/backend/types'
+import { cn } from '@/lib/utils'
 import type { Message } from '@/types/chat'
 
 /** What the agent has read of the messages sent while it worked, by message id. */
@@ -105,7 +106,13 @@ export function useOncePerRun(
 }
 
 /** Above a message that was sent while the agent worked: whether the agent has read it. */
-export function SteerMark({ messageId }: { messageId: string }) {
+export function SteerMark({
+  messageId,
+  side,
+}: {
+  messageId: string
+  side?: 'start' | 'end'
+}) {
   const state = useContext(SteerMarksContext).get(messageId)
   // Scrolling back mounts old marks again: only a change is news.
   // One that waits is a live region already when its change comes.
@@ -114,16 +121,23 @@ export function SteerMark({ messageId }: { messageId: string }) {
   if (!state) return null
   return (
     // Said when it changes, the reason with it: a pointer alone reaches the tooltip.
-    <SteerLabel state={state} news={state === 'waiting' || state !== first} />
+    <SteerLabel
+      state={state}
+      news={state === 'waiting' || state !== first}
+      side={side}
+    />
   )
 }
 
 export function SteerLabel({
   state,
   news = false,
+  side = 'end',
 }: {
   state: SteeredState
   news?: boolean
+  /** Where what it stands above begins or ends: a person's words are on the right. */
+  side?: 'start' | 'end'
 }) {
   const { label, hint } = MARKS[state]
   return (
@@ -133,7 +147,10 @@ export function SteerLabel({
           <span
             data-steer-mark={state}
             role={news ? 'status' : undefined}
-            className="me-1 flex items-center justify-end gap-1 font-sans text-xs text-ink-faint leading-none"
+            className={cn(
+              'flex items-center gap-1 font-sans text-xs text-ink-faint leading-none',
+              side === 'end' ? 'me-1 justify-end' : 'ms-1',
+            )}
           >
             <Redo2 aria-hidden className="size-4 shrink-0" />
             {label}

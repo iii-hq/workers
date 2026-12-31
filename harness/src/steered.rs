@@ -119,6 +119,13 @@ pub(crate) fn taken<'a>(
     })
 }
 
+/// Whether a message that joins a turn is in the list: somebody's words, or the notice of a
+/// standing rule, which is a person's too. Any other notice would push those out of it.
+pub(crate) fn is_listed(channel: Option<DeliveryChannel>, origin: Option<&Value>) -> bool {
+    let says = |key: &str| origin.is_some_and(|origin| origin[key] == true);
+    says("rule") || !(channel == Some(DeliveryChannel::Notification) || says("notification"))
+}
+
 /// iii's own turn took in what waited, before its next step: whatever came once it ran has
 /// joined it. What was there before it began started it, and `after_turn` waits for its end.
 /// Best effort. The caller holds the session lock.
@@ -151,11 +158,7 @@ fn joined<'a>(
             .iter()
             .filter(|row| {
                 matches!(row.message, AgentMessage::User(_))
-                    && row.channel != Some(DeliveryChannel::Notification)
-                    && row
-                        .origin
-                        .as_ref()
-                        .is_none_or(|from| from["notification"] != true)
+                    && is_listed(row.channel, row.origin.as_ref())
                     && !row.after_turn
                     // Written while the turn was still being made, it joined all the same.
                     && row.written_at.max(Some(row.queued_at)) >= Some(record.created_at)

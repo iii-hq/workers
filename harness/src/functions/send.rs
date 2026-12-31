@@ -4037,7 +4037,7 @@ async fn seed_or_merge(
                         crate::state::put_turn(&deps.iii, &r, cfg.session_timeout_ms).await?;
                     }
                     if !queued
-                        && d.channel != DeliveryChannel::Notification
+                        && crate::steered::is_listed(Some(d.channel), d.origin)
                         && let Some(entry_id) = d.entry_id
                     {
                         crate::steered::taken(deps, session_id, &r.turn_id, entry_id, false).await;

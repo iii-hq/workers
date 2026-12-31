@@ -2972,7 +2972,12 @@ async fn a_message_that_joins_the_turn_is_told_from_one_that_started_it() {
             early.entry_id = "e_user_3".into();
             early.written_at = Some(0);
             early.queued_at = 3;
-            for row in [before, early] {
+            let mut rule = rows[0].clone();
+            rule.id = "q_4".into();
+            rule.entry_id = "e_fire_rule_1".into();
+            rule.origin = Some(json!({ "notification": true, "binding": "rule", "rule": true }));
+            rule.queued_at = 4;
+            for row in [before, early, rule] {
                 crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
                     .await
                     .unwrap();
@@ -2994,6 +2999,7 @@ async fn a_message_that_joins_the_turn_is_told_from_one_that_started_it() {
         [json!([
             { "entry_id": "e_user_2", "turn_id": "t1", "read": true },
             { "entry_id": "e_user_3", "turn_id": "t1", "read": true },
+            { "entry_id": "e_fire_rule_1", "turn_id": "t1", "read": true },
         ])]
     );
 }

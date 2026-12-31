@@ -4561,6 +4561,7 @@ export function ChatView({
         conversation.id,
         held.map((text, i) => ({ id: `held-${i}`, text })),
       )
+      stopPutsTextBack()
       setComposerGeneration((generation) => generation + 1)
     }
     if (stopRequestedRef.current) return

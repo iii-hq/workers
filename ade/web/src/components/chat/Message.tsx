@@ -14,6 +14,7 @@ import {
   Trash2,
 } from '@iii-workers/icons'
 import {
+  type ReactNode,
   type RefObject,
   useContext,
   useEffect,
@@ -213,11 +214,13 @@ function MessageBody({
   switch (message.role) {
     case 'user':
       return message.notification ? (
-        <ObserverActivityCard
-          notification={message}
-          registration={registration}
-          defaultOpen={defaultOpenCalls}
-        />
+        <WithRuleMark notice={message}>
+          <ObserverActivityCard
+            notification={message}
+            registration={registration}
+            defaultOpen={defaultOpenCalls}
+          />
+        </WithRuleMark>
       ) : message.reaction ? (
         <ReactionTaskMessage message={message} />
       ) : message.spawn ? (
@@ -321,16 +324,35 @@ function MessageBody({
       ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (
-        <ObserverActivityCard
-          record={message}
-          registration={registration}
-          notification={observerNotification}
-          defaultOpen={defaultOpenCalls}
-        />
+        <WithRuleMark notice={observerNotification}>
+          <ObserverActivityCard
+            record={message}
+            registration={registration}
+            notification={observerNotification}
+            defaultOpen={defaultOpenCalls}
+          />
+        </WithRuleMark>
       ) : (
         <SystemNotice message={message} />
       )
   }
+}
+
+/** The notice of a standing rule that joined the running turn has the mark of a message
+ *  that did. No other notice has one: the harness lists none. */
+function WithRuleMark({
+  notice,
+  children,
+}: {
+  notice: UserMessageType | undefined
+  children: ReactNode
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      {notice ? <SteerMark messageId={notice.id} side="start" /> : null}
+      {children}
+    </div>
+  )
 }
 
 /**
