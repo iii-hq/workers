@@ -95,24 +95,30 @@ async fn ask<T: DeserializeOwned>(
         .map_err(|_| coded(UNAVAILABLE, format!("{function_id} gave an unknown answer")))
 }
 
+/// What the providers' workers on this engine have registered.
+async fn registered(iii: &IIIClient) -> Result<Value, Error> {
+    iii.call(CallRequest {
+        function_id: "engine::functions::list".into(),
+        payload: json!({ "prefix": "identity-", "include_internal": true }),
+        action: None,
+        timeout_ms: Some(TIMEOUT_MS),
+    })
+    .await
+    .map_err(|_| {
+        coded(
+            UNAVAILABLE,
+            "the engine did not say which accounts are here",
+        )
+    })
+}
+
 /// The one provider whose worker is on this engine. Who opens a team's link has set nothing, and with one account to
 /// come with there is nothing to choose.
 pub async fn only_one(iii: &IIIClient) -> Result<String, Error> {
-    let list = iii
-        .call(CallRequest {
-            function_id: "engine::functions::list".into(),
-            payload: json!({ "prefix": "identity-", "include_internal": true }),
-            action: None,
-            timeout_ms: Some(TIMEOUT_MS),
-        })
-        .await
-        .map_err(|_| {
-            coded(
-                UNAVAILABLE,
-                "the engine did not say which accounts are here",
-            )
-        })?;
-    let mut here = providers(&list, &iii.namespace().unwrap_or_default());
+    let mut here = providers(
+        &registered(iii).await?,
+        &iii.namespace().unwrap_or_default(),
+    );
     match (here.pop(), here.is_empty()) {
         (Some(provider), true) => Ok(provider),
         (Some(last), false) => Err(Error::Handler(format!(
@@ -127,14 +133,21 @@ pub async fn only_one(iii: &IIIClient) -> Result<String, Error> {
 }
 
 fn providers(functions: &Value, here: &str) -> Vec<String> {
+    with(functions, here, "token")
+}
+
+/// The providers that registered `function`.
+fn with(functions: &Value, here: &str, function: &str) -> Vec<String> {
     let mut found: Vec<String> = functions["functions"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|function| same_namespace(function["namespace"].as_str().unwrap_or(here), here))
-        .filter_map(|function| {
-            let id = function["function_id"].as_str()?;
-            let provider = id.strip_prefix("identity-")?.strip_suffix("::token")?;
+        .filter(|row| same_namespace(row["namespace"].as_str().unwrap_or(here), here))
+        .filter_map(|row| {
+            let (worker, name) = row["function_id"].as_str()?.split_once("::")?;
+            let provider = worker
+                .strip_prefix("identity-")
+                .filter(|_| name == function)?;
             check_provider(provider).ok()?;
             Some(provider.to_string())
         })
@@ -161,13 +174,30 @@ pub struct Place {
     pub name: String,
 }
 
+/// None from a provider that is here and has no `servers`: it doesn't know where its accounts lead.
 pub async fn servers(iii: &IIIClient, provider: &str) -> Result<Vec<Place>, Error> {
     #[derive(Deserialize)]
     struct Places {
         servers: Vec<Place>,
     }
-    let answer: Places = ask(iii, provider, "servers", json!({})).await?;
-    Ok(answer.servers)
+    match ask::<Places>(iii, provider, "servers", json!({})).await {
+        Ok(answer) => Ok(answer.servers),
+        Err(error) => match registered(iii).await {
+            Ok(list) if has_no_servers(&list, &iii.namespace().unwrap_or_default(), provider) => {
+                Ok(Vec::new())
+            }
+            _ => Err(error),
+        },
+    }
+}
+
+fn has_no_servers(functions: &Value, here: &str, provider: &str) -> bool {
+    let has = |function| {
+        with(functions, here, function)
+            .iter()
+            .any(|p| p == provider)
+    };
+    has("token") && !has("servers")
 }
 
 pub async fn token(iii: &IIIClient, provider: &str, audience: &str) -> Result<Token, Error> {
@@ -203,5 +233,17 @@ mod tests {
         assert_eq!(providers(&list, ""), ["iii-cloud"]);
         assert_eq!(providers(&list, "another"), ["acme"]);
         assert!(providers(&json!({}), "").is_empty());
+    }
+
+    #[test]
+    fn a_provider_may_have_no_servers() {
+        let row = |id: &str| json!({ "function_id": id, "namespace": "default" });
+        let list = json!({ "functions": [
+            row("identity-acme::token"), row("identity-iii-cloud::token"), row("identity-iii-cloud::servers"),
+        ] });
+        assert!(has_no_servers(&list, "", "acme"));
+        assert!(!has_no_servers(&list, "", "iii-cloud"));
+        assert!(!has_no_servers(&list, "", "away"), "its worker is not here");
+        assert!(!has_no_servers(&list, "another", "acme"));
     }
 }
