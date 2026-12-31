@@ -1739,14 +1739,16 @@ refused when the function it names is one that the policy refuses or that approv
 denies, also as a step of a pipe, the target of a schedule, or what an observer or a
 validator of the conversation calls; and so is a queued pipe, batch, schedule or `iii call`
 of a shell command that would call one. A function named without a namespace is judged in
-`default`, where the queue calls it. Under an allow list, name in it what may be queued, not
-only the queue. `harness::*`, `workflow::start` and `workflow-result::submit` are never
-queued for that agent, nor called by its observers: they go by the conversation that calls
-them, so the agent calls them itself. Nothing is queued either when the function that it
-would call can't be read: a schedule that starts an agent, or a message whose `function_id`,
-or the steps, the calls or the `target` in its `data`, another step's result gives. Other
-`data` may come from a step. What an agent of another harness types in its shell goes by
-`harness::limits::check`, in a conversation with limits.
+`default`, where the queue calls it. With `run_jobs_in: worker` the queue calls it in the
+namespace of the worker that takes the job instead, also when the message names another: what
+must not run there goes in `deny` without a namespace in front. Under an allow list, name in
+it what may be queued, not only the queue. `harness::*`, `workflow::start` and
+`workflow-result::submit` are never queued for that agent, nor called by its observers: they
+go by the conversation that calls them, so the agent calls them itself. Nothing is queued
+either when the function that it would call can't be read: a schedule that starts an agent,
+or a message whose `function_id`, or the steps, the calls or the `target` in its `data`,
+another step's result gives. Other `data` may come from a step. What an agent of another
+harness types in its shell goes by `harness::limits::check`, in a conversation with limits.
 
 **The steps of `fp::pipe` and `fp::batch`** are held to it as well, with `ask` lists or
 without: the call is refused when the policy refuses a function that one of its steps names,

@@ -3980,19 +3980,21 @@ pub(crate) mod tests {
                 "target": { "function_id": "queue::enqueue",
                     "payload": { "queue": "later", "function_id": id, "data": {} } }
             }));
-            // What is not refused waits for the approval-gate's answer.
             let result = tokio::time::timeout(
                 std::time::Duration::from_millis(100),
                 resolve_target(&deps, &r, "owner", &policy),
             )
             .await;
-            let reason = match result {
-                Ok(Err(HarnessError::InvalidRequest(reason))) => reason,
-                _ => String::new(),
-            };
-            match refused {
-                Some(why) => assert!(reason.contains(why), "{id}: {reason}"),
-                None => assert!(!reason.contains("queue::enqueue was"), "{id}: {reason}"),
+            match (refused, result) {
+                (Some(why), Ok(Err(HarnessError::InvalidRequest(reason)))) => {
+                    assert!(reason.contains(why), "{id}: {reason}")
+                }
+                // Nothing here answers for the approval-gate: only what the policy
+                // lets through is still waiting for it.
+                (None, Err(_waits)) => {}
+                (_, Ok(Ok(_))) => panic!("{id}: made without the approval-gate's answer"),
+                (_, Ok(Err(reason))) => panic!("{id}: {reason}"),
+                (Some(_), Err(_waits)) => panic!("{id}: went past the policy"),
             }
         }
     }
