@@ -175,6 +175,15 @@ describe('preferences', () => {
     expect(host.prop('quiet-to', 'title')).toBe('To')
   })
 
+  test('what the server sees is said where it sees something', async () => {
+    const { host } = await opened()
+    expect(host.prop('server-sees', 'visible')).not.toBe(false)
+    const w = world()
+    w.status.can.people = false
+    const old = await opened(w)
+    expect(old.host.prop('server-sees', 'visible')).toBe(false)
+  })
+
   test('one that could not be kept goes back', async () => {
     const { w, host } = await opened()
     w.failing['prefs::set'] = 'No.'

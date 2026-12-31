@@ -81,6 +81,7 @@ function useKept() {
 }
 
 function Settings({ prefs }: { prefs: Prefs }) {
+  const told = useScreen().status.can.people
   const level = useKept()
   const rest = useKept()
   return (
@@ -128,9 +129,11 @@ function Settings({ prefs }: { prefs: Prefs }) {
         </SettingsList>
         {rest.wrong}
       </div>
-      <div>
-        <p className="tc-panel__faint tc-small">{SERVER_SEES}</p>
-      </div>
+      {told ? (
+        <div>
+          <p className="tc-panel__faint tc-small">{SERVER_SEES}</p>
+        </div>
+      ) : null}
     </>
   )
 }

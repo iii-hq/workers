@@ -177,7 +177,7 @@ pub(super) fn register(chat: &Arc<Chat>) {
         chat,
         "chat-client::presence::set",
         None,
-        "Internal: the person uses a page of the chat on this machine. It says so at most once a minute; the team sees them as active for ten.",
+        "Internal: the person uses the ADE, or Team chat in the iii app, on this machine. The page says so at most once a minute; the team sees them as active for ten.",
         async |chat: Arc<Chat>, input: UsedInput| {
             chat.session()?.used(input.zone.as_deref(), now_ms())?;
             Ok(DONE)

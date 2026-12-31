@@ -22,7 +22,7 @@ import {
 } from '@iii-dev/native-ui'
 import { DAYS, keywordsIn, overNight, quietOf, SERVER_SEES, withDay } from '../../../ui/src/people'
 import { type Level, type Prefs, type Quiet, say } from '../api'
-import { prefs, readPrefs, setPrefs } from '../own'
+import { known, prefs, readPrefs, setPrefs } from '../own'
 import { Section } from '../parts'
 import { asClock, pickClock } from '../when'
 
@@ -106,7 +106,14 @@ function Settings(props: { prefs: Prefs }) {
             Notices and their sound come in the browser. The iii app gives none yet.
           </Text>
         </Column>
-        <Text role="small" tone="muted" padding={[14, 16, 0, 16]} text={SERVER_SEES} />
+        <Text
+          testTag="server-sees"
+          role="small"
+          tone="muted"
+          padding={[14, 16, 0, 16]}
+          visible={known()}
+          text={SERVER_SEES}
+        />
       </Column>
     </Scroll>
   )

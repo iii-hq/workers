@@ -107,6 +107,44 @@ What you keep for yourself, such as a star, is on all your machines, and the
 recovery code brings it back. It travels encrypted, in the conversation you have
 with yourself, so the server sees that and when it changed, not what it is.
 
+### Who is there, and what you are told of
+
+Press your own name, under the list in the ADE or your picture in the iii app,
+to set a status, to pause notices, to look away, and for your preferences. Press
+somebody's name for theirs: what they do on the team, what time it is where they
+are, their status, and the channels you are both in.
+
+- **Active** means that the ADE, or Team chat in the iii app, was used on one of
+  the person's machines in the last 10 minutes. It takes up to 5 seconds to reach
+  the others. "Show me as away" holds on all your machines until you change it.
+- **A status** goes away at the time you give it, also when none of your machines
+  is on.
+- **Pausing** stops the notices, not the messages. The others see a small moon
+  beside your name, and a line over the field when they write to you. Quiet hours
+  do the same every week, and nobody sees them.
+
+A notice comes for a direct message, an answer in a thread you are in, your name,
+`@channel`, one of your keywords, and `@here` while you are active. Choose more or
+less for everything in your preferences, or for one conversation:
+
+| | You are told of |
+|---|---|
+| All new messages | everything said there; in threads you are not in, only what names you or has a keyword |
+| Mentions and direct messages | the list above; chosen for one direct conversation, only what names you, a keyword or your threads there |
+| Nothing | nothing at all |
+| Muted | only your name, `@channel`, and `@here` while you are active; the badge stays away for the rest |
+
+Badges count what you did not read, also what you were not told of. Notices and
+their sound come from the ADE, while it is open in a browser; the iii app gives
+none yet.
+
+Your preferences are yours: they travel encrypted, and another machine of yours
+follows in a second or two. Changed on two machines at the same moment, the last
+one holds. Your status, your title, the time zone of your machine, whether you are
+active and until when you paused are for the others, so the team's server sees
+them. On a team whose server is older than this, there is no status, title or
+who is active, and a pause is only on your own machines.
+
 ## Configuration
 
 ```yaml
@@ -127,10 +165,11 @@ to hear only some:
 
 | `type` | When |
 |---|---|
-| `arrived` | A message for you: a direct one, one that names you, one in your thread |
+| `arrived` | A message you are to be told of, by your preferences: a direct one, one that names you, one in your thread; `sound` says whether with a sound |
 | `messages` | Messages are new or changed; `gone` lists the ones that were taken away |
 | `reload` | Many changed at once: read the conversation again (`*`: all of them) |
 | `lists` | Conversations, unread counts, people or waiting machines changed |
+| `people` | Who is active, a status, a title or a pause changed: `people` has these people as they are now, and no list has to be read again |
 | `personal` | What you keep for yourself changed; `keys` says what, and is empty when it is much |
 | `typing` | Somebody is writing |
 | `machine` | A machine of yours asks to come in (`waiting`), or came in from elsewhere |
