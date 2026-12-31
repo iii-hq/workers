@@ -199,6 +199,24 @@ describe('a key pasted into the draft', () => {
     expect(text).not.toContain(NPM)
   })
 
+  // Prevents: a message that goes out by itself, or an edit, once the key
+  // pasted after its Enter is removed.
+  it('calls off an Enter that waits, also after the key is removed', async () => {
+    const waits = { submitBlocked: true, holdSubmit: true }
+    await render({ initialText: 'publish it', ...waits })
+    await press('send message')
+    button('waiting to send')
+    await paste(NPM)
+    button('send message')
+    await press('NPM_TOKEN')
+    await press('Remove')
+    expect(strip()).toBeNull()
+    await render({ initialText: 'publish it' })
+    expect(onSubmit).not.toHaveBeenCalled()
+    await press('send message')
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
   it('puts the name under a code block the draft ends with, not into it', async () => {
     await render({ initialText: '```\nnpm publish\n```' })
     await paste(NPM)
