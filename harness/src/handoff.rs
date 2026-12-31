@@ -202,8 +202,10 @@ pub fn render_entries(
         });
     let line = omitted.as_ref().map(|o| {
         let between = match asked {
-            Some(i) if i > kept_head => ", except the person's last message, which is above",
-            _ => "",
+            // By its id: a newer message of the person's can be among those left
+            // out, if its entry doesn't say that it is theirs.
+            Some(i) if i > kept_head => format!(", except {}, which is above", items[i].entry_id),
+            _ => String::new(),
         };
         format!(
             "Items left out for size: {} (entries {} to {}{between}).",

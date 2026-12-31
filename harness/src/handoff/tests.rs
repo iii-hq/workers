@@ -631,7 +631,7 @@ fn the_persons_last_message_is_kept_before_what_is_newest() {
     assert_eq!(
         rendered.text,
         format!(
-            "{FRAMING}\n{OPEN_TAG}\n[person] e1\nfirst\n\n[person] e9\nthen\n\n{}\n{CLOSE_TAG}\nItems left out for size: 2 (entries e2 to e3, except the person's last message, which is above).",
+            "{FRAMING}\n{OPEN_TAG}\n[person] e1\nfirst\n\n[person] e9\nthen\n\n{}\n{CLOSE_TAG}\nItems left out for size: 2 (entries e2 to e3, except e9, which is above).",
             replies(&["e4", "e5"])
         )
     );
@@ -640,6 +640,19 @@ fn the_persons_last_message_is_kept_before_what_is_newest() {
     assert_eq!(
         (omitted.from_entry_id, omitted.to_entry_id),
         ("e2".into(), "e3".into())
+    );
+    // A message whose entry has an origin isn't known to be the person's: the
+    // line doesn't call the one before it their last.
+    let mut newer = entries(2);
+    newer.insert(4, with_origin("e7", "no, this", json!({"turn_id": "t2"})));
+    let rendered = render_entries(&newer, "e6", &HashMap::new(), 140).unwrap();
+    assert!(!rendered.text.contains("no, this"), "{}", rendered.text);
+    assert!(
+        rendered
+            .text
+            .ends_with("(entries e2 to e7, except e9, which is above)."),
+        "{}",
+        rendered.text
     );
     // Right after the first one, it is not between those left out.
     let rendered = render(1, 140);
