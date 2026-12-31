@@ -41,6 +41,9 @@ approval::remove-always-allow  never
 approval::resolve  never
 approval::set-mode  never
 browser::act  each time
+browser::ask::answer  each time
+browser::ask::file  each time
+browser::ask::get  each time
 browser::auto-fetch  each time
 browser::chromium::install  each time
 browser::chromium::status  each time
@@ -65,6 +68,9 @@ browser::evaluate  each time
 browser::execute  each time
 browser::extract  each time
 browser::fetch  each time
+browser::field::edit  each time
+browser::field::get  each time
+browser::field::step  each time
 browser::find  each time
 browser::find-by-regex  each time
 browser::find-by-text  each time
@@ -105,9 +111,11 @@ browser::session-fetch  each time
 browser::session-list  each time
 browser::session-open  each time
 browser::sessions::attach  each time
+browser::sessions::give_back  each time
 browser::sessions::list  each time
 browser::sessions::start  each time
 browser::sessions::stop  each time
+browser::sessions::take  each time
 browser::snapshot  each time
 browser::stealthy-fetch  each time
 browser::stream::answer  each time
@@ -119,6 +127,8 @@ browser::styles::write  each time
 browser::tabs::list  each time
 browser::to-markdown  each time
 browser::upload  each time
+browser::wrong::detail  each time
+browser::wrong::read  each time
 browser::xpath  each time
 browser::zoom  each time
 canvas::agents  asks
@@ -345,9 +355,12 @@ harness::autocompact::models  asks
 harness::budget::delete  each time
 harness::budget::get  asks
 harness::budget::raise  each time
+harness::chat-key::check  asks
+harness::chat-key::register  asks
+harness::chat-key::revoke  asks
 harness::chat-settings::get  asks
 harness::chat-settings::set  never
-harness::compact  each time
+harness::compact  never
 harness::context-items  asks
 harness::context-policy  asks
 harness::delete-session-tree  each time
@@ -395,17 +408,17 @@ harness::retry  each time
 harness::send  never
 harness::session-tree  asks
 harness::set-description  asks
-harness::side-chat::close  each time
-harness::side-chat::consult  each time
-harness::side-chat::digest  each time
-harness::side-chat::keep  each time
-harness::side-chat::open  each time
-harness::side-chat::said  each time
-harness::side-chat::settle  each time
+harness::side-chat::close  never
+harness::side-chat::consult  never
+harness::side-chat::digest  never
+harness::side-chat::keep  never
+harness::side-chat::open  never
+harness::side-chat::said  never
+harness::side-chat::settle  never
 harness::side-chat::source::read  each time
 harness::side-chat::source::search  each time
-harness::side-chat::summarize  each time
-harness::side-chat::take-back  each time
+harness::side-chat::summarize  never
+harness::side-chat::take-back  never
 harness::spawn  each time
 harness::status  read
 harness::stop  asks
@@ -616,8 +629,10 @@ router::abort  asks
 router::chat  each time
 router::complete  each time
 router::count_tokens  asks
+router::draft  each time
 router::embed  each time
 router::embed::providers  asks
+router::kinds  read
 router::models::budget  read
 router::models::get  read
 router::models::list  read
@@ -638,6 +653,7 @@ router::route  asks
 router::speak  each time
 router::talk  each time
 router::talk::options  asks
+router::title  each time
 router::transcribe  each time
 router::transcribe_live  each time
 router::voices::list  asks
@@ -703,11 +719,11 @@ session::archive  asks
 session::attachments::mention::get  asks
 session::attachments::mention::search  asks
 session::config-status  asks
-session::create  asks
-session::delete  each time
-session::delete-attachment  each time
-session::ensure  asks
-session::fork  asks
+session::create  never
+session::delete  never
+session::delete-attachment  never
+session::ensure  never
+session::fork  never
 session::get  asks
 session::get-attachment  asks
 session::get-message  asks
@@ -726,14 +742,14 @@ session::on-message-updated  asks
 session::on-meta-updated  asks
 session::on-status-changed  asks
 session::patch-meta  never
-session::put-attachment  asks
+session::put-attachment  never
 session::read-attachment  asks
 session::search  asks
-session::set-active-leaf  asks
-session::set-draft  each time
-session::set-harness  asks
+session::set-active-leaf  never
+session::set-draft  never
+session::set-harness  never
 session::set-meta  never
-session::set-status  asks
+session::set-status  never
 session::sizes  read
 session::store::add-attachment  never
 session::store::append-upload  never
@@ -767,10 +783,10 @@ session::store::set-active-leaf  never
 session::store::stored-sizes  never
 session::unarchive  asks
 session::update-message  never
-session::upload-abort  asks
-session::upload-chunk  asks
-session::upload-finish  asks
-session::upload-start  asks
+session::upload-abort  never
+session::upload-chunk  never
+session::upload-finish  never
+session::upload-start  never
 session::upload-status  asks
 slack::assistant::set-status  each time
 slack::assistant::set-suggested-prompts  each time
