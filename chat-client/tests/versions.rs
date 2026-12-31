@@ -321,7 +321,7 @@ async fn say_new_things(ana: &Device, bia: &Device, conversation: &str) {
     }
     let items = vec![Bookmark {
         title: "Plan".into(),
-        url: "https://iii.dev/plan".into(),
+        url: "https://example.com/plan".into(),
     }];
     bia.send(conversation, Content::Bookmarks { items }).await;
     let gone = bia.say(conversation, "gone").await;
