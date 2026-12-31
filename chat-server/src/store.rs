@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use iii_chat_protocol::api::{ReadMark, Stored, StoredKeys, ThreadRead};
 use iii_chat_protocol::chain::PersonBox;
 use iii_chat_protocol::conversation::{Conversation, KeyBatch};
+use iii_chat_protocol::people::About;
 use iii_chat_protocol::{ChatError, Res, Signed};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -54,6 +55,8 @@ CREATE TABLE IF NOT EXISTS mutes (
 CREATE TABLE IF NOT EXISTS files (
   id TEXT PRIMARY KEY, conversation TEXT NOT NULL, person TEXT NOT NULL, total INTEGER NOT NULL,
   at INTEGER NOT NULL) WITHOUT ROWID;
+", "
+CREATE TABLE about (person TEXT PRIMARY KEY, about TEXT NOT NULL) WITHOUT ROWID;
 "];
 
 /// Each step is kept whole or not at all, also when the machine goes off in the middle.
@@ -166,6 +169,31 @@ impl Store {
             chains[chain].push(link);
         }
         Ok(people)
+    }
+
+    /// What each person says of themselves.
+    pub fn abouts(&self) -> Res<BTreeMap<String, About>> {
+        let rows = rows!(self.db, "SELECT person, about FROM about", [], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        });
+        Ok(rows
+            .into_iter()
+            .filter_map(|(person, about)| Some((person, serde_json::from_str(&about).ok()?)))
+            .collect())
+    }
+
+    pub fn set_about(&self, person: &str, about: &About) -> Res<()> {
+        if *about == About::default() {
+            return self
+                .run("DELETE FROM about WHERE person = ?1", [person])
+                .map(drop);
+        }
+        let about = serde_json::to_string(about).map_err(broken)?;
+        self.run(
+            "INSERT INTO about (person, about) VALUES (?1, ?2) ON CONFLICT (person) DO UPDATE SET about = ?2",
+            [person, &about],
+        )
+        .map(drop)
     }
 
     pub fn add_link(&self, person: &str, chain: usize, seq: usize, link: &Signed) -> Res<()> {

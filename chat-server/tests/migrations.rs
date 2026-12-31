@@ -170,6 +170,13 @@ fn the_data_of_the_first_release_opens_with_everything_in_it() {
         let entries = call(api::ENTRIES, json!({ "conversation": channel }));
         assert_eq!(entries["entries"].as_array().unwrap().len(), 2);
         assert!(entries.to_string().contains("kept"));
+        // What came later is there, too.
+        call(api::PERSON_SET_PROFILE, json!({ "title": "Designer" }));
+        assert!(
+            call(api::PRESENCE_GET, json!({}))
+                .to_string()
+                .contains("Designer")
+        );
     }
     let store = Store::open(folder.path()).unwrap();
     assert!(store.version().unwrap() >= 7);
