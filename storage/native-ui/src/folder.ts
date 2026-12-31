@@ -167,6 +167,8 @@ export function useFolder(bucket: string, prefix: string) {
     selected,
     read,
     file: (key: string) => files.get(key),
+    /** Its files as they are in the list. */
+    files: () => entries.map((e) => e.file),
     taken: (name: string) => files.has(prefix + name) || folders.includes(`${prefix}${name}/`),
     sort(next: Order) {
       setOrder(next)

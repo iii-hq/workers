@@ -104,6 +104,7 @@ export function ColumnsView(props: {
       setFile(null)
       void folder.read()
     },
+    files: folder.files,
     details: (f) => setFile(f),
   })
   const pick = (at: number, row: Entry, folder: Folder) => {
@@ -114,7 +115,7 @@ export function ColumnsView(props: {
     }
     const f = folder.file(row.key)
     if (!f) return
-    if (file()?.key === f.key) return openFile(f)
+    if (file()?.key === f.key) return openFile(f, folder.files)
     setWay(way().slice(0, at + 1))
     setFile(f)
   }
@@ -148,6 +149,7 @@ export function ColumnsView(props: {
         {(f) => (
           <Last
             file={f()}
+            files={() => folderOfFile()?.files() ?? []}
             onMenu={(anchor) => {
               const folder = folderOfFile()
               if (folder) void fileMenu(anchor, f(), around(folder))
