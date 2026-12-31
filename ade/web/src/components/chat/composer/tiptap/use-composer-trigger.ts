@@ -3,7 +3,7 @@ import { isHistoryTransaction } from '@tiptap/pm/history'
 import type { EditorState, Transaction } from '@tiptap/pm/state'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type AtMatch, useAtTrigger } from '@/lib/mentions/at-trigger'
-import { caretShift, isDraftLoad, isWrittenElsewhere } from './draft'
+import { isDraftLoad, isWrittenElsewhere, placesAfter } from './draft'
 import { isPasted } from './paste'
 import { atCaret, type ComposerTrigger, findTrigger } from './trigger'
 
@@ -76,14 +76,9 @@ export function useComposerTrigger(
         closedIn.current = []
       }
       for (const tr of all) {
-        const shift = caretShift(tr)
-        // The first place in the caret's line: what is above has not moved.
-        const line =
-          shift === undefined
-            ? 0
-            : tr.before.resolve(tr.selection.from - shift).start()
+        const places = placesAfter(tr)
         dismissed.current = dismissed.current.flatMap((from) => {
-          if (shift !== undefined) return from < line ? from : from + shift
+          if (places) return places(from)
           const { pos, deletedAfter } = tr.mapping.mapResult(from)
           return deletedAfter ? [] : pos
         })
