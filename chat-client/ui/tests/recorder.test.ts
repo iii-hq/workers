@@ -431,6 +431,26 @@ describe('a recording that is thrown away', () => {
     expect([mic.stopped, of('voice::end')]).toEqual([1, [{ id: 'r1', as: 'drop' }]])
   })
 
+  it('leaves no file behind when it became one and is thrown away, or gives only its words', async () => {
+    for (const as of ['throw', 'words'] as const) {
+      const { recorder, of, speak } = setup()
+      recorder.start('c', 'c')
+      await settle()
+      speak(2)
+      recorder.leave('c')
+      await settle()
+      expect(of('voice::end')).toEqual([{ id: 'r1', as: 'voice' }])
+      expect(of('file::drop')).toEqual([])
+      if (as === 'throw') recorder.throwAway('c')
+      else {
+        recorder.as('c', 'words')
+        expect(await recorder.use('c')).toEqual({ text: spoken.words })
+      }
+      await vi.advanceTimersByTimeAsync(COMES_BACK + 1)
+      expect(of('file::drop')).toEqual([{ id: spoken.file }])
+    }
+  })
+
   it('is asked about before the page is left, as long as there is something in it', async () => {
     const listeners = new Map<string, (event: Event) => void>()
     vi.stubGlobal('addEventListener', (name: string, listener: () => void) => listeners.set(name, listener))

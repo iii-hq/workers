@@ -2,7 +2,7 @@
 
 import { errorCode } from '@iii-dev/console-ui/format'
 import { useCallback, useSyncExternalStore } from 'react'
-import type { ChatEvent, Recording, Spoken, Writer } from './api'
+import { type ChatEvent, NO_WORDS, type Recording, type Spoken, type Writer } from './api'
 import { type OpenMicrophone, openMicrophone, whyNoMicrophone } from './microphone'
 import type { ChatModel } from './model'
 import { later } from './outbox'
@@ -54,7 +54,7 @@ const TRIES_A_FILE = 30_000
 /** After so many seconds without any sound at all something is not right. */
 const TOO_SILENT = 3
 const TRIES = 40
-const NO_WORDS = 'No words were heard. Send it as a voice message, or say it again.'
+const NOTHING_HEARD = 'No words were heard. Send it as a voice message, or say it again.'
 
 interface One {
   key: string
@@ -344,15 +344,16 @@ export class Recorder {
       if (as === 'voice') used = { voice: await this.#file(one) }
       else if (one.spoken) used = { text: (await one.spoken).words }
       else used = await this.#end<{ text: string }>(one, 'words')
-      if ('text' in used && !used.text) throw new Error(NO_WORDS)
+      if ('text' in used && !used.text) throw new Error(NOTHING_HEARD)
       if (one.gone) return null
       this.#forget(one)
+      if ('text' in used) this.#unfile(one)
       this.#tell(key, SILENT)
       return used
     } catch (error) {
       if (one.gone) return null
       this.#show(one, { stage: 'kept' })
-      this.#tell(key, { wrong: errorCode(error) === 'NO_WORDS' ? NO_WORDS : say(error) })
+      this.#tell(key, { wrong: errorCode(error) === NO_WORDS ? NOTHING_HEARD : say(error) })
       if (!one.spoken) this.#fileIn(one, later(error) ? TRIES_A_FILE : BECOMES_A_FILE)
       return null
     }
@@ -430,6 +431,11 @@ export class Recorder {
     this.#forget(one)
     void one.microphone.then((microphone) => microphone.stop()).catch(() => {})
     if (one.id) void this.model.call('voice::end', { id: one.id, as: 'drop' }).catch(() => {})
+    this.#unfile(one)
+  }
+  /** The worker knows an ended recording for a few minutes only. The file it became is then a file like any other. */
+  #unfile(one: One): void {
+    void one.spoken?.then(({ file }) => this.model.call('file::drop', { id: file })).catch(() => {})
   }
 }
 
