@@ -10,7 +10,9 @@ use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
+use serde_json::{Value, json};
 
+use crate::call::ResultData;
 use crate::types::content::ContentBlock;
 use crate::types::turn::TurnRecord;
 
@@ -98,7 +100,7 @@ fn secret(value: &str, name: &str) -> bool {
     let digit = inner.bytes().any(|b| b.is_ascii_digit());
     let letter = inner.bytes().any(|b| b.is_ascii_alphabetic());
     let elsewhere = inner.starts_with(['$', '%', '/', '.', '&', '*']) || inner.contains("::");
-    if inner.is_empty() || inner.contains(MASK) || elsewhere {
+    if inner.is_empty() || inner == MASK || elsewhere {
         return false;
     }
     // "secret garden" stays; `password = "correct horse"` and
@@ -133,20 +135,85 @@ pub fn masked(text: &str) -> Cow<'_, str> {
     out
 }
 
-/// What a call of `turn` read, as its model gets it: masked in a side chat
-/// that consults a conversation.
-pub fn result(turn: &TurnRecord, content: &[ContentBlock]) -> Vec<ContentBlock> {
-    let mut content = content.to_vec();
+/// What a call of `turn` read, as it is written down and its model gets it:
+/// masked in a side chat that consults a conversation. Every writer of a
+/// function result goes through here.
+pub fn result(turn: &TurnRecord, mut data: ResultData) -> ResultData {
     if super::consults(turn) {
-        for block in &mut content {
-            if let ContentBlock::Text { text } = block
-                && let Cow::Owned(changed) = masked(text)
-            {
-                *text = changed;
+        for block in &mut data.content {
+            if let ContentBlock::Text { text } = block {
+                *text = masked(text).into_owned();
             }
         }
+        mask_value(None, &mut data.details);
     }
-    content
+    data
+}
+
+/// Where a key file starts and ends, to follow one over a list of lines.
+static KEY_EDGES: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    ["BEGIN", "END"].map(|edge| {
+        Regex::new(&format!("-----{edge} [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"))
+            .expect("static pattern")
+    })
+});
+
+/// Mask each text in `value`, the names of its fields too, and what stands
+/// under a secret's `name`. A key file held as a list of lines is masked up to
+/// its last line.
+/// shortcut: a key file split over fields (a match and the lines around it) is
+/// masked from its first line to the end of that list only; follow it over the
+/// fields when a card shows such an answer's `details`.
+fn mask_value(name: Option<&str>, value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            let fields = std::mem::take(map).into_iter().map(|(name, mut value)| {
+                let name = masked(&name).into_owned();
+                mask_value(Some(&name), &mut value);
+                (name, value)
+            });
+            *map = fields.collect();
+        }
+        Value::Array(items) => {
+            let [begin, end] = &*KEY_EDGES;
+            let mut in_key = false;
+            for item in items {
+                match item {
+                    Value::String(line) if in_key => {
+                        in_key = !end.is_match(line);
+                        *line = MASK.to_string();
+                    }
+                    Value::String(line) => {
+                        in_key = begin
+                            .find_iter(line)
+                            .last()
+                            .is_some_and(|open| !end.is_match(&line[open.end()..]));
+                        *line = masked(line).into_owned();
+                    }
+                    other => mask_value(None, other),
+                }
+            }
+        }
+        Value::String(_) | Value::Number(_)
+            if name.is_some_and(|name| names_a_secret(name, value)) =>
+        {
+            *value = json!(MASK);
+        }
+        Value::String(text) => *text = masked(text).into_owned(),
+        Value::Number(_) | Value::Bool(_) | Value::Null => {}
+    }
+}
+
+/// Whether `value` is a secret because of its `name`: written as a field, it is
+/// masked in another way than under no name. Not compared with the value itself:
+/// a field has a line's end as `\n`, letters that run on from the word before.
+fn names_a_secret(name: &str, value: &Value) -> bool {
+    let told = |name: &str| {
+        let name = format!("{}:", json!(name));
+        let field = masked(&format!("{name}{value}")).into_owned();
+        field.strip_prefix(&name).map(str::to_string)
+    };
+    told(name) != told("")
 }
 
 #[cfg(test)]
@@ -272,5 +339,75 @@ mod tests {
         let started = std::time::Instant::now();
         masked(&text);
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_value_is_masked_under_its_name_and_the_rest_stays() {
+        for (name, value, kept) in [
+            (
+                "stdout",
+                json!("export API_KEY=k3y-IN-TEXT"),
+                json!("export API_KEY=[masked]"),
+            ),
+            ("api_token", json!("a1b2c3d4"), json!(MASK)),
+            ("api_token", json!(1234567890), json!(MASK)),
+            // A value with a secret's name in it is still all of the secret.
+            ("password", json!("my secret horses"), json!(MASK)),
+            ("password", json!("my secret horses1"), json!(MASK)),
+            // So is one that holds a secret of a known shape beside another.
+            (
+                "set-cookie",
+                json!(format!(
+                    "a={}.{}.c2lnbmF0dXJl; Path=/, b=1a2b3c4d5e; HttpOnly",
+                    "eyJhbGciOi", "eyJzdWIiOi"
+                )),
+                json!(MASK),
+            ),
+            (
+                "env",
+                json!([{ "DB_PASSWORD": "correct horse", "PORT": 8080 }]),
+                json!([{ "DB_PASSWORD": MASK, "PORT": 8080 }]),
+            ),
+        ] {
+            let mut details = json!({ "status": "denied", "of": { name: value } });
+            mask_value(None, &mut details);
+            assert_eq!(details, json!({ "status": "denied", "of": { name: kept } }));
+        }
+
+        let mut named = json!({ "https://ana:pw-1234@example.com/x": "ok" });
+        mask_value(None, &mut named);
+        assert_eq!(named, json!({ "https://[masked]example.com/x": "ok" }));
+
+        let plain = json!({
+            "code": 0,
+            "path": "/w/web/src/token.ts",
+            "token_file": "/run/x/app",
+            "token": "$TOKEN",
+            "password_set": true,
+            "cookie": null,
+            // Written as a field, the number runs on into `\nmodel`.
+            "content": "max_tokens: 4096\nmodel: x",
+            "lines": ["a secret garden", 1234567890],
+        });
+        let mut details = plain.clone();
+        mask_value(None, &mut details);
+        assert_eq!(details, plain);
+
+        // Put together here, so that the file holds no line that reads as a key.
+        let edge = |edge: &str, kind: &str| format!("-----{edge} {kind}PRIVATE KEY-----");
+        let mut lines = json!({ "lines": [
+            "a",
+            edge("BEGIN", ""),
+            "MIIabc123",
+            edge("END", ""),
+            "b",
+            edge("BEGIN", "RSA "),
+            "MIIEow",
+        ] });
+        mask_value(None, &mut lines);
+        assert_eq!(
+            lines,
+            json!({ "lines": ["a", MASK, MASK, MASK, "b", MASK, MASK] })
+        );
     }
 }
