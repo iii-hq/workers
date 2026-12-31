@@ -287,6 +287,9 @@ These subpaths **bundle** (code the console itself uses):
   `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId })`.
 - `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
+- `@iii-dev/console-ui/chat` — `sendInChat(host.chat, { sessionId, text })`:
+  shows that chat, waits for it to open and hands the text over to be sent;
+  `false` when it did not open.
 - `@iii-dev/console-ui/private-text` — `PrivateText`, `PrivateSentence`,
   `PrivateEmails`, `withoutEmails`: an email, a phone number, an IP address or an account's ID,
   covered until the pointer is on it. Never write one out, also not in a
