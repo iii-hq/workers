@@ -490,6 +490,9 @@ pub fn text(b: &Binding, child: &str, e: &Ending) -> String {
 
 /// What the parent of report `b` reads at `now` when `child` waits for the usage limit of
 /// its `model` until `until_ms`: the time its provider `named`, or its own next try.
+///
+/// Measured with two models (31 December 2026): without the last two sentences, a parent in a
+/// hurry had the task done twice, by itself or by a second sub-agent.
 pub(crate) fn waits_text(
     b: &Binding,
     child: &str,
@@ -526,7 +529,7 @@ pub(crate) fn waits_text(
         ", and its result still comes to you.".to_string()
     });
     out.push_str(&format!(
-        " Do not give its task out again. To have it done another way, stop {name} first: harness::stop {{\"session_id\":\"{child}\"}}, or ask the person to if you may not call it."
+        " Until then, neither do its task yourself nor give it out again. If it can't wait, stop {name} first: harness::stop {{\"session_id\":\"{child}\"}}, or ask the person to if you may not call it."
     ));
     out
 }
@@ -1768,7 +1771,7 @@ pub(crate) mod tests {
         let until = now + 200 * minute;
         assert_eq!(
             waits_text(&all(), "s_c", Some("m"), until, true, now),
-            "[notification] child Reader waits: the model of session s_c (m) is at its usage limit for about 3 h 20 min more, until 12001000 (epoch ms). Reader goes on by itself then, and its result still comes to you. Do not give its task out again. To have it done another way, stop Reader first: harness::stop {\"session_id\":\"s_c\"}, or ask the person to if you may not call it."
+            "[notification] child Reader waits: the model of session s_c (m) is at its usage limit for about 3 h 20 min more, until 12001000 (epoch ms). Reader goes on by itself then, and its result still comes to you. Until then, neither do its task yourself nor give it out again. If it can't wait, stop Reader first: harness::stop {\"session_id\":\"s_c\"}, or ask the person to if you may not call it."
         );
         let failures = report_binding("cr_1", "s_p", "s_c", Mode::Failures);
         let t = waits_text(&failures, "s_c", None, now + 15 * minute, false, now);
