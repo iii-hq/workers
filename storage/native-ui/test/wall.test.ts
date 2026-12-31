@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { bandsOf } from '../src/bands'
 import { covers, inside, wall } from '../src/layout'
 import { nest } from '../src/nest'
-import { bucket, cardOf, file, KEYS, NARROW, piece, shop } from './shop'
+import { bucket, file, KEYS, NARROW, piece, pressed, shop } from './shop'
 
 const many = (n: number) => Array.from({ length: n }, (_, i) => file(i % 3 ? 'acme-media' : 'reports', `f/${i}.png`, i))
 
@@ -96,10 +96,10 @@ describe('Latest', () => {
   it('puts the piece pressed in the large place on a wide page, and opens the large one', async () => {
     const { h } = await shop()
     await h.mount('root')
-    await h.itemPress('wall', '0', cardOf(h, 0, 1))
+    await h.itemPress('wall', '0', pressed(h, 0, 1))
     expect(h.items('wall')[0]).toMatchObject({ title: 'notes.md' })
     expect(h.deck.map((c) => c.name)).toEqual(['root'])
-    await h.itemPress('wall', '0', cardOf(h, 0, 0))
+    await h.itemPress('wall', '0', pressed(h, 0, 0))
     expect(h.deck.at(-1)).toMatchObject({ name: 'file', params: { bucket: 'reports', key: 'notes.md' } })
   })
 
@@ -107,7 +107,7 @@ describe('Latest', () => {
     const { h } = await shop({}, { env: NARROW })
     await h.mount('root')
     expect(h.items('wall')[0]).toMatchObject({ kind: 2, title: 'kyoto.png' })
-    await h.itemPress('wall', '1', cardOf(h, 1, 1))
+    await h.itemPress('wall', '1', pressed(h, 1, 1))
     expect(h.deck.at(-1)).toMatchObject({ name: 'file', params: { key: KEYS[2] } })
   })
 
@@ -117,7 +117,7 @@ describe('Latest', () => {
     })
     await h.mount('root')
     expect(piece(h, 0, 'p0')).toMatchObject({ folds: true, more: '+1,048', name: 'nightly' })
-    await h.itemPress('wall', '0', cardOf(h, 0, 0))
+    await h.itemPress('wall', '0', pressed(h, 0, 0))
     expect(h.deck.at(-1)).toMatchObject({ name: 'folder', params: { bucket: 'reports', prefix: 'nightly/' } })
   })
 
@@ -125,7 +125,7 @@ describe('Latest', () => {
     let answer: (at: number) => void = () => {}
     const { h, s } = await shop({}, { ui: { actionMenu: () => new Promise<number>((r) => (answer = r)) } })
     await h.mount('root')
-    await h.itemLongPress('wall', '0', cardOf(h, 0, 0))
+    await h.itemLongPress('wall', '0', pressed(h, 0, 0))
     s.files = [file('reports', 'late.pdf', 0), ...s.files]
     await h.emitObserved('storage::on-latest-changed', { event_id: '1', bucket: 'reports' })
     expect(h.items('wall')[0]).toMatchObject({ title: 'kyoto.png' })
@@ -186,7 +186,10 @@ describe('Buckets', () => {
     const { h } = await shop({ buckets: [bucket('empty'), bucket('reports'), bucket('acme-media')] })
     await h.mount('root')
     await h.select('reading', 1)
-    const covers = h.findAll({ type: 'Card' }).map((c) => c.props?.testTag)
+    const covers = h
+      .findAll({})
+      .map((c) => String(c.props?.testTag))
+      .filter((tag) => /^cover-|^another$/.test(tag))
     expect(covers).toEqual(['cover-acme-media', 'cover-reports', 'cover-empty', 'another'])
     expect(h.prop('cover-acme-media', 'a11yLabel')).toBe('acme-media, 3 files')
     await h.press('cover-reports')

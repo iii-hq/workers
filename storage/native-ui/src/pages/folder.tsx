@@ -164,49 +164,52 @@ export function FolderPage(props: { page: PageRef }) {
     )
   const writes = () => !bucketOf(bucket)?.read_only
   const end = (row: Bound<Entry>) => (
-    <Row gap={16} align="center">
+    <Row gap={16} align="center" visible={!picked()}>
       <Text role="small" tone="muted" text={row.size} width={72} align="end" />
-      <Timestamp role="small" tone="muted" at={row.at} style="short" />
+      <Row width={56} justify="end">
+        <Timestamp role="small" tone="muted" at={row.at} style="short" />
+      </Row>
     </Row>
   )
 
   return (
-    <ListDetail
-      testTag="folder"
-      listTitle={prefix ? nameOf(prefix) : bucket}
-      listFill
-      showDetail={!!picked()}
-      onDismiss={() => folder.pick(null)}
-      list={
-        <Page
-          title={prefix ? nameOf(prefix) : bucket}
-          subtitle={prefix ? `${bucket}/${prefix}` : undefined}
-          subtitleMono
-          actions={
-            <Row gap={4}>
-              <IconButton ref={sorter} testTag="sort" icon="arrow-down-up" label="Sort" onPress={sort} />
-              <IconButton
-                testTag="new-folder"
-                icon="folder-plus"
-                label="New folder"
-                visible={writes()}
-                onPress={() => void newFolder(bucket, prefix, around)}
-              />
-            </Row>
+    <Page
+      title={prefix ? nameOf(prefix) : bucket}
+      subtitle={prefix ? `${bucket}/${prefix}` : undefined}
+      subtitleMono
+      actions={
+        <Row gap={4}>
+          <IconButton ref={sorter} testTag="sort" icon="arrow-down-up" label="Sort" onPress={sort} />
+          <IconButton
+            testTag="new-folder"
+            icon="folder-plus"
+            label="New folder"
+            visible={writes()}
+            onPress={() => void newFolder(bucket, prefix, around)}
+          />
+        </Row>
+      }
+    >
+      <Show
+        when={!folder.failure()}
+        fallback={<Trouble of={problemOf(folder.failure() ?? { code: '', message: '' }, bucket)} onDo={act} />}
+      >
+        <Show
+          when={!folder.loading()}
+          fallback={
+            <Column weight={1} align="center" justify="center">
+              <Spinner testTag="loading" />
+            </Column>
           }
         >
-          <Show
-            when={!folder.failure()}
-            fallback={<Trouble of={problemOf(folder.failure() ?? { code: '', message: '' }, bucket)} onDo={act} />}
-          >
-            <Show
-              when={!folder.loading()}
-              fallback={
-                <Column weight={1} align="center" justify="center">
-                  <Spinner testTag="loading" />
-                </Column>
-              }
-            >
+          <ListDetail
+            testTag="folder"
+            listTitle={prefix ? nameOf(prefix) : bucket}
+            listFill
+            detailFullHeight
+            showDetail={!!picked()}
+            onDismiss={() => folder.pick(null)}
+            list={
               <List
                 testTag="entries"
                 weight={1}
@@ -227,13 +230,15 @@ export function FolderPage(props: { page: PageRef }) {
                   ),
                 ]}
               />
-            </Show>
-          </Show>
-        </Page>
-      }
-      detail={
-        <Show when={picked()}>{(f) => <Beside file={f()} onMenu={(at) => void fileMenu(at, f(), around)} />}</Show>
-      }
-    />
+            }
+            detail={
+              <Show when={picked()}>
+                {(f) => <Beside file={f()} onMenu={(at) => void fileMenu(at, f(), around)} />}
+              </Show>
+            }
+          />
+        </Show>
+      </Show>
+    </Page>
   )
 }

@@ -11,11 +11,11 @@ import {
   Row,
   Show,
 } from '@iii-dev/native-ui'
-import { fileMenu, openFile, openFolder } from '../actions'
+import { copyLink, download, fileMenu, openFile, openFolder } from '../actions'
 import type { Latest } from '../api'
 import { type Band, bandsOf } from '../bands'
 import type { Wall } from '../latest'
-import { gap, isWide, Label, Notice, Piece, SLOTS, type Slot, tall } from '../ui'
+import { gap, isWide, Label, Notice, Piece, SLOTS, type Slot, tall, Ways } from '../ui'
 
 export function WallView(props: { wall: Wall; inside?: boolean; header?: JSX.Element; empty?: JSX.Element }) {
   const bands = createList<Band>({ key: 'key', kind: 'kind' })
@@ -30,6 +30,10 @@ export function WallView(props: { wall: Wall; inside?: boolean; header?: JSX.Ele
   createEffect(() => bands.set(bandsOf(shown(), isWide(), props.inside)))
 
   const fileAt = (b: Band, slot: Slot): Latest | undefined => shown()[b.at + SLOTS.indexOf(slot)]
+  const largest = (b: Band, what: (f: Latest) => unknown) => {
+    const f = fileAt(b, 'p0')
+    if (f) void what(f)
+  }
   const press = (b: Band, slot: Slot) => {
     const f = fileAt(b, slot)
     if (!f) return
@@ -75,7 +79,22 @@ export function WallView(props: { wall: Wall; inside?: boolean; header?: JSX.Ele
         templates={[
           (row) => (
             <Row gap={gap()} height={tall(5)}>
-              <Piece band={row} slot="p0" height={tall(5)} onPress={press} onMenu={menu}>
+              <Piece
+                band={row}
+                slot="p0"
+                height={tall(5)}
+                onPress={press}
+                onMenu={menu}
+                over={
+                  <Ways
+                    band={row}
+                    height={tall(5)}
+                    onOpen={(b) => largest(b, openFile)}
+                    onLink={(b) => largest(b, (f) => copyLink(f.bucket, f.key))}
+                    onDownload={(b) => largest(b, download)}
+                  />
+                }
+              >
                 <Label band={row} height={tall(5)} />
               </Piece>
               <Column weight={6} gap={gap()}>

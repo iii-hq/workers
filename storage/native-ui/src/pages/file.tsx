@@ -111,7 +111,7 @@ export function FilePage(props: { page: PageRef }) {
                   />
                 </Match>
                 <Match when={shownAs(f()) === 'video'}>
-                  <Column weight={1} justify="center">
+                  <Column weight={1} justify="center" padding={16}>
                     <Video testTag="video" src={whole(f())} label={name} width={-1} />
                   </Column>
                 </Match>

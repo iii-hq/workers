@@ -148,16 +148,14 @@ export async function shop(given: Partial<Shop> = {}, options: Partial<TestHostO
 export const piece = (h: TestHost, band: number, slot: string) =>
   (h.items('wall')[band] as unknown as Record<string, Record<string, unknown>>)[slot]
 
-/** The Card of a piece in the wall's template. */
-export function cardOf(h: TestHost, band: number, slot: number): number {
+/** What is pressed of a piece in the wall's template. */
+export function pressed(h: TestHost, band: number, slot: number): number {
   const kind = (h.items('wall')[band] as { kind: number }).kind
-  const list = h.find('wall')
-  const template = list.slots?.[`template${kind}`] ?? []
-  const cards: number[] = []
-  const visit = (n: { type: string; id: number; slots?: Record<string, any[]> }) => {
-    if (n.type === 'Card') cards.push(n.id)
+  const found: number[] = []
+  const visit = (n: { type: string; id: number; props?: any; slots?: Record<string, any[]> }) => {
+    if (n.type === 'Text' && n.props?.text === ' ') found.push(n.id)
     for (const s of Object.values(n.slots ?? {})) for (const c of s) visit(c)
   }
-  for (const n of template) visit(n)
-  return cards[slot]
+  for (const n of h.find('wall').slots?.[`template${kind}`] ?? []) visit(n)
+  return found[slot]
 }

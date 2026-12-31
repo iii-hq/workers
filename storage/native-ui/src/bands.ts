@@ -42,6 +42,8 @@ export interface Band {
   title: string
   where: string
   when: number | null
+  /** The large piece has its buttons: a file by itself, on a wide page. */
+  ways: boolean
 }
 
 const NOTHING: Tile = {
@@ -106,6 +108,7 @@ export function bandsOf(files: readonly Latest[], wide: boolean, inside = false)
       key: String(i),
       kind,
       at,
+      ways: kind === 0 && !lead?.rest,
       p0: tiles[0] ?? NOTHING,
       p1: tiles[1] ?? NOTHING,
       p2: tiles[2] ?? NOTHING,

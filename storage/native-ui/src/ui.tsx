@@ -12,7 +12,6 @@ import {
   type IconName,
   Image,
   iii,
-  itemHandler,
   type JSX,
   Row,
   Show,
@@ -36,8 +35,9 @@ export const SLOTS = ['p0', 'p1', 'p2', 'p3', 'p4'] as const
 export type Slot = (typeof SLOTS)[number]
 
 /**
- * A piece of the wall, in a List template. A Card, because of what can be tapped only a Card, a Text and a row of a
- * list tell a long press. `height`: a template's own, so another window size sends no item again.
+ * A piece of the wall, in a List template. What is pressed is an empty Text over it: of what can be tapped only a
+ * Text, a Card and a row of a list tell a long press, and a Card has a border, corners and room of its own.
+ * `height`: a template's own, so another window size sends no item again.
  */
 export function Piece(props: {
   band: Bound<BandItem>
@@ -46,42 +46,37 @@ export function Piece(props: {
   onPress(b: BandItem, slot: Slot): void
   onMenu(b: BandItem, slot: Slot): void
   children?: JSX.Element
+  /** What is pressed on its own, over the piece. */
+  over?: JSX.Element
 }) {
   const t = () => props.band[props.slot] as unknown as Bound<Tile>
   return (
-    <Card
-      weight={t().w}
-      visible={t().on}
-      height={props.height}
-      padding={0}
-      gap={0}
-      a11yLabel={t().said}
-      onPress={(b: BandItem) => props.onPress(b, props.slot)}
-      onLongPress={(b: BandItem) => props.onMenu(b, props.slot)}
-    >
-      <Box height={props.height} width={-1}>
-        <Image
-          file={t().file as never}
-          visible={t().drawn}
-          fit="cover"
-          width={-1}
-          height={props.height}
-          onPress={itemHandler((b: BandItem, _x: number, _y: number) => props.onPress(b, props.slot))}
-        />
-        <Column visible={t().plain} height={-1} width={-1} padding={12} justify="spaceBetween" align="start">
-          <Text role="heading" text={t().ending} maxLines={1} />
-          <Row gap={6} align="center">
-            <Icon name={t().icon} hue={t().hue} size={14} />
-            <Text role="small" text={t().name} maxLines={1} overflow="middle" weight={1} />
-          </Row>
-        </Column>
-        <Column visible={t().folds} width={-1} height={-1} justify="center" align="center">
-          <Text role="display" text={t().more} />
-          <Text role="small" text={t().name} maxLines={1} />
-        </Column>
-        {props.children}
-      </Box>
-    </Card>
+    // width 0: the desktop starts a share from what is inside when something in it fills, and then it isn't the share.
+    <Box weight={t().w} width={0} visible={t().on} height={props.height}>
+      <Card visible={t().plain} width={-1} height={props.height} />
+      <Image file={t().file as never} visible={t().drawn} fit="cover" width={-1} height={props.height} />
+      <Column visible={t().plain} height={props.height} width={-1} padding={12} justify="spaceBetween" align="stretch">
+        <Text role="heading" text={t().ending} maxLines={1} />
+        <Row gap={6} align="center">
+          <Icon name={t().icon} hue={t().hue} size={14} />
+          <Text role="small" text={t().name} maxLines={1} overflow="middle" weight={1} />
+        </Row>
+      </Column>
+      <Column visible={t().folds} width={-1} height={props.height} justify="center" align="center">
+        <Text role="display" text={t().more} />
+        <Text role="small" text={t().name} maxLines={1} />
+      </Column>
+      {props.children}
+      <Text
+        text=" "
+        width={-1}
+        height={props.height}
+        a11yLabel={t().said}
+        onPress={(b: BandItem) => props.onPress(b, props.slot)}
+        onLongPress={(b: BandItem) => props.onMenu(b, props.slot)}
+      />
+      {props.over}
+    </Box>
   )
 }
 
@@ -95,6 +90,29 @@ export const Label = (props: { band: Bound<BandItem>; height: number }) => (
         <Timestamp role="small" at={props.band.when} style="relative" />
       </Row>
     </Band>
+  </Column>
+)
+
+/** The large piece's three buttons, on a wide page. */
+export const Ways = (props: {
+  band: Bound<BandItem>
+  height: number
+  onOpen(b: BandItem): void
+  onLink(b: BandItem): void
+  onDownload(b: BandItem): void
+}) => (
+  <Column visible={props.band.ways} height={props.height} width={-1} justify="end" align="end" padding={12}>
+    <Row gap={6}>
+      <Button small icon="maximize-2" onPress={(b: BandItem) => props.onOpen(b)}>
+        Open
+      </Button>
+      <Button small icon="link" onPress={(b: BandItem) => props.onLink(b)}>
+        Copy link
+      </Button>
+      <Button small icon="download" onPress={(b: BandItem) => props.onDownload(b)}>
+        Download
+      </Button>
+    </Row>
   </Column>
 )
 

@@ -49,17 +49,27 @@ export function coversOf(all: readonly Bucket[], known: readonly LatestBucket[],
 }
 
 /** What Row and Column make of a layout; `across` and `high` are the whole's, in dp. */
-function Nested(props: { of: Nest; share?: number; gap: number; draw(piece: number): JSX.Element }): JSX.Element {
+function Nested(props: {
+  of: Nest
+  /** Its share of the row it is in. In a column a part has its own height: the pieces give it. */
+  share?: number
+  gap: number
+  draw(piece: number): JSX.Element
+}): JSX.Element {
   const of = props.of
-  if ('piece' in of) return <Column weight={props.share}>{props.draw(of.piece)}</Column>
-  const parts = of.parts.map((p) => <Nested of={p.of} share={p.share} gap={props.gap} draw={props.draw} />)
+  const share = props.share === undefined ? { width: -1 } : { weight: props.share, width: 0 }
+  if ('piece' in of) return <Column {...share}>{props.draw(of.piece)}</Column>
   return of.across ? (
-    <Row weight={props.share} gap={props.gap} align="stretch">
-      {parts}
+    <Row {...share} gap={props.gap} align="start">
+      {of.parts.map((p) => (
+        <Nested of={p.of} share={p.share} gap={props.gap} draw={props.draw} />
+      ))}
     </Row>
   ) : (
-    <Column weight={props.share} gap={props.gap}>
-      {parts}
+    <Column {...share} gap={props.gap}>
+      {of.parts.map((p) => (
+        <Nested of={p.of} gap={props.gap} draw={props.draw} />
+      ))}
     </Column>
   )
 }
@@ -104,56 +114,55 @@ function CoverView(props: { of: Cover; piece: Piece; onChanged(): void }) {
   const files = () => c().known?.files ?? 0
   const all = () => c().known?.all !== false
   return (
-    <Card
-      testTag={`cover-${c().name}`}
-      padding={0}
-      gap={0}
-      height={height()}
-      a11yLabel={`${c().name}, ${failed() ?? countOf(files(), all())}`}
-      onPress={() => openBucket(c().name)}
-      onLongPress={() => void bucketMenu(null, c().name, props.onChanged)}
-    >
-      <Box height={height()} width={-1}>
-        <Show
-          when={!failed() && c().files.length > 0}
-          fallback={
-            <Column height={-1} width={-1} align="center" justify="center">
-              <Icon name={(c().bucket?.display?.icon ?? 'hard-drive') as IconName} size={28} />
-            </Column>
-          }
-        >
-          <Files files={c().files} cover={props.piece} height={height()} />
-        </Show>
-        <Column height={-1} width={-1} justify="end">
-          <Band padding={[10, 12, 10, 12]} gap={2}>
-            <Text role="strong" maxLines={1} overflow="middle">
-              {c().name}
-            </Text>
-            <Show
-              when={!failed()}
-              fallback={
-                <Text role="small" maxLines={2}>
-                  {failed() ?? ''}
-                </Text>
-              }
-            >
-              <Row gap={6}>
-                <Text role="small" maxLines={1}>
-                  {c().known?.state === 'reading' && !c().known?.files
-                    ? 'Reading…'
-                    : files()
-                      ? countOf(files(), all())
-                      : 'No files yet'}
-                </Text>
-                <Show when={c().known?.latest_at}>
-                  {(at) => <Timestamp role="small" at={Date.parse(at())} style="relative" />}
-                </Show>
-              </Row>
-            </Show>
-          </Band>
-        </Column>
-      </Box>
-    </Card>
+    <Box height={height()} width={-1}>
+      <Show
+        when={!failed() && c().files.length > 0}
+        fallback={
+          <Column height={height()} width={-1} align="center" justify="center">
+            <Icon name={(c().bucket?.display?.icon ?? 'hard-drive') as IconName} size={28} />
+          </Column>
+        }
+      >
+        <Files files={c().files} cover={props.piece} height={height()} />
+      </Show>
+      <Column height={height()} width={-1} justify="end">
+        <Band padding={[10, 12, 10, 12]} gap={2}>
+          <Text role="strong" maxLines={1} overflow="middle">
+            {c().name}
+          </Text>
+          <Show
+            when={!failed()}
+            fallback={
+              <Text role="small" maxLines={2}>
+                {failed() ?? ''}
+              </Text>
+            }
+          >
+            <Row gap={6}>
+              <Text role="small" maxLines={1}>
+                {c().known?.state === 'reading' && !c().known?.files
+                  ? 'Reading…'
+                  : files()
+                    ? countOf(files(), all())
+                    : 'No files yet'}
+              </Text>
+              <Show when={c().known?.latest_at}>
+                {(at) => <Timestamp role="small" at={Date.parse(at())} style="relative" />}
+              </Show>
+            </Row>
+          </Show>
+        </Band>
+      </Column>
+      <Text
+        testTag={`cover-${c().name}`}
+        text=" "
+        height={height()}
+        width={-1}
+        a11yLabel={`${c().name}, ${failed() ?? countOf(files(), all())}`}
+        onPress={() => openBucket(c().name)}
+        onLongPress={() => void bucketMenu(null, c().name, props.onChanged)}
+      />
+    </Box>
   )
 }
 
@@ -185,7 +194,7 @@ export function CoversView(props: { files: readonly Latest[]; known: readonly La
                     onPress={another}
                     padding={12}
                   >
-                    <Column height={-1} width={-1} align="center" justify="center" gap={8}>
+                    <Column height={tall(pieces()[i][3]) - 26} width={-1} align="center" justify="center" gap={8}>
                       <Icon name="plus" size={22} />
                       <Text role="small" align="center">
                         Another bucket
