@@ -106,6 +106,7 @@ describe('registerPillArrowNav', () => {
     ['a letter', { key: 'p' }],
     ['a space', { key: ' ' }],
     ["a phone's keyboard", { key: 'Unidentified', keyCode: 229 }],
+    ['a sign with AltGr', { key: '@', ctrlKey: true, altKey: true }],
     ['a paste', { key: 'v', ctrlKey: true }],
   ])('puts the caret behind a selected pill for %s', (_, key) => {
     const editor = editorWithSelectedPill()
