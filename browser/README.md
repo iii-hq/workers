@@ -655,10 +655,12 @@ lists it, never deletes it, and serves it as long as it is still the file it
 wrote.
 
 A tab that closes or goes to sleep finishes its recording like a stop, and
-the first `browser::recording::stop` after that still returns it. A
-recording cut by a crash of the worker is finished at the next start from what
-was on disk (all but the last seconds), or removed when there is nothing to
-play; it is not listed before that.
+the first `browser::recording::stop` after that still returns it. When a person
+or another agent stops the recording that an agent began, they get the video, and
+so does the agent's own `stop`, once: it ends no recording that somebody else
+began meanwhile. A recording cut by a crash of the worker is finished at the
+next start from what was on disk (all but the last seconds), or removed when
+there is nothing to play; it is not listed before that.
 
 A recording of an incognito tab is the one thing of it that reaches the disk,
 because it was asked for. Its record has no title, no address and no still.

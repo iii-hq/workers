@@ -23,7 +23,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use super::encoder::{Ffmpeg, Filmed, Format, modified_ms};
-use super::starter::StartedBy;
+use super::starter::{StartedBy, Starter};
 use crate::config::{SharedConfig, WorkerConfig};
 use crate::events::{Emitter, EventKind, RecordingChange, RecordingChangedEvent};
 use crate::session::now_ms;
@@ -44,7 +44,7 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 /// An event that takes longer than this to call is given up, so that the
 /// next one goes.
 const EVENT_LIMIT: Duration = Duration::from_secs(10);
-/// How many tabs' last recordings a stop can still ask about.
+/// How many recordings a stop can still ask about.
 const OUTCOMES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -207,6 +207,17 @@ impl Limits {
     }
 }
 
+/// How a recording comes out, for the one who began it.
+struct Owed {
+    session_id: String,
+    recording_id: String,
+    by: Starter,
+    /// Somebody else was told: they stopped it, or asked first after its tab
+    /// closed. Nobody but who began it hears of it again.
+    told: bool,
+    outcome: Outcome,
+}
+
 pub struct Library {
     dir: PathBuf,
     entries: Mutex<BTreeMap<String, Entry>>,
@@ -214,8 +225,9 @@ pub struct Library {
     emitter: Arc<Emitter>,
     /// The events, in their order, to the task that calls them.
     events: OnceLock<mpsc::UnboundedSender<RecordingChangedEvent>>,
-    /// Each tab's last recording, until a stop asked about it.
-    outcomes: Mutex<VecDeque<(String, Outcome)>>,
+    /// The last recording of each tab and starter, until its starter was told how
+    /// it came out.
+    outcomes: Mutex<VecDeque<Owed>>,
     /// Recordings came or went: the limits and the unfinished ones are
     /// looked at again.
     changed: Notify,
@@ -360,24 +372,64 @@ impl Library {
         saved.inspect_err(|_| self.forget(&id))
     }
 
-    /// Remember how the recording of a tab comes out, for a stop that comes
-    /// after the tab closed.
-    pub fn follow(&self, session_id: &str, outcome: Outcome) {
-        let mut outcomes = self.outcomes.lock().unwrap_or_else(|p| p.into_inner());
-        outcomes.retain(|(session, _)| session != session_id);
+    fn outcomes(&self) -> MutexGuard<'_, VecDeque<Owed>> {
+        self.outcomes.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Remember how a recording comes out, for a stop that comes after its tab
+    /// closed or after somebody else stopped it.
+    pub fn follow(&self, info: &RecordingInfo, by: &Starter, outcome: Outcome) {
+        let mut outcomes = self.outcomes();
+        outcomes.retain(|owed| owed.session_id != info.session_id || owed.by != *by);
         if outcomes.len() == OUTCOMES {
             outcomes.pop_front();
         }
-        outcomes.push_back((session_id.to_string(), outcome));
+        outcomes.push_back(Owed {
+            session_id: info.session_id.clone(),
+            recording_id: info.recording_id.clone(),
+            by: by.clone(),
+            told: false,
+            outcome,
+        });
     }
 
-    /// The outcome of a tab's last recording, once.
-    pub fn take_outcome(&self, session_id: &str) -> Option<Outcome> {
-        let mut outcomes = self.outcomes.lock().unwrap_or_else(|p| p.into_inner());
-        let at = outcomes
-            .iter()
-            .position(|(session, _)| session == session_id)?;
-        outcomes.remove(at).map(|(_, outcome)| outcome)
+    /// A recording is stopped, and who stops it is told how it came out.
+    pub fn told(&self, recording_id: &str, is_theirs: bool) {
+        let mut outcomes = self.outcomes();
+        match is_theirs {
+            true => outcomes.retain(|owed| owed.recording_id != recording_id),
+            false => outcomes
+                .iter_mut()
+                .filter(|owed| owed.recording_id == recording_id)
+                .for_each(|owed| owed.told = true),
+        }
+    }
+
+    /// How a tab's last recording by them came out, once. The one with the id
+    /// `but` still runs.
+    pub fn own_outcome(
+        &self,
+        session_id: &str,
+        is_theirs: impl Fn(&Starter) -> bool,
+        but: Option<&str>,
+    ) -> Option<Outcome> {
+        let mut outcomes = self.outcomes();
+        let at = outcomes.iter().rposition(|owed| {
+            owed.session_id == session_id
+                && Some(owed.recording_id.as_str()) != but
+                && is_theirs(&owed.by)
+        })?;
+        outcomes.remove(at).map(|owed| owed.outcome)
+    }
+
+    /// The same of anybody's that nobody was told of: its tab closed. Who began it
+    /// can still ask.
+    pub fn untold_outcome(&self, session_id: &str) -> Option<Outcome> {
+        let mut outcomes = self.outcomes();
+        let mut last = outcomes.iter_mut().rev();
+        let owed = last.find(|owed| owed.session_id == session_id && !owed.told)?;
+        owed.told = true;
+        Some(owed.outcome.clone())
     }
 
     /// The still of a recording: its first picture, made small.

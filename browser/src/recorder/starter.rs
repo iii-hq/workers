@@ -11,7 +11,7 @@ use crate::holder::Who;
 use crate::recorder::library::RecordingInfo;
 use crate::session::Sessions;
 
-/// Who begins a recording.
+/// Who began a recording, or stops one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Starter {
     Person,
@@ -36,11 +36,20 @@ pub struct StartedBy {
 }
 
 impl Sessions {
-    /// Who calls `browser::recording::start` for a tab.
+    /// Who calls `browser::recording::start` or `stop` for a tab.
     pub fn starter(&self, caller: &Caller, tab: &str) -> Starter {
         match caller.person {
             true => Starter::Person,
             false => Starter::Agent(self.agent_of(caller, tab)),
+        }
+    }
+
+    /// A sub-agent is one with the conversation that it is part of.
+    pub(super) fn is_same_starter(&self, one: &Starter, other: &Starter) -> bool {
+        let shown = |id: &str| self.names().of(id).id;
+        match (one, other) {
+            (Starter::Agent(Some(one)), Starter::Agent(Some(other))) => shown(one) == shown(other),
+            _ => one == other,
         }
     }
 

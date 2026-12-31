@@ -30,7 +30,8 @@ pub const RECORDING_STOP_ID: &str = "browser::recording::stop";
 pub const RECORDING_STOP_DESC: &str = "Stop a tab's recording, wait for its video, and return it: id, absolute path, length and \
      pictures in the file. An error when there is no whole video, with ffmpeg's own words and \
      what was kept of it. A recording that ended because its tab closed is returned too, by the \
-     first stop after that. Stopping when nothing is recording returns ok=false.";
+     first stop after that, and one that you began and a person or another agent stopped by your \
+     own stop. Stopping when nothing is recording returns ok=false.";
 pub const RECORDING_LIST_ID: &str = "browser::recording::list";
 pub const RECORDING_LIST_DESC: &str = "The recordings the worker knows, newest first, the one being recorded included with its \
      length so far. `session_id` keeps one tab's.";
@@ -238,10 +239,13 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         RECORDING_STOP_ID,
-        RegisterFunction::new_async(move |req: RecordingStopInput| {
+        RegisterFunction::new_async(move |call: Call<RecordingStopInput>| {
             let sx = sx.clone();
             async move {
-                let stopped = sx.stop_recording(&req.session_id).await;
+                let caller = call.caller(|_| None);
+                let (_, req) = call.open();
+                let by = sx.starter(&caller, &req.session_id);
+                let stopped = sx.stop_recording(&req.session_id, &by).await;
                 let mut info = stopped.transpose().map_err(handler_err)?;
                 sx.name_starters(info.as_mut_slice()).await;
                 Ok::<_, Error>(RecordingStopOutput {

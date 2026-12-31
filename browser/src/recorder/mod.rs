@@ -77,13 +77,15 @@ pub struct Plan {
     pub url: String,
     pub incognito: bool,
     pub requested_by: Option<String>,
-    /// Who began it, for whoever reads the recording.
+    pub by: Starter,
+    /// The same for whoever reads the recording.
     pub started_by: StartedBy,
 }
 
 /// A recording under way. Dropping it stops it.
 pub struct Recording {
     pub info: RecordingInfo,
+    by: Starter,
     /// The process to look at when a recording goes wrong.
     pub ffmpeg_pid: Option<u32>,
     library: Arc<Library>,
@@ -171,7 +173,7 @@ impl Recording {
         let (stop, stopped) = watch::channel(None);
         let (done, outcome) = watch::channel(None);
         library.changed(&info, RecordingChange::Started);
-        library.follow(&info.session_id, outcome.clone());
+        library.follow(&info, &plan.by, outcome.clone());
         let keeper = library.clone();
         tokio::spawn(async move {
             let mut released = Some(released);
@@ -225,6 +227,7 @@ impl Recording {
         });
         Ok(Self {
             info,
+            by: plan.by,
             ffmpeg_pid,
             library: keeper,
             stop,
@@ -238,9 +241,10 @@ impl Recording {
     }
 
     /// Stop, and wait for the video. A video cut short is an error, which
-    /// says what was kept of it.
-    pub async fn stop(self) -> Result<RecordingInfo, String> {
-        self.library.take_outcome(&self.info.session_id);
+    /// says what was kept of it. Unless it `is_theirs` who stops it, the one who
+    /// began it can still ask for it.
+    pub async fn stop(self, is_theirs: bool) -> Result<RecordingInfo, String> {
+        self.library.told(&self.info.recording_id, is_theirs);
         self.close().await
     }
 
@@ -414,6 +418,7 @@ impl Sessions {
             url: session.tab.url(),
             incognito: session.incognito,
             requested_by,
+            by: by.clone(),
             started_by: self.shown_starter(by),
         };
         let recording =
@@ -433,15 +438,40 @@ impl Sessions {
     }
 
     /// Stop a tab's recording and wait for its video. One that ended because
-    /// the tab closed is told once too. None when there was none.
-    pub async fn stop_recording(&self, session_id: &str) -> Option<Result<RecordingInfo, String>> {
-        let running = match self.get(session_id) {
-            Some(session) => session.recording.lock().await.take(),
+    /// the tab closed is told once too, and to who began it also when somebody
+    /// else stopped it. None when there was none.
+    pub async fn stop_recording(
+        &self,
+        session_id: &str,
+        by: &Starter,
+    ) -> Option<Result<RecordingInfo, String>> {
+        let is_theirs = |starter: &Starter| self.is_same_starter(starter, by);
+        let session = self.get(session_id);
+        let mut running = match &session {
+            Some(session) => Some(session.recording.lock().await),
             None => None,
         };
-        match running {
-            Some(recording) => Some(recording.stop().await),
-            None => Some(came_out(self.recordings.take_outcome(session_id)?).await),
+        let now = running.as_deref().and_then(Option::as_ref);
+        let of_another = now.filter(|recording| !is_theirs(&recording.by));
+        // An agent asks for the one it began, which somebody stopped meanwhile.
+        // They may have begun another, which is not its to end. A person ends what
+        // they see.
+        if let (Some(other), Starter::Agent(_)) = (of_another, by)
+            && let Some(outcome) =
+                self.recordings
+                    .own_outcome(session_id, is_theirs, Some(&other.info.recording_id))
+        {
+            drop(running);
+            return Some(came_out(outcome).await);
         }
+        let recording = running.as_deref_mut().and_then(Option::take);
+        drop(running);
+        if let Some(recording) = recording {
+            let is_theirs = is_theirs(&recording.by);
+            return Some(recording.stop(is_theirs).await);
+        }
+        let own = self.recordings.own_outcome(session_id, is_theirs, None);
+        let outcome = own.or_else(|| self.recordings.untold_outcome(session_id))?;
+        Some(came_out(outcome).await)
     }
 }

@@ -17,7 +17,7 @@ use browser::events::{Emitter, EventKind, EventSink};
 use browser::recorder::encoder::{Ffmpeg, Format, Size};
 use browser::recorder::keep::{Kept, Storage, keep};
 use browser::recorder::library::{Library, MAX_READ_BYTES, RecordingInfo, RecordingState};
-use browser::recorder::starter::{StartedBy, StarterKind};
+use browser::recorder::starter::{StartedBy, Starter, StarterKind};
 use browser::recorder::{Plan, Recording, check_path};
 use browser::session::LatestFrame;
 use chromiumoxide::cdp::browser_protocol::page::{EventScreencastFrame, ScreencastFrameMetadata};
@@ -193,6 +193,7 @@ fn plan(format: Format, path: Option<PathBuf>) -> Plan {
         url: "http://localhost:3000/orders".to_string(),
         incognito: false,
         requested_by: None,
+        by: Starter::Person,
         started_by: StartedBy {
             kind: StarterKind::Person,
             conversation: None,
@@ -322,7 +323,7 @@ async fn lasts_five_seconds(format: Format, moving: bool) {
         sleep(Duration::from_secs(5)).await;
     }
     let took = began.elapsed();
-    let info = recording.stop().await.expect("a whole video");
+    let info = recording.stop(true).await.expect("a whole video");
     assert_eq!(info.state, RecordingState::Ready);
     let probe = assert_true_to(&info);
     assert_lasts(&probe, took);
@@ -372,7 +373,7 @@ async fn an_encoder_that_stands_still_costs_pictures_and_no_time() {
     };
     tokio::join!(stall, page.scroll(css, &pictures, Duration::from_secs(6)));
     let took = began.elapsed();
-    let info = recording.stop().await.expect("a whole video");
+    let info = recording.stop(true).await.expect("a whole video");
     let probe = assert_true_to(&info);
     assert_lasts(&probe, took);
     assert!(probe.frames < 80, "nothing was left out: {probe:?}");
@@ -398,7 +399,7 @@ async fn a_resized_or_sharper_page_fits_into_the_first_size() {
         page.send((390, 844), &phone, 3);
         sleep(Duration::from_millis(1_500)).await;
         let took = began.elapsed();
-        let info = recording.stop().await.expect("a whole video");
+        let info = recording.stop(true).await.expect("a whole video");
         let probe = assert_true_to(&info);
         assert_eq!(probe.size, (1282, 802), "{format:?}");
         assert_lasts(&probe, took);
@@ -431,7 +432,7 @@ async fn an_mp4_starts_with_its_index() {
     let page = Page::new((390, 844));
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     sleep(Duration::from_millis(500)).await;
-    let info = recording.stop().await.unwrap();
+    let info = recording.stop(true).await.unwrap();
     let bytes = std::fs::read(&info.path).unwrap();
     let find = |name: &[u8]| bytes.windows(4).position(|w| w == name).unwrap();
     assert!(find(b"moov") < find(b"mdat"));
@@ -450,7 +451,7 @@ async fn a_killed_ffmpeg_is_an_error_and_what_it_wrote_is_kept() {
     // It ends by itself: nobody has to stop it for the tab to be let go.
     kill_ffmpeg(&recording).await;
     assert!(recording.over());
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("ffmpeg failed (signal: 9"), "{error}");
     assert!(error.contains(&id), "{error}");
     let info = library.get(&id).unwrap();
@@ -490,7 +491,7 @@ async fn an_error_repeats_ffmpegs_last_words() {
     let page = Page::new((640, 480));
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     sleep(Duration::from_millis(500)).await;
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("No space left on device"), "{error}");
     assert!(error.contains("nothing was kept"), "{error}");
     assert!(library.list(None).is_empty());
@@ -507,7 +508,7 @@ async fn an_ffmpeg_that_makes_no_file_is_an_error() {
     let library = library(&dir);
     let page = Page::new((640, 480));
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("ffmpeg wrote nothing"), "{error}");
 }
 
@@ -529,7 +530,7 @@ async fn the_callers_own_path_gets_the_video_and_only_the_record_is_ours() {
     sleep(Duration::from_millis(500)).await;
     let id = recording.info.recording_id.clone();
     assert_eq!(std::fs::read(&path).unwrap(), b"an older take");
-    let info = recording.stop().await.unwrap();
+    let info = recording.stop(true).await.unwrap();
     assert_eq!(info.path, path.display().to_string());
     assert!(!info.in_worker);
     assert!(info.expires_ms.is_none());
@@ -604,7 +605,7 @@ async fn a_video_is_open_to_whom_the_file_it_replaces_was() {
         let asked = plan(Format::Mp4, Some(path.clone()));
         let recording = start(&library, &ffmpeg, asked, &page).await;
         sleep(Duration::from_millis(500)).await;
-        assert_true_to(&recording.stop().await.expect("a whole video"));
+        assert_true_to(&recording.stop(true).await.expect("a whole video"));
         assert_eq!(mode(&path), after, "{before:?}");
         let seen = std::fs::read_to_string(&seen).unwrap();
         assert!(seen.starts_with(during), "{seen}");
@@ -642,7 +643,7 @@ async fn a_film_that_no_video_can_be_made_of_is_kept_and_finished_later() {
     let recording = start(&library, &ffmpeg, asked, &page).await;
     let id = recording.info.recording_id.clone();
     sleep(Duration::from_secs(2)).await;
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     let film = library.film_path(&id);
     assert!(error.contains("No space left on device"), "{error}");
     assert!(error.contains(&film.display().to_string()), "{error}");
@@ -722,7 +723,7 @@ async fn an_unfinished_film_can_be_deleted() {
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     let id = recording.info.recording_id.clone();
     sleep(Duration::from_millis(700)).await;
-    assert!(recording.stop().await.is_err());
+    assert!(recording.stop(true).await.is_err());
     // What a worker that ended during another try leaves.
     for half in [format!(".{id}.partial"), format!(".{id}.json.partial")] {
         std::fs::write(library.dir().join(half), "half").unwrap();
@@ -746,7 +747,7 @@ async fn why_a_film_was_cut_outlasts_why_it_could_not_be_finished() {
     let id = recording.info.recording_id.clone();
     film_something(&library, &recording).await;
     kill_ffmpeg(&recording).await;
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("signal: 9"), "{error}");
     assert!(error.contains("No space left on device"), "{error}");
 
@@ -780,7 +781,7 @@ async fn a_recorder_that_breaks_down_is_over_and_its_film_is_finished() {
     .expect("the recording starts");
     let id = recording.info.recording_id.clone();
     film_something(&library, &recording).await;
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("broke down"), "{error}");
     let finished = || library.get(&id).is_ok_and(|info| info.ended_ms.is_some());
     wait_until(finished).await;
@@ -791,7 +792,7 @@ async fn a_recorder_that_breaks_down_is_over_and_its_film_is_finished() {
     // Its place is free.
     let recording = start(&library, &ffmpeg, asked(), &page).await;
     sleep(Duration::from_millis(300)).await;
-    recording.stop().await.expect("a whole video");
+    recording.stop(true).await.expect("a whole video");
 }
 
 /// Record for 3 s, and longer on a machine so busy that nothing is on disk
@@ -828,7 +829,7 @@ async fn only_a_whole_video_replaces_a_file_that_was_there() {
     let recording = start(&library, &ffmpeg, asked(), &page).await;
     film_something(&library, &recording).await;
     kill_ffmpeg(&recording).await;
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("signal: 9"), "{error}");
     assert!(error.contains("was there before"), "{error}");
     assert_eq!(std::fs::read(&path).unwrap(), b"an older take");
@@ -842,14 +843,14 @@ async fn only_a_whole_video_replaces_a_file_that_was_there() {
     let id = recording.info.recording_id.clone();
     film_something(&library, &recording).await;
     kill_ffmpeg(&recording).await;
-    assert!(recording.stop().await.is_err());
+    assert!(recording.stop(true).await.is_err());
     let info = library.get(&id).unwrap();
     assert_eq!(info.path, path.display().to_string());
     assert_true_to(&info);
 
     let recording = start(&library, &ffmpeg, asked(), &page).await;
     sleep(Duration::from_millis(500)).await;
-    assert_true_to(&recording.stop().await.expect("a whole video"));
+    assert_true_to(&recording.stop(true).await.expect("a whole video"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -895,17 +896,17 @@ async fn two_recordings_never_share_a_path_nor_touch_other_files() {
         assert!(refused.contains(&first), "{refused}");
     }
     assert_eq!(library.list(None).len(), 1, "nothing is left of it");
-    assert!(library.take_outcome("b2").is_none());
+    assert!(library.untold_outcome("b2").is_none());
 
     sleep(Duration::from_millis(500)).await;
-    assert_true_to(&recording.stop().await.expect("the first one is whole"));
+    assert_true_to(&recording.stop(true).await.expect("the first one is whole"));
     for other in &others {
         assert_eq!(std::fs::read(other).unwrap(), b"somebody's");
     }
     // The place is free again.
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, Some(path)), &page).await;
     sleep(Duration::from_millis(300)).await;
-    recording.stop().await.expect("a whole video");
+    recording.stop(true).await.expect("a whole video");
 }
 
 /// A bus that never answers.
@@ -935,7 +936,7 @@ async fn a_bus_that_does_not_answer_holds_no_start_and_no_stop() {
     let whole = async {
         let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
         sleep(Duration::from_millis(500)).await;
-        let info = recording.stop().await.expect("a whole video");
+        let info = recording.stop(true).await.expect("a whole video");
         library.delete(&info.recording_id).unwrap()
     };
     let done = tokio::time::timeout(Duration::from_secs(20), whole).await;
@@ -1027,7 +1028,7 @@ async fn record_unwritten(
     let refused = library.dir().join(format!(".{id}.json.partial"));
     std::fs::create_dir(&refused).unwrap();
     sleep(Duration::from_millis(500)).await;
-    (recording.stop().await.unwrap(), refused)
+    (recording.stop(true).await.unwrap(), refused)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1046,7 +1047,7 @@ async fn a_video_whose_record_was_not_written_is_found_at_the_next_start() {
     let asked = plan(Format::Mp4, Some(path.clone()));
     let recording = start(&first, &ffmpeg, asked, &page).await;
     sleep(Duration::from_millis(500)).await;
-    let later = recording.stop().await.unwrap();
+    let later = recording.stop(true).await.unwrap();
     assert!(first.get(&theirs.recording_id).unwrap().missing);
 
     let (next, changes) = library_with(&dir, WorkerConfig::default());
@@ -1100,16 +1101,54 @@ async fn a_recording_its_tab_ended_is_told_to_the_next_stop() {
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     sleep(Duration::from_millis(500)).await;
     let info = recording.close().await.unwrap();
-    let mut told = library.take_outcome("b1").expect("an outcome");
-    let told = told.wait_for(Option::is_some).await.unwrap().clone();
-    assert_eq!(told, Some(Ok(info)));
-    assert!(library.take_outcome("b1").is_none(), "once");
+    let told = library.untold_outcome("b1").expect("an outcome");
+    assert_eq!(*told.borrow(), Some(Ok(info.clone())));
+    assert!(library.untold_outcome("b1").is_none(), "once");
+    // Whoever began it can still ask.
+    let told = library.own_outcome("b1", |by| *by == Starter::Person, None);
+    assert_eq!(*told.expect("theirs").borrow(), Some(Ok(info)));
+    assert!(library.own_outcome("b1", |_| true, None).is_none(), "once");
 
     // One that was stopped has told already.
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     sleep(Duration::from_millis(300)).await;
-    recording.stop().await.unwrap();
-    assert!(library.take_outcome("b1").is_none());
+    recording.stop(true).await.unwrap();
+    assert!(library.untold_outcome("b1").is_none());
+    assert!(library.own_outcome("b1", |_| true, None).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_somebody_else_stopped_waits_for_who_began_it() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let agent = Starter::Agent(Some("s_1".to_string()));
+    let of_agent = || Plan {
+        by: agent.clone(),
+        ..plan(Format::Mp4, None)
+    };
+    let recording = start(&library, &ffmpeg, of_agent(), &page).await;
+    sleep(Duration::from_millis(300)).await;
+    let first = recording.stop(false).await.unwrap();
+    assert!(library.untold_outcome("b1").is_none(), "they were told");
+
+    // The person begins one of their own meanwhile.
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    let now = recording.info.recording_id.clone();
+    let of_person = |by: &Starter| *by == Starter::Person;
+    let own = library.own_outcome("b1", of_person, Some(&now));
+    assert!(own.is_none(), "it still runs");
+    let own = library.own_outcome("b1", |by| *by == agent, Some(&now));
+    assert_eq!(*own.expect("the agent's").borrow(), Some(Ok(first)));
+    recording.stop(true).await.unwrap();
+
+    // Another one of theirs takes its place: nobody asks for the first any more.
+    let recording = start(&library, &ffmpeg, of_agent(), &page).await;
+    recording.stop(false).await.unwrap();
+    let recording = start(&library, &ffmpeg, of_agent(), &page).await;
+    recording.stop(true).await.unwrap();
+    assert!(library.own_outcome("b1", |_| true, None).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1126,7 +1165,7 @@ async fn a_new_recording_makes_room_for_itself() {
     let page = Page::new((640, 480));
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     sleep(Duration::from_millis(500)).await;
-    let id = recording.stop().await.unwrap().recording_id;
+    let id = recording.stop(true).await.unwrap().recording_id;
     changes.first(3).await;
     let ids: Vec<String> = library
         .list(None)
@@ -1148,7 +1187,7 @@ async fn a_video_that_cannot_go_where_it_was_asked_stays_in_the_worker() {
     let recording = start(&library, &ffmpeg, asked, &page).await;
     sleep(Duration::from_millis(500)).await;
     std::fs::remove_dir(&folder).unwrap();
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("No such file or directory"), "{error}");
     let info = library.list(None).remove(0);
     assert!(info.in_worker);
@@ -1226,7 +1265,7 @@ async fn the_library_lists_reads_and_deletes_by_id() {
         assert!(error.contains("still being recorded"), "{error}");
     }
 
-    let info = recording.stop().await.unwrap();
+    let info = recording.stop(true).await.unwrap();
     let shown = library.get(&id).unwrap();
     assert_eq!(shown.title.as_deref(), Some("Orders"));
     assert_eq!(shown.url.as_deref(), Some("http://localhost:3000/orders"));
@@ -1286,7 +1325,7 @@ async fn a_picture_with_a_scan_for_each_colour_keeps_them_all() {
     let id = recording.info.recording_id.clone();
     wait_until(|| library.get(&id).unwrap().has_poster).await;
     sleep(Duration::from_millis(500)).await;
-    let info = recording.stop().await.unwrap();
+    let info = recording.stop(true).await.unwrap();
 
     let still = image::load_from_memory(&library.poster(&id).unwrap()).unwrap();
     let still = still.into_rgb8();
@@ -1316,7 +1355,7 @@ async fn an_incognito_tab_leaves_the_video_and_nothing_about_the_page() {
     };
     let recording = start(&library, &ffmpeg, asked, &page).await;
     sleep(Duration::from_millis(700)).await;
-    let info = recording.stop().await.unwrap();
+    let info = recording.stop(true).await.unwrap();
     assert!(info.incognito && info.title.is_none() && info.url.is_none());
     assert!(!info.has_poster);
     let mut names: Vec<String> = std::fs::read_dir(library.dir())
@@ -1373,7 +1412,7 @@ async fn a_film_a_crash_cut_is_finished_at_the_next_start() {
     assert_eq!(left, 3, "the video, its record and its still");
 
     recording
-        .stop()
+        .stop(true)
         .await
         .expect("the first one was never hurt");
 }
