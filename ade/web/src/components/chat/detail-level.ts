@@ -89,6 +89,8 @@ export function needsResult(
 interface CallFacts {
   failed: boolean
   display: 'surface' | 'card' | null
+  /** It runs, and its worker says that the person has to do something. */
+  waits: boolean
 }
 
 /** Reads each call once: a reply streaming in redraws the list many times a
@@ -103,6 +105,7 @@ export function callFactsReader(
       facts = {
         failed: callFailed(renderers, call),
         display: displayOf(call, renderers),
+        waits: call.running === true && waitsForPerson(call, renderers),
       }
       known.set(call, facts)
     }
@@ -127,9 +130,19 @@ export interface DetailContext {
   folds?: readonly Fold[]
 }
 
-/** While one of these runs, the agent waits for the person somewhere else: to
- *  sign in in its browser, for example. */
+/** A browser from before `asksPerson` does not say that the agent waits for the
+ *  person in its browser, to sign in for example. */
 const WAITS_ELSEWHERE: ReadonlySet<string> = new Set(['browser::handoff'])
+
+const waitsForPerson = (
+  { functionId }: FunctionCallMessage,
+  renderers: Renderers,
+): boolean =>
+  WAITS_ELSEWHERE.has(functionId) ||
+  renderers.some(
+    (renderer) =>
+      renderer.metadata?.asksPerson === true && renderer.isMatch(functionId),
+  )
 
 function showsCall(
   call: FunctionCallMessage,
@@ -139,14 +152,13 @@ function showsCall(
   if (
     call.pendingApproval ||
     QUESTION_IDS.has(call.functionId) ||
-    (call.running && WAITS_ELSEWHERE.has(call.functionId)) ||
     context.awaitingQuestionIds.has(call.id) ||
     context.asked.has(call)
   ) {
     return true
   }
   const facts = context.factsOf(call)
-  if (facts.failed || facts.display === 'surface') return true
+  if (facts.failed || facts.waits || facts.display === 'surface') return true
   if (detail === 'zen') return false
   if (facts.display === 'card') return true
   return (

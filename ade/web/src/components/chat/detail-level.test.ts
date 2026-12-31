@@ -124,19 +124,43 @@ const drawn = (...args: Parameters<typeof view>) => {
     .join(' ')
 }
 
-it('shows at every level that the agent waits for the person in its browser', () => {
-  const waits = call('waits', {
-    functionId: 'browser::handoff',
-    running: true,
-    output: undefined,
-  })
-  for (const detail of ['hide-successful', 'hide-all', 'zen'] as const) {
-    const at = (last: FunctionCallMessage) =>
-      drawn([ask('ask'), call('c1'), last], detail, { turnActive: true })
-    expect(at(waits)).toContain('waits')
-    expect(at({ ...waits, running: false, output: {} })).not.toContain('waits')
-  }
-})
+it.each([
+  ['the browser does', 'browser::handoff', []],
+  // It says so itself, and draws nothing of its own for it.
+  [
+    'any worker can',
+    'phone::confirm',
+    [
+      renderer({
+        isMatch: (id) => id === 'phone::confirm',
+        tryRender: () => null,
+        metadata: { asksPerson: true },
+      }),
+    ],
+  ],
+])(
+  'shows at every level that a running call waits for the person, as %s',
+  (_, functionId, renderers) => {
+    const waits = call('waits', {
+      functionId,
+      running: true,
+      output: undefined,
+    })
+    for (const detail of ['hide-successful', 'hide-all', 'zen'] as const) {
+      const at = (last: FunctionCallMessage) =>
+        drawn(
+          [ask('ask'), call('c1'), last],
+          detail,
+          { turnActive: true },
+          renderers,
+        )
+      expect(at(waits)).toContain('waits')
+      expect(at({ ...waits, running: false, output: {} })).not.toContain(
+        'waits',
+      )
+    }
+  },
+)
 
 describe('a finished turn', () => {
   const messages = [

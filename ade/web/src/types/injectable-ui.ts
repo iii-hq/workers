@@ -396,7 +396,8 @@ export interface FunctionCallRenderer {
     /** Keep the display as the card header and expand details underneath it. */
     displayAction?: 'expand'
     /** The display asks the person for something: a sign-in, a secret, a yes.
-     *  It then shows at every level of detail a chat can have. */
+     *  It then shows at every level of detail a chat can have, and so does the
+     *  call itself while it runs, with or without a display. */
     asksPerson?: boolean
     /** A call that succeeded can still tell of a failure, by `failed` in its
      *  `rowSummary`. The console then reads results a page left out. */
