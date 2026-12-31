@@ -189,12 +189,12 @@
   its source until a reload.
 - **What you write while a new chat is still starting is saved.** Words typed right after the first
   message, and files attached then, were gone after a reload.
-- **A Stop loses no waiting message when the connection breaks.** Stop puts the messages that wait in
+- **A Stop no longer loses a waiting message when its answer gets lost.** Stop puts the messages that wait in
   the queue back into the composer. If the answer to that got lost, a message was shown as sent and
   nobody answered it, and after a reload it was gone. Now the console asks the harness where the
   message is. When nobody can tell, the message comes back to the composer although it may be in the
   chat as well, and a warning says to look there before you send it again. Another one says when the
-  queue could not be read at all.
+  queue could not be read in time.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness
