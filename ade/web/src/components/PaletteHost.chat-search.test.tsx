@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { pendingShownChat } from '@/lib/chat-pane-selection'
+import { onChatDialogRequest } from '@/lib/chat-requests'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import type { Conversation } from '@/types/chat'
 
@@ -193,9 +194,12 @@ it('counts a match it could not read, and logs it unless it was typed past', asy
   warn.mockRestore()
 })
 
-it('opens a new chat also where the chat page has to mount for it', () => {
+it('asks for a new chat also where the chat page has to mount for it', () => {
   render([chat('new')])
   const rows = mocks.local as PaletteEntry[]
   rows.find((row) => row.id === 'action:new-chat')?.run()
-  expect(pendingShownChat()).toBe('fresh')
+  expect(openScreen).toHaveBeenLastCalledWith('chat')
+  const asked = vi.fn()
+  onChatDialogRequest(asked)()
+  expect(asked).toHaveBeenCalledExactlyOnceWith('new-chat')
 })

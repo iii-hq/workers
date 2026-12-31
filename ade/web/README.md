@@ -72,6 +72,11 @@ normal auto-lock resumes after all activity finishes or is cancelled.
   mode. The plugin layer is intentionally thin so that autocomplete, mention
   pickers, or slash menus can be added later without restructuring the
   editor.
+- **Rich text composer** on [TipTap](https://tiptap.dev), in
+  [`src/components/chat/composer/tiptap/`](src/components/chat/composer/tiptap/),
+  behind Settings › Chat › "Rich text composer". Both composers get the chat
+  through [`composer/host.ts`](src/components/chat/composer/host.ts), and
+  `ChatComposer` picks one. Build with `VITE_ADE_COMPOSER=rich` to start on it.
 - **Markdown** rendering via `react-markdown` + `remark-gfm`, with element
   renderers that follow the iii Schematic (natural-case sans headings and
   prose, with monospace reserved for code and technical values).

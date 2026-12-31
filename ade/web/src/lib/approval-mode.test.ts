@@ -347,6 +347,29 @@ describe('what holds in the end', () => {
     expect([record.mode, shown()]).toEqual(['full', 'full'])
   })
 
+  it('takes a rule the gate did not save off the screen, also when it is away', async () => {
+    watchApprovalState('s', () => {})
+    await answers()
+    const rules = () =>
+      approvalStateOf('s').settings.always_allow.map((e) => e.function_id)
+    const there = rules()
+    hold = () => {}
+    const change = changeAllowlist(
+      's',
+      (s) => ({
+        ...s,
+        always_allow: [
+          ...s.always_allow,
+          { function_id: 'shell::rm', granted_at: 1, granted_by: 'user_click' },
+        ],
+      }),
+      () => Promise.reject(new Error('away')),
+    )
+    expect(rules()).toEqual([...there, 'shell::rm'])
+    await expect(change).rejects.toThrow('away')
+    expect(rules()).toEqual(there)
+  })
+
   it('says what it read to whoever starts a chat without a view', async () => {
     record = { ...record, mode_set_at: 0 }
     expect(await readApprovalMode('s')).toBe('full')
