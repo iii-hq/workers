@@ -24,7 +24,7 @@ use crate::cli::worker::Worker;
 pub(crate) const NOTHING_PRINTED: &str = "The command printed nothing.";
 
 /// The command of a `<bash-input>` entry.
-fn command(text: &str) -> Option<&str> {
+pub(crate) fn command(text: &str) -> Option<&str> {
     let command = text.strip_prefix("<bash-input>")?;
     Some(command.strip_suffix("</bash-input>")?.trim())
 }
@@ -42,7 +42,7 @@ fn is_of(command: &str, typed: &str) -> bool {
 }
 
 /// What a `<bash-stdout>` entry says the command printed, empty for nothing.
-fn printed(text: &str) -> Option<String> {
+pub(crate) fn printed(text: &str) -> Option<String> {
     static STREAM: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"</?bash-std(?:out|err)>").unwrap());
     if !text.starts_with("<bash-std") {

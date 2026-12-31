@@ -11,6 +11,9 @@ use serde_json::json;
 
 pub struct Engine {
     pub url: String,
+    /// What it runs, for a test that calls its command line too.
+    #[allow(dead_code)]
+    pub binary: std::path::PathBuf,
     child: std::process::Child,
     _dir: tempfile::TempDir,
     /// Held while the engine runs on `III_TEST_ENGINE_PORT`: released after
@@ -201,7 +204,7 @@ async fn start(
         format!("workers:\n  - name: iii-worker-manager\n    config:\n      port: {port}\n{extra}"),
     )
     .ok()?;
-    let mut command = std::process::Command::new(binary);
+    let mut command = std::process::Command::new(&binary);
     command
         .arg("--no-update-check")
         .arg("--config")
@@ -245,6 +248,7 @@ async fn start(
             probe.shutdown_async().await;
             return Some(Engine {
                 url,
+                binary,
                 child,
                 _dir: dir,
                 _port: port_guard,
