@@ -240,7 +240,7 @@ async fn another_project_waits_for_the_person_once() {
         (&call["id"], &call["function_id"]),
         (&json!(card.question_id), &json!("harness::ask"))
     );
-    assert_eq!(call["arguments"]["held_message"], json!(held));
+    assert!(call["arguments"].get("held_message").is_none());
     assert_eq!(result["message"]["function_call_id"], card.question_id);
     assert_eq!(result["message"]["details"]["held_message"], json!(held));
 

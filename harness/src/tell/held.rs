@@ -185,8 +185,8 @@ async fn ask(
         deliver_to,
     )
     .await?;
-    let mut arguments = json!(request);
-    arguments["held_message"] = json!(card.held_message);
+    // Without the message: the apps read it from the result's details.
+    let arguments = json!(request);
     let shown = AskResponse {
         status: AskStatus::AwaitingAnswer,
         question_id: question_id.into(),
