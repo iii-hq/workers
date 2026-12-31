@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub(crate) mod folder_opened;
+pub(crate) mod gate;
 pub mod installed;
 mod point;
 pub use point::{
@@ -993,21 +994,31 @@ pub struct HookRegistry {
     memory_owner: runner::MemoryOwnership,
     /// How long all hooks of one point may take together.
     pub(crate) chain_timeout: std::time::Duration,
+    /// What is known of the project's approval gate while it is away.
+    pub(crate) gate: Arc<gate::Gate>,
+    /// The turns' stop signals ([`crate::deps::Deps::cancels`]): a stopped
+    /// turn's call does not wait for the gate.
+    pub(crate) cancels: crate::locks::TurnCancels,
 }
 
 impl HookRegistry {
     /// Set each hook function's hooks, then register it, and return the
     /// registry.
     pub fn register(iii: &Arc<IIIClient>) -> Self {
-        let hooks = Self::new(iii.clone());
+        let registry = Self::new(iii.clone());
         for point in HookPoint::all() {
             let id = point.function_id();
-            let installs = hooks.installs.clone();
+            let gate = registry.gate.clone();
+            let installs = registry.installs.clone();
             iii.on_observer_added_for(id, move |obs: Observer| {
+                let gate = gate.clone();
                 let installs = installs.clone();
                 async move {
-                    HookBinding::from_observer(point, &obs)
+                    let binding = HookBinding::from_observer(point, &obs)
                         .map_err(|message| ObserveRejection::new("CONFIG_ERROR", message))?;
+                    if point == HookPoint::PreCall && binding.target == APPROVAL_GATE_ID {
+                        gate.added().await;
+                    }
                     if point == HookPoint::PostInstall {
                         installs.add(obs);
                     }
@@ -1032,7 +1043,7 @@ impl HookRegistry {
             );
         }
         tracing::info!("registered the harness::hook::on-* functions");
-        hooks
+        registry
     }
 
     /// A registry over `iii` that registers nothing.
@@ -1044,6 +1055,8 @@ impl HookRegistry {
             installs: Default::default(),
             memory_owner: runner::MemoryOwnership::default(),
             chain_timeout: runner::CHAIN_TIMEOUT,
+            gate: Arc::new(gate::Gate::new()),
+            cancels: crate::locks::TurnCancels::new(),
         }
     }
 
@@ -1152,6 +1165,12 @@ impl HookRegistry {
         id
     }
 
+    /// The session that made post-turn validator `id` and has it still.
+    pub(crate) fn owner_of(&self, id: &str) -> Option<String> {
+        let owned = self.owned.lock().unwrap_or_else(|p| p.into_inner());
+        owned.get(id).map(|(session, _)| session.clone())
+    }
+
     /// Swap in `observe()`'s handle for validator `id` while an agent still
     /// owns it; nothing is observed once it was removed.
     pub fn replace_owned(&self, id: &str, observe: impl FnOnce() -> ObserverHandle) {
@@ -1202,11 +1221,23 @@ impl HookRegistry {
         count
     }
 
-    pub fn filesystem_boundary(
+    /// The boundary a call of `target_function_id` runs under. The project's
+    /// approval gate counts as watching while it is away, and while it is back
+    /// with its watch still to come: a call that waits for the gate is stamped
+    /// before the wait.
+    pub async fn filesystem_boundary(
         &self,
         target_function_id: &str,
     ) -> crate::filesystem_scope::FilesystemBoundary {
-        filesystem_boundary(&self.bindings(HookPoint::PostCall), target_function_id)
+        use crate::filesystem_scope::{FilesystemBoundary, is_stamped_function};
+        let watched = filesystem_boundary(&self.bindings(HookPoint::PostCall), target_function_id);
+        if watched == FilesystemBoundary::ConfiguredRoots
+            && is_stamped_function(target_function_id)
+            && Box::pin(self.has_gate()).await
+        {
+            return FilesystemBoundary::Workspace;
+        }
+        watched
     }
 }
 

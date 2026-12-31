@@ -2186,7 +2186,7 @@ describe('applyEntryUpsert', () => {
     })
   })
 
-  it('carries filesystemAccess through a snapshot re-derivation while pending', () => {
+  it('carries filesystemAccess and pendingAt through a snapshot re-derivation while pending', () => {
     const local: Message = {
       id: 'local-1',
       role: 'function-call',
@@ -2200,6 +2200,7 @@ describe('applyEntryUpsert', () => {
         requestedRoot: '/abs/existing/dir',
         errorCode: 'S215',
       },
+      pendingAt: 7,
       createdAt: 0,
     }
     const next = applyEntryUpsert(
@@ -2222,6 +2223,7 @@ describe('applyEntryUpsert', () => {
         requestedRoot: '/abs/existing/dir',
         errorCode: 'S215',
       },
+      pendingAt: 7,
     })
   })
 

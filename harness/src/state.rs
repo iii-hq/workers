@@ -1018,6 +1018,9 @@ const PRIVATE_SCOPES: [&str; 16] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // A public write could point a key at another chat.
+    crate::chat_key::SCOPE,
+    crate::chat_key::FINGERPRINT_SCOPE,
     // What the person always allows in a conversation: no agent adds to it.
     crate::limits::SCOPE,
     // It goes to an agent of another harness with the person's next message.
@@ -1044,6 +1047,8 @@ fn is_written_whole(scope: &str) -> bool {
             crate::ask_store::SCOPE
                 | IDEM_SCOPE
                 | crate::todo::SCOPE
+                | crate::chat_key::SCOPE
+                | crate::chat_key::FINGERPRINT_SCOPE
                 | crate::limits::SCOPE
                 | crate::said::SCOPE
                 | crate::hooks::folder_opened::SCOPE
@@ -1922,6 +1927,8 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::chat_key::SCOPE,
+            crate::chat_key::FINGERPRINT_SCOPE,
             crate::limits::SCOPE,
             crate::said::SCOPE,
             crate::hooks::folder_opened::SCOPE,
