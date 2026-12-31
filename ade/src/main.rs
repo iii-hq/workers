@@ -59,17 +59,22 @@ struct Cli {
     manifest: bool,
 }
 
-/// Logs what `filter` asks for, without the websocket library's own lines,
-/// which stay off whatever it says.
+/// Logs what `filter` asks for, without the websocket library's own lines, and
+/// without the SDK's lines that print the whole engine address on every
+/// connect: one has it as a field, the telemetry connection's debug line has it
+/// in the message. All of these stay off whatever it says.
 fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
-    let no_websocket = filter_fn(|meta| {
+    let no_address_or_websocket = filter_fn(|meta| {
         let library = meta.target().split("::").next();
         !matches!(library, Some("tungstenite" | "tokio_tungstenite"))
+            && !(meta.target().starts_with("iii_sdk") && meta.fields().field("address").is_some())
+            && !(meta.target() == "iii_helpers::observability::telemetry::connection"
+                && *meta.level() >= tracing::Level::DEBUG)
     });
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .finish()
-        .with(no_websocket)
+        .with(no_address_or_websocket)
 }
 
 #[tokio::main]
@@ -353,6 +358,24 @@ mod tests {
             assert!(!tracing::enabled!(target: "tokio_tungstenite", Level::DEBUG));
             assert!(tracing::enabled!(target: "ade", Level::TRACE));
         });
+    }
+
+    #[test]
+    fn the_sdks_address_lines_stay_off() {
+        for filter in ["info", "trace"] {
+            tracing::subscriber::with_default(log_subscriber(EnvFilter::new(filter)), || {
+                assert!(!tracing::enabled!(target: "iii_sdk::iii", Level::INFO, address));
+                assert!(tracing::enabled!(target: "iii_sdk::iii", Level::WARN));
+                assert!(
+                    !tracing::enabled!(target: "iii_helpers::observability::telemetry::connection", Level::DEBUG)
+                );
+                assert!(
+                    tracing::enabled!(target: "iii_helpers::observability::telemetry::connection", Level::INFO)
+                );
+                assert!(!tracing::enabled!(target: "tungstenite::handshake::client", Level::TRACE));
+                assert!(tracing::enabled!(target: "ade", Level::INFO));
+            });
+        }
     }
 
     #[test]

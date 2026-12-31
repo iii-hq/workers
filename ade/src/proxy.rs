@@ -228,7 +228,7 @@ async fn handle_ws(client: WebSocket, upstream: Upstream) {
                 tracing::warn!(
                     error = %e,
                     // A channel URL's query carries the pipe's access key.
-                    engine_url = %url.split_once('?').map_or(url, |(base, _)| base),
+                    engine_url = %crate::config::redact_url(url),
                     "failed to dial iii engine WebSocket; closing browser WS"
                 );
                 // Best-effort close; ignore the result. axum will drop the

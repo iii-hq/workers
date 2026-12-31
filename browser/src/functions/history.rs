@@ -10,7 +10,7 @@ pub struct HistoryInput {
     pub action: String,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct HistoryOutput {
     pub ok: bool,
     /// URL after the action. `back`/`forward` at the history edge is a

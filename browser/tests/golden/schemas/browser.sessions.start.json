@@ -1,11 +1,19 @@
 {
   "function_id": "browser::sessions::start",
-  "description": "Open a browser tab (a session) and return its session_id. Tabs share one browser profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing it does is saved, and inactivity closes it for good; with `proxy` (one the operator allowed) that tab's traffic leaves through that proxy while other tabs are unaffected.",
+  "description": "Open a browser tab (a session) and return its session_id. Tabs share one browser profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing it does is saved, and inactivity closes it for good; with `proxy` (one the operator allowed) that tab's traffic leaves through that proxy while other tabs are unaffected. From a shell, pass conversation_id=$III_SESSION_ID: the person who watches then sees whose page it is, and that conversation hears once they are done with a page you wait for.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "StartInput",
     "type": "object",
     "properties": {
+      "conversation_id": {
+        "description": "The conversation this tab belongs to: an agent in a shell passes `$III_SESSION_ID`. A call from a harness turn carries it by itself, and that wins. It says whose page this is to whoever watches it, and which conversation hears once a person is done with it, never what may be done with it.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "headful": {
         "description": "Force a visible window, overriding the configured `headless` default. Applies when this call launches the browser process; a browser that is already running keeps its mode.",
         "default": null,
@@ -55,7 +63,7 @@
         ]
       },
       "ttl_ms": {
-        "description": "Optional lifetime in milliseconds: the tab closes on its own this long after it opened, even while in use. Omit for a tab that stays until stopped (what the console does).",
+        "description": "Optional lifetime in milliseconds: the tab closes on its own this long after it opened, even while in use, but not while a person has it or was asked for something there, nor in the two minutes after. Omit for a tab that stays until stopped (what the console does).",
         "default": null,
         "type": [
           "integer",
