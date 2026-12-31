@@ -391,6 +391,17 @@ pub(crate) enum Tried {
     Refused(Option<HarnessError>),
 }
 
+/// Whether iii's own loop would reach its model. Another harness asks its own.
+async fn model_is_there(deps: &Deps, session_id: &str, route: &Route) -> bool {
+    if !matches!(route, Route::Iii) {
+        return true;
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
+    let provider = turn.ok().flatten().and_then(|turn| turn.options.provider);
+    deps.router().await.is_there(provider.as_deref()).await
+}
+
 /// [`resume`] without the person, of what [`held_queue::after_restart`] held.
 pub(crate) async fn after_restart(deps: &Deps, session_id: &str) -> Tried {
     let asked_at = deps.cancels.tick(None);
@@ -402,7 +413,7 @@ pub(crate) async fn after_restart(deps: &Deps, session_id: &str) -> Tried {
         }
     };
     let state = answer(&facts, AgentMessage::now_ms());
-    if state.how.is_none() {
+    if state.how.is_none() || !model_is_there(deps, session_id, &route).await {
         return Tried::NotYet;
     }
     let req = ResumeRequest {

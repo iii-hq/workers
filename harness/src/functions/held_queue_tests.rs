@@ -1400,12 +1400,25 @@ async fn restarted_with(on: bool, after: TurnStatus) -> Stack {
     stack
 }
 
+fn router_is_there(stack: &Stack, provider: &Option<String>) {
+    let there = json!([{ "id": provider, "available": true }]);
+    stack.data.lock().unwrap().providers = there;
+}
+
 // Prevents: a queue that stands still after an update though the setting says it goes on,
 // or that goes on though it does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_setting_says_whether_the_queue_goes_on_after_a_restart() {
     let stack = restarted_with(true, TurnStatus::Completed).await;
     let ended = turn(&stack).await.turn_id;
+    let provider = turn(&stack).await.options.provider;
+    // Nor before its model can answer.
+    for away in [Value::Null, json!([{ "id": provider, "available": false }])] {
+        stack.data.lock().unwrap().providers = away;
+        after_restart::pass(&stack.deps).await;
+        assert_eq!(reasons(&stack).await, [Some(HeldFor::GoesOn); 2]);
+    }
+    router_is_there(&stack, &provider);
     after_restart::pass(&stack.deps).await;
     assert_ne!(turn(&stack).await.turn_id, ended, "a turn reads them");
     assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
@@ -1421,6 +1434,7 @@ async fn the_setting_says_whether_the_queue_goes_on_after_a_restart() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_starts_nothing_that_stood_still_before_it() {
     let stack = restarted_with(true, TurnStatus::Failed).await;
+    router_is_there(&stack, &turn(&stack).await.options.provider);
     after_restart::pass(&stack.deps).await;
     assert_eq!(reasons(&stack).await, [Some(HeldFor::Restart); 2]);
 
@@ -1447,6 +1461,7 @@ async fn what_is_open_to_edit_does_not_go_on() {
     );
 
     hold_at_boot(&stack.deps).await.unwrap();
+    router_is_there(&stack, &turn(&stack).await.options.provider);
     after_restart::pass(&stack.deps).await;
 
     assert_eq!(held(&stack).await, ["e_idem_k1"]);

@@ -63,6 +63,8 @@ struct Data {
     time_out_ledger_sets: Vec<bool>,
     /// `router::models::get`'s model; unset, the lookup fails as before.
     model: Value,
+    /// `router::provider::list`'s; unset, the router is away.
+    providers: Value,
     /// `directory::agents::get` answers by id; unset, the directory is down.
     profiles: Value,
     /// What happens elsewhere while the next call of this function is on its way.
@@ -258,6 +260,9 @@ impl Data {
                 Ok(json!({"entry_id":id}))
             }
             "router::models::get" if !self.model.is_null() => Ok(json!({"model":self.model})),
+            "router::provider::list" if !self.providers.is_null() => {
+                Ok(json!({"providers":self.providers}))
+            }
             "directory::agents::get" if !self.profiles.is_null() => {
                 Ok(self.profiles[p["id"].as_str().unwrap_or_default()].clone())
             }
