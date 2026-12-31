@@ -7,6 +7,7 @@ import {
   createMemo,
   For,
   Icon,
+  IconButton,
   type IconName,
   Image,
   iii,
@@ -163,7 +164,7 @@ function CoverView(props: { of: Cover; piece: Piece; onChanged(): void }) {
             <Text role="small" tone="secondary" maxLines={Math.max(1, Math.floor((height() - 62 - 72) / 18))}>
               {why().words}
             </Text>
-            <Row gap={8} wrap>
+            <Row gap={8} align="center">
               <Button
                 testTag={`edit-${c().name}`}
                 small
@@ -173,9 +174,21 @@ function CoverView(props: { of: Cover; piece: Piece; onChanged(): void }) {
               >
                 Edit bucket
               </Button>
-              <Button testTag={`again-${c().name}`} small icon="refresh-cw" onPress={() => props.onChanged()}>
-                Try again
-              </Button>
+              <Show
+                when={props.piece[2] * unit() > 260}
+                fallback={
+                  <IconButton
+                    testTag={`again-${c().name}`}
+                    icon="refresh-cw"
+                    label="Try again"
+                    onPress={() => props.onChanged()}
+                  />
+                }
+              >
+                <Button testTag={`again-${c().name}`} small icon="refresh-cw" onPress={() => props.onChanged()}>
+                  Try again
+                </Button>
+              </Show>
             </Row>
           </Column>
         )}
