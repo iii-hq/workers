@@ -18,12 +18,12 @@ import {
   registerComposer,
 } from './composer-insert'
 import type { EngineConnectionInfo, IiiClient } from './iii-client'
-import { saveDeviceName, thisDevice } from './sent-from'
 import {
   getPanelContext,
   resetPanelContextForTests,
   subscribeScreenOpen,
 } from './panel-context'
+import { saveDeviceName, thisDevice } from './sent-from'
 import {
   type ConversationAdapter,
   ON_ASSETS_CHANGED_FN,

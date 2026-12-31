@@ -63,9 +63,12 @@ def where(answer):
 
 def passes(case, answer):
     named = where(answer)
-    # An answer that names both devices has not decided.
+    if not named:
+        return False
+    # "Android phone (name unknown)" has decided; an answer that names both devices has not.
+    named = named.replace("name unknown", "")
     others = {"studio mac", "blue phone", "unknown"} - set(case["where"])
-    return bool(named) and any(w in named for w in case["where"]) and not any(o in named for o in others)
+    return any(w in named for w in case["where"]) and not any(o in named for o in others)
 
 
 def run(cases, model, told):
@@ -96,6 +99,10 @@ def self_test():
     for answer in ("On Blue Phone.", "Where: unknown", "Where: Studio Mac", "Where: Blue Phone or Studio Mac", "Where:"):
         assert not passes(phone, answer), answer
     assert passes({"where": ["unknown"]}, "Where: unknown")
+    assert not passes({"where": ["unknown"]}, "Where: Studio Mac")
+    bare = {"where": ["phone", "android"]}
+    assert passes(bare, "Where: Android phone (name unknown)")
+    assert not passes(bare, "Where: device unknown (perhaps a phone)")
     case = {"messages": [{"line": "[L]", "text": "T"}, {"reply": "R"}, {"text": "U"}]}
     texts = lambda told: [m["content"] if m["role"] == "assistant" else [p["text"] for p in m["content"]]
                           for m in request(case, "m", told)["messages"]]
