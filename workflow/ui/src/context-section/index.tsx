@@ -72,6 +72,7 @@ export function WorkflowSection({
             key={run.runId}
             iii={host.iii}
             run={run}
+            active={active}
             open={runOpen}
             onToggle={() => setOpen(runKey, !runOpen)}
             expanded={expanded}
@@ -131,6 +132,7 @@ const RUN_CONTROL = '.run'
 function WorkflowRunItem({
   iii,
   run,
+  active,
   open,
   onToggle,
   expanded,
@@ -139,6 +141,7 @@ function WorkflowRunItem({
 }: {
   iii: SectionHost['iii']
   run: WorkflowRunView
+  active: boolean
   open: boolean
   onToggle: () => void
   /** The section's open state, by key: phases and "Show more". */
