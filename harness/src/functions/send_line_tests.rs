@@ -186,3 +186,26 @@ async fn a_sub_agent_has_no_line() {
         assert_eq!(child.options.system_prompt.as_deref(), Some(prompt));
     }
 }
+
+/// What is shown as the prompt is the one that a conversation has, or would have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_preview_has_the_line_where_the_prompt_has() {
+    let stack = Stack::new().await;
+    let shown = async |request: Value| {
+        let request = serde_json::from_value(request).unwrap();
+        let preview = crate::functions::system_prompt::handle(&stack.deps, request)
+            .await
+            .unwrap();
+        preview.parts[0].body.contains(LINE)
+    };
+    let all = json!({ "functions": { "allow": ["*"] } });
+    let again =
+        json!({ "session_id": "had", "selected_prompt": { "name": "mine", "body": "Mine." } });
+    widgets(&stack, true).await;
+    prompt(&stack, "had", all).await;
+    assert!(shown(json!({ "session_id": "new" })).await);
+    widgets(&stack, false).await;
+    assert!(!shown(json!({ "session_id": "new" })).await);
+    assert!(shown(json!({ "session_id": "had" })).await);
+    assert!(shown(again).await);
+}
