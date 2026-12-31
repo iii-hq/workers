@@ -1328,7 +1328,8 @@ fn register_snapshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(SNAPSHOT_DESC),
+        .description(SNAPSHOT_DESC)
+        .observable(false),
     );
 }
 
@@ -1344,7 +1345,8 @@ fn register_elements(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 observe(&session).await
             }
         })
-        .description(ELEMENTS_DESC),
+        .description(ELEMENTS_DESC)
+        .observable(false),
     );
 }
 
@@ -1378,6 +1380,8 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let full_page = req.full_page.unwrap_or(false);
                 let emulation = session.emulation.lock().await;
                 let engine = session.engine();
+                let density = (!full_page).then(|| session.asked_ratio());
+                let posing = session.pose(density).await;
                 let shot = if full_page && engine == crate::config::BrowserEngine::Obscura {
                     clipped_full_page(&session.page, png, cfg.screenshot_quality).await
                 } else if session.one_ratio().is_some() {
@@ -1396,10 +1400,8 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if full_page && engine == crate::config::BrowserEngine::Chromium {
                     let _ = session.page.execute(session.device_metrics()).await;
                 }
+                drop(posing);
                 drop(emulation);
-                if session.one_ratio().is_some() {
-                    session.painted_again().await;
-                }
                 let bytes = shot.map_err(|e| handler_err(format!("screenshot failed: {e}")))?;
 
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
@@ -1886,7 +1888,8 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(ACT_DESC),
+        .description(ACT_DESC)
+        .observable(false),
     );
 }
 
@@ -1938,6 +1941,11 @@ async fn press_key(session: &Session, name: &str) -> Result<(), Error> {
 }
 
 async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Result<String, Error> {
+    let at_a_place = matches!(req.action.as_str(), "click" | "hover" | "scroll" | "drag");
+    let acting = match at_a_place {
+        true => Some(session.act_at_a_place().await),
+        false => None,
+    };
     let detail = match req.action.as_str() {
         "click" => {
             let (x, y) = action_point(session, req, group).await?;
@@ -1953,6 +1961,7 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
             } else {
                 dispatch_click(session, x, y, button, clicks).await?;
             }
+            drop(acting);
             settle(session, false).await;
             if tap {
                 format!("tapped x{clicks} at ({x:.0}, {y:.0})")
@@ -2100,7 +2109,8 @@ fn register_run(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 out
             }
         })
-        .description(RUN_DESC),
+        .description(RUN_DESC)
+        .observable(false),
     );
 }
 
@@ -3025,7 +3035,8 @@ fn register_find_in_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(FIND_IN_PAGE_DESC),
+        .description(FIND_IN_PAGE_DESC)
+        .observable(false),
     );
 }
 
@@ -4089,7 +4100,8 @@ fn register_dom_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(DOM_READ_DESC),
+        .description(DOM_READ_DESC)
+        .observable(false),
     );
 }
 
@@ -4798,6 +4810,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(FRAME_DESC)
+        .observable(false)
         .metadata(json!({ "internal": true })),
     );
 }

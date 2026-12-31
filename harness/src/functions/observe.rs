@@ -1655,6 +1655,9 @@ async fn resolve_target(
             validate_event_into(requested.event_into.as_deref())?;
             let target = requested.clone();
             let arguments = target.payload.clone().unwrap_or_else(|| json!({}));
+            if let Some(reason) = crate::limits::persons_only(&target.function_id, &arguments) {
+                return Err(HarnessError::InvalidRequest(reason));
+            }
             let limited = policy.asks();
             approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
@@ -1909,7 +1912,8 @@ async fn observe_post_turn(
         &deps.hooks,
         Source::function(crate::hooks::ON_POST_TURN_FN).args(args),
         validator,
-        ObserverOptions::default().id(crate::ids::agents_validator_id()),
+        crate::ids::agents_validator_id(),
+        session_id.to_string(),
     );
     let observer_id = deps.hooks.record_owned(session_id, handle.clone());
     drop(topology);
@@ -1929,27 +1933,27 @@ async fn observe_post_turn(
     })
 }
 
-/// A post-turn validator's observer. When the engine disposes it while the
-/// harness is away, it is observed again under the same id, the one its agent
-/// holds, as long as the agent still owns it.
-fn observe_validator(
+/// A post-turn validator's observer. The engine puts its metadata on each call of
+/// the validator: the call says which session it is for, as every other one does.
+/// When the engine disposes it while the harness is away, it is observed again
+/// under the same id, the one its agent holds, as long as the agent still owns it.
+pub(crate) fn observe_validator(
     hooks: &crate::hooks::HookRegistry,
     source: Source,
     validator: String,
-    options: ObserverOptions,
+    id: String,
+    session_id: String,
 ) -> ObserverHandle {
+    let options = ObserverOptions::default()
+        .id(id.clone())
+        .metadata(crate::clients::engine::check_stamp(&session_id));
     let handle = hooks
         .iii
         .observe_with(source.clone(), validator.as_str(), options);
-    let (hooks, id) = (hooks.clone(), handle.id().to_string());
+    let hooks = hooks.clone();
     crate::observers::when_disposed_while_away(&handle, move || {
         hooks.replace_owned(&id, || {
-            let handle = observe_validator(
-                &hooks,
-                source,
-                validator,
-                ObserverOptions::default().id(id.clone()),
-            );
+            let handle = observe_validator(&hooks, source, validator, id.clone(), session_id);
             // No agent waits on this observe, so a refusal is only this log line.
             let replaced = handle.clone();
             tokio::spawn(async move {
@@ -2024,6 +2028,9 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
         return Err(format!(
             "`{target}` is not available to agents, including through bindings"
         ));
+    }
+    if let Some(reason) = crate::limits::persons_only(target, &Value::Null) {
+        return Err(reason);
     }
     if let Some(e) = unstamped_target_refusal(target) {
         return Err(e);
@@ -3800,6 +3807,14 @@ pub(crate) mod tests {
                 json!({ "through": [{ "function": "state::set", "payload": scope }] }),
             ),
             ("configuration::set", json!(["default-approval-gate", {}])),
+            ("session::set-meta", json!({ "session_id": "s2" })),
+            ("harness::compact", json!({ "session_id": "s2" })),
+            ("harness::side-chat::close", json!({ "session_id": "s2" })),
+            ("harness::filesystem::revoke", json!({ "root": "/" })),
+            (
+                "harness::send",
+                json!({ "session_id": "s2", "message": "/compact" }),
+            ),
         ] {
             for namespace in [None, Some("other")] {
                 // No engine is connected: a refusal must not wait on a dispatch.
@@ -3812,6 +3827,51 @@ pub(crate) mod tests {
                 assert_eq!(result.details["error"], "policy_denied", "{id}");
                 assert_eq!(result.details["function_id"], id);
             }
+        }
+    }
+
+    #[test]
+    fn what_only_a_person_changes_is_no_binding_target() {
+        let policy = policy_allowing(&["*"]);
+        for id in ["session::append", "laptop::session::append"] {
+            let reason = validate_call_target(id, &policy).unwrap_err();
+            assert!(reason.contains("only a person"), "{id}: {reason}");
+        }
+        for id in [
+            "session::get",
+            "session::archive",
+            "state::set",
+            "configuration::set",
+            "coder::create-file",
+            "fp::pipe",
+            "devin::session::create",
+        ] {
+            assert_eq!(validate_call_target(id, &policy), Ok(()), "{id}");
+        }
+    }
+
+    /// The agent reads why at once, not from each fire that fails.
+    #[tokio::test]
+    async fn a_target_whose_payload_holds_a_persons_call_is_refused_when_it_is_made() {
+        let deps = disconnected_deps();
+        let policy = policy_allowing(&["*"]);
+        for (id, refused) in [("session::append", true), ("session::get", false)] {
+            let calls = json!([{ "function": id, "payload": { "session_id": "s2" } }]);
+            let r = req(json!({
+                "function_id": STATE_ON_CHANGED_FN,
+                "target": { "function_id": "fp::batch", "payload": { "calls": calls } }
+            }));
+            // What is not refused waits for the approval-gate's answer.
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                resolve_target(&deps, &r, "owner", &policy),
+            )
+            .await;
+            let reason = match result {
+                Ok(Err(HarnessError::InvalidRequest(reason))) => reason,
+                _ => String::new(),
+            };
+            assert_eq!(reason.contains("only a person"), refused, "{id}: {reason}");
         }
     }
 

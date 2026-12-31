@@ -473,3 +473,86 @@ async fn a_validator_that_would_be_refused_is_not_made() {
         assert_eq!(kept, Some(0), "{target}");
     }
 }
+
+/// A worker that keeps a session's things apart asks the call whose it is: what the
+/// agent wrote in the payload may name another session.
+fn a_check_of_s() -> Value {
+    json!({ "__harness_session": "s", "__harness_check": true })
+}
+
+/// The engine puts the metadata of the validator's observer on its calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_validator_says_whose_it_is_and_so_does_the_one_after_it() {
+    type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+    async fn say(socket: &mut Socket, frame: Value) {
+        let frame = tokio_tungstenite::tungstenite::Message::Text(frame.to_string().into());
+        socket.send(frame).await.unwrap();
+    }
+    async fn observed(socket: &mut Socket) -> Value {
+        let next = async {
+            loop {
+                let frame = socket.next().await.unwrap().unwrap();
+                let Ok(frame) = serde_json::from_str::<Value>(frame.to_text().unwrap()) else {
+                    continue;
+                };
+                if frame["type"] == "observe" {
+                    break frame;
+                }
+            }
+        };
+        let found = tokio::time::timeout(Duration::from_secs(10), next).await;
+        found.expect("an observer")
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
+    let (tcp, _) = listener.accept().await.unwrap();
+    let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+    let hello = json!({ "type": "workerregistered", "worker_id": "w", "features": ["observe.v2"] });
+    say(&mut socket, hello).await;
+
+    let hooks = crate::hooks::HookRegistry::new(Arc::new(iii));
+    let source = Source::function(POST_TURN);
+    let [target, id, session] = [CHECK, MADE, "s"].map(str::to_string);
+    let handle = crate::functions::observe::observe_validator(&hooks, source, target, id, session);
+    hooks.record_owned("s", handle);
+    let first = observed(&mut socket).await;
+    assert_eq!(first["id"], MADE);
+    assert_eq!(first["metadata"], a_check_of_s());
+
+    // The harness was away for long: the engine let go of it.
+    let active = json!({ "type": "observeresult", "id": MADE, "state": "active" });
+    let disposed = json!({ "type": "observerstatechanged", "id": MADE, "state": "disposed",
+        "fires": 0, "reason": { "code": "OBSERVER_DISCONNECTED", "message": "away too long" } });
+    say(&mut socket, active).await;
+    say(&mut socket, disposed).await;
+    let again = observed(&mut socket).await;
+    assert_eq!(again["id"], MADE);
+    assert_eq!(again["metadata"], a_check_of_s());
+}
+
+/// The harness calls the condition of an observer itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_condition_says_whose_it_is() {
+    let binding: crate::bindings::Binding = serde_json::from_value(json!({
+        "id": "sub_1",
+        "source": { "function_id": "state::on-changed" },
+        "owner": { "session_id": "s" },
+        "target": { "function_id": crate::functions::SEND_ID },
+        "conditions": [{ "function_id": CHECK, "config": { "session_id": "another" } }],
+        "lifecycle": { "once": true },
+        "capability": { "allow": ["*"] },
+        "created_at": 1,
+    }))
+    .unwrap();
+    let hooks = json!({ EVALUATE: { "verdict": "allow" }, CHECK: { "decision": "allow" } });
+    let decide = |deps: Deps| async move {
+        root_turn(&deps, None).await;
+        crate::conditions::evaluate(&deps, &binding, json!({ "n": 1 })).await
+    };
+    let (event, calls, _) = run_on_fake_engine(json!({}), json!([]), None, hooks, decide).await;
+    assert_eq!(event.ok(), Some(json!({ "n": 1 })));
+    let marks = sent(&calls, &format!("metadata of {CHECK}"));
+    assert_eq!(marks, [&a_check_of_s()]);
+}
