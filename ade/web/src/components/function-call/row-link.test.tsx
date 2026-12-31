@@ -263,6 +263,23 @@ describe('the link on a row', () => {
     )
   })
 
+  it('is none when the closed row leaves out what it names', () => {
+    const url = 'https://me:hunter2@example.com/docs'
+    const summary = { title: `Fetched ${url}`, link: { text: url, to: { url } } }
+    show(summary)
+    expect(link()).toBeNull()
+    expect(host.innerHTML).not.toContain('hunter2')
+    expect(host.textContent).toContain('example.com/docs')
+    // The rest of a title can lose something, too.
+    show({
+      title: 'Ran API_KEY=hunter2 make in a.ts',
+      link: { text: 'a.ts', to: { url: 'https://example.com/a.ts' } },
+    })
+    expect(link()?.textContent).toBe('a.ts')
+    expect(host.innerHTML).not.toContain('hunter2')
+    expect(toggle()?.title).toBe('Ran API_KEY=••• make in a.ts')
+  })
+
   it('names a file as plain text where the chat opens none', () => {
     slots.openFile = vi.fn(async () => {})
     const summary = {
