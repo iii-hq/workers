@@ -103,7 +103,7 @@ async fn a_good_text_goes_through_as_it_is_and_an_answer_does_not() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Which model tidied, with Voice's own setting and what the writing worker says.
+/// Which model tidied, with Voice's own setting and what llm-router says.
 async fn tidied_by(bus: &Bus, iii: &iii_sdk::IIIClient, own: &str) -> Result<Value, String> {
     let before = bus.asked("router::complete").len();
     let said = "so the order leaves at eight";
@@ -113,7 +113,7 @@ async fn tidied_by(bus: &Bus, iii: &iii_sdk::IIIClient, own: &str) -> Result<Val
     Ok(asked.pop().unwrap()["model"].clone())
 }
 
-/// What the writing worker's settings hold.
+/// What the settings of the `writing` worker of before hold.
 async fn writing_is_set_to(iii: &iii_sdk::IIIClient, model: &str) {
     let set = CallRequest {
         function_id: "configuration::set".into(),
@@ -125,7 +125,7 @@ async fn writing_is_set_to(iii: &iii_sdk::IIIClient, model: &str) {
 }
 
 #[tokio::test]
-async fn the_model_chosen_for_writing_tidies_while_voice_names_none() {
+async fn the_model_chosen_for_texts_tidies_while_voice_names_none() {
     let (bus, url) = Bus::start(json!({})).await;
     let iii = register_worker(&url, InitOptions::default());
     let text = json!([{ "type": "text", "text": "So the order leaves at eight." }]);
@@ -139,14 +139,15 @@ async fn the_model_chosen_for_writing_tidies_while_voice_names_none() {
     let kinds = |chosen: Value, is: bool| {
         let answer =
             json!({ "chosen_model": chosen, "model_chosen": is, "automatic_model": "demo::mini" });
-        bus.answer("writing::kinds", answer);
+        bus.answer("router::kinds", answer);
     };
 
-    // There is no such worker, and never was; or it runs, and nobody chose there.
+    // An older router, and nobody ever had a `writing` worker; or one that says
+    // that nobody chose, whatever that worker has left behind.
     let model = tidied_by(&bus, &iii, "").await;
     assert_eq!(model.unwrap(), "demo::large");
-    writing_is_set_to(&iii, "").await;
     kinds(Value::Null, false);
+    writing_is_set_to(&iii, "demo::before").await;
     let model = tidied_by(&bus, &iii, "").await;
     assert_eq!(model.unwrap(), "demo::large");
 
@@ -156,21 +157,18 @@ async fn the_model_chosen_for_writing_tidies_while_voice_names_none() {
     assert_eq!(own.unwrap(), "demo::own");
 
     // One is chosen or may be, and nobody says which: the text goes to nobody.
-    // Not to the model in the settings either, whose names only that worker reads.
     for state in ["can't tell", "older", "fails", "gone"] {
         match state {
             "can't tell" => kinds(Value::Null, true),
-            "older" => bus.answer("writing::kinds", json!({ "kinds": [] })),
-            "fails" => bus.fail("writing::kinds", "writing/broken: it is starting"),
-            _ => bus.is_gone("writing::kinds"),
+            "older" => bus.answer("router::kinds", json!({ "kinds": [] })),
+            "fails" => bus.fail("router::kinds", "router/no_model: `writing` is invalid"),
+            // Before the router had it, and that worker may know of a choice.
+            _ => bus.is_gone("router::kinds"),
         }
-        for model in ["", "local::tiny", "small"] {
-            writing_is_set_to(&iii, model).await;
-            let asked = bus.asked("router::complete").len();
-            let error = tidied_by(&bus, &iii, "").await.unwrap_err();
-            assert!(error.contains("Writing"), "{state} {model}: {error}");
-            assert_eq!(bus.asked("router::complete").len(), asked, "{state}");
-        }
+        let asked = bus.asked("router::complete").len();
+        let error = tidied_by(&bus, &iii, "").await.unwrap_err();
+        assert!(error.contains("writing.model"), "{state}: {error}");
+        assert_eq!(bus.asked("router::complete").len(), asked, "{state}");
         let own = tidied_by(&bus, &iii, "demo::own").await;
         assert_eq!(own.unwrap(), "demo::own", "{state}");
     }

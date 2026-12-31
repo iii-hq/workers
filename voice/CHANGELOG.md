@@ -12,11 +12,12 @@
   be used: it is the one that was sent when nothing good comes of the clean-up.
   A text of over 5952 characters or 3000 words is not sent, and `cleanup_error`
   says so.
-- **The clean-up follows the model chosen for writing.** While `stt.cleanup.model`
-  is empty, a dictation is tidied by the model chosen under Settings, Writing
-  (the `writing` worker). Without that worker, or without a choice there, nothing
-  changes. While it is stopped or can't say which model was chosen, the text stays as
-  it was heard and goes to no other model.
+- **The clean-up follows the model chosen for texts.** While `stt.cleanup.model` is
+  empty, a dictation is tidied by the model chosen for all texts in llm-router's
+  settings (`writing.model`). Without a choice there nothing changes. While the router
+  can't say which model was chosen, or is one with `router::kinds` that doesn't say
+  yet, the text stays as it was heard and goes to no other model: update llm-router
+  together with Voice.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what

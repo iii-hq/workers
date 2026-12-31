@@ -327,9 +327,9 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     })
 }
 
-/// Where the clean-up pass stands: off, pinned to a model here or in the
-/// writing worker's settings, or on the first configured provider's default (resolved now so the Settings page can say
-/// which model will answer).
+/// Where the clean-up pass stands: off, pinned to a model here or in
+/// llm-router's settings for texts, or on the first configured provider's
+/// default (resolved now so the Settings page can say which model will answer).
 async fn cleanup_report(state: &AppState, cfg: &crate::config::WorkerConfig) -> CleanupReport {
     let pinned = cfg.stt.cleanup.model.trim();
     if !cfg.stt.cleanup.enabled {

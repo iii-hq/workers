@@ -266,7 +266,7 @@ fn fault(error: &str) -> Fault {
 }
 
 /// No worker on the engine has the function.
-fn is_not_found(error: &Error) -> bool {
+pub(crate) fn is_not_found(error: &Error) -> bool {
     matches!(error, Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found"))
 }
 

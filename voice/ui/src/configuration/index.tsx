@@ -465,11 +465,11 @@ export function createVoiceConfigForm(host: Host) {
               <>
                 <SettingsField
                   label="Model"
-                  description="provider::model. Empty takes the one chosen under Writing, else the provider's default."
+                  description="provider::model. Empty takes the one chosen for texts in LLM Router, else the provider's default."
                   renderControl={(c) => (
                     <Input
                       id={c.id}
-                      placeholder="as for Writing"
+                      placeholder="as for other texts"
                       value={stringAt(value, ['stt', 'cleanup', 'model'])}
                       onChange={(raw) => set(['stt', 'cleanup', 'model'], raw)}
                     />

@@ -662,15 +662,15 @@ pub fn extract_text(reply: &str) -> String {
     text.to_string()
 }
 
-/// Where the writing worker says which model the person chose for its texts.
-const WRITING: &str = "writing::kinds";
-const WRITING_TIMEOUT_MS: u64 = 2_000;
-const NO_WRITER: &str = "Settings, Writing may name a model, and nobody can say which now; the text \
-                         went to no other one. Start the writing worker, or choose a model for \
-                         the clean-up itself";
+/// Where llm-router says which model the person chose for all texts.
+const KINDS: &str = "router::kinds";
+const KINDS_TIMEOUT_MS: u64 = 2_000;
+const UNSAID: &str = "llm-router's settings may name a model for texts, and nobody can say which now; \
+                      the text went to no other one. Look at `writing.model` there, update \
+                      llm-router, or choose a model for the clean-up itself";
 
 /// The model that was chosen to tidy: Voice's own setting, else the one chosen
-/// for writing (Settings, Writing); empty when neither is. The one that writes
+/// for all texts in llm-router's; empty when neither is. The one that writes
 /// there without a choice does not count: nobody chose it to get dictations.
 /// An error when one may be chosen and nobody can tell which: the text goes to
 /// no other in its place.
@@ -681,27 +681,34 @@ pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<String, Strin
     }
     let asked = iii
         .call(CallRequest {
-            function_id: WRITING.into(),
+            function_id: KINDS.into(),
             payload: json!({}),
             action: None,
-            timeout_ms: Some(WRITING_TIMEOUT_MS),
+            timeout_ms: Some(KINDS_TIMEOUT_MS),
         })
         .await;
-    if let Ok(reply) = &asked {
-        let model = reply["chosen_model"].as_str().unwrap_or_default().trim();
-        return match reply["model_chosen"].as_bool() {
-            _ if !model.is_empty() => Ok(model.to_string()),
-            Some(false) => Ok(String::new()),
-            // It can't tell which, or is one that does not say whether.
-            _ => Err(NO_WRITER.into()),
-        };
+    match asked {
+        Ok(reply) => {
+            let model = reply["chosen_model"].as_str().unwrap_or_default().trim();
+            match reply["model_chosen"].as_bool() {
+                _ if !model.is_empty() => Ok(model.to_string()),
+                Some(false) => Ok(String::new()),
+                // It can't tell which, or is one that does not say whether.
+                _ => Err(UNSAID.into()),
+            }
+        }
+        // A router of before texts were its own. The `writing` worker beside it
+        // had the choice, and nobody but that one reads its settings: that it has
+        // some says that a model may be chosen there.
+        Err(e) if router::is_not_found(&e) => {
+            match crate::configuration::has_entry(iii, "writing").await? {
+                true => Err(UNSAID.into()),
+                false => Ok(String::new()),
+            }
+        }
+        // Late, or its settings can't be read: one may be chosen.
+        Err(_) => Err(UNSAID.into()),
     }
-    // It does not run, or runs into an error. Only that worker reads its
-    // settings; that it has some says that a model may be chosen there.
-    if crate::configuration::has_entry(iii, "writing").await? {
-        return Err(NO_WRITER.into());
-    }
-    Ok(String::new())
 }
 
 /// The configured model, else the default model of the first provider that
