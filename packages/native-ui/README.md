@@ -1504,7 +1504,8 @@ const send = (file: PickedFile) =>
   itself after `connection_lost`, `timeout` or `not_connected`: 1, 2 and 4 s
   later, three times in a row at most. Then it
   rejects with why, and the next `sendTo` goes on from the last piece known to
-  be there, so "Try again" is the same call. Any other error, the function's own
+  be there, so "Try again" is the same call; with another `fn` or other `args`
+  it begins again. Any other error, the function's own
   too, comes at once. It goes on when the person leaves the page. After it ended
   well, and after `drop`, it is `invalid`.
 - **A piece may come twice** (Pitfalls, below): the function looks at `$offset`
@@ -1808,8 +1809,8 @@ for it:
 - **A piece of a file may come twice.** When the engine goes away as a piece is on
   its way, nobody knows whether it arrived, and `sendTo` begins again from the
   last one it is sure of: pieces that came may all come again. The function of
-  the worker writes a piece at its `$offset`, or passes over one that begins
-  before the end of what it has, and answers the same to both. One that only
+  the worker writes a piece at its `$offset`, or passes over one that ends
+  within what it has, and answers the same to both. One that only
   adds what comes to the end makes a file that is too long. The harness does it
   too: `host.files.fail('connection_lost', { arrives: true })`.
 - **A question doesn't take the tap that is on its way.** `confirm`, `prompt`,

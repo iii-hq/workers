@@ -362,8 +362,9 @@ export interface PickedFile {
    * answered to the last one. After a moment without the engine it goes on
    * by itself, three times in a row at most (1, 2 and 4 s later); then it
    * rejects with why, and the next `sendTo` goes on from the last piece
-   * known to be there. **A piece may come twice**: the function looks at
-   * `$offset` and takes once what it has. It goes on when the person leaves
+   * known to be there, or begins again when `target` isn't the same. **A
+   * piece may come twice**: the function looks at `$offset` and takes once
+   * what it has. It goes on when the person leaves
    * the page. `invalid` once it was all sent, or dropped; `busy` while it is
    * being sent; `unreadable` when the file changed or is gone; `cancelled`
    * when it was dropped meanwhile.
@@ -790,6 +791,8 @@ function pickedFile(told: PickedFile): PickedFile {
   const { id, size } = told
   /** Where the next piece begins, as the host said last. */
   let sent = 0
+  /** What got the pieces up to there: another target has none of them. */
+  let sentTo = ''
   let sending = false
   let dropped = false
   let wake: (() => void) | undefined
@@ -798,8 +801,11 @@ function pickedFile(told: PickedFile): PickedFile {
     async sendTo<T>(target: FileTarget, opts?: SendOptions) {
       checkOwn('call', target?.fn)
       if (sending) throw new IiiError('busy', `iii.files: file ${id} is being sent`)
-      sending = true
       const to = { fn: target.fn, args: target.args ?? {} }
+      const now = JSON.stringify(to)
+      if (now !== sentTo) sent = 0
+      sentTo = now
+      sending = true
       let tries = 0
       try {
         for (;;) {

@@ -249,6 +249,15 @@ export class PersonFiles {
     this.#open.reqId = null
   }
 
+  /** The script ended: its files are forgotten, no other piece goes, and a choice that is still open is for nobody. */
+  _end() {
+    if (this.#open) this.#open.reqId = null
+    for (const file of this.#kept.values()) this.#answer(file, () => {})
+    this.#kept.clear()
+    this.#next = []
+    this.#alarms.clear()
+  }
+
   #chosen(reqId, args, files) {
     const host = this.#host
     const at = moment(host.clock, host.envState.timeZone)
