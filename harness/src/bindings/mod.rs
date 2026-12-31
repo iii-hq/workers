@@ -584,7 +584,10 @@ mod tests {
         let sent = |filters: &Value| source(Value::Null).filters(filters.clone());
         assert_eq!(source(known.clone()), sent(&known));
         let guess = json!({ "output.status": { "$eq": "paid" }, "output.key": { "$gte": "qy" } });
-        assert_eq!(source(guess), sent(&known));
+        // Only that there is something to compare.
+        let mut there = known.clone();
+        there["output.key"] = json!({ "$exists": true });
+        assert_eq!(source(guess), sent(&there));
     }
 
     /// A binding's observer captures the call metadata, where delivery reads

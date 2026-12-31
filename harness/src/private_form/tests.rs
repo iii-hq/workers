@@ -19,7 +19,15 @@ pub(crate) fn scrubbed(asked: &Value, value: Option<&str>) -> Value {
     let text = asked["value"].to_string();
     let places = text.matches(value).count();
     let clean: Value = serde_json::from_str(&text.replace(value, "[private]")).unwrap();
-    json!({ "value": clean, "cut": places, "secrets": places, "many": false, "any": true })
+    // A number among numbers as long as it is.
+    let number = |word: &&str| word.len() == value.len() && word.parse::<u64>().is_ok();
+    let alike: BTreeSet<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(number)
+        .collect();
+    let list = number(&value) && alike.len() >= 10;
+    json!({ "value": clean, "cut": places, "secrets": places, "many": list && places > 0,
+        "list": list, "any": true })
 }
 
 fn form(state: &str) -> Form {
@@ -295,6 +303,167 @@ async fn an_answer_nobody_checked_is_held_back_only_where_a_form_was_filled() {
     }
 }
 
+/// Somebody's value is stored. While `secrets` is away the conversations
+/// without a form go on, or its update would stop every agent; while it is
+/// there and checks nothing, they do not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_without_a_form_goes_on_only_while_secrets_is_away() {
+    use crate::side_chat::tests::{Fake, MAIN};
+    let fake = Fake::with_conversation().await;
+    scrub::filled(&fake.deps, "s_other");
+    let event = json!({ "key": KEY });
+    for (fails, held) in [
+        ("function_not_found", None),
+        ("VAULT_ERROR", Some(Held::Unchecked)),
+    ] {
+        fake.data.lock().unwrap().scrub_fails = Some(fails);
+        for reader in [Reader::agent(MAIN), Reader::widgets(MAIN)] {
+            let read = clean_value(&fake.deps, reader, event.clone()).await;
+            assert_eq!(read.err(), held, "{fails}");
+        }
+    }
+}
+
+/// A list with the value in it is held back, and the same list without it goes
+/// through: that is an answer, and fourteen of them say a number of four
+/// digits. So the first one that is held back closes the conversation to all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_the_first_list_held_back_every_list_is() {
+    use crate::side_chat::tests::{Fake, MAIN};
+    let fake = Fake::with_conversation().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.private = Some("7999");
+        for (id, parent) in [("s_child", MAIN), ("s_grandchild", "s_child")] {
+            data.sessions.insert(
+                id.into(),
+                json!({ "session_id": id, "title": "Child",
+                    "metadata": { "parent_session_id": parent } }),
+            );
+        }
+    }
+    scrub::filled(&fake.deps, MAIN);
+    let half = |bit: usize| -> Value {
+        let list: Vec<String> = (1000..10_000)
+            .filter(|n| n >> bit & 1 == 1)
+            .map(|n: usize| n.to_string())
+            .collect();
+        json!(list)
+    };
+    let list =
+        |from: usize, many: usize| -> Value { json!((from..from + many).collect::<Vec<_>>()) };
+    let read = async |reader, value: Value| clean_value(&fake.deps, reader, value).await;
+    // Before the first, a table of prices is one.
+    let prices = list(2000, 40);
+    assert_eq!(
+        read(Reader::agent(MAIN), prices.clone()).await,
+        Ok(prices.clone())
+    );
+    // The half that has it is held back, and the other half is after it, for
+    // whoever reads in this conversation.
+    let readers = [
+        Reader::agent(MAIN),
+        Reader::agent("s_child"),
+        Reader::agent("s_grandchild"),
+        Reader::widgets(MAIN),
+        Reader::widgets("s_child"),
+    ];
+    let mut without = 0;
+    for bit in 0..14 {
+        without += usize::from(7999 >> bit & 1 == 0);
+        for reader in readers {
+            let answer = read(reader, half(bit)).await;
+            assert_eq!(answer, Err(Held::Guesses), "bit {bit}, {reader:?}");
+        }
+    }
+    assert!(without > 0, "some halves are without it");
+    assert_eq!(
+        read(Reader::agent(MAIN), prices.clone()).await,
+        Err(Held::Guesses)
+    );
+    // Nine at a time still go through, with what is private cut out.
+    let few = list(3000, 9);
+    assert_eq!(read(Reader::agent(MAIN), few.clone()).await, Ok(few));
+    // Another conversation has learned nothing yet.
+    assert_eq!(
+        read(Reader::agent("s_other"), prices.clone()).await,
+        Ok(prices.clone())
+    );
+    // The person was told once, in the conversation they are in.
+    let told = || -> Vec<Value> {
+        let notices = fake.calls_to("session::append");
+        notices
+            .into_iter()
+            .filter(|row| row.to_string().contains("private_value_among_many"))
+            .collect()
+    };
+    for _ in 0..50 {
+        if !told().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(told().len(), 1, "{:?}", told());
+
+    // Neither a restart nor another form opens it again, and nobody is told
+    // a second time.
+    fake.deps
+        .private_forms
+        .with(|inner| *inner = Inner::default());
+    assert_eq!(
+        read(Reader::agent("s_child"), prices.clone()).await,
+        Err(Held::Guesses)
+    );
+    scrub::filled(&fake.deps, MAIN);
+    assert_eq!(read(Reader::agent(MAIN), half(5)).await, Err(Held::Guesses));
+    assert_eq!(told().len(), 1);
+    // No agent takes that back: the scope is this harness's own.
+    assert!(crate::state::is_binding_scope(LISTS_SCOPE));
+    // It goes with the conversation.
+    let kept = |fake: &Fake| !fake.data.lock().unwrap().get(LISTS_SCOPE, MAIN).is_null();
+    assert!(kept(&fake));
+    forget(&fake.deps, MAIN).await;
+    assert!(!kept(&fake));
+}
+
+/// Whether a conversation is closed to lists cannot be read: then it is.
+#[tokio::test]
+async fn a_list_is_held_back_while_nobody_can_say_whether_one_was() {
+    let list = json!({ "value": ["1000", "1001"], "cut": 0, "secrets": 0, "many": false,
+        "list": true, "any": true });
+    let (deps, _) = deps(Some(Ok(list))).await;
+    let read = clean_value(&deps, Reader::agent("s1"), json!(["1000", "1001"])).await;
+    assert_eq!(read, Err(Held::Guesses));
+}
+
+/// One too long to be checked in time is held back in any conversation, while
+/// something is stored. The others are checked as before, at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_too_long_to_be_checked_is_held_back() {
+    use crate::side_chat::tests::Fake;
+    let fake = Fake::with_conversation().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.private = Some(KEY);
+        data.scrubs_up_to = Some(10_000);
+    }
+    let long = json!({ "log": "%2541".repeat(4_000), "key": KEY });
+    let reader = Reader::agent("s_other");
+    let read = clean_value(&fake.deps, reader, long.clone()).await;
+    assert_eq!(read, Err(Held::Late));
+    let started = std::time::Instant::now();
+    let read = clean_value(&fake.deps, reader, json!({ "key": KEY })).await;
+    assert_eq!(read, Ok(json!({ "key": "[private]" })));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    // With nothing stored there is nothing to hold back.
+    fake.data.lock().unwrap().private = None;
+    fake.deps
+        .private_forms
+        .with(|inner| *inner = Inner::default());
+    let read = clean_value(&fake.deps, reader, long.clone()).await;
+    assert_eq!(read, Ok(long));
+}
+
 /// Every kind of write a conversation has, with the value in it: only the
 /// words of the model and of the person keep it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -356,7 +525,11 @@ async fn nothing_a_worker_says_is_written_with_the_value() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_sent_by_a_worker_is_cut_and_a_persons_is_not() {
     use crate::side_chat::tests::{Fake, MAIN};
-    for (key, cut) in [(None, true), (Some("typed-1"), false)] {
+    for (key, from, cut) in [
+        (None, "iii-desktop-1", true),
+        (Some("typed-1"), "iii-desktop-1", false),
+        (Some("charge-71"), "payments", true),
+    ] {
         let fake = Fake::with_conversation().await;
         fake.data.lock().unwrap().private = Some(KEY);
         let mut turn = crate::side_chat::tests::main_record();
@@ -366,7 +539,21 @@ async fn a_message_sent_by_a_worker_is_cut_and_a_persons_is_not() {
             "session_id": MAIN, "message": format!("use {KEY}"), "idempotency_key": key,
         }))
         .unwrap();
-        let sent = crate::functions::send::handle(&fake.deps, request).await;
+        let caller = iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller: Some(iii_sdk::protocol::Caller {
+                worker_name: Some(from.into()),
+                ..Default::default()
+            }),
+            activation: None,
+            observe_depth: 0,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        };
+        let sending = Box::pin(crate::functions::send::handle(&fake.deps, request));
+        let sent = iii_sdk::scope(caller, sending).await;
         let data = fake.data.lock().unwrap();
         let kept: Vec<String> = data
             .calls
@@ -525,5 +712,6 @@ async fn a_secrets_that_does_not_answer_is_not_waited_for_each_time() {
     for _ in 0..4 {
         assert!(clean(&deps, Reader::agent("s1"), answer()).await.is_error);
     }
-    assert_eq!(sent.lock().unwrap().len(), 2, "asked, and once more");
+    let asked = sent.lock().unwrap().len();
+    assert_eq!(asked, 3, "asked, once more, and whether it is there");
 }

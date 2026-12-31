@@ -37,6 +37,11 @@ pub(crate) struct Data {
     pub(crate) shell: Option<Vec<Value>>,
     /// What `secrets` keeps.
     pub(crate) private: Option<&'static str>,
+    /// The error `secrets` answers with instead.
+    pub(crate) scrub_fails: Option<&'static str>,
+    /// The longest call `secrets` gets to the end of in time, when there is
+    /// one it does not.
+    pub(crate) scrubs_up_to: Option<usize>,
 }
 
 impl Data {
@@ -286,7 +291,10 @@ impl Data {
                     }
                 }
             }
-            "secrets::form::scrub" => crate::private_form::tests::scrubbed(p, self.private),
+            "secrets::form::scrub" => match self.scrub_fails {
+                Some(code) => return Err((code.into(), "it does not check".into())),
+                None => crate::private_form::tests::scrubbed(p, self.private),
+            },
             // Two workers whose errors quote what they were given.
             "payments::fails" => {
                 let said = format!(
@@ -486,7 +494,14 @@ impl Fake {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
-                    let silent = shared.lock().unwrap().silent.contains(function);
+                    let silent = {
+                        let data = shared.lock().unwrap();
+                        let long = data.scrubs_up_to.is_some_and(|most| {
+                            function == "secrets::form::scrub"
+                                && request["data"].to_string().len() > most
+                        });
+                        long || data.silent.contains(function)
+                    };
                     if request["invocation_id"].is_null() || silent {
                         continue;
                     }

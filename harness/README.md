@@ -1319,24 +1319,35 @@ errors, observed events and what a validator or a condition says are cleaned
 where they come in, and everything passes the same knife once more at the two
 places that lead into a conversation: `clients::session`, which writes it, and
 the hooks' answers. Only two things pass it as they are: what the model itself
-wrote, and what a person sent from an app or said aloud. In a conversation
-where a form was filled (and in its sub-agents) an answer that `secrets` could
-not check is held back, with `private_value_check_failed`; anywhere else it
-goes on. A value cut in pieces
-or rewritten is not recognised, and neither is one that a hook puts in a
-call's `arguments`.
+wrote, and what a person sent from an app or said aloud. A person is known by
+what they write with, which the engine names: the iii apps, the ADE,
+`harness-tui`, `slack`, `telegram-bot`, `voice` and Claude Code. A message of
+any other worker is cut, whatever it says of itself. An answer that `secrets`
+could not check is held back, with `private_value_check_failed`, or
+`private_value_check_late` when it was too long to be checked in ten seconds.
+While `secrets` is not there at all, as when it is updated, only the
+conversations where a form was filled (and their sub-agents) hold answers back.
+A value cut in pieces or rewritten is not recognised, and neither is one that a
+hook puts in a call's `arguments`.
 
 What is cut is missing, and that answers whoever guesses. So an answer in
 which a value stood among many like it is held back whole
-(`private_value_among_many`). A conversation and its sub-agents read five
+(`private_value_among_many`). That is an answer as well: after the first one,
+every list shaped like a stored key or password is held back in that
+conversation, in its sub-agents and in its widgets, with a value in it or
+without, also after a restart and after another form. Only a new conversation
+starts without it. The README of `secrets` says what is left to a patient agent.
+A conversation and its sub-agents read five
 different answers with a key or a password cut out of them, and from then on
 every such answer is held back (`private_value_repeated`); the same words
 again count once. The widgets of a conversation count apart from its agent,
-all of them together. The person is told in the conversation. A new form starts the
-count again, and so does a restart. An observer's `filters` and
+all of them together. The person is told in the conversation. A new form starts
+this count again, and so does a restart. An observer's `filters` and
 `conditions` read the call without the values too: the engine is only given
 the plain equalities and `$exists` of a filter, to spare calls, and the
-harness compares the whole filter with the cleaned call.
+harness compares the whole filter with the cleaned call. An event that is held
+back answers no filter: one that does not match is not delivered, held or not,
+and one that nobody could check is tried again for a minute and then dropped.
 
 While a private value is stored, a worker's error is not in this worker's log,
 and the calls that carry workers' words (`harness::observer::deliver`,
