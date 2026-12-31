@@ -17,6 +17,12 @@ import {
   type Selection,
   type Transaction,
 } from '@tiptap/pm/state'
+import {
+  AddMarkStep,
+  RemoveMarkStep,
+  ReplaceAroundStep,
+  ReplaceStep,
+} from '@tiptap/pm/transform'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import {
   collapseRevealed,
@@ -55,13 +61,31 @@ const replayPlugin = new Plugin({
   },
 })
 
+function addsMark(tr: Transaction, type: MarkType): boolean {
+  return tr.steps.some((step) => {
+    if (step instanceof AddMarkStep) return step.mark.type === type
+    if (step instanceof RemoveMarkStep) return false
+    if (!(step instanceof ReplaceStep || step instanceof ReplaceAroundStep))
+      return true
+    let found = false
+    step.slice.content.descendants((node) => {
+      found ||= type.isInSet(node.marks) !== undefined
+      return !found
+    })
+    return found
+  })
+}
+
 function previewDecorations(
   doc: ProseMirrorNode,
   type: MarkType,
   hidden: Selection | null,
-): DecorationSet {
+): Pick<MarkdownSourceState, 'decorations' | 'hasSource'> {
+  const regions = sourceRegions(doc, type)
+  if (regions.length === 0)
+    return { decorations: DecorationSet.empty, hasSource: false }
   const decorations: Decoration[] = []
-  for (const region of sourceRegions(doc, type)) {
+  for (const region of regions) {
     const hide = hidden !== null && !touches(hidden, region)
     const { text, units } = regionUnits(doc, region)
     const codeTicks = new Set<number>()
@@ -108,11 +132,16 @@ function previewDecorations(
       },
     )
   }
-  return DecorationSet.create(doc, decorations)
+  return {
+    decorations: DecorationSet.create(doc, decorations),
+    hasSource: true,
+  }
 }
 
 type MarkdownSourceState = {
   decorations: DecorationSet
+  /** Whether any text has the source mark, so edits without it skip walking the document. */
+  hasSource: boolean
   /** From an undo or redo until the next recorded edit; see `normalizeDetached`. */
   detached: boolean
   /** Source `normalizeDetached` revealed, which the history knows as styled text. */
@@ -159,7 +188,7 @@ function markdownSourcePlugin(type: MarkType): Plugin<MarkdownSourceState> {
     },
     state: {
       init: (_, state) => ({
-        decorations: previewDecorations(state.doc, type, null),
+        ...previewDecorations(state.doc, type, null),
         detached: false,
         revealed: [],
       }),
@@ -178,17 +207,18 @@ function markdownSourcePlugin(type: MarkType): Plugin<MarkdownSourceState> {
                 ? old.revealed.map((range) => mapRange(tr.mapping, range))
                 : old.revealed))
         const redraw =
-          tr.docChanged ||
-          detached !== old.detached ||
-          (detached && tr.selectionSet && !mouseSelecting)
+          (old.hasSource || addsMark(tr, type)) &&
+          (tr.docChanged ||
+            detached !== old.detached ||
+            (detached && tr.selectionSet && !mouseSelecting))
         return {
-          decorations: redraw
+          ...(redraw
             ? previewDecorations(
                 state.doc,
                 type,
                 detached ? state.selection : null,
               )
-            : old.decorations,
+            : old),
           detached,
           revealed,
         }
@@ -231,6 +261,7 @@ function markdownSourcePlugin(type: MarkType): Plugin<MarkdownSourceState> {
         transactions.some(
           (item) => item.docChanged && !isPasteTransaction(item),
         ),
+        source?.hasSource ?? true,
       )
       // With nothing to undo, a recorded rewrite would only add a no-op undo.
       if (tr && undoDepth(state) === 0) tr.setMeta('addToHistory', false)

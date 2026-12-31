@@ -34,6 +34,8 @@ export interface ApprovalState {
 
 interface Chat {
   state: ApprovalState
+  /** What the gate last answered, whatever is shown since. */
+  held: ApprovalSettings
   /** Done once everything asked so far is, also what failed. */
   queue: Promise<void>
   /** How much of it is still to come, and the number of the last. */
@@ -59,6 +61,7 @@ function chatOf(sessionId: string): Chat {
   if (!chat) {
     chat = {
       state: UNREAD,
+      held: UNREAD.settings,
       queue: Promise.resolve(),
       out: 0,
       last: 0,
@@ -96,6 +99,7 @@ function enqueue(
   const run = chat.queue.then(work).then(
     (settings) => {
       chat.out--
+      chat.held = settings
       if (chat.last === mine) show(chat, { settings, status: 'known' })
     },
     (err) => {
@@ -211,7 +215,15 @@ export async function changeAllowlist(
     await enqueue(sessionId, change)
   } catch (err) {
     console.error('[approval-mode] the allowlist was not changed', err)
-    if (chat.last === mine) void readApprovalMode(sessionId).catch(() => {})
+    if (chat.last === mine) {
+      // Not only after the read: the gate may be away for that as well. The
+      // mode stays as it is shown: a message may be waiting for it.
+      const { always_allow, approved_always } = chat.held
+      show(chat, {
+        settings: { ...chat.state.settings, always_allow, approved_always },
+      })
+      void readApprovalMode(sessionId).catch(() => {})
+    }
     throw err
   }
 }

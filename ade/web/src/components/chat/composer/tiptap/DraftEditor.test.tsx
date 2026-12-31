@@ -1,11 +1,18 @@
 // @vitest-environment jsdom
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+// Changed for ADE.
+
 import { Slice } from '@tiptap/pm/model'
 import { act, createRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { buildDocJson } from '@/lib/composer-editor/from-markdown'
+import { flatToPm, markdownToFlat } from '@/lib/composer-editor/offsets'
+import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
 import type { Attachment } from '@/types/chat'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
+import { markdownSelection } from './draft'
 
 const file = (id: string): Attachment => ({
   id,
@@ -497,6 +504,178 @@ const paste = (text: string) =>
     view.someProp('handlePaste', (f) => f(view, event, Slice.empty, false))
   })
 
+// Prevents: code pasted into a list or a quote read as its next lines. `|` is
+// the caret, before and after.
+it.each([
+  ['1. a| b\n2. c', '1. a\n```ts\nx\n```\n| b\n\n2. c'],
+  ['1. a\n2. |b\n3. c', '1. a\n```ts\nx\n```\n2. |b\n3. c'],
+  ['- |', '- \n```ts\nx\n```\n|'],
+  ['> a|\n> b', '> a\n```ts\nx\n```\n|\n> b'],
+])(
+  'ends the list or quote in %j with a pasted code block',
+  async (marked, expected) => {
+    const value = marked.replace('|', '')
+    const handle = await open(value)
+    const editor = handle.editor()!
+    const map = () => serializeEditorDoc(editor.state.doc)
+    const at = flatToPm(map(), markdownToFlat(map(), marked.indexOf('|')))
+    await act(async () => editor.commands.setTextSelection(at))
+    await paste('```ts\nx\n```')
+    const caret = markdownSelection(editor.state).start
+    const text = map().value
+    expect(`${text.slice(0, caret)}|${text.slice(caret)}`).toBe(expected)
+    await act(async () => editor.commands.undo())
+    expect(map().value).toBe(value)
+  },
+)
+
+// Prevents: a paste over a whole list that throws and brings nothing.
+it.each(['---\n- a\n- b', '- a\n- b', '- a\n- b\n```\nxx\n```'])(
+  'puts a pasted code block over all of the list in %j',
+  async (value) => {
+    const handle = await open(value)
+    const editor = handle.editor()!
+    let from = -1
+    let to = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (node.text === 'a') from = pos
+      if (node.text === 'b') to = pos + 1
+    })
+    await act(async () => editor.commands.setTextSelection({ from, to }))
+    await paste('```ts\ny\n```')
+    expect(handle.read().text).toContain('```ts\ny\n```')
+    expect(handle.read().text).not.toMatch(/^- [ab]/m)
+    await type('z')
+    expect(handle.read().text).toMatch(/```ts\ny\n```\nz/)
+  },
+)
+
+// Prevents: Tab that leaves the box with a list and code selected.
+it('nests the selected items with Tab, and leaves code between them alone', async () => {
+  const handle = await open('- a\n```yaml\nsteps:\n  - b\n```\n- c')
+  const editor = handle.editor()!
+  await act(async () => editor.commands.selectAll())
+  await press('Tab')
+  expect(saved()).toBe('  - a\n```yaml\nsteps:\n  - b\n```\n  - c')
+})
+
+// Prevents: a line that is cut and pasted back joined to the next one.
+it('copies a line with its break, but without the next marker', async () => {
+  const handle = await open('- one\n- two')
+  const editor = handle.editor()!
+  await act(async () => editor.commands.setTextSelection({ from: 3, to: 10 }))
+  const setData = vi.fn()
+  await act(async () => {
+    const event = new Event('copy', { cancelable: true }) as ClipboardEvent
+    Object.assign(event, { clipboardData: { setData, files: [] } })
+    editor.view.someProp('handleDOMEvents', (events) =>
+      events.copy?.(editor.view, event),
+    )
+  })
+  expect(setData).toHaveBeenCalledWith('text/plain', '- one\n')
+})
+
+// A drag leaves the code styled; a caret in it shows its backticks, which
+// count one place each.
+it.each([
+  ['at the caret', 9, 9, 'run `fooone #file(a.ts) bar` out'],
+  ['over a keyboard selection', 6, 9, 'run `one #file(a.ts) bar` out'],
+  ['over a mouse selection', 5, 8, 'run `one #file(a.ts) bar` out'],
+])('keeps a paste %s in inline code', async (place, from, to, expected) => {
+  const value = 'run `foo bar` out'
+  const handle = await open(value)
+  const editor = handle.editor()!
+  await act(async () => {
+    if (place.includes('mouse')) {
+      // Outside its box, so ProseMirror sets no caret: only the button is held.
+      editor.view.dom.dispatchEvent(
+        new MouseEvent('mousedown', { clientX: 99, clientY: 99 }),
+      )
+    } else {
+      editor.commands.setTextSelection(7)
+    }
+    editor.commands.setTextSelection({ from, to })
+  })
+  await paste('one\n#file(a.ts)')
+  await act(async () => {
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+  })
+  expect(handle.read().text).toBe(expected)
+  expect(host.querySelector('[data-file-path]')).toBeNull()
+  await act(async () => editor.commands.undo())
+  expect(handle.read().text).toBe(value)
+})
+
+it('puts the file of a prompt pasted into inline code behind its words', async () => {
+  const handle = await open('run `foo bar` out')
+  const editor = handle.editor()!
+  await act(async () => editor.commands.setTextSelection(7))
+  await act(async () => editor.commands.setTextSelection(9))
+  await act(async () => handle.insertText('one\ntwo', [{ id: 'a', offset: 3 }]))
+  await act(async () => editor.commands.setTextSelection(1))
+  expect(handle.read()).toEqual({
+    text: 'run `fooone two  bar` out',
+    chips: [{ id: 'a', offset: 'run `fooone two'.length }],
+  })
+})
+
+it('pastes lines behind the code that ends a loaded draft as lines', async () => {
+  const handle = await open()
+  await act(async () => handle.load('run `npm test`'))
+  await paste(' one\ntwo')
+  expect(saved()).toBe('run `npm test` one\ntwo')
+})
+
+it.each([
+  [
+    'its word is done',
+    () => {
+      const { dom } = ref.current!.editor()!.view
+      dom.dispatchEvent(new CompositionEvent('compositionend'))
+    },
+  ],
+  ['another draft is opened', () => ref.current!.load('other')],
+  ['the editor goes away', () => root.render(null)],
+])('waits for an input method until %s', async (_until, end) => {
+  const handle = await open('hello')
+  const { signal } = new AbortController()
+  expect(handle.waitForComposition(signal)).toBeUndefined()
+  const { dom } = handle.editor()!.view
+  dom.dispatchEvent(new CompositionEvent('compositionstart'))
+  const done = vi.fn()
+  // Two pictures can wait at once.
+  void handle.waitForComposition(signal)?.then(done)
+  void handle.waitForComposition(signal)?.then(done)
+  await act(async () => {})
+  expect(done).not.toHaveBeenCalled()
+  await act(async () => end())
+  expect(done).toHaveBeenCalledTimes(2)
+})
+
+it('waits for an input method no longer than it is told to', async () => {
+  const handle = await open('hello')
+  const { dom } = handle.editor()!.view
+  dom.dispatchEvent(new CompositionEvent('compositionstart'))
+  const limit = new AbortController()
+  const wait = handle.waitForComposition(limit.signal)
+  limit.abort()
+  await expect(wait).resolves.toBeUndefined()
+  expect(handle.waitForComposition(limit.signal)).toBeUndefined()
+})
+
+it.each([
+  ['a file', (h: DraftEditorHandle) => h.insertChips(['a'], 'caret'), '---\n '],
+  ['words', (h: DraftEditorHandle) => h.append('it', true), '---\nit '],
+  ['a quote', (h: DraftEditorHandle) => h.append('> it', false), '---\n> it'],
+])('keeps a divider when %s comes below it', async (_what, add, expected) => {
+  const handle = await open('---')
+  await act(async () => add(handle))
+  expect(handle.read().text).toBe(expected)
+  expect(handle.editor()!.state.doc.firstChild!.type.name).toBe(
+    'horizontalRule',
+  )
+})
+
 it('keeps a pasted token apart from the words around it', async () => {
   await open('see')
   await paste('#file(a.ts)')
@@ -566,6 +745,49 @@ it('puts brackets and marks around a selection, also over lines', async () => {
   expect(saved()).toBe('*one\ntwo*')
   await type('(')
   expect(saved()).toBe('*(one\ntwo)*')
+})
+
+it.each([
+  ['word', '(', '(word)'],
+  ['word', '`', '`word`'],
+  ['see **bold**', '(', '(see **bold**)'],
+  ['one\ntwo', '"', '"one\ntwo"'],
+  ['- one\n  two', '(', '- (one\n  two)'],
+  ['---\nword', '(', '---\n(word)'],
+  ['```\ncode\n```', '(', '```\n(code)\n```'],
+  ['one\n```\ncode\n```', '{', '{one\n```\ncode}\n```'],
+  ['مرحبا', '«', '«مرحبا»'],
+])(
+  'wraps all of %j in the %s typed after Select All',
+  async (text, key, end) => {
+    const handle = await open(text)
+    await act(async () => handle.editor()!.commands.selectAll())
+    await type(key)
+    expect(saved()).toBe(end)
+    await act(async () => handle.editor()!.commands.undo())
+    expect(saved()).toBe(text)
+  },
+)
+
+it('wraps after Select All when the browser reports only the text', async () => {
+  const handle = await open('word')
+  await act(async () => handle.editor()!.commands.selectAll())
+  const { view } = handle.editor()!
+  await act(async () => {
+    view.someProp('handleTextInput', (f) =>
+      f(view, 1, 5, '(', () => view.state.tr),
+    )
+  })
+  expect(saved()).toBe('(word)')
+})
+
+it('replaces a chip with what is typed after Select All, until an undo', async () => {
+  const handle = await open('see it', [{ ...file('a'), offset: 4 }])
+  await act(async () => handle.editor()!.commands.selectAll())
+  await type('(')
+  expect(onChange.mock.lastCall).toEqual(['(', []])
+  await act(async () => handle.editor()!.commands.undo())
+  expect(onChange.mock.lastCall).toEqual(['see it', ['a']])
 })
 
 it('reports nothing while the caret only steps into styled words', async () => {
@@ -850,3 +1072,148 @@ it('keeps a file before the words it stood at when an indent is tidied', async (
     chips: [{ id: 'a', offset: '- a\n  '.length }],
   })
 })
+
+// regression: #55105 pasting lines into an empty item kept only the first pasted line in the list
+it.each([
+  ['- a\n- b\n- c', '- a\n- b\n- c'],
+  ['- a\n- b\n', '- a\n- b\n- '],
+  ['- a\n- b\n\n', '- a\n- b\n- \n- '],
+  ['  + a\n    * nested\n  * b\n', '- a\n  * nested\n- b\n- '],
+  [
+    'First example line.\nSecond example line.\nThird example line.\nFourth example line.',
+    '- First example line.\n- Second example line.\n- Third example line.\n- Fourth example line.',
+  ],
+])(
+  'pastes %j into an empty list item as separate items',
+  async (pasted, items) => {
+    const handle = await open('- test\n- test\n- \n- test')
+    const editor = handle.editor()!
+    let emptyItemAt = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (
+        emptyItemAt === -1 &&
+        node.type.name === 'paragraph' &&
+        node.content.size === 0
+      ) {
+        emptyItemAt = pos + 1
+      }
+    })
+    expect(emptyItemAt).toBeGreaterThan(0)
+    await act(async () => {
+      editor.commands.setTextSelection(emptyItemAt)
+    })
+    await paste(pasted)
+    const serialized = serializeEditorDoc(editor.state.doc).value
+    expect(serialized).toBe(`- test\n- test\n${items}\n- test`)
+    const rebuilt = editor.schema.nodeFromJSON(buildDocJson(serialized))
+    expect(editor.state.doc.toString()).toBe(rebuilt.toString())
+  },
+)
+
+it.each([
+  ['* a\n* [x] b', '- a\n* [x] b', ''],
+  ['* a\n  - [x', '- a\n  * [x] b', '] b'],
+])(
+  'keeps pasted marker when normalizing %j would change item type',
+  async (pasted, items, target) => {
+    const handle = await open(`- test\n- ${target}\n- test`)
+    const editor = handle.editor()!
+    let at = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (
+        at === -1 &&
+        node.type.name === 'paragraph' &&
+        node.textContent === target
+      )
+        at = pos + 1
+    })
+    expect(at).toBeGreaterThan(0)
+    await act(async () => {
+      editor.commands.setTextSelection(at)
+    })
+    await paste(pasted)
+    const serialized = serializeEditorDoc(editor.state.doc).value
+    expect(serialized).toBe(`- test\n${items}\n- test`)
+    const rebuilt = editor.schema.nodeFromJSON(buildDocJson(serialized))
+    expect(editor.state.doc.toString()).toBe(rebuilt.toString())
+  },
+)
+
+it.each([
+  [
+    '1. a\n2. b\n   - c',
+    '8. x\n9. \n10. y\n    - z',
+    '8. x\n9. a\n10. b\n    - c\n11. y\n    - z',
+  ],
+  [
+    '1. a\n2. b\n   - c\n3. d',
+    '8. x\n9. \n10. y\n    - z',
+    '8. x\n9. a\n10. b\n    - c\n11. d\n12. y\n    - z',
+  ],
+  [
+    '  1. parent\n     - child',
+    '9. x\n10. \n11. y',
+    '9. x\n10. parent\n    - child\n11. y',
+  ],
+  [
+    '    * a\n      + a1\n  + b',
+    '- parent\n  - \n  - after',
+    '- parent\n  - a\n    + a1\n  - b\n  - after',
+  ],
+])(
+  'pastes %j into %j keeping nested items aligned',
+  async (pasted, initial, expected) => {
+    const handle = await open(initial)
+    const editor = handle.editor()!
+    let emptyItemAt = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (
+        emptyItemAt === -1 &&
+        node.type.name === 'paragraph' &&
+        node.content.size === 0
+      ) {
+        emptyItemAt = pos + 1
+      }
+    })
+    await act(async () => {
+      editor.commands.setTextSelection(emptyItemAt)
+    })
+    await paste(pasted)
+    const serialized = serializeEditorDoc(editor.state.doc).value
+    expect(serialized).toBe(expected)
+    const rebuilt = editor.schema.nodeFromJSON(buildDocJson(serialized))
+    expect(editor.state.doc.toString()).toBe(rebuilt.toString())
+  },
+)
+
+it.each([
+  ['- [x] built', 'built', '- [ ] test\n', '- [ ] test\n- [x] built'],
+  [
+    '- verbose\n- -help\n- version',
+    '-help',
+    '-',
+    '- verbose\n- --help\n- version',
+  ],
+  ['1. Intro\n2. May', 'May', '2026. ', '1. Intro\n2. 2026. May'],
+])(
+  'keeps list markers when pasting at the start of an item in %j',
+  async (initial, target, pasted, result) => {
+    const handle = await open(initial)
+    const editor = handle.editor()!
+    let at = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (
+        at === -1 &&
+        node.type.name === 'paragraph' &&
+        node.textContent === target
+      )
+        at = pos + 1
+    })
+    expect(at).toBeGreaterThan(0)
+    await act(async () => {
+      editor.commands.setTextSelection(at)
+    })
+    await paste(pasted)
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(result)
+  },
+)

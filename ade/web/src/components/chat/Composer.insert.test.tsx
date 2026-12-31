@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
+import { $getSelection, type LexicalEditor } from 'lexical'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
 import type { Attachment } from '@/types/chat'
 import { Composer } from './Composer'
 
-/** Text another page puts into a draft that holds only a file. */
+/** Text another page puts into a draft. */
 
 const plan: Attachment = {
   id: 'a1',
@@ -25,6 +26,8 @@ beforeEach(() => {
   for (const spy of [onSubmit, onAttachmentsChange, onTextChange]) {
     spy.mockReset()
   }
+  // jsdom has no layout, and an editor with the focus asks where its caret is.
+  Object.assign(Range.prototype, { getBoundingClientRect: () => new DOMRect() })
   root = createRoot(document.body.appendChild(document.createElement('div')))
 })
 
@@ -127,6 +130,97 @@ it('a waiting answer goes out as it was given', async () => {
   await insert('* a\n1. b\n1. c', { submit: true })
   await render()
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith(answer('* a\n1. b\n1. c'))
+})
+
+/** What a terminal page hands over: the line above, the output in a fence. */
+const fromTerminal = (output: string, fence = '```') =>
+  `From the terminal "dev":\n\n${fence}\n${output}\n${fence}\n`
+const SHORT = fromTerminal('$ make\nerror: no rule')
+const TRICKY = fromTerminal(
+  [
+    '$ cat notes.md',
+    '# Build',
+    '* clean',
+    '1. make',
+    '    indented',
+    '\ttabbed',
+    '```',
+    '… 1,200 more lines',
+  ].join('\n'),
+  '````',
+)
+
+const field = () =>
+  document.querySelector('[contenteditable="true"]') as HTMLElement & {
+    __lexicalEditor: LexicalEditor
+  }
+const draft = (): string => onTextChange.mock.lastCall?.[0]
+const press = (key: string, init: KeyboardEventInit = {}) =>
+  act(async () => {
+    field().dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      }),
+    )
+    await later()
+  })
+/** Where the insert left the caret. */
+const typeOn = (text: string) =>
+  act(async () => {
+    field().__lexicalEditor.update(() => $getSelection()?.insertText(text))
+    await later()
+  })
+
+describe.each([
+  ['short', SHORT],
+  ['tricky', TRICKY],
+])('%s output from a terminal', (_name, output) => {
+  it.each([
+    ['', ''],
+    ['mine', 'mine\n'],
+    ['- one', '- one\n\n'],
+  ])(
+    'goes below the draft %j and is sent as it is',
+    async (initialText, above) => {
+      await render({ initialText })
+      await insert(output)
+      expect(draft()).toBe(above + output)
+      expect(onSubmit).not.toHaveBeenCalled()
+      await press('Enter', { code: 'Enter', keyCode: 13 })
+      // A message has no line breaks around it.
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+        answer((above + output).trimEnd()),
+      )
+    },
+  )
+
+  it('is typed on below', async () => {
+    await render()
+    await insert(output)
+    await typeOn('next')
+    expect(draft()).toBe(`${output}next`)
+  })
+
+  it('goes again with one undo and leaves the draft', async () => {
+    await render({ initialText: 'mine' })
+    await insert(output)
+    expect(draft()).toContain(output)
+    await press('z', { ctrlKey: true })
+    expect(draft()).toBe('mine')
+  })
+})
+
+it('puts a second output from a terminal below the first', async () => {
+  await render()
+  await insert(SHORT)
+  await insert(TRICKY)
+  expect(draft().slice(0, SHORT.length)).toBe(SHORT)
+  // The classic box leaves a blank line between them.
+  expect(draft().slice(SHORT.length).trimStart()).toBe(TRICKY)
+  expect(onSubmit).not.toHaveBeenCalled()
 })
 
 it('tells two files of one name apart, and takes the name they are kept under', async () => {

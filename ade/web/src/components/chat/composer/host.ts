@@ -146,6 +146,11 @@ export interface ComposerCommandsHost {
   functions?: FunctionEntry[]
   /** Where worker mention searches (`@kanban:…`) are asked from. */
   mentionContext?: MentionSearchContext
+  /**
+   * The title of a chat dragged in from the chat list; `undefined` for one that
+   * is not known. Absent = no chat can be dropped here.
+   */
+  chatTitle?: (id: string) => string | undefined
 }
 
 /** Files the message can name, and the folder it runs in. */
