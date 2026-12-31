@@ -362,6 +362,33 @@ pub struct Volume {
     pub used: u64,
     /// What is left for the person to fill.
     pub available: u64,
+    #[serde(default)]
+    pub level: Fullness,
+}
+
+/// Whether a volume is nearly full, by the share of what can be filled
+/// (`space:<mount>`): one rule, so that nobody who warns of it needs their own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Fullness {
+    #[default]
+    Ok,
+    /// 90 % or more.
+    Warning,
+    /// 98 % or more.
+    Critical,
+}
+
+impl Fullness {
+    pub fn of(percent: f64) -> Self {
+        if percent >= 98.0 {
+            Self::Critical
+        } else if percent >= 90.0 {
+            Self::Warning
+        } else {
+            Self::Ok
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -404,6 +431,14 @@ pub fn human_bytes(bytes: u64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_volume_is_judged_by_its_share() {
+        let levels = [0.0, 89.9, 90.0, 97.9, 98.0, 100.0].map(Fullness::of);
+        use Fullness::*;
+        assert_eq!(levels, [Ok, Ok, Warning, Warning, Critical, Critical]);
+        assert_eq!(serde_json::to_value(Warning).unwrap(), "warning");
+    }
 
     #[test]
     fn empty_takes_null_and_objects() {

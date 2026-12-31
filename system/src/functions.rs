@@ -41,8 +41,9 @@ pub const SNAPSHOT_DESCRIPTION: &str = "The machine the engine runs on, now: hos
      (bytes), every temperature sensor (°C and its limit), fans (RPM), power (W of the GPUs and \
      the CPU package), pressure (% of the time tasks stalled on CPU, memory, I/O), the battery, \
      NVMe health (wear, writes, errors, hours; or why it cannot be read), GPUs (busy %, VRAM, \
-     °C), disks (read/write B/s, busy %), volumes (bytes), physical network interfaces (rx/tx \
-     B/s) and the virtual ones by name.";
+     °C), disks (read/write B/s, busy %), volumes (bytes, and a level: ok, warning from 90 % \
+     full, critical from 98 %), physical network interfaces (rx/tx B/s) and the virtual ones by \
+     name.";
 
 pub const HISTORY_DESCRIPTION: &str = "History of the machine's series for a window: 1m (a point a \
      second, only while system::on-sample is observed), 15m (10 s), 1h (1 min) or 24h (15 min). \
@@ -54,9 +55,10 @@ pub const HISTORY_DESCRIPTION: &str = "History of the machine's series for a win
 
 pub const ON_SAMPLE_DESCRIPTION: &str = "One call per sample of the machine: { at, values: { <key>: \
      number }, volumes, interval_ms } with the keys of system::history, the volumes of \
-     system::snapshot in bytes, and the time between samples while observed. Observed, the worker samples every second and \
-     each new observer gets the current sample at once; unobserved, every 10 seconds. Takes no \
-     args. Only the system worker calls it.";
+     system::snapshot (bytes, and a level: ok, warning from 90 % full, critical from 98 %) and the \
+     time between samples while observed. Observed, the worker samples every second and each new \
+     observer gets the current sample at once; unobserved, every 10 seconds. Takes no args. Only \
+     the system worker calls it.";
 
 pub const VOLUMES_DESCRIPTION: &str = "The volumes (real filesystems, one per device, / first) as \
      options: { options: [{ value: <mount point>, label, detail: '<fs> · <used> of <size>' }] }.";

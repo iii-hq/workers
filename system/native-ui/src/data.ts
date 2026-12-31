@@ -14,9 +14,20 @@ export const WINDOWS: readonly { name: WindowName; label: string }[] = [
   { name: '24h', label: '24 h' },
 ]
 
+export interface Volume {
+  mount: string
+  fs: string
+  total: number
+  used: number
+  available: number
+  /** How full it is, judged by the worker: a warning from 90 %, critical from 98 %. */
+  level?: 'ok' | 'warning' | 'critical'
+}
+
 export interface Sample {
   at: number
   values: Record<string, number>
+  volumes?: Volume[]
 }
 
 export interface History {
@@ -50,7 +61,7 @@ export interface Snapshot {
     c: number | null
   }[]
   disks: { id: string; read_bps: number | null; write_bps: number | null; busy: number | null }[]
-  volumes: { mount: string; fs: string; total: number; used: number; available: number }[]
+  volumes: Volume[]
   net: { id: string; rx_bps: number | null; tx_bps: number | null }[]
   net_virtual: string[]
   fans?: { id: string; label: string; rpm: number | null }[]

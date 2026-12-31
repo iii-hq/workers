@@ -8,7 +8,7 @@ import type { ContextSectionProps, Host } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { ChevronDown, Cpu, HardDrive, MemoryStick } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useState } from 'react'
-import { byteSize, isNearlyFull, type MachineVolume, usedShare } from './machine-load'
+import { byteSize, type MachineVolume, usedShare } from './machine-load'
 import { useMachineLoad } from './use-machine-load'
 
 /** Adds the section where the console has the slot; `undefined` on an older console. */
@@ -37,9 +37,11 @@ export function MachineSection({
   const volumes = load?.volumes ?? []
   const [main] = volumes
   // One that is nearly full shows without being asked for.
-  const always = volumes.filter((volume) => volume === main || isNearlyFull(volume))
+  const always = volumes.filter((volume) => volume === main || volume.level !== 'ok')
   const hidden = volumes.length - always.length
-  const full = volumes.find(isNearlyFull)
+  const full =
+    volumes.find(({ level }) => level === 'critical') ??
+    volumes.find(({ level }) => level === 'warning')
   const brief = full
     ? `${volumeName(full)} · ${byteSize(full.available)} left`
     : [
@@ -49,7 +51,7 @@ export function MachineSection({
       ]
         .filter(Boolean)
         .join(' · ')
-  const tone = full ? 'alert' : undefined
+  const tone = full && (full.level === 'critical' ? 'alert' : 'warn')
   useEffect(() => {
     setSummary({ brief: brief || undefined, tone })
   }, [setSummary, brief, tone])
@@ -88,7 +90,7 @@ export function MachineSection({
             value={`${byteSize(volume.available)} left`}
             title={`${volume.mount}: ${byteSize(volume.used)} used, ${byteSize(volume.available)} left`}
             used={used}
-            full={isNearlyFull(volume)}
+            level={volume.level}
             label={`${name}, ${used}% used`}
           />
         )
@@ -123,7 +125,7 @@ function Figure({
   value,
   title,
   used,
-  full = false,
+  level = 'ok',
   label,
 }: {
   icon: ReactNode
@@ -131,11 +133,11 @@ function Figure({
   value: string
   title?: string
   used: number
-  full?: boolean
+  level?: MachineVolume['level']
   label: string
 }) {
   return (
-    <div className="sys-figure" data-full={full || undefined} title={title}>
+    <div className="sys-figure" data-level={level} title={title}>
       {icon}
       <span className="sys-name">{name}</span>
       <span className="sys-value">{value}</span>

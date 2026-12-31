@@ -55,7 +55,7 @@ function HealthView() {
       series: feed.history()?.series ?? {},
       values: feed.values(),
       temps: feed.snapshot()?.temps ?? [],
-      volumes: feed.snapshot()?.volumes ?? [],
+      volumes: feed.volumes(),
     }),
   )
   const findings = () => result().findings

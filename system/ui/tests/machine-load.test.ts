@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   byteSize,
-  isNearlyFull,
   loadOf,
   usedShare,
   withSample,
@@ -39,26 +38,27 @@ describe('machine load', () => {
       at: 1,
       values: { cpu: 90, ram: 50, 'space:/': 99.9 },
       volumes: [
-        { mount: '/', fs: 'ext4', total: 1e12, used: 899e9, available: 1e9 },
+        { mount: '/', fs: 'ext4', total: 1e12, used: 899e9, available: 1e9, level: 'critical' },
       ],
     })
     expect(next.cpu).toBe(90)
     expect(next.memory).toEqual({ used: 32e9, total: 64e9 })
-    expect(next.volumes).toEqual([{ mount: '/', used: 899e9, available: 1e9 }])
+    expect(next.volumes).toEqual([
+      { mount: '/', used: 899e9, available: 1e9, level: 'critical' },
+    ])
     expect(withSample(load, { at: 1, values: {} })).toEqual(load)
     expect(withSample(load, null)).toEqual(load)
   })
 
-  it('counts a disk as nearly full by what is left, small ones by their share', () => {
-    const volume = (used: number, available: number) => ({
-      mount: '/',
-      used,
-      available,
-    })
-    expect(isNearlyFull(volume(990e9, 10e9))).toBe(false)
-    expect(isNearlyFull(volume(996e9, 4e9))).toBe(true)
-    expect(isNearlyFull(volume(18e9, 2e9))).toBe(false)
-    expect(isNearlyFull(volume(19.5e9, 0.5e9))).toBe(true)
+  it("takes the worker's word on how full a volume is", () => {
+    const levels = ['warning', 'critical', 'ok', 'new', undefined].map(
+      (level) =>
+        loadOf({
+          cpu: {},
+          volumes: [{ mount: '/', used: 1, available: 1, level }],
+        })?.volumes[0].level,
+    )
+    expect(levels).toEqual(['warning', 'critical', 'ok', 'ok', 'ok'])
   })
 
   it('writes sizes in decimal units', () => {

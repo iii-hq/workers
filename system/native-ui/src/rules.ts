@@ -4,14 +4,15 @@
  *
  * - CPU at or above 85 % for 5 minutes: a warning (a busy CPU harms nothing).
  * - Memory at or above 90 % for a minute: a warning; 97 %, critical.
- * - A volume at or above 90 % full: a warning; 98 %, critical.
+ * - A volume the worker calls nearly full (its `level`): a warning from 90 %,
+ *   critical from 98 %. The machine's section in a chat draws the same one.
  * - A temperature within 5 °C of its sensor's limit (90 °C without one)
  *   for a minute: a warning; at the limit (100 °C without one), critical.
  *
  * A figure whose history the worker did not send is judged on its newest
  * value alone, except the CPU: a moment at 100 % is no warning.
  */
-import { latest, minutes, num, type Points, pct, type Temp, tempLimits, trailing } from './data'
+import { latest, minutes, num, type Points, pct, type Temp, tempLimits, trailing, type Volume } from './data'
 
 export type Level = 'ok' | 'warning' | 'danger'
 
@@ -34,13 +35,12 @@ export interface HealthInput {
   series: Record<string, Points>
   values: Record<string, number>
   temps: readonly Temp[]
-  volumes: readonly { mount: string; total: number; used: number }[]
+  volumes: readonly Pick<Volume, 'mount' | 'used' | 'available' | 'level'>[]
 }
 
 export const RULES = {
   cpu: { limit: 85, for_s: 300 },
   ram: { limit: 90, danger: 97, for_s: 60 },
-  space: { limit: 90, danger: 98 },
   temp: { for_s: 60 },
 } as const
 
@@ -102,11 +102,12 @@ export function checkHealth(input: HealthInput): { checks: Check[]; findings: Fi
   level = 'ok'
   let fullest: number | null = null
   for (const v of input.volumes) {
-    const share = now(`space:${v.mount}`) ?? (v.total > 0 ? (v.used / v.total) * 100 : null)
+    const room = v.used + v.available
+    const share = now(`space:${v.mount}`) ?? (room > 0 ? (v.used / room) * 100 : null)
     if (share === null) continue
     if (fullest === null || share > fullest) fullest = share
-    if (share < RULES.space.limit) continue
-    const l: Finding['level'] = share >= RULES.space.danger ? 'danger' : 'warning'
+    if (v.level !== 'warning' && v.level !== 'critical') continue
+    const l: Finding['level'] = v.level === 'critical' ? 'danger' : 'warning'
     if (l === 'danger' || level === 'ok') level = l
     findings.push({ key: `space:${v.mount}`, level: l, text: `${v.mount} ${pct(share)}% full` })
   }

@@ -9,7 +9,7 @@ import { MachineSection, registerMachineSection } from '../src/machine-section'
 const engine = {
   calls: [] as string[],
   fail: false,
-  volumes: [] as { mount: string; used: number; available: number }[],
+  volumes: [] as { mount: string; used: number; available: number; level?: string }[],
   memory: { total: 64e9, used: 48e9 },
   /** The targets that observe `system::on-sample`. */
   targets: [] as string[],
@@ -119,10 +119,18 @@ describe('Machine in the side panel', () => {
   })
 
   it('shows another disk by itself once it is nearly full, in the header too', async () => {
-    engine.volumes[1].available = 1e9
+    engine.volumes[1] = { mount: '/data', used: 1.8e12, available: 0.2e12, level: 'warning' }
     await render()
-    expect(text()).toContain('/data1.0 GB left')
+    expect(text()).toContain('/data200 GB left')
     expect(view.querySelector('button')).toBeNull()
+    expect(view.querySelectorAll('[data-level="warning"]')).toHaveLength(1)
+    expect(summary).toEqual({ brief: '/data · 200 GB left', tone: 'warn' })
+  })
+
+  it('names the disk in the header that is worst off', async () => {
+    engine.volumes[0].level = 'warning'
+    engine.volumes[1] = { mount: '/data', used: 1.999e12, available: 1e9, level: 'critical' }
+    await render()
     expect(summary).toEqual({ brief: '/data · 1.0 GB left', tone: 'alert' })
   })
 

@@ -8,6 +8,8 @@ export interface MachineVolume {
   /** Bytes. `used + available` is what can be filled, as `df` counts it. */
   used: number
   available: number
+  /** The worker's own judgement, the one its Health widget has too. */
+  level: 'ok' | 'warning' | 'critical'
 }
 
 export interface MachineLoad {
@@ -41,10 +43,17 @@ export function loadOf(snapshot: unknown): MachineLoad | null {
 
 function volumesOf(value: unknown): MachineVolume[] | null {
   if (!Array.isArray(value)) return null
-  return value.filter(isObject).flatMap(({ mount, used, available }) => {
+  return value.filter(isObject).flatMap(({ mount, used, available, level }) => {
     const [taken, left] = [number(used), number(available)]
     return typeof mount === 'string' && taken !== null && left !== null
-      ? [{ mount, used: taken, available: left }]
+      ? [
+          {
+            mount,
+            used: taken,
+            available: left,
+            level: level === 'warning' || level === 'critical' ? level : 'ok',
+          },
+        ]
       : []
   })
 }
@@ -90,12 +99,4 @@ export function byteSize(bytes: number): string {
 export function usedShare({ used, available }: MachineVolume): number {
   const room = used + available
   return room > 0 ? Math.round((used / room) * 100) : 0
-}
-
-/**
- * Work fails on a full disk, so little space stands out. Memory and
- * processors that are well used are no fault, and keep their colour.
- */
-export function isNearlyFull({ used, available }: MachineVolume): boolean {
-  return available < Math.min(5e9, (used + available) / 20)
 }

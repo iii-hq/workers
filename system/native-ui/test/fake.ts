@@ -57,8 +57,8 @@ export function snapshot(overrides: Json = {}): Json {
       { id: 'sda', read_bps: 0, write_bps: 0, busy: 0 },
     ],
     volumes: [
-      { mount: '/', fs: 'ext4', total: 2000 * GB, used: 1000 * GB, available: 900 * GB },
-      { mount: '/data', fs: 'xfs', total: 1000 * GB, used: 950 * GB, available: 50 * GB },
+      { mount: '/', fs: 'ext4', total: 2000 * GB, used: 1000 * GB, available: 900 * GB, level: 'ok' },
+      { mount: '/data', fs: 'xfs', total: 1000 * GB, used: 950 * GB, available: 50 * GB, level: 'warning' },
     ],
     net: [{ id: 'enp8s0', rx_bps: 12_400, tx_bps: 3_100 }],
     net_virtual: ['docker0'],

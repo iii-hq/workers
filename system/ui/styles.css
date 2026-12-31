@@ -32,7 +32,10 @@
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
-[data-iii-ui="system"] .sys-figure[data-full] .sys-value {
+[data-iii-ui="system"] .sys-figure[data-level="warning"] .sys-value {
+  color: var(--color-warn-strong);
+}
+[data-iii-ui="system"] .sys-figure[data-level="critical"] .sys-value {
   color: var(--color-alert-strong);
 }
 [data-iii-ui="system"] .sys-meter {
@@ -48,7 +51,10 @@
   background: var(--color-accent);
   transition: width var(--motion-duration-panel) var(--motion-ease-standard);
 }
-[data-iii-ui="system"] .sys-figure[data-full] .sys-meter > div {
+[data-iii-ui="system"] .sys-figure[data-level="warning"] .sys-meter > div {
+  background: var(--color-warn);
+}
+[data-iii-ui="system"] .sys-figure[data-level="critical"] .sys-meter > div {
   background: var(--color-alert);
 }
 [data-iii-ui="system"] .sys-more {

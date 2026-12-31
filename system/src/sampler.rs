@@ -28,7 +28,7 @@ use tokio::sync::Notify;
 
 use crate::config::Config;
 use crate::model::{
-    Battery, Cpu, Disk, Fan, Gpu, HistoryRequest, HistoryResponse, Host, MemoryNow, Net,
+    Battery, Cpu, Disk, Fan, Fullness, Gpu, HistoryRequest, HistoryResponse, Host, MemoryNow, Net,
     OptionItem, Options, Power, Pressure, SampleEvent, Snapshot, Ssd, Temp, Volume, human_bytes,
 };
 use crate::platform::Probe;
@@ -281,6 +281,8 @@ impl State {
                     total: space.total,
                     used: space.used,
                     available: space.avail,
+                    level: rounded(space.percent(), decimals("space"))
+                        .map_or(Fullness::Ok, Fullness::of),
                 })
             })
             .collect()
