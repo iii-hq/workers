@@ -25,6 +25,7 @@ const engine = vi.hoisted(() => ({
   browserLocalhost: undefined as string | undefined,
   jobs: {} as Record<string, unknown>,
   stopError: null as unknown,
+  jobError: null as unknown,
   calls: [] as [string, unknown][],
   observed: [] as { source: unknown; target: string }[],
   handlers: new Map<string, (payload: unknown) => void>(),
@@ -57,7 +58,10 @@ vi.mock('@/lib/iii-client', () => ({
           const job = engine.jobs[payload.job_id as string]
           return job
             ? Promise.resolve({ job })
-            : Promise.reject(new Error('no such job'))
+            : Promise.reject(
+                engine.jobError ??
+                  Object.assign(new Error('no such job'), { code: 'S211' }),
+              )
         }
         if (fn === 'browser::sessions::list')
           return Promise.resolve({
@@ -215,6 +219,7 @@ beforeEach(() => {
     browserLocalhost: undefined,
     jobs: {},
     stopError: null,
+    jobError: null,
     calls: [],
     observed: [],
     connection: { wsUrl: 'ws://localhost:3113/ws' },
@@ -594,6 +599,29 @@ describe('a server that ends', () => {
     await changed([server(5173, { id: 's-new', job_id: 'job-2' })])
     expect(text()).not.toContain('stopped by itself')
     expect(button('Open vite on 5173')).toBeDefined()
+  })
+
+  it('is asked about again when its record could not be read', async () => {
+    engine.servers = [inJob]
+    engine.jobError = new Error('Invocation timeout')
+    await render()
+    await changed([])
+    expect(section()).toBeNull()
+    engine.jobs['job-1'] = { status: 'finished', started_at_ms: 1 }
+    await act(() =>
+      vi.waitFor(() => expect(text()).toContain('stopped by itself'), {
+        timeout: 4_000,
+      }),
+    )
+  })
+
+  it('has no row for its end while it runs again on another of its ports', async () => {
+    engine.servers = [inJob, server(5174, { job_id: 'job-1' })]
+    engine.jobs['job-1'] = { status: 'finished', started_at_ms: 1 }
+    await render()
+    await changed([server(5174, { id: 's-new', job_id: 'job-2' })])
+    expect(button('Open vite on 5174')).toBeDefined()
+    expect(text()).not.toContain('stopped by itself')
   })
 
   it('just goes when somebody stopped it, or nobody knows', async () => {

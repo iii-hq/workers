@@ -7,12 +7,12 @@ import {
   type RunningServer,
   stopServer,
 } from '@/lib/backend/servers'
-import { sideChatOf } from '@/lib/chat-aside'
+import { SIDE_CHAT_KEY, sideChatOf } from '@/lib/chat-aside'
 import {
   getChatCapabilities,
   useKnownChatCapabilities,
 } from '@/lib/chat-capabilities'
-import { errText, isFunctionNotFound } from '@/lib/errors'
+import { errorCode, errText, isFunctionNotFound } from '@/lib/errors'
 import {
   conversationHarnessId,
   DEFAULT_HARNESS_ID,
@@ -28,6 +28,7 @@ import {
   programsOf,
   serversStillRun,
 } from '@/lib/server-rows'
+import { getSession } from '@/lib/sessions/api'
 import type { Conversation } from '@/types/chat'
 
 /** What goes on after its chat is out of sight. */
@@ -92,6 +93,46 @@ function ownHarnessOf(
 }
 
 /**
+ * Whether a session goes with `chatId`: it is that chat, or a sub-agent or side
+ * chat below it. The page's list is only the newest chats, so one that isn't in
+ * it is read.
+ */
+function goesWith(
+  chatId: string,
+  conversations: readonly Conversation[],
+): (sessionId: string) => Promise<boolean> {
+  const listed = new Map(conversations.map((chat) => [chat.id, chat]))
+  const reads = new Map<string, Promise<string | null>>()
+  const readOwner = async (id: string): Promise<string | null> => {
+    const meta = await getSession(id).catch((err) => {
+      // Deleted: its server belongs to nobody any more.
+      if (errorCode(err) === 'session/not_found') return null
+      throw err
+    })
+    const { [SIDE_CHAT_KEY]: beside, parent_session_id: above } =
+      meta?.metadata ?? {}
+    const owner = beside || above
+    return typeof owner === 'string' ? owner : null
+  }
+  const ownerOf = (id: string) => {
+    const chat = listed.get(id)
+    if (chat) return sideChatOf(chat) ?? chat.parentId
+    const read = reads.get(id) ?? readOwner(id)
+    reads.set(id, read)
+    return read
+  }
+  return async (sessionId) => {
+    const seen = new Set<string>()
+    let id: string | null | undefined = sessionId
+    while (id && id !== chatId && !seen.has(id)) {
+      seen.add(id)
+      id = await ownerOf(id)
+    }
+    return id === chatId
+  }
+}
+
+/**
  * The servers of a chat, its sub-agents and side chats. Where the IDE worker isn't there,
  * or can't read ports, there are none to speak of: the console shows none of
  * them anywhere.
@@ -101,14 +142,13 @@ async function serversOf(
   conversations: readonly Conversation[],
 ): Promise<Look> {
   if (!getChatCapabilities().servers) return { servers: [] }
-  const family = familyOf(chatId, conversations)
+  const isIts = goesWith(chatId, conversations)
   try {
     const { servers } = await listServers(false)
-    return {
-      servers: servers.filter(
-        ({ session_id }) => session_id !== undefined && family.has(session_id),
-      ),
-    }
+    const its = await Promise.all(
+      servers.map(({ session_id }) => session_id && isIts(session_id)),
+    )
+    return { servers: servers.filter((_, at) => its[at]) }
   } catch (err) {
     // It left since this page looked what the engine has.
     if (isFunctionNotFound(err)) return { servers: [] }
@@ -261,10 +301,12 @@ export function useLeftServers(conversations: readonly Conversation[]): {
     setStopToo(true)
     setDeleting(false)
     const found = serversOf(chatId, latest.current.conversations)
-    looking.current = { chat: chatId, found }
+    const mine: typeof looking.current = { chat: chatId, found }
+    looking.current = mine
     void found.then((look) => {
-      const { chat, deleting } = looking.current
-      if (chat === chatId && !deleting) setAsked(look)
+      // Not of an earlier opening of the same question.
+      if (looking.current === mine && mine.chat && !mine.deleting)
+        setAsked(look)
     })
   }, [])
 

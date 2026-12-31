@@ -13,8 +13,9 @@ import {
   SERVERS_CHANGED_FUNCTION_ID,
   type ServersAnswer,
 } from '@/lib/backend/servers'
+import { errorCode } from '@/lib/errors'
 import { subscribeObserved } from '@/lib/observe-events'
-import { lastLines, readJob } from '@/lib/shell-job'
+import { type JobRecord, lastLines, readJob } from '@/lib/shell-job'
 
 /** A server whose job ended without anybody stopping it. */
 export interface EndedServer {
@@ -105,18 +106,43 @@ export function withAnswer(
   }
 }
 
+/** The IDE worker's word for a job it doesn't have. */
+const NO_SUCH_JOB = 'S211'
+const JOB_TRIES = 3
+const JOB_RETRY_MS = 2_000
+
+/**
+ * The record of a job that is over. The list has lost it, so nothing asks again
+ * later: a read that failed is tried again while somebody looks.
+ */
+async function endedJob(jobId: string): Promise<JobRecord | null> {
+  for (let tries = JOB_TRIES; ; tries -= 1) {
+    try {
+      return await readJob(jobId)
+    } catch (err) {
+      // No record: the worker restarted, and nobody knows how it ended.
+      if (errorCode(err) === NO_SUCH_JOB || tries <= 1) return null
+    }
+    await new Promise((resolve) => setTimeout(resolve, JOB_RETRY_MS))
+    if (watchers === 0) return null
+  }
+}
+
 /** Keep it on screen when its job ended by itself. */
 async function noteEnd(
   jobId: string,
   servers: readonly RunningServer[],
 ): Promise<void> {
-  // No record: the worker restarted, and nobody knows how it ended.
-  const job = await readJob(jobId).catch(() => null)
+  const job = await endedJob(jobId)
   if (job?.status !== 'finished' && job?.status !== 'failed') return
   if (job.stopped_by) return
   const [first] = servers
   if (!first || state.ended.some((ended) => ended.jobId === jobId)) return
-  if (state.servers.some((server) => samePlace(server, first))) return
+  // It runs again, on one of its ports at least.
+  if (
+    state.servers.some((server) => servers.some((it) => samePlace(server, it)))
+  )
+    return
   set({
     ...state,
     ended: [

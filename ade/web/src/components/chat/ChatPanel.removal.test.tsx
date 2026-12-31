@@ -391,6 +391,73 @@ describe('servers a chat leaves behind', () => {
     expect(dialog()?.textContent).toContain('2 servers still run')
   })
 
+  describe('of chats that are not in the list of this page', () => {
+    /** What `session::get` answers for each. */
+    let stored: Record<string, Record<string, unknown> | Error>
+    beforeEach(() => {
+      stored = {
+        // A sub-agent of a side chat of the selected one's sub-agent.
+        far: { parent_session_id: 'side' },
+        side: { side_chat_of: 'grandchild1', parent_session_id: 'child1' },
+        stranger: { parent_session_id: 'child1' },
+        gone: Object.assign(new Error('session/not_found: gone'), {
+          code: 'session/not_found',
+        }),
+      }
+      const others = mocks.call.getMockImplementation()
+      mocks.call.mockImplementation((fn: string, payload) => {
+        if (fn !== 'session::get') return others?.(fn, payload)
+        const metadata = stored[payload.session_id]
+        return metadata instanceof Error
+          ? Promise.reject(metadata)
+          : Promise.resolve({ meta: { metadata } })
+      })
+    })
+
+    it('names their servers all the same, and no others', async () => {
+      servers = [
+        server(5173, 'far'),
+        server(5174, 'stranger'),
+        server(5175, 'gone'),
+      ]
+      await click('Request removal')
+      expect(dialog()?.textContent).toContain('1 server still runs')
+      expect(dialog()?.textContent).toContain('vite on 5173')
+      await act(async () => dialog()?.querySelector('input')?.click())
+      await click('Stop and delete')
+      expect(kept()).toBe(true)
+      expect(stopped()).toEqual([])
+    })
+
+    it('ends nothing when one of them could not be read', async () => {
+      stored.far = new Error('Invocation timeout')
+      servers = [server(5173, 'far')]
+      await click('Request removal')
+      expect(dialog()?.textContent).toContain('could not be checked')
+      await click('Stop and delete')
+      expect(kept()).toBe(true)
+    })
+  })
+
+  it('takes no answer that was meant for an earlier opening', async () => {
+    let first = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          first = () => resolve({ servers: [], supported: true, read_at_ms: 1 })
+        }),
+    )
+    await click('Request removal')
+    await click('Cancel')
+    await click('Request removal')
+    await act(async () => dialog()?.querySelector('input')?.click())
+    await act(async () => first())
+    expect(dialog()?.textContent).toContain('1 server still runs')
+    await click('Stop and delete')
+    expect(kept()).toBe(true)
+    expect(stopped()).toEqual([])
+  })
+
   it('says so when they were read only after the chat was deleted', async () => {
     let answer = () => {}
     mocks.call.mockImplementationOnce(

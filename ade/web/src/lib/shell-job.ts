@@ -26,14 +26,17 @@ export async function readJob(jobId: string): Promise<JobRecord> {
 
 /** The last lines of a terminal's output, a progress line as it ended up. */
 export function lastLines(output: string): string {
-  return output
-    .replace(/\r+\n/g, '\n')
-    .split('\n')
-    .map((line) => line.slice(line.lastIndexOf('\r') + 1))
-    .join('\n')
-    .trimEnd()
-    .split('\n')
-    .slice(-OUTPUT_LINES)
-    .join('\n')
-    .slice(-OUTPUT_CHARS)
+  return (
+    output
+      // At a line's end it erased nothing yet.
+      .replace(/\r+$/gm, '')
+      .split('\n')
+      .map((line) => line.slice(line.lastIndexOf('\r') + 1))
+      .join('\n')
+      .trimEnd()
+      .split('\n')
+      .slice(-OUTPUT_LINES)
+      .join('\n')
+      .slice(-OUTPUT_CHARS)
+  )
 }
