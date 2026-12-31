@@ -14,6 +14,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::cache::{AgentCache, ProbeStatus};
+use crate::checked::Checked;
 use crate::config::AgentEntry;
 use crate::elicitation;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
@@ -121,6 +122,10 @@ async fn run(
     cwd: &Path,
     cache: &mut AgentCache,
 ) -> (ProbeStatus, Option<String>) {
+    let checked = match Checked::of(entry).await {
+        Ok(checked) => checked,
+        Err(e) => return (ProbeStatus::Failed, Some(e)),
+    };
     let spec = SpawnSpec {
         command: &entry.command,
         args: &entry.args,
@@ -131,6 +136,7 @@ async fn run(
         path: agent_path,
         cwd,
         also: &[],
+        checked: &checked,
     };
     // The probe always offers what the entry wants: it is how a refusal clears.
     let mut offer = wire::offer(entry.protocol, false);
@@ -380,6 +386,7 @@ mod tests {
             cwd: None,
             disabled: false,
             builtin: false,
+            installed: None,
             protocol: 1,
         };
         let path = std::env::var("PATH").ok();

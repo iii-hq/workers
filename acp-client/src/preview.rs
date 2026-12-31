@@ -104,6 +104,7 @@ impl Manager {
             .harness
             .strip_prefix(HARNESS_PREFIX)
             .ok_or_else(no_agent)?;
+        let _using = self.installs.using(key).await;
         let entry = self.entry(key).await.ok_or_else(no_agent)?;
         let name = &entry.name;
         let failed = |message: String| Ok(PreviewResponse::Failed { message });

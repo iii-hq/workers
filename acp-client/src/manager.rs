@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
 use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
-use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
+use crate::config::{AgentEntry, AutoAllow, Issue, Origin, RawConfig, Settings, parse};
 use crate::describe;
 use crate::functions::agent_functions;
 use crate::host::{Host, state_get, state_set};
@@ -25,6 +25,9 @@ use crate::options::Records;
 use crate::probe::{ProbeTimings, probe};
 use crate::process::find_on_agent_path;
 use crate::reconcile::Registry;
+use crate::registry::install::Installs;
+use crate::registry::record::Record;
+use crate::registry::shelf::{Place, Shelf};
 use crate::runtime::{RunTimings, Runs};
 use crate::sign_in::{SignInTimings, SignIns};
 
@@ -90,6 +93,8 @@ pub struct ManagerOptions {
     /// for the agent (`iii/acp/uploads`); `None` is the worker's user's.
     pub uploads_cache: Option<PathBuf>,
     pub sign_in: SignInTimings,
+    /// Where agents a person installs come from and go to.
+    pub registry: Place,
     /// Where Codex keeps the person's own command rules (`rules.rs`). The
     /// default names no folder, so a test never reads the person's.
     pub codex: crate::rules::Folders,
@@ -171,6 +176,11 @@ pub struct Manager {
     /// Set first by `shutdown`: no apply, probe or timer runs after it.
     closing: AtomicBool,
     pub(crate) sign_ins: SignIns,
+    /// The public list of ACP agents.
+    pub(crate) shelf: Shelf,
+    /// The agents of it a person installed.
+    pub(crate) installed: Record,
+    pub(crate) installs: Installs,
     /// The options each chat picked.
     pub(crate) records: Records,
     /// The order of each conversation's `account_in_use` writes.
@@ -201,6 +211,9 @@ impl Manager {
             rechecks: Mutex::new(None),
             closing: AtomicBool::new(false),
             sign_ins: SignIns::default(),
+            shelf: Shelf::default(),
+            installed: Record::default(),
+            installs: Installs::default(),
             records: Records::default(),
             in_use: crate::account::InUseOrders::default(),
             names: crate::names::Names::default(),
@@ -278,6 +291,10 @@ impl Manager {
             &old,
             &keep,
         );
+        self.clone().add_installed(&mut new, &raw).await;
+        if self.is_closing() {
+            return vec![];
+        }
         if !new.protocol_v2 {
             new.agents.values_mut().for_each(|e| e.protocol = 1);
         }
@@ -308,13 +325,7 @@ impl Manager {
                 .agents
                 .values()
                 .filter(|e| !e.disabled)
-                // A built-in and an entry of the person's can run the same
-                // launch (the bare `codex-acp`): neither keeps the other's state.
-                .filter(|e| {
-                    enabled(old, &e.key).is_none_or(|o| {
-                        o.fingerprint() != e.fingerprint() || o.builtin != e.builtin
-                    })
-                })
+                .filter(|e| enabled(old, &e.key).is_none_or(|o| !o.runs_the_same(e)))
                 .cloned()
                 .collect();
             for key in gone
@@ -574,7 +585,7 @@ impl Manager {
             let mut inner = self.lock();
             // The entry changed while it ran: its own probe follows this one.
             let current = inner.settings.agents.get(key).filter(|e| !e.disabled);
-            if current.is_none_or(|e| e.fingerprint() != cache.fingerprint) {
+            if current.is_none_or(|e| !e.runs_the_same(&entry)) {
                 return false;
             }
             // A turn's `initialize` or `session/new` ended while it ran (a
@@ -612,6 +623,46 @@ impl Manager {
         }
         self.persist(key, &cache).await;
         ready
+    }
+
+    /// Adds the agents the person installed from the public list. An entry of
+    /// their own under the same key wins, also one that fails a check. Until
+    /// the record was read once, each apply waits up to 5 s for it, and the
+    /// person's own agents with it.
+    async fn add_installed(self: Arc<Self>, settings: &mut Settings, raw: &RawConfig) {
+        let Some(agents) = &self.options.registry.folder else {
+            return;
+        };
+        let read = self
+            .installed
+            .entries(self.host.as_ref(), agents, self.options.registry.own);
+        let read = tokio::time::timeout(Duration::from_secs(5), read).await;
+        let entries = match read.unwrap_or_else(|_| Err("no answer in time".into())) {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::warn!(%error, "could not read which agents are installed; trying again");
+                let first = self.options.registry.retry;
+                let first = first.unwrap_or(Duration::from_secs(5));
+                let Some(wait) = self.installed.try_again(first) else {
+                    return;
+                };
+                let manager = self.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    manager.installed.tries_now();
+                    if !manager.installed.is_read() && !manager.is_closing() {
+                        manager.reapply().await;
+                    }
+                });
+                return;
+            }
+        };
+        let own = raw.0.get("agents").and_then(Value::as_object);
+        for entry in entries {
+            if !own.is_some_and(|own| own.contains_key(&entry.key)) {
+                settings.agents.insert(entry.key.clone(), entry);
+            }
+        }
     }
 
     /// The timed pass: the built-ins follow the agent PATH (the stored entry
@@ -782,6 +833,13 @@ impl Manager {
         Ok(row(&entry, cache.as_ref(), self.runs.live_sessions(key)))
     }
 
+    /// The keys of all enabled entries: the agents that are here.
+    pub(crate) fn entry_keys(&self) -> Vec<String> {
+        let inner = self.lock();
+        let enabled = inner.settings.agents.values().filter(|e| !e.disabled);
+        enabled.map(|e| e.key.clone()).collect()
+    }
+
     /// The enabled entry of `key`.
     pub async fn entry(&self, key: &str) -> Option<AgentEntry> {
         self.snapshot(key).ok().map(|(entry, _)| entry)
@@ -792,28 +850,23 @@ impl Manager {
     }
 
     /// Applies `f` to the agent's cache, a new one when none is cached, and
-    /// stores it. Does nothing for a key with no enabled entry. `since`: the
-    /// sign-in count the sending process started under; a process from before
-    /// a sign-in or sign-out writes nothing. For a live session's partial
-    /// update: a probe running meanwhile still stores its result.
-    pub async fn update_cache(
-        &self,
-        key: &str,
-        since: u64,
-        f: impl FnOnce(&mut AgentCache) + Send,
-    ) {
-        self.write_cache(key, since, false, f).await;
+    /// stores it. Does nothing for a key with no enabled entry. `from`: the
+    /// process that says it; one from before a sign-in or sign-out, or of
+    /// what the entry was before a change or an update, writes nothing. For a
+    /// live session's partial update: a probe running meanwhile still stores
+    /// its result.
+    pub async fn update_cache(&self, from: &Origin, f: impl FnOnce(&mut AgentCache) + Send) {
+        self.write_cache(from, false, f).await;
     }
 
     /// `update_cache` with what a turn's `initialize` or `session/new` found:
     /// newer than any probe already running, which then stores nothing.
     pub(crate) async fn record_outcome(
         &self,
-        key: &str,
-        since: u64,
+        from: &Origin,
         f: impl FnOnce(&mut AgentCache) + Send,
     ) {
-        self.write_cache(key, since, true, f).await;
+        self.write_cache(from, true, f).await;
     }
 
     /// Whether the agent's turns, lists and history loads offer ACP v1.
@@ -849,30 +902,23 @@ impl Manager {
     /// `outcome`: a turn's outcome, which a probe running meanwhile then does not overwrite.
     async fn write_cache(
         &self,
-        key: &str,
-        since: u64,
+        from: &Origin,
         outcome: bool,
         f: impl FnOnce(&mut AgentCache) + Send,
     ) {
+        let key = from.key.as_str();
         let _write = self.writes.lock().await;
         let cache = {
             let mut inner = self.lock();
-            if since != self.sign_in_count(key) {
+            let now = inner.settings.agents.get(key).filter(|e| !e.disabled);
+            let now = now.map(|e| Origin::of(e, self.sign_in_count(key)));
+            if now.as_ref() != Some(from) {
                 return;
             }
-            let Some(fingerprint) = inner
-                .settings
-                .agents
-                .get(key)
-                .filter(|e| !e.disabled)
-                .map(AgentEntry::fingerprint)
-            else {
-                return;
-            };
             let cache = inner
                 .caches
                 .entry(key.to_string())
-                .or_insert_with(|| AgentCache::new(&fingerprint));
+                .or_insert_with(|| AgentCache::new(&from.fingerprint));
             f(cache);
             let cache = cache.clone();
             if outcome {
@@ -1032,7 +1078,10 @@ fn gone_reason(gone: &AgentEntry, new: &Settings) -> String {
             "{name} was removed: the acp-client settings run its command under another agent id, or it is no longer installed."
         )
     } else {
-        format!("{name} was removed from the acp-client settings.")
+        match gone.installed {
+            Some(_) => format!("{name} was removed."),
+            None => format!("{name} was removed from the acp-client settings."),
+        }
     }
 }
 

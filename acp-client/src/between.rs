@@ -388,7 +388,7 @@ pub(crate) async fn handle(
             let after = live.values.chat_options();
             // First, so the windows are told the list the new value is in.
             manager
-                .update_cache(key, live.sign_ins, |c| {
+                .update_cache(&live.origin(), |c| {
                     c.keeping_currents(|c| c.absorb_update(&update));
                 })
                 .await;

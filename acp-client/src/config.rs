@@ -6,6 +6,7 @@
 //! Chat harness of the provider-claude-code worker, never an ACP agent here.
 
 use crate::builtin::names_package;
+use crate::checked::Installed;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -64,6 +65,8 @@ pub struct AgentEntry {
     pub disabled: bool,
     /// Made from a row of the table of known agent CLIs, not written by the person.
     pub builtin: bool,
+    /// Installed by the person from the public list: where, and what it was.
+    pub(crate) installed: Option<Installed>,
     /// The ACP version wanted: its row's for a built-in, else 1. Not in the
     /// fingerprint, so a conversation started on the other version resumes.
     pub protocol: u8,
@@ -75,10 +78,51 @@ impl AgentEntry {
     }
 
     /// Covers only what changes the process a probe starts, so a new name,
-    /// mode or folder keeps the cached probe.
+    /// mode or folder keeps the cached probe. Not the version of an installed
+    /// agent: who asks whether a process or a probe is of this version
+    /// compares `installed` too.
     pub fn fingerprint(&self) -> String {
-        let launch = json!({ "command": self.command, "args": self.args, "env": self.env });
+        // An installed agent stays the same agent in each of its versions, so
+        // that its conversations go on after an update.
+        let launch = match &self.installed {
+            Some(_) => json!({ "installed": self.key }),
+            None => json!({ "command": self.command, "args": self.args, "env": self.env }),
+        };
         format!("{:x}", Sha256::digest(launch.to_string()))
+    }
+
+    /// Whether a process of `other` is one of this entry too, so that what it
+    /// says about itself holds here. Neither a built-in and an entry of the
+    /// person's with the same launch nor two versions of an installed agent
+    /// speak for each other.
+    pub(crate) fn runs_the_same(&self, other: &AgentEntry) -> bool {
+        Origin::of(self, 0) == Origin::of(other, 0)
+    }
+}
+
+/// What a process was started from, and when: only the entry it is of takes
+/// what it says into its cache.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Origin {
+    pub(crate) key: String,
+    pub(crate) fingerprint: String,
+    pub(crate) builtin: bool,
+    pub(crate) installed: Option<Installed>,
+    /// The agent's sign-in count when it started: one from before a sign-in
+    /// or a sign-out may hold the old account.
+    pub(crate) sign_ins: u64,
+}
+
+impl Origin {
+    /// Of a process of `entry` that started at `sign_ins`.
+    pub fn of(entry: &AgentEntry, sign_ins: u64) -> Self {
+        Self {
+            key: entry.key.clone(),
+            fingerprint: entry.fingerprint(),
+            builtin: entry.builtin,
+            installed: entry.installed.clone(),
+            sign_ins,
+        }
     }
 }
 
@@ -268,7 +312,7 @@ fn timeout(raw: &RawConfig, key: &str, default: u64, issues: &mut Vec<Issue>) ->
 }
 
 /// Copied from `harness/src/functions/harnesses.rs` (`is_harness_id`).
-fn is_harness_id(id: &str) -> bool {
+pub(crate) fn is_harness_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_HARNESS_ID_LEN
         && id.starts_with(|c: char| c.is_ascii_lowercase())
@@ -420,6 +464,7 @@ pub fn check_agent(key: &str, raw: &Value) -> Result<AgentEntry, Vec<Issue>> {
         cwd,
         disabled,
         builtin: false,
+        installed: None,
         protocol: wanted_protocol(o),
     })
 }

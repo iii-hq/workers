@@ -17,6 +17,7 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::builtin::{iii_cli_env, missing_adapter};
 use crate::cache::AgentCache;
+use crate::checked::Checked;
 use crate::config::AgentEntry;
 use crate::elicitation;
 use crate::host::Host;
@@ -556,6 +557,10 @@ impl Manager {
         let timings = &self.options.probe;
         let deadline = Instant::now() + timings.history;
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(entry));
+        let checked = match Checked::of(entry).await {
+            Ok(checked) => checked,
+            Err(e) => return Loaded::Failed(e),
+        };
         let spec = SpawnSpec {
             command: &entry.command,
             args: &entry.args,
@@ -566,6 +571,7 @@ impl Manager {
             path: agent_path.as_deref(),
             cwd: Path::new(cwd),
             also: &[],
+            checked: &checked,
         };
         let (budget, grace) = (timings.history, timings.stop_grace);
         let mut offer = wire::offer(entry.protocol, self.v2_refused(&entry.key));

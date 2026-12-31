@@ -4,6 +4,8 @@ use std::sync::Arc;
 use acp_client::agent_path::PathSources;
 use acp_client::host::{EngineHost, claim_private_scope};
 use acp_client::manager::{Manager, ManagerOptions};
+use acp_client::registry::fetch::{Fetch, Public};
+use acp_client::registry::shelf::Place;
 use acp_client::{configuration, functions};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
@@ -66,6 +68,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         engine_url,
         paths: PathSources::from_env(),
         builtins: acp_client::builtin::BUILTINS,
+        registry: registry_place(),
         codex: acp_client::rules::Folders::of_this_user(),
         ..ManagerOptions::default()
     };
@@ -77,11 +80,29 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     };
     if booted {
         manager.start_rechecks();
+        manager.start_updates();
         shutdown.await;
     }
     manager.shutdown().await;
     iii.shutdown_async().await;
     Ok(())
+}
+
+/// Without a connection the registry says so when a person opens it.
+fn registry_place() -> Place {
+    let fetch = Public::new()
+        .inspect_err(|error| tracing::warn!(%error, "no agents can be installed"))
+        .ok()
+        .map(|public| Arc::new(public) as Arc<dyn Fetch>);
+    let folder = iii_worker_paths::resolve_path("data/acp-agents");
+    Place {
+        fetch,
+        folder: Some(folder),
+        own: acp_client::registry::own::OWN,
+        signer: acp_client::registry::signature::signer(),
+        fresh: None,
+        retry: None,
+    }
 }
 
 /// The engine URL agents get as `III_URL`. `None` for a URL with userinfo, a

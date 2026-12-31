@@ -32,6 +32,32 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **The agents of the public ACP registry can be looked through.**
+  `acp-client::registry::list` searches the list, and
+  `acp-client::registry::show` tells what installing one agent would bring
+  onto this computer: address, size, checksum, folder, command and variables,
+  with a fingerprint of all of it. Neither installs anything.
+- **An agent of the registry can be installed, updated, taken back and
+  removed.** `acp-client::registry::install` brings exactly what the person
+  said yes to: another checksum or address ends it. It is started once, on a
+  Mac only after a second yes when nobody signed it, and chats can use it
+  once the person has seen it. Updates are off by default. Before each start
+  its files are compared with what was installed.
+  How an install goes on is told through `acp-client::registry::on-changed`,
+  and each version keeps from which connection the yes to it came.
+- **Update by itself** lets one installed agent take a newer release while
+  idle, after three days with the same checksum. Going back or a failed
+  first start turns it off. This works for downloads and npm packages.
+- **Agents of the registry that come from npm can be installed too.** The
+  page is made of npm's own list of all packages and their checksums, and
+  that list is what gets installed, but for optional packages for other
+  systems. npm runs none of their scripts, sees none
+  of the person's settings, and reaches only its public registry.
+- **iii can have agents of its own whose maker has a library instead of a
+  program.** The library comes from npm once the person said yes to its page,
+  like any agent from npm, and is no part of iii. A program that comes with
+  the worker loads it. With no Node or an older one than it needs, the page
+  says so and nothing is downloaded. There is no such agent yet.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

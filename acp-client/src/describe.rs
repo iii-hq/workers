@@ -205,6 +205,7 @@ mod tests {
             cwd: None,
             disabled: false,
             builtin: false,
+            installed: None,
             protocol: 1,
         }
     }
