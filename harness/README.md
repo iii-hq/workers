@@ -472,7 +472,7 @@ client that goes away in between leaves it paused. It answers `{ held }`.
 it when the harness starts again while the message still waits in the queue: it
 was written for the moment before the restart. A held message keeps its place
 (`harness::status` verbose → `queued[].held: true` with `held_for`: `restart`,
-`goes_on`, `stop`, `limit`, `unconfirmed` or `edit`, and `harness::unqueue`, `harness::edit_queued` and
+`stop`, `limit`, `unconfirmed` or `edit`, and `harness::unqueue`, `harness::edit_queued` and
 `harness::move_queued` still take it), and no turn
 reads it: not the one the restart cut, which goes on by itself, and not the
 next one an agent or an observer starts. `harness::resume_queued { session_id }`
@@ -1707,7 +1707,7 @@ as `claude_code.skip_permissions` is, with `field` `limits`, `limits.<key>` or
 after a restart: `false`, until someone turns it on, holds them until the person says
 so. `true` lets them go on as if there had been no restart. Nothing is held behind a
 turn that still runs. In an idle chat, and behind a turn that the restart of its
-agent's worker cut, they are held (`held_for: "goes_on"`) only until that agent, or
+agent's worker cut, they are held (`held_for: "restart"`, `goes_on: true`) only until that agent, or
 the provider of iii's own, is there; the cut turn goes on first, as with `harness::resume`, and then they do. This is
 tried once: a start that is refused, or a turn that is cut again within ten minutes,
 leaves them held for the person. So do a Stop, a chat that had already failed before

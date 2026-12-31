@@ -1171,7 +1171,8 @@ pub struct QueuedMessage {
     pub held: bool,
     /// What it is held for, or was before it was released. Absent on a message
     /// that never was.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(flatten, with = "crate::held_queue::stored")]
+    #[schemars(with = "crate::held_queue::stored::Stored")]
     pub held_for: Option<crate::held_queue::HeldFor>,
     /// Who has it open to edit ([`crate::functions::hold_queued`]), while it is held for
     /// that.

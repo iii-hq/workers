@@ -1429,6 +1429,34 @@ async fn the_setting_says_whether_the_queue_goes_on_after_a_restart() {
     assert_eq!(turn(&stack).await.turn_id, ended);
 }
 
+// Prevents: a message that is gone from the queue when somebody goes back to a harness that
+// does not know that it goes on by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_harness_reads_that_it_waits_since_a_restart() {
+    let stack = restarted_with(true, TurnStatus::Completed).await;
+    let row = rows(&stack).await.remove(0);
+    assert_eq!(row.held_for, Some(HeldFor::GoesOn));
+
+    let mut stored = serde_json::to_value(&row).unwrap();
+
+    assert_eq!(stored["held_for"], "restart");
+    assert_eq!(stored["goes_on"], true);
+    // It writes back what it knows.
+    stored.as_object_mut().unwrap().remove("goes_on");
+    let back: QueuedMessage = serde_json::from_value(stored).unwrap();
+    assert_eq!(back.held_for, Some(HeldFor::Restart));
+    let free = QueuedMessage {
+        held_for: None,
+        ..row
+    };
+    let stored = serde_json::to_value(&free).unwrap();
+    assert!(stored.get("held_for").is_none() && stored.get("goes_on").is_none());
+    assert_eq!(
+        serde_json::from_value::<QueuedMessage>(stored).unwrap(),
+        free
+    );
+}
+
 // Prevents: a chat that had failed before the restart starting because of it, and one that
 // runs on losing its queue.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -74,7 +74,8 @@ pub enum HeldFor {
     /// The harness, or the worker of the chat's agent, started again.
     Restart,
     /// As `Restart`, and the setting lets it go on by itself ([`after_restart`]), once the
-    /// agent is there.
+    /// agent is there. Stored and told as `restart` with `goes_on` ([`stored`]).
+    #[serde(skip)]
     GoesOn,
     /// The person stopped the session.
     Stop,
@@ -423,12 +424,10 @@ fn is_held_for(row: &QueuedMessage, reason: HeldFor) -> bool {
         && match reason {
             HeldFor::Limit | HeldFor::Edit | HeldFor::GoesOn => true,
             HeldFor::Unconfirmed => row.held_for == Some(HeldFor::Unconfirmed),
-            HeldFor::Restart | HeldFor::Stop => {
-                !matches!(
-                    row.held_for,
-                    Some(HeldFor::Limit | HeldFor::Edit | HeldFor::GoesOn)
-                )
-            }
+            HeldFor::Restart | HeldFor::Stop => !matches!(
+                row.held_for,
+                Some(HeldFor::Limit | HeldFor::Edit | HeldFor::GoesOn)
+            ),
         }
 }
 
@@ -515,6 +514,48 @@ pub(crate) fn going_along<'a>(
         }
         rows
     })
+}
+
+/// How [`QueuedMessage::held_for`] is stored. A harness from before [`HeldFor::GoesOn`] would
+/// not find a message whose reason it does not know: it reads `restart` and holds it.
+pub(crate) mod stored {
+    use super::HeldFor;
+    use schemars::JsonSchema;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    pub(crate) struct Stored {
+        /// What it is held for, or was before it was released. Absent on a message
+        /// that never was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held_for: Option<HeldFor>,
+        /// With `held_for: "restart"`: it goes on by itself once its agent is there
+        /// (`queue.go_on_after_restart`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        goes_on: bool,
+    }
+
+    pub(crate) fn serialize<S: Serializer>(
+        held_for: &Option<HeldFor>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let goes_on = *held_for == Some(HeldFor::GoesOn);
+        let held_for = match goes_on {
+            true => Some(HeldFor::Restart),
+            false => *held_for,
+        };
+        Stored { held_for, goes_on }.serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<HeldFor>, D::Error> {
+        let Stored { held_for, goes_on } = Stored::deserialize(deserializer)?;
+        Ok(match held_for {
+            Some(HeldFor::Restart) if goes_on => Some(HeldFor::GoesOn),
+            held_for => held_for,
+        })
+    }
 }
 
 /// Let the turns of `session_id` read its held messages again. The caller
