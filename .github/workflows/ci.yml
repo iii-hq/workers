@@ -387,6 +387,11 @@ jobs:
         if: matrix.worker == 'voice'
         run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
 
+      # image-resize compiles libjpeg-turbo, whose x86-64 SIMD is NASM assembly.
+      - name: Provision libjpeg-turbo build tools (image-resize)
+        if: matrix.worker == 'image-resize'
+        run: sh scripts/provision-build-tools.sh
+
       - name: Run clippy
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
         run: cargo clippy --locked --all-targets --all-features -- -D warnings

@@ -374,8 +374,10 @@ async fn ruled(
     };
     let limited = (record.options.functions.as_ref()).is_some_and(FunctionPolicy::asks);
     let session_id = &record.session_id;
+    let namespace = Some(namespace);
     let verdict =
-        observe::approval_verdict(deps, function_id, session_id, arguments, limited).await;
+        observe::approval_verdict(deps, function_id, namespace, session_id, arguments, limited)
+            .await;
     match verdict {
         Ok(Verdict::Allow) => Ok(runs),
         Ok(Verdict::Withheld { verdict, .. }) if verdict == "needs_approval" => Ok(false),

@@ -106,7 +106,7 @@ export function HistoryPage(props: { params: JsonObject }) {
   return (
     <Page
       testTag="history"
-      title="History"
+      title="Where this tab was"
       subtitle={name()}
       top={
         <Column gap={8} padding={[8, 12]}>
