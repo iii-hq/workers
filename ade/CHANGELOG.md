@@ -108,9 +108,9 @@
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
 - **`#` finds pull requests in the rich text composer,** by number or by words of the title, and
-  writes the address of the one you pick into the text. They are those of the folder's `origin` on
-  GitHub, as the `ide` worker names it. That needs the `github` worker; without it `#` lists files as
-  before.
+  writes the address of the one you pick into the text. They are those of the folder's repository on
+  GitHub, in a fork those of `upstream`. That needs the `github` worker, and an `ide` worker that
+  names the repository; without them `#` lists files as before.
 - **The rich text composer's `@` menu finds names with spaces** too, as today's does: `@Fix login`
   stays open as long as a found name contains it, and in ordinary prose Enter sends.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves

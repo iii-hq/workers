@@ -37,16 +37,23 @@ function pull(number: number, title = `Change ${number}`): PullRequestHit {
 const REPOSITORY = 'shell::scm::repository'
 const NOWHERE = { repository: null, host: null }
 
+interface Remote {
+  repository: string | null
+  host?: string | null
+}
+
 /** The engine: the `ide` worker, which names the repository, and `github`. */
 function engine(
   github: (functionId: string) => unknown,
-  origin: { repository: string | null; host?: string | null } = {
-    repository: 'O/r',
-    host: 'github.com',
-  },
+  origin: Remote | Error = { repository: 'O/r', host: 'github.com' },
+  upstream: Remote = NOWHERE,
 ) {
-  return vi.fn(async (functionId: string, _payload: unknown) =>
-    functionId === REPOSITORY ? origin : github(functionId),
+  return vi.fn(
+    async (functionId: string, payload: unknown, _options?: unknown) => {
+      if (functionId !== REPOSITORY) return github(functionId)
+      if (origin instanceof Error) throw origin
+      return (payload as { upstream?: true }).upstream ? upstream : origin
+    },
   )
 }
 
@@ -144,7 +151,8 @@ describe('createPullRequestSearch', () => {
     }))
     expect(await createPullRequestSearch('/w', call).list()).toEqual([pull(5)])
     expect(call.mock.calls).toEqual([
-      [REPOSITORY, { path: '/w' }],
+      [REPOSITORY, { path: '/w', upstream: true }, { timeoutMs: 5_000 }],
+      [REPOSITORY, { path: '/w' }, { timeoutMs: 5_000 }],
       [PULL_REQUEST_LIST_ID, { repo: 'o/r', limit: PULL_REQUEST_LIMIT }],
     ])
   })
@@ -160,7 +168,7 @@ describe('createPullRequestSearch', () => {
     await createPullRequestSearch('/w', call).list()
     expect((await search.find(9))?.state).toBe('merged')
     await search.find(9)
-    expect(asked(REPOSITORY)).toBe(1)
+    expect(asked(REPOSITORY)).toBe(2)
     expect(asked(PULL_REQUEST_LIST_ID)).toBe(1)
     expect(asked(PULL_REQUEST_VIEW_ID)).toBe(1)
     vi.advanceTimersByTime(61_000)
@@ -172,16 +180,34 @@ describe('createPullRequestSearch', () => {
     for (const origin of [
       NOWHERE,
       { repository: 'o/r', host: 'gitlab.com' },
-      // An `ide` worker from before it named the host.
+      // An `ide` worker from before it named the host, or the repository.
       { repository: 'o/r' },
+      new Error('function shell::scm::repository not found'),
     ]) {
       __resetPullRequestCacheForTests()
       const call = engine(() => ({ value: [row(5)] }), origin)
       const search = createPullRequestSearch('/w', call)
       expect(await search.list()).toBeNull()
       expect(await search.find(5)).toBeNull()
-      expect(call).toHaveBeenCalledTimes(1)
+      const asked = call.mock.calls.map(([functionId]) => functionId)
+      expect(new Set(asked)).toEqual(new Set([REPOSITORY]))
     }
+  })
+
+  // Prevents: a fork's own list, which is empty, instead of the project's.
+  it.each([
+    ["a fork's upstream before its origin", 'github.com', 'acme/r'],
+    ['the origin when upstream is not on GitHub', 'gitlab.com', 'o/r'],
+  ])('takes %s', async (_, host, repo) => {
+    const call = engine(() => ({ value: [] }), undefined, {
+      repository: 'Acme/r',
+      host,
+    })
+    await createPullRequestSearch('/w', call).list()
+    expect(call).toHaveBeenLastCalledWith(
+      PULL_REQUEST_LIST_ID,
+      expect.objectContaining({ repo }),
+    )
   })
 
   it('answers a failure with nothing', async () => {

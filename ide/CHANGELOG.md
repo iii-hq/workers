@@ -21,6 +21,8 @@
   one these four show nothing, and `harness::stop` ends the session's jobs as
   before: the two workers update in any order.
 
+- `shell::scm::repository` takes `upstream: true` and then names the remote `upstream`, the project a
+  fork comes from, with its host. As for `origin`, the address stays in the worker.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

@@ -1007,13 +1007,19 @@ type Call = IiiClient['call']
 export async function githubRepository(
   call: Call,
   cwd: string,
+  /** Of the project a fork comes from; an older worker says `origin`'s. */
+  upstream = false,
 ): Promise<string | null> {
-  const origin = await call<{
+  const remote = await call<{
     repository: string | null
     host?: string | null
-  }>('shell::scm::repository', { path: cwd }, { timeoutMs: 5_000 })
-  return origin.host === 'github.com'
-    ? (origin.repository?.toLowerCase() ?? null)
+  }>(
+    'shell::scm::repository',
+    upstream ? { path: cwd, upstream } : { path: cwd },
+    { timeoutMs: 5_000 },
+  )
+  return remote.host === 'github.com'
+    ? (remote.repository?.toLowerCase() ?? null)
     : null
 }
 

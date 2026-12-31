@@ -681,12 +681,14 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
                     let folder = functions::workspace::handle_validate(folder, cfg)
                         .await
                         .map_err(Error::from)?;
-                    functions::repository::repository(std::path::Path::new(&folder.path)).await
+                    let folder = std::path::Path::new(&folder.path);
+                    functions::repository::repository(folder, req.upstream).await
                 })
             })
             .description(
                 "Console-only: the repository of the folder `path`, as `owner/name` of its git \
-                 remote `origin`, and the host it is on. Returns { repository, host }, both null \
+                 remote `origin`, or `upstream` with `upstream: true`, and the host it is on. \
+                 Returns { repository, host }, both null \
                  without one. The remote's address is never returned, because it can hold a \
                  password. GIT_FAILED: git couldn't be asked.",
             )
