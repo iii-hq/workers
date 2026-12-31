@@ -685,10 +685,7 @@ impl Chat {
 /// Opens Team chat on the machine it is clicked on, which asks whether to join this team. The page makes the same one
 /// (`linkTo` in ui/src/team.ts).
 fn link_to(address: &str) -> String {
-    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-    let context = json!({ "join": address }).to_string();
-    let context = utf8_percent_encode(&context, NON_ALPHANUMERIC);
-    format!("http://localhost:3113/#/worker/chat-client/chat-client?context={context}")
+    crate::links::page(&json!({ "join": address }))
 }
 
 /// Sends the outbox now if it can; what can not go now goes with the next connection.

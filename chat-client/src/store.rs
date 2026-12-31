@@ -308,6 +308,16 @@ pub struct Replies {
     pub seen: u64,
 }
 
+/// Of an answer in a thread, what counting takes.
+struct Answer {
+    person: String,
+    at: i64,
+    seq: u64,
+    named: bool,
+    /// It stands in the conversation, too, and was read there.
+    read_outside: bool,
+}
+
 pub fn broken(error: impl std::fmt::Display) -> ChatError {
     tracing::error!(%error, "the chat's local data failed");
     ChatError::new(
@@ -359,8 +369,9 @@ fn message(row: &Row<'_>) -> rusqlite::Result<Message> {
     })
 }
 
-/// What a message shown in the main list is: not a reply, and not an empty place nobody answered.
-const LISTED: &str = "thread IS NULL AND (NOT deleted OR EXISTS
+/// What a message shown in the main list is: not a reply that only its thread has, and not an empty place nobody
+/// answered.
+const LISTED: &str = "(thread IS NULL OR also) AND (NOT deleted OR EXISTS
   (SELECT 1 FROM messages r WHERE r.thread = m.id AND r.conversation = m.conversation AND NOT r.deleted))";
 /// A thread is of the conversation its first message is in: a reply sent elsewhere is not in it.
 const SAME: &str = "conversation = (SELECT conversation FROM messages WHERE id = ?1)";
@@ -625,12 +636,16 @@ impl Store {
         done.map(drop)
     }
 
-    /// Of the main list. Threads are read by themselves: [`Store::replies`].
+    /// Of the main list. Threads are read by themselves ([`Store::replies`]), but for an answer that stands in both
+    /// places: read in one of them, it is read.
     pub fn unread(&self, conversation: &str, me: &str) -> Res<Unread> {
         let sql = "SELECT count(*), coalesce(sum(EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value IN (?2, '*'))), 0)
              FROM messages m JOIN conversations c ON c.id = m.conversation
              WHERE m.conversation = ?1 AND m.seq > c.seen AND m.person <> ?2 AND m.change IS NULL
-               AND NOT m.deleted AND m.thread IS NULL";
+               AND NOT m.deleted AND (m.thread IS NULL OR m.also
+                 AND m.seq > coalesce((SELECT seen FROM threads WHERE id = m.thread), 0)
+                 AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.thread = m.thread AND r.seq > m.seq
+                   AND r.person = ?2 AND r.conversation = m.conversation))";
         Ok(self
             .row(sql, [conversation, me], |r| {
                 Ok(Unread {
@@ -639,6 +654,17 @@ impl Store {
                 })
             })?
             .unwrap_or_default())
+    }
+
+    /// The threads with an answer that stands in the conversation, too, among these numbers: it is read, or unread again,
+    /// with the conversation.
+    pub fn also_between(&self, conversation: &str, one: u64, other: u64) -> Res<Vec<String>> {
+        self.rows(
+            "SELECT DISTINCT thread FROM messages
+             WHERE conversation = ?1 AND seq > min(?2, ?3) AND seq <= max(?2, ?3) AND also AND thread IS NOT NULL",
+            params![conversation, one, other],
+            |r| r.get(0),
+        )
     }
 
     /// The last thing somebody said in it.
@@ -909,6 +935,16 @@ impl Store {
         self.rows(&sql, params![conversation, after, limit], message)
     }
 
+    /// The last number before a time, or 0. What comes after it in the conversation is from then on.
+    pub fn before(&self, conversation: &str, at: i64) -> Res<u64> {
+        let last = self.row(
+            "SELECT seq FROM messages WHERE conversation = ?1 AND at < ?2 ORDER BY seq DESC LIMIT 1",
+            params![conversation, at],
+            |r| r.get(0),
+        )?;
+        Ok(last.unwrap_or(0))
+    }
+
     /// The replies of a thread, oldest first.
     pub fn thread(&self, root: &str) -> Res<Vec<Message>> {
         let sql = format!(
@@ -919,42 +955,52 @@ impl Store {
 
     pub fn replies(&self, root: &str, me: &str) -> Res<Option<Replies>> {
         let sql = format!(
-            "SELECT person, at, seq, EXISTS (SELECT 1 FROM json_each(mentions) WHERE value IN (?2, '*'))
+            "SELECT person, at, seq, EXISTS (SELECT 1 FROM json_each(mentions) WHERE value IN (?2, '*')),
+               also AND seq <= coalesce((SELECT c.seen FROM conversations c WHERE c.id = messages.conversation), 0)
              FROM messages WHERE thread = ?1 AND NOT deleted AND {SAME} ORDER BY seq"
         );
         let all = self.rows(&sql, [root, me], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, u64>(2)?,
-                r.get::<_, bool>(3)?,
-            ))
+            Ok(Answer {
+                person: r.get(0)?,
+                at: r.get(1)?,
+                seq: r.get(2)?,
+                named: r.get(3)?,
+                read_outside: r.get(4)?,
+            })
         })?;
-        let Some((_, last_at, ..)) = all.last() else {
+        let Some(last) = all.last() else {
             return Ok(None);
         };
         let began = self.message(root)?.filter(|m| m.person == me);
         // Who answers has read what is above, on any of their machines.
-        let wrote = all.iter().filter(|(person, ..)| person == me);
-        let own = wrote.map(|(_, _, seq, _)| *seq).next_back();
+        let wrote = all.iter().filter(|answer| answer.person == me);
+        let own = wrote.map(|answer| answer.seq).next_back();
         let own = own.or(began.map(|m| m.seq));
         let mark = self.row("SELECT seen FROM threads WHERE id = ?1", [root], |r| {
             r.get::<_, u64>(0)
         })?;
         let seen = own.unwrap_or(0).max(mark.unwrap_or(0));
-        let new = |(person, _, seq, named): &&(String, i64, u64, bool)| {
-            person != me && *seq > seen && (own.is_some() || *named)
+        let after = all.iter().filter(|answer| answer.seq > seen);
+        let seen = after
+            .take_while(|answer| answer.read_outside)
+            .last()
+            .map_or(seen, |answer| answer.seq);
+        let new = |answer: &&Answer| {
+            answer.person != me
+                && answer.seq > seen
+                && !answer.read_outside
+                && (own.is_some() || answer.named)
         };
         let mut replies = Replies {
             count: all.len() as u64,
-            last_at: *last_at,
+            last_at: last.at,
             unread: all.iter().filter(new).count() as u64,
             people: Vec::new(),
             seen,
         };
-        for (person, ..) in all {
-            if !replies.people.contains(&person) {
-                replies.people.push(person);
+        for answer in all {
+            if !replies.people.contains(&answer.person) {
+                replies.people.push(answer.person);
             }
         }
         Ok(Some(replies))

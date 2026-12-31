@@ -6,6 +6,7 @@
 //!   older version left out.
 //! - [`personal`]: what a person keeps for themselves, on all of their machines.
 //! - [`session`]: one team's chat: comes in, keeps up, sends.
+//! - [`forward`]: a message in another conversation; [`links`]: links to one.
 //! - [`link`]: the connection to the engine the chat is on.
 //! - [`vault`]: this machine's keys, in the `secrets` worker.
 //! - [`chat`]: which team is open, and the task that keeps it connected.
@@ -23,9 +24,11 @@ pub mod configuration;
 pub mod core;
 pub mod entries;
 pub mod events;
+pub mod forward;
 pub mod functions;
 pub mod keywords;
 pub mod link;
+pub mod links;
 pub mod native_ui;
 pub mod people;
 pub mod personal;

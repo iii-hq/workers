@@ -37,7 +37,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::core::{Core, NOTES_OPENED, STARTED_OVER, not_in_chat};
 use crate::entries::{Taken, Touched};
 use crate::now_ms;
-use crate::store::{Item, Outgoing, broken};
+use crate::store::{Item, Outgoing, Store, broken};
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -153,6 +153,21 @@ pub fn passing(error: &ChatError) -> bool {
 
 pub(crate) fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+/// Moves the read mark of a conversation. None: it stood there already. Else the threads with an answer that was read, or
+/// is unread again, with it.
+fn marks(
+    core: &Core,
+    id: &str,
+    moves: impl FnOnce(&Store) -> Res<bool>,
+) -> Res<Option<Vec<String>>> {
+    let seen = || Ok::<u64, ChatError>(core.store.talk(id)?.map_or(0, |t| t.seen));
+    let before = seen()?;
+    if !moves(&core.store)? {
+        return Ok(None);
+    }
+    core.store.also_between(id, before, seen()?).map(Some)
 }
 
 impl Session {
@@ -767,8 +782,10 @@ impl Session {
                 let readable = state.heads.keys().map(String::as_str).collect();
                 let muted = muted.iter().map(String::as_str).collect();
                 core.store.set_flags(&readable, &muted)?;
+                let mut also = Vec::new();
                 for (id, seq) in reads {
-                    core.store.read_there(&id, seq)?;
+                    let threads = marks(&core, &id, |store| store.read_there(&id, seq))?;
+                    also.extend(threads.map(|threads| (id, threads)));
                 }
                 for read in &threads {
                     core.store.thread_read_there(read)?;
@@ -779,6 +796,9 @@ impl Session {
                     self.tell_of_machines()?;
                 }
                 lists = true;
+                for (id, threads) in also {
+                    self.threads_were_read(id, threads);
+                }
                 self.tell_touched(changed);
             }
             let mut stranger = false;
@@ -893,8 +913,12 @@ impl Session {
                 thread: None,
                 seq,
             } => {
-                if self.core().store.read_there(&conversation, seq)? {
+                let threads = marks(&self.core(), &conversation, |store| {
+                    store.read_there(&conversation, seq)
+                })?;
+                if let Some(threads) = threads {
                     self.note(Note::Lists);
+                    self.threads_were_read(conversation, threads);
                 }
                 Ok(true)
             }
@@ -909,7 +933,7 @@ impl Session {
                     seq,
                 };
                 if self.core().store.thread_read_there(&read)? {
-                    self.thread_was_read(read.conversation, read.thread);
+                    self.threads_were_read(read.conversation, vec![read.thread]);
                 }
                 Ok(true)
             }
@@ -1021,13 +1045,16 @@ impl Session {
             .map(drop)
     }
 
-    /// Who writes in a conversation has read what is above. Not who answers in a thread, reacts, or lets an agent write.
+    /// Who writes in a conversation has read what is above. Not who answers in a thread, reacts, passes something on from
+    /// elsewhere, or lets a program or an agent write.
     async fn wrote(&self, out: &Outgoing) -> Res<()> {
         let Item::Content {
             content:
                 Content::Text(Text {
                     thread: None,
                     agent: false,
+                    forward: None,
+                    app: None,
                     ..
                 }),
         } = &out.item
@@ -1115,19 +1142,7 @@ impl Session {
         if self.knows(&id)? {
             return Ok(id);
         }
-        let known = self.conversation(conversation)?;
-        if !known.members.contains(&self.core().me) {
-            return Err(ChatError::new(
-                "NOT_ALLOWED",
-                "Join the channel to write in it.",
-            ));
-        }
-        if known.archived {
-            return Err(ChatError::new("NOT_ALLOWED", "This channel is archived."));
-        }
-        if known.newer {
-            return Err(newer_here());
-        }
+        let known = self.may_write(conversation)?;
         if let Item::Content { content } = &item {
             content.check()?;
             content.fits(&known)?;
@@ -1149,6 +1164,25 @@ impl Session {
         self.core().store.queue(&out)?;
         self.note_of(&out);
         Ok(out.id)
+    }
+
+    /// A conversation this person can write in now.
+    pub(crate) fn may_write(&self, id: &str) -> Res<Conversation> {
+        self.need_ready()?;
+        let known = self.conversation(id)?;
+        if !known.members.contains(&self.core().me) {
+            return Err(ChatError::new(
+                "NOT_ALLOWED",
+                "Join the channel to write in it.",
+            ));
+        }
+        if known.archived {
+            return Err(ChatError::new("NOT_ALLOWED", "This channel is archived."));
+        }
+        if known.newer {
+            return Err(newer_here());
+        }
+        Ok(known)
     }
 
     /// Whether a message of this person with this id is sent or waits.
@@ -1434,9 +1468,11 @@ impl Session {
 
     /// Marks everything up to `seq` as read, or as unread again from there on. Works without the server too.
     pub fn mark_read(&self, id: &str, seq: u64) -> Res<bool> {
-        let moved = self.core().store.read_here(id, seq)?;
-        if moved {
+        let threads = marks(&self.core(), id, |store| store.read_here(id, seq))?;
+        let moved = threads.is_some();
+        if let Some(threads) = threads {
             self.note(Note::Lists);
+            self.threads_were_read(id.to_owned(), threads);
         }
         Ok(moved)
     }
@@ -1460,16 +1496,16 @@ impl Session {
             .thread_read_here(&root.conversation, &root.id, seq)?;
         drop(core);
         if moved {
-            self.thread_was_read(root.conversation, root.id);
+            self.threads_were_read(root.conversation, vec![root.id]);
         }
         Ok(moved)
     }
 
-    fn thread_was_read(&self, conversation: String, root: String) {
-        self.note(Note::Messages {
-            conversation,
-            ids: vec![root],
-        });
+    /// What each is about says how many of its answers are new.
+    fn threads_were_read(&self, conversation: String, ids: Vec<String>) {
+        if !ids.is_empty() {
+            self.note(Note::Messages { conversation, ids });
+        }
     }
 
     pub async fn tell_read_marks(&self) -> Res<()> {
