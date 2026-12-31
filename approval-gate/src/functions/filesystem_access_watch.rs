@@ -81,6 +81,19 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
     // something a re-ask fixes. Deliver the error, don't loop. A harness
     // without this control plane (harness missing filesystem grant functions) also lands
     // here: fail-open, standing the watch down entirely.
+    // A released call carries the folder it was given, in any namespace and for
+    // any duration; `session` and `always` are stored only after it ran.
+    let carries_it = call.arguments["fs_scope"]["grants"]
+        .as_array()
+        .is_some_and(|grants| {
+            grants
+                .iter()
+                .filter_map(|grant| grant.as_str())
+                .any(|root| filesystem_access::dir_contains(root, &hint.requested_root))
+        });
+    if carries_it {
+        return HookOutput::Continue;
+    }
     match harness::filesystem_grants(iii, &input.session_id).await {
         Ok(roots) => {
             // A stored grant is stamped only on calls in the implicit namespace, so in another
@@ -132,16 +145,34 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
                 && (call.implicit_namespace.is_none()
                     || existing.implicit_namespace == call.implicit_namespace) =>
         {
-            return HookOutput::Hold;
+            // A call the harness stamps no scope on (a session with no folder
+            // of its own) can't carry the folder it was released with: held
+            // here again, it would wait with no card. The model is told.
+            return if call.arguments.get("fs_scope").is_some() {
+                HookOutput::Hold
+            } else {
+                HookOutput::Continue
+            };
+        }
+        // Only an allowed call asks for a folder: `approval::resolve` marks the
+        // record approved before it releases the call.
+        Ok(Some(existing)) if existing.kind == PendingKind::Function && !existing.approved => {
+            tracing::warn!(
+                session_id = %input.session_id,
+                function_call_id = %call.id,
+                "filesystem-access-watch: the call still waits for its own answer; keeping its record"
+            );
+            return HookOutput::Continue;
         }
         Ok(Some(existing))
             if existing.kind == PendingKind::Function
                 && existing.turn_id == input.turn_id
                 && existing.function_id == call.function_id =>
         {
-            // The generic approval currently being resolved is allowed to
-            // transition atomically into a filesystem approval for the same
-            // call. Keeping it until put() avoids a blind gap in the inbox.
+            // The generic approval currently being resolved, marked approved,
+            // is allowed to transition atomically into a filesystem approval
+            // for the same call. Keeping it until put() avoids a blind gap in
+            // the inbox.
             // Its namespace was taken above when this post_call omits it.
         }
         Ok(Some(_)) => {
@@ -244,21 +275,11 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
             );
             HookOutput::Continue
         }
-        Ok(Some(prior)) => {
-            // A generic pre-call approval can transition into this
-            // filesystem approval while approval::resolve is still running.
-            // put() has already replaced it atomically; emit the new request
-            // so the UI explains why the call remains paused. Same-kind
-            // duplicates were returned by evaluate() before reaching here.
-            if pending::parse_record(&prior).is_some_and(|prior| prior.kind != record.kind) {
-                let sink = deps.sink.clone();
-                tokio::spawn(async move {
-                    sink.pending_created(&record).await;
-                });
-            }
-            HookOutput::Hold
-        }
-        Ok(None) => {
+        // put() may have replaced a record: the generic approval that
+        // approval::resolve is still running, or one a concurrent duplicate
+        // wrote. The new one is told either way, since an answer names its
+        // `pending_at`.
+        Ok(()) => {
             let sink = deps.sink.clone();
             tokio::spawn(async move {
                 sink.pending_created(&record).await;
@@ -275,7 +296,8 @@ mod tests {
     use super::*;
     use crate::pending::PENDING_SCOPE;
     use crate::testkit::{
-        BootOpts, TestStack, log_snapshot, settle, state_get, state_set, with_stack,
+        BootOpts, SLOW_SESSION_ID, TestStack, log_snapshot, settle, state_get, state_set,
+        with_stack,
     };
 
     fn jail_message(requested_root: &str) -> String {
@@ -299,7 +321,8 @@ mod tests {
             "turn_id": "t_1",
             "step": 3,
             "depth": 0,
-            "call": { "id": call_id, "function_id": function_id, "arguments": { "path": "/x" } },
+            "call": { "id": call_id, "function_id": function_id,
+                "arguments": { "path": "/x", "fs_scope": { "root": "/w" } } },
             "result": {
                 "function_call_id": call_id,
                 "function_id": function_id,
@@ -553,7 +576,7 @@ mod tests {
                 assistant_excerpt: None,
                 kind: PendingKind::Function,
                 access_request: None,
-                approved: false,
+                approved: true,
             };
             state_set(
                 &stack.iii,
@@ -583,7 +606,7 @@ mod tests {
         .await;
     }
 
-    /// Seeds the generic record the gate holds for `s_1/c_1` in `laptop`.
+    /// Stores the function record of `s_1/c_1` in `laptop`, already approved.
     async fn seed_laptop_generic(stack: &TestStack) {
         let generic = PendingApprovalRecord {
             session_id: "s_1".into(),
@@ -601,7 +624,7 @@ mod tests {
             assistant_excerpt: None,
             kind: PendingKind::Function,
             access_request: None,
-            approved: false,
+            approved: true,
         };
         state_set(
             &stack.iii,
@@ -609,6 +632,37 @@ mod tests {
             "s_1/c_1",
             serde_json::to_value(generic).unwrap(),
         )
+        .await;
+    }
+
+    /// The watch leaves the card of a call still waiting for its answer as it
+    /// is, whether the failure names that call, another function or another turn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_watch_leaves_a_waiting_calls_card_in_place() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_workspace_fakes(&stack, vec![]);
+            seed_laptop_generic(&stack).await;
+            let mut held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            held["approved"] = json!(false);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", held.clone()).await;
+
+            let same_call = jail_input("s_1", "c_1", "/a/b");
+            let mut other_function = same_call.clone();
+            other_function.call.as_mut().unwrap().function_id = "shell::exec".into();
+            let mut other_turn = same_call.clone();
+            other_turn.turn_id = "t_2".into();
+            for input in [same_call, other_function, other_turn] {
+                let out = handle(&stack.deps, input.clone()).await;
+                assert_eq!(out.unwrap(), HookOutput::Continue, "{input:?}");
+                assert_eq!(
+                    state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                    held,
+                    "{input:?}"
+                );
+            }
+            settle().await;
+            assert!(log_snapshot(&stack.created).is_empty());
+        })
         .await;
     }
 
@@ -632,6 +686,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
             let out = crate::functions::resolve::handle(&stack.deps, always).await;
             assert!(
@@ -665,6 +720,7 @@ mod tests {
                 reason: None,
                 access_duration: None,
                 namespace: namespace.map(str::to_string),
+                pending_at: None,
             };
             let old = crate::functions::resolve::handle(&stack.deps, allow(None)).await;
             assert!(
@@ -727,6 +783,90 @@ mod tests {
 
             settle().await;
             assert_eq!(log_snapshot(&stack.created).len(), 1);
+        })
+        .await;
+    }
+
+    /// A session with no folder of its own stamps no scope on its calls, so
+    /// the released call never carries the folder and is refused again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_released_call_that_cannot_carry_the_folder_is_not_held_again() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_workspace_fakes(&stack, vec![]);
+            let mut input = jail_input("s_1", "c_1", "/a/b");
+            input.call.as_mut().unwrap().arguments = json!({ "path": "/x" });
+            let asked = handle(&stack.deps, input.clone()).await.unwrap();
+            assert_eq!(asked, HookOutput::Hold);
+            let released = handle(&stack.deps, input).await.unwrap();
+            assert_eq!(released, HookOutput::Continue);
+        })
+        .await;
+    }
+
+    /// `session` and `always` are stored after the released call ran, so what
+    /// says that the folder was given is the call itself, whatever the duration.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_released_call_that_carries_the_folder_is_not_held_again() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_workspace_fakes(&stack, vec![]);
+            let asked = handle(&stack.deps, jail_input("s_1", "c_1", "/a/b")).await;
+            assert_eq!(asked.unwrap(), HookOutput::Hold);
+
+            let released = |refused: &str| {
+                let mut input = jail_input("s_1", "c_1", refused);
+                input.call.as_mut().unwrap().arguments["fs_scope"]["grants"] = json!(["/a/b"]);
+                input
+            };
+            for refused in ["/a/b", "/a/b/c"] {
+                let again = handle(&stack.deps, released(refused)).await;
+                assert_eq!(again.unwrap(), HookOutput::Continue, "{refused}");
+            }
+            // A folder the call was not given is still asked for.
+            let other = handle(&stack.deps, released("/c/d")).await;
+            assert_eq!(other.unwrap(), HookOutput::Hold);
+            let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(held["access_request"]["requested_root"], json!("/c/d"));
+        })
+        .await;
+    }
+
+    /// Two copies of one step at once: whoever writes last is held, so people
+    /// are told about that record and answer with its `pending_at`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_hold_written_over_another_is_told() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_workspace_fakes(&stack, vec![]);
+            // The session read keeps this copy between its check and its write.
+            let deps = stack.deps.clone();
+            let late = tokio::spawn(async move {
+                handle(&deps, jail_input(SLOW_SESSION_ID, "c_1", "/a/b")).await
+            });
+            tokio::time::sleep(crate::functions::gate::SESSION_CONTEXT_BUDGET / 2).await;
+            let key = format!("{SLOW_SESSION_ID}/c_1");
+            state_set(
+                &stack.iii,
+                PENDING_SCOPE,
+                &key,
+                json!({
+                    "session_id": SLOW_SESSION_ID,
+                    "turn_id": "t_1",
+                    "function_call_id": "c_1",
+                    "function_id": "shell::fs::read",
+                    "kind": "filesystem_access",
+                    "arguments_excerpt": {},
+                    "pending_at": 100,
+                    "depth": 0,
+                }),
+            )
+            .await;
+
+            assert_eq!(late.await.unwrap().unwrap(), HookOutput::Hold);
+            let held = state_get(&stack.iii, PENDING_SCOPE, &key).await;
+            assert_ne!(held["pending_at"], json!(100));
+            settle().await;
+            let created = log_snapshot(&stack.created);
+            assert_eq!(created.len(), 1, "{created:?}");
+            assert_eq!(created[0]["pending_at"], held["pending_at"]);
         })
         .await;
     }
@@ -799,6 +939,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
             let out = crate::functions::resolve::handle(&stack.deps, always).await;
             assert!(
@@ -827,6 +968,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
 
             // Generic-record arm: held for (default, default).

@@ -383,6 +383,8 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             "The switch to {to_name} did not finish: the harness could not clear its record of the chat's last turn. {tail}"
         ))
     };
+    // The old harness's key ends here; none is taken until the chat has moved.
+    let _key = crate::chat_key::end(deps, id).await.map_err(not_cleared)?;
     let waited = crate::child_report::waited_after(deps, id)
         .await
         .map_err(not_cleared)?;

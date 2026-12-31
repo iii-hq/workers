@@ -21,8 +21,14 @@ use tokio::time::{sleep, timeout};
 
 #[path = "native_viewer/asking.rs"]
 mod asking;
+#[path = "native_viewer/holder.rs"]
+mod holder;
+#[path = "native_viewer/messages.rs"]
+mod messages;
 #[path = "support/page_ratio.rs"]
 mod page_ratio;
+#[path = "native_viewer/previews.rs"]
+mod previews;
 #[path = "support/private_home.rs"]
 mod private_home;
 #[path = "support/required.rs"]
@@ -31,6 +37,8 @@ mod required;
 mod typing;
 #[path = "native_viewer/windows.rs"]
 mod windows;
+#[path = "native_viewer/wrong.rs"]
+mod wrong;
 
 struct Harness {
     iii: Child,
@@ -123,17 +131,37 @@ async fn boot_with(seed: &str, env: &[(&str, &str)]) -> Option<Harness> {
         .ok()?;
     sleep(Duration::from_millis(800)).await;
 
+    let worker = match worker_cmd(&engine_ws, &data_dir, env).spawn() {
+        Ok(worker) => worker,
+        Err(_) => {
+            let _ = iii.kill();
+            let _ = iii.wait();
+            let _ = std::fs::remove_file(config_path);
+            return None;
+        }
+    };
+    sleep(Duration::from_millis(3000)).await;
+    Some(Harness {
+        iii,
+        worker,
+        engine_ws,
+        config_path,
+        data_dir,
+    })
+}
+
+fn worker_cmd(engine_ws: &str, data_dir: &std::path::Path, env: &[(&str, &str)]) -> Command {
     let worker_log = std::env::var_os("BROWSER_TEST_WORKER_LOG")
         .and_then(|path| std::fs::File::create(path).ok());
     let mut worker_cmd = Command::new(env!("CARGO_BIN_EXE_browser"));
     worker_cmd
         .arg("--url")
-        .arg(&engine_ws)
+        .arg(engine_ws)
         .arg("--config")
-        .arg(&seed_path)
-        .env("III_COMPOSE_DIR", &data_dir)
+        .arg(data_dir.join("browser-seed.yaml"))
+        .env("III_COMPOSE_DIR", data_dir)
         // The worker writes its `iii ps` marker under $HOME/.iii/run.
-        .env("HOME", &data_dir)
+        .env("HOME", data_dir)
         .envs(env.iter().copied());
     match worker_log {
         Some(file) => {
@@ -153,23 +181,7 @@ async fn boot_with(seed: &str, env: &[(&str, &str)]) -> Option<Harness> {
         }
         None => worker_cmd.stdout(Stdio::null()).stderr(Stdio::null()),
     };
-    let worker = match worker_cmd.spawn() {
-        Ok(worker) => worker,
-        Err(_) => {
-            let _ = iii.kill();
-            let _ = iii.wait();
-            let _ = std::fs::remove_file(config_path);
-            return None;
-        }
-    };
-    sleep(Duration::from_millis(3000)).await;
-    Some(Harness {
-        iii,
-        worker,
-        engine_ws,
-        config_path,
-        data_dir,
-    })
+    worker_cmd
 }
 
 async fn connect(h: &Harness) -> IIIClient {
@@ -1440,7 +1452,7 @@ async fn measure_scroll_to_frame() {
             &client,
             "browser::act",
             json!({ "session_id": id, "action": "scroll", "x": 220,
-            "y": 400, "delta_y": if round % 10 < 5 { 300 } else { -300 }, "ghost_cursor": false }),
+            "y": 400, "delta_y": if round % 10 < 5 { 300 } else { -300 }, "by": "person" }),
         )
         .await;
         acted.push(t0.elapsed().as_millis() as u64);
@@ -2203,16 +2215,49 @@ async fn frames_of_other_sites_are_whole_at_every_density() {
     }
 }
 
-/// Where a screenshot is scaled back from the browser's ratio, so is the page,
-/// for a moment more than the call. A click right after it, on such a frame,
-/// went to the page behind (one in four), and the live view showed the smaller
-/// page, for as long as a still one doesn't repaint.
-#[tokio::test]
-async fn a_scaled_screenshot_leaves_clicks_and_the_live_view_alone() {
-    if page_ratio::page_ratio(1.0, 2.0) == 1.0 {
-        eprintln!("skipping: this Chromium's screenshots are not scaled back");
-        return;
+/// A picture and a click over the frame of `page_of_three_sites`: one right
+/// after the other as a rule, and now and then a few ms into each other.
+async fn picture_and_click(
+    turn: u64,
+    picture: impl Future<Output = Value>,
+    click: impl Future<Output = Value>,
+) {
+    let later = Duration::from_millis(turn);
+    match turn % 6 {
+        3 | 5 => {
+            tokio::join!(picture, async {
+                sleep(later).await;
+                click.await
+            });
+        }
+        4 => {
+            tokio::join!(click, async {
+                sleep(later).await;
+                picture.await
+            });
+        }
+        _ => {
+            picture.await;
+            click.await;
+        }
     }
+}
+
+/// The click was where it was put, in the corner of that frame.
+async fn assert_clicked(client: &IIIClient, id: &str, what: &str) {
+    let clicked = "heard.find((h) => h.includes('click'))";
+    wait_for(client, id, &format!("!!{clicked}")).await;
+    let clicked = evaluate(client, id, clicked).await;
+    assert_eq!(clicked, "click corner 270 270", "{what}");
+}
+
+/// A picture can have the page at another scale or size, for a moment more than
+/// the call. A click meanwhile, on a frame of another site, went to the page
+/// behind or nowhere (two in three on Chromium 151). Where a screenshot is scaled
+/// back, the live view also showed the smaller page, for as long as a still one
+/// doesn't repaint.
+#[tokio::test]
+async fn a_picture_leaves_clicks_and_the_live_view_alone() {
     let Some(h) = boot("  frame_density: 2\n").await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
@@ -2220,29 +2265,238 @@ async fn a_scaled_screenshot_leaves_clicks_and_the_live_view_alone() {
     let client = connect(&h).await;
     let id = open(&client, &page_of_three_sites()).await;
     assert_frames_sized(&client, &id, "before any").await;
-    for full_page in [false, true] {
-        let watched = json!({ "session_id": id, "viewer_id": "phone", "scale": 2 });
-        call(&client, "browser::screencast::start", watched).await;
-        frame_sized(&client, &id, 0, (2560, 1600)).await;
-        for turn in 0..25 {
-            let what = format!("turn {turn}, full page: {full_page}");
+    // From the browser's ratio (`chromium::oopif`): only there is a frame of the
+    // smaller page told from the tab's.
+    let scaled_back = page_ratio::page_ratio(1.0, 2.0) != 1.0;
+    let session = json!({ "session_id": id });
+    let whole = json!({ "session_id": id, "full_page": true });
+    for (function, picture, watched) in [
+        // Of a page that nobody watches, for a first look at it.
+        ("browser::frame", &session, false),
+        ("browser::screenshot", &session, false),
+        ("browser::screenshot", &whole, false),
+        ("browser::screenshot", &session, true),
+        ("browser::screenshot", &whole, true),
+    ] {
+        if watched {
+            let viewer = json!({ "session_id": id, "viewer_id": "phone", "scale": 2 });
+            call(&client, "browser::screencast::start", viewer).await;
+            // Not after watched screenshots: the newest frame can be a smaller
+            // one then, for as long as a still page doesn't repaint.
+            if picture == &session {
+                frame_sized(&client, &id, 0, (2560, 1600)).await;
+            }
+        }
+        let look = function == "browser::frame";
+        for turn in 0..if look { 12 } else { 24 } {
+            let what = format!("turn {turn}, {function} {picture}, watched: {watched}");
+            if look {
+                // The last one is as good as new for a second.
+                sleep(Duration::from_millis(1_050)).await;
+            }
             evaluate(&client, &id, "window.heard = []; true").await;
-            let shot = json!({ "session_id": id, "format": "png", "full_page": full_page });
-            call(&client, "browser::screenshot", shot).await;
             let click = json!({ "session_id": id, "action": "click", "x": 300, "y": 470 });
-            call(&client, "browser::act", click).await;
-            let clicked = "heard.find((h) => h.includes('click'))";
-            wait_for(&client, &id, &format!("!!{clicked}")).await;
-            let clicked = evaluate(&client, &id, clicked).await;
-            assert_eq!(clicked, "click corner 270 270", "{what}");
-            let shown = call(&client, "browser::frame", json!({ "session_id": id })).await;
-            assert_eq!(
-                (&shown["width"], &shown["height"]),
-                (&json!(1280), &json!(800)),
-                "{what}"
-            );
+            let click = call(&client, "browser::act", click);
+            let picture = call(&client, function, picture.clone());
+            picture_and_click(turn, picture, click).await;
+            assert_clicked(&client, &id, &what).await;
+            if scaled_back {
+                let shown = call(&client, "browser::frame", session.clone()).await;
+                let shown = (shown["width"].clone(), shown["height"].clone());
+                assert_eq!(shown, (json!(1280), json!(800)), "{what}");
+            }
         }
     }
+    // Shown at twice its size, the page is painted so already, and a picture
+    // at a density of 1 changes that all the same.
+    let zoom = "document.querySelector('meta').content = 'width=device-width,minimum-scale=2'";
+    evaluate(&client, &id, zoom).await;
+    let size = json!({ "session_id": id, "width": 1280, "height": 1000, "mobile": true });
+    call(&client, "browser::resize", size).await;
+    wait_for(&client, &id, "visualViewport.scale === 2").await;
+    let viewer = json!({ "session_id": id, "viewer_id": "phone" });
+    call(&client, "browser::screencast::stop", viewer).await;
+    for turn in 0..24 {
+        sleep(Duration::from_millis(1_050)).await;
+        evaluate(&client, &id, "window.heard = []; true").await;
+        call(&client, "browser::frame", session.clone()).await;
+        let click = json!({ "session_id": id, "action": "click", "x": 300, "y": 470 });
+        call(&client, "browser::act", click).await;
+        assert_clicked(&client, &id, &format!("turn {turn}, zoomed")).await;
+    }
+    client.shutdown_async().await;
+}
+
+/// A click that scrolls the page, and a picture asked for meanwhile: it waits
+/// for the click, and shows where the page is then.
+#[tokio::test]
+async fn a_picture_that_waits_for_a_click_shows_what_the_click_did() {
+    let Some(h) = boot("  frame_density: 2\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    // Busy with the mouse first, for the picture to be asked for by then.
+    let page = "<!doctype html><body style='margin:0;height:4000px;\
+        background:linear-gradient(#c81414 0 1500px, #1414c8 1500px)'><script>\
+        addEventListener('mousemove', () => {\
+            const from = performance.now(); while (performance.now() - from < 300); });\
+        addEventListener('mousedown', () => scrollTo(0, 2000));\
+        </script>";
+    let id = open(&client, &serve_html(page)).await;
+    for turn in 0..3 {
+        evaluate(&client, &id, "scrollTo(0, 0); true").await;
+        // The last one is as good as new for a second.
+        sleep(Duration::from_millis(1_100)).await;
+        let click = json!({ "session_id": id, "action": "click", "x": 300, "y": 300 });
+        let picture = async {
+            sleep(Duration::from_millis(100)).await;
+            call(&client, "browser::frame", json!({ "session_id": id })).await
+        };
+        let (_, picture) = tokio::join!(call(&client, "browser::act", click), picture);
+        assert_eq!(evaluate(&client, &id, "scrollY").await, 2000);
+        let [red, _, blue] = middle(picture["frame"].as_str().expect("a picture"));
+        assert!(
+            blue > 150 && red < 60,
+            "turn {turn}: red {red}, blue {blue}"
+        );
+    }
+    client.shutdown_async().await;
+}
+
+/// What `a_picture_leaves_clicks_and_the_live_view_alone` has, for a person's
+/// mouse and finger over the video, which don't pass through the worker: nearly
+/// every click right after an agent's screenshot went to the page behind.
+#[tokio::test]
+async fn a_picture_leaves_a_press_over_the_video_alone() {
+    let Some(h) = boot("  frame_density: 2\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &page_of_three_sites()).await;
+    let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "desk", "scale": 1 });
+    watch(&client, &watcher, &viewer).await;
+    wait_for(&client, &watcher, "window.ch?.readyState === 'open'").await;
+    assert_frames_sized(&client, &id, "before any").await;
+    let mouse = "[{ t: 'd', x: 300, y: 470, b: 1, button: 0, c: 1 },\
+        { t: 'u', x: 300, y: 470, b: 0, button: 0, c: 1 }]";
+    let finger =
+        "[{ t: 't', k: 's', p: [[7, 300, 470]], ts: 0 }, { t: 't', k: 'e', p: [], ts: 30 }]";
+    for (press, full_page) in [
+        (mouse, false),
+        (mouse, true),
+        (finger, false),
+        (finger, true),
+    ] {
+        for turn in 0..18 {
+            let what = format!("turn {turn}, {press}, full page: {full_page}");
+            evaluate(&client, &id, "window.heard = []; true").await;
+            let picture = json!({ "session_id": id, "full_page": full_page });
+            let picture = call(&client, "browser::screenshot", picture);
+            let press = format!(
+                "(async () => {{ const [down, up] = {press}; ch.send(JSON.stringify(down));\
+                 await new Promise((r) => setTimeout(r, 30)); ch.send(JSON.stringify(up)) }})()"
+            );
+            let press = evaluate(&client, &watcher, &press);
+            picture_and_click(turn, picture, press).await;
+            assert_clicked(&client, &id, &what).await;
+        }
+    }
+    client.shutdown_async().await;
+}
+
+/// What waits for a picture over the video goes on when that is over, also when
+/// the worker says so late, early or never, and not for who may no longer press.
+#[tokio::test]
+async fn a_picture_over_the_video_holds_nothing_up_once_it_is_over() {
+    let Some(h) = boot("  frame_density: 2\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &page_of_three_sites()).await;
+    let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "desk", "scale": 1 });
+    watch(&client, &watcher, &viewer).await;
+    assert_frames_sized(&client, &id, "before any").await;
+    let host = async |script: &str| {
+        let script = format!(
+            "(async () => {{
+                const [stream] = streams.values()
+                const pose = (picture) => iiiLive.pose({{ target_id: stream.targetId, picture }})
+                const posed = (picture) => iiiLive.posed({{ picture }})
+                const be = (fact, what) => {{ if (!fact) throw new Error(what) }}
+                {script}
+            }})()"
+        );
+        in_host(&h, &script).await;
+    };
+    // The worker no longer waited for an answer, and took the second one while
+    // the first still counted.
+    host(
+        "await pose('first')
+        const second = pose('second')
+        await posed('second')
+        await posed('first')
+        await second
+        be(!posing.size, 'a picture that is over is waited for')",
+    )
+    .await;
+    // Somebody presses for longer than it waits.
+    host(
+        "stream.held.buttons.add(0)
+        await pose('held')
+        stream.held.buttons.delete(0)
+        be(!posing.size, 'the next press waits as long again')",
+    )
+    .await;
+    // Who may press when the picture begins, and no longer when it is over.
+    host(
+        "await pose('taken')
+        const down = { t: 'd', x: 300, y: 470, b: 1, button: 0, c: 1 }
+        stream.control.onmessage({ data: JSON.stringify(down) })
+        stream.inputAllowed = false
+        await posed('taken')
+        be(!stream.held.buttons.size, 'the press went to the page')
+        stream.forget()
+        stream.inputAllowed = true",
+    )
+    .await;
+    // The page is still busy with a press whose button is up again.
+    let busy = "addEventListener('mousedown', () => {\
+        const from = performance.now(); while (performance.now() - from < 200); }); true";
+    evaluate(&client, &id, busy).await;
+    host(
+        "const { debugger: page } = chrome
+        const { sendCommand } = page
+        let answered = 0
+        page.sendCommand = async (...command) => {
+            const answer = await sendCommand.apply(page, command)
+            if (command[2]?.button === 'left') answered++
+            return answer
+        }
+        for (const t of ['d', 'u']) {
+            const button = { t, x: 700, y: 60, b: t === 'd' ? 1 : 0, button: 0, c: 1 }
+            stream.control.onmessage({ data: JSON.stringify(button) })
+        }
+        await pose('pressed')
+        page.sendCommand = sendCommand
+        be(answered === 2, `the page has answered to ${answered} of 2`)
+        await posed('pressed')",
+    )
+    .await;
+    // A page that nobody sees paints nothing.
+    let hidden = "Object.defineProperty(document, 'hidden', { value: true });\
+        window.requestAnimationFrame = () => 0";
+    evaluate(&client, &id, hidden).await;
+    host(
+        "await pose('hidden')
+        const late = new Promise((resolve) => setTimeout(resolve, 5000, 'late'))
+        be((await Promise.race([posed('hidden'), late])) !== 'late', 'it waits for a paint')",
+    )
+    .await;
     client.shutdown_async().await;
 }
 
@@ -3259,8 +3513,7 @@ async fn an_act_waits_for_the_page_a_viewer_woke() {
     let began = Instant::now();
     let viewer = json!({ "session_id": id, "viewer_id": "phone" });
     call(&client, "browser::screencast::start", viewer).await;
-    let tap =
-        json!({ "session_id": id, "action": "click", "x": 50, "y": 60, "ghost_cursor": false });
+    let tap = json!({ "session_id": id, "action": "click", "x": 50, "y": 60, "by": "person" });
     call(&client, "browser::act", tap).await;
     assert!(
         began.elapsed() < takes,
