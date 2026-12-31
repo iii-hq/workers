@@ -165,6 +165,8 @@ Entra ID and Okta haven't been tried.
   counts when a machine's current token ends, at most `max_token_age_s`. To sign
   out one machine, call
   `oauth::tokens::remove token=identity-oidc::team.example.com` on it.
+- **Signing in again leaves the earlier sign-in in the provider's list.** To have
+  it ended there, remove it as above before you sign in again.
 - **Nobody tells `identity` that they left the company.** The invites they made
   stay good for up to a week, so remove them there too.
 - **One provider for a team.**
