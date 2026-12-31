@@ -222,7 +222,7 @@ rules:
   # these two to the policy. session::sizes is a read and follows session::list.
   - '!session::archive'
   - '!session::unarchive'
-  # Snoozing one and sorting them into groups is left to it too.
+  # Snoozing one and sorting them into groups are among those it refuses.
   - '!session::snooze'
   - '!session::unsnooze'
   - '!session::groups::save'
