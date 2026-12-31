@@ -1587,6 +1587,17 @@
   font-weight: var(--row-weight, inherit);
 }
 
+/* The first of two lines in a navigation row: medium at rest, and the weight a
+   style gives the chosen one. */
+@utility weight-nav-title {
+  font-weight: var(--font-weight-medium);
+
+  [data-active] > * > &,
+  [data-active] > & {
+    font-weight: var(--selected-weight, var(--font-weight-medium));
+  }
+}
+
 @utility ink-row-* {
   color: var(--row-ink, --value(--color-*));
 }
