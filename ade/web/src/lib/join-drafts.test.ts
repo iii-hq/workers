@@ -4,7 +4,11 @@ import { joinFiles, joinTexts } from './join-drafts'
 
 it.each([
   ['nothing written here', 'one', 'one', 'one, two', 'one, two'],
-  ['sent or emptied here', 'one', '', 'one, two', 'one, two'],
+  ['sent here, they wrote on', 'one ', '', 'one and two', 'and two'],
+  ['sent here, they wrote in front', 'one', '', 'two and one', 'two and'],
+  ['sent here, they rewrote it', 'one', '', 'two', 'two'],
+  ['sent here within a word of theirs', 'one', '', 'ones', 'ones'],
+  ['within one, and at the end', 'one', '', 'ones and one', 'ones and'],
   ['no words there, only a file', 'one', 'one', '', 'one'],
   ['nothing written there', 'one', 'one!', 'one', 'one!'],
   ['the same words on both sides', '', 'plums', 'plums', 'plums'],

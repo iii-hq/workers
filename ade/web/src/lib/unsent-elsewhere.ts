@@ -7,7 +7,7 @@ export interface DraftContent {
   files: readonly string[]
 }
 
-const isLetter = (char: string | undefined) =>
+export const isLetter = (char: string | undefined) =>
   char !== undefined && /[\p{L}\p{N}]/u.test(char)
 
 /** `text` is `words`, or they begin or end it: written on, or under a quote. */
@@ -32,16 +32,16 @@ export function isDraftIn(
   )
 }
 
-/** The person's newest message among these entries. */
-export function newestSent(
-  items: readonly TranscriptItem[],
-): DraftContent | undefined {
-  const sent = transcriptToMessages([...items])
-    .filter((message) => message.role === 'user')
-    .at(-1)
-  if (sent?.role !== 'user') return undefined
-  return {
-    text: sent.content,
-    files: (sent.attachments ?? []).flatMap((a) => a.attachmentId ?? []),
-  }
+/** The person's messages among these entries. */
+export function sentMessages(items: readonly TranscriptItem[]): DraftContent[] {
+  return transcriptToMessages([...items]).flatMap((message) =>
+    message.role === 'user'
+      ? {
+          text: message.content,
+          files: (message.attachments ?? []).flatMap(
+            (a) => a.attachmentId ?? [],
+          ),
+        }
+      : [],
+  )
 }
