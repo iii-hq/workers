@@ -59,6 +59,8 @@ pub async fn providers(pipeline: &ChatPipeline) -> Result<ProviderListResponse, 
 /// What `router::models::list` answers.
 pub async fn models(pipeline: &ChatPipeline) -> ModelsListResponse {
     let models = models_list(&pipeline.catalog, None, None, ModalityFilter::Chat).await;
+    let manifest = pipeline.catalog.manifest();
+    let models = models.into_iter().map(|m| manifest.listed(m)).collect();
     ModelsListResponse { models }
 }
 
