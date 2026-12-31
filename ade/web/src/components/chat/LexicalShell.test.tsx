@@ -62,6 +62,8 @@ function setUserAgent(value: string) {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // The editor scrolls to its caret; jsdom has no layout.
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   setUserAgent(MAC_UA)
   container = document.createElement('div')
   document.body.append(container)
@@ -220,6 +222,7 @@ describe('what the composer reports', () => {
     await act(async () =>
       editor.update(() => $paragraph('more'), { tag: HISTORY_MERGE_TAG }),
     )
+    await settle()
     await act(async () => editor.update(() => void $getRoot().selectStart()))
     await settle()
     expect(onChange).toHaveBeenCalledExactlyOnceWith('hello\nmore')
