@@ -115,6 +115,7 @@ function Question({
     const chat = await continueTerminalSession(session)
     if (chat) onOpened(chat)
   }
+  if (!ask) return null
   if (failed) {
     return (
       <Card title="The session could not be continued">
@@ -146,7 +147,7 @@ function Question({
     continuing && !sessions.some((s) => s.id === continuing.id)
       ? [continuing, ...sessions]
       : sessions
-  if (!ask || shown.length === 0) return null
+  if (shown.length === 0) return null
   const menu = (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -235,8 +236,8 @@ function Question({
 /** Whether there is something to say in the notice. */
 function useAsking(): number {
   const { ask, sessions, continuing, failed } = useTerminalSessions()
-  if (failed || continuing) return Math.max(1, sessions.length)
-  return ask ? sessions.length : 0
+  if (!ask) return 0
+  return Math.max(failed || continuing ? 1 : 0, sessions.length)
 }
 
 /**

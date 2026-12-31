@@ -17,7 +17,7 @@ import {
   conversationTitle,
   importConversation,
 } from '@/lib/conversation-import'
-import { errText } from '@/lib/errors'
+import { errText, isFunctionNotFound } from '@/lib/errors'
 import { useHarnessCatalog } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import { subscribeObserved } from '@/lib/observe-events'
@@ -104,9 +104,20 @@ async function call(
   if (answer && seq === latest) patch(answer)
 }
 
-function read() {
-  // An older worker, or one that is restarting: its first event reads again.
-  void call(TERMINALS_LIST_FN, {}).catch(() => undefined)
+const RETRY_MS = 2_000
+
+/**
+ * A read that failed is tried again, a few times: the worker says a change
+ * once. An older worker has no such list, and nothing to try again for.
+ */
+function read(retries = 3) {
+  const seq = latest + 1
+  call(TERMINALS_LIST_FN, {}).catch((error: unknown) => {
+    if (retries === 0 || isFunctionNotFound(error)) return
+    setTimeout(() => {
+      if (watchers > 0 && seq === latest) read(retries - 1)
+    }, RETRY_MS)
+  })
 }
 
 let watchers = 0
@@ -119,7 +130,7 @@ function watch(): () => void {
   if (watchers === 1) {
     let off: (() => void) | null = null
     let live = true
-    subscribeObserved(TERMINALS_CHANGED_FN, {}, read, {
+    subscribeObserved(TERMINALS_CHANGED_FN, {}, () => read(), {
       handler: 'iii::console::claude-code-terminals',
     }).then(
       (dispose) => {
@@ -147,31 +158,38 @@ function watch(): () => void {
   }
 }
 
-/** "Not now": these sessions are not asked about again. */
-export async function dismissTerminalSessions(ids: string[]): Promise<void> {
-  const before = state
-  patch({
-    sessions: state.sessions.filter((s) => !ids.includes(s.id)),
-    failed: null,
-  })
+/**
+ * Shows the person's answer at once, and has the worker keep it. One that
+ * failed is taken back, unless something newer came, and thrown.
+ */
+async function answer(
+  payload: Record<string, unknown>,
+  shown: Partial<TerminalSessions>,
+): Promise<void> {
+  const { ask, sessions } = state
+  patch({ ...shown, failed: null })
+  const seq = latest + 1
   try {
-    await call(TERMINALS_SET_FN, { dismiss: ids })
-  } catch {
-    // Not kept: they show again, and the person can answer again.
-    patch({ sessions: before.sessions })
+    await call(TERMINALS_SET_FN, payload)
+  } catch (error) {
+    if (seq === latest) patch({ ask, sessions })
+    // The worker may have it all the same: a call that timed out does.
+    read()
+    throw error
   }
 }
 
-/** Whether to ask about new sessions at all. A rejection is thrown back with the value restored. */
-export async function askAboutTerminalSessions(ask: boolean): Promise<void> {
-  const before = state
-  patch({ ask, sessions: [], failed: null })
-  try {
-    await call(TERMINALS_SET_FN, { ask })
-  } catch (error) {
-    patch({ ask: before.ask, sessions: before.sessions })
-    throw error
-  }
+/** "Not now": these sessions are not asked about again. One that was not kept shows again. */
+export function dismissTerminalSessions(ids: string[]): Promise<void> {
+  return answer(
+    { dismiss: ids },
+    { sessions: state.sessions.filter((s) => !ids.includes(s.id)) },
+  ).catch(() => undefined)
+}
+
+/** Whether to ask about new sessions at all. */
+export function askAboutTerminalSessions(ask: boolean): Promise<void> {
+  return answer({ ask }, { ask, sessions: [] })
 }
 
 /**
@@ -185,10 +203,13 @@ export async function continueTerminalSession(
   patch({ continuing: session, failed: null })
   try {
     const made = await importConversation(CLAUDE_CODE, session.id, CLAUDE_CODE)
+    // A list asked for before the chat had the session still names it.
+    latest += 1
     patch({
       continuing: null,
       sessions: state.sessions.filter((s) => s.id !== session.id),
     })
+    read()
     return made.session_id
   } catch (error) {
     patch({ continuing: null, failed: { session, reason: errText(error) } })

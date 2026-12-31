@@ -294,13 +294,19 @@ mod tests {
             "<command-name>/code-review</command-name>\n<command-args>123</command-args>",
         );
         assert_eq!(f.ids(), Vec::<String>::new());
-        let reply = json!({
-            "type": "assistant", "uuid": "a1", "parentUuid": "u1",
-            "message": { "id": "m1", "model": "claude-opus-5-6", "content": [{ "type": "text", "text": "On it." }] },
-        });
-        let file = transcript_file(&f.w.config.config_dir, "/w/acme-web", ONE).unwrap();
-        let said = std::fs::read_to_string(&file).unwrap();
-        std::fs::write(&file, format!("{said}{reply}\n")).unwrap();
+        let replies = |content: Value| {
+            let reply = json!({
+                "type": "assistant", "uuid": "a1", "parentUuid": "u1",
+                "message": { "id": "m1", "model": "claude-opus-5-6", "content": [content] },
+            });
+            let file = transcript_file(&f.w.config.config_dir, "/w/acme-web", ONE).unwrap();
+            let said = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, format!("{said}{reply}\n")).unwrap();
+        };
+        // Until Claude says something `adopt` finds no messages to continue.
+        replies(json!({ "type": "tool_use", "id": "t1", "name": "Bash", "input": {} }));
+        assert_eq!(f.ids(), Vec::<String>::new());
+        replies(json!({ "type": "text", "text": "On it." }));
         assert_eq!(f.w.terminals_list().sessions[0].title, "/code-review 123");
     }
 

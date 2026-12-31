@@ -159,7 +159,7 @@ pub fn has_messages(file: &Path) -> bool {
 }
 
 /// What the session of the transcript `file` began with: the person's first
-/// words, or the command they typed before them, once Claude worked on it.
+/// words, or the command they typed before them, once Claude answered it.
 pub fn first_prompt(file: &Path) -> Option<String> {
     let ctx = LabelCtx {
         cwd: None,
@@ -173,7 +173,9 @@ pub fn first_prompt(file: &Path) -> Option<String> {
         .filter(|entry| entry["isSidechain"] != true)
         .find_map(|entry| match said(entry["type"].as_str()?, &entry, &ctx)? {
             Said::User(text) => Some(text),
-            Said::Assistant { .. } => command.take(),
+            Said::Assistant { blocks, .. } if blocks.iter().any(|b| b["type"] == "text") => {
+                command.take()
+            }
             Said::Notice(line) => {
                 if let Some(typed) = line.strip_prefix(TYPED) {
                     command = Some(typed.to_string());

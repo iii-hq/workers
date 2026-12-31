@@ -59,7 +59,7 @@ const CHATS: Conversation[] = [
 function ChatList({ width, narrow }: { width: number; narrow?: boolean }) {
   return (
     <div className="flex h-[560px] w-fit overflow-hidden rounded-lg border border-border">
-      <PageSidebar style={{ width }}>
+      <PageSidebar width={width}>
         <ConversationSidebar
           conversations={CHATS}
           activeId="c0"

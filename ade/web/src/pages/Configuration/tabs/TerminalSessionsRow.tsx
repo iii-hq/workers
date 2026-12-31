@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Switch } from '@/components/shadcn/switch'
 import { errText } from '@/lib/errors'
 import {
@@ -18,6 +18,8 @@ const TITLE = 'New Claude Code sessions'
 export function TerminalSessionsRow() {
   const { ask } = useTerminalSessions()
   const [refusal, setRefusal] = useState<string | null>(null)
+  /** Only the latest change says that it was not saved. */
+  const latest = useRef(0)
   if (ask === null) return null
   return (
     <SettingsRow
@@ -32,10 +34,12 @@ export function TerminalSessionsRow() {
           aria-label={TITLE}
           checked={ask}
           onCheckedChange={(next) => {
+            const change = ++latest.current
             setRefusal(null)
-            askAboutTerminalSessions(next).catch((error: unknown) =>
-              setRefusal(`Not saved: ${errText(error)}`),
-            )
+            askAboutTerminalSessions(next).catch((error: unknown) => {
+              if (change !== latest.current) return
+              setRefusal(`Not saved: ${errText(error)}`)
+            })
           }}
         />
       }

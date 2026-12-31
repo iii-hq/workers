@@ -20,6 +20,8 @@ const engine = vi.hoisted(() => ({
   onImport: null as null | (() => Promise<unknown>),
   changed: null as null | (() => void),
   missing: false,
+  /** Holds or fails a call to the list's functions. */
+  gate: null as null | ((fn: string) => Promise<unknown> | undefined),
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
@@ -35,7 +37,9 @@ vi.mock('@/lib/iii-client', () => ({
       engine.calls.push([fn, payload])
       if (fn === 'ade::conversations::import') return engine.onImport?.()
       if (fn.startsWith('claude-code::terminals::') && !engine.missing) {
-        return engine.answer
+        // As the worker had it when it was asked.
+        const { answer } = engine
+        return (await engine.gate?.(fn)) ?? answer
       }
       throw Object.assign(new Error('not found'), {
         code: 'function_not_found',
@@ -89,6 +93,7 @@ beforeEach(() => {
     answer: asking(),
     onImport: null,
     missing: false,
+    gate: null,
   })
   opened.mockReset()
   seedTerminalSessionsForTests(null)
@@ -236,4 +241,63 @@ it('waits for a click again after "Not now" with the list hidden', async () => {
   await act(async () => engine.changed?.())
   expect(button('Claude Code is open in a terminal')).toBeDefined()
   expect(document.body.textContent).not.toContain('Another thing')
+})
+
+// Prevents: a session that is not asked about because one read failed.
+it('reads the list again after a read that failed', async () => {
+  await show()
+  engine.answer = asking(row('s1', 'Fix the login redirect'))
+  vi.useFakeTimers()
+  engine.gate = () => Promise.reject(new Error('the engine went away'))
+  await act(async () => engine.changed?.())
+  expect(host.textContent).toBe('')
+  engine.gate = null
+  await act(async () => vi.advanceTimersByTimeAsync(5_000))
+  vi.useRealTimers()
+  expect(host.textContent).toContain('Fix the login redirect')
+})
+
+// Prevents: a session offered again, by a list read before a chat had it.
+it('drops a list that was asked for before the chat had the session', async () => {
+  engine.answer = asking(row('s1', 'Fix the login redirect'))
+  engine.onImport = async () => ({ session_id: 'chat-1' })
+  await show()
+  let late: (v?: unknown) => void = () => undefined
+  engine.gate = () => new Promise((resolve) => (late = resolve))
+  await act(async () => engine.changed?.())
+  engine.gate = null
+  engine.answer = asking(row('s2', 'Another thing'))
+  await click('Continue here')
+  await act(async () => late())
+  expect(host.textContent).not.toContain('Fix the login redirect')
+  expect(host.textContent).toContain('Another thing')
+})
+
+// Prevents: a preference saved after all shown as it was before it.
+it('keeps what came after a change that failed late', async () => {
+  engine.answer = asking(row('s1', 'Fix the login redirect'))
+  await show()
+  let fail: (e: Error) => void = () => undefined
+  engine.gate = (fn) =>
+    fn === 'claude-code::terminals::set'
+      ? new Promise((_, reject) => (fail = reject))
+      : undefined
+  await click('Not now')
+  engine.answer = asking()
+  await act(async () => engine.changed?.())
+  engine.gate = () => Promise.reject(new Error('the engine went away'))
+  await act(async () => fail(new Error('Invocation timeout')))
+  expect(host.textContent).toBe('')
+})
+
+// Prevents: an error about a question that was turned off meanwhile.
+it('shows no failure once the question is turned off elsewhere', async () => {
+  engine.answer = asking(row('s1', 'Fix the login redirect'))
+  engine.onImport = () => Promise.reject(new Error('the disk is full'))
+  await show()
+  await click('Continue here')
+  expect(host.textContent).toContain('the disk is full')
+  engine.answer = { ask: false, sessions: [] }
+  await act(async () => engine.changed?.())
+  expect(host.innerHTML).toBe('')
 })
