@@ -9,6 +9,11 @@
 //!
 //! The descriptor has no app: Storage is a screen of the iii app's already,
 //! and this bundle has no page to open.
+//!
+//! Its own pages are being built (`native-ui/src/screens.tsx`) and nothing
+//! released may show them. They need both halves of a switch: a debug build
+//! of this worker, and `III_STORAGE_SCREENS` naming the bundle that
+//! `pnpm run screens` writes. A release build has no code that reads it.
 
 use std::sync::Arc;
 
@@ -35,9 +40,28 @@ fn native_ui() -> NativeUi {
         .messages(MESSAGES)
 }
 
+/// Names the bundle with the pages: a directory with `native.js`, polled as
+/// `III_STORAGE_NATIVE_UI_WATCH` is.
+#[cfg(debug_assertions)]
+const SCREENS_ENV: &str = "III_STORAGE_SCREENS";
+
+/// The descriptor of the pages in work: the only place that gives it an app.
+#[cfg(debug_assertions)]
+fn screens() -> NativeUi {
+    native_ui()
+        .app("Storage", "hard-drive", "Buckets and files on this engine.")
+        .catalog(10)
+        .watch_env(SCREENS_ENV)
+}
+
 /// Registers it. Call once, after the functions the message reads from; keep
 /// the handle for the life of the worker.
 pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
+    #[cfg(debug_assertions)]
+    if std::env::var_os(SCREENS_ENV).is_some() {
+        tracing::warn!("{SCREENS_ENV} is set: this worker shows its unfinished pages");
+        return screens().register(iii);
+    }
     native_ui().register(iii)
 }
 
@@ -59,6 +83,15 @@ mod tests {
         assert_eq!(ui["messages"][0]["id"], "file");
         assert_eq!(ui["messages"][0]["when"], "done");
         assert_eq!(ui["messages"][0]["catalog"], 10);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn only_the_switch_gives_it_an_app() {
+        let ui = &screens().metadata()["native_ui"];
+        assert_eq!(ui["app"]["title"], "Storage");
+        assert_eq!(ui["v"], 1);
+        assert_eq!(ui["messages"].as_array().unwrap().len(), 1);
     }
 
     /// A function renamed in main.rs and not in the message would be a

@@ -1,0 +1,332 @@
+/** A folder, a file and the bucket editor, in the VM. */
+import { describe, expect, it } from 'vitest'
+import { shownAs } from '../src/kinds'
+import { copyName, wrongWith } from '../src/names'
+import { textOf } from '../src/text'
+import { bucket, file, NARROW, shop } from './shop'
+
+const FOLDER = { bucket: 'acme-media', prefix: 'scans/' }
+const files = () => [
+  file('acme-media', 'scans/page-10.md', 1, { size: 900 }),
+  file('acme-media', 'scans/page-2.jpg', 50, { size: 5_000_000 }),
+  file('acme-media', 'scans/Page-1.jpg', 30, { size: 48_000 }),
+  file('acme-media', 'scans/old/a.txt', 90),
+  file('acme-media', 'scans/', 100, { size: 0 }),
+]
+const names = (h: { items(t: string): unknown[] }) => (h.items('entries') as { name: string }[]).map((r) => r.name)
+/** Answers the menus by the label of the item. */
+const picks = (...labels: string[]) => ({
+  actionMenu: (m: any) => {
+    const label = labels.shift()
+    return m.actions.findIndex((a: any) => a.label === label)
+  },
+})
+
+describe('a folder', () => {
+  it('has its folders, then its files by name, a number by its value, and never its own marker', async () => {
+    const { h } = await shop({ files: files() })
+    await h.mount('folder', FOLDER)
+    expect(names(h)).toEqual(['old', 'Page-1.jpg', 'page-2.jpg', 'page-10.md'])
+    expect(h.items('entries')[1]).toMatchObject({
+      size: '48 KB',
+      at: Date.parse(files()[2].last_modified),
+      icon: 'image',
+    })
+  })
+
+  it('sorts by size and by date, the largest and the newest first', async () => {
+    const { h } = await shop({ files: files() }, { ui: picks('Size', 'Date') })
+    await h.mount('folder', FOLDER)
+    await h.press('sort')
+    expect(names(h)).toEqual(['old', 'page-2.jpg', 'Page-1.jpg', 'page-10.md'])
+    await h.press('sort')
+    expect(names(h)).toEqual(['old', 'page-10.md', 'Page-1.jpg', 'page-2.jpg'])
+  })
+
+  it('is read to its end, a thousand at a time, with the first thousand on screen before the rest', async () => {
+    const all = Array.from({ length: 2500 }, (_, i) => file('acme-media', `scans/${i}.jpg`, i))
+    const { h, s } = await shop({ files: all })
+    await h.mount('folder', FOLDER)
+    expect(s.asked.filter((a) => a.fn === 'listObjects').map((a) => a.ask.cursor ?? null)).toEqual([
+      null,
+      '1000',
+      '2000',
+    ])
+    expect(names(h)).toEqual(all.map((_, i) => `${i}.jpg`))
+  })
+
+  it('has the details of a file beside it, and opens it with a second press', async () => {
+    const { h } = await shop({ files: files() })
+    await h.mount('folder', FOLDER)
+    await h.itemPress('entries', 'scans/page-2.jpg')
+    expect(h.prop('folder', 'showDetail')).toBe(true)
+    expect(h.prop('beside', 'title')).toBe('page-2.jpg')
+    expect(h.findAll({ type: 'Text' }, { within: h.find('details').id }).map((t) => t.props?.text)).toEqual(
+      expect.arrayContaining(['Picture (JPG)', '5 MB (5,000,000 bytes)', 'acme-media/scans/page-2.jpg']),
+    )
+    await h.itemPress('entries', 'scans/page-2.jpg')
+    expect(h.deck.at(-1)).toMatchObject({ name: 'file' })
+  })
+
+  it('opens a file at once on a narrow page', async () => {
+    const { h } = await shop({ files: files() }, { env: NARROW })
+    await h.mount('folder', FOLDER)
+    await h.itemPress('entries', 'scans/page-2.jpg')
+    expect(h.deck.at(-1)).toMatchObject({ name: 'file', params: { key: 'scans/page-2.jpg' } })
+  })
+
+  it('renames a file without ever writing over another', async () => {
+    const typed = ['page-10.md', 'cover.jpg']
+    const asked: any[] = []
+    const { h, s } = await shop(
+      { files: files() },
+      {
+        ui: { ...picks('Rename…'), prompt: (p) => (asked.push(p) ? (typed.shift() ?? null) : null) },
+      },
+    )
+    await h.mount('folder', FOLDER)
+    await h.itemLongPress('entries', 'scans/page-2.jpg')
+    expect(asked.map((a) => a.message ?? null)).toEqual([null, 'There’s already a “page-10.md” in this folder.'])
+    expect(s.asked.find((a) => a.fn === 'moveObject')?.ask).toEqual({
+      bucket: 'acme-media',
+      source_key: 'scans/page-2.jpg',
+      key: 'scans/cover.jpg',
+      if_none_match: '*',
+    })
+  })
+
+  it('duplicates a file beside itself', async () => {
+    const { h, s } = await shop({ files: files() }, { ui: picks('Duplicate') })
+    await h.mount('folder', FOLDER)
+    await h.itemLongPress('entries', 'scans/page-2.jpg')
+    expect(s.asked.find((a) => a.fn === 'copyObject')?.ask).toMatchObject({
+      key: 'scans/page-2-copy.jpg',
+      if_none_match: '*',
+    })
+  })
+
+  it('deletes a file only after a yes, and says why when it can’t', async () => {
+    let yes = false
+    const { h, s } = await shop(
+      { files: files(), fails: { deleteObject: { code: 'PROVIDER_ERROR', message: 'The disk is full' } } },
+      { ui: { actionMenu: (m: any) => m.actions.findIndex((a: any) => a.label === 'Delete…'), confirm: () => yes } },
+    )
+    await h.mount('folder', FOLDER)
+    await h.itemLongPress('entries', 'scans/page-2.jpg')
+    expect(s.asked.some((a) => a.fn === 'deleteObject')).toBe(false)
+    yes = true
+    await h.itemLongPress('entries', 'scans/page-2.jpg')
+    expect(h.toasts.at(-1)).toMatchObject({ text: 'The disk is full', kind: 'error' })
+  })
+
+  it('offers no change in a read-only bucket', async () => {
+    const menus: string[][] = []
+    const { h } = await shop(
+      { files: files(), buckets: [bucket('acme-media', { read_only: true })] },
+      {
+        ui: { actionMenu: (m: any) => menus.push(m.actions.map((a: any) => a.label)) && -1 },
+      },
+    )
+    await h.mount('root')
+    await h.mount('folder', FOLDER)
+    await h.itemLongPress('entries', 'scans/page-2.jpg')
+    expect(menus[0]).toEqual(['View', 'Save as…', 'Copy link', 'Copy path', 'Show in its folder', 'Details'])
+    expect(h.prop('new-folder', 'visible')).toBe(false)
+  })
+
+  it('makes a folder in it', async () => {
+    const { h, s } = await shop({ files: files() }, { ui: { prompt: () => ' prints ' } })
+    await h.mount('folder', FOLDER)
+    await h.press('new-folder')
+    expect(s.asked.find((a) => a.fn === 'putObject')?.ask).toEqual({
+      bucket: 'acme-media',
+      key: 'scans/prints/',
+      body_base64: '',
+      if_none_match: '*',
+    })
+  })
+
+  it('says it is empty', async () => {
+    const { h } = await shop({ files: [] })
+    await h.mount('folder', FOLDER)
+    expect(h.prop('empty', 'title')).toBe('This folder is empty')
+  })
+
+  it.each([
+    ['UNKNOWN_BUCKET', undefined, 'Bucket not found', ['do-buckets']],
+    ['BUCKET_UNAVAILABLE', 'config', 'The bucket’s settings aren’t valid', ['do-edit', 'do-again']],
+    ['PROVIDER_ERROR', undefined, 'Couldn’t read this folder', ['do-again']],
+  ])('that can’t be read says why (%s)', async (code, stage, title, does) => {
+    const { h, s } = await shop({
+      files: files(),
+      fails: { listObjects: { code, message: 'why', ...(stage ? { stage } : {}) } },
+    })
+    await h.mount('folder', FOLDER)
+    expect(h.prop('problem', 'title')).toBe(title)
+    expect(h.findAll({ type: 'Button' }).map((b) => b.props?.testTag)).toEqual(does)
+    if (!does.includes('do-again')) return
+    s.fails = {}
+    await h.press('do-again')
+    expect(names(h)).toHaveLength(4)
+  })
+})
+
+describe('a file', () => {
+  it.each([
+    ['a.png', 1000, 'picture'],
+    ['a.heic', 1000, 'none'],
+    ['a.png', 9 * 1024 * 1024, 'none'],
+    ['a.mp4', 1000, 'video'],
+    ['a.mov', 1000, 'none'],
+    ['a.md', 1000, 'markdown'],
+    ['a.rs', 1000, 'code'],
+    ['a.svg', 1000, 'code'],
+    ['a.pdf', 1000, 'none'],
+    ['a.mp3', 1000, 'none'],
+    ['a.fig', 1000, 'none'],
+  ])('%s of %s bytes is shown as %s', (key, size, as) => {
+    expect(shownAs({ key, size })).toBe(as)
+  })
+
+  const page = (key: string, size = 40) => ({
+    bucket: 'reports',
+    key,
+    etag: '"e"',
+    size,
+    at: '2026-12-30T18:00:00Z',
+    type: null,
+  })
+
+  it('that is a picture is that picture, whole, and can be enlarged', async () => {
+    const { h } = await shop()
+    await h.mount('file', page('kyoto.png'))
+    expect(h.find('picture').props).toMatchObject({
+      zoom: true,
+      file: { fn: 'storage::readForMessage', payload: { key: 'kyoto.png', etag: '"e"' } },
+    })
+  })
+
+  it('that is Markdown is read by the script, its start when it is long', async () => {
+    const { h } = await shop()
+    await h.mount('file', page('week.md', 300_000))
+    expect(h.prop('markdown', 'text')).toBe('# Quay\n\nThe market opens on Tuesday.\n')
+    expect(h.prop('cut', 'text')).toBe('Only the start of this file is here.')
+  })
+
+  it('with nothing to show it says so, and downloads', async () => {
+    const { h } = await shop()
+    await h.mount('file', page('plan.pdf'))
+    expect(h.prop('no-preview', 'title')).toBe('No preview')
+    await h.press('download')
+    expect(h.toasts).toEqual([{ kind: 'success', text: 'Saved to Downloads/iii/plan.pdf' }])
+    expect(h.saved).toHaveLength(1)
+  })
+
+  it('known only by its name asks what it is first', async () => {
+    const { h, s } = await shop()
+    await h.mount('file', { bucket: 'acme-media', key: 'postcards/kyoto.png' })
+    expect(s.asked.map((a) => a.fn)).toContain('headObject')
+    expect(h.find('picture')).toBeTruthy()
+  })
+
+  it('that went away says so', async () => {
+    const { h } = await shop({ fails: { headObject: { code: 'PROVIDER_ERROR', message: 'It isn’t there' } } })
+    await h.mount('file', { bucket: 'acme-media', key: 'gone.png' })
+    expect(h.prop('problem', 'title')).toBe('Couldn’t open this file')
+  })
+})
+
+describe('the bucket editor', () => {
+  it('makes a bucket on the engine’s disk', async () => {
+    const { h, s } = await shop()
+    await h.mount('editor', {})
+    await h.press('system-local')
+    expect(h.prop('save', 'enabled')).toBe(false)
+    await h.type('name', 'Acme Media')
+    expect(h.prop('name', 'error')).toContain('lowercase letters')
+    await h.type('name', 'reports')
+    expect(h.prop('name', 'error')).toBe('There’s already a bucket called “reports”.')
+    await h.type('name', 'prints')
+    await h.press('save')
+    expect(s.asked.find((a) => a.fn === 'saveBucket')?.ask).toEqual({ name: 'prints', bucket: { provider: 'local' } })
+  })
+
+  it('sends back the keys it can’t see as they came', async () => {
+    const { h, s } = await shop()
+    await h.mount('editor', { name: 'reports' })
+    expect(h.prop('bucket-id', 'value')).toBe('media')
+    await h.type('bucket-id', 'media-2')
+    await h.press('save')
+    expect(s.asked.find((a) => a.fn === 'saveBucket')?.ask).toEqual({
+      name: 'reports',
+      previous_name: 'reports',
+      bucket: {
+        provider: 'r2',
+        account_id: 'acme',
+        secret_access_key: '__redacted__',
+        access_key_id: 'secret://ACME_R2',
+        bucket: 'media-2',
+      },
+    })
+  })
+
+  it('never lets a new one of a cloud be saved without the keys it can’t take', async () => {
+    const { h } = await shop()
+    await h.mount('editor', {})
+    await h.press('system-r2')
+    await h.type('name', 'prints')
+    await h.type('account', 'acme')
+    expect(h.prop('lacks', 'text')).toBe('It needs its keys, which this page can’t take yet.')
+    expect(h.prop('save', 'enabled')).toBe(false)
+    expect(h.find('keys')).toBeTruthy()
+  })
+
+  it('tests before it saves, and says what the worker said', async () => {
+    const { h, s } = await shop()
+    await h.mount('editor', { name: 'reports' })
+    await h.press('test')
+    expect(h.prop('tried', 'headline')).toBe('It works')
+    s.fails = { testBucket: { code: 'PROVIDER_ERROR', message: 'No route' } }
+    await h.press('test')
+    expect(h.find('tried').props).toMatchObject({ headline: 'It didn’t work', detail: 'No route' })
+  })
+})
+
+describe('a name', () => {
+  const free = () => false
+  it.each([
+    ['a/b', 'A name can’t contain “/”.'],
+    ['a\\b', 'A name can’t contain “\\” or control characters.'],
+    ['..', 'A name can’t be “.” or “..”.'],
+    ['%2E%2e', 'A name can’t be “.” or “..”.'],
+    [' ', 'Give it a name.'],
+    ['.iii-storage', '“.iii-storage” at the top of a bucket is kept for the engine’s storage.'],
+    ['é'.repeat(512), 'This name is too long for the bucket.'],
+    ['são paulo.png', null],
+  ])('%s', (name, wrong) => {
+    expect(wrongWith(name, '', free)).toBe(wrong)
+  })
+
+  it('of a copy keeps its ending', () => {
+    expect(copyName('a.tar.gz', free)).toBe('a-copy.tar.gz')
+    expect(copyName('.env', (n) => n === '.env-copy')).toBe('.env-copy-2')
+  })
+})
+
+describe('the letters of a text', () => {
+  it.each([
+    '',
+    'a',
+    'ab',
+    'abc',
+    'São Paulo, 京都, 🌊 done',
+    `${'x'.repeat(10_000)}é`,
+  ])('come back as they were', (s) => {
+    expect(textOf(Buffer.from(s).toString('base64'))).toBe(s)
+  })
+
+  it('leave out one cut in the middle, and mark one that is broken', () => {
+    expect(textOf(Buffer.from('ab京').subarray(0, 4).toString('base64'))).toBe('ab')
+    expect(textOf(Buffer.from([0x61, 0xff, 0x62]).toString('base64'))).toBe('a\uFFFDb')
+  })
+})
