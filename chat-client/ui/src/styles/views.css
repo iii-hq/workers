@@ -406,3 +406,15 @@
   font-weight: inherit;
   cursor: default;
 }
+/* Where the keyboard is shows as plainly on what the lists add as on the kit's own rows. */
+[data-iii-ui="chat-client"] .tc-hit__open:focus-visible {
+  outline: none;
+}
+[data-iii-ui="chat-client"] .tc-hit--acts:has(> .tc-hit__open:focus-visible),
+[data-iii-ui="chat-client"] .tc-filter:focus-visible,
+[data-iii-ui="chat-client"] .tc-filter button:focus-visible,
+[data-iii-ui="chat-client"] :is(.tc-section__head, .tc-hit__acts, .tc-people) button:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--color-ink) 55%, transparent);
+  outline-offset: 1px;
+  box-shadow: none;
+}
