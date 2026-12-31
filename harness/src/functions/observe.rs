@@ -669,6 +669,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             // provider-claude-code's Chat harness: the observer that ends a
             // conversation's background session, the list of its terminals.
             "claude-code::",
+            // It runs Anthropic's installer on the person's computer.
+            "provider::claude-code::install",
             // The hand-off text is for the worker that opens an agent session.
             crate::handoff::HANDOFF_PREFIX,
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
@@ -3496,6 +3498,8 @@ pub(crate) mod tests {
         "acp-client::sessions::preview",
         "claude-code::sessions::list",
         "claude-code::on-session-deleted",
+        "provider::claude-code::install",
+        "provider::claude-code::install::status",
         // A foreign harness's release, adopt and session list, moving a chat,
         // and its hand-off text (refused as a prefix) are the person's and the
         // agent worker's.

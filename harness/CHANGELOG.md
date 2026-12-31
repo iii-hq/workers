@@ -173,6 +173,8 @@
   `fs_scope` on a call that `approval::gate` holds answers `resolved: false`, and the call keeps
   waiting for the answer to its own card. Other holders send `fs_scope` as before.
 - **`harness::ask::settle` is not for agents**, like `harness::ask::answer` and `::dismiss`.
+- **An agent doesn't install Claude Code.** `provider::claude-code::install` and its `::status`
+  are refused to agents, whatever a policy says: the person starts it, from the apps.
 - **A message that comes out of a queue answers no question card.** A queued `harness::send`
   doesn't say who queued it, so it is no person's answer; the message itself arrives as before.
 - **Agents' calls wait for the project's approval gate while it is away.** In a project that has
