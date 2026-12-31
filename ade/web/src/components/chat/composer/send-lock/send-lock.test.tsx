@@ -253,6 +253,26 @@ describe.each([
     })
   })
 
+  it('an answer that waits in the box goes out though the lock closes', async () => {
+    const heldSends = { current: [] }
+    const loading = { initialText: '', heldSends, holdSubmit: true }
+    await render({ ...loading, submitBlocked: true })
+    await act(async () =>
+      insertIntoComposer('Yes, do it', {
+        submit: true,
+        composerId: 'composer',
+      }),
+    )
+    expect(field().textContent).toBe('Yes, do it')
+    await act(async () => shackle().click())
+    expect(field().textContent).toBe('')
+    await render(loading)
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: 'Yes, do it',
+      attachments: [],
+    })
+  })
+
   it('an answer from another surface goes out all the same', async () => {
     await render()
     await act(async () => shackle().click())

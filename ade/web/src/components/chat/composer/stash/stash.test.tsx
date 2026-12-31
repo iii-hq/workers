@@ -186,6 +186,56 @@ it('adds a stashed one below what is written', async () => {
   expect(words()).toMatch(/^older\n+newer$/)
 })
 
+it('brings files back below what is written, each with a name of its own', async () => {
+  const mine: Attachment = {
+    id: 'mine',
+    name: 'plan.txt',
+    size: 4,
+    type: 'text/plain',
+    file: new File(['mine'], 'plan.txt', { type: 'text/plain' }),
+  }
+  await render({ initialText: 'written here', initialAttachments: [mine] })
+  const data = new File(['plan'], 'plan.txt', { type: 'text/plain' })
+  await act(async () => {
+    await store.stashPrompt('see it', [
+      { name: 'plan.txt', type: 'text/plain', data },
+    ])
+  })
+  await settle()
+  await act(async () => badge()?.click())
+  await press('Enter')
+  expect(words()).toMatch(/written here[\s\S]*\n[\s\S]*see it/)
+  await press('Enter')
+  const [sent] = onSubmit.mock.calls[0]
+  expect(sent.attachments.map(({ name }: Attachment) => name)).toEqual([
+    'plan.txt',
+    'plan-2.txt',
+  ])
+  expect(await sent.attachments[1].file?.text()).toBe('plan')
+})
+
+it('does not send what waited to go once it is put aside', async () => {
+  const waits = { submitBlocked: true, holdSubmit: true }
+  await render({ ...waits, initialText: 'not yet' })
+  await press('Enter')
+  let stored = () => {}
+  const put = store.stashPrompt
+  vi.spyOn(store, 'stashPrompt').mockImplementation(async (...args) => {
+    await new Promise<void>((resolve) => {
+      stored = resolve
+    })
+    return put(...args)
+  })
+  await save()
+  // The chat can send again before the browser has stored it.
+  await render({ initialText: 'not yet' })
+  await act(async () => stored())
+  await settle()
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(words()).toBe('')
+  expect(await storedCount()).toBe(1)
+})
+
 it('Escape closes the list; a deleted one can come back', async () => {
   await render()
   await stashed('one', 'two')

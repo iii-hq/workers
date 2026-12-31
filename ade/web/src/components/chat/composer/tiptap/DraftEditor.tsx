@@ -389,7 +389,10 @@ export function DraftEditor(props: DraftEditorProps) {
           const open = last?.type.name === 'paragraph' && !last.content.size
           // The line it needs is part of it: one undo takes both.
           if (!inline && text && !open && !isBlank(doc)) {
-            insertDraftText(editor, text, { newLineAt: doc.content.size })
+            insertDraftText(editor, text, {
+              newLineAt: doc.content.size,
+              chips,
+            })
             return
           }
           caretToEnd(editor, !inline)

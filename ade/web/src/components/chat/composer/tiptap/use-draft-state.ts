@@ -196,15 +196,22 @@ export function useDraftState(
   )
 
   // Closing the send lock takes back a send that waits, also one that was
-  // decided before the chat opened.
+  // decided before the chat opened. An answer is not locked: one that waits in
+  // the box goes on waiting beside it.
   useEffect(() => {
     if (!sendLocked) return
+    const held = waiting.current
     setWaiting(null)
+    if (held && !held.own) {
+      hostRef.current.send.heldSends.current.unshift(held.text)
+      clear()
+      hostRef.current.draft.onTextChange('')
+    }
     hostRef.current.send.claimDraftSend()
     if (waitsForFiles.current === null) return
     waitsForFiles.current = null
     setNotice(null)
-  }, [sendLocked, setWaiting])
+  }, [sendLocked, clear, setWaiting])
 
   const read = useCallback((): ComposerSubmitPayload => {
     // An unchanged draft keeps its own spelling, unless files sit in it:
@@ -297,6 +304,7 @@ export function useDraftState(
     show([])
     clear()
     // What was to go out with the files is gone; they must not go alone.
+    if (waitsForFiles.current !== null) setNotice(null)
     waitsForFiles.current = null
   }, [browse, clear, read, show])
 
@@ -791,6 +799,8 @@ export function useDraftState(
       return
     }
     if (arriving.current > 0) {
+      // Whoever puts it aside doesn't want it sent any more.
+      waitsForFiles.current = null
       setNotice('This can be stashed as soon as the pasted files are here.')
       return
     }
@@ -799,6 +809,8 @@ export function useDraftState(
     const ids = filesRef.current.map(({ id }) => id).join()
     const { text, attachments } = read()
     if (!text && attachments.length === 0) return
+    // Before it is stored: a send that waits would go out meanwhile.
+    setWaiting(null)
     try {
       await stashPrompt(
         text,
@@ -822,7 +834,6 @@ export function useDraftState(
       filesRef.current.map(({ id }) => id).join() === ids
     if (!same) return
     recalled.current = null
-    setWaiting(null)
     setNotice(null)
     clear()
     hostRef.current.draft.onTextChange('')
@@ -831,7 +842,7 @@ export function useDraftState(
 
   const unstash = useCallback(
     async ({ id, text, files: stashed }: StashedPrompt) => {
-      const back = await Promise.all(
+      const read = await Promise.all(
         stashed.map(async ({ name, type, data, offset }) => {
           const file = new File([data], name, { type })
           const [attachment] = await attachmentsFromFiles([file])
@@ -845,6 +856,7 @@ export function useDraftState(
         setNotice('First finish the message from the queue that is in the box.')
         return false
       }
+      const back = withOwnNames(read, filesRef.current)
       // In the list first: a chip the list doesn't know is not drawn.
       reportFiles([...filesRef.current, ...back.map(withoutOffset)], {
         reason: 'attach',

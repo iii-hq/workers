@@ -910,12 +910,23 @@ export function Composer({
   const sendLockedRef = useRef(sendLocked)
   sendLockedRef.current = sendLocked
   // Closing the send lock takes back a send that waits, also one that was
-  // decided before the chat opened.
+  // decided before the chat opened. An answer is not locked: one that waits in
+  // the box goes on waiting beside it.
+  const onTextChangeRef = useRef(onTextChange)
+  onTextChangeRef.current = onTextChange
   useEffect(() => {
     if (!sendLocked) return
+    const pending = pendingSubmitRef.current
     setPending(null)
+    if (pending && !pending.own) {
+      heldSendsRef.current.unshift(pending.text)
+      textRef.current = ''
+      setHasText(false)
+      onTextChangeRef.current?.('')
+      setClearToken((t) => t + 1)
+    }
     claimDraftSend?.()
-  }, [sendLocked, claimDraftSend, setPending])
+  }, [sendLocked, claimDraftSend, heldSendsRef, setPending])
 
   // Before the effects that send: a send that is off must not go out in the
   // same moment the chat can send again.
