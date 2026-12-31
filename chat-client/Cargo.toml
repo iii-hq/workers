@@ -49,6 +49,8 @@ chrono-tz = "0.10"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 # Where this machine is, for who asks without saying where they are.
 iana-time-zone = "0.1"
+# Reads the pages that links lead to. The SDK brings the same one.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 # Reads why a server turns a connection down, which the SDK does not tell. The version and TLS are the SDK's.
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"

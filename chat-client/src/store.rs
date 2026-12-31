@@ -1056,6 +1056,25 @@ impl Store {
         Ok(self.rows(&sql, [root], |r| r.get(0))?.into_iter().collect())
     }
 
+    /// What a person wrote between these times, the last first.
+    pub fn written_by(
+        &self,
+        person: &str,
+        from: i64,
+        before: i64,
+        limit: u32,
+    ) -> Res<Vec<Message>> {
+        self.rows(
+            &format!(
+                "SELECT {MESSAGE} FROM messages WHERE person = ?1 AND at >= ?2 AND at < ?3 AND NOT deleted
+                   AND change IS NULL AND conversation IN (SELECT id FROM conversations WHERE NOT gone)
+                 ORDER BY at DESC LIMIT ?4"
+            ),
+            params![person, from, before, limit],
+            message,
+        )
+    }
+
     /* what can not be opened yet */
 
     /// `at`: when it came, as [`Trust::latest`] has it.
@@ -1111,6 +1130,15 @@ impl Store {
         self.run(
             "INSERT OR IGNORE INTO outbox (id, conversation, item, at, error) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![out.id, out.conversation, to_json(&out.item)?, out.at, out.error],
+        )
+        .map(drop)
+    }
+
+    /// Another content for what waits already, in its place.
+    pub fn queue_again(&self, out: &Outgoing) -> Res<()> {
+        self.run(
+            "UPDATE outbox SET item = ?2 WHERE id = ?1",
+            params![out.id, to_json(&out.item)?],
         )
         .map(drop)
     }

@@ -5,6 +5,7 @@ import { act, call, hear, heard, inside, inTheList, onlyLooks, say, touches } fr
 import { readListOptions } from './list-options'
 import { readPrefs, showPrefs, used } from './own'
 import { tellReminders } from './reminded'
+import { drafts, forgetWriting, readWriting } from './writing'
 
 export const [status, setStatus] = createSignal<Status | null>(null)
 export const [problem, setProblem] = createSignal<string | null>(null)
@@ -66,6 +67,7 @@ function stand(next: Status) {
       setThreads([])
       setActivity(0)
       setDue(0)
+      forgetWriting()
     }
     setStatus(next)
     setProblem(null)
@@ -161,7 +163,7 @@ export async function refresh(): Promise<void> {
     stand(await call<Status>('status'))
     if (inside(status())) void readPrefs().catch(() => {})
     used()
-    await Promise.all([readLists(), askCode()])
+    await Promise.all([readLists(), askCode(), readWriting()])
   } catch (error) {
     setProblem(say(error))
   }
@@ -174,6 +176,7 @@ const onEvent = (event: ChatEvent) => {
     const now = status()
     const other = before?.team?.id !== now?.team?.id || before?.stage !== now?.stage
     if (other || before?.locked !== now?.locked) void readLists()
+    if (other) void readWriting()
   } else if (event.type === 'lists') void readLists()
   else if (event.type === 'personal') {
     if (inTheList(event.keys)) void readConversations()
@@ -205,6 +208,8 @@ export function start() {
         () => iii.env.visible && iii.env.online,
         (here) => {
           if (here) void refresh().then(() => heard({ type: 'reload', conversation: '*' }))
+          // The app may be closed next.
+          else drafts.saveAll()
         },
         { defer: true },
       ),

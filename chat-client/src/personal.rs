@@ -44,7 +44,7 @@ pub const SAVED: &str = "saved:";
 pub const REMIND: &str = "remind:";
 /// A [`Later`], under the id its message will have.
 pub const LATER: &str = "later:";
-/// What was begun in a conversation, or with `:<thread>` after it in one of its threads.
+/// A [`Draft`], by the conversation, or with `:<thread>` after it by one of its threads.
 pub const DRAFT: &str = "draft:";
 /// Up to when the person saw what happened around them, in milliseconds.
 pub const ACTIVITY_SEEN: &str = "activity_seen";
@@ -101,7 +101,25 @@ pub struct Later {
     pub thread: Option<String>,
     pub text: String,
     pub mentions: Vec<String>,
+    /// It names whoever is active then.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub here: bool,
+    /// An agent wrote it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
     /// When it goes.
+    pub at: i64,
+    /// Why it did not go. It waits for the person since then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// What was begun and not sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Draft {
+    pub text: String,
+    /// When it was written.
     pub at: i64,
 }
 
@@ -143,6 +161,10 @@ pub struct Prefs {
     /// The person is shown as away whatever they do.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub away: bool,
+    /// What a newer version keeps among them: a change of the others leaves it there.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub more: serde_json::Map<String, Value>,
 }
 
 /// A value of this shape, or none when another version wrote something else there.

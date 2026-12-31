@@ -40,7 +40,8 @@ struct Added {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct GetFileInput {
-    /// The message it is in.
+    /// The message it is in. Left out for the picture of an emoji of the team.
+    #[serde(default)]
     message: String,
     file: String,
     /// A file comes in parts of 1 MB, from 0.
@@ -62,6 +63,8 @@ const PART: usize = 1024 * 1024;
 /// How the iii app asks for a file: any part, in any order.
 #[derive(Debug, Deserialize, JsonSchema)]
 struct BytesInput {
+    /// Left out for the picture of an emoji of the team.
+    #[serde(default)]
     message: String,
     file: String,
     #[serde(default)]
@@ -81,7 +84,7 @@ struct Bytes {
 
 const BYTES: usize = 768 * 1024;
 
-fn decode(data: &str) -> Res<Vec<u8>> {
+pub(super) fn decode(data: &str) -> Res<Vec<u8>> {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD
         .decode(data)

@@ -9,6 +9,8 @@ export function useSubmit(onDone: () => void) {
   const [error, setError] = useState<string | null>(null)
   const submit = (what: () => Promise<unknown>) => async (e: FormEvent) => {
     e.preventDefault()
+    // A dialog that a field opened stands in the field's form for React: that one would send what is written there.
+    e.stopPropagation()
     if (busy) return
     setBusy(true)
     setError(null)

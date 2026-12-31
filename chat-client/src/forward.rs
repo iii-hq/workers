@@ -11,7 +11,6 @@ use iii_chat_protocol::{ChatError, Res};
 
 use crate::session::Session;
 use crate::store::{Item, Message};
-use crate::view;
 
 /// How much of a message a quote in a field shows.
 const QUOTE_LINES: usize = 12;
@@ -163,12 +162,9 @@ impl Session {
         }
         let content = Content::Text(Text {
             text: compose(note, &words(message)),
-            mentions: view::mentions(&self.core(), note),
-            files,
             previews,
-            agent,
             forward: Some(from),
-            ..Text::default()
+            ..self.content(note, None, files, agent)
         });
         let id = self.queue_as(id, to, Item::Content { content })?;
         for file in &sent {

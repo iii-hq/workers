@@ -486,6 +486,68 @@ export interface Invite {
   expires_at: string
 }
 
+/** Where something is that is no message yet, or not on its page. */
+export interface Place {
+  conversation: string
+  title: string
+  kind: Conversation['kind']
+  /** The message whose thread it is in. */
+  thread: string | null
+}
+
+/** What was begun and not sent, on any of the person's machines. */
+export interface DraftItem extends Place {
+  text: string
+  at: number
+}
+
+/** A message that waits for its time, or did not go. */
+export interface Scheduled {
+  /** The one the message will have. */
+  id: string
+  /** Null when it is not to be read here any more. */
+  place: Place | null
+  text: string
+  at: number
+  local: string
+  /** As in a sentence: "tomorrow at 9:00". */
+  words: string
+  /** Why it did not go. It waits for the person then. */
+  problem: string | null
+}
+
+/** An emoji that the team added. */
+export interface TeamEmoji {
+  name: string
+  /** Its picture: read like a file, without a message. */
+  file: FileInfo
+  person: PersonRef
+  mine: boolean
+  /** This person may take it away. */
+  can_remove: boolean
+}
+
+/** What can be typed after a `/`. */
+export interface Command {
+  name: string
+  /** With what may come after it, as an example: "/msg @ana". */
+  shown: string
+  about: string
+  /** How many words come after the name at least. */
+  least: number
+  /** It does something where the person writes. */
+  here: boolean
+}
+
+/** What came of a command. */
+export interface Ran {
+  say: string | null
+  open: string | null
+  message: string | null
+  /** The person wants to leave: the page asks first. */
+  leave: boolean
+}
+
 /** What a moment is for: each has its usual ones. */
 export type Purpose = 'send' | 'remind' | 'pause' | 'status'
 
@@ -523,6 +585,8 @@ export type ChatEvent =
     }
   | { type: 'reload'; conversation: string }
   | { type: 'machine'; name: string; waiting: boolean }
+  /** The team's emoji are others. */
+  | { type: 'emoji' }
   /** What the person keeps for themselves changed under these keys; without keys, under many. See [`touches`]. */
   | { type: 'personal'; keys: string[] }
   | {

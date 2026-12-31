@@ -55,6 +55,7 @@ import {
   waiting,
 } from '../state'
 import { VIEWS } from '../views'
+import { textIn } from '../writing'
 import { ConversationView } from './conversation'
 import { OwnFace, OwnSheets } from './me'
 import { Setup } from './setup'
@@ -134,7 +135,7 @@ function line(c: Conversation, selected: boolean): Line {
     countIcon: called > 0 ? 'at-sign' : null,
     countLook: called > 0 ? 'accent' : 'default',
     hasCount: fresh,
-    draft: c.draft,
+    draft: !selected && (c.draft || textIn(c.id).trim() !== ''),
     muted: c.muted,
     paused: !!person?.paused,
     selected,

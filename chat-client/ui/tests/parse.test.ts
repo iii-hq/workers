@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { inline, onlyEmoji, parse } from '../src/parse'
 import { plain } from '../src/plain'
 
-const names = { people: new Set(['ana', 'bia.costa']), channels: new Set(['general']) }
+const names = {
+  people: new Set(['ana', 'bia.costa']),
+  channels: new Set(['general']),
+  emoji: new Set(['ship_day', '100']),
+}
 const kinds = (text: string) => inline(text, names).map((p) => ('text' in p ? `${p.is}:${p.text}` : p.is))
 
 describe('what people write', () => {
@@ -81,5 +85,22 @@ describe('what people write', () => {
     expect(onlyEmoji('🇧🇷')).toBe(true)
     expect(onlyEmoji('3')).toBe(false)
     expect(onlyEmoji('ok 👍')).toBe(false)
+  })
+
+  it("shows the team's emoji where they are named, and the name of one that was taken away", () => {
+    expect(kinds('all :ship_day::ship_day: go :gone: 10:100:5 `:ship_day:`')).toEqual([
+      'text:all ',
+      'emoji::ship_day:',
+      'emoji::ship_day:',
+      'text: go :gone: 10:100:5 ',
+      'code::ship_day:',
+    ])
+    expect(kinds('**:ship_day:**, https://a.dev/:100:/a')).toEqual(['strong', 'text:, ', 'link'])
+    expect([':ship_day:', ':ship_day: 🎉', ':gone:', 'a :ship_day:'].map((t) => onlyEmoji(t, names.emoji))).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ])
   })
 })

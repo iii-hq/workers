@@ -9,10 +9,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DONE, IdInput, MessageInput, add, by_agent, conversation, missing, shown, the_message, yes,
+    DONE, IdInput, MessageInput, add, by_agent, conversation, missing, shown, the_message, thread,
+    yes,
 };
 use crate::chat::{self, Chat};
 use crate::forward;
+use crate::search::{self, Hit};
 use crate::session::Session;
 use crate::store::{Item, Message};
 use crate::view::{self, ConversationView, MessageView, ThreadItem};
@@ -131,6 +133,43 @@ struct ReactInput {
     on: bool,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+struct WrittenInput {
+    /// Only what was sent before this time, in milliseconds: the `at` of the last one on the page before.
+    #[serde(default)]
+    before: Option<i64>,
+    /// 1 to 100; 50 when left out.
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Written {
+    /// Newest first.
+    hits: Vec<Hit>,
+    more: bool,
+}
+
+/// How far back the list of what one sent goes.
+const WRITTEN: i64 = 30 * 24 * 60 * 60 * 1000;
+
+fn written(session: &Session, input: &WrittenInput) -> Res<Written> {
+    let limit = input.limit.unwrap_or(50).clamp(1, 100);
+    let now = session.now();
+    let core = session.core();
+    // One more than asked for tells whether there are others.
+    let before = input.before.unwrap_or(i64::MAX);
+    let mut found = core
+        .store
+        .written_by(&core.me, now - WRITTEN, before, limit + 1)?;
+    let more = found.len() > limit as usize;
+    found.truncate(limit as usize);
+    Ok(Written {
+        hits: search::hits(&core, found)?,
+        more,
+    })
+}
+
 /// Sends what waits and answers the message as it is then.
 pub(super) async fn sent(session: &Session, conversation: &str, id: &str) -> Res<Sent> {
     // The page shows it as waiting already; this only bounds how long the caller waits.
@@ -151,33 +190,23 @@ async fn send(chat: Arc<Chat>, input: SendInput) -> Res<Sent> {
         return sent(&session, &id, known).await;
     }
     let files = session.uploaded(&id, &input.files)?;
-    let thread = match input.thread {
-        // An answer to a reply goes to the same thread.
-        Some(root) => {
-            let root = the_message(&session, &root)?;
-            Some(root.thread.unwrap_or(root.id))
-        }
-        None => None,
-    };
-    let app = input.app.map(|app| App {
-        name: entry::line(&app.name, app.name.len()),
-        icon: app.icon.trim().to_owned(),
-    });
-    let content = Content::Text(Text {
-        mentions: view::mentions(&session.core(), &input.text),
-        text: input.text.trim_end().to_owned(),
+    let thread = thread(&session, input.thread.as_ref())?;
+    let text = Text {
         also: input.also,
-        thread,
-        files,
-        agent,
-        app,
-        ..Text::default()
-    });
-    let item = Item::Content { content };
-    let message = match input.id {
-        Some(own) => session.queue_as(own, &id, item)?,
-        None => session.queue(&id, item)?,
+        app: input.app.map(|app| App {
+            name: entry::line(&app.name, app.name.len()),
+            icon: app.icon.trim().to_owned(),
+        }),
+        ..session.content(&input.text, thread.clone(), files, agent)
     };
+    let own = !agent && text.app.is_none();
+    let saying = session.begin(input.id, &id, Content::Text(text))?;
+    if own {
+        // What was begun there is sent now, whichever page or machine it was begun on. Not after the links were read:
+        // by then the next may be begun.
+        session.set_draft(&id, thread.as_deref(), "")?;
+    }
+    let message = saying.end().await?;
     for file in &input.files {
         session.core().store.drop_upload(file)?;
     }
@@ -192,44 +221,8 @@ pub(super) async fn change(
     let session = chat.session()?;
     let target = the_message(&session, message)?;
     let content = content(&session, &target);
-    if matches!(content, Content::Edit { .. }) && target.person != session.core().me {
-        return Err(ChatError::new(
-            "NOT_ALLOWED",
-            "Only who wrote a message edits it.",
-        ));
-    }
     session.queue(&target.conversation, Item::Content { content })?;
     sent(&session, &target.conversation, &target.id).await
-}
-
-/// What an edit makes of a message.
-fn edited(session: &Session, message: &Message, input: EditInput) -> Content {
-    let passed_on = message.more.forward.is_some();
-    let (text, mentions) = match input.text {
-        None => (message.text.clone(), message.mentions.clone()),
-        Some(new) => {
-            let mentions = view::mentions(&session.core(), &new);
-            let text = match passed_on {
-                // The words of another stay as they are.
-                true => forward::compose(&new, &forward::split(&message.text).1),
-                false => new.trim_end().to_owned(),
-            };
-            (text, mentions)
-        }
-    };
-    let previews = input.previews.map(|stay| {
-        let previews = message.previews.iter();
-        previews
-            .filter(|p| stay.contains(&p.url))
-            .cloned()
-            .collect()
-    });
-    Content::Edit {
-        target: message.id.clone(),
-        text,
-        mentions,
-        previews,
-    }
 }
 
 fn list(session: &Session, id: &str, input: &ListInput) -> Res<Page> {
@@ -360,15 +353,35 @@ pub(super) fn register(chat: &Arc<Chat>) {
     );
     add(
         chat,
+        "chat-client::message::sent",
+        Some("List what you sent"),
+        "What this person sent in the last 30 days, anywhere, newest first.",
+        async |chat: Arc<Chat>, input: WrittenInput| written(&*chat.session()?, &input),
+    );
+    add(
+        chat,
         "chat-client::message::edit",
         Some("Edit a message"),
         "Change the text of a message this person wrote, or take link previews off it.",
         async |chat: Arc<Chat>, input: EditInput| {
-            let message = input.message.clone();
-            change(chat, &message, |session, target| {
-                edited(session, target, input)
-            })
-            .await
+            let session = chat.session()?;
+            let target = the_message(&session, &input.message)?;
+            if target.person != session.core().me {
+                return Err(ChatError::new(
+                    "NOT_ALLOWED",
+                    "Only who wrote a message edits it.",
+                ));
+            }
+            let text = match &input.text {
+                None => target.text.clone(),
+                // The words of another stay as they are.
+                Some(new) if target.more.forward.is_some() => {
+                    forward::compose(new, &forward::split(&target.text).1)
+                }
+                Some(new) => new.clone(),
+            };
+            session.say_again(&target, &text, input.previews.as_deref())?;
+            sent(&session, &target.conversation, &target.id).await
         },
     );
     add(

@@ -57,6 +57,11 @@ CREATE TABLE IF NOT EXISTS files (
   at INTEGER NOT NULL) WITHOUT ROWID;
 ", "
 CREATE TABLE about (person TEXT PRIMARY KEY, about TEXT NOT NULL) WITHOUT ROWID;
+",
+    // Whose each emoji of the team is. The first server of one takes no entry of this kind, so none is missing.
+    "
+CREATE TABLE emoji (
+  name TEXT PRIMARY KEY, person TEXT NOT NULL, file TEXT NOT NULL) WITHOUT ROWID;
 "];
 
 /// Each step is kept whole or not at all, also when the machine goes off in the middle.
@@ -611,6 +616,37 @@ impl Store {
     }
 
     /// `(messages, files)` kept.
+    /// Who has an emoji of the team, and its picture.
+    pub fn emoji(&self, name: &str) -> Res<Option<(String, String)>> {
+        self.db
+            .query_row(
+                "SELECT person, file FROM emoji WHERE name = ?1",
+                [name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(broken)
+    }
+
+    pub fn emoji_count(&self) -> Res<usize> {
+        self.db
+            .query_row("SELECT count(*) FROM emoji", [], |r| r.get(0))
+            .map_err(broken)
+    }
+
+    /// Without a file nobody has it any more.
+    pub fn set_emoji(&self, name: &str, person: &str, file: Option<&str>) -> Res<()> {
+        match file {
+            Some(file) => self.run(
+                "INSERT INTO emoji (name, person, file) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (name) DO UPDATE SET person = ?2, file = ?3",
+                [name, person, file],
+            ),
+            None => self.run("DELETE FROM emoji WHERE name = ?1", [name]),
+        }
+        .map(drop)
+    }
+
     pub fn counts(&self) -> Res<(u64, u64)> {
         self.db
             .query_row(

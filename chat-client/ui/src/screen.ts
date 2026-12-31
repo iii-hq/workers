@@ -15,6 +15,7 @@ export type Side =
   | { is: 'unreads' }
   | { is: 'activity' }
   | { is: 'later' }
+  | { is: 'drafts'; tab?: 'drafts' | 'scheduled' | 'sent' }
   | { is: 'details'; tab?: DetailsTab }
   | { is: 'browse' }
   | { is: 'team' }

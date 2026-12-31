@@ -33,6 +33,7 @@ import {
 import type { Conversation, Reaction as Given, Message } from '../api'
 import { act, call } from '../api'
 import { askDays, dayOf, past } from '../days'
+import { EmojiSheet } from '../emoji-sheet'
 import { askLinks, openLink, openTo } from '../links'
 import { type Entry, menuOf, moreOf, type OnMessage, wordsOf } from '../message-actions'
 import { LEAD } from '../parts'
@@ -49,9 +50,9 @@ import {
 } from '../rows'
 import { me, people } from '../state'
 import type { Talk } from '../talk'
+import { emoji } from '../writing'
 import { openFile, pickFile } from './files'
 
-const EMOJI = ['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🔥', '💯', '😮', '😢', '👎']
 /** Where the words of a message begin: under the name, beside the picture of who wrote it. */
 const GAP = 10
 const INDENT = LEAD + GAP
@@ -89,6 +90,7 @@ export function Messages(props: {
         status: (name) => people().find((p) => p.name === name)?.status?.emoji ?? '',
         writable: props.writable,
         whole: (id) => whole().has(id),
+        team: emoji(),
       }),
     ),
   )
@@ -248,6 +250,7 @@ export function Messages(props: {
         visible={p.of.hasText}
         dense
         text={p.of.text}
+        images={p.of.images}
         onLink={itemHandler((_: MessageRow, href: string) => openLink(href))}
       />
     </Card>
@@ -283,6 +286,7 @@ export function Messages(props: {
         visible={p.row.hasText}
         selectable
         text={p.row.text}
+        images={p.row.images}
         onLink={itemHandler((_: MessageRow, href: string) => openLink(href))}
       />
       <Button testTag="unfold" visible={p.row.hasFold} small kind="ghost" text={p.row.fold} onPress={unfold} />
@@ -399,7 +403,7 @@ export function Messages(props: {
               <Over row={row} />
               <Row gap={8} padding={[0, 0, 0, INDENT]} align="center">
                 <Text visible={row.isEvent} role="small" tone="muted" text={row.name} />
-                <Markdown visible={row.me} weight={1} text={row.text} />
+                <Markdown visible={row.me} weight={1} text={row.text} images={row.images} />
                 <Timestamp at={row.at} style="time" role="small" tone="faint" />
                 <Marks row={row} />
                 <IconButton
@@ -435,21 +439,15 @@ export function Messages(props: {
           </Show>
         }
       />
-      <Sheet testTag="reactions" open={reacting() !== null} title="React" onDismiss={() => setReacting(null)}>
-        <Row wrap gap={8} padding={[4, 0, 16, 0]}>
-          <For each={EMOJI}>
-            {(emoji) => (
-              <Button
-                testTag={`react-${emoji}`}
-                kind={mine(reacting(), emoji) ? 'primary' : 'secondary'}
-                onPress={() => react(reacting(), emoji)}
-              >
-                {emoji}
-              </Button>
-            )}
-          </For>
-        </Row>
-      </Sheet>
+      <EmojiSheet
+        testTag="reactions"
+        each="react"
+        title="React"
+        open={reacting() !== null}
+        isOn={(one) => mine(reacting(), one)}
+        onPick={(one) => react(reacting(), one)}
+        onDismiss={() => setReacting(null)}
+      />
       <Sheet testTag="more" open={more() !== null} title="More" onDismiss={() => setMore(null)}>
         <Column>
           <For each={more() ? moreOf(more() as OnMessage) : []}>

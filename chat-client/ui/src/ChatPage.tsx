@@ -15,6 +15,7 @@ import { CircleAlert, Laptop, MessagesSquare, Users, WifiOff, X } from '@iii-wor
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Conversation as ConversationInfo, inside, lockedWords, onlyLooks } from './api'
 import { Conversation } from './conversation'
+import { forgetPictures } from './custom'
 import { NewChannel, NewDirect } from './dialogs'
 import { forgetDrafts } from './drafts'
 import { askLink } from './link-chip'
@@ -30,6 +31,7 @@ import { JoinByLink, Setup } from './setup'
 import { Sidebar } from './sidebar'
 import { askedToJoin, hostOf } from './team'
 import { VIEWS } from './views'
+import { usePlace } from './when'
 
 /** Under this the page shows one thing at a time; under the next, a side takes the conversation's place. */
 const ONE_COLUMN = 640
@@ -90,8 +92,14 @@ export function ChatPage({
     model.onForget = () => {
       forgetDrafts()
       forgetSearches()
+      forgetPictures()
     }
   }, [model])
+
+  const clock = usePlace()
+  useEffect(() => {
+    model.clock = clock
+  }, [model, clock.zone, clock.hour12])
 
   const remember = useCallback(() => {
     const focused = document.activeElement

@@ -31,6 +31,11 @@ export interface Line {
   hasAt: boolean
   count: string
   hasCount: boolean
+  /** What a button in the row does, for a page that draws one. */
+  act: string
+  hasAct: boolean
+  /** It has a menu, for a page that draws one. */
+  more: boolean
   /** What the page itself keeps with a row, such as where it leads. */
   to: { conversation: string; message?: string; thread?: string }
 }
@@ -48,6 +53,9 @@ const EMPTY: Line = {
   hasAt: false,
   count: '',
   hasCount: false,
+  act: '',
+  hasAct: false,
+  more: false,
   to: { conversation: '' },
 }
 
@@ -57,6 +65,7 @@ export const line = (key: string, title: string, more: Partial<Line> = {}): Line
   title,
   hasAt: !!more.at,
   hasCount: !!more.count,
+  hasAct: !!more.act,
   shape: more.icon && more.icon !== 'users' ? 'rounded' : 'circle',
   ...more,
 })

@@ -38,7 +38,7 @@ import {
   useState,
 } from 'react'
 import type { Conversation as ConversationInfo, Message } from './api'
-import { Avatar, namesOf, Tile, useWhen } from './bits'
+import { Avatar, namesOf, Tile } from './bits'
 import { BookmarksBar } from './bookmarks'
 import { Composer, type ComposerHandle, editMessage } from './composer'
 import { star } from './conversation-actions'
@@ -165,7 +165,9 @@ export function Typing({ id }: { id: string }) {
 function useDrop(composer: RefObject<ComposerHandle | null>, enabled: boolean) {
   const [over, setOver] = useState(false)
   const depth = useRef(0)
-  const carries = (e: React.DragEvent) => enabled && e.dataTransfer.types.includes('Files')
+  // What is over a dialog is the dialog's: for React it stands in here, too.
+  const carries = (e: React.DragEvent) =>
+    enabled && e.dataTransfer.types.includes('Files') && e.currentTarget.contains(e.target as Node)
   return {
     over,
     handlers: {
@@ -245,7 +247,6 @@ export function Conversation({
   const screen = useScreen()
   const { model, me, people, status, show, act, openPerson, narrow } = screen
   const menu = useConversationMenu({ open: true })
-  const when = useWhen()
   const talk = useChat(
     model,
     useCallback((s) => s.talks[c.id], [c.id]),

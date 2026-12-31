@@ -498,20 +498,27 @@ pub fn messages(
             None => found.len() as u32,
         });
     }
+    answer.hits = hits(core, found.into_iter().map(|(_, message)| message))?;
+    Ok(answer)
+}
+
+/// Messages of many conversations, each with where it is.
+pub fn hits(core: &Core, found: impl IntoIterator<Item = Message>) -> Res<Vec<Hit>> {
     let mut titles = Titles::default();
-    for (_, message) in found {
+    let mut hits = Vec::new();
+    for message in found {
         let Some(titled) = titles.of(core, &message.conversation)? else {
             continue;
         };
         if let Some(message) = view::one(core, &message.conversation, &message.id)? {
-            answer.hits.push(Hit {
+            hits.push(Hit {
                 message,
                 title: titled.title,
                 kind: titled.kind,
             });
         }
     }
-    Ok(answer)
+    Ok(hits)
 }
 
 /* files */

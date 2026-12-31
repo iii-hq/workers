@@ -5,7 +5,9 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Datelike, Days, MappedLocalTime, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{
+    DateTime, Datelike, Days, MappedLocalTime, Month, NaiveDate, NaiveDateTime, NaiveTime, Weekday,
+};
 use chrono_tz::Tz;
 use iii_chat_protocol::{ChatError, Res};
 use schemars::JsonSchema;
@@ -13,6 +15,9 @@ use serde::{Deserialize, Serialize};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+/// What is typed can be this far away.
+const FARTHEST_DAYS: i64 = 2 * 366;
 /// A time that is picked is at least this far away.
 const SOONEST: i64 = 5 * MINUTE;
 /// What a date and time field takes and gives.
@@ -269,6 +274,291 @@ impl Clock {
     }
 }
 
+/* what a person types */
+
+/// What to say when no moment is found in what was typed.
+pub const SAY_WHEN: &str = "Say when, like: in 20 minutes, at 15:30, tomorrow at 9, monday.";
+
+fn say_when() -> ChatError {
+    ChatError::invalid(SAY_WHEN)
+}
+
+/// A day as it is typed. What stands for a time in it, "tonight", is kept beside.
+struct NamedDay {
+    date: NaiveDate,
+    /// It says nothing without a time.
+    needs_time: bool,
+}
+
+/// `20`, `an`: how many. Not more than people mean.
+fn count(word: &str) -> Option<i64> {
+    match word {
+        "a" | "an" | "one" => Some(1),
+        _ if word.len() <= 4 && word.bytes().all(|b| b.is_ascii_digit()) => word.parse().ok(),
+        _ => None,
+    }
+}
+
+/// How long one of these is.
+fn unit(word: &str) -> Option<i64> {
+    Some(match word {
+        "m" | "min" | "mins" | "minute" | "minutes" => MINUTE,
+        "h" | "hr" | "hrs" | "hour" | "hours" => HOUR,
+        "d" | "day" | "days" => DAY,
+        "w" | "week" | "weeks" => 7 * DAY,
+        _ => return None,
+    })
+}
+
+/// `1h30m` as `1 h 30 m`, so that it reads like the words.
+fn apart(words: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in words {
+        let mut last = None;
+        for c in word.chars() {
+            let digit = c.is_ascii_digit();
+            match out.last_mut().filter(|_| last == Some(digit)) {
+                Some(part) => part.push(c),
+                None => out.push(c.to_string()),
+            }
+            last = Some(digit);
+        }
+    }
+    out
+}
+
+/// How long: "20 minutes", "1h", "1h30", "an hour and 10 minutes", "half an hour".
+fn length(words: &[&str]) -> Option<i64> {
+    if words == ["half", "an", "hour"] {
+        return Some(30 * MINUTE);
+    }
+    let words = apart(words);
+    let mut words = words.iter().map(String::as_str).peekable();
+    let (mut total, mut last) = (0, None);
+    while let Some(word) = words.next() {
+        if word == "and" && last.is_some() && words.peek().is_some() {
+            continue;
+        }
+        let many = count(word)?;
+        last = Some(match words.next() {
+            Some(word) => unit(word)?,
+            // 1h30
+            None if last == Some(HOUR) => MINUTE,
+            None => return None,
+        });
+        total += many * last?;
+    }
+    (total > 0 && total <= FARTHEST_DAYS * DAY).then_some(total)
+}
+
+/// `9`, `9:30`, `9pm`, `21h`: `bare` when it is a number that could be anything.
+fn time(word: &str) -> Option<(NaiveTime, bool)> {
+    match word {
+        "noon" => return Some((NaiveTime::from_hms_opt(12, 0, 0)?, false)),
+        "midnight" => return Some((NaiveTime::MIN, false)),
+        _ => {}
+    }
+    let digits = word.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '.');
+    let half = word[digits.len()..].replace('.', "");
+    let (hour, minute) = digits.split_once(':').unwrap_or((digits, ""));
+    let number = |text: &str| -> Option<u32> {
+        let fits = (1..=2).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
+        fits.then(|| text.parse().ok()).flatten()
+    };
+    let minutes = match minute {
+        "" if digits.contains(':') => return None,
+        "" => 0,
+        // 9:5 is no time.
+        minute if minute.len() == 2 => number(minute)?,
+        _ => return None,
+    };
+    let hour = match (number(hour)?, half.as_str()) {
+        (hour, "" | "h") => hour,
+        (12, "am") => 0,
+        (12, "pm") => 12,
+        (hour @ 1..=11, "am") => hour,
+        (hour @ 1..=11, "pm") => hour + 12,
+        _ => return None,
+    };
+    let bare = half.is_empty() && minute.is_empty();
+    Some((NaiveTime::from_hms_opt(hour, minutes, 0)?, bare))
+}
+
+/// The number of a day in its month: `14`, `14th`.
+fn nth(word: &str) -> Option<u32> {
+    let digits = word.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    if !matches!(&word[digits.len()..], "" | "st" | "nd" | "rd" | "th") || digits.len() > 2 {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+impl Clock {
+    /// A text with a moment at its end, or at its beginning: "call Bia tomorrow at 9", "in 20 minutes call Bia". The
+    /// text without it, and when it is. What is over already is said, not kept.
+    pub fn find(&self, text: &str) -> Res<(String, i64)> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let small: Vec<String> = words
+            .iter()
+            .map(|w| w.trim_end_matches([',', '.', '!', ';']).to_lowercase())
+            .collect();
+        let small: Vec<&str> = small.iter().map(String::as_str).collect();
+        // The longest that is one: "on monday at 9" and not "at 9".
+        let end = (0..words.len())
+            .find_map(|from| Some((&words[..from], self.moment_in(&small[from..])?)));
+        let found = end.or_else(|| {
+            (1..words.len())
+                .rev()
+                .find_map(|to| Some((&words[to..], self.moment_in(&small[..to])?)))
+        });
+        let (rest, at) = found.ok_or_else(say_when)?;
+        let rest = match rest {
+            ["to" | "that", rest @ ..] => rest,
+            rest => rest,
+        };
+        Ok((rest.join(" "), self.ahead(at)?))
+    }
+
+    /// Until when, as somebody says how long they want quiet: "1h", "until tomorrow", "until 15:30".
+    pub fn read_until(&self, text: &str) -> Res<i64> {
+        let text = text.to_lowercase();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let words = match words.as_slice() {
+            ["for" | "until", rest @ ..] => rest,
+            all => all,
+        };
+        let at = length(words)
+            .and_then(|length| self.after(length))
+            .or_else(|| self.moment_in(words))
+            .ok_or_else(|| {
+                ChatError::invalid("Say how long, like: 30m, 1h, until 15:30, until tomorrow.")
+            })?;
+        self.ahead(at)
+    }
+
+    fn ahead(&self, at: i64) -> Res<i64> {
+        if at > self.now {
+            Ok(at)
+        } else {
+            Err(ChatError::invalid("That time has passed."))
+        }
+    }
+
+    /// Hours are as long as they are; days go by the clock on the wall, also when it is set in between.
+    fn after(&self, length: i64) -> Option<i64> {
+        let days = length / DAY;
+        let wall = self.there(self.now).naive_local();
+        let day = wall.checked_add_days(Days::new(u64::try_from(days).ok()?))?;
+        let from = if days > 0 { self.at(day) } else { self.now };
+        Some(from + length % DAY)
+    }
+
+    /// The moment that these words are, all of them.
+    fn moment_in(&self, words: &[&str]) -> Option<i64> {
+        if let ["in", rest @ ..] = words {
+            // "in 2 days at 9"
+            let at = rest.iter().position(|w| *w == "at").unwrap_or(rest.len());
+            let later = self.after(length(&rest[..at])?)?;
+            return if at == rest.len() {
+                Some(later)
+            } else {
+                let day = self.there(later).date_naive();
+                Some(self.at(day.and_time(self.time_in(&rest[at..], true)?)))
+            };
+        }
+        // A day, a time, or both in either order.
+        if let Some(day) = self.day_in(words) {
+            let nine = (!day.needs_time).then(nine)?;
+            return Some(self.at(day.date.and_time(nine)));
+        }
+        if let Some(time) = self.time_in(words, false) {
+            let today = self.at(self.today().and_time(time));
+            return Some(if today > self.now {
+                today
+            } else {
+                self.at(self.day(1).and_time(time))
+            });
+        }
+        (1..words.len()).find_map(|cut| {
+            let (first, last) = words.split_at(cut);
+            let (day, time) = match self.day_in(first) {
+                Some(day) => (day, self.time_in(last, true)?),
+                None => (self.day_in(last)?, self.time_in(first, true)?),
+            };
+            Some(self.at(day.date.and_time(time)))
+        })
+    }
+
+    /// `beside`: a day stands next to it, so that a number alone is a time.
+    fn time_in(&self, words: &[&str], beside: bool) -> Option<NaiveTime> {
+        let (said, words) = match words {
+            ["at", rest @ ..] => (true, rest),
+            all => (false, all),
+        };
+        let (found, bare) = match words {
+            [one] => time(one)?,
+            [one, half @ ("am" | "pm" | "a.m" | "p.m")] => time(&format!("{one}{half}"))?,
+            _ => return None,
+        };
+        (said || beside || !bare).then_some(found)
+    }
+
+    fn day_in(&self, words: &[&str]) -> Option<NamedDay> {
+        let day = |date| NamedDay {
+            date,
+            needs_time: false,
+        };
+        match words {
+            ["today"] => Some(NamedDay {
+                date: self.today(),
+                needs_time: true,
+            }),
+            ["tomorrow"] => Some(day(self.day(1))),
+            ["on" | "next", rest @ ..] => match rest {
+                ["today" | "tomorrow" | "on" | "next", ..] => None,
+                rest => self.day_in(rest),
+            },
+            [one] => {
+                if let Ok(weekday) = one.parse::<Weekday>() {
+                    let ahead = weekday.days_since(self.today().weekday());
+                    // On a Monday, "monday" is the next one.
+                    let ahead = if ahead == 0 { 7 } else { ahead };
+                    return Some(day(self.day(u64::from(ahead))));
+                }
+                let date = NaiveDate::parse_from_str(one, "%Y-%m-%d").ok();
+                date.filter(|d| self.near(*d)).map(day)
+            }
+            [one, other] => self.date_in(one, other, None).map(day),
+            [one, other, year] if year.len() == 4 => {
+                self.date_in(one, other, year.parse().ok()).map(day)
+            }
+            _ => None,
+        }
+    }
+
+    /// "14 january", "january 14": without a year, the next one.
+    fn date_in(&self, one: &str, other: &str, year: Option<i32>) -> Option<NaiveDate> {
+        let (number, name) = match nth(one) {
+            Some(number) => (number, other),
+            None => (nth(other)?, one),
+        };
+        let month = name.parse::<Month>().ok()?.number_from_month();
+        let today = self.today();
+        let first = year.unwrap_or(today.year());
+        let date = NaiveDate::from_ymd_opt(first, month, number)?;
+        let date = if year.is_none() && date < today {
+            NaiveDate::from_ymd_opt(first + 1, month, number)?
+        } else {
+            date
+        };
+        Some(date).filter(|d| self.near(*d))
+    }
+
+    fn near(&self, date: NaiveDate) -> bool {
+        (date - self.today()).num_days() <= FARTHEST_DAYS
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,6 +681,116 @@ mod tests {
         );
         for wrong in ["", "tomorrow", "2027-02-30T10:00", "2027-01-14"] {
             assert!(clock.read(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    /// Wednesday 30 December 2026, 14:20 in São Paulo.
+    fn typed(text: &str) -> Result<(String, String), String> {
+        let clock = clock("2026-12-30T17:20:00Z", "America/Sao_Paulo");
+        match clock.find(text) {
+            Ok((rest, at)) => Ok((rest, clock.moment(at).local)),
+            Err(error) => Err(error.message),
+        }
+    }
+
+    #[test]
+    fn typed_words_say_when() {
+        for (text, rest, when) in [
+            ("call Bia in 20 minutes", "call Bia", "2026-12-30T14:40"),
+            ("call Bia in 20min", "call Bia", "2026-12-30T14:40"),
+            ("in 2 hours call Bia", "call Bia", "2026-12-30T16:20"),
+            ("in an hour", "", "2026-12-30T15:20"),
+            ("in half an hour", "", "2026-12-30T14:50"),
+            ("x in 1h30", "x", "2026-12-30T15:50"),
+            ("x in 1 hour and 10 minutes", "x", "2026-12-30T15:30"),
+            ("x in 3 days", "x", "2027-01-02T14:20"),
+            ("x in 2 days at 8", "x", "2027-01-01T08:00"),
+            ("x in a week", "x", "2027-01-06T14:20"),
+            ("x at 15:30", "x", "2026-12-30T15:30"),
+            ("x at 9", "x", "2026-12-31T09:00"),
+            ("x 9pm", "x", "2026-12-30T21:00"),
+            ("x at 9 pm", "x", "2026-12-30T21:00"),
+            ("x at 12am", "x", "2026-12-31T00:00"),
+            ("x at noon", "x", "2026-12-31T12:00"),
+            ("x tomorrow", "x", "2026-12-31T09:00"),
+            ("x tomorrow at 9", "x", "2026-12-31T09:00"),
+            ("x at 9:30 tomorrow", "x", "2026-12-31T09:30"),
+            ("x tomorrow 17:45", "x", "2026-12-31T17:45"),
+            ("x today at 18h", "x", "2026-12-30T18:00"),
+            ("x Monday", "x", "2027-01-04T09:00"),
+            ("x on friday at 8:15.", "x", "2027-01-01T08:15"),
+            ("x next wed", "x", "2027-01-06T09:00"),
+            ("x on 14 January", "x", "2027-01-14T09:00"),
+            ("x january 14th at 10", "x", "2027-01-14T10:00"),
+            ("x 2027-01-14 at 10:00", "x", "2027-01-14T10:00"),
+            ("tomorrow at 9 to call Bia", "call Bia", "2026-12-31T09:00"),
+            ("to call Bia at 15:30", "call Bia", "2026-12-30T15:30"),
+            // What is no time stays in the words.
+            ("buy 9 chairs tomorrow", "buy 9 chairs", "2026-12-31T09:00"),
+            (
+                "read the 2 pages at 16:00",
+                "read the 2 pages",
+                "2026-12-30T16:00",
+            ),
+            (
+                "olá, café às nove in 5 minutes",
+                "olá, café às nove",
+                "2026-12-30T14:25",
+            ),
+        ] {
+            assert_eq!(typed(text), Ok((rest.into(), when.into())), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_says_no_time_gets_a_hint() {
+        for text in [
+            "",
+            "call Bia",
+            "buy 9",
+            "x today",
+            "x in minutes",
+            "x in 20",
+            "x in 99999 days",
+            "x at 25:00",
+            "x at 9:5",
+            "x at 13pm",
+            "x at 0am",
+            "x on 31 february",
+            "x 2099-01-01",
+            "x in 0 minutes",
+        ] {
+            assert_eq!(typed(text), Err(SAY_WHEN.into()), "{text}");
+        }
+        assert_eq!(typed("x today at 8"), Err("That time has passed.".into()));
+    }
+
+    #[test]
+    fn typed_times_when_the_clocks_are_set() {
+        // It is 1:30 twice that night; two days later the clock on the wall shows the same.
+        let autumn = clock("2027-10-30T12:00:00Z", "Europe/Lisbon");
+        let typed = |text: &str| autumn.find(text).unwrap().1;
+        assert_eq!(typed("x in 2 days"), at("2027-11-01T13:00:00Z"));
+        assert_eq!(typed("x in 23 hours"), at("2027-10-31T11:00:00Z"));
+        assert_eq!(typed("x tomorrow at 9"), at("2027-10-31T09:00:00Z"));
+    }
+
+    #[test]
+    fn how_long() {
+        let clock = clock("2026-12-30T17:20:00Z", "America/Sao_Paulo");
+        let until = |text: &str| clock.read_until(text).map(|at| clock.moment(at).local);
+        for (text, when) in [
+            ("1h", "2026-12-30T15:20"),
+            ("30 minutes", "2026-12-30T14:50"),
+            ("for 2 hours", "2026-12-30T16:20"),
+            ("until 15:30", "2026-12-30T15:30"),
+            ("until tomorrow", "2026-12-31T09:00"),
+            ("Monday", "2027-01-04T09:00"),
+        ] {
+            assert_eq!(until(text).unwrap(), when, "{text}");
+        }
+        for text in ["", "a while", "30", "until"] {
+            assert!(until(text).is_err(), "{text}");
         }
     }
 }

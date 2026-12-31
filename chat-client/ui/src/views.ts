@@ -1,6 +1,6 @@
 /** The views at the top of the list of conversations: what is looked for across all of them. One entry for each. */
 
-import { Bell, Bookmark, Inbox, MessageSquareText } from '@iii-workers/icons'
+import { Bell, Bookmark, Inbox, MessageSquareText, Send } from '@iii-workers/icons'
 import { onlyLooks } from './api'
 import { type State, unreadTalks, unreadThreads } from './model'
 import type { Side } from './screen'
@@ -62,5 +62,15 @@ export const VIEWS: readonly View[] = [
     side: { is: 'later' },
     when: isIn,
     count: (s) => s.due,
+  },
+  {
+    id: 'drafts',
+    label: 'Drafts & sent',
+    command: 'Your drafts and what you sent',
+    icon: Send,
+    side: { is: 'drafts' },
+    when: (s) => s.begun.length + s.scheduled.length > 0,
+    count: (s) => s.begun.length + s.scheduled.length,
+    plain: true,
   },
 ]

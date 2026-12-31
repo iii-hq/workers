@@ -1,10 +1,12 @@
 /** The views at the top of the list of conversations: what is looked for across all of them. One entry for each. */
 import type { Component, IconName, JsonObject } from '@iii-dev/native-ui'
 import { ActivityPage } from './pages/activity'
+import { DraftsPage } from './pages/drafts'
 import { LaterPage } from './pages/later'
 import { ThreadsPage } from './pages/threads'
 import { UnreadsPage } from './pages/unreads'
 import { activity, due, outside, threads, unreadTalks, unreadThreads } from './state'
+import { begun, scheduled } from './writing'
 
 export interface View {
   /** Also the name of its page. */
@@ -14,7 +16,7 @@ export interface View {
   page: Component<{ params: JsonObject }>
   /** Whether it has a line now. */
   when(): boolean
-  /** What is new in it. */
+  /** What is new in it, or waits in it. */
   count(): number
 }
 
@@ -54,6 +56,14 @@ export const VIEWS: readonly View[] = [
     page: LaterPage,
     when: isIn,
     count: due,
+  },
+  {
+    id: 'drafts',
+    label: 'Drafts & sent',
+    icon: 'send',
+    page: DraftsPage,
+    when: () => begun().length + scheduled().length > 0,
+    count: () => begun().length + scheduled().length,
   },
 ]
 

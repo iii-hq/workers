@@ -1099,6 +1099,7 @@ dependencies = [
  "iii-sdk",
  "iii-worker-paths",
  "percent-encoding",
+ "reqwest",
  "rusqlite",
  "schemars",
  "serde",

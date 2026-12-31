@@ -7,6 +7,7 @@ import type { Side } from '../screen'
 import { Activity } from './activity'
 import { Browse } from './browse'
 import { Details } from './details'
+import { DraftsPanel } from './drafts'
 import { Later } from './later'
 import { Machines } from './machines'
 import { PersonPanel } from './person'
@@ -31,6 +32,7 @@ const PANELS: Panels = {
   unreads: (_, { onClose }) => <Unreads onClose={onClose} />,
   activity: (_, { onClose }) => <Activity onClose={onClose} />,
   later: (_, { onClose }) => <Later onClose={onClose} />,
+  drafts: ({ tab }, { onClose }) => <DraftsPanel onClose={onClose} tab={tab} />,
   details: ({ tab }, { conversation, onClose }) =>
     conversation ? <Details conversation={conversation} onClose={onClose} tab={tab} /> : null,
   browse: (_, { onClose }) => <Browse onClose={onClose} />,

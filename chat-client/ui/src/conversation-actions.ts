@@ -32,6 +32,27 @@ export interface OnConversation {
   open?: boolean
 }
 
+/** Asks first. A private channel that the last one leaves is lost. */
+export async function leave({
+  conversation: c,
+  screen: { act, model },
+  confirm,
+  left,
+}: Pick<OnConversation, 'conversation' | 'screen' | 'confirm' | 'left'>) {
+  const last = c.kind === 'private' && c.people.length === 1
+  const yes = await confirm({
+    title: last ? `Leave #${c.title} for good?` : `Leave #${c.title}?`,
+    description: last
+      ? 'You are the last one here. Once you leave, nobody can open this channel again, not even you, and what was said in it is lost.'
+      : c.kind === 'private'
+        ? 'You will not see it any more, until somebody in it adds you again.'
+        : 'You can join again at any time.',
+    confirmLabel: last ? 'Leave and lose it' : 'Leave',
+    ...(last ? { tone: 'danger' as const } : {}),
+  })
+  if (yes && (await act(() => model.call('conversation::leave', { conversation: c.id })))) left()
+}
+
 /** In the order they are listed, with a line between them. */
 const GROUPS = ['about', 'own', 'end'] as const
 
@@ -123,20 +144,7 @@ export const CONVERSATION_ACTIONS: readonly ConversationAction[] = [
     group: 'end',
     when: (on) => ownChannel(on) && !on.conversation.archived,
     waits: (on) => !on.screen.status.online,
-    run: async ({ conversation: c, screen: { act, model }, confirm, left }) => {
-      const last = c.kind === 'private' && c.people.length === 1
-      const yes = await confirm({
-        title: last ? `Leave #${c.title} for good?` : `Leave #${c.title}?`,
-        description: last
-          ? 'You are the last one here. Once you leave, nobody can open this channel again, not even you, and what was said in it is lost.'
-          : c.kind === 'private'
-            ? 'You will not see it any more, until somebody in it adds you again.'
-            : 'You can join again at any time.',
-        confirmLabel: last ? 'Leave and lose it' : 'Leave',
-        ...(last ? { tone: 'danger' as const } : {}),
-      })
-      if (yes && (await act(() => model.call('conversation::leave', { conversation: c.id })))) left()
-    },
+    run: leave,
   },
   {
     id: 'archive',

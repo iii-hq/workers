@@ -92,6 +92,19 @@ impl From<&FileRef> for FileView {
     }
 }
 
+/// An emoji that the team added. A message and a reaction name it as `:name:`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EmojiView {
+    pub name: String,
+    /// Its picture: read it like a file, without a message.
+    pub file: FileView,
+    /// Who added it.
+    pub person: PersonRef,
+    pub mine: bool,
+    /// This person may take it away.
+    pub can_remove: bool,
+}
+
 /// What a page behind a link says of itself.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PreviewView {
@@ -1035,9 +1048,30 @@ pub fn news(core: &Core, ids: &[String], since: i64) -> Res<Vec<ChatEvent>> {
     Ok(events)
 }
 
-/// The people a text names with `@name`, `@Display Name` not included, and `*` for `@channel`, `@everyone` or `@here`.
-/// What is quoted names nobody again.
-pub fn mentions(core: &Core, text: &str) -> Vec<String> {
+/// Where something is that is no message yet, or not on its page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Place {
+    pub conversation: String,
+    /// The conversation, as it is named, without the `#`.
+    pub title: String,
+    /// `open`, `private` or `direct`.
+    pub kind: String,
+    /// The message whose thread it is in.
+    pub thread: Option<String>,
+}
+
+pub fn place(core: &Core, conversation: &str, thread: Option<&str>) -> Res<Option<Place>> {
+    let talk = core.store.talk(conversation)?;
+    Ok(talk.and_then(|talk| talk.conversation).map(|c| Place {
+        title: title(core, &c),
+        kind: kind(&c).into(),
+        conversation: c.id,
+        thread: thread.map(str::to_owned),
+    }))
+}
+
+/// What stands after each `@` of a text, in small letters. What is quoted names nobody again.
+fn names_in(text: &str) -> Vec<String> {
     let said = text.lines().filter(|line| !line.starts_with('>'));
     let text = said.collect::<Vec<_>>().join("\n");
     let mut found = Vec::new();
@@ -1048,20 +1082,38 @@ pub fn mentions(core: &Core, text: &str) -> Vec<String> {
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
                 .collect();
-            let word = word.trim_end_matches(['.', '-']).to_lowercase();
-            let name = match word.as_str() {
-                "channel" | "everyone" | "all" | "here" => Some("*".to_owned()),
-                word => core
-                    .team
-                    .iter()
-                    .find(|m| m.name.to_lowercase() == word)
-                    .map(|m| m.name.clone()),
-            };
-            if let Some(name) = name.filter(|name| !found.contains(name)) {
-                found.push(name);
-            }
+            found.push(word.trim_end_matches(['.', '-']).to_lowercase());
         }
         before = c;
+    }
+    found
+}
+
+const EVERYONE: [&str; 3] = ["channel", "everyone", "all"];
+
+/// It names whoever is active now with `@here`, and not everyone.
+pub fn names_only_who_is_here(text: &str) -> bool {
+    let named = names_in(text);
+    named.iter().any(|word| word == "here")
+        && !named.iter().any(|word| EVERYONE.contains(&word.as_str()))
+}
+
+/// The people a text names with `@name`, `@Display Name` not included, and `*` for `@channel`, `@everyone` or `@here`.
+pub fn mentions(core: &Core, text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for word in names_in(text) {
+        let name = match word.as_str() {
+            "here" => Some("*".to_owned()),
+            word if EVERYONE.contains(&word) => Some("*".to_owned()),
+            word => core
+                .team
+                .iter()
+                .find(|m| m.name.to_lowercase() == word)
+                .map(|m| m.name.clone()),
+        };
+        if let Some(name) = name.filter(|name| !found.contains(name)) {
+            found.push(name);
+        }
     }
     found
 }

@@ -18,7 +18,7 @@ use iii_chat_protocol::chain::{Chain, PersonBox};
 use iii_chat_protocol::conversation::{
     CHANGED_MEANWHILE, Conversation, KEY_DOMAIN, KeyBatch, Kind, Op,
 };
-use iii_chat_protocol::entry::{Body, Entry, FILE_CHUNK, MAX_ENTRY};
+use iii_chat_protocol::entry::{Body, Content, Entry, FILE_CHUNK, MAX_EMOJI, MAX_ENTRY};
 use iii_chat_protocol::keys::MachineKind;
 use iii_chat_protocol::people::{About, PeopleGet, PresenceSet, ProfileSet, StatusSet};
 use iii_chat_protocol::{ChatError, PROTOCOL, Res, Signed, b64, check_id, unb64};
@@ -803,6 +803,8 @@ impl Inner {
         }
 
         let mut erased = None;
+        // The emoji it changes, and the picture that nobody needs then.
+        let mut emoji = None;
         let mut told = BTreeSet::new();
         let conversation = match &entry.body {
             Body::Op { change, .. } => {
@@ -832,6 +834,11 @@ impl Inner {
                     Body::Open { content } if conversation.kind == Kind::Open => {
                         content.check()?;
                         content.fits(conversation)?;
+                        if let Content::Emoji { name, file } = content {
+                            let file = file.as_ref().map(|f| f.id.clone());
+                            let had = self.check_emoji(me, name, file.is_some())?;
+                            emoji = Some((name.clone(), file, had));
+                        }
                     }
                     Body::Open { .. } => {
                         return Err(ChatError::invalid(
@@ -905,6 +912,9 @@ impl Inner {
             for seq in erased.iter().flat_map(|(gone, _)| gone) {
                 store.erase(&talk.id, *seq)?;
             }
+            if let Some((name, file, _)) = &emoji {
+                store.set_emoji(name, me, file.as_deref())?;
+            }
             Ok(())
         })?;
         if erased.is_some() {
@@ -918,6 +928,16 @@ impl Inner {
             if of_this {
                 self.store.drop_file(id)?;
             }
+        }
+
+        if let Some((_, file, Some((person, old)))) = emoji
+            && file.as_ref() != Some(&old)
+            && self
+                .store
+                .file(&old)?
+                .is_some_and(|(of, by, _)| of == talk.id && by == person)
+        {
+            self.store.drop_file(&old)?;
         }
 
         let readers = self.readers(&talk);
@@ -940,6 +960,34 @@ impl Inner {
             event: Event::Entry { entry: stored },
         });
         Ok((answer(appended)?, pushes))
+    }
+
+    /// An emoji of the team is of who added it: they or an admin replace it or take it away. Answers who has it now, and
+    /// its picture.
+    fn check_emoji(&self, me: &str, name: &str, adds: bool) -> Res<Option<(String, String)>> {
+        let Some(had) = self.store.emoji(name)? else {
+            if adds && self.store.emoji_count()? >= MAX_EMOJI {
+                return Err(ChatError::new(
+                    "TOO_MANY",
+                    format!("The team has {MAX_EMOJI} emoji already. Take one away first."),
+                ));
+            }
+            return Ok(None);
+        };
+        let admin = self.team.iter().any(|m| m.name == me && m.admin);
+        if had.0 == me || admin {
+            Ok(Some(had))
+        } else if adds {
+            Err(ChatError::new(
+                "NAME_TAKEN",
+                format!("There is an emoji :{name}: already."),
+            ))
+        } else {
+            Err(ChatError::new(
+                "NOT_ALLOWED",
+                "Only who added an emoji, or an admin, takes it away.",
+            ))
+        }
     }
 
     /// The conversation once `change` is done, or why it is not.

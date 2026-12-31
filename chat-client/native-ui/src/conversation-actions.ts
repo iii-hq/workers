@@ -16,6 +16,26 @@ export interface OnConversation {
 }
 export type Asks = 'section' | 'notifications'
 
+/** Asks first. A private channel that the last one leaves is lost. */
+export async function leave({ conversation: c, left }: Pick<OnConversation, 'conversation' | 'left'>) {
+  const last = c.kind === 'private' && c.people.length === 1
+  const yes = await iii.ui.confirm({
+    title: last ? `Leave #${c.title} for good?` : `Leave #${c.title}?`,
+    message: last
+      ? 'You are the last one here. Once you leave, nobody can open this channel again, not even you, and what was said in it is lost.'
+      : c.kind === 'private'
+        ? 'You will not see it any more, until somebody in it adds you again.'
+        : 'You can join again at any time.',
+    confirm: last ? 'Leave and lose it' : 'Leave',
+    destructive: true,
+  })
+  if (!yes) return
+  await call('conversation::leave', { conversation: c.id })
+  left?.()
+  if (open() === c.id) setOpen(null)
+  await readLists()
+}
+
 /** In the order they are listed. The menu of the app has no lines between them. */
 const GROUPS = ['about', 'own', 'end'] as const
 
@@ -120,24 +140,7 @@ export const CONVERSATION_ACTIONS: readonly ConversationAction[] = [
     destructive: true,
     online: true,
     when: (on) => ownChannel(on) && !on.conversation.archived,
-    run: async ({ conversation: c, left }) => {
-      const last = c.kind === 'private' && c.people.length === 1
-      const yes = await iii.ui.confirm({
-        title: last ? `Leave #${c.title} for good?` : `Leave #${c.title}?`,
-        message: last
-          ? 'You are the last one here. Once you leave, nobody can open this channel again, not even you, and what was said in it is lost.'
-          : c.kind === 'private'
-            ? 'You will not see it any more, until somebody in it adds you again.'
-            : 'You can join again at any time.',
-        confirm: last ? 'Leave and lose it' : 'Leave',
-        destructive: true,
-      })
-      if (!yes) return
-      await call('conversation::leave', { conversation: c.id })
-      left?.()
-      if (open() === c.id) setOpen(null)
-      await readLists()
-    },
+    run: leave,
   },
 ]
 

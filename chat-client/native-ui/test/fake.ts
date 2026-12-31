@@ -6,16 +6,21 @@ import type {
   Ask,
   Channel,
   ChatEvent,
+  Command,
   Conversation,
   Day,
+  DraftItem,
   Found,
   Linked,
   Machine,
   Message,
   Person,
   Prefs,
+  Ran,
+  Scheduled,
   Section,
   Status,
+  TeamEmoji,
   ThreadItem,
 } from '../../ui/src/api'
 
@@ -131,6 +136,22 @@ export const pick = (...labels: string[]) => {
   }
 }
 
+export const command = (name: string, shown: string, about: string, least: number, here = true): Command => ({
+  name,
+  shown,
+  about,
+  least,
+  here,
+})
+
+export const teamEmoji = (name: string): TeamEmoji => ({
+  name,
+  file: { id: `file-${name}`, name: `${name}.png`, mime: 'image/png', size: 100, width: 128, height: 128 },
+  person: bia,
+  mine: false,
+  can_remove: false,
+})
+
 export function world() {
   const status: Status = {
     stage: 'ready',
@@ -171,6 +192,18 @@ export function world() {
     /** What the app called, without the reading. */
     done: [] as [string, Record<string, unknown>][],
     threadSeen: 0,
+    drafts: [] as DraftItem[],
+    scheduled: [] as Scheduled[],
+    emoji: [] as TeamEmoji[],
+    sent: [] as Message[],
+    commands: [
+      command('me', '/me', 'Say what you do, in one line in italics', 1),
+      command('msg', '/msg @ana', 'Write to one person', 1),
+      command('mute', '/mute', 'No notices from this conversation', 0),
+      command('leave', '/leave', 'Leave this channel', 0),
+    ],
+    /** What comes of a command. */
+    ran: { say: null, open: null, message: null, leave: false } as Ran,
     /** How often the conversations were read, and the people. */
     listed: 0,
     peopled: 0,
@@ -202,6 +235,9 @@ export function world() {
     code_of_failing: 'SOME_CODE',
   }
 }
+
+/** The moments that the worker would say, on a clock that stands still. */
+const TOMORROW = { at: 1_798_100_000_000, local: '2026-12-24T09:00', words: 'tomorrow at 9:00' }
 
 export type World = ReturnType<typeof world>
 
@@ -272,6 +308,28 @@ export async function open(
         incomplete: false,
       })),
       reads('file::list', () => ({ files: [], next: null, total: 0 })),
+      reads('emoji::list', () => ({ emoji: w.emoji })),
+      reads('draft::list', () => ({ drafts: w.drafts })),
+      does('draft::set', (p) => {
+        w.drafts = w.drafts.filter((d) => (d.thread ?? d.conversation) !== (p.thread ?? p.conversation))
+        const of = w.conversations.find((c) => c.id === p.conversation)
+        if (p.text && of)
+          w.drafts.unshift({ ...p, thread: p.thread ?? null, title: of.title, kind: of.kind, at: 1_798_000_100_000 })
+        return { ok: true }
+      }),
+      reads('schedule::list', () => ({ scheduled: w.scheduled })),
+      does('schedule::add'),
+      does('schedule::change', () => ({ scheduled: null })),
+      does('schedule::remove'),
+      reads('command::list', () => ({ commands: w.commands })),
+      does('command::run', () => w.ran),
+      reads('message::sent', ({ before }) => {
+        const all = w.sent.filter((m) => !before || m.at < before).reverse()
+        return {
+          hits: all.slice(0, 2).map((m) => ({ message: m, title: 'general', kind: 'open' })),
+          more: all.length > 2,
+        }
+      }),
       reads('person::safety', () => ({ number: '11111 22222', verified: false, key_changed: false })),
       reads('file::part', ({ offset, length }) => {
         const all = Buffer.alloc(3000, 1)
@@ -287,12 +345,15 @@ export async function open(
       does('person::set-status'),
       does('person::set-profile'),
       reads('when::choices', ({ purpose }) => ({
-        choices: [
-          { label: '1 hour', moment: { at: 3_600, local: '2026-12-31T15:20', words: 'today at 15:20' } },
-          { label: '30 minutes', moment: { at: 1_800, local: '2026-12-31T14:50', words: 'today at 14:50' } },
-          { label: 'Today', moment: { at: 7_200, local: '2027-01-01T00:00', words: 'tomorrow at 0:00' } },
-          ...(purpose === 'status' ? [{ label: "Don't clear", moment: null }] : []),
-        ],
+        choices:
+          purpose === 'send'
+            ? [{ label: 'Tomorrow at 9:00', moment: TOMORROW }]
+            : [
+                { label: '1 hour', moment: { at: 3_600, local: '2026-12-31T15:20', words: 'today at 15:20' } },
+                { label: '30 minutes', moment: { at: 1_800, local: '2026-12-31T14:50', words: 'today at 14:50' } },
+                { label: 'Today', moment: { at: 7_200, local: '2027-01-01T00:00', words: 'tomorrow at 0:00' } },
+                ...(purpose === 'status' ? [{ label: "Don't clear", moment: null }] : []),
+              ],
         start: { at: 9_000, local: '2027-01-01T09:00', words: 'tomorrow at 9:00' },
         soonest: { at: 1, local: '2026-12-31T14:25', words: 'today at 14:25' },
       })),

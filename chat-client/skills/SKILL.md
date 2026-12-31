@@ -55,6 +55,8 @@ before you send.
 | `chat-client::message::link` | The link to a message or a conversation, to put in a task or an answer |
 | `chat-client::message::pin` | Pin a message for everyone in its conversation; `on: false` takes it down |
 | `chat-client::conversation::pins` | What is pinned there: often the link or the date that is asked for |
+| `chat-client::schedule::add` | Write later: as `message::send`, and `at`, in milliseconds since 1970. `schedule::list`, `change` and `remove` for what waits |
+| `chat-client::emoji::list` | The team's own emoji, for `:name:` in a text or a reaction |
 
 - When `stage` is not `ready`, ask the user to open **Team chat** and finish
   setting it up. You cannot do that for them.

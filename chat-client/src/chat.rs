@@ -663,6 +663,12 @@ impl Chat {
                             false
                         });
                     }
+                    let due = session.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = due.send_due().await {
+                            tracing::debug!(%error, "what is due is tried again");
+                        }
+                    });
                     if own <= Instant::now()
                         && let Err(error) = session.personal().send(now_ms()).await
                     {
@@ -734,7 +740,7 @@ async fn tell(
         while let Ok(note) = notes.try_recv() {
             all.push(note);
         }
-        let (mut status, mut lists) = (false, false);
+        let (mut status, mut lists, mut emoji) = (false, false, false);
         let mut messages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut arrived = Vec::new();
         let mut machines = Vec::new();
@@ -754,6 +760,7 @@ async fn tell(
                     thread,
                     person,
                 } => typing.push((conversation, thread, person)),
+                Note::Emoji => emoji = true,
                 Note::Personal { keys } => personal.extend(keys),
                 Note::People { people } => around.extend(people),
                 Note::Arrived { ids } => arrived.extend(ids),
@@ -800,6 +807,9 @@ async fn tell(
             }
             if lists {
                 events.push(ChatEvent::Lists);
+            }
+            if emoji {
+                events.push(ChatEvent::Emoji);
             }
             if !personal.is_empty() {
                 let many = personal.len() > MANY;

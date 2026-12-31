@@ -36,8 +36,9 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::core::{Core, NOTES_OPENED, STARTED_OVER, not_in_chat};
 use crate::entries::{Taken, Touched};
-use crate::now_ms;
+use crate::previews::Reach;
 use crate::store::{Item, Outgoing, Store, broken};
+use crate::{now_ms, view};
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -81,6 +82,8 @@ pub enum Note {
         thread: Option<String>,
         person: String,
     },
+    /// The team's emoji are others.
+    Emoji,
     /// What the person keeps for themselves is another under these keys.
     Personal {
         keys: Vec<String>,
@@ -116,6 +119,13 @@ pub struct Session {
     announced: Mutex<BTreeSet<String>>,
     /// Who changes the person's preferences has it.
     pub(crate) prefs: Mutex<()>,
+    /// The messages that wait for what their links say of themselves, and their conversations ([`crate::previews`]).
+    held: Mutex<BTreeMap<String, String>>,
+    reach: Mutex<Reach>,
+    /// One round of sending what is due at a time ([`crate::schedule`]).
+    pub(crate) later: tokio::sync::Mutex<()>,
+    /// How far the server's clock is ahead of this machine's, in milliseconds.
+    ahead: std::sync::atomic::AtomicI64,
 }
 
 /// The entry that says that nobody confirmed having kept the recovery code.
@@ -192,7 +202,30 @@ impl Session {
             recovery: Mutex::default(),
             announced: Mutex::default(),
             prefs: Mutex::default(),
+            held: Mutex::default(),
+            reach: Mutex::default(),
+            later: tokio::sync::Mutex::new(()),
+            ahead: Default::default(),
         }
+    }
+
+    pub(crate) fn held(&self) -> MutexGuard<'_, BTreeMap<String, String>> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn reach(&self) -> Reach {
+        *self.reach.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// What the links of messages may lead to. Tests bring pages of their own, on this machine.
+    pub fn set_reach(&self, reach: Reach) {
+        *self.reach.lock().unwrap_or_else(|p| p.into_inner()) = reach;
+    }
+
+    /// Now, as the team's server has it: a machine whose clock is off sends nothing too early. Its own time before the
+    /// server was heard.
+    pub fn now(&self) -> i64 {
+        now_ms() + self.ahead.load(Ordering::Relaxed)
     }
 
     pub fn core(&self) -> MutexGuard<'_, Core> {
@@ -212,7 +245,7 @@ impl Session {
         }
     }
 
-    fn note_of(&self, out: &Outgoing) {
+    pub(crate) fn note_of(&self, out: &Outgoing) {
         self.note(Note::Messages {
             conversation: out.conversation.clone(),
             ids: vec![out.shows().to_owned()],
@@ -770,6 +803,7 @@ impl Session {
                 }
             };
             let state: StateAnswer = self.ask(STATE, get).await?;
+            self.ahead.store(state.now - now_ms(), Ordering::Relaxed);
             if let Some(full) = state.full {
                 let mut core = self.core();
                 let reads = full.reads.clone();
@@ -877,9 +911,11 @@ impl Session {
 
     pub(crate) fn tell_touched(&self, all: Vec<Touched>) {
         let mut messages: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let (mut new, mut personal, mut lists) = (Vec::new(), Vec::new(), false);
+        let (mut new, mut personal) = (Vec::new(), Vec::new());
+        let (mut lists, mut emoji) = (false, false);
         for touched in all {
             lists |= touched.lists;
+            emoji |= touched.emoji;
             personal.extend(touched.personal);
             new.extend(touched.messages.first().filter(|_| touched.news).cloned());
             if !touched.messages.is_empty() {
@@ -890,6 +926,9 @@ impl Session {
         // Whoever is told of messages reads the lists, too.
         if lists && messages.is_empty() {
             self.note(Note::Lists);
+        }
+        if emoji {
+            self.note(Note::Emoji);
         }
         for (conversation, ids) in messages {
             self.note(Note::Messages { conversation, ids });
@@ -994,6 +1033,10 @@ impl Session {
             core.store.outbox()?
         };
         for out in waiting.into_iter().filter(|out| out.error.is_none()) {
+            // What was written after a message that waits a moment does not overtake it.
+            if self.held().values().any(|held| *held == out.conversation) {
+                continue;
+            }
             match self.send_one(&out).await {
                 Ok(()) => {}
                 Err(error) if passing(&error) => return Err(error),
@@ -1179,7 +1222,7 @@ impl Session {
     }
 
     /// A conversation this person can write in now.
-    pub(crate) fn may_write(&self, id: &str) -> Res<Conversation> {
+    pub fn may_write(&self, id: &str) -> Res<Conversation> {
         self.need_ready()?;
         let known = self.conversation(id)?;
         if !known.members.contains(&self.core().me) {
@@ -1195,6 +1238,25 @@ impl Session {
             return Err(newer_here());
         }
         Ok(known)
+    }
+
+    /// A text as a message, with whom it names.
+    pub fn content(
+        &self,
+        words: &str,
+        thread: Option<String>,
+        files: Vec<FileRef>,
+        agent: bool,
+    ) -> Text {
+        Text {
+            text: words.trim_end().to_owned(),
+            thread,
+            files,
+            mentions: view::mentions(&self.core(), words),
+            here: view::names_only_who_is_here(words),
+            agent,
+            ..Text::default()
+        }
     }
 
     /// Whether a message of this person with this id is sent or waits.
@@ -1599,8 +1661,11 @@ impl Session {
         Ok(file)
     }
 
-    /// A file of a message, or a picture of one of its previews.
+    /// A file of a message, or a picture of one of its previews. Without a message, that of an emoji of the team.
     pub async fn get_file(&self, message: &str, file: &str) -> Res<(FileRef, Vec<u8>)> {
+        if message.is_empty() {
+            return self.emoji_file(file).await;
+        }
         let (conversation, file) = {
             let core = self.core();
             let message = core.store.message(message)?.ok_or_else(file_gone)?;

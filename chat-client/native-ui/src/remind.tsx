@@ -1,5 +1,5 @@
 /** "Remind me", of a message or of something in Later: the usual moments in a Sheet, any other on a page. */
-import { Column, createSignal, iii, type JSX, Sheet, Text } from '@iii-dev/native-ui'
+import { Column, createSignal, iii, type JSX, Sheet, Show, Text } from '@iii-dev/native-ui'
 import { bringBack } from '../../ui/src/telling'
 import type { LaterItem, Message, Moment } from './api'
 import { act, call } from './api'
@@ -49,10 +49,13 @@ export function useRemind(): { remind: (it: Reminded, subject: string) => void; 
     remind: (it, subject) => setOf({ it, subject }),
     sheet: () => (
       <Sheet testTag="remind" open={of() !== null} title="Remind me" onDismiss={() => setOf(null)}>
-        <Column gap={8}>
-          <Text role="small" tone="muted" maxLines={2} text={of()?.subject ?? ''} />
-          <WhenChips purpose="remind" onChoose={choose} onPick={() => void pick()} />
-        </Column>
+        {/* Asked for each time: "In 1 hour" is another moment by then. */}
+        <Show when={of()}>
+          <Column gap={8}>
+            <Text role="small" tone="muted" maxLines={2} text={of()?.subject ?? ''} />
+            <WhenChips purpose="remind" onChoose={choose} onPick={() => void pick()} />
+          </Column>
+        </Show>
       </Sheet>
     ),
   }
