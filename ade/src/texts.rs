@@ -64,7 +64,7 @@ When the material has the repository's template, keep its headings and fill in t
         id: "comment",
         label: "Comment",
         rules: "One comment by the person, in Markdown, addressed to the people in the conversation.
-`my_words` says what the person wants to say: keep its meaning and its side, and word it well. Without it, answer the newest open question of somebody else as far as the material allows.
+`my_words` says what the person wants to say: keep its meaning and its side, and word it well. Without it, answer the newest open question of somebody else as far as the material allows. A question in an entry with `mine` is one the person is asking: say nothing about it.
 Never promise, agree or decline something the person hasn't, and never claim to have checked or done something.
 Short: a few sentences. No greeting, no thanks for the sake of it.",
         max_input_chars: 40_000,

@@ -61,6 +61,35 @@ fn every_kind_has_a_function_of_its_own_and_stays_internal() {
     }
 }
 
+/// `llm-router` tries these rules on fixed cases with a real model, every week.
+#[test]
+fn the_weekly_run_has_the_rules_of_today() {
+    let now: Value = KINDS
+        .iter()
+        .map(|kind| {
+            json!({
+                "function_id": kind.function,
+                "worker_name": "ade",
+                "metadata": kind.metadata(),
+            })
+        })
+        .collect();
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../llm-router/tests/writing_prompts/kinds/ade.json"
+    );
+    if std::env::var("UPDATE_GOLDENS").is_ok_and(|value| value == "1") {
+        let text = serde_json::to_string_pretty(&now).unwrap();
+        std::fs::write(path, text + "\n").unwrap();
+    }
+    let kept = std::fs::read_to_string(path).unwrap_or_default();
+    let kept: Value = serde_json::from_str(&kept).unwrap_or_default();
+    assert!(
+        kept == now,
+        "{path} has other rules: run `UPDATE_GOLDENS=1 cargo test the_weekly_run`"
+    );
+}
+
 #[tokio::test]
 async fn the_material_its_place_and_the_change_are_passed_on() {
     let writing = Writing::says(" Thanks, fixed. \n");
