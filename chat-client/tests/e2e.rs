@@ -746,6 +746,172 @@ async fn a_machine_is_updated_and_what_is_ones_own_is_on_the_other_one() {
     assert_eq!(server.files_with(&star), [""; 0]);
 }
 
+/// Two machines and two people change the same thing at once: all of them end up with the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_is_ones_own_on_every_machine_and_the_bookmarks_are_everyones() {
+    let Some(binaries) = binaries() else {
+        return;
+    };
+    let (server, mut ana, desktop, bia) = tokio::join!(
+        Machine::server(&binaries),
+        Machine::person(&binaries, "ana-laptop"),
+        Machine::person(&binaries, "ana-desktop"),
+        Machine::person(&binaries, "bia-laptop"),
+    );
+    for (machine, name) in [(&ana, "ana"), (&bia, "bia")] {
+        machine.join(&server, name).await;
+        machine.stage("new_person").await;
+        let created = machine.get("chat-client::setup::create", json!({}));
+        created.await;
+        machine.stage("ready").await;
+    }
+    desktop.join(&server, "ana").await;
+    desktop.stage("new_machine").await;
+    ana.lets_in(&desktop, "ana-desktop").await;
+    desktop.stage("ready").await;
+    for name in ["férias", "release"] {
+        let channel = json!({ "name": name, "topic": "Quem sai quando" });
+        ana.get("chat-client::conversation::create", channel).await;
+    }
+
+    // Bia finds a channel without its accent, and joins it from there.
+    let browse = async |query: &str| {
+        let query = json!({ "query": query });
+        let found = bia.get("chat-client::conversation::browse", query).await;
+        found["channels"].as_array().unwrap().clone()
+    };
+    until("the channel is there to find", async || {
+        browse("ferias").await.len() == 1
+    })
+    .await;
+    let ferias = browse("FERIAS").await[0].clone();
+    assert_eq!(ferias["joined"], false);
+    assert_eq!(ferias["people"], 1);
+    let join = json!({ "conversation": ferias["id"] });
+    bia.get("chat-client::conversation::join", join).await;
+    assert_eq!(browse("ferias").await[0]["joined"], true);
+
+    // Ana puts both in a section, and her other machine shows it so.
+    type Placed = Vec<(String, bool, Option<String>)>;
+    let placed = async |machine: &Machine| -> Placed {
+        let list = machine.get("chat-client::conversation::list", json!({}));
+        let list = list.await;
+        let sections = list["sections"].as_array().unwrap().clone();
+        let name = |id: &Value| {
+            let section = sections.iter().find(|s| s["id"] == *id)?;
+            Some(section["name"].as_str().unwrap().to_owned())
+        };
+        let all = list["conversations"].as_array().unwrap().iter();
+        let mut all: Placed = all
+            .filter(|c| c["title"] != "general")
+            .map(|c| {
+                let title = c["title"].as_str().unwrap().to_owned();
+                (title, c["starred"] == true, name(&c["section"]))
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    let is = |title: &str, starred: bool, section: Option<&str>| {
+        (title.to_owned(), starred, section.map(str::to_owned))
+    };
+    until("both channels are on the other machine", async || {
+        placed(&desktop).await.len() == 2
+    })
+    .await;
+    let mine = json!({ "name": "Só minhas", "add": ["#férias", "#release"] });
+    let made = ana.get("chat-client::section::set", mine).await;
+    let both = [
+        is("férias", false, Some("Só minhas")),
+        is("release", false, Some("Só minhas")),
+    ];
+    assert_eq!(placed(&ana).await, both);
+    until("the section is on the other machine", async || {
+        placed(&desktop).await == both
+    })
+    .await;
+    assert_eq!(server.files_with("Só minhas"), [""; 0]);
+
+    // At once she moves one here, and there gives it a star and moves the other.
+    let (here, there) = (
+        json!({ "name": "Aqui", "add": ["#release"] }),
+        json!({ "name": "Lá", "add": ["#férias"] }),
+    );
+    let star = json!({ "conversation": "#release" });
+    tokio::join!(
+        ana.get("chat-client::section::set", here),
+        desktop.get("chat-client::section::set", there),
+        desktop.get("chat-client::conversation::star", star),
+    );
+    let same = async |machine: &Machine| {
+        let (one, other) = tokio::join!(placed(machine), placed(&desktop));
+        one == other
+    };
+    until("both machines show the same", async || {
+        // What each of them did is on both, so this is not the moment before.
+        let list = ana.get("chat-client::conversation::list", json!({})).await;
+        list["sections"].as_array().unwrap().len() >= 2 && same(&ana).await
+    })
+    .await;
+    // Nothing is lost or there twice, whichever of them came last.
+    let titles = async |machine: &Machine| -> Vec<String> {
+        let placed = placed(machine).await;
+        placed.into_iter().map(|(title, ..)| title).collect()
+    };
+    assert_eq!(titles(&ana).await, ["férias", "release"]);
+    assert_eq!(titles(&desktop).await, ["férias", "release"]);
+
+    // While this machine is away the other one takes the section away: its channels are in the list as before.
+    ana.chat = None;
+    let gone = json!({ "id": made["id"] });
+    desktop.get("chat-client::section::remove", gone).await;
+    ana.start_chat();
+    ana.stage("ready").await;
+    until("the section is gone here, too", async || {
+        let list = ana.get("chat-client::conversation::list", json!({})).await;
+        let mut sections = list["sections"].as_array().unwrap().iter();
+        sections.all(|s| s["name"] != "Só minhas") && same(&ana).await
+    })
+    .await;
+    assert_eq!(titles(&ana).await, ["férias", "release"]);
+
+    // The bookmarks are of the conversation: Bia sees them, and changes what Ana made of them.
+    let marks = async |machine: &Machine| {
+        let list = machine.get("chat-client::conversation::list", json!({}));
+        let list = list.await;
+        let mut all = list["conversations"].as_array().unwrap().iter();
+        all.find(|c| c["title"] == "férias").unwrap()["bookmarks"].clone()
+    };
+    let mark =
+        |title: &str| json!({ "title": title, "url": format!("https://example.com/{title}") });
+    let set = |bookmarks: Value, before: Value| json!({ "conversation": "#férias", "bookmarks": bookmarks, "before": before });
+    let first = set(json!([mark("escala")]), json!([]));
+    ana.get("chat-client::conversation::bookmarks", first).await;
+    until("Bia sees the bookmark", async || {
+        marks(&bia).await == json!([mark("escala")])
+    })
+    .await;
+    let seen = marks(&bia).await;
+    let more = |title: &str| set(json!([mark("escala"), mark(title)]), seen.clone());
+    let (one, other) = tokio::join!(
+        ana.ask("chat-client::conversation::bookmarks", more("ana")),
+        bia.ask("chat-client::conversation::bookmarks", more("bia")),
+    );
+    assert!(one.is_ok() || other.is_ok(), "{one:?} {other:?}");
+    until("everyone has the same bookmarks", async || {
+        let (one, other) = tokio::join!(marks(&ana), marks(&bia));
+        one == other && one.as_array().unwrap().len() == 2
+    })
+    .await;
+    let stale = set(json!([]), json!([mark("escala")]));
+    let refused = bia
+        .ask("chat-client::conversation::bookmarks", stale)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("CHANGED_MEANWHILE"));
+    assert_eq!(marks(&bia).await.as_array().unwrap().len(), 2);
+}
+
 /// Without a computer of its own, the team's chat can be on the machine of one of them.
 #[tokio::test(flavor = "multi_thread")]
 async fn who_works_at_the_server_chats_from_it_once_that_is_turned_on() {

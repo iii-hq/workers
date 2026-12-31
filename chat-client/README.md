@@ -77,6 +77,35 @@ Your machines tell you when another one asks to come in, or came in elsewhere.
 If one that asks is not yours, press **Not mine**: it cannot ask again, nor start
 over in your name. If one that came in is not yours, remove it.
 
+### Your list, and a conversation
+
+You arrange the list for yourself, on all your machines:
+
+- A **star** puts a conversation at the top. **Move to section** puts it in a
+  part of your own, such as "Release"; it stands in one of them at most, and
+  moving it takes the star off. Take a section away and its conversations are
+  back under Channels. An empty one is not shown, though it is still there to
+  move to; to delete it, put something in it first. There can be 50.
+- **List options**, beside Search, show what is unread only, and sort by name.
+  That and what you fold stay in this browser, or on this device in the iii app.
+- Right-click a conversation, or hold it in the iii app, for its menu. It is also
+  behind **…** over the conversation.
+
+**Browse channels** finds the channels you are not in, with or without the
+accents. Archived ones stand at its end. A private channel is there only for who
+is in it.
+
+The name of a conversation opens its details: what it is for, what you are told
+of, its people, pins and files. Whoever writes there can put up to 20
+**bookmarks** over it, for everyone: links that begin with `https://`, `http://`
+or `iii://`. When two people change them at once, the one who saves second is
+told and looks again; when neither machine could know, the last one wins. Without
+a connection the change goes out later, and is dropped without a word if you may
+not write there by then.
+
+On your machines the last change wins, too, so two at the same moment can leave a
+conversation where the other machine put it. None is lost or listed twice.
+
 ### Is it really them?
 
 Each two people have a number, on the person's page. When both see the same,
