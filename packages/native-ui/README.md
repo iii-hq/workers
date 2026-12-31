@@ -1512,10 +1512,11 @@ defineApp({ messages: [report], pages: { root: Root } })
 - **`useMessage()`** gives `inst`, `message` (the id), `session`, `items()` and
   `width()`. For a view that a widget has too, `useSurface()` gives `{ place,
   width(), session? }`, with `place` `'message'` or `'dashboard'`.
-- **`Band`** is a Column in the worker's own colour, its tile's, with that colour's ink on it: text, icons and buttons
-  need nothing said. A `primary` Button in it is filled with the ink, its words white on black or black on white, never
-  the worker's colour; the others are a wash of the ink. One in another is a shade deeper. Give the reader one, at the
-  foot.
+- **`Band`** is a Column in the worker's own colour, with that colour's ink on it: text, icons and buttons need nothing
+  said. The colour is the bright one the worker has in the dark theme, and its ink black, in the light theme too; only
+  a worker whose mark has no colour gets the theme's own ink. A `primary` Button in it is filled with the ink, its
+  words white on black, never the worker's colour; the others are a wash of the ink. `tone="muted"` is read on every
+  colour, `faint` isn't: keep it for signs. One Band in another is a shade deeper. Give the reader one, at the foot.
 - **`Head`** is the first line of a message that is about a thing with a name: the worker's glyph on its tile, a title
   (the worker's name without one), the `code` the thing has there (`ACME-23`), a link with `onPress`, and room for one
   small control. It brings its own height and padding.
