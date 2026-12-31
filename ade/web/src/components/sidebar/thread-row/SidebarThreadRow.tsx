@@ -228,7 +228,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
   const surfaceClassName = cn(
     'group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left font-inter outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
     isActive
-      ? 'bg-surface-selected hover:bg-surface-active forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid'
+      ? 'thread-row-open forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid'
       : unsentDraft
         ? 'bg-warn/4 hover:bg-warn/8'
         : 'hover:bg-surface-hover',
@@ -291,6 +291,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
             // A sample does nothing, so it is no button and no stop for Tab.
             role={preview ? undefined : 'button'}
             tabIndex={preview ? undefined : 0}
+            data-iii-part="tree.item"
             data-row-variant={variant}
             aria-current={isActive ? 'page' : undefined}
             className={surfaceClassName}

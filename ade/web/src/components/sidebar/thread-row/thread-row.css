@@ -71,3 +71,14 @@
     display: none;
   }
 }
+
+/* The open chat's row. A theme can give it a colour of its own; without one it
+   is the shared selected surface. */
+.thread-row-open {
+  background-color: var(--color-selected, var(--color-surface-selected));
+}
+@media (hover: hover) {
+  .thread-row-open:hover {
+    background-color: var(--color-selected-hover, var(--color-surface-active));
+  }
+}
