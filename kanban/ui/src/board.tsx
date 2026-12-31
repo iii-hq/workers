@@ -67,6 +67,7 @@ import {
   BOARD_PAGE_ID,
   type BoardColumn,
   type BoardData,
+  type Column,
   CONFIG_EVENT,
   noteOwnWrite,
   OWN_WRITES,
@@ -815,6 +816,12 @@ export const BoardPage = withBoards(function BoardPage({
     return filtering ? `${visibleCards(column).length} of ${total}` : String(total)
   }
 
+  // What a card shows of the columns and of the time. Every write makes a new list of columns and reads the clock
+  // again; handed to the cards as they are, each write would redraw all of them.
+  const columnNames = JSON.stringify(columns.map(({ id, label }) => ({ id, label })))
+  const cardColumns = useMemo<Column[]>(() => JSON.parse(columnNames), [columnNames])
+  const cardNow = Math.floor(ctx.now / 60_000) * 60_000
+
   // Everything below up to the swimlane props keeps its identity while a card is dragged over the board, so the
   // memoised cards, cells and swimlanes are only redrawn where the drop target moves.
   const renderCard = useCallback(
@@ -826,10 +833,10 @@ export const BoardPage = withBoards(function BoardPage({
         doneStatus={doneStatus}
         dragging={dragging}
         highlight={filters.labels}
-        now={ctx.now}
+        now={cardNow}
         onDragStart={handleDragStart}
         canceledStatus={canceledStatus}
-        columns={columns}
+        columns={cardColumns}
         onOpen={openDialog}
         onOpenPane={openTicket}
         onStatus={changeStatus}
@@ -844,6 +851,8 @@ export const BoardPage = withBoards(function BoardPage({
     [
       agents,
       canOpenPane,
+      cardColumns,
+      cardNow,
       ctx,
       doneStatus,
       filters.labels,
