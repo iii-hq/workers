@@ -358,8 +358,9 @@ pub struct SessionStoppedEvent {
 /// `browser::on-session-updated` — a tab woke up (`active: true`, its page is
 /// open again), went to sleep (`active: false`, page closed, tab kept), its
 /// live page's title changed (`active: true`; reported by an in-page title
-/// watcher the page cannot see), or its `holder` did. The tab strip re-reads
-/// `browser::sessions::list` on this; URL moves arrive as
+/// watcher the page cannot see), its `holder` did, or how many things are wrong
+/// on it (what goes wrong within a second comes in one event). The tab strip
+/// re-reads `browser::sessions::list` on this; URL moves arrive as
 /// `browser::on-navigated`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionUpdatedEvent {
@@ -370,6 +371,10 @@ pub struct SessionUpdatedEvent {
     /// Who has the page now, as in `browser::sessions::list`. Null: nobody.
     #[serde(default)]
     pub holder: Option<crate::holder::Holder>,
+    /// Things that went wrong on the page since it was opened, as in
+    /// `browser::sessions::list`.
+    #[serde(default)]
+    pub wrong: u64,
     pub timestamp: i64,
 }
 

@@ -1,9 +1,9 @@
 /* Generate: the worker writes a commit message for the ticked changes.
    The page describes them (a stat and a unified diff, via git.ts plumbing)
    and hands the text to `shell::scm::commit-message`, which picks who writes:
-   the model set in the worker's `commit_messages` settings, else the shared
-   `writing` worker. Without that worker it asks the model the chat composer
-   has picked, which only the console knows, so it rides along as
+   the model set in the worker's `commit_messages` settings, else the router's
+   small model. With a router too old for that it asks the model the chat
+   composer has picked, which only the console knows, so it rides along as
    `fallback_model`. */
 
 import type { Host } from '@iii-dev/console-ui'

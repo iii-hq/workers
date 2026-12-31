@@ -4,8 +4,9 @@
 //! The UI owns the git side: it runs `git diff`, trims it to a stat plus a
 //! unified diff and passes the text in. Who writes comes from the worker's LIVE
 //! configuration (`commit_messages`): the model the person set there, asked
-//! here through `router::complete`, or else the shared `writing` worker
-//! (`commit_draft.rs`). Without that worker, the chat's model is asked here.
+//! here through `router::complete`, or else the router's small model
+//! (`commit_draft.rs`). With a router too old for that, the chat's model is
+//! asked here.
 //! The calls go worker-to-worker, like `document::ocr`'s, so they need no
 //! permission entry of their own.
 
@@ -35,7 +36,7 @@ const COMPLETE_TIMEOUT_MS: u64 = 120_000;
 pub const CODE_NO_MODEL: &str = "NO_MODEL";
 /// `changes` was empty or whitespace.
 pub const CODE_EMPTY_CHANGES: &str = "EMPTY_CHANGES";
-/// `router::complete` or `writing::draft` failed, or the model's turn ended in
+/// `router::complete` or `router::draft` failed, or the model's turn ended in
 /// an error.
 pub const CODE_ROUTER_FAILED: &str = "ROUTER_FAILED";
 /// The model answered with no usable text.
@@ -73,12 +74,12 @@ pub struct CommitMessageRequest {
     #[serde(default)]
     pub recent_subjects: Option<Vec<String>>,
     /// Where the message belongs, from general to specific, such as
-    /// `["project:prj_1", "repo:owner/name"]`: the `writing` worker's
+    /// `["project:prj_1", "repo:owner/name"]`: the router's `writing`
     /// settings for these count.
     #[serde(default)]
     pub scope: Option<Vec<String>>,
     /// `provider::model` (or bare model id) used when
-    /// `commit_messages.model` is unset and no `writing` worker runs: the
+    /// `commit_messages.model` is unset and there is no `router::draft`: the
     /// chat's default model.
     #[serde(default)]
     pub fallback_model: Option<String>,
@@ -97,7 +98,7 @@ impl CommitMessageRequest {
     }
 }
 
-// The values of `writing::draft`. Plain comments on the variants keep the
+// The values of `router::draft`. Plain comments on the variants keep the
 // published schema a flat `enum`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -120,7 +121,7 @@ pub struct CommitMessageResponse {
 pub trait Router: Send + Sync {
     /// `router::complete`
     async fn complete(&self, payload: Value) -> Result<Value, Error>;
-    /// `writing::draft`
+    /// `router::draft`
     async fn draft(&self, payload: Value) -> Result<Value, Error>;
 }
 
