@@ -28,7 +28,20 @@ import { useConversationMenu } from '../conversation-menu'
 import { takeLeft } from '../half-done'
 import { showPerson } from '../names'
 import { dot } from '../own'
-import { columnWidth, fieldSide, firstName, Head, hasHeads, hasRoom, lookOf, NO_LOOK, sides, THREAD } from '../parts'
+import {
+  columnWidth,
+  dots,
+  fieldSide,
+  firstName,
+  Head,
+  hasHeads,
+  hasRoom,
+  joined,
+  lookOf,
+  NO_LOOK,
+  sides,
+  THREAD,
+} from '../parts'
 import { conversation, me, online, outside, people, read, readLists, setOpen, setShown, shown } from '../state'
 import { type Talk, useTalk } from '../talk'
 import { textIn } from '../writing'
@@ -108,7 +121,7 @@ const knownAs = (name: string) => people().find((p) => p.name === name)
 const howIs = (person: Person) => {
   const { status } = person
   const now = online() ? standing(person) : 'Offline'
-  return [now, status && `${status.emoji} ${status.text}`.trim()].filter(Boolean).join(' · ') || 'Encrypted'
+  return dots(now, status && `${status.emoji} ${status.text}`.trim()) || 'Encrypted'
 }
 
 /** Over the field while the last message is not in view. */
@@ -453,7 +466,7 @@ function useThread(id: string, root: string, at: string | undefined) {
   const subtitle = () => {
     const now = c()
     const place = now && now.kind !== 'direct' ? `in #${now.title}` : ''
-    return under(talk, [namesIn(talk.messages()), place].filter(Boolean).join(', '))
+    return under(talk, joined(', ', namesIn(talk.messages()), place))
   }
   const Said = (p: { side: number; column: number; narrow?: boolean }) => (
     <Show when={talk.place()} keyed>

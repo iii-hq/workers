@@ -1,10 +1,8 @@
 /** What the person wants to be told of. Every control keeps what it says at once; what could not be kept goes back. */
 import {
-  Button,
   Chip,
   Column,
   createSignal,
-  EmptyState,
   For,
   Icon,
   iii,
@@ -15,7 +13,6 @@ import {
   Row,
   Scroll,
   Show,
-  Spinner,
   Switch,
   Text,
   TextField,
@@ -23,7 +20,7 @@ import {
 import { DAYS, keywordsIn, overNight, quietOf, SERVER_SEES, withDay } from '../../../ui/src/people'
 import { type Level, type Prefs, type Quiet, say } from '../api'
 import { known, prefs, readPrefs, setPrefs } from '../own'
-import { Section } from '../parts'
+import { Loading, NotRead, Section } from '../parts'
 import { asClock, pickClock } from '../when'
 
 const LEVELS: [Level, string][] = [
@@ -45,17 +42,12 @@ export function PreferencesPage() {
         when={prefs()}
         keyed={false}
         fallback={
-          <Show when={problem()} fallback={<Spinner padding={32} alignSelf="center" />}>
-            <EmptyState
+          <Show when={problem()} fallback={<Loading />}>
+            <NotRead
               testTag="no-preferences"
-              icon="circle-alert"
               title="Your preferences did not come"
-              description={problem() ?? ''}
-              actions={
-                <Button testTag="retry" onPress={() => void read()}>
-                  Try again
-                </Button>
-              }
+              why={problem()}
+              onAgain={() => void read()}
             />
           </Show>
         }

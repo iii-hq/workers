@@ -25,7 +25,7 @@ import {
 import { inCommon } from '../../../ui/src/people'
 import { type AboutPerson, act, call, type Person } from '../api'
 import { dot, known } from '../own'
-import { Face, Lead, lookOf, Section, Tile } from '../parts'
+import { dots, Face, Lead, lookOf, Section, Tile } from '../parts'
 import { conversations, online, openWith, outside, people, readLists, setOpen } from '../state'
 import { place } from '../when'
 
@@ -96,11 +96,7 @@ function About(props: { person: Person }) {
             <Face of={p()} size={64} status={dot(p())} />
             <Column gap={2} weight={1}>
               <Text testTag="person-title" role="title" text={p().title ?? handle()} />
-              <Text
-                testTag="person-standing"
-                tone="muted"
-                text={[p().title ? handle() : null, standing(p())].filter(Boolean).join(' · ')}
-              />
+              <Text testTag="person-standing" tone="muted" text={dots(p().title ? handle() : null, standing(p()))} />
             </Column>
           </Row>
           <Show when={reachable()}>

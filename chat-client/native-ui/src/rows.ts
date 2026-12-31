@@ -7,7 +7,7 @@ import { isToday } from './days'
 import { crewOf, faceOf, figureOn, groundOf, pairOf } from './face'
 import { literal, withLinks } from './links'
 import { named, withNames } from './names'
-import { firstName, QUESTION, tall } from './parts'
+import { dots, firstName, joined, QUESTION, tall } from './parts'
 
 /** A reaction, drawn as a chip: `on` is false for the places a message has no reaction for. */
 export interface Reaction {
@@ -369,12 +369,10 @@ export const opens = (url: string) =>
 const checked = (marks: Thing['marks']): string => {
   const bad = marks.filter((m) => m.tone === 'danger').map((m) => m.name)
   const good = marks.filter((m) => m.tone === 'success').length
-  return [
+  return dots(
     bad.length > 0 ? `Failed: ${bad.join(', ')}` : '',
     good > 0 ? `${good} of ${marks.length} checks passed` : bad.length > 0 ? '' : `${marks.length} checks`,
-  ]
-    .filter(Boolean)
-    .join(' · ')
+  )
 }
 
 export const shownOf = (t: Thing | undefined): Shown => {
@@ -382,13 +380,12 @@ export const shownOf = (t: Thing | undefined): Shown => {
   const { kind, key, title, text, state, lanes, marks, rows } = t
   const at = lanes.indexOf(state)
   const tone = (of: string): Tone => TONES[of] ?? 'muted'
-  const words = [
+  const words = joined(
+    '\n',
     text,
-    marks.length > 0 ? checked(marks) : '',
+    marks.length > 0 && checked(marks),
     rows.map((r) => `${r.name} ${r.shown || r.value}`).join(' · '),
-  ]
-    .filter(Boolean)
-    .join('\n')
+  )
   return {
     on: true,
     ...workerOf(kind),
@@ -507,13 +504,11 @@ const asked = ({ ask, deleted }: Message, { me }: Around, most: number): Asked =
       hasFigure: !!figure,
       crew,
       hasCrew: !!crew,
-      who: [
-        o.total || '',
+      who: dots(
+        o.total > 0 && `${o.total}`,
         o.people.map((p) => (p.name === me ? 'You' : firstName(p.display_name))).join(', ') ||
           (ask.answered > 0 ? 'Nobody' : ''),
-      ]
-        .filter(Boolean)
-        .join(' · '),
+      ),
       mine: o.mine ? 'accent' : 'default',
       label: o.mine ? `${o.text}, your answer` : o.text,
     }
@@ -604,9 +599,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
   const beside = also(m, around)
   // A robot says no more than the two eyes do.
   const status = m.app ? m.app.icon.replace('🤖', '') : around.status(m.person.name)
-  const tag = [m.app ? `app, for ${name(m.person, around.me)}` : m.agent ? 'agent' : '', pinned]
-    .filter(Boolean)
-    .join(' · ')
+  const tag = dots(m.app ? `app, for ${name(m.person, around.me)}` : m.agent ? 'agent' : '', pinned)
   const isLong = !does && who.length + tag.length > around.letters
   const [first0, first1] = answered?.people ?? []
   const kind = m.happened || does ? 2 : !first && follows(before, m) ? 1 : 0

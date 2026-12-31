@@ -23,7 +23,7 @@ import { lastWins } from '../../ui/src/reads'
 import type { Conversation, Thing, ThingItem, ThingKind } from './api'
 import { act, call, say } from './api'
 import { attach, attachStored, canAttach } from './attached'
-import { hasHeads } from './parts'
+import { hasHeads, Loading } from './parts'
 import { namesOf } from './question'
 import { size, workerOf } from './rows'
 import { status } from './state'
@@ -108,7 +108,7 @@ function Finding(props: { of: ThingKind; onBack: () => void; onChoose: (item: Th
         }}
       />
       <Show when={!error()} fallback={<Text testTag="add-error" tone="secondary" padding={12} text={error() ?? ''} />}>
-        <Show when={found()} fallback={<Spinner padding={24} />}>
+        <Show when={found()} fallback={<Loading />}>
           {(all) => (
             <Scroll height={Math.min(300, Math.max(1, all().items.length) * 56 + (all().more ? 30 : 0))}>
               <Show when={all().items.length === 0}>

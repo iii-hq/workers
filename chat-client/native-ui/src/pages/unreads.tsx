@@ -13,7 +13,6 @@ import {
   Page,
   Row,
   Show,
-  Spinner,
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
@@ -23,7 +22,18 @@ import type { Unreads as Answer, Mark, Message } from '../api'
 import { act, call, hear, say } from '../api'
 import { openConversation, showAt } from '../links'
 import { lineOf } from '../names'
-import { Count, type Counted, counted, Lead, type Look, lookOf, lookOfPerson, NO_LOOK } from '../parts'
+import {
+  Count,
+  type Counted,
+  counted,
+  Lead,
+  Loading,
+  type Look,
+  lookOf,
+  lookOfPerson,
+  NO_LOOK,
+  NotRead,
+} from '../parts'
 import { happened } from '../rows'
 import { conversations, people } from '../state'
 
@@ -254,18 +264,8 @@ export function UnreadsPage() {
           <Show
             when={all() !== null}
             fallback={
-              <Show when={error() !== null} fallback={<Spinner padding={32} />}>
-                <EmptyState
-                  testTag="not-read"
-                  icon="circle-alert"
-                  title="This could not be read"
-                  description={error() ?? ''}
-                  actions={
-                    <Button testTag="again" onPress={() => void read()}>
-                      Try again
-                    </Button>
-                  }
-                />
+              <Show when={error() !== null} fallback={<Loading />}>
+                <NotRead testTag="not-read" why={error()} onAgain={() => void read()} />
               </Show>
             }
           >

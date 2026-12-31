@@ -11,7 +11,6 @@ import {
   Scroll,
   Sheet,
   Show,
-  Spinner,
   Text,
   TextField,
 } from '@iii-dev/native-ui'
@@ -19,6 +18,7 @@ import type { Agents, MadeTicket, Message } from './api'
 import { act, call, isError, say } from './api'
 import { wordsOf } from './message-actions'
 import { named } from './names'
+import { dots, Loading } from './parts'
 import { opens, shownOf } from './rows'
 import { addThing, openThing } from './things'
 
@@ -89,7 +89,7 @@ function Give(props: { of: Message; onDone: () => void }) {
       when={!why()}
       fallback={<Text testTag="no-agent" tone="secondary" padding={[0, 0, 16, 0]} text={why() ?? ''} />}
     >
-      <Show when={all()} fallback={<Spinner padding={32} />}>
+      <Show when={all()} fallback={<Loading />}>
         <Column gap={12} padding={[0, 0, 16, 0]}>
           <About of={props.of} />
           <Scroll height={Math.min(agents().length * 60, 260)}>
@@ -181,7 +181,7 @@ function Ticket(props: { of: Message; field: string | null; onDone: () => void }
               selected
               icon="kanban"
               title={ticket().title}
-              subtitle={[ticket().key, shownOf(ticket().thing).text].filter(Boolean).join(' · ')}
+              subtitle={dots(ticket().key, shownOf(ticket().thing).text)}
               trailing={<Text role="small" tone="muted" text={ticket().thing.state} />}
             />
             <Row gap={8} wrap>

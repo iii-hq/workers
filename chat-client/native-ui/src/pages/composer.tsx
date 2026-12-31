@@ -42,7 +42,7 @@ import { askLeft, discards } from '../half-done'
 import { useHeld } from '../held'
 import { closed, goesOn, isOn, lastWord, MARKS, withLink, withMark } from '../marks'
 import { used } from '../own'
-import { hasHeads } from '../parts'
+import { hasHeads, joined } from '../parts'
 import { Paused } from '../paused'
 import { namesOf, withoutQuestion } from '../question'
 import { quoted, setQuoted } from '../quote'
@@ -361,7 +361,7 @@ export function Composer(props: {
     if (!ended) return
     if (!ended.voice) {
       recorder.close()
-      if (ended.text) change([text().trimEnd(), ended.text].filter(Boolean).join(' '))
+      if (ended.text) change(joined(' ', text().trimEnd(), ended.text))
       return
     }
     recorder.setBusy(true)

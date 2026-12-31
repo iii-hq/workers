@@ -16,7 +16,6 @@ import {
   Row,
   Sheet,
   Show,
-  Spinner,
   Text,
   TextField,
 } from '@iii-dev/native-ui'
@@ -25,7 +24,7 @@ import type { DraftItem, Hit, Place, Scheduled } from '../api'
 import { act, call, say } from '../api'
 import { Ago, type Line, Lines, line, Tabs } from '../lines'
 import { lineOf, named } from '../names'
-import { glyphOf, type Look, lookOf, NO_LOOK } from '../parts'
+import { glyphOf, Loading, type Look, lookOf, NO_LOOK, NotRead } from '../parts'
 import { conversation } from '../state'
 import { pickTime, place, WhenChips } from '../when'
 import { begun, keyOf, scheduled, setDraft, textIn } from '../writing'
@@ -310,19 +309,10 @@ export function DraftsPage(props: { params: JsonObject }) {
         />
       </Show>
       <Show when={at() === 2 && error()}>
-        <EmptyState
-          icon="circle-alert"
-          title="What you sent could not be read"
-          description={error() ?? ''}
-          actions={
-            <Button testTag="again" onPress={begin}>
-              Try again
-            </Button>
-          }
-        />
+        <NotRead title="What you sent could not be read" why={error()} onAgain={begin} />
       </Show>
       <Show when={at() === 2 && !error()}>
-        <Show when={sent()} fallback={<Spinner padding={32} />}>
+        <Show when={sent()} fallback={<Loading />}>
           <EmptyState
             icon="send"
             title="Nothing sent in the last 30 days"

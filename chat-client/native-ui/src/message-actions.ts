@@ -4,6 +4,7 @@ import type { Linked, Message } from './api'
 import { act, call } from './api'
 import { pickFile } from './pages/files'
 import { forwardMessage } from './pages/forward'
+import { joined } from './parts'
 import { quoteIn } from './quote'
 import { outside, status } from './state'
 import { hasTickets } from './things'
@@ -44,8 +45,7 @@ export interface MessageAction {
 const sent = ({ message: m }: OnMessage) => !m.sending && !m.error
 
 /** What it says, or what the message it passed on says. */
-export const wordsOf = (m: Message) =>
-  m.forward ? [m.forward.note, m.forward.text].filter(Boolean).join('\n\n') : m.text
+export const wordsOf = (m: Message) => (m.forward ? joined('\n\n', m.forward.note, m.forward.text) : m.text)
 
 export const copyLink = (message: string) =>
   act(async () => {

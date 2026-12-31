@@ -1,6 +1,19 @@
 /** The few shapes the pages share, made of the app's own pieces. */
 import type { IconName, JSX, Prop } from '@iii-dev/native-ui'
-import { Avatar, Box, Button, Column, Divider, Image, iii, Row, StatusDot, Text } from '@iii-dev/native-ui'
+import {
+  Avatar,
+  Box,
+  Button,
+  Column,
+  Divider,
+  EmptyState,
+  Image,
+  iii,
+  Row,
+  Spinner,
+  StatusDot,
+  Text,
+} from '@iii-dev/native-ui'
 import type { Conversation, PersonRef } from './api'
 import { digitsOf, faceOf } from './face'
 import { me } from './state'
@@ -114,6 +127,28 @@ export const Count = (props: { row: Drawn<Counted> }) => (
 /** The name of a part of a page. Only names: this role is drawn in capitals, and a sentence would shout. */
 export const Section = (props: { children: string }): JSX.Element => (
   <Text role="micro" tone="muted" padding={[18, 16, 6, 16]} text={props.children} />
+)
+
+/** What there is of these, in one line. */
+type Part = string | false | null | undefined
+export const joined = (by: string, ...parts: readonly Part[]) => parts.filter(Boolean).join(by)
+export const dots = (...parts: readonly Part[]) => joined(' · ', ...parts)
+
+export const Loading = () => <Spinner padding={32} />
+
+/** In place of what could not be read. */
+export const NotRead = (props: { testTag?: string; title?: string; why: string | null; onAgain: () => void }) => (
+  <EmptyState
+    testTag={props.testTag}
+    icon="circle-alert"
+    title={props.title ?? 'This could not be read'}
+    description={props.why ?? ''}
+    actions={
+      <Button testTag="again" onPress={props.onAgain}>
+        Try again
+      </Button>
+    }
+  />
 )
 
 /** A column to read in does not grow with a tablet. An older app does not say how wide it is: there it fills. */

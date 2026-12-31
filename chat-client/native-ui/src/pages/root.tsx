@@ -25,7 +25,6 @@ import {
   Row,
   Show,
   Spacer,
-  Spinner,
   StatusPanel,
   Text,
   Timestamp,
@@ -46,10 +45,13 @@ import {
   Head,
   hasHeads,
   isWide,
+  joined,
   Lead,
+  Loading,
   type Look,
   lookOf,
   NO_LOOK,
+  NotRead,
   otherOf,
 } from '../parts'
 import {
@@ -310,7 +312,7 @@ const Views = () => (
           height={isWide() ? DENSE : VIEW}
           title={view.label}
           tone={view.count() > 0 ? 'default' : 'muted'}
-          says={[view.label, view.count() > 0 ? `${view.count()} ${view.counts}` : ''].filter(Boolean).join(', ')}
+          says={joined(', ', view.label, view.count() > 0 && `${view.count()} ${view.counts}`)}
           room={roomFor(20, isWide() ? DENSE : VIEW)}
           onPress={() => void iii.nav.push(view.id)}
         >
@@ -487,7 +489,7 @@ function Conversations(props: { onHold: (c: Conversation) => void; onHoldPart: (
         ),
       ]}
       empty={
-        <Show when={read()} fallback={<Spinner padding={32} />}>
+        <Show when={read()} fallback={<Loading />}>
           <Show
             when={listOptions().show === 'unread'}
             fallback={<EmptyState icon="messages-square" title="No conversations yet" />}
@@ -587,16 +589,11 @@ export function RootPage() {
       <Show
         when={status() || !problem()}
         fallback={
-          <EmptyState
+          <NotRead
             testTag="no-worker"
-            icon="circle-alert"
             title="The chat does not answer"
-            description={problem() ?? ''}
-            actions={
-              <Button testTag="retry" onPress={() => void refresh()}>
-                Try again
-              </Button>
-            }
+            why={problem()}
+            onAgain={() => void refresh()}
           />
         }
       >

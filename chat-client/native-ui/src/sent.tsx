@@ -13,6 +13,7 @@ import {
 import type { SentItem } from './api'
 import { showAt } from './links'
 import { openFile } from './pages/files'
+import { dots } from './parts'
 import { fileIcon, hostFile, isPicture, size } from './rows'
 
 const SIDE = 36
@@ -36,7 +37,7 @@ export function sentLine(it: SentItem): SentLine {
   return {
     key: sentKey(it),
     title: it.name,
-    subtitle: [file ? size(file.size) : it.host, it.person.display_name].filter(Boolean).join(' · '),
+    subtitle: dots(file ? size(file.size) : it.host, it.person.display_name),
     at: it.at,
     icon: file ? fileIcon(file) : 'link',
     picture: file && picture ? hostFile(it.message, file.id) : null,

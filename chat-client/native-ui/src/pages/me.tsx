@@ -20,6 +20,7 @@ import { type AboutPerson, act, call, type Moment } from '../api'
 import { EmojiChoice } from '../emoji-sheet'
 import { listOptions, setListOptions } from '../list-options'
 import { known, mine, prefs, setPrefs } from '../own'
+import { dots } from '../parts'
 import { online, outside } from '../state'
 import { pickTime, place, usualMoments, WhenChips } from '../when'
 
@@ -160,7 +161,7 @@ async function openOwn(anchor: NodeRef | undefined) {
   const entries = [...(outside() ? [] : ofThemselves()), ...ofTheList()]
   const which = await iii.ui.actionMenu(anchor ?? null, {
     title: me?.display_name,
-    subtitle: [standing(), until && `No notices until ${until}`].filter(Boolean).join(' · ') || undefined,
+    subtitle: dots(standing(), until && `No notices until ${until}`) || undefined,
     actions: entries.map(({ run: _, ...entry }) => entry),
   })
   void entries[which]?.run()

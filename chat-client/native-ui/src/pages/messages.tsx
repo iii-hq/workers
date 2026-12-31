@@ -27,7 +27,6 @@ import {
   Sheet,
   Show,
   Spacer,
-  Spinner,
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
@@ -41,7 +40,7 @@ import { useHand } from '../hand'
 import { askLinks, openLink, openTo } from '../links'
 import { type Entry, menuOf, type OnMessage, takesReactions, wordsOf } from '../message-actions'
 import { named, showPerson } from '../names'
-import { Bot, CARD, Face, FILE, hasHeads, isWide, Tile } from '../parts'
+import { Bot, CARD, Face, FILE, hasHeads, isWide, Loading, NotRead, Tile } from '../parts'
 import { answerTo } from '../question'
 import { ofMessage, useRemind } from '../remind'
 import {
@@ -480,11 +479,10 @@ export function Messages(props: {
     <Show
       when={!props.talk.error()}
       fallback={
-        <EmptyState
-          icon="circle-alert"
+        <NotRead
           title={silent() ?? 'These messages could not be read'}
-          description={silent() ? 'What was said is here again when the chat runs.' : (props.talk.error() ?? '')}
-          actions={<Button onPress={() => void props.talk.load()}>Try again</Button>}
+          why={silent() ? 'What was said is here again when the chat runs.' : props.talk.error()}
+          onAgain={() => void props.talk.load()}
         />
       }
     >
@@ -581,7 +579,7 @@ export function Messages(props: {
           ),
         ]}
         empty={
-          <Show when={!props.talk.loading()} fallback={<Spinner padding={32} />}>
+          <Show when={!props.talk.loading()} fallback={<Loading />}>
             <EmptyState
               icon="message-circle"
               title="Nothing here yet"

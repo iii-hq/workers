@@ -42,7 +42,7 @@ import type { Held, PersonRef, Thing } from './api'
 import type { Attached } from './attached'
 import { crossOf, figureOn, groundOf } from './face'
 import { withNames } from './names'
-import { Bot, Face, isWide, tall } from './parts'
+import { Bot, dots, Face, isWide, tall } from './parts'
 import { emojiFile, fileIcon, markdown, size, workerOf } from './rows'
 import { me, people } from './state'
 
@@ -214,7 +214,7 @@ export const GoingThing = (props: { of: Thing; at: number; width: number; onOut:
     testTag={`carried-${props.at}`}
     outTag={`take-off-${props.at}`}
     title={props.of.title}
-    how={[props.of.key || workerOf(props.of.kind).worker, props.of.state].filter(Boolean).join(' · ')}
+    how={dots(props.of.key || workerOf(props.of.kind).worker, props.of.state)}
     width={props.width}
     onOut={props.onOut}
     lead={

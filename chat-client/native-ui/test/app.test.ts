@@ -142,7 +142,7 @@ describe('the list', () => {
     const { host } = await open(w)
     expect(host.find('no-worker')).toBeTruthy()
     w.failing = {}
-    await host.press('retry')
+    await host.press('again')
     await host.tick(20)
     expect(host.keys('conversations')).toContain('general')
   })
