@@ -115,6 +115,8 @@ const toggled = (list: readonly string[], id: string): string[] =>
 
 /** Every mounted reader: what the chat's header archives leaves the list. */
 const readers = new Set<(arrangement: ChatListArrangement) => void>()
+/** What they show, for one that mounts later: the store may not have it. */
+let shown: ChatListArrangement | null = null
 
 export function useChatListArrangement(): {
   arrangement: ChatListArrangement
@@ -138,10 +140,11 @@ export function useChatListArrangement(): {
     place: 'before' | 'after',
   ) => void
 } {
-  const [arrangement, setArrangement] = useState(load)
+  const [arrangement, setArrangement] = useState(() => shown ?? load())
   const latest = useRef(arrangement)
   useEffect(() => {
     const read = (next: ChatListArrangement) => {
+      shown = next
       latest.current = next
       setArrangement(next)
     }
@@ -149,9 +152,12 @@ export function useChatListArrangement(): {
       if (event.key === CHAT_LIST_ARRANGEMENT_KEY) read(load())
     }
     readers.add(read)
+    if (shown) read(shown)
+    else shown = latest.current
     window.addEventListener('storage', onStorage)
     return () => {
       readers.delete(read)
+      if (readers.size === 0) shown = null
       window.removeEventListener('storage', onStorage)
     }
   }, [])

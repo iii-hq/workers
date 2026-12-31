@@ -54,7 +54,9 @@ function renderAttachments(attachments: readonly Attachment[]): string {
 function senderHeading(sender: MessageSender): string {
   if (sender.kind === 'session') {
     const title = sender.title ? `${JSON.stringify(sender.title)} ` : ''
-    return `## From chat ${title}(\`${sender.sessionId}\`)`
+    // On one line, whatever a chat is called by.
+    const id = JSON.stringify(sender.sessionId).slice(1, -1)
+    return `## From chat ${title}(\`${id}\`)`
   }
   if (sender.kind === 'unknown') return '## From an unknown sender'
   if (sender.kind === 'worker')

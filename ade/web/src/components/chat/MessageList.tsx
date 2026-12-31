@@ -1402,13 +1402,23 @@ export function MessageList({
  would push it up, out from under the pointer. With nothing left below, the
  list follows again. */
   const holdPlace = useCallback(() => {
+    const paddingBelow = () =>
+      containerRef.current
+        ? Number.parseFloat(
+            getComputedStyle(containerRef.current).paddingBottom,
+          ) || 0
+        : 0
+    const before = paddingBelow()
     cancelTailAnimation()
     transitionTailState('paused')
     requestAnimationFrame(() => {
       const container = containerRef.current
       if (
         container &&
-        tailDistanceFromBottom(container) <= TAIL_REARM_DISTANCE_PX
+        // While paused the list has more room under its last row, which is
+        // nothing left to read.
+        tailDistanceFromBottom(container) - (paddingBelow() - before) <=
+          TAIL_REARM_DISTANCE_PX
       ) {
         transitionTailState('following')
       }

@@ -4,6 +4,8 @@
  * markdownFindContext.ts), adapted.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
  */
+
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   Blocks,
   CalendarClock,
@@ -240,6 +242,8 @@ function SentMessage({
   /** Beside the time of an open message. */
   action?: ReactNode
 }) {
+  // The time follows the clock the person picks, also while this is open.
+  useDateTimeFormat()
   const [expanded, setExpanded] = useState(
     () => folds?.get(message.id) ?? false,
   )

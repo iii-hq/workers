@@ -575,7 +575,10 @@ export function ChatPanel({
   const requestRemoval = useCallback(
     async (id: string) => {
       if (removalWaitRef.current || previewWaitRef.current) return
-      const conversation = conversations.find((item) => item.id === id)
+      // A pinned column can show a chat that the list no longer has.
+      const conversation = (conversationRecords ?? conversations).find(
+        (item) => item.id === id,
+      )
       if (!conversation) {
         // Already gone (e.g. session::on-deleted): drop only this id's stale
         // preview error so its alert and Try again cannot stick around.
@@ -604,7 +607,7 @@ export function ChatPanel({
         setPreviewError({ id, message: errText(error) })
       }
     },
-    [conversations, performRemoval],
+    [conversationRecords, conversations, performRemoval],
   )
 
   const cancelRemoval = useCallback(() => {

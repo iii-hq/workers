@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { markDisplayed } from '@/lib/chat-aside'
+import { CHAT_LIST_ARRANGEMENT_KEY } from '@/lib/chat-list-arrangement'
 import {
   chatMentionViews,
   publishLiveMentionViews,
@@ -193,6 +194,32 @@ it('opens the chat’s menu on a click, with its details in it', async () => {
   const details = document.body.querySelector('[role="menuitem"]')
   await click(details)
   expect(onOpenDetails).toHaveBeenCalled()
+})
+
+// Prevents: a pin that the list never shows, as the project is archived.
+it('pins nothing in an archived project, a sub-agent there included', async () => {
+  localStorage.setItem(
+    CHAT_LIST_ARRANGEMENT_KEY,
+    JSON.stringify({ archivedGroups: ['project:/w/app'] }),
+  )
+  const parentChat = chat({ id: 'p', workingDir: '/w/app' })
+  mocks.conversations = [parentChat]
+  const pin = () =>
+    [...document.body.querySelectorAll('[role="menuitem"]')].find(
+      (row) => row.textContent === 'Pin',
+    )
+  for (const [shown, off] of [
+    [chat({ workingDir: '/w/app' }), true],
+    [chat({ parentId: 'p', workingDir: '/w/other' }), true],
+    [chat({ workingDir: '/w/other' }), false],
+  ] as const) {
+    await show(shown)
+    await click(title())
+    await settle()
+    expect(pin()?.getAttribute('aria-disabled') === 'true').toBe(off)
+    await click(title())
+    await settle()
+  }
 })
 
 // Prevents: a double click that leaves the menu open over the field, a name

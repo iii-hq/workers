@@ -62,6 +62,8 @@ export function movePinnedId(
 
 /** Every mounted reader: a pin set in the chat's header shows in the list. */
 const readers = new Set<(ids: readonly string[]) => void>()
+/** What they show, for one that mounts later: the store may not have it. */
+let shown: readonly string[] | null = null
 
 export function usePinnedConversations(): {
   pinnedIds: readonly string[]
@@ -70,17 +72,21 @@ export function usePinnedConversations(): {
   movePin: (id: string, targetId: string, place: 'before' | 'after') => void
 } {
   const [pinnedIds, setPinnedIds] = useState<readonly string[]>(
-    loadPinnedConversationIds,
+    () => shown ?? loadPinnedConversationIds(),
   )
   const latest = useRef(pinnedIds)
   useEffect(() => {
     const read = (ids: readonly string[]) => {
+      shown = ids
       latest.current = ids
       setPinnedIds(ids)
     }
     readers.add(read)
+    if (shown) read(shown)
+    else shown = latest.current
     return () => {
       readers.delete(read)
+      if (readers.size === 0) shown = null
     }
   }, [])
   const update = useCallback(
