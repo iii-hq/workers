@@ -28,6 +28,7 @@ use crate::configuration::{chat_config_id, config_id};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::observe::agents_never_call;
+use crate::functions::send::is_compact_command;
 use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::consult::judge as consulted;
@@ -131,8 +132,9 @@ fn function_of<'a>(family: &str, function_id: &'a str) -> Option<&'a str> {
 
 /// Whether `function_id` writes state.
 fn writes_state(function_id: &str) -> bool {
-    function_of("state::", function_id)
-        .is_some_and(|function| !["get", "list", "list_keys", "entries"].contains(&function))
+    function_of("state::", function_id).is_some_and(|function| {
+        !["get", "list", "list_keys", "entries", "watchers"].contains(&function)
+    })
 }
 
 /// Whether `function_id` changes files through the ide. One that is added there
@@ -155,15 +157,77 @@ fn writes_files(function_id: &str) -> bool {
         || function_of("shell::turns::", function_id) == Some("revert")
 }
 
+/// Whether `function_id` changes what a chat holds: its messages, its files,
+/// its metadata, whether it exists. One that is added to the session-manager
+/// counts until it is listed here among those that don't. `devin::session::*`
+/// are the conversations of Devin's cloud, not chats.
+fn writes_session(function_id: &str) -> bool {
+    const OPEN: [&str; 19] = [
+        "get",
+        "list",
+        "messages",
+        "messages-range",
+        "messages-tail",
+        "get-message",
+        "search",
+        "sizes",
+        "get-attachment",
+        "list-attachments",
+        "read-attachment",
+        "upload-status",
+        "config-status",
+        "mention::search",
+        "mention::get",
+        "attachments::mention::search",
+        "attachments::mention::get",
+        // They can be undone: the chat's mode says who decides.
+        "archive",
+        "unarchive",
+    ];
+    function_of("devin::session::", function_id).is_none()
+        && function_of("session::", function_id).is_some_and(|function| {
+            // Its events, which a shell's `iii observe` may name.
+            !OPEN.contains(&function) && !function.starts_with("on-")
+        })
+}
+
+/// Whether the call has a chat compacted by a message, now or when its schedule
+/// is due.
+fn sends_compact(function_id: &str, payload: &Value) -> bool {
+    if function_of("harness::", function_id) == Some("send") {
+        return is_compact_command(payload);
+    }
+    let schedule = function_of("cron::schedules::", function_id);
+    let prompt = payload["target"]["agent"]["prompt"].as_str();
+    matches!(schedule, Some("create" | "update"))
+        && prompt.is_some_and(crate::compaction::compacts_somewhere)
+}
+
+/// The scopes workflow keeps its runs in (`workflow/src/state.rs`). By their
+/// whole names: a scope that only begins alike is the agent's own.
+const WORKFLOW_SCOPES: [&str; 5] = [
+    "workflow_run",
+    "workflow_def",
+    "workflow_node_result",
+    "workflow_session_index",
+    "workflow_idem",
+];
+
 /// Why a call that would write what this harness and approval-gate keep of
-/// their conversations is refused, whatever the policy says: with it an agent
-/// writes itself another policy, or the person's yes.
+/// their conversations, or workflow of its runs, is refused, whatever the
+/// policy says: with it an agent writes itself another policy, or the person's
+/// yes. fp refuses the same scopes to every step (`kept_state_write` in
+/// `fp/src/pipe.rs`): keep both alike.
 fn own_records(function_id: &str, payload: &Value) -> Option<String> {
     let scope = payload["scope"].as_str()?;
-    (writes_state(function_id) && (scope.starts_with("harness_") || scope.starts_with("approval_")))
-        .then(|| {
-            "That scope is what the engine keeps of its conversations: no agent writes it.".into()
-        })
+    let kept = scope.starts_with("harness_")
+        || scope.starts_with("approval_")
+        || WORKFLOW_SCOPES.contains(&scope);
+    (writes_state(function_id) && kept).then(|| {
+        "That scope is what the engine keeps of its conversations and of workflow runs: no agent \
+         writes it."
+            .into()
+    })
 }
 
 /// Whether the settings entry `id` says what an agent may do: approval-gate's,
@@ -189,9 +253,10 @@ fn is_permission_entry(id: &str) -> bool {
 }
 
 /// Why no agent makes this call, whatever its policy says and whoever would
-/// allow it: it changes what only a person changes, in the console. In every
-/// namespace: another one's harness answers to the same person. A payload that
-/// can't be read for that ([`judged::by_place`]) is refused too.
+/// allow it: it changes what only a person changes, in the console, the
+/// agent's own chat included, or a call it doesn't name (`queue::replace`). In
+/// every namespace: another one's harness answers to the same person. A payload
+/// that can't be read for that ([`judged::by_place`]) is refused too.
 fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
     if judged::by_place(function_id, payload) {
         return Some(format!(
@@ -202,13 +267,36 @@ fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
     let is = |family: &str, functions: &[&str]| {
         function_of(family, function_id).is_some_and(|function| functions.contains(&function))
     };
+    // What will run is stored in the queue, so nobody can judge it from here.
+    if is("queue::", &["replace"]) {
+        return Some(format!(
+            "{function_id} was not called: an agent doesn't change a failed message in place. \
+             Queue a corrected one with engine::queue::enqueue and discard the old one with \
+             queue::discard, or ask the person to correct it."
+        ));
+    }
+    if sends_compact(function_id, payload) {
+        return Some(format!(
+            "{function_id} was not called: `/compact` is the person's command, and no approval \
+             lets an agent send it, in any conversation. Ask the person to send it."
+        ));
+    }
     let changes = |family| function_of(family, function_id).is_some_and(|f| f != "list");
     let what = if changes("harness::projects::") || changes("harness::folders::") {
         "the chat projects".to_string()
     } else if is("harness::chat-settings::", &["set"]) {
         "the Chat settings".to_string()
-    } else if is("harness::filesystem::", &["grant"]) {
+    } else if is("harness::filesystem::", &["grant", "revoke"]) {
         "the folders a chat may use".to_string()
+    } else if is("harness::", &["compact"]) {
+        "what a chat holds".to_string()
+    } else if writes_session(function_id) {
+        "what a chat holds (`session::*`, on any machine)".to_string()
+    } else if function_of("harness::side-chat::", function_id)
+        // Which a side chat's own agent reads.
+        .is_some_and(|function| !function.starts_with("source::"))
+    {
+        "the side chats".to_string()
     } else if is("configuration::", &["set", "register", "ensure", "migrate"]) {
         let ids = ["id", "from_id", "to_id"].map(|key| payload[key].as_str());
         let id = ids
@@ -309,7 +397,7 @@ pub fn still_runs(
             let named = asks.inside.join("`, `");
             let named = if asks.itself { function_id } else { &named };
             Err(format!(
-                "`{named}` does not run by itself in this conversation any more"
+                "`{named}` does not run by itself in this conversation"
             ))
         }
     }

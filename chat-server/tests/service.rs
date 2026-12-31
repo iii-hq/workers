@@ -808,3 +808,266 @@ fn reading_and_muting_are_of_each_person_and_survive_a_restart() {
     let ana = world.state("ana").full.unwrap();
     assert!(!ana.reads.contains_key(chat) && ana.threads.is_empty());
 }
+
+#[test]
+fn a_machine_that_waits_reads_the_open_channels_and_only_them() {
+    let world = World::new();
+    let open = id_of("ana", "general", Kind::Open, &["ana", "bia"]);
+    world
+        .channel("ana", "general", Kind::Open, &["ana", "bia"], vec![], &open)
+        .unwrap();
+    let (direct, _) = world.direct();
+    for chat in [&open, &direct] {
+        let read = json!({ "conversation": chat, "seq": 1 });
+        world.call("ana", api::READ, read).unwrap();
+        let mute = json!({ "conversation": chat, "muted": true });
+        world.call("ana", api::MUTE, mute).unwrap();
+    }
+    let door = |name: &str, door: &str, machine: Option<String>| Caller {
+        name: name.into(),
+        machine,
+        door: Some(door.into()),
+    };
+    let ask = |caller: &Caller, call: &str, payload: Value| {
+        let done = world.service.call(caller, call, payload, NOW);
+        done.map(|(answer, _)| answer).map_err(|e| e.code)
+    };
+    let new = door("ana", "new", None);
+    let state = ask(&new, api::STATE, json!({})).unwrap();
+    assert!(
+        !state.to_string().contains(&direct),
+        "not even that it is there, by its id: {state:#}"
+    );
+    let state: StateAnswer = serde_json::from_value(state).unwrap();
+    assert_eq!(state.heads, BTreeMap::from([(open.clone(), 1)]));
+    let full = state.full.unwrap();
+    assert_eq!(full.locked, Some(1));
+    assert!(full.keys.is_empty() && full.boxes.is_empty() && full.asks.is_empty());
+    assert_eq!(full.muted.len(), 1);
+
+    let of = |chat: &str| json!({ "conversation": chat });
+    let read = ask(&new, api::ENTRIES, of(&open)).unwrap();
+    assert_eq!(read["entries"].as_array().unwrap().len(), 1);
+    let file = |chat: &str| json!({ "conversation": chat, "id": id(), "index": 0 });
+    for (call, payload) in [(api::ENTRIES, of(&direct)), (api::FILE_GET, file(&direct))] {
+        assert_eq!(ask(&new, call, payload).unwrap_err(), "NOT_FOUND", "{call}");
+    }
+    // Of an open channel it may ask; this file was never there.
+    let gone = ask(&new, api::FILE_GET, file(&open)).unwrap_err();
+    assert_eq!(gone, "FILE_GONE");
+    let hello = world
+        .author("ana", &open, &id())
+        .content(Kind::Open, None, &say("hi"))
+        .unwrap();
+    for (call, payload) in [
+        (api::APPEND, json!({ "entry": hello, "keys": [] })),
+        (api::READ, json!({ "conversation": open, "seq": 1 })),
+        (api::MUTE, json!({ "conversation": open, "muted": false })),
+        (api::TYPING, of(&open)),
+        (api::MACHINE_DISMISS, json!({ "machine": "x" })),
+        (api::KEYS_ADD, json!({ "keys": [] })),
+    ] {
+        let refused = ask(&new, call, payload).unwrap_err();
+        assert_eq!(refused, "MACHINE_NOT_IN_USE", "{call}");
+    }
+    // Who never opened the chat has nothing to wait for, and who is not on the team is nobody.
+    for name in ["dani", "eve"] {
+        let nobody = ask(&door(name, "new", None), api::STATE, json!({}));
+        assert!(nobody.is_err(), "{name}");
+        assert!(!world.service.hears_open(&door(name, "new", None)));
+    }
+    assert!(world.service.hears_open(&new));
+}
+
+#[test]
+fn a_machine_that_was_taken_out_reads_nothing_with_other_keys() {
+    let world = World::new();
+    let at = |door: &str, machine: Option<String>| Caller {
+        name: "ana".into(),
+        machine,
+        door: Some(door.into()),
+    };
+    let looks = |caller: &Caller| {
+        world
+            .service
+            .call(caller, api::STATE, json!({}), NOW)
+            .is_ok()
+    };
+    // In use, the place of a machine is no reason against the next one there, as after a disk was lost.
+    let own = world.people["ana"].keys.id();
+    world.service.came_in(&at("laptop", Some(own))).unwrap();
+    assert!(looks(&at("laptop", None)));
+    // One that the person took out: whatever keys come from its place, they wait without reading.
+    let gone = MachineKeys::generate().id();
+    world.service.came_in(&at("old", Some(gone))).unwrap();
+    assert!(!looks(&at("old", None)));
+    assert!(!world.service.hears_open(&at("old", None)));
+    // It is this place, not the person.
+    assert!(looks(&at("new", None)));
+}
+
+/// Ana's laptop, which lets a phone in and takes it out again.
+struct Laptop {
+    world: World,
+    phone: MachineKeys,
+}
+
+impl Laptop {
+    /// On a server from before it noted by which place on the team a machine comes in.
+    fn of_before() -> Self {
+        Self {
+            world: World::new(),
+            phone: MachineKeys::generate(),
+        }
+    }
+
+    fn new() -> Self {
+        let it = Self::of_before();
+        let machine = it.phone.machine("Phone", MachineKind::Machine);
+        let ask = api::Ask {
+            person: "ana".into(),
+            machine,
+            at: NOW,
+        };
+        let ask = Signed::make(&it.phone, api::ASK_DOMAIN, &ask).unwrap();
+        let ask = json!({ "ask": ask });
+        it.at_phone(None, api::MACHINE_ASK, ask.clone()).unwrap();
+        // Somebody who saw the request sends it again from the place of a machine that was taken out.
+        let gone = MachineKeys::generate().id();
+        let mut old = Caller {
+            name: "ana".into(),
+            machine: Some(gone),
+            door: Some("old".into()),
+        };
+        it.world.service.came_in(&old).unwrap();
+        old.machine = None;
+        let again = it.world.service.call(&old, api::MACHINE_ASK, ask, NOW);
+        again.unwrap();
+        it
+    }
+
+    /// From the phone's place on the team.
+    fn at_phone(
+        &self,
+        machine: Option<String>,
+        call: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        let caller = Self::phone_with(machine);
+        let done = self.world.service.call(&caller, call, payload, NOW);
+        done.map(|(answer, _)| answer).map_err(|e| e.code)
+    }
+
+    fn phone_with(machine: Option<String>) -> Caller {
+        Caller {
+            name: "ana".into(),
+            machine,
+            door: Some("phone".into()),
+        }
+    }
+
+    fn looks(&self) -> Result<(), String> {
+        self.at_phone(None, api::STATE, json!({})).map(drop)
+    }
+
+    fn extend(&mut self, link: Signed, secret: Option<SealKeys>) {
+        let ana = self.world.people.get_mut("ana").unwrap();
+        ana.chain.push(&link).unwrap();
+        if let Some(secret) = secret {
+            ana.secret = secret;
+        }
+        let (chain, epoch) = (&ana.chain, ana.chain.key().epoch);
+        let boxes: Vec<_> = chain
+            .actives()
+            .map(|m| chain.box_for(epoch, &ana.secret, m).unwrap())
+            .collect();
+        let extend = json!({ "links": [link], "boxes": boxes });
+        self.world.call("ana", api::PERSON_EXTEND, extend).unwrap();
+    }
+
+    fn let_in(&mut self) {
+        let ana = &self.world.people["ana"];
+        let machine = self.phone.machine("Phone", MachineKind::Machine);
+        let add = LinkBody::Add { machine };
+        let link = ana.chain.link(&ana.keys, NOW, add).unwrap();
+        self.extend(link, None);
+    }
+
+    fn take_out(&mut self) {
+        let ana = &self.world.people["ana"];
+        let next = SealKeys::generate();
+        let body = LinkBody::Remove {
+            machine_id: self.phone.id(),
+            person_key: PersonKey {
+                epoch: ana.chain.key().epoch + 1,
+                public: next.public(),
+            },
+        };
+        let link = ana.chain.link(&ana.keys, NOW, body).unwrap();
+        self.extend(link, Some(next));
+    }
+}
+
+#[test]
+fn a_machine_that_was_taken_out_does_not_start_over_in_the_persons_name() {
+    let mut laptop = Laptop::new();
+    assert_eq!(laptop.looks(), Ok(()));
+    laptop.let_in();
+    let old = Caller {
+        door: Some("old".into()),
+        ..Laptop::phone_with(None)
+    };
+    assert!(!laptop.world.service.hears_open(&old));
+    // It was off, and never said that it is in.
+    laptop.take_out();
+    assert_eq!(laptop.looks().unwrap_err(), "MACHINE_NOT_IN_USE");
+
+    let head = laptop.world.people["ana"].chain.head.clone();
+    let recovery = codes::recovery_keys(&codes::recovery()).unwrap();
+    let again = MachineKeys::generate();
+    let (links, _, _, boxes) = create("ana", Some(&head), &again, "Phone", &recovery, NOW).unwrap();
+    let over = json!({ "links": links, "boxes": boxes, "start_over": true });
+    let refused = laptop.at_phone(None, api::PERSON_CREATE, over.clone());
+    assert_eq!(refused.unwrap_err(), "MACHINE_REMOVED");
+    assert!(laptop.world.call("ana", api::STATE, json!({})).is_ok());
+    // From another place it may be the person, who lost every machine and the code.
+    laptop
+        .world
+        .from("ana", None, api::PERSON_CREATE, over)
+        .unwrap();
+}
+
+#[test]
+fn a_machine_taken_out_before_places_were_noted_does_not_pass_for_a_new_one() {
+    let mut laptop = Laptop::of_before();
+    assert_eq!(laptop.looks(), Ok(()));
+    laptop.let_in();
+    laptop.take_out();
+    assert_eq!(laptop.looks().unwrap_err(), "MACHINE_NOT_IN_USE");
+}
+
+#[test]
+fn a_machine_that_left_by_itself_is_as_good_as_new() {
+    let mut laptop = Laptop::new();
+    laptop.let_in();
+    let inside = Laptop::phone_with(Some(laptop.phone.id()));
+    laptop.world.service.came_in(&inside).unwrap();
+    let leave = api::Leave {
+        person: "ana".into(),
+        genesis: laptop.world.people["ana"].chain.genesis.clone(),
+        machine: laptop.phone.id(),
+        at: NOW,
+    };
+    let leave = Signed::make(&laptop.phone, api::LEAVE_DOMAIN, &leave).unwrap();
+    laptop
+        .at_phone(
+            inside.machine.clone(),
+            api::MACHINE_LEAVE,
+            json!({ "leave": leave }),
+        )
+        .unwrap();
+    // The hello of every few seconds, before its connection ends.
+    laptop.world.service.came_in(&inside).unwrap();
+    laptop.take_out();
+    assert_eq!(laptop.looks(), Ok(()));
+}
