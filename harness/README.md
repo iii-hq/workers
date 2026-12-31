@@ -1593,7 +1593,7 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions, auto_compact } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
@@ -1615,6 +1615,13 @@ which is not stored. A `claude_code` that is not an object, another key in it,
 or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
 naming it (`claude_code`, `claude_code.<key>` or
 `claude_code.skip_permissions`).
+
+`claude_code.auto_compact` is `"default"` or `"model_limit"` (`null` goes back to
+the default): where a Claude Code conversation compacts by itself when no
+[Autocompact](#autocompact) size applies to it. A size of the conversation, its
+project or the global setting goes first, and "off" at the conversation or its
+project means the model's limit. Every `claude-code` turn carries the outcome as
+`auto_compact { tokens, default? }`; Claude Code does the compacting.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from

@@ -1182,6 +1182,7 @@ esac
             model: Some("claude-haiku-5-5".into()),
             effort: None,
             skip_permissions: None,
+            auto_compact: None,
         };
         // Its terminal shows no prompt: the launch fails after the start.
         assert!(w.ensure_claude("s1", &want).await.is_err());

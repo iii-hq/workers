@@ -1979,6 +1979,7 @@ mod tests {
                 waits_ms: None,
                 own_settings: true,
                 limited: false,
+                auto_compact: None,
             });
         });
         w.save_state();
