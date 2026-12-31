@@ -196,6 +196,11 @@ impl Api {
         format!("/tailnet/{}{rest}", self.settings().tailnet)
     }
 
+    /// Whether there is a credential to call the API with; nothing but its token is asked for.
+    pub async fn credential(&self) -> Result<(), String> {
+        self.tokens.token(&self.settings()).await.map(drop)
+    }
+
     /// Send a request, renewing the token once if the API refuses it.
     pub async fn send(&self, request: Request) -> Result<Response, String> {
         let settings = self.settings();

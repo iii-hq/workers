@@ -134,6 +134,62 @@ async fn a_change_keeps_every_setting_it_does_not_name() {
 }
 
 #[tokio::test]
+async fn naming_a_tag_or_a_key_replaces_the_other() {
+    let rig = rig();
+    let set = async |fields: serde_json::Value| {
+        let mut input = json!({"route": "home", "exit_nodes": ["exit-1"]});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let input = serde_json::from_value(input).unwrap();
+        routes::set(&rig.egress, input).await
+    };
+    let route = set(json!({"auth_key": "secret://HOME_KEY"})).await.unwrap();
+    assert_eq!(
+        (route.auth_key.as_str(), route.tag.as_str()),
+        ("secret://HOME_KEY", "")
+    );
+    let route = set(json!({"tag": "tag:egress"})).await.unwrap();
+    assert_eq!(
+        (route.auth_key.as_str(), route.tag.as_str()),
+        ("", "tag:egress")
+    );
+    let saved = stored(&rig)["egress"]["routes"]["home"].clone();
+    assert_eq!(
+        (&saved["auth_key"], &saved["tag"]),
+        (&json!(""), &json!("tag:egress"))
+    );
+    // A call that names neither keeps what the route has.
+    assert_eq!(set(json!({})).await.unwrap().tag, "tag:egress");
+    let route = set(json!({"tag": "", "auth_key": "secret://HOME_KEY"}))
+        .await
+        .unwrap();
+    assert_eq!(route.auth_key, "secret://HOME_KEY");
+    // A template that reads as empty now does not stay behind to clash later.
+    let mut templated = stored(&rig);
+    templated["egress"]["routes"]["home"]["auth_key"] = json!("${HOME_KEY:}");
+    rig.engine.lock().unwrap().config = Some(templated);
+    set(json!({"tag": "tag:egress"})).await.unwrap();
+    assert_eq!(stored(&rig)["egress"]["routes"]["home"]["auth_key"], "");
+    set(json!({"auth_key": "secret://HOME_KEY"})).await.unwrap();
+    let route = set(json!({"tag": ""})).await.unwrap();
+    assert_eq!(
+        route.auth_key, "secret://HOME_KEY",
+        "no tag takes no key away"
+    );
+    set(json!({"tag": "tag:egress"})).await.unwrap();
+    let both = json!({"auth_key": "secret://HOME_KEY", "tag": "tag:egress"});
+    let error = set(both).await.unwrap_err();
+    assert!(error.contains("not both"), "{error}");
+    let route = set(json!({"auth_key": "secret://HOME_KEY"})).await.unwrap();
+    assert_eq!(
+        (route.auth_key.as_str(), route.tag.as_str()),
+        ("secret://HOME_KEY", "")
+    );
+}
+
+#[tokio::test]
 async fn routes_created_at_once_get_ports_of_their_own() {
     // The worker has not reloaded its settings between them.
     let rig = rig();
