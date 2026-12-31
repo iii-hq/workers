@@ -240,7 +240,7 @@
   - A withheld result counts as a failed call: it does not move the session to a new worktree, the
     harness's own file records skip it (a read is not in the session's list of read files, a write
     not among its writes), and a call withheld twice in a turn with the same arguments is not run a
-    third time.
+    third time (a call released from a hold is not counted).
   - iii's own hooks see the result as the hooks before them left it. After a hook that withholds it
     or drops its `details`, approval-gate may not show its card for a folder, and `ide` may miss a
     file change in its history. A `priority` above 0 lets them go first.
