@@ -147,7 +147,7 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        'flex-1 min-h-0 overflow-y-auto flex justify-center',
+        'chat-picture-ground flex-1 min-h-0 overflow-y-auto flex justify-center',
         variant === 'ready' && 'chat-welcome-heading',
         emptyPad,
       )}

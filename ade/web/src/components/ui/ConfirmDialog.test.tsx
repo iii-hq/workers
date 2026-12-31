@@ -2,7 +2,7 @@
 
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConfirmDialog, type ConfirmOptions, useConfirm } from './ConfirmDialog'
 
 ;(
@@ -175,5 +175,41 @@ describe('ConfirmDialog with an action that takes time', () => {
         // The corner ✕ is the dialog's own close control.
         .filter((label) => label !== '' && label !== 'Close'),
     ).toEqual(['Cancel', 'Delete'])
+  })
+})
+
+describe('where the focus goes after a yes', () => {
+  async function yes(returnFocus?: ConfirmOptions['returnFocus']) {
+    const { confirm } = mount()
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    mounted.push(() => opener.remove())
+    opener.focus()
+    const answer = confirm({
+      title: 'Delete it?',
+      confirmLabel: 'Delete',
+      returnFocus,
+    })
+    await vi.waitFor(() =>
+      expect(dialog()?.contains(document.activeElement)).toBe(true),
+    )
+    await act(async () => button('Delete')?.click())
+    // The dialog gives the focus back as it leaves the page.
+    await vi.waitFor(() => expect(dialog()).toBeNull())
+    await act(async () => {
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      )
+    })
+    expect(await answer).toBe(true)
+    return document.activeElement === opener
+  }
+
+  it('is back at what opened the dialog', async () => {
+    expect(await yes()).toBe(true)
+  })
+
+  it('is left to the caller when only Cancel returns it', async () => {
+    expect(await yes('cancel')).toBe(false)
   })
 })

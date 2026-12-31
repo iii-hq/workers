@@ -17,7 +17,7 @@
 //! Every save also stamps the document's [`revision`], so a read-modify-write
 //! can tell whether another writer moved it in between.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tokio::sync::{Mutex, MutexGuard, RwLock, watch};
@@ -48,6 +48,9 @@ pub struct WorkspaceStore {
     write_lock: Mutex<()>,
     /// Bumped after every save and every re-point: what `get` returns changed.
     changed: watch::Sender<()>,
+    /// Bumped after every re-point alone: whatever else lives in the
+    /// directory (`theme_store.rs`) is another file now.
+    moved: watch::Sender<()>,
 }
 
 impl WorkspaceStore {
@@ -57,6 +60,7 @@ impl WorkspaceStore {
             dir: RwLock::new(dir),
             write_lock: Mutex::new(()),
             changed: watch::Sender::new(()),
+            moved: watch::Sender::new(()),
         }
     }
 
@@ -72,12 +76,18 @@ impl WorkspaceStore {
         }
         *current = dir;
         self.changed.send_replace(());
+        self.moved.send_replace(());
         true
     }
 
     /// Wakes after every save and every re-point.
     pub fn subscribe(&self) -> watch::Receiver<()> {
         self.changed.subscribe()
+    }
+
+    /// Wakes after every re-point.
+    pub fn subscribe_moves(&self) -> watch::Receiver<()> {
+        self.moved.subscribe()
     }
 
     pub async fn path(&self) -> PathBuf {
@@ -134,36 +144,42 @@ impl WorkspaceStore {
 
     /// Replace the document wholesale, stamping `revision` one past the
     /// stored one (the caller holds [`Self::lock`]); whatever revision `value`
-    /// carries is ignored. Creates `data_dir` on first use and writes through
-    /// a temp file + rename so readers see old or new, never a torn file.
+    /// carries is ignored.
     pub async fn save(&self, value: &Value) -> Result<(), String> {
         let next = self.load().await?.as_ref().map_or(0, revision) + 1;
         let mut value = value.clone();
         if let Value::Object(map) = &mut value {
             map.insert("revision".to_string(), next.into());
         }
-        let dir = self.dir().await;
-        let path = dir.join(WORKSPACE_FILE);
-        tokio::fs::create_dir_all(&dir)
-            .await
-            .map_err(|error| format!("cannot create data_dir {}: {error}", dir.display()))?;
         let body = serde_json::to_vec_pretty(&value)
             .map_err(|error| format!("cannot serialize workspace layout: {error}"))?;
-        let tmp = dir.join(format!("{WORKSPACE_FILE}.{}.tmp", std::process::id()));
-        tokio::fs::write(&tmp, &body)
-            .await
-            .map_err(|error| format!("cannot write {}: {error}", tmp.display()))?;
-        if let Err(error) = tokio::fs::rename(&tmp, &path).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(format!(
-                "cannot move {} into place at {}: {error}",
-                tmp.display(),
-                path.display()
-            ));
-        }
+        replace_file(&self.dir().await, WORKSPACE_FILE, &body).await?;
         self.changed.send_replace(());
         Ok(())
     }
+}
+
+/// Write `dir/name` through a temp file and a rename, so readers see old or
+/// new, never a torn file. Creates `dir` on first use. One writer at a time:
+/// the caller holds the document's lock.
+pub(crate) async fn replace_file(dir: &Path, name: &str, body: &[u8]) -> Result<(), String> {
+    let path = dir.join(name);
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|error| format!("cannot create data_dir {}: {error}", dir.display()))?;
+    let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    tokio::fs::write(&tmp, body)
+        .await
+        .map_err(|error| format!("cannot write {}: {error}", tmp.display()))?;
+    if let Err(error) = tokio::fs::rename(&tmp, &path).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(format!(
+            "cannot move {} into place at {}: {error}",
+            tmp.display(),
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

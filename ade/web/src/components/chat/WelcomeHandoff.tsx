@@ -80,6 +80,8 @@ export class WelcomeHandoff extends Component<WelcomeHandoffProps> {
       const bodyRect = body.getBoundingClientRect()
       hero.setAttribute('aria-hidden', 'true')
       hero.inert = true
+      // The picture stays behind the messages; the ghost is words alone.
+      hero.classList.remove('chat-picture-ground')
       Object.assign(hero.style, {
         position: 'absolute',
         left: `${heroRect.left - bodyRect.left}px`,

@@ -9,7 +9,9 @@ describe('installed app theme', () => {
     expect(hook).toContain("light: '#ffffff'")
     expect(hook).toContain("dark: '#0a0a0a'")
     expect(hook).toContain('root.style.colorScheme = theme')
-    expect(hook).toContain('root.style.backgroundColor = color')
+    expect(hook).toContain(
+      'root.style.backgroundColor = palette?.background ?? THEME_COLORS[theme]',
+    )
     expect(hook).toContain('\'meta[name="theme-color"]\'')
     // The status bar matches the menu bar, not the canvas.
     expect(hook).toContain("light: '#fafafa'")

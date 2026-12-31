@@ -1,0 +1,79 @@
+name: ADE look eval
+run-name: Eval · ade_look · ${{ github.event_name }}
+
+# Whether a real model sets a theme when a person asks for another look of the
+# console, and only then: 16 fixed requests, three times each. The result is in
+# the run's summary. About 70 short calls to a small model.
+
+on:
+  schedule:
+    - cron: '37 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "A model of Anthropic's, as provider::model"
+        required: false
+        default: 'anthropic::claude-haiku-5-5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-look-eval
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  III_RELEASE_TAG: 'iii/v0.27.0'
+
+jobs:
+  look:
+    name: Asking for a look, with a real model
+    # A fork has no key.
+    if: github.repository == 'iii-hq/workers'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+
+      # ade/build.rs builds the pages the worker embeds.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - name: Setup Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install pinned iii engine
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL --retry 3 --retry-connrefused --retry-delay 5 \
+            https://install.iii.dev/iii/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # Before the step that has the key: nothing is built with it.
+      - name: Build the test
+        run: |
+          set -euo pipefail
+          # Cargo builds the worker beside it: only the test's own path.
+          bin="$(cargo test --locked --manifest-path ade/Cargo.toml --test asks_for_a_look \
+            --no-run --message-format=json |
+            jq -er 'select(.reason == "compiler-artifact" and .target.name == "asks_for_a_look" and .profile.test) | .executable')"
+          echo "LOOK_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Ask the model
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LOOK_MODEL: ${{ inputs.model }}
+          III_TELEMETRY_ENABLED: 'false'
+        run: ade/tests/asks_for_a_look/run.sh

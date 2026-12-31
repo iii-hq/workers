@@ -1857,7 +1857,7 @@ export function MessageList({
   }
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1">
+    <div className="chat-picture-ground relative flex min-h-0 min-w-0 flex-1">
       <ImageViewer
         open={zoomedImage !== null}
         onOpenChange={(next) => {
@@ -1921,7 +1921,7 @@ export function MessageList({
       >
         <div
           ref={contentRef}
-          className="chat-message-stack mx-auto flex max-w-180 flex-col gap-y-6 @2xl:gap-y-8"
+          className="chat-message-stack mx-auto flex flex-col gap-y-6 @2xl:gap-y-8"
         >
           {header}
           {history && messages.length > 0 ? (
