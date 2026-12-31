@@ -49,9 +49,10 @@ import {
   standing,
   without,
 } from '../../../ui/src/query'
-import { place as placeOf, wordsOf } from '../../../ui/src/telling'
+import { place as placeOf } from '../../../ui/src/telling'
 import type { Conversation, Filter, Hit, Hits, Person, Sent, SentItem } from '../api'
 import { openConversation, showAt } from '../links'
+import { lineOf, named } from '../names'
 import { More, NoRows, paged } from '../paged'
 import { LEAD, Section } from '../parts'
 import { type SentLine, SentRow, sentKey, sentLine } from '../sent'
@@ -87,7 +88,7 @@ const NONE: Found = {
 /** The words around what was found. A message found by the name of a file begins with it. */
 function said({ message: m }: Hit, words: readonly string[]): string {
   const names = m.files.map((f) => f.name).filter((name) => snippet(name, words).some((p) => p.marked))
-  const text = m.text ? [...names, wordsOf({ text: m.text, files: [] }, people())].join(' · ') : wordsOf(m)
+  const text = m.text ? [...names, named(m.text)].join(' · ') : lineOf(m)
   return snippet(text, words)
     .map((p) => p.text)
     .join('')

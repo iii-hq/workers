@@ -36,6 +36,7 @@ import { askDays, dayOf, past } from '../days'
 import { EmojiSheet } from '../emoji-sheet'
 import { askLinks, openLink, openTo } from '../links'
 import { type Entry, menuOf, moreOf, type OnMessage, wordsOf } from '../message-actions'
+import { showPerson } from '../names'
 import { LEAD } from '../parts'
 import { ofMessage, useRemind } from '../remind'
 import {
@@ -91,10 +92,17 @@ export function Messages(props: {
         writable: props.writable,
         whole: (id) => whole().has(id),
         team: emoji(),
+        people: people(),
+        found: props.talk.found(),
       }),
     ),
   )
   const find = (row: MessageRow) => props.talk.messages().find((m) => m.id === row.key)
+  /** Who wrote it, also when a program did it for them. */
+  const author = (row: MessageRow) => {
+    const m = find(row)
+    if (m) showPerson(m.person.name)
+  }
 
   /** The files beside the picture that is drawn, in the places of the row. */
   const attached = (row: MessageRow, at: number) => {
@@ -184,7 +192,7 @@ export function Messages(props: {
   const { remind, sheet } = useRemind()
 
   const File = (p: { of: Bound<Attached>; at: number }) => (
-    <Card visible={p.of.on} padding={[8, 12]} onPress={(row: MessageRow) => attached(row, p.at)}>
+    <Card visible={p.of.on} padding={[8, 12]} onPress={(row: MessageRow) => attached(row, p.at)} onLongPress={menu}>
       <Row gap={10} align="center">
         <Icon name={p.of.icon} size={18} tone="muted" />
         <Column gap={0} weight={1}>
@@ -209,7 +217,13 @@ export function Messages(props: {
   )
   /** What the sender's machine read behind a link. */
   const Page = (p: { of: Bound<LinkCard>; at: number }) => (
-    <Card testTag={`page-${p.at}`} visible={p.of.on} padding={[10, 12]} onPress={(row: MessageRow) => page(row, p.at)}>
+    <Card
+      testTag={`page-${p.at}`}
+      visible={p.of.on}
+      padding={[10, 12]}
+      onPress={(row: MessageRow) => page(row, p.at)}
+      onLongPress={menu}
+    >
       <Row gap={12} align="start">
         <Column gap={2} weight={1}>
           <Text role="small" tone="faint" maxLines={1} text={p.of.site} />
@@ -239,7 +253,7 @@ export function Messages(props: {
   )
   /** What was passed on, as it was said there. */
   const PassedOn = (p: { of: Bound<Passed> }) => (
-    <Card testTag="passed" visible={p.of.on} gap={6} padding={[10, 12]} onPress={original}>
+    <Card testTag="passed" visible={p.of.on} gap={6} padding={[10, 12]} onPress={original} onLongPress={menu}>
       <Row gap={8} align="center">
         <Avatar name={p.of.name} size={20} />
         <Text role="smallStrong" maxLines={1} text={p.of.name} />
@@ -369,13 +383,20 @@ export function Messages(props: {
             <Column padding={[12, 0, 2, 0]}>
               <Over row={row} />
               <Row gap={GAP} align="start">
-                <Avatar visible={row.isPerson} name={row.name} size={LEAD} />
+                <Avatar testTag="face" visible={row.isPerson} name={row.name} size={LEAD} onPress={author} />
                 <Box visible={row.isApp} width={LEAD} height={LEAD} contentAlign="center">
                   <Text size={24} text={row.app} />
                 </Box>
                 <Column gap={2} weight={1}>
                   <Row gap={8} align="center">
-                    <Text role="strong" text={row.name} maxLines={1} />
+                    <Text
+                      testTag="author"
+                      role="strong"
+                      text={row.name}
+                      maxLines={1}
+                      onPress={author}
+                      onLongPress={menu}
+                    />
                     <Text visible={row.hasStatus} text={row.status} />
                     <Badge visible={row.agent} icon="bot" text="agent" />
                     <Badge visible={row.isApp} text="app" />

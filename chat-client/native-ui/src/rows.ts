@@ -1,8 +1,8 @@
 import type { HostFile, IconName, MarkdownImages, Tone } from '@iii-dev/native-ui'
 import { follows } from '../../ui/src/order'
-import { plain } from '../../ui/src/plain'
-import type { Day, Message, PersonRef, TeamEmoji } from './api'
+import type { Day, Message, Person, PersonRef, TeamEmoji } from './api'
 import { literal, withLinks } from './links'
+import { named, withNames } from './names'
 import { firstName } from './parts'
 
 /** A reaction, drawn as a chip: `on` is false for the places a message has no reaction for. */
@@ -254,14 +254,20 @@ export interface Around {
   whole(message: string): boolean
   /** The team's own emoji. */
   team: readonly TeamEmoji[]
+  people: readonly Person[]
+  /** The message that somebody looked for: it is told from the others. */
+  found: string | null
 }
 
-const passed = (m: Message, team: readonly TeamEmoji[]): Passed => {
+/** What was written, with the links and the people in it as one reads them. */
+const written = (text: string, { people, me }: Around) => withNames(withLinks(text), people, me)
+
+const passed = (m: Message, around: Around): Passed => {
   const { forward: f } = m
   if (!f || m.deleted) return NOT_PASSED
   const { text, images } = f.deleted
     ? { text: '_The message was deleted_', images: {} }
-    : withPictures(withLinks(markdown(f.text)), team)
+    : withPictures(written(markdown(f.text), around), around.team)
   return {
     on: true,
     name: f.person.display_name,
@@ -278,7 +284,7 @@ const name = (p: PersonRef, me: string | undefined) => (p.name === me ? 'you' : 
 function also(m: Message, { inside, title }: Around): string {
   if (!m.also || m.deleted) return ''
   if (inside) return `Also sent to ${title}`
-  return `answered in a thread: ${plain(m.about ?? '') || 'a message that was deleted'}`
+  return `answered in a thread: ${named(m.about ?? '') || 'a message that was deleted'}`
 }
 
 export function row(m: Message, before: Message | undefined, first: boolean, around: Around): Row {
@@ -313,7 +319,9 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
   const does = m.me && !m.deleted
   const words = m.forward?.note ?? m.text
   const [cut, lines] = around.whole(m.id) || m.deleted ? [words, 0] : folded(words)
-  const said = does ? `_${literal(who)} ${withLinks(m.text.replace(/\s+/g, ' ').trim())}_` : withLinks(markdown(cut))
+  const said = does
+    ? `_${literal(who)} ${written(m.text.replace(/\s+/g, ' ').trim(), around)}_`
+    : written(markdown(cut), around)
   const { text, images } = m.deleted
     ? { text: '_This message was deleted_', images: {} }
     : withPictures(said, around.team)
@@ -346,7 +354,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     hasMenu: !m.happened && !m.deleted,
     line: '',
     lineTone: 'muted',
-    passed: passed(m, around.team),
+    passed: passed(m, around),
     card0: card(0),
     card1: card(1),
     card2: card(2),
@@ -404,6 +412,8 @@ const NOWHERE: Around = {
   writable: false,
   whole: () => true,
   team: [],
+  people: [],
+  found: null,
 }
 
 /** A line across the messages. */
@@ -432,6 +442,10 @@ export function rows(messages: readonly Message[], newAfter: number, around: Aro
       marked = true
       // At the top of what was loaded there is nothing read above it to tell it from.
       if (i > 0) out.push(line('new', 'New messages', 'accent'))
+      first = true
+    }
+    if (m.id === around.found) {
+      out.push(line('found', 'The message you opened', 'accent'))
       first = true
     }
     out.push(row(m, messages[i - 1], first, around))

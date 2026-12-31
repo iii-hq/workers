@@ -21,13 +21,13 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import { oneAtATime } from '../../../ui/src/reads'
-import { wordsOf } from '../../../ui/src/telling'
 import { changed, follow, marked, summary, type Unread } from '../../../ui/src/unreads'
 import type { Unreads as Answer, Mark, Message } from '../api'
 import { act, call, hear, say } from '../api'
 import { openConversation, showAt } from '../links'
+import { lineOf } from '../names'
 import { LEAD } from '../parts'
-import { conversations, me, people } from '../state'
+import { conversations, me } from '../state'
 
 /** Messages of a conversation before and after "Show all". */
 const FIRST = 10
@@ -87,7 +87,7 @@ const said = (m: Message): Line => ({
   key: `${m.conversation} ${m.id}`,
   kind: 1,
   of: m.conversation,
-  title: m.deleted ? 'This message was deleted' : wordsOf(m, people()),
+  title: m.deleted ? 'This message was deleted' : lineOf(m),
   subtitle: m.happened
     ? `${m.person.display_name} ${m.happened}`
     : `${m.person.display_name}${m.thread ? ' · answered in a thread' : ''}`,

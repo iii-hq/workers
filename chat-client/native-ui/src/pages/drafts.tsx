@@ -21,10 +21,10 @@ import {
   TextField,
 } from '@iii-dev/native-ui'
 import { NEEDS_A_MACHINE } from '../../../ui/src/later'
-import { plain } from '../../../ui/src/plain'
 import type { DraftItem, Hit, Place, Scheduled } from '../api'
 import { act, call, say } from '../api'
 import { Ago, type Line, Lines, line, Tabs } from '../lines'
+import { lineOf, named } from '../names'
 import { setOpen } from '../state'
 import { pickTime, place, WhenChips } from '../when'
 import { begun, keyOf, scheduled, setDraft, textIn } from '../writing'
@@ -45,7 +45,7 @@ const looks = (at: Pick<Place, 'title' | 'kind'> | null): Partial<Line> => {
 }
 
 const draftLine = (d: DraftItem) =>
-  line(keyOf(d), plain(d.text), {
+  line(keyOf(d), named(d.text), {
     ...looks(d),
     subtitle: where(d),
     at: d.at,
@@ -54,7 +54,7 @@ const draftLine = (d: DraftItem) =>
   })
 
 const scheduledLine = (s: Scheduled) =>
-  line(s.id, plain(s.text), {
+  line(s.id, named(s.text), {
     ...looks(s.place),
     subtitle: `${s.problem ? 'Not sent' : capital(s.words)} · ${where(s.place)}`,
     subtitleTone: s.problem ? 'warning' : 'faint',
@@ -64,7 +64,7 @@ const scheduledLine = (s: Scheduled) =>
   })
 
 const sentLine = ({ message: m, title, kind }: Hit) =>
-  line(m.id, plain(m.text) || (m.files[0]?.name ?? ''), {
+  line(m.id, lineOf(m), {
     ...looks({ title, kind }),
     subtitle: where({ title, kind, thread: m.thread }),
     at: m.at,
@@ -139,7 +139,7 @@ function More(props: { opened: Opened | null; show: (next: Opened | null) => voi
     close()
     const moment = await pickTime({
       title: 'Change the time',
-      subject: plain(s.text),
+      subject: named(s.text),
       button: 'Change the time',
       says: 'Goes out {when}.',
       note: NEEDS_A_MACHINE,

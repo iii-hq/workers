@@ -14,13 +14,13 @@ import {
   Spinner,
   Text,
 } from '@iii-dev/native-ui'
-import { plain } from '../../../ui/src/plain'
 import { lastWins } from '../../../ui/src/reads'
 import type { Message } from '../api'
 import { call, hear, say } from '../api'
 import { Ago, type Line, Lines, line } from '../lines'
 import { openTo } from '../links'
 import { copyLink, pin, wordsOf } from '../message-actions'
+import { named } from '../names'
 import { firstName } from '../parts'
 import { conversation, me, status } from '../state'
 import { canWrite } from './conversation'
@@ -28,7 +28,7 @@ import { canWrite } from './conversation'
 const who = (name: string, display: string) => (name === me()?.name ? 'you' : firstName(display))
 
 const drawn = (m: Message): Line =>
-  line(m.id, plain(wordsOf(m)) || m.files.map((f) => f.name).join(', '), {
+  line(m.id, named(wordsOf(m)) || m.files.map((f) => f.name).join(', '), {
     subtitle: `${m.app?.name ?? m.person.display_name}${m.pinned ? ` · pinned by ${who(m.pinned.name, m.pinned.display_name)}` : ''}`,
     who: m.app ? '' : m.person.display_name,
     icon: m.app ? 'bot' : null,

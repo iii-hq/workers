@@ -10,13 +10,14 @@ import {
   Text,
   untrack,
 } from '@iii-dev/native-ui'
-import { did, firstName, wordsOf } from '../../../ui/src/telling'
+import { did, firstName } from '../../../ui/src/telling'
 import type { ActivityItem, Activity as Answer } from '../api'
 import { call, hear, touches } from '../api'
 import { type Line, Lines, line, part, Tabs } from '../lines'
 import { showAt } from '../links'
+import { lineOf } from '../names'
 import { More, NoRows, paged } from '../paged'
-import { activity, people } from '../state'
+import { activity } from '../state'
 
 const TABS = [
   { label: 'All', which: 'all', nothing: 'Who names you, answers you or reacts to what you wrote stands here.' },
@@ -47,7 +48,7 @@ export function ActivityPage() {
     const isNew = (it: ActivityItem) => fresh.has(`${keyOf(it)} ${it.at}`)
     const drawn = (of: ActivityItem[]) =>
       of.map((it) =>
-        line(keyOf(it), wordsOf(it.message, people()), {
+        line(keyOf(it), lineOf(it.message), {
           subtitle: `${firstName(it.people[0].display_name)} ${did(it)}`,
           who: it.people[0].display_name,
           at: it.at,

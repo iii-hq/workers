@@ -12,6 +12,8 @@ export interface Talk {
   typing: Accessor<string | null>
   /** It ends at the message it was opened at: there are later ones. */
   behind: Accessor<boolean>
+  /** The message it was opened at, to tell it from the others. */
+  found: Accessor<string | null>
   /** Another number each time it ends somewhere else: the list is made anew, for it opens at its end. */
   place: Accessor<number>
   load: () => Promise<void>
@@ -22,10 +24,22 @@ export interface Talk {
 
 const lastSeq = (messages: readonly Message[]) => messages.reduce((most, m) => Math.max(most, m.seq), 0)
 
-/** Those up to the one that was asked for, and whether some are left out. */
+/** So many lines can stand under a message, and it is still on a small screen. */
+const ROOM = 16
+/** About how many a message takes, for the app is not told: with who wrote it, and a file or a card. */
+const linesOf = (m: Message) =>
+  m.text.split('\n').reduce((sum, line) => sum + 1 + Math.floor(line.length / 40), 1) +
+  (m.files.length + m.previews.length > 0 || m.forward ? 6 : 0)
+
+/**
+ * Those up to the one that was asked for, and whether some are left out: the app opens a list at its end. The few that
+ * fit under it are left out neither.
+ */
 function upTo(messages: readonly Message[], message: string | null): [readonly Message[], boolean] {
   const at = message ? messages.findIndex((m) => m.id === message) : -1
-  return at < 0 ? [messages, false] : [messages.slice(0, at + 1), at + 1 < messages.length]
+  const after = messages.slice(at + 1)
+  if (at < 0 || after.reduce((sum, m) => sum + linesOf(m), 0) <= ROOM) return [messages, false]
+  return [messages.slice(0, at + 1), true]
 }
 
 /** The messages of a conversation, or of one thread in it, kept up to date while the page lives. */
@@ -37,6 +51,7 @@ export function useTalk(conversation: string, root: string | null, seen: number,
   const [typing, setTyping] = createSignal<string | null>(null)
   const [behind, setBehind] = createSignal(false)
   const [place, setPlace] = createSignal(1)
+  const [found, setFound] = createSignal(begin)
   /** The message it ends at. */
   let end = begin
   let moreBefore = false
@@ -109,6 +124,7 @@ export function useTalk(conversation: string, root: string | null, seen: number,
 
   const show = async (message: string | null) => {
     end = message
+    setFound(message)
     await load()
     setPlace((n) => n + 1)
   }
@@ -153,5 +169,5 @@ export function useTalk(conversation: string, root: string | null, seen: number,
     stop()
     clearTimeout(quiet)
   })
-  return { messages, loading, error, newAfter, typing, behind, place, load, older, show }
+  return { messages, loading, error, newAfter, typing, behind, found, place, load, older, show }
 }

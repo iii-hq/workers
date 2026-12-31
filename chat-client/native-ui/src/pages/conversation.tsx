@@ -19,15 +19,18 @@ import {
   Text,
   usePage,
 } from '@iii-dev/native-ui'
-import type { Conversation, Message } from '../api'
+import type { Conversation, Message, Person } from '../api'
 import { act, call } from '../api'
 import { useBookmarks } from '../bookmarks'
 import { menuOf } from '../conversation-actions'
 import { useConversationMenu } from '../conversation-menu'
-import { conversation, me, outside, readLists, setShown, shown } from '../state'
+import { showPerson } from '../names'
+import { known } from '../own'
+import { conversation, me, online, outside, people, readLists, setShown, shown } from '../state'
 import { type Talk, useTalk } from '../talk'
 import { Composer } from './composer'
 import { Messages } from './messages'
+import { standing } from './person'
 
 /** What stands in place of the field, with the one thing to do about it. */
 const Instead = (props: { testTag: string; title: string; words?: string; children: JSX.Element }) => (
@@ -88,6 +91,15 @@ export const canWrite = (c: Conversation) => c.member && !c.archived && !c.block
 const under = (talk: Talk, words: string | null | undefined) =>
   talk.typing() ? `${talk.typing()} is writing…` : words || null
 
+const knownAs = (name: string) => people().find((p) => p.name === name)
+
+/** Under the name of somebody one writes to: whether they are there, and what they say of themselves. */
+const howIs = (person: Person) => {
+  const { status } = person
+  const now = online() ? standing(person) : 'Offline'
+  return [now, status && `${status.emoji} ${status.text}`.trim()].filter(Boolean).join(' · ') || 'Encrypted'
+}
+
 /** What nobody else can read says so where one looks to know where one is. */
 const sealed = (c: Conversation | undefined, words: string) =>
   c && c.kind !== 'open' ? [words, 'encrypted'].filter(Boolean).join(' · ') : words
@@ -126,11 +138,22 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
     return !!now && canWrite(now)
   }
   const others = () => c()?.people.filter((p) => p.name !== me()?.name) ?? []
+  /** The one other person of a direct message. */
+  const other = () => (c()?.kind === 'direct' && others().length === 1 ? knownAs(others()[0].name) : undefined)
   const subtitle = () => {
     const now = c()
     if (!now) return null
+    const one = other()
+    if (one) return howIs(one)
     if (now.kind === 'direct') return others().length > 1 ? `${now.people.length} people, encrypted` : 'Encrypted'
     return sealed(now, now.topic || `${now.people.length} ${now.people.length === 1 ? 'person' : 'people'}`)
+  }
+  const isAlone = () => c()?.kind === 'direct' && others().length < 2
+  /** The kit's title takes no press: what stands beside it does. */
+  const details = () => {
+    const one = other()
+    if (one) showPerson(one.name)
+    else if (c()) void iii.nav.push('details', { conversation: props.id })
   }
   let more: NodeRef | undefined
   const { on, show, sheets } = useConversationMenu({ shown: true, left: props.onLeft })
@@ -141,14 +164,18 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
       title={c() ? `${c()?.kind === 'direct' ? '' : '#'}${c()?.title}` : 'Conversation'}
       subtitle={under(talk, subtitle())}
       leading={
-        <Show when={c()?.kind === 'direct'}>
-          <Avatar
-            name={others().length > 1 ? '' : (c()?.title ?? '')}
-            icon={others().length > 1 ? 'users' : null}
-            size={28}
-            alignSelf="center"
-          />
-        </Show>
+        <Avatar
+          testTag="header-face"
+          visible={!!c()}
+          a11yLabel={other() ? `About ${other()?.display_name}` : 'Details'}
+          name={isAlone() ? (c()?.title ?? '') : ''}
+          icon={isAlone() ? null : c()?.kind === 'direct' ? 'users' : c()?.kind === 'private' ? 'lock' : 'hash'}
+          shape={c()?.kind === 'direct' ? 'circle' : 'rounded'}
+          status={online() && known() && other()?.active_now ? 'ok' : null}
+          size={28}
+          alignSelf="center"
+          onPress={details}
+        />
       }
       actions={
         <IconButton

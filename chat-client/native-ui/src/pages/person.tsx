@@ -65,7 +65,7 @@ function wordsOf(person: () => Person) {
 }
 
 /** Under their name: whether they are there, else why they are not. */
-function standing(p: Person): string | null {
+export function standing(p: Person): string | null {
   if (!p.active) return 'Left the team'
   if (!p.in_chat && !p.me) return 'Has not opened the chat yet'
   return known() ? (p.active_now ? 'Active' : 'Away') : null

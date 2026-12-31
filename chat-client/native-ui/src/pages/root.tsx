@@ -29,10 +29,10 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { calls, isNew, listed, rowsOf, type Stays, staying } from '../../../ui/src/lists'
-import { plain } from '../../../ui/src/plain'
 import { type Conversation, inside, lockedWords, type Status } from '../api'
 import { useConversationMenu, useSectionMenu } from '../conversation-menu'
 import { fold, listOptions, setListOptions } from '../list-options'
+import { named } from '../names'
 import { firstName, LEAD } from '../parts'
 import {
   conversation,
@@ -113,7 +113,7 @@ const EMPTY: Line = {
 
 function line(c: Conversation, selected: boolean): Line {
   const who = c.last ? (c.last.mine ? 'You' : firstName(c.last.person.display_name)) : ''
-  const said = plain(c.last?.text ?? '')
+  const said = named(c.last?.text ?? '')
   const fresh = c.member && isNew(c)
   const called = calls(c)
   const alone = c.kind === 'direct' && c.people.length <= 2

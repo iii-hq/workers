@@ -9,6 +9,8 @@ const rowsOf = (host: { items: (tag: string) => unknown[] }) =>
   )
 const keys = (host: Parameters<typeof rowsOf>[0]) => rowsOf(host).map((row) => row.key)
 
+/** More than fits on a screen under a message. */
+const LONG = 'line\n'.repeat(30)
 const texts = (items: unknown[]) => (items as { text: string }[]).map((i) => i.text)
 describe('the list', () => {
   test('shows channels, where to find more, and direct messages, with what is unread', async () => {
@@ -326,7 +328,7 @@ describe('a conversation', () => {
     const { host, say } = await open(world())
     await host.itemPress('conversations', 'dm')
     await host.tick(20)
-    expect(host.prop('conversation', 'subtitle')).toBe('Encrypted')
+    expect(host.prop('conversation', 'subtitle')).toBe('Away')
     await say({ type: 'typing', conversation: 'dm', thread: null, person: { name: 'bia', display_name: 'Bia' } })
     expect(host.prop('conversation', 'subtitle')).toBe('Bia is writing…')
   })
@@ -508,7 +510,7 @@ describe('what a message carries', () => {
   test('a link to a message says where it leads, never in code, and opens there', async () => {
     const w = world()
     const text = `see ${linkOf('far')} or \`${linkOf('far')}\` or ${linkOf('gone')}`
-    w.messages = [message('a', 1, text), message('far', 2, 'that one'), message('z', 3, 'the last')]
+    w.messages = [message('a', 1, text), message('far', 2, 'that one'), message('z', 3, LONG)]
     w.links = { far: { message: 'far', person: caio, when: '9:41' } }
     const { host } = await general(w)
     const shown = (host.items('messages')[0] as { text: string }).text
@@ -521,7 +523,7 @@ describe('what a message carries', () => {
     await host.itemEmit('messages', 'a', { testTag: 'words' }, 'link', [linkOf('far')])
     await host.tick(20)
     expect(host.opened).toEqual([])
-    // It ends at the message, and goes on to the latest when asked.
+    // It ends at the message, for more follows than fits on a screen, and goes on to the latest when asked.
     expect(host.keys('messages').at(-1)).toBe('far')
     await host.press('to-latest')
     await host.tick(20)
@@ -554,16 +556,33 @@ describe('what a message carries', () => {
     w.messages = [
       message('a', 1, `see ${linkOf('r1')}`),
       message('r1', 2, 'one', { thread: 'a' }),
-      message('r2', 3, 'two', { thread: 'a' }),
+      message('r2', 3, LONG, { thread: 'a' }),
     ]
     w.links = { r1: { message: 'r1', thread: 'a' } }
     const { host } = await general(w)
     await host.itemEmit('messages', 'a', { testTag: 'words' }, 'link', [linkOf('r1')])
     await host.tick(20)
-    expect(host.keys('replies')).toEqual(['a', 'r1'])
+    expect(host.keys('replies')).toEqual(['a', 'found', 'r1'])
     await host.press('to-latest')
     await host.tick(20)
     expect(host.keys('replies')).toContain('r2')
+  })
+
+  test('of a short thread all of it is there, and the one that was looked for is told from the others', async () => {
+    const w = world()
+    w.messages = [
+      message('a', 1, `see ${linkOf('r1')}`),
+      message('r1', 2, 'one', { thread: 'a' }),
+      message('r2', 3, 'two', { thread: 'a' }),
+    ]
+    w.links = { r1: { message: 'r1', thread: 'a' } }
+    const { host, did } = await general(w)
+    await host.itemEmit('messages', 'a', { testTag: 'words' }, 'link', [linkOf('r1')])
+    await host.tick(20)
+    expect(host.keys('replies')).toEqual(['a', 'found', 'r1', 'r2'])
+    expect((host.items('replies')[1] as { line: string }).line).toBe('The message you opened')
+    expect(host.findAll('to-latest')).toHaveLength(0)
+    expect(did('thread::read')).toEqual([{ message: 'a' }])
   })
 
   test('long code is cut until the person asks for all of it', async () => {

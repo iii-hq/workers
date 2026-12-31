@@ -3,6 +3,7 @@ import { createEffect, createRoot, iii, on } from '@iii-dev/native-ui'
 import { laterPlace, laterWords } from '../../ui/src/telling'
 import { hear, type LaterItem } from './api'
 import { showAt } from './links'
+import { named } from './names'
 
 /** A toast is over by then, whether or not the app says so. */
 const OVER = 10_000
@@ -12,7 +13,7 @@ let waiting: LaterItem[] = []
 let telling = false
 
 function wordsOf(it: LaterItem) {
-  const words = laterWords(it)
+  const words = named(laterWords(it))
   const short = words.length > 80 ? `${words.slice(0, 79).trimEnd()}…` : words
   return `Reminder. ${it.person ? `${it.person.display_name}, ${laterPlace(it)}: ` : ''}${short}`
 }
