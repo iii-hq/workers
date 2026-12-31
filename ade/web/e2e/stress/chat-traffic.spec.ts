@@ -49,8 +49,12 @@ const NOBODY = 1
  * the few workers of this engine and many times that in a full install.
  */
 const LIMITS: Record<string, { kilobytes: number; pages: number }> = {
-  /** The console, up to the chat list. The function list 8 times. */
-  console: { kilobytes: 700, pages: 0 },
+  /**
+   * The console, up to the chat list. The function list 8 times, and pushed
+   * twice more, or three times where the workers register further apart: 640 or
+   * 705 kB.
+   */
+  console: { kilobytes: 770, pages: 0 },
   open: { kilobytes: 265, pages: 1 },
   scrollBack: { kilobytes: 190, pages: 1 },
   switch: { kilobytes: 265, pages: 1 },
