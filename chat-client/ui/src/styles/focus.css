@@ -1,7 +1,7 @@
 /* focus */
 
 /* One ring for all that can be pressed: in the colour of the words, a little away from its edge. */
-[data-iii-ui="chat-client"] :where(a, button, [role="button"], [role="checkbox"], [role="switch"], [role="tab"]):focus-visible {
+[data-iii-ui="chat-client"] :where(a, button, [role="button"], [role="checkbox"], [role="switch"], [role="tab"], [role="slider"]):focus-visible {
   /* the console's own pale one, about 1.5:1 on white */
   --tw-ring-shadow: 0 0 transparent;
   outline: 2px solid var(--color-ink);

@@ -471,6 +471,9 @@
   line-height: 18px;
   cursor: pointer;
 }
+[data-iii-ui="chat-client"] .tc-more__ways svg {
+  translate: 0 -1px;
+}
 [data-iii-ui="chat-client"] .tc-more__row {
   display: flex;
   align-items: center;

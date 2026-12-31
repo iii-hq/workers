@@ -138,6 +138,7 @@ export class Recorder {
       spoken: null,
     }
     this.#ones.set(key, one)
+    globalThis.addEventListener?.('pagehide', this.close)
     this.#tell(key, { take: one.take, thrown: false, wrong: null })
     one.microphone = this.open(
       (sound) => this.#take(one, sound),
@@ -354,6 +355,14 @@ export class Recorder {
     }
   }
 
+  /** The page is closed. Told of it, the worker keeps nothing for it: it takes only a few recordings at once. */
+  close = (): void => {
+    for (const one of this.#ones.values()) {
+      this.#drop(one)
+      this.#tell(one.key, SILENT)
+    }
+  }
+
   #fail(one: One, why: string): void {
     if (one.gone) return
     this.#drop(one)
@@ -364,6 +373,7 @@ export class Recorder {
     one.shut = true
     clearTimeout(one.timer)
     if (this.#ones.get(one.key) === one) this.#ones.delete(one.key)
+    if (this.#ones.size === 0) globalThis.removeEventListener?.('pagehide', this.close)
   }
   #drop(one: One | undefined): void {
     if (!one) return

@@ -85,15 +85,28 @@ card.
   [`storage`](https://github.com/iii-hq/workers/tree/main/storage) becomes a file of
   the conversation. Only what runs on your machine is offered. There can be 5 in a
   message.
+
+  In the ADE the field offers to make a question of what you write as soon as it
+  has the answers in it, as "Thursday, Friday or Monday?": press Tab. Or type it
+  behind **+**, where the cards are as well. You change what was made before it is
+  sent, and it waits with your draft in that browser. A card opens what it shows
+  when you press it; one that leads to a page of the ADE opens in yours.
 - **A ticket of a message** has its words, who wrote them and its link. From an
   open channel it goes to your team's board, or to your own when this machine is
   on no team's. From a private conversation it goes to your own, after a question:
-  whoever sees that board reads the words.
+  whoever sees that board reads the words. In the ADE it is in the message's menu,
+  **Make a ticket of it**, and its card can go into your next message.
 - **A voice message** has up to 5 minutes, and is a WAV file of the conversation.
   When [`voice`](https://github.com/iii-hq/workers/tree/main/voice) runs on your
   machine, what you say is written down, too, by whom you chose in its settings,
   and stands under the sound. What you began and left is thrown away after 5
   minutes.
+
+  In the ADE the microphone is in the field. While you talk, choose whether it goes
+  as **Voice** or whether only its **Words** come into the field. Enter uses it and
+  Escape throws it away. When you go to another conversation it stops, and waits
+  where you began it. A browser gives a page the microphone at `localhost` or over
+  `https` only.
 
 ### Agents and programs
 
@@ -117,7 +130,8 @@ You can also give a message to an agent of
 what you want done. Those words go to the model it runs on, so for a private
 conversation you are asked first. Without an agent of your own choice it can only
 answer, and look up which functions there are; one that you chose may do what its
-profile says.
+profile says. In the ADE it is **Give it to an agent**, on the bar over the message
+and in its menu. Over the field you see that it is at it, and open its chat.
 
 It sends nothing. What it writes waits where you write, on this machine only, and
 you send, change or drop it. Any agent can leave words there with `held::offer`; at

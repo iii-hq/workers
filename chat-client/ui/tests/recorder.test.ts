@@ -289,4 +289,17 @@ describe('a recording that is thrown away', () => {
     await settle()
     expect([mic.stopped, of('voice::end')]).toEqual([1, [{ id: 'r1', as: 'drop' }]])
   })
+
+  it('leaves nothing with the worker when the page is closed', async () => {
+    const { recorder, speak, of, mic, take } = setup()
+    recorder.start('c', 'c')
+    await settle()
+    speak(3)
+    await settle()
+    recorder.close()
+    await settle()
+    expect(of('voice::end')).toEqual([{ id: 'r1', as: 'drop' }])
+    expect(mic.stopped).toBe(1)
+    expect(take()).toBeNull()
+  })
 })
