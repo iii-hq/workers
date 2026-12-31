@@ -170,6 +170,8 @@ describe('what was used outside iii', () => {
     expect(wrong).not.toContain('%')
     expect(wrong).toContain('less than iii counted')
     expect(wrong).toContain('since 2026-12-20')
+    const none = { ...source, title: 'Mine', until_ms: 0, in_iii: null }
+    expect(told(none, '2026-12-20')).toEqual(['Mine (other) has no numbers yet.'])
     expect(told({ ...source, in_iii: null, iii_missing: 'No.' }, '2026-12-20')[1]).toBe(
       'What only iii counted is not in it: No.',
     )

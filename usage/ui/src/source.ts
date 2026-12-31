@@ -29,6 +29,7 @@ export function sourceOf(sources: readonly string[], picked: string | undefined)
 
 /** Where the numbers are from, in sentences. */
 export function told(source: Source, from: string): string[] {
+  if (source.until_ms === 0) return [`${shown(source.title)} (${shown(source.worker)}) has no numbers yet.`]
   const until = new Date(source.until_ms).toISOString().slice(0, 16).replace('T', ' ')
   const lines = [`From ${shown(source.title)} (${shown(source.worker)}), up to ${until} UTC.`]
   if (source.iii_missing) lines.push(`What only iii counted is not in it: ${source.iii_missing}`)

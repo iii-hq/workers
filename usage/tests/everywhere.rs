@@ -337,6 +337,49 @@ async fn without_the_harness_it_is_at_least() {
     }
 }
 
+/// Prevents: a model that one agent ran for another provider counted under both.
+#[tokio::test]
+async fn a_model_counts_for_the_provider_that_has_it() {
+    let (one, two) = ("2026-12-26", "2026-12-27");
+    let day = |day: &str, models: Value| json!({ "day": day, "complete": true, "models": models });
+    let row = |provider: &str, model: &str, input: u64| theirs(provider, model, input, json!(1.0));
+    let source = known(json!([
+        day(
+            one,
+            json!([
+                row("claude", "opus", 100),
+                row("codex", "GPT-5.5", 50),
+                row("antigravity", "gemini-3", 30)
+            ])
+        ),
+        // Two of them have this one: the agent's own provider wins.
+        day(
+            two,
+            json!([row("claude", "opus", 100), row("antigravity", "opus", 5)])
+        ),
+    ]));
+    let mine = |model: &str, input: u64| ours(&format!("claude-code::{model}"), input, 1.0);
+    let harness = harness(json!([
+        // More of the one than the source has, and one of a provider that is in no `covers`.
+        day(
+            one,
+            json!([mine("opus", 40), mine("gpt-5.5", 70), mine("gemini-3", 20)])
+        ),
+        // And one that the source doesn't name.
+        day(two, json!([mine("opus", 9), mine("new-one", 3)])),
+    ]));
+    let said = said(&world(source, Some(harness)), one, two).await;
+    assert_eq!(
+        days(&said),
+        [
+            "26+ antigravity::gemini-3 30, claude::opus 100, codex::gpt-5.5 70",
+            "27 antigravity::opus 5, claude::opus 100",
+        ]
+    );
+    let providers = json!(["antigravity", "claude", "codex"]);
+    assert_eq!(said["source"]["providers"], providers);
+}
+
 /// Prevents: a day of which the source misses something, made up for by another
 /// one on which more was used outside iii.
 #[tokio::test]

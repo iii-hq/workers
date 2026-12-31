@@ -350,6 +350,44 @@ fn covers(known: &Known, iii: &[DayModels]) -> Vec<Cover> {
     covers
 }
 
+/// The provider that each name of iii's which is among the source's numbers
+/// belongs to. The source says of each model whose it is, and that counts,
+/// whoever ran it: one agent can run the models of several providers. A model
+/// that it doesn't name, or also names under the agent's own provider, goes by
+/// `covers`, which gets the providers that are missing in it.
+fn places(known: &Known, covers: &mut Vec<Cover>, iii: &[DayModels]) -> BTreeMap<String, String> {
+    let mut named: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for row in known.days.iter().flat_map(|day| &day.models) {
+        let by = named.entry(row.model.to_lowercase()).or_default();
+        by.insert(&row.provider);
+    }
+    let mut places = BTreeMap::new();
+    for row in iii.iter().flat_map(|day| &day.by_model) {
+        let (agent, model) = parts(&row.model);
+        let mut of = covers.iter();
+        let Some(own) = of.find(|cover| cover.agents.iter().any(|one| one == agent)) else {
+            continue;
+        };
+        let whole = own.whole;
+        let by = named.get(&model.to_lowercase());
+        let other = by.filter(|by| !by.contains(&*own.provider));
+        let provider = match other.and_then(|by| by.first()) {
+            Some(other) => other.to_string(),
+            None => own.provider.clone(),
+        };
+        match covers.iter_mut().find(|cover| cover.provider == provider) {
+            Some(cover) => cover.whole &= whole,
+            None => covers.push(Cover {
+                provider: provider.clone(),
+                agents: Vec::new(),
+                whole,
+            }),
+        }
+        places.insert(row.model.clone(), provider);
+    }
+    places
+}
+
 /// The agent and the model of the harness's `<agent>::<model>`.
 fn parts(name: &str) -> (&str, &str) {
     name.split_once("::").unwrap_or((name, ""))
@@ -366,13 +404,10 @@ fn join(
         Ok(days) => (days, None),
         Err(why) => (Vec::new(), Some(why)),
     };
-    let covers = covers(&known, &iii);
+    let mut covers = covers(&known, &iii);
+    let places = places(&known, &mut covers, &iii);
     let theirs: BTreeMap<_, _> = known.days.iter().map(|day| (&*day.day, day)).collect();
     let ours: BTreeMap<_, _> = iii.iter().map(|day| (&*day.day, day)).collect();
-    let covered = |agent: &str| {
-        let mut agents = covers.iter().flat_map(|cover| &cover.agents);
-        agents.any(|one| one == agent)
-    };
     let mut all = Rows::new();
     let mut days = Vec::new();
     let mut fits = true;
@@ -404,10 +439,7 @@ fn join(
                 .flat_map(|day| &day.models)
                 .filter(is_theirs)
                 .collect();
-            let is_ours = |row: &&ModelUsed| {
-                let agent = parts(&row.model).0;
-                cover.agents.iter().any(|one| one == agent)
-            };
+            let is_ours = |row: &&ModelUsed| places.get(&row.model) == Some(&cover.provider);
             let our: Vec<_> = our
                 .iter()
                 .flat_map(|day| &day.by_model)
@@ -440,7 +472,7 @@ fn join(
             }
         }
         for row in our.iter().flat_map(|day| &day.by_model) {
-            if !covered(parts(&row.model).0) {
+            if !places.contains_key(&row.model) {
                 of_iii = true;
                 add(&mut rows, row.model.clone(), &row.used);
             }

@@ -79,10 +79,11 @@ last day in UTC, at most 366 days, and answers
 
 - `covers` names, for each provider, every agent of iii with even one turn that you counted too, as the harness calls it.
   `whole` is false when one of them also has turns that you didn't see. An agent you leave out is counted
-  twice, unless it has the provider's name.
-- `until_ms`: up to when you know everything. A day counts as known in full only when you knew it to its end or, today,
-  up to five minutes ago, and you say `complete: true`. Give `complete: false` whenever something of a day is missing.
-  Of a day known in part the higher of the two numbers is shown, as "at least".
+  twice, unless it has the provider's name. When an agent runs a model that you list under another provider, it counts
+  there: a GPT model in Claude Code is no Claude.
+- `until_ms`: up to when you know everything, 0 as long as you know nothing. A day counts as known in full only when you
+  knew it to its end or, today, up to five minutes ago, and you say `complete: true`. Give `complete: false` whenever
+  something of a day is missing. Of a day known in part the higher of the two numbers is shown, as "at least".
 - `input` is without the cache. Leave `cost_usd` out when nobody knows it; `unpriced` says of how many requests.
 - Any other field is refused with the whole answer: no accounts, no hours, no texts.
 - It says what somebody used in all their tools. So register it with `observable(false)`; agents may not call it.
