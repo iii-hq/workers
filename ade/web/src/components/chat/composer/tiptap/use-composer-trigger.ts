@@ -7,12 +7,6 @@ import { caretShift, isDraftLoad, isWrittenElsewhere } from './draft'
 import { isPasted } from './paste'
 import { atCaret, type ComposerTrigger, findTrigger } from './trigger'
 
-/** Whether it put something in that the draft had not. */
-function isTyped(tr: Transaction): boolean {
-  if (!tr.docChanged || isHistoryTransaction(tr)) return false
-  return tr.doc.content.size >= tr.before.content.size
-}
-
 /**
  * The half-typed sign at the caret, followed through every edit and caret
  * move; null while no menu belongs there.
@@ -38,18 +32,18 @@ export function useComposerTrigger(
   const [caught, setTrigger] = useState<ComposerTrigger | null>(null)
   // A name with spaces can end by what the search found, without a key.
   const trigger = caught?.kind === 'mention' && !at.trigger ? null : caught
-  /** Where the signs stand that Escape was pressed on. */
+  /** Where the signs stand whose menu was closed: for as long as they do. */
   const dismissed = useRef<number[]>([])
-  /** The drafts in which a sign was closed, for when the caret or an undo is
-   *  back there. The latest are enough. */
-  const closedIn = useRef<Array<{ doc: EditorState['doc']; from: number }>>([])
-  const remember = useCallback((doc: EditorState['doc'], signs: number[]) => {
-    if (signs.length === 0) return
-    const added = [...new Set(signs)].map((from) => ({ doc, from }))
-    const older = closedIn.current.filter(
-      (known) => !signs.includes(known.from) || !known.doc.eq(doc),
-    )
-    closedIn.current = [...older, ...added].slice(-100)
+  /** The latest drafts with such a sign: an undo or redo can bring it back. */
+  const closedIn = useRef<Array<{ doc: EditorState['doc']; signs: number[] }>>(
+    [],
+  )
+  const remember = useCallback((doc: EditorState['doc']) => {
+    // The same words typed anew are a question of their own.
+    const others = closedIn.current.filter((known) => !known.doc.eq(doc))
+    const signs = [...new Set(dismissed.current)]
+    closedIn.current =
+      signs.length > 0 ? [...others.slice(-99), { doc, signs }] : others
   }, [])
   /** Where the signs stand that were followed before this edit. */
   const followed = useRef<Array<number | null>>([])
@@ -58,6 +52,8 @@ export function useComposerTrigger(
   // Also the one the editor opened with, such as an unsent message.
   useEffect(() => {
     untouched.current = editor?.state.doc ?? null
+    dismissed.current = []
+    closedIn.current = []
   }, [editor])
   useEffect(() => {
     if (!editor) return
@@ -74,17 +70,33 @@ export function useComposerTrigger(
       if (editor.isDestroyed) return
       const { doc } = editor.state
       const all = transaction ? [transaction, ...appendedTransactions] : []
-      // A file that arrives in front of a sign moves it.
+      if (transaction && isDraftLoad(transaction)) {
+        untouched.current = doc
+        dismissed.current = []
+        closedIn.current = []
+      }
       for (const tr of all) {
         const shift = caretShift(tr)
-        dismissed.current = dismissed.current.map((from) => {
-          if (shift !== undefined) return from + shift
+        // The first place in the caret's line: what is above has not moved.
+        const line =
+          shift === undefined
+            ? 0
+            : tr.before.resolve(tr.selection.from - shift).start()
+        dismissed.current = dismissed.current.flatMap((from) => {
+          if (shift !== undefined) return from < line ? from : from + shift
           const { pos, deletedAfter } = tr.mapping.mapResult(from)
-          return deletedAfter ? from : pos
+          return deletedAfter ? [] : pos
         })
       }
-      if (isWrittenElsewhere(editor)) return
-      if (transaction && isDraftLoad(transaction)) untouched.current = doc
+      if (all.some(isHistoryTransaction)) {
+        const known = closedIn.current.find((draft) => draft.doc.eq(doc))
+        if (known) dismissed.current.push(...known.signs)
+      }
+      const changed = all.some((tr) => tr.docChanged)
+      if (isWrittenElsewhere(editor)) {
+        if (changed) remember(doc)
+        return
+      }
       const asks = doc !== untouched.current
       let next = asks
         ? findTrigger(editor.state, { ownCommands, hasFiles, hasPulls })
@@ -132,18 +144,6 @@ export function useComposerTrigger(
       } else {
         dropAt()
       }
-      // An Escape counts as long as its sign or its search is there.
-      dismissed.current = dismissed.current.filter(
-        (from) => from === next?.from || from === searched,
-      )
-      // Only what is typed asks anew: not the caret, a deletion or an undo.
-      if (!all.some(isTyped)) {
-        for (const known of closedIn.current) {
-          const there = known.from === next?.from || known.from === searched
-          if (!there || dismissed.current.includes(known.from)) continue
-          if (known.doc.eq(doc)) dismissed.current.push(known.from)
-        }
-      }
       // Nobody typed the sign a pasted text ends in: it starts closed. Pasted
       // into an open menu, the text is searched for.
       if (all.some(isPasted)) {
@@ -157,13 +157,7 @@ export function useComposerTrigger(
       const closed = !next || dismissed.current.includes(next.from)
       const shown = editor.isFocused && !closed ? next : null
       followed.current = [shown?.from ?? null, searched]
-      if (shown && all.some((tr) => tr.docChanged)) {
-        // The same words typed anew are a question of their own.
-        closedIn.current = closedIn.current.filter(
-          (known) => known.from !== shown.from || !known.doc.eq(doc),
-        )
-      }
-      remember(doc, dismissed.current)
+      if (changed) remember(doc)
       setTrigger((current) =>
         current?.kind === shown?.kind &&
         current?.query === shown?.query &&
@@ -193,7 +187,7 @@ export function useComposerTrigger(
     dismiss: () => {
       if (trigger) {
         dismissed.current.push(trigger.from)
-        if (editor) remember(editor.state.doc, [trigger.from])
+        if (editor) remember(editor.state.doc)
       }
       setTrigger(null)
     },

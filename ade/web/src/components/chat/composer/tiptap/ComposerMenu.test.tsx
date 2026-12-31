@@ -506,6 +506,65 @@ describe('a menu that was closed', () => {
     expect(rows()).toEqual([])
   })
 
+  it('stays closed when something is written elsewhere meanwhile', async () => {
+    await open('see /rev')
+    await press('Escape')
+    await act(async () => void editor().commands.setTextSelection(1))
+    await type('Please ')
+    const end = editor().state.doc.content.size - 1
+    await act(async () => void editor().commands.setTextSelection(end))
+    await settle()
+    expect(words()).toBe('Please see /rev')
+    expect(rows()).toEqual([])
+  })
+
+  it('stays closed in a style whose marks come and go', async () => {
+    await render(undefined, undefined, { initialText: 'so **see /rv**' })
+    const behind = (text: string) =>
+      act(async () => {
+        const at = words().indexOf(text) + text.length + 1
+        editor().commands.setTextSelection(at)
+      })
+    await behind('/r')
+    await type('e')
+    expect(rows()).toEqual(['review'])
+    await press('Escape')
+    await act(async () => void editor().commands.setTextSelection(1))
+    expect(words()).toBe('so see /rev')
+    await behind('/re')
+    expect(words()).toBe('so **see /rev**')
+    expect(rows()).toEqual([])
+  })
+
+  it('opens for a sign typed over the closed one', async () => {
+    await open('/')
+    await press('Escape')
+    await type('help me')
+    const to = editor().state.selection.from
+    await act(
+      async () => void editor().commands.setTextSelection({ from: 1, to }),
+    )
+    await type('/')
+    expect(words()).toBe('/')
+    expect(rows()).toContain('review')
+  })
+
+  it('is not closed by a word that was closed before it', async () => {
+    await open('/rev')
+    await press('Escape')
+    await act(async () =>
+      editor().view.dispatch(editor().state.tr.delete(1, 5)),
+    )
+    await type('/')
+    await paste('review')
+    await act(async () =>
+      editor().view.dispatch(editor().state.tr.delete(5, 8)),
+    )
+    await settle()
+    expect(words()).toBe('/rev')
+    expect(rows()).toEqual(['review'])
+  })
+
   it('is still open when the caret is back in one that was typed', async () => {
     await open('see /rev')
     for (const at of [1, editor().state.selection.from]) {
@@ -1066,8 +1125,8 @@ it('does not revive a reading that was called off', async () => {
   await open(':rev')
   await press('Enter')
   await press('Escape')
-  await act(async () => editor().commands.setTextSelection(1))
-  await act(async () => editor().commands.setTextSelection(5))
+  await act(async () => editor().view.dispatch(editor().state.tr.delete(1, 5)))
+  await type(':rev')
   expect(rows()).toEqual(['review'])
   await land()
   await settle()
