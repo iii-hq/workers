@@ -8,11 +8,11 @@ import type { Dialog, Toast, WebHost } from '../host/host'
 import { Icon } from './core'
 import { useHostState } from './view-state'
 
-export function Overlays({ host }: { host: WebHost }): ReactNode {
+export function Overlays({ host, pointer }: { host: WebHost; pointer: Pointer }): ReactNode {
   const state = useHostState(host)
   return (
     <>
-      {state.dialog ? <DialogView key={state.dialog.id} host={host} dialog={state.dialog} /> : null}
+      {state.dialog ? <DialogView key={state.dialog.id} host={host} dialog={state.dialog} pointer={pointer} /> : null}
       {state.toast ? <ToastView key={state.toast.id} host={host} toast={state.toast} /> : null}
     </>
   )
@@ -70,10 +70,10 @@ function useDialogKeys(cancel: () => void, first: RefObject<HTMLElement | null>)
   }, [first])
 }
 
-function DialogView({ host, dialog }: { host: WebHost; dialog: Dialog }): ReactNode {
+function DialogView({ host, dialog, pointer }: { host: WebHost; dialog: Dialog; pointer: Pointer }): ReactNode {
   switch (dialog.kind) {
     case 'menu':
-      return <MenuView host={host} dialog={dialog} />
+      return <MenuView host={host} dialog={dialog} pointer={pointer} />
     case 'confirm':
       return (
         <AlertView
@@ -205,38 +205,57 @@ function PromptView({ host, dialog }: { host: WebHost; dialog: Extract<Dialog, {
   )
 }
 
-/** Where a menu anchored to a node goes: under it (over it near the bottom), its end on the node's end. */
-function useAnchor(anchor: number | null, menu: RefObject<HTMLElement | null>) {
+/** Where the mouse is over the host, in the window; null: it isn't, or what pressed last was a finger. */
+export type Pointer = RefObject<{ x: number; y: number } | null>
+
+/**
+ * Where a menu goes: under its node (over it near the bottom), its end on the node's end; without a node, from the
+ * mouse down (or up near the bottom). Null: neither is there, and it is a sheet.
+ */
+function usePlace(anchor: number | null, pointer: Pointer, menu: RefObject<HTMLElement | null>) {
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
   useLayoutEffect(() => {
     const el = menu.current
     const layer = el?.parentElement
-    if (!el || !layer || anchor === null) return
-    const frame = layer.closest('.nui-host')
-    const target = frame?.querySelector(`[data-nui-id="${anchor}"]`)
-    if (!target) return
+    if (!el || !layer) return
+    const target = anchor === null ? null : layer.closest('.nui-host')?.querySelector(`[data-nui-id="${anchor}"]`)
     const box = layer.getBoundingClientRect()
-    const a = target.getBoundingClientRect()
     const w = el.offsetWidth
     const h = el.offsetHeight
-    let top = a.bottom - box.top + 4
-    if (top + h > box.height - 8) top = Math.max(8, a.top - box.top - h - 4)
-    const left = Math.min(Math.max(8, a.right - box.left - w), Math.max(8, box.width - w - 8))
-    setPos({ top, left })
-  }, [anchor, menu])
+    const at = target?.getBoundingClientRect()
+    const mouse = pointer.current
+    if (!at && !mouse) return
+    const [above, below, start] = at
+      ? [at.top - 4, at.bottom + 4, at.right - w]
+      : [mouse?.y ?? 0, mouse?.y ?? 0, mouse?.x ?? 0]
+    const top = below - box.top + h > box.height - 8 ? Math.max(8, above - box.top - h) : below - box.top
+    setPos({ top, left: Math.min(Math.max(8, start - box.left), Math.max(8, box.width - w - 8)) })
+  }, [anchor, pointer, menu])
   return pos
 }
 
-function MenuView({ host, dialog }: { host: WebHost; dialog: Extract<Dialog, { kind: 'menu' }> }): ReactNode {
+function MenuView({
+  host,
+  dialog,
+  pointer,
+}: {
+  host: WebHost
+  dialog: Extract<Dialog, { kind: 'menu' }>
+  pointer: Pointer
+}): ReactNode {
   const menu = useRef<HTMLDivElement>(null)
   const first = useRef<HTMLButtonElement>(null)
   const cancel = () => host.answerDialog(dialog.id, -1)
   useDialogKeys(cancel, first)
-  const pos = useAnchor(dialog.anchor, menu)
-  const anchored = dialog.anchor !== null
+  const pos = usePlace(dialog.anchor, pointer, menu)
   return (
     <div className="nui-dialog-layer" data-menu={pos ? 'anchored' : 'sheet'}>
-      <div className="nui-scrim" data-clear={anchored || undefined} onClick={cancel} aria-hidden />
+      <div
+        className="nui-scrim"
+        data-clear={dialog.anchor !== null || pos !== null || undefined}
+        onClick={cancel}
+        aria-hidden
+      />
       <div
         ref={menu}
         className="nui-menu"
@@ -265,6 +284,7 @@ function MenuView({ host, dialog }: { host: WebHost; dialog: Extract<Dialog, { k
             type="button"
             role="menuitem"
             className="nui-menu-item"
+            data-divider={(i > 0 && a.divider) || undefined}
             data-destructive={a.destructive || undefined}
             onClick={() => host.answerDialog(dialog.id, i)}
           >

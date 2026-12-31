@@ -131,7 +131,7 @@ for catalogue 9 (`RemoteScreen.foot`, `mark` and `onDrag`, `Image.mark`),
 `catalog: 11` for catalogue 11 (`iii.files`), `catalog: 13` for catalogue 13
 (`MessageField`, `Text.fontWeight`, `solid` on a `Badge` and an `Avatar`,
 `Chip.count`, `Markdown.size` and `names`, `ListRow.compact` and `titleWeight`,
-`Card.kind`, `Page.onPress`), and give the worker's descriptor the same
+`Card.kind` and `flush`, `ListDetail.listWidth`, `Page.onPress`), and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what). Three fail instead
@@ -1608,9 +1608,17 @@ pieces needs no asking where it only looks better:
 - **`ListRow.compact`**: 36 tall on a wide window (48 with a subtitle), 8 from the
   sides with round corners; in a narrow one it is as ever, a finger needs it.
   **`ListRow.titleWeight`**: `semibold` for what is new.
-- **`Card.kind`**: `quiet` (no edge, a soft fill: something quoted) and `raised`
+- **`Card.kind`**: `quiet` (no edge, a soft fill: something quoted), `raised`
   (over the page, with a shadow and no padding of its own: around a field, or a
-  list over one).
+  list over one) and `plain` (nothing to see but a ground under the pointer: a
+  message that is held for its menu, a row of your own that is pressed).
+  **`Card.flush`**: no padding, and a picture in it is cut by its corners.
+- **`List.anchor="bottom"`**: a few items stand at its bottom, over the field of a
+  conversation that has just begun, in every iii app (Android's always did so).
+- **`ListDetail.listWidth`**: how wide the list is beside the detail, 200 to 480.
+- **`divider`** on an action of `iii.ui.actionMenu`: a line before it, between two
+  groups, where the menu has lines. Without an anchor the menu of a computer opens
+  where the pointer is.
 - **`Page.onPress`**: the title and its subtitle are a button.
 - Five icons, which the build doesn't tell an app that declares less:
   `folder-search`, `message-square-quote`, `message-square-text`, `smile`,
@@ -2394,6 +2402,7 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog8-time.json` | Catalogue 8: a Timeline with spans, one of them of blocks, picked with three arguments; a Chart with its way ahead, a cone, marks and labels, one of its points ahead picked |
 | `catalog9-screen.json` | Catalogue 9, in an app that declares 1 and asks: a RemoteScreen with a foot and a mark, a finger that goes up and down, an Image with the mark, a conversation opened with a text |
 | `catalog11-files.json` | Catalogue 11, in an app that declares 1 and asks: files chosen and refused, a photo sent in one request and a film in two, a document dropped as it goes, nothing chosen, two picks at once, a file that changed since |
+| `catalog13-pieces.json` | Catalogue 13: what the older pieces were given, bound to the items of two Lists: rooms in compact rows, a message in a plain Card held for a menu with a line in it, then in a quiet one; the list's width set and taken away |
 | `catalog13-field.json` | Catalogue 13: a MessageField written in, a name taken from a list with the arrow keys and Tab, a look that came too late, files pasted, sent with Enter; the other pieces with what it gave them |
 
 A `text` entry of a MessageField has the caret, and is replayed by its count: the

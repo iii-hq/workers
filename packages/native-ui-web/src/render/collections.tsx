@@ -526,6 +526,7 @@ const GROUNDS: Record<string, string> = {
   card: 'var(--nui-card)',
   quiet: 'var(--nui-nav-active)',
   raised: 'var(--nui-popover)',
+  plain: 'transparent',
 }
 
 function Card({ p, parent }: NodeProps): ReactNode {
@@ -540,13 +541,21 @@ function Card({ p, parent }: NodeProps): ReactNode {
   const tint = tone === 'default' ? null : toneColor(tone)
   const style: CSSProperties = {
     gap: p.num('gap') ?? 8,
-    background: tint ? `color-mix(in srgb, ${tint} 6%, ${base})` : base,
+    // A plain one has its ground from the style sheet, which gives it another one under the pointer.
+    background: tint ? `color-mix(in srgb, ${tint} 6%, ${base})` : base === GROUNDS.plain ? undefined : base,
   }
   if (tint) style.borderColor = mix(tint, 45)
-  if (paddingIsZero(p.raw('padding')) && kind !== 'raised') style.padding = kind === 'quiet' ? '7px 11px' : 14
+  const bare = kind === 'raised' || kind === 'plain' || p.bool('flush')
+  if (paddingIsZero(p.raw('padding')) && !bare) style.padding = kind === 'quiet' ? '7px 11px' : 14
   const attrs = common(p, parent, press || long ? 'nui-card nui-stretch nui-pressable' : 'nui-card nui-stretch', style)
   return (
-    <div {...attrs} {...handlers} data-selected={p.bool('selected') || undefined} data-kind={kind}>
+    <div
+      {...attrs}
+      {...handlers}
+      data-selected={p.bool('selected') || undefined}
+      data-kind={kind}
+      data-flush={p.bool('flush') || undefined}
+    >
       <Children node={node} slot={0} parent="column" />
     </div>
   )

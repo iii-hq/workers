@@ -91,6 +91,8 @@ export interface MenuAction {
   hint?: string
   /** A check mark (On/Off); on the Mac, the NSMenuItem state. */
   checked?: boolean
+  /** Catalogue 13: a line before it, between two groups, where the menu has lines. */
+  divider?: boolean
 }
 
 export type KeyboardType = 'text' | 'url' | 'search' | 'email' | 'number' | 'password'
@@ -112,7 +114,7 @@ export interface Ui {
   toast(text: string, options: ToastOptions): Promise<boolean>
   /**
    * A list of actions: an action sheet on the phone, a context menu (NSMenu)
-   * on the Mac. Resolves with the index, or -1: dismissed, or gone with the
+   * on the Mac, at the anchor, or where the pointer is without one. Resolves with the index, or -1: dismissed, or gone with the
    * page it was over (from the iii app that draws catalogue 6 on). It listens
    * as `confirm` does. From a widget this, `confirm` and `prompt` reject with
    * `forbidden`, as `iii.openUrl`, `share` and `saveFile`: open a page that
@@ -644,7 +646,14 @@ const ui: Ui = {
   }) as Ui['toast'],
   actionMenu(anchor, menu) {
     const actions = (menu?.actions ?? []).map((a) =>
-      args({ label: String(a.label), icon: a.icon, destructive: a.destructive, hint: a.hint, checked: a.checked }),
+      args({
+        label: String(a.label),
+        icon: a.icon,
+        destructive: a.destructive,
+        hint: a.hint,
+        checked: a.checked,
+        divider: a.divider,
+      }),
     )
     return request(
       METHOD.actionMenu,

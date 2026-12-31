@@ -184,6 +184,7 @@ export interface MenuAction {
   destructive?: boolean
   hint?: string
   checked?: boolean
+  divider?: boolean
 }
 
 export type Dialog =

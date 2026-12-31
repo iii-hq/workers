@@ -5,13 +5,18 @@ import {
   Card,
   Chip,
   Column,
+  createList,
   defineApp,
+  List,
+  ListDetail,
   ListRow,
   Markdown,
   MessageField,
   Page,
   Text,
 } from '../../src/index'
+
+const rows = createList({ key: 'id' })
 
 defineApp({
   catalog: 11,
@@ -30,6 +35,10 @@ defineApp({
           <Chip count="2">Three</Chip>
           <Markdown text="Four" size={15} names="person:" />
           <ListRow title="Five" compact titleWeight="semibold" />
+          <Card flush>
+            <Text>Six</Text>
+          </Card>
+          <ListDetail listWidth={288} list={<List source={rows} templates={[() => <Text>Seven</Text>]} />} />
         </Column>
       </Page>
     ),

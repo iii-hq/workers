@@ -5,7 +5,7 @@
  * dialogs, inside a `.nui-root` that carries the theme.
  */
 
-import { type MouseEvent, type ReactNode, useCallback, useState } from 'react'
+import { type MouseEvent, type PointerEvent, type ReactNode, useCallback, useRef, useState } from 'react'
 import type { Card, MountedWidget, WebHost } from '../host/host'
 import { ALL_COMPONENTS } from './components'
 import {
@@ -47,6 +47,14 @@ export function HostView({ host, className }: HostViewProps): ReactNode {
   const [frame, setFrame] = useState<HTMLDivElement | null>(null)
   const ref = useCallback((el: HTMLDivElement | null) => setFrame(el), [])
   const wide = state.env.windowClass === 'wide'
+  // A menu without an anchor opens where the mouse is.
+  const pointer = useRef<{ x: number; y: number } | null>(null)
+  const pointed = (e: PointerEvent) => {
+    pointer.current = e.pointerType === 'mouse' ? { x: e.clientX, y: e.clientY } : null
+  }
+  const gone = () => {
+    pointer.current = null
+  }
   return (
     <HostContext.Provider value={host}>
       <WideContext.Provider value={wide}>
@@ -58,6 +66,9 @@ export function HostView({ host, className }: HostViewProps): ReactNode {
             data-theme={state.env.theme}
             data-window={state.env.windowClass}
             onMouseDown={keepField}
+            onPointerDownCapture={pointed}
+            onPointerMove={pointed}
+            onPointerLeave={gone}
           >
             {state.status === 'failed' ? (
               <Failure host={host} kind={state.failure?.kind ?? ''} message={state.failure?.message ?? ''} />
@@ -85,7 +96,7 @@ export function HostView({ host, className }: HostViewProps): ReactNode {
                 ))}
               </div>
             )}
-            <Overlays host={host} />
+            <Overlays host={host} pointer={pointer} />
           </div>
         </OverlayContext.Provider>
       </WideContext.Provider>

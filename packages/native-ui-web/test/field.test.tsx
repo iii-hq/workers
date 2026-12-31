@@ -314,9 +314,13 @@ describe('the pieces of a text', () => {
 
 describe('what catalogue 13 added to other pieces', () => {
   const PIECES = `
-  import { Avatar, Badge, Card, Chip, Column, createSignal, defineApp, ListRow, Markdown, Page, Text } from '@iii-dev/native-ui'
+  import { Avatar, Badge, Card, Chip, Column, createSignal, defineApp, iii, ListRow, Markdown, Page, Text } from '@iii-dev/native-ui'
   function Root() {
     const [said, setSaid] = createSignal('')
+    const menu = async () => {
+      const actions = [{ label: 'Reply', divider: true }, { label: 'Quote' }, { label: 'Delete', divider: true }]
+      setSaid('took ' + (await iii.ui.actionMenu(null, { actions })))
+    }
     return (
       <Page title="General" subtitle="4 people" onPress={() => setSaid('page')}>
         <Column>
@@ -329,6 +333,10 @@ describe('what catalogue 13 added to other pieces', () => {
           <ListRow testTag="row" compact titleWeight="semibold" title="Design" />
           <Card testTag="quiet" kind="quiet"><Text>Quoted</Text></Card>
           <Card testTag="raised" kind="raised"><Text>Above</Text></Card>
+          <Card testTag="flush" flush><Text>A picture</Text></Card>
+          <Card testTag="plain-card" kind="plain" onLongPress={menu}>
+            <Markdown testTag="words" text="Held for its *menu*" />
+          </Card>
           <Text testTag="said">{said()}</Text>
         </Column>
       </Page>
@@ -351,6 +359,8 @@ describe('what catalogue 13 added to other pieces', () => {
     expect([css('row').minHeight, css('row').marginInline, css('row').paddingInline]).toEqual(['36px', '8px', '10px'])
     expect(css('quiet').padding).toBe('7px 11px')
     expect([app.byTag('raised').dataset.kind, css('raised').padding]).toEqual(['raised', ''])
+    expect([css('flush').padding, app.byTag('flush').dataset.flush]).toEqual(['', 'true'])
+    expect([css('plain-card').padding, css('plain-card').background]).toEqual(['', ''])
     expect(app.host.logs.filter((l) => l.level === 'warn')).toEqual([])
     await act(async () => (app.container.querySelector('.nui-top-press') as HTMLElement).click())
     await app.settle()
@@ -358,6 +368,63 @@ describe('what catalogue 13 added to other pieces', () => {
     await act(async () => (app.byTag('md').querySelector('.nui-md-name') as HTMLElement).click())
     await app.settle()
     expect(app.byTag('said').textContent).toBe('person:1')
+  })
+
+  /** A right click on the words, from where a mouse or a finger was last. */
+  const hold = async (pointerType: string) => {
+    app = await renderApp(PIECES)
+    const words = app.byTag('words').querySelector('em') as HTMLElement
+    const at = { bubbles: true, clientX: 120, clientY: 90 }
+    await act(async () => {
+      words.dispatchEvent(Object.assign(new MouseEvent('pointermove', at), { pointerType }))
+      words.dispatchEvent(new MouseEvent('contextmenu', { ...at, cancelable: true }))
+    })
+    await app.settle()
+    return app.container.querySelector('.nui-menu') as HTMLElement
+  }
+
+  it('is held anywhere in a plain card, and its menu opens at the mouse with lines between the groups', async () => {
+    const menu = await hold('mouse')
+    expect([menu.style.left, menu.style.top]).toEqual(['8px', '90px'])
+    const items = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    expect(items.map((i) => [i.textContent, i.dataset.divider])).toEqual([
+      ['Reply', undefined],
+      ['Quote', undefined],
+      ['Delete', 'true'],
+    ])
+    await act(async () => items[2].click())
+    await app.settle()
+    expect(app.byTag('said').textContent).toBe('took 2')
+  })
+
+  it('has its menu as a sheet where there is no mouse', async () => {
+    expect((await hold('touch')).style.position).toBe('')
+  })
+
+  it('has a list as wide as it says beside the detail', async () => {
+    app = await renderApp(
+      `
+      import { Button, Column, createSignal, defineApp, ListDetail, Text } from '@iii-dev/native-ui'
+      const [shown, setShown] = createSignal(true)
+      const [width, setWidth] = createSignal(288)
+      defineApp({ catalog: 13, pages: { root: () => (
+        <ListDetail listFill showDetail={shown()} listWidth={width()} detail={<Text>Detail</Text>} list={<Column>
+          <Button testTag="narrow" onPress={() => setWidth(100)}>Narrow</Button>
+          <Button testTag="close" onPress={() => setShown(false)}>Close</Button>
+        </Column>} />
+      ) } })`,
+      { env: { windowClass: 'wide' } },
+    )
+    const press = async (tag: string) => {
+      await act(async () => app.byTag(tag).click())
+      await app.settle()
+    }
+    const width = () => (app.container.querySelector('.nui-list-detail-list') as HTMLElement).style.width
+    expect(width()).toBe('288px')
+    await press('narrow')
+    expect(width()).toBe('200px')
+    await press('close')
+    expect(width()).toBe('')
   })
 
   it('is a row as any other in a narrow window', async () => {

@@ -183,11 +183,15 @@ function ListDetail({ p, parent }: NodeProps): ReactNode {
     )
   }
 
-  // Wide: the list (360 px, or the whole width with listFill and no detail) | a hairline | the detail.
+  // Wide: the list (360 px or its listWidth, or the whole width with listFill and no detail) | a hairline | the detail.
+  const own = p.num('listWidth')
+  const width = own === null || fill ? undefined : Math.min(480, Math.max(200, own))
   const closable = detail !== undefined && p.bool('listFill') && subscribed(p, 'dismiss') && !scope
   return (
     <div {...attrs} data-mode="wide" data-fill={fill || undefined}>
-      <div className="nui-list-detail-list nui-stretch">{list}</div>
+      <div className="nui-list-detail-list nui-stretch" style={width ? { width, flexBasis: width } : undefined}>
+        {list}
+      </div>
       {fill ? null : (
         <div className="nui-list-detail-detail nui-stretch">
           {detail !== undefined ? (

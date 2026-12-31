@@ -1200,6 +1200,18 @@
   overflow: hidden;
 }
 
+.nui-root .nui-card[data-kind="plain"] {
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+}
+.nui-root .nui-card[data-flush] {
+  overflow: hidden;
+}
+
+.nui-root .nui-card[data-kind="plain"].nui-pressable:hover {
+  background: color-mix(in srgb, var(--nui-text) 4%, transparent);
+}
 .nui-root .nui-card.nui-pressable:hover {
   border-color: color-mix(in srgb, var(--nui-text) 18%, var(--nui-hairline));
 }
@@ -1764,6 +1776,7 @@
 }
 
 .nui-root .nui-menu-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1771,6 +1784,17 @@
   padding: 0 10px;
   border-radius: var(--nui-radius-md);
   color: var(--nui-text);
+}
+
+.nui-root .nui-menu-item[data-divider] {
+  margin-top: 9px;
+}
+.nui-root .nui-menu-item[data-divider]::before {
+  content: "";
+  position: absolute;
+  inset: -5px 6px auto;
+  height: 1px;
+  background: var(--nui-hairline);
 }
 
 .nui-root .nui-menu-item .nui-icon {

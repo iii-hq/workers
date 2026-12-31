@@ -110,6 +110,7 @@ function Root() {
   return (
     <ListDetail
       showDetail={open()}
+      listWidth={240}
       onDismiss={() => setOpen(false)}
       list={
         <Page title="Team chat">

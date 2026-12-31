@@ -498,7 +498,7 @@ export interface ListBaseProps extends CommonProps {
   contentPadding?: Prop<Padding>
   /** Not null: a long press lifts an item, and it can be dragged to any List with the same group (this one included: a reorder); releasing it fires drop on the List under it. A long press released without moving still fires the item's longPress. Inside Lanes, holding a dragged item over a tab (or near the side in columns) for 400 ms brings that lane; releasing it on a tab drops it at index 0 of the first List in that lane. */
   dragGroup?: Prop<string>
-  /** bottom: the List opens at its end and stays there as items arrive while the person is at the end (a chat log, a feed of events); scrolled up, it stays put. startReached asks for older items. */
+  /** bottom: the List opens at its end and stays there as items arrive while the person is at the end (a chat log, a feed of events); scrolled up, it stays put. startReached asks for older items. Catalogue 13 says it for every host: items that don't fill the List stand at its bottom, with the room above them, over the field of a conversation that has just begun; header, empty and footer with them. */
   anchor?: Prop<ListAnchor>
   /** Catalogue 4, in a Widget: no scrolling; the host draws the items that fit in the List's box and ends with one "+N more" line for the rest (the app's widget rule, D30). Ignored outside a Widget. */
   fit?: Prop<boolean>
@@ -558,8 +558,10 @@ export interface CardProps extends CommonProps {
   gap?: Prop<number>
   /** Not default: the border and a faint fill in this tone (attention for a question waiting, danger for a failure, success, accent). */
   tone?: Prop<Tone>
-  /** Catalogue 13: card: as it is. quiet: something quoted, or in passing: no edge, the fill of a selected ListRow, corners of 9, and its own padding 7 dp above and below and 11 at the sides. raised: what floats over a page, as the card around a MessageField: the hairline, corners of 18, the ground a menu has, the theme's floating shadow (none in the dark theme), and no padding of its own: what is in it brings its own, and is cut by the corners. A selected ListRow and a quiet Card anywhere in a raised one have the fill of code there, the theme's elevated: the one they have on a page is a menu's own ground in a dark theme. A padding given wins in all three; selected and tone colour each as they do a card. */
+  /** Catalogue 13: card: as it is. quiet: something quoted, or in passing: no edge, the fill of a selected ListRow, corners of 9, and its own padding 7 dp above and below and 11 at the sides. raised: what floats over a page, as the card around a MessageField: the hairline, corners of 18, the ground a menu has, the theme's floating shadow (none in the dark theme), and no padding of its own: what is in it brings its own, and is cut by the corners. plain: nothing of its own to see, no edge, no fill and no padding, for what is pressed or held and is no box (a message, a row of two lines): with press or longPress subscribed it has the ground of a ListRow while it is pointed at or pressed, with corners of 9. A selected ListRow and a quiet Card anywhere in a raised one have the fill of code there, the theme's elevated: the one they have on a page is a menu's own ground in a dark theme. A padding given wins in all four; selected and tone colour each as they do a card. A long press or a right-click anywhere in a Card with longPress is the Card's, on the words of a Text or a Markdown too, but for what in it takes one itself. */
   kind?: Prop<CardKind>
+  /** Catalogue 13: no padding of its own, and what is in it is cut by its corners: a picture from edge to edge. raised and plain have none as they are. A padding given wins. */
+  flush?: Prop<boolean>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
   children?: JSX.Element
@@ -1072,6 +1074,8 @@ export interface ListDetailProps extends CommonProps {
   detailFullHeight?: Prop<boolean>
   /** Wide only: while showDetail is false the list takes the whole width (no detail column, no emptyDetail, no hide button); with showDetail the list has its usual width beside the detail. */
   listFill?: Prop<boolean>
+  /** Catalogue 13, wide only: how wide the list is beside the detail, 200 to 480 (clamped); null = the app's own (320 on a computer, 360 elsewhere). The whole width of listFill wins. */
+  listWidth?: Prop<number>
   onDismiss?: (item?: any) => void
   list?: JSX.Element
   detail?: JSX.Element

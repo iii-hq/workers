@@ -54,6 +54,8 @@ describe('what catalogue 13 adds to the schema', () => {
       ['ListRow', 'compact', 33],
       ['ListRow', 'titleWeight', 34],
       ['Card', 'kind', 19],
+      ['Card', 'flush', 20],
+      ['ListDetail', 'listWidth', 20],
     ] as const
     for (const [name, prop, at] of added) {
       expect(tag(name, prop), `${name}.${prop}`).toBe(at)
@@ -110,7 +112,7 @@ describe('an app that says nothing of catalogue 13', () => {
       const h = await mounted('undeclared13', { catalog: draws })
       const warned = h.logs.filter((l) => l.level === 'warn').map((l) => l.message.split(' is catalogue 13')[0])
       const all = Object.keys(SINCE).filter((name) => (SINCE as Record<string, number>)[name] === 13)
-      expect(all.length).toBe(11)
+      expect(all.length).toBe(13)
       expect(warned.sort()).toEqual(all.map((name) => `native-ui: ${name}`).sort())
       expect(h.violations).toEqual([])
     }

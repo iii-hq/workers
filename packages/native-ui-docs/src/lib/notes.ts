@@ -126,7 +126,7 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - Handlers inside a template get the item first. A handler whose event has arguments (\`onLink\`, \`onChange\`) takes them only; wrap it in \`itemHandler\` to get the item too.
 - \`createList({ key, kind? })\` has \`items()\`, \`set\`, \`splice\`, \`update(key, patch)\`, \`remove(key)\` and \`get(key)\`; only what changed travels. Keys must be unique.
 - \`onEndReached\` fires as the last five items come into view, once per item count: load the next page there.
-- \`anchor="bottom"\` opens at the end and stays there as items arrive (a chat); \`onStartReached\` asks for older items, and the host keeps the rows in view where they are when you splice them in at 0.
+- \`anchor="bottom"\` opens at the end and stays there as items arrive (a chat), and a few of them stand at its bottom; \`onStartReached\` asks for older items, and the host keeps the rows in view where they are when you splice them in at 0.
 - **Drag and drop**: Lists with the same \`dragGroup\` take each other's rows; the List under the drop hears \`onDrop(key, index, source)\`. The drop is optimistic: splice both lists in \`onDrop\` itself, then call the worker, and put the item back on a failure.
 - \`TextField\`, \`List\`, \`RemoteScreen\`, \`Sheet\` and \`Lanes\` can't sit in a template: the host draws a placeholder there.
 - \`fit\` (catalogue 4) is for a [Widget](/widget)'s body: no scrolling; the host draws the rows that fit in the List's box, then one "+N more" line. Outside a Widget it is ignored.
@@ -141,7 +141,8 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
   Card: `
 - \`tone\` (catalogue 3) draws the edge and a faint fill in that tone: attention for a question waiting, danger for a failure, success, accent.
 - With \`onPress\` the whole card is a button.
-- \`kind\` (catalogue 13): \`quiet\` has no edge and a soft fill, for a quote or a thing inside of a thing; \`raised\` stands over the page with a shadow and no padding of its own, for a [MessageField](/message-field) or a list over it.
+- \`kind\` (catalogue 13): \`quiet\` has no edge and a soft fill, for a quote or a thing inside of a thing; \`raised\` stands over the page with a shadow and no padding of its own, for a [MessageField](/message-field) or a list over it; \`plain\` has nothing to see but a ground under the pointer, for a message that is held or a row of your own.
+- \`flush\` (catalogue 13) takes the padding away and cuts what is in it by the corners: a picture from edge to edge.
 `,
   Lanes: `
 - **The host decides the layout.** Columns side by side when at least two of \`laneWidth\` fit its width (sharing it when all fit), else one lane per page under tabs. Don't pick it from \`iii.env.windowClass\`: a ListDetail's list column is narrower than the window.

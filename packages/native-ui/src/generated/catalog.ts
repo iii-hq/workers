@@ -396,7 +396,7 @@ export const ENUMS = {
   textLook: ['mark', 'strong', 'em', 'strike', 'code', 'link', 'name', 'quote'],
   fieldKey: ['arrowup', 'arrowdown', 'enter', 'tab', 'escape'],
   textWeight: ['regular', 'medium', 'semibold'],
-  cardKind: ['card', 'quiet', 'raised'],
+  cardKind: ['card', 'quiet', 'raised', 'plain'],
 } as const
 
 export type EnumName = keyof typeof ENUMS
@@ -1001,6 +1001,7 @@ export const TYPES = {
       gap: [17, T_DP, 8],
       tone: [18, T_ENUM, 0, 'tone'],
       kind: [19, T_ENUM, 0, 'cardKind'],
+      flush: [20, T_BOOL, false],
     },
     events: 6, // press, longPress
     slots: { children: [0, true] },
@@ -1372,6 +1373,7 @@ export const TYPES = {
       showDetail: [17, T_BOOL, false],
       detailFullHeight: [18, T_BOOL, false],
       listFill: [19, T_BOOL, false],
+      listWidth: [20, T_DP],
     },
     events: 128, // dismiss
     slots: { list: [1, true], detail: [2, false], emptyDetail: [3, true] },
@@ -1499,7 +1501,7 @@ const ADDED: Readonly<Record<number, string>> = {
   7: 'Canvas Compare Blocks Pin HtmlView.page HtmlView.resize HtmlView.fold HtmlView.cover HtmlView.onFrame HtmlView.onEnd',
   8: 'Ring Road Tiles Spine Blocks.hue Blocks.selected Blocks.side Blocks.onSelect Meter.states Timeline.months Chart.cone Chart.marks Chart.endLabels Chart.yLabels Chart.ticks Chart.highlight Chart.values HeatGrid.cell HeatGrid.ink Lanes.marks Lanes.folded Pin.size Sentence.onChange',
   9: 'Image.mark RemoteScreen.foot RemoteScreen.mark RemoteScreen.onDrag',
-  13: 'MessageField Text.fontWeight Badge.solid Avatar.solid Chip.count Markdown.size Markdown.names ListRow.compact ListRow.titleWeight Card.kind Page.onPress',
+  13: 'MessageField Text.fontWeight Badge.solid Avatar.solid Chip.count Markdown.size Markdown.names ListRow.compact ListRow.titleWeight Card.kind Card.flush ListDetail.listWidth Page.onPress',
 }
 
 /** The catalogue version that added a type, or a `Type.prop` / `Type.onEvent` of an older type. */

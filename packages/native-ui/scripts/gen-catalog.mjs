@@ -244,6 +244,8 @@ const ADDED = {
     'ListRow.compact',
     'ListRow.titleWeight',
     'Card.kind',
+    'Card.flush',
+    'ListDetail.listWidth',
     'Page.onPress',
   ],
 }

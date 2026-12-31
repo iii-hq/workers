@@ -238,6 +238,8 @@ export const SINCE: Readonly<Record<string, number>> = {
   'ListRow.compact': 13,
   'ListRow.titleWeight': 13,
   'Card.kind': 13,
+  'Card.flush': 13,
+  'ListDetail.listWidth': 13,
   'Page.onPress': 13,
 }
 
@@ -311,7 +313,7 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     version: 13,
     title: 'Where a message is written',
     added:
-      'MessageField, a text that grows with its words, in which marks, names and code look as they will once it is sent: the script gives the looks, hears the caret and the keys it asked for, writes over a part of the text, and takes files that are pasted or dropped. For a conversation around it: Text.fontWeight, and Text.size from 10 on; Badge.solid and Avatar.solid, a whole hue; Chip.count; Markdown.size and Markdown.names; ListRow.compact on a wide window and titleWeight; Card.kind, quiet or raised; Page.onPress, a press on its title. Five icons: folder-search, message-square-quote, message-square-text, smile, square-pen.',
+      'MessageField, a text that grows with its words, in which marks, names and code look as they will once it is sent: the script gives the looks, hears the caret and the keys it asked for, writes over a part of the text, and takes files that are pasted or dropped. For a conversation around it: Text.fontWeight, and Text.size from 10 on; Badge.solid and Avatar.solid, a whole hue; Chip.count; Markdown.size and Markdown.names; ListRow.compact on a wide window and titleWeight; Card.kind, quiet, raised or plain, and Card.flush for a picture from edge to edge; a List with anchor bottom whose few items stand at its bottom; ListDetail.listWidth; a line between the groups of an action menu; Page.onPress, a press on its title. Five icons: folder-search, message-square-quote, message-square-text, smile, square-pen.',
   },
 ]
 

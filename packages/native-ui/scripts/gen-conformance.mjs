@@ -789,6 +789,19 @@ export const FLOWS = [
       await field.type('to ')
     },
   },
+  {
+    name: 'catalog13-pieces',
+    app: 'catalog13-pieces',
+    description:
+      'Catalogue 13, what it gave the older pieces, most of it bound to the items of a List. A ListDetail with a listWidth (20), then without. Rooms: ListRow compact (33) with a bound titleWeight (34, an index of textWeight) and a solid Badge (20). Messages: a List with anchor bottom (23), whose one item stands at its bottom, a Card of a bound kind (19: plain 3, then quiet 1) with longPress, in it a solid Avatar (23), a Text with fontWeight (25), Markdown with a bound size (20) and names (21), a flush Card (20) around a picture, and a Chip with a bound count (22). The long press opens an actionMenu (21) without an anchor, where the last action has a divider before it; Quote is taken, and the item changes. A press on the title of the Page (1) takes the width away.',
+    host: { ns: 'demo', ...HOST, env: { windowClass: 'wide' } },
+    ui: { actionMenu: () => 1 },
+    async run(h) {
+      await h.mount('root')
+      await h.itemLongPress('log', 1)
+      await h.press('page')
+    },
+  },
 ]
 
 /** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns. */
