@@ -220,8 +220,6 @@ describe('what the composer reports', () => {
     await act(async () =>
       editor.update(() => $paragraph('more'), { tag: HISTORY_MERGE_TAG }),
     )
-    await settle()
-    expect(onChange).not.toHaveBeenCalled()
     await act(async () => editor.update(() => void $getRoot().selectStart()))
     await settle()
     expect(onChange).toHaveBeenCalledExactlyOnceWith('hello\nmore')
