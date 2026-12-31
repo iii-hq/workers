@@ -47,6 +47,7 @@ async fn told_at_once(stack: &Stack, turn: &str) {
     let told = stack.calls(ON_SESSION_FINISHED_FN);
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0]["turn_id"], turn);
+    assert_eq!(told[0]["event_id"], format!("s1/{turn}"));
     assert_eq!(told[0]["outcome"], "finished");
     assert_eq!(waits_for(&stack.deps, "s1").await.unwrap(), None);
 }
@@ -201,8 +202,8 @@ async fn waiting_for_a_session_needs_the_right_to_read_it() {
 /// away while it waited, or a session that then waits for good.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_end_comes_without_its_words_once_the_right_is_gone() {
-    let end = json!({ "session_id": OTHER, "turn_id": "t", "title": "Plan", "outcome": "finished",
-        "result": "a word", "finished_at": 3, "already": false });
+    let end = json!({ "event_id": "o/t", "session_id": OTHER, "turn_id": "t", "title": "Plan",
+        "outcome": "finished", "result": "a word", "finished_at": 3, "already": false });
     let bare =
         json!({ "session_id": OTHER, "outcome": "finished", "finished_at": 3, "already": false });
     for (functions, gate, told) in [
@@ -319,6 +320,7 @@ async fn an_old_end_stays_old_when_it_is_told_again() {
     // An agent's one-time observer that does not take it.
     store(&stack, &tests::binding(true, 0)).await;
     let end = SessionFinishedEvent {
+        event_id: "s1/t".into(),
         session_id: "s1".into(),
         turn_id: Some("t".into()),
         title: None,
@@ -334,6 +336,10 @@ async fn an_old_end_stays_old_when_it_is_told_again() {
     let calls = stack.calls(ON_SESSION_FINISHED_FN);
     let already: Vec<_> = calls.iter().map(|call| &call["already"]).collect();
     assert_eq!(already, [true, true]);
+    assert!(
+        calls.iter().all(|call| call["event_id"] == "s1/t"),
+        "{calls:?}"
+    );
 }
 
 /// Prevents: the words of a session from a turn that would have to ask before

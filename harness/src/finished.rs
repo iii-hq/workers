@@ -32,6 +32,7 @@ pub const ON_SESSION_FINISHED_FN: &str = "harness::on-session-finished";
 const DESC: &str = "A session finished: its last turn ended and nothing goes on by itself, no open question or \
      approval, no queued message, no observer or timer of its own that it waits for, no sub-agent. Args \
      { session_id } name it. An observer added after it finished gets the event at once, with `already`. \
+     `event_id` is the same when an end is told again. \
      `outcome` is finished, failed, stopped or deleted; `result` is its last answer.";
 
 /// When an end that could not be read or told is tried again.
@@ -66,9 +67,15 @@ pub enum Outcome {
     Deleted,
 }
 
+// The answer comes along because it is what a session waits for another one
+// for: it goes on with it, without a turn that only reads. Whoever may not read
+// the session any more gets the end without it (`readable`), and
+// without the turn, so without `event_id`: `finished_at` tells the ends apart there.
 /// `harness::on-session-finished`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionFinishedEvent {
+    /// This end: the same when it is told again, another one for the next end.
+    pub event_id: String,
     pub session_id: String,
     /// The turn it ended with. Absent when the session is deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,6 +99,10 @@ pub struct SessionFinishedEvent {
 }
 
 impl SessionFinishedEvent {
+    fn id(session_id: &str, turn_id: Option<&str>) -> String {
+        format!("{session_id}/{}", turn_id.unwrap_or("deleted"))
+    }
+
     /// What tells one end from the next.
     fn end(&self) -> &str {
         self.turn_id.as_deref().unwrap_or("deleted")
@@ -361,6 +372,7 @@ pub async fn state(deps: &Deps, session_id: &str) -> Result<State, HarnessError>
     let session = deps.session().await;
     let Some(summary) = session.summary(session_id).await? else {
         return Ok(State::Finished(Box::new(SessionFinishedEvent {
+            event_id: SessionFinishedEvent::id(session_id, None),
             session_id: session_id.to_string(),
             turn_id: None,
             title: None,
@@ -560,6 +572,7 @@ async fn event(
     let result = turn.result_value(&ending);
     let (result, cut) = cut_text(result);
     Ok(SessionFinishedEvent {
+        event_id: SessionFinishedEvent::id(session_id, Some(turn.turn_id())),
         session_id: session_id.to_string(),
         turn_id: Some(turn.turn_id().to_string()),
         title,
