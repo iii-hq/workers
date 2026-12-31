@@ -106,6 +106,39 @@ export interface Status {
   max_file_bytes: number
   /** This machine made a recovery code and nobody said that they kept it. */
   code_not_kept: boolean
+  /**
+   * Set while this machine waits to be let in and reads the open channels meanwhile: how many private conversations
+   * wait for it, too.
+   */
+  locked: number | null
+}
+
+/** This machine waits to be let in, and shows the open channels meanwhile. */
+export const onlyLooks = (status: Status | null) => status?.stage === 'new_machine' && status.locked != null
+
+/** There is a chat to show. */
+export const inside = (status: Status | null) => status?.stage === 'ready' || onlyLooks(status)
+
+/** What opens once this machine is let in. Empty when nothing private waits. */
+export const lockedWords = (status: Status) =>
+  !status.locked ? '' : status.locked === 1 ? '1 private conversation' : `${status.locked} private conversations`
+
+/** A team that this person's account leads to. */
+export interface FoundTeam {
+  id: string
+  address: string
+  computer: string
+  host: string | null
+  /** What the team calls them, on one they are on from another machine and left on this one. */
+  name: string | null
+}
+
+export interface Found {
+  teams: FoundTeam[]
+  /** How many teams they are on from another machine, which opened here by themselves. */
+  opened: number
+  /** Nobody is signed in on this machine with an account that could lead to a team. */
+  sign_in: boolean
 }
 
 export interface Machine {
