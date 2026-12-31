@@ -130,6 +130,9 @@
   storage link is one too.
 - **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
   applied to it, so it looked like one that can be used.
+- **What you type after a click on a file's chip goes behind the chip.** The click selects the chip, and
+  each letter then landed at the very front of the message, so "please" read "esaelp". The same for a
+  function and a command you had mentioned.
 - **A folder dropped on a chat says that it can't be attached.** It became a chip like a file's, but
   its content couldn't be read. Files dropped with it are attached as before.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
