@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 /** The theme a surface renders in: what `html[data-theme]` says. */
 export type Theme = 'light' | 'dark'
@@ -100,10 +100,10 @@ export function useTheme(): [Theme, (next: Theme) => void] {
     return () => observer.disconnect()
   }, [])
 
-  const setTheme = useCallback((next: Theme) => {
+  const setTheme = (next: Theme) => {
     applyThemePreference(next)
     setThemeState(next)
-  }, [])
+  }
   return [theme, setTheme]
 }
 
@@ -129,9 +129,9 @@ export function useThemePreference(): [
     return () => media.removeEventListener('change', follow)
   }, [preference])
 
-  const setPreference = useCallback((next: ThemePreference) => {
+  const setPreference = (next: ThemePreference) => {
     applyThemePreference(next)
     setPreferenceState(next)
-  }, [])
+  }
   return [preference, setPreference]
 }

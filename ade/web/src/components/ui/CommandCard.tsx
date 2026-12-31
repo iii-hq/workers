@@ -1,6 +1,6 @@
 import { Check, Copy, SquareTerminal } from '@iii-workers/icons'
 import type * as React from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -45,7 +45,7 @@ export function CommandCard({
 
   // The shared helper, never the raw async clipboard API: that API is
   // undefined over `http://<LAN-IP>` (insecure context) and would no-op.
-  const handleCopy = useCallback(() => {
+  const handleCopy = () => {
     void copyTextToClipboard(command).then((ok) => {
       setCopyState(ok ? 'copied' : 'failed')
       if (flashRef.current != null) window.clearTimeout(flashRef.current)
@@ -58,7 +58,7 @@ export function CommandCard({
         ok ? 1200 : 4000,
       )
     })
-  }, [command])
+  }
 
   return (
     <div

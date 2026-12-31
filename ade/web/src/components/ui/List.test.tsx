@@ -2,7 +2,7 @@
 
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { List, ListItem } from './List'
 
 ;(
@@ -81,5 +81,12 @@ describe('List', () => {
     )
     expect(rows()[1].tabIndex).toBe(0)
     expect(rows()[0].tabIndex).toBe(0)
+  })
+
+  it('hands its element to a callback ref once, not on every redraw', () => {
+    const ref = vi.fn()
+    for (const label of ['a', 'b', 'c'])
+      act(() => root.render(<List ref={ref} aria-label={label} />))
+    expect(ref.mock.calls).toEqual([[host.firstElementChild]])
   })
 })

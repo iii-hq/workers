@@ -1,7 +1,7 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useDebounce } from '@iii-dev/console-ui/hooks'
 import { Package } from '@iii-workers/icons'
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -59,19 +59,13 @@ export function AddWorkerDialog({
   onAdded: (name: string) => void
 }) {
   const [mode, setMode] = useState<Mode>('registry')
-  const declared = useMemo(
-    () => new Set((project?.containers ?? []).map((c) => c.name)),
-    [project],
-  )
-  const localRoot = useMemo(
-    () =>
-      usualParent(
-        (project?.containers ?? [])
-          .filter((c) => c.source === 'path')
-          .map((c) => c.ref),
-      ) ?? '',
-    [project],
-  )
+  const declared = new Set((project?.containers ?? []).map((c) => c.name))
+  const localRoot =
+    usualParent(
+      (project?.containers ?? [])
+        .filter((c) => c.source === 'path')
+        .map((c) => c.ref),
+    ) ?? ''
   const [plan, setPlan] = useState<{
     name: string
     input: string | Record<string, unknown>

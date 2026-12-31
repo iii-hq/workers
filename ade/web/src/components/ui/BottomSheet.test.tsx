@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   BottomSheet,
   BottomSheetClose,
+  BottomSheetContent,
   BottomSheetTrigger,
+  useBottomSheetPageNavigation,
 } from './BottomSheet'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -75,5 +77,34 @@ describe('BottomSheet trigger and close (legacy asChild)', () => {
     const buttons = container.querySelectorAll('button')
     expect(buttons).toHaveLength(1)
     expect(buttons[0].textContent).toBe('Open')
+  })
+})
+
+// `Select` closes its page when `closePage` changes, so a new function on
+// every draw would close a picker as soon as the sheet around it redraws.
+describe('BottomSheet page navigation', () => {
+  it('hands out the same functions when the sheet redraws or turns a page', () => {
+    const effect = vi.fn()
+    let open = () => {}
+    function Row() {
+      const navigation = useBottomSheetPageNavigation()
+      const openPage = navigation?.openPage
+      const closePage = navigation?.closePage
+      useEffect(() => effect(openPage, closePage), [openPage, closePage])
+      open = () => openPage?.('page', 'title')
+      return <p>{navigation?.renderedPageId ?? 'none'}</p>
+    }
+    const sheet = (heading: string) => (
+      <BottomSheet open>
+        <BottomSheetContent heading={heading}>
+          <Row />
+        </BottomSheetContent>
+      </BottomSheet>
+    )
+    mount(sheet('one'))
+    act(() => root?.render(sheet('two')))
+    act(() => open())
+    expect(document.querySelector('p')?.textContent).toBe('page')
+    expect(effect).toHaveBeenCalledTimes(1)
   })
 })

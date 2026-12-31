@@ -250,6 +250,36 @@ it("sends the first message after a switch on the new agent's model, never the o
   )
 })
 
+it('a message waits for the starting model, and only while one comes', async () => {
+  // Right after the switch: the list here is still the earlier agent's.
+  mocks.staleHarness = 'codex'
+  await open(switched)
+  expect(mocks.composer).toMatchObject({
+    submitBlocked: true,
+    holdSubmit: true,
+  })
+  // Read, but not on the chat yet.
+  mocks.staleHarness = null
+  await open(switched)
+  expect(mocks.composer).toMatchObject({
+    submitBlocked: true,
+    holdSubmit: true,
+  })
+  await open({ ...switched, model: 'claude-code::one' })
+  expect(mocks.composer).toMatchObject({
+    submitBlocked: false,
+    holdSubmit: false,
+  })
+  // A list without a model: nothing comes, so the chat asks for one.
+  mocks.models = []
+  mocks.keys = []
+  await open({ ...switched, id: 'c-none' })
+  expect(mocks.composer).toMatchObject({
+    submitBlocked: false,
+    holdSubmit: false,
+  })
+})
+
 it('does not pick a starting model before the transcript is read', async () => {
   await open({ ...switched, hydrated: false, messages: [] })
   expect(mocks.setHarness).not.toHaveBeenCalled()

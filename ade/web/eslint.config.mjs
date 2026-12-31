@@ -1,7 +1,7 @@
 /* The design-system gate (`pnpm lint:design`, run by CI's ade-web job).
  *
- * ESLint here runs only @shadcn/lint's rules; Biome still owns formatting
- * and the general lint. The theme is `src/index.css` (found through
+ * ESLint here runs @shadcn/lint's rules and our own `ade/no-hidden-read`
+ * (eslint-rules/); Biome still owns formatting and the general lint. The theme is `src/index.css` (found through
  * components.json), so a colour, size or radius is "ours" only when that
  * file declares it as a token.
  *
@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { plugin as shadcn } from '@shadcn/lint'
 import tsParser from '@typescript-eslint/parser'
 import { defineConfig } from 'eslint/config'
+import noHiddenRead from './eslint-rules/no-hidden-read.mjs'
 
 const here = import.meta.dirname
 
@@ -73,7 +74,7 @@ export default defineConfig([
       parser: tsParser,
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
-    plugins: { shadcn },
+    plugins: { shadcn, ade: { rules: { 'no-hidden-read': noHiddenRead } } },
     settings: {
       shadcn: {
         componentImports: ['^@/components/(shadcn|ui)(/|$)'],
@@ -115,6 +116,7 @@ export default defineConfig([
       ],
       'shadcn/no-inline-styles': 'error',
       'shadcn/require-static-classes': 'error',
+      'ade/no-hidden-read': 'error',
     },
   },
   {

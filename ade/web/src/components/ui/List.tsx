@@ -65,14 +65,11 @@ export const List = React.forwardRef<
 >(({ className, onKeyDown, onFocus, ...props }, ref) => {
   const root = React.useRef<HTMLDivElement | null>(null)
   const focused = React.useRef<HTMLElement | null>(null)
-  const setRef = React.useCallback(
-    (element: HTMLDivElement | null) => {
-      root.current = element
-      if (typeof ref === 'function') ref(element)
-      else if (ref) ref.current = element
-    },
-    [ref],
-  )
+  const setRef = (element: HTMLDivElement | null) => {
+    root.current = element
+    if (typeof ref === 'function') ref(element)
+    else if (ref) ref.current = element
+  }
   // Rows come and go with every render (a filter, a live update): the stop
   // is re-chosen each time, so the list never ends up with none or many.
   React.useLayoutEffect(() => {

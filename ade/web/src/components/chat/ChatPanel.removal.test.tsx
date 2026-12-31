@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   watchConversation: vi.fn(() => vi.fn()),
   /** The id the mocked sidebar asks to remove. */
   target: 'child2',
+  /** Every "remove" the sidebar was given: a new one draws all its rows. */
+  onRemove: new Set<(id: string) => void>(),
 }))
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: mocks.useConversationsCtx,
@@ -27,11 +29,14 @@ vi.mock('@/hooks/use-media-query', () => ({
   useMediaQuery: () => false,
 }))
 vi.mock('@/components/sidebar/ConversationSidebar', () => ({
-  ConversationSidebar: ({ onRemove }: { onRemove: (id: string) => void }) => (
-    <button type="button" onClick={() => onRemove(mocks.target)}>
-      Request removal
-    </button>
-  ),
+  ConversationSidebar: ({ onRemove }: { onRemove: (id: string) => void }) => {
+    mocks.onRemove.add(onRemove)
+    return (
+      <button type="button" onClick={() => onRemove(mocks.target)}>
+        Request removal
+      </button>
+    )
+  },
 }))
 vi.mock('./ChatView', () => ({ ChatView: () => <div>Chat</div> }))
 
@@ -97,6 +102,7 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
   mocks.target = 'child2'
+  mocks.onRemove.clear()
   mocks.remove.mockResolvedValue(undefined)
   mocks.getRemovalPreview.mockReset().mockResolvedValue({
     id: 'child2',
@@ -142,6 +148,25 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   vi.unstubAllGlobals()
+})
+
+it('hands the list the same remove on every word of a reply', async () => {
+  const ctx = mocks.useConversationsCtx()
+  const only = conversation('child3', 'parent')
+  mocks.useConversationsCtx.mockReturnValue({ ...ctx, conversations: [only] })
+  await act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ChatPanel density="dock" />
+      </TooltipProvider>,
+    ),
+  )
+  await click('Request removal')
+  expect(mocks.getRemovalPreview).not.toHaveBeenCalled()
+  mocks.target = 'child3'
+  await click('Request removal')
+  expect(mocks.getRemovalPreview).toHaveBeenCalledExactlyOnceWith(only)
+  expect(mocks.onRemove.size).toBe(1)
 })
 
 describe('ChatPanel contextual delete confirmation', () => {

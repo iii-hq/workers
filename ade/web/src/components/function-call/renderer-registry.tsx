@@ -166,15 +166,9 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
   const wrap = (
     render: (message: FunctionCallMessage) => React.ReactNode | null,
   ) => {
-    return (message: FunctionCallMessage): React.ReactNode | null => {
-      // A React element is already a non-null dispatch result even when the
-      // component later renders null. Gate before calling worker code so a
-      // renderer cannot accidentally claim every function and starve the
-      // matching injected/first-party renderer behind it.
-      if (!matches(message.functionId)) return null
-      let node: React.ReactNode | null = null
+    const draw = (message: FunctionCallMessage): React.ReactNode | null => {
       try {
-        node = render(message)
+        return render(message)
       } catch (error) {
         console.error(`[iii-ui] renderer ${renderer.id} threw`, error)
         return (
@@ -184,10 +178,18 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
           />
         )
       }
+    }
+    return (message: FunctionCallMessage): React.ReactNode | null => {
+      // A React element is already a non-null dispatch result even when the
+      // component later renders null. Gate before calling worker code so a
+      // renderer cannot accidentally claim every function and starve the
+      // matching injected/first-party renderer behind it.
+      if (!matches(message.functionId)) return null
+      const node = draw(message)
       if (node == null) return null
       return (
         <ScopedExtension scope={scope} path={path}>
-          <LiveCard node={node} draw={() => render(message)} />
+          <LiveCard node={node} draw={() => draw(message)} />
         </ScopedExtension>
       )
     }

@@ -51,6 +51,17 @@ component being told, so text read from them while drawing stands still:
   (`src/hooks/use-live-text.tsx`), which also follow the date format setting.
 - The address is `useHash()`, module state is `useSyncExternalStore`.
 - `'use no memo'` as a component's first line leaves it out. Say why beside it.
+- A list that draws on every word of a reply keeps its rows with
+  `memo(Row, knownEqual)` (`src/components/chat/kept-row.tsx`). That needs
+  handlers known to be equal: `later`, `bound` or `made`, or a
+  `useStableCallback` for one that reads what changes. Never call that one
+  while drawing: it still answers for the draw before.
+
+`pnpm lint:design` checks this for `src/` (`ade/no-hidden-read`), through the
+helpers a component calls too. It is a net with holes: it doesn't see a mutated
+`Map` or ref, a function kept in an object, a variable another module exports, or
+a `now` that is handed on empty, and it doesn't look at `packages/traces-ui`. What was there before is counted in
+`eslint-suppressions.json` and may only shrink.
 
 It leaves out a component it cannot prove safe, without a word from the build.
 The usual reasons are a ref read or written while drawing, `try` with `finally`,
