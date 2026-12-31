@@ -58,10 +58,11 @@ adapt to).
    a call added to `never` after it was held is denied, not held again, and
    the record it left is removed with a `pending_resolved` deny. Anything
    stored under the key counts as a waiting call, a record that does not
-   parse included, except a record a person approved for this call (see the
-   hold path), which falls through so a deny below still denies it; the
-   policy is not asked again for it (`Asker::Approved`: the person's allow
-   stands over the policy). The record is matched as the hold path matches
+   parse included. A folder request holds too, and the call's own card replaces
+   it (see the hold path). Only a record a person approved for this call (see
+   there too) falls through, so a deny below still denies it; the policy is
+   not asked again for it (`Asker::Approved`: the person's allow stands over
+   the policy). The record is matched as the hold path matches
    it, on function, namespace and turn, not on arguments: a hook between
    bindings may rewrite them, and the harness's hook chain is trusted. A failed read denies (`gate_unavailable`) rather than ask
    the policy again. Without a policy the ladder runs again, as it always
@@ -142,13 +143,14 @@ Steps 4-6 live in `ladder::decide`, which `approval::evaluate` runs too
 (asking the policy, never writing).
 
 7. Hold path:
-   - Idempotency backstop: an existing record (any redelivered step without a
-     policy; a duplicate that raced past step 3 with one) returns
-     `{"decision": "hold"}` without rewriting or re-emitting. A `function`
-     record marked approved for the same function id, namespace and turn
-     instead lets the gate continue: the resumed call reaches a later binding
-     of the gate, which must not hold it again. A record marked approved in
-     another turn still holds.
+   - Idempotency backstop: an existing `function` record (any redelivered step
+     without a policy; a duplicate that raced past step 3 with one) returns
+     `{"decision": "hold"}` without rewriting or re-emitting. A
+     `filesystem_access` record is not this call's card: the write below
+     replaces it and emits. A `function` record marked approved for the same
+     function id, namespace and turn instead lets the gate continue: the
+     resumed call reaches a later binding of the gate, which must not hold it
+     again. A record marked approved in another turn still holds.
    - `session::get` soft-fetch, detached, under what is left of the hook's
      5 s after 750 ms is kept back for the write (at most 1 s); context
      fields are omitted on any failure. With nothing left, the call is

@@ -1737,7 +1737,9 @@ other: `harness::function::resolve` with `execute` (and its `fs_scope.grants`) o
 must come from the connection that registers the holding function, in the harness's
 namespace. The engine stamps that connection on the call. Any other caller gets
 `harness/rejected` with code `function.resolve_not_holder`, and the call keeps waiting. A
-pending call that no hook holds takes its result from any worker.
+pending call that no hook holds takes its result from any worker. approval-gate sends
+`fs_scope` only with the answer to a folder request, so an `execute` that carries it leaves a
+call that `approval::gate` holds waiting (`resolved: false`).
 
 **With approval-gate**, or any other `pre_call` hook, the hooks come first, and are told
 that the conversation has limits (`limited: true`, as `approval::evaluate` is). What they
