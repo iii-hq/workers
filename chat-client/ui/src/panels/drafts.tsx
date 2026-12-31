@@ -36,9 +36,9 @@ import { Field, Foot, FormDialog, useSubmit } from '../form'
 import { Hit, Hits, Undone } from '../hit'
 import { NEEDS_A_MACHINE } from '../later'
 import { useChat } from '../model'
-import { plain } from '../plain'
 import { say } from '../say'
 import { useScreen } from '../screen'
+import { wordsOf as said } from '../telling'
 import { PickTime, WhenItems } from '../when'
 import { Panel, PanelTabs } from './panel'
 
@@ -111,7 +111,7 @@ const keyOf = (d: Pick<Place, 'conversation' | 'thread'>) => d.thread ?? d.conve
 const wordsOf = (d: DraftItem) => getDraft(keyOf(d)).text || d.text
 
 function Drafts() {
-  const { model, act } = useScreen()
+  const { model, people, act } = useScreen()
   const goTo = useGoTo()
   const when = useWhen()
   const begun = useChat(model, (s) => s.begun)
@@ -178,7 +178,7 @@ function Drafts() {
             glyph={<PlaceGlyph place={d} />}
             key={keyOf(d)}
             onOpen={d.gone ? undefined : () => goTo(d)}
-            text={plain(d.gone ? wordsOf(d) : d.text)}
+            text={said({ text: d.gone ? wordsOf(d) : d.text, files: [] }, people)}
             where={d.thread ? 'in a thread' : undefined}
             who={d.title}
           />
@@ -230,7 +230,7 @@ function EditScheduled({ message, onClose }: { message: Scheduled; onClose: () =
 const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 
 function Waiting() {
-  const { model, act } = useScreen()
+  const { model, people, act } = useScreen()
   const goTo = useGoTo()
   const { confirm, dialog } = useConfirm()
   const scheduled = useChat(model, (s) => s.scheduled)
@@ -327,7 +327,7 @@ function Waiting() {
               glyph={<PlaceGlyph place={s.place} />}
               key={s.id}
               onOpen={() => goTo(s.place)}
-              text={plain(s.text)}
+              text={said({ text: s.text, files: [] }, people)}
               where={s.place?.thread ? 'in a thread' : undefined}
               who={nameOf(s.place)}
             />
@@ -380,7 +380,7 @@ function Loading() {
 }
 
 function Sent() {
-  const { model, act, openConversation, openThread } = useScreen()
+  const { model, people, act, openConversation, openThread } = useScreen()
   const when = useWhen()
   const [hits, setHits] = useState<readonly Found[] | null>(null)
   const [more, setMore] = useState(false)
@@ -439,7 +439,7 @@ function Sent() {
               openConversation(m.conversation, m.thread ?? m.id)
               if (m.thread) openThread(m.thread)
             }}
-            text={plain(m.text) || m.files[0]?.name || ''}
+            text={said(m, people)}
             where={m.thread ? 'in a thread' : undefined}
             who={title}
           />

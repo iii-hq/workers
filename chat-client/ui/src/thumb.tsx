@@ -2,11 +2,12 @@
 
 import { IconButton, ImageViewer, ListItem } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { ArrowRight, Download, Globe } from '@iii-workers/icons'
+import { ArrowRight, Download, Globe, MessageSquareText } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import type { FileInfo, SentItem } from './api'
 import { Tile, useWhen } from './bits'
 import { FileGlyph, MAX_PICTURE } from './files'
+import { readLink } from './links'
 import { say } from './say'
 import { useScreen } from './screen'
 import { firstName } from './telling'
@@ -104,11 +105,13 @@ function Viewer({
 }
 
 export function SentRow({ item: it }: { item: SentItem }) {
-  const { model, act, openConversation, openThread } = useScreen()
+  const { model, act, openConversation, openThread, openLink } = useScreen()
   const when = useWhen()
   const [progress, setProgress] = useState<number | null>(null)
   const [open, setOpen] = useState(false)
   const { file } = it
+  // One to a message of the chat: its address says nothing to anybody, and it opens here.
+  const to = file ? null : readLink(it.url ?? '')
   const picture = file && isPicture(file) && file.size <= MAX_PICTURE
   const go = () => {
     setOpen(false)
@@ -128,27 +131,30 @@ export function SentRow({ item: it }: { item: SentItem }) {
   const press = () => {
     if (picture) setOpen(true)
     else if (file) void download()
+    else if (to) void openLink(to)
     else if (isPage(it.url)) window.open(it.url, '_blank', 'noopener,noreferrer')
   }
   const sent = `${firstName(it.person.display_name)}, ${when.short(it.at)}`
   const about = file
     ? `${sent} · ${progress === null ? formatBytes(file.size) : `${Math.round(progress * 100)}%`}`
-    : `${it.host} · ${sent}`
+    : to
+      ? sent
+      : `${it.host} · ${sent}`
   return (
     <li>
       <ListItem
         className="tc-person"
         description={about}
-        label={it.name}
+        label={to ? 'A message' : it.name}
         leading={
           picture ? (
             <Thumb file={file} message={it.message} />
           ) : (
-            <Tile>{file ? <FileGlyph file={file} /> : <Globe size={16} />}</Tile>
+            <Tile>{file ? <FileGlyph file={file} /> : to ? <MessageSquareText size={16} /> : <Globe size={16} />}</Tile>
           )
         }
         onClick={press}
-        title={file ? it.name : (it.url ?? undefined)}
+        title={file ? it.name : to ? undefined : (it.url ?? undefined)}
       />
       {file ? (
         <IconButton

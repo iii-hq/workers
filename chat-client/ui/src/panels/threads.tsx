@@ -2,18 +2,18 @@
 
 import { Badge, EmptyState } from '@iii-dev/console-ui'
 import { MessageSquareText } from '@iii-workers/icons'
-import type { Message, ThreadItem } from '../api'
+import type { Message, Person, ThreadItem } from '../api'
 import { Avatar, useWhen } from '../bits'
 import { Hit, Hits } from '../hit'
 import { useChat } from '../model'
-import { plain } from '../plain'
 import { useScreen } from '../screen'
+import { wordsOf } from '../telling'
 import { Panel } from './panel'
 
-const words = (m: Message) => (m.deleted ? 'Deleted message' : plain(m.text) || m.files[0]?.name || '')
+const words = (m: Message, people: readonly Person[]) => (m.deleted ? 'Deleted message' : wordsOf(m, people))
 
 function Row({ thread: t }: { thread: ThreadItem }) {
-  const { openConversation, openThread } = useScreen()
+  const { people, openConversation, openThread } = useScreen()
   const when = useWhen()
   const { count = 0, unread = 0, last_at = t.last.at } = t.message.replies ?? {}
   return (
@@ -31,8 +31,8 @@ function Row({ thread: t }: { thread: ThreadItem }) {
         openThread(t.message.id)
       }}
       strong={unread > 0}
-      text={`${t.last.mine ? 'You' : t.last.person.display_name}: ${words(t.last)}`}
-      title={words(t.message)}
+      text={`${t.last.mine ? 'You' : t.last.person.display_name}: ${words(t.last, people)}`}
+      title={words(t.message, people)}
       where={t.kind === 'direct' ? 'direct message' : `#${t.title}`}
       who={t.message.mine ? 'You' : t.message.person.display_name}
     />
