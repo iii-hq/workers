@@ -100,6 +100,7 @@ import {
   useOffscreenQuestions,
 } from './question-jump'
 import {
+  didScrollUp,
   nextTailScrollTop,
   type PrependScrollMetrics,
   scrollTopAfterPrepend,
@@ -1448,6 +1449,12 @@ export function MessageList({
         mouseHeldRef.current,
       )
       if (nextState === 'paused') cancelTailAnimation()
+      // The scrollbar: a reader who went up keeps the place.
+      if (
+        mouseHeldRef.current &&
+        didScrollUp(lastScrollTopRef.current, currentScrollTop)
+      )
+        heldRef.current = false
       transitionTailState(nextState)
       lastScrollTopRef.current = currentScrollTop
       // A prepend restores against the offset the reader was at, not the
@@ -1545,6 +1552,7 @@ export function MessageList({
     // The scroll up to the card is this button's doing; the scroll handler
     // no longer reads direction, so pause here. Landing on the tail (a card
     // at the very end) re-arms following from the scroll event itself.
+    heldRef.current = false
     transitionTailState('paused')
     scrollRowToCenter(container, approval)
 
@@ -1586,12 +1594,14 @@ export function MessageList({
       if (!card) {
         if (index !== undefined) {
           cancelTailAnimation()
+          heldRef.current = false
           transitionTailState('paused')
           virtualizer.scrollToIndex(index, { align: 'center' })
         }
         return
       }
       cancelTailAnimation()
+      heldRef.current = false
       transitionTailState('paused')
       scrollRowToCenter(container, card)
       // The answer controls first: the card's own header toggle comes before
@@ -1685,6 +1695,7 @@ export function MessageList({
     focusAppliedRef.current = focusMessageId
     cancelTailAnimation()
     didInitialScrollRef.current = true
+    heldRef.current = false
     transitionTailState('paused')
     // The request is handed back below; the row must outlive it to be landed on.
     pinRow(topLevelRowKey(node))
