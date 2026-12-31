@@ -6,7 +6,7 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use iii_chat_client::core::Taken;
+use iii_chat_client::entries::Taken;
 use iii_chat_client::now_ms;
 use iii_chat_client::session::{Fut, Remote, Stage, text};
 use iii_chat_protocol::api::{

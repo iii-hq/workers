@@ -33,7 +33,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::core::{Core, STARTED_OVER, Taken, not_in_chat};
+use crate::core::{Core, STARTED_OVER, not_in_chat};
+use crate::entries::Taken;
 use crate::now_ms;
 use crate::store::{Item, Outgoing, broken};
 

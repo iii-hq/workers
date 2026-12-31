@@ -2,6 +2,7 @@
 //!
 //! - [`store`]: what this machine keeps.
 //! - [`core`]: whom and what it believes, from signatures.
+//! - [`entries`]: how what comes from a conversation is read.
 //! - [`session`]: one team's chat: comes in, keeps up, sends.
 //! - [`link`]: the connection to the engine the chat is on.
 //! - [`vault`]: this machine's keys, in the `secrets` worker.
@@ -17,6 +18,7 @@ pub mod chat;
 pub mod config;
 pub mod configuration;
 pub mod core;
+pub mod entries;
 pub mod events;
 pub mod functions;
 pub mod link;
