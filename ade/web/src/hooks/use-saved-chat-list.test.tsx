@@ -38,7 +38,7 @@ type Props = Parameters<typeof useSavedChatList>[0]
 
 type Shown = Omit<Props, 'conversations' | 'directory'> & Partial<Props>
 
-const directoryOf = (chats: Conversation[], hasMore = false) => ({
+const directoryOf = (chats: readonly Conversation[], hasMore = false) => ({
   ids: new Set(chats.map((chat) => chat.id)),
   hasMore,
   excluded: new Set<string>(),
