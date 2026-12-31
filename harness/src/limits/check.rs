@@ -5,7 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::judged::{Called, Judged, OTHER_WAY, UNNAMED, itself, judged};
+use super::judged::{Called, Judged, OTHER_WAY, UNNAMED, itself, judged, links_a_card};
 use super::shell::{self, COMMAND_LINE_NAMESPACE, Call, Reading};
 use super::{always, always_here, forget, keep_always, never, never_called};
 use crate::call_card::function_name;
@@ -139,8 +139,12 @@ pub async fn check(deps: &Deps, req: CheckRequest) -> Result<CheckResponse, Harn
         Reading::Tangled => CheckResponse::new(Decision::Deny, Some(HOW_TO_CALL.into())),
         Reading::Other => {
             let ids = shell::named(&req.command);
-            match ids.iter().find(|id| never_called(id)) {
-                Some(id) => CheckResponse::new(Decision::Deny, Some(never(id))),
+            let refused = |id: &String| match never_called(id) {
+                true => Some(never(id)),
+                false => links_a_card(id),
+            };
+            match ids.iter().find_map(refused) {
+                Some(reason) => CheckResponse::new(Decision::Deny, Some(reason)),
                 None => CheckResponse::new(Decision::Ask, Some(OTHER_WAY.into())),
             }
         }

@@ -61,14 +61,35 @@
         "format": "uint",
         "minimum": 0.0
       },
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "file_names": {
         "type": "array",
         "items": {
           "type": "string"
         }
       },
+      "held": {
+        "description": "A person has this page, and nothing more was done: `detail` (`reason` in `browser::run`) says how to go on.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "ok": {
         "type": "boolean"
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     }
   }
