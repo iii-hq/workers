@@ -2138,7 +2138,7 @@ async fn approval_verdict(
     arguments: &Value,
     limited: bool,
 ) -> Result<Verdict, String> {
-    let gated = Box::pin(deps.hooks.gate_settled(None)).await?;
+    let gated = boxed(|| deps.hooks.gate_settled(None)).await?;
     // No approval gate in this project: the same verdict as its absence below,
     // without an engine error per observe.
     if !gated && deps.function_known_absent(APPROVAL_EVALUATE_ID).await {

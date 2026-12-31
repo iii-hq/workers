@@ -2040,13 +2040,15 @@ async fn generate_step(
     }
 
     // Persist the final assistant message into the streamed entry.
-    Box::pin(save_reply(
-        &session,
-        &record,
-        &assistant_id,
-        &outcome.message,
-        &assistant_origin,
-    ))
+    boxed(|| {
+        save_reply(
+            &session,
+            &record,
+            &assistant_id,
+            &outcome.message,
+            &assistant_origin,
+        )
+    })
     .await?;
 
     // post_generate hooks: observe only (the message already streamed).
@@ -3998,7 +4000,7 @@ async fn complete_validated(
     record: &mut TurnRecord,
     value: Value,
 ) -> Result<TurnStepResult, HarnessError> {
-    match Box::pin(deps.hooks.run_post_turn(deps, record, record.step, &value)).await {
+    match boxed(|| deps.hooks.run_post_turn(deps, record, record.step, &value)).await {
         // Both tails contain large async states. Inlining them propagates
         // through the output-contract and dispatch futures, exhausting the
         // SDK thread's debug stack when completion reads or resolves a parent.
