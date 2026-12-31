@@ -754,19 +754,17 @@ async fn generate_step(
     let rows = if record.turn_count >= record.options.max_turns {
         Vec::new()
     } else {
-        rows_for_step(&session, &record, payload.step, rows).await?
+        boxed(|| rows_for_step(&session, &record, payload.step, rows)).await?
     };
-    let drain = boxed(|| {
-        drain_these(
-            deps,
-            &session,
-            &record.session_id,
-            &record.turn_id,
-            None,
-            rows,
-            &mut drained,
-        )
-    })
+    let drain = drain_these(
+        deps,
+        &session,
+        &record.session_id,
+        &record.turn_id,
+        None,
+        rows,
+        &mut drained,
+    )
     .await;
     // Stored now, even when the drain failed part-way: a step that fails next
     // is finalized from the stored record. A re-drain may append one of these
@@ -819,7 +817,7 @@ async fn generate_step(
                 .await
                 .map(PreparedStep::Finished);
         }
-        let try_account = Box::pin(crate::limit_wait::try_account(deps, &record)).await?;
+        let try_account = boxed(|| crate::limit_wait::try_account(deps, &record)).await?;
         deps.events
             .emit_started(
                 &record.session_id,
@@ -880,7 +878,7 @@ async fn generate_step(
             }
         };
         let known_limit = match &refused {
-            None => Box::pin(known_limit(deps, &record)).await,
+            None => boxed(|| known_limit(deps, &record)).await,
             Some(_) => None,
         };
         let at_limit = known_limit.as_ref().map(|limit| {
@@ -897,24 +895,12 @@ async fn generate_step(
             (crate::accounts::KNOWN_LIMIT_MESSAGE, failure)
         });
         if let Some((message, failure)) = refused.or(at_limit) {
-            return Box::pin(finalize_failed(
-                deps,
-                &session,
-                &mut record,
-                message,
-                failure,
-            ))
-            .await
-            .map(PreparedStep::Finished);
+            return finalize_failed(deps, &session, &mut record, message, failure)
+                .await
+                .map(PreparedStep::Finished);
         }
         let (session_id, account) = (&record.session_id, record.account.as_ref());
-        Box::pin(crate::limit_wait::tell_moved(
-            deps,
-            session_id,
-            account,
-            &record.turn_id,
-        ))
-        .await;
+        boxed(|| crate::limit_wait::tell_moved(deps, session_id, account, &record.turn_id)).await;
         if let Err(reason) = boxed(|| deps.hooks.run_pre_turn(&record, payload.step)).await {
             return finalize_failed(
                 deps,
@@ -2151,13 +2137,15 @@ async fn generate_step(
     }
 
     // Persist the final assistant message into the streamed entry.
-    Box::pin(save_reply(
-        &session,
-        &record,
-        &assistant_id,
-        &outcome.message,
-        &assistant_origin,
-    ))
+    boxed(|| {
+        save_reply(
+            &session,
+            &record,
+            &assistant_id,
+            &outcome.message,
+            &assistant_origin,
+        )
+    })
     .await?;
 
     // post_generate hooks: observe only (the message already streamed).
@@ -4088,7 +4076,7 @@ async fn drain_queued_best_effort(
     };
     if !unanswered && !rows.is_empty() && rows.iter().all(news) {
         record.options.carry_on |=
-            Box::pin(crate::limit_wait::may_wait(deps, &record.session_id)).await;
+            boxed(|| crate::limit_wait::may_wait(deps, &record.session_id)).await;
     }
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
@@ -4206,7 +4194,7 @@ async fn settle_unreseeded(
                 false
             });
     if failed && !before_line {
-        Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
+        boxed(|| crate::limit_wait::turn_ended(deps, record)).await;
     }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::goal::after_turn(deps, record, terminal);
@@ -4294,7 +4282,7 @@ async fn complete_validated(
     record: &mut TurnRecord,
     value: Value,
 ) -> Result<TurnStepResult, HarnessError> {
-    match Box::pin(deps.hooks.run_post_turn(deps, record, record.step, &value)).await {
+    match boxed(|| deps.hooks.run_post_turn(deps, record, record.step, &value)).await {
         // Both tails contain large async states. Inlining them propagates
         // through the output-contract and dispatch futures, exhausting the
         // SDK thread's debug stack when completion reads or resolves a parent.
@@ -4535,7 +4523,7 @@ async fn finalize_completed_unboxed(
     record.status = TurnStatus::Completed;
     // An answer got through: the chat stands at no usage limit any more, and
     // what waited for that is drained with the rest.
-    Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
+    boxed(|| crate::limit_wait::turn_ended(deps, record)).await;
     let mut drained_message =
         drain_queued_best_effort(deps, session, record, None, Sweep::First).await;
     record.queue_next = !drained_message && alone::follows(deps, record).await;
@@ -4963,22 +4951,23 @@ async fn finalize_failed_unboxed(
     crate::limits::withdraw_cards(deps, record).await;
     record.status = TurnStatus::Failed;
     record.failure = Some(stored_failure(record, failure));
+    let presentation = failure_presentation(public_message, failure);
+    let summary = presentation.summary;
+    // Before the wait is decided too: by it a limit that was known is told from a refusal.
+    record.result_error = Some(summary.clone());
     record.updated_at = AgentMessage::now_ms();
     // Before the drain, the parent and the event: a chat that waits for its
     // usage limit keeps its queue, and its failure is not the end.
-    let waits = Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
+    let waits = boxed(|| crate::limit_wait::turn_ended(deps, record)).await;
     let mut drained_message =
         drain_queued_best_effort(deps, session, record, Some(failure), Sweep::First).await;
     record.queue_next = !drained_message && alone::follows(deps, record).await;
     drained_message |= record.queue_next;
     let cfg = deps.cfg().await;
-    let presentation = failure_presentation(public_message, failure);
-    let summary = presentation.summary;
     let detail = failure.detail.unwrap_or(public_message);
     let mut terminal = !drained_message && turn_is_terminal(deps, record).await;
     record.exchange_finished = terminal;
     record.continues = drained_message;
-    record.result_error = Some(summary.clone());
     record.updated_at = AgentMessage::now_ms();
     record_failure_telemetry(record, detail, failure);
     record.slim_finished();
@@ -5479,7 +5468,7 @@ async fn finalize_cancelled_unboxed(
         }
     }
     // Whoever stops a chat does not want it to start by itself.
-    Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
+    boxed(|| crate::limit_wait::turn_ended(deps, record)).await;
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
     crate::goal::after_turn(deps, record, terminal);

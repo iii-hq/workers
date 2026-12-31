@@ -106,6 +106,9 @@
   moved, edited and removed, and an edit to `/clear` makes a queued message the
   command. A Stop holds it with all behind it, and so does a refusal, which the
   chat explains. Before, `/clear` was refused then.
+  The queue waits along, with what observers and other agents send meanwhile, and goes on
+  after the answer; it stays held when the wait ends without one. While a schedule's message
+  or news is in it, the chat tries for up to a day.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -912,21 +915,6 @@
   runs it at once beside the turn, as every `/compact` did before, and a queued message can
   be edited into one. A Stop ends a `/compact` that runs in a chat without a turn, and holds
   what waits behind it.
-- **A chat at its usage limit carries on by itself.** With the new Chat setting
-  `limits.carry_on` (`harness::chat-settings`, off by default), a chat whose
-  answer hit its provider's usage limit waits until the limit is back and then
-  runs the failed answer again, once, as `harness::retry` does, in iii's loop
-  and in every harness that declares `retry`. Without a time from the provider
-  it tries after 2, 5 and 15 minutes and then gives up. It survives a restart,
-  does not start more than 24 hours late, nor while the chat is archived or a
-  card is open, and `harness::stop` ends the wait. `harness::usage-limits::list`,
-  `::carry-on` and `::dont-wait` (internal) read and change it per chat, and
-  `harness::usage-limits::on-changed` says every change. `harness::status` carries
-  `waiting_for_limit` while the failed turn is not the end. A sub-agent's parent
-  hears of the failure only when the sub-agent no longer waits. A side chat that
-  consults another harness's conversation only says when the limit is back. The
-  queue waits along, with what observers and other agents send meanwhile, and
-  goes on after the answer; it stays held when the wait ends without one.
 - **A finished answer is kept while the session store is away.** The last write of
   an answer was tried once. When `session-manager` was restarting or slow at that
   moment, the step ran again: the model answered a second time, billed again, and

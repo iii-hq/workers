@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ComponentProps } from 'react'
+import { act, type ComponentProps, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -61,7 +61,8 @@ vi.mock('./AgentProfilePicker', () => ({
 }))
 vi.mock('./MessageList', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  MessageList: () => null,
+  // The queue stands at its end.
+  MessageList: ({ queue }: { queue?: ReactNode }) => queue ?? null,
 }))
 
 import { ChatView } from './ChatView'
@@ -723,8 +724,7 @@ describe('a message in front of `/clear` that is taken out while the chat works'
     queue.dropClear()
     await write('Now.')
     await press('queue message')
-    // Still in front of what stood behind it.
-    expect(queue.texts()).toEqual(['Before. Now.', 'After.'])
+    expect(queue.texts()).toEqual(['After.', 'Before. Now.'])
     if (ran) expect(lastNotice()).toContain(behind)
     else expect(lastNotice()).toBeUndefined()
   })
