@@ -872,6 +872,22 @@ esac
         f.w.stop();
     }
 
+    // Prevents: the ADE offering the session of a chat it began itself as a
+    // new one, once that chat goes on in a copy and the terminal keeps it.
+    #[tokio::test]
+    async fn the_session_a_chat_leaves_for_a_copy_is_not_a_new_one() {
+        let f = Fixture::new();
+        f.open(FIRST, "idle");
+        let mut s = Sess::new("c1", &f.cwd());
+        s.claude_session_id = Some(FIRST.into());
+        s.started = true;
+        f.w.world().sessions.insert("c1".into(), s);
+        f.start().await;
+        assert!(!f.w.world().sessions["c1"].holds(FIRST));
+        assert_eq!(f.w.terminals_list().sessions, []);
+        f.w.stop();
+    }
+
     // Prevents: a turn that runs in the person's terminal failed as "Claude
     // Code exited", or left running once Claude Code sits idle there.
     #[tokio::test]

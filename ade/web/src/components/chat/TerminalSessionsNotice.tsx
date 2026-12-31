@@ -293,6 +293,8 @@ export function TerminalSessionsButton({
   const asking = useAsking()
   const [open, setOpen] = useState(false)
   const popup = useRef<HTMLDivElement>(null)
+  // The next session waits for its own click.
+  if (asking === 0 && open) setOpen(false)
   if (asking === 0) return null
   const label =
     asking === 1

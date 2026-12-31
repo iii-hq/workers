@@ -7,8 +7,8 @@
 //! (`claude -p` and the SDK say `interactive` too, with another
 //! `entrypoint`), its process runs, and something was said in it: before
 //! that there is nothing to continue. "Not now" is kept for that session, and
-//! so is a session that a conversation took over: the Chat may go on in a copy
-//! of it, while the terminal still has the original.
+//! so is a session that a conversation took over, or left for a copy: the
+//! terminal still has the original.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -141,8 +141,19 @@ impl Worker {
                 terminals.quiet = !ask;
             }
         }
-        self.save_now().await.map_err(anyhow::Error::msg)?;
+        // It holds from here on, and a save that failed is tried again.
+        if let Err(error) = self.save_now().await {
+            tracing::warn!(%error, "an answer about a terminal is not on disk yet");
+        }
         self.terminals_tell().await
+    }
+
+    /// A conversation goes on in a copy of the session `left`. A terminal may
+    /// still have that one, which is not new to the person.
+    pub(crate) fn left_for_a_copy(&self, left: Option<String>) {
+        if let Some(left) = left {
+            self.terminals().answer(&left);
+        }
     }
 
     /// Answers the list as it is now, and tells the observers if it changed.
@@ -264,6 +275,44 @@ mod tests {
         f.record(TWO, json!({ "startedAt": 9 }));
         f.prompt(TWO, "Hi");
         assert_eq!(f.ids(), [TWO, ONE]);
+    }
+
+    // Prevents: a session that began with a command left out, however long
+    // Claude worked on it, or one asked about for a command it only printed.
+    #[test]
+    fn a_session_that_began_with_a_command_is_named_after_it() {
+        let f = Fixture::new();
+        f.record(ONE, json!({}));
+        f.prompt(
+            ONE,
+            "<command-name>/code-review</command-name>\n<command-args>123</command-args>",
+        );
+        assert_eq!(f.ids(), Vec::<String>::new());
+        let reply = json!({
+            "type": "assistant", "uuid": "a1", "parentUuid": "u1",
+            "message": { "id": "m1", "model": "claude-opus-5-6", "content": [{ "type": "text", "text": "On it." }] },
+        });
+        let file = transcript_file(&f.w.config.config_dir, "/w/acme-web", ONE).unwrap();
+        let said = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{said}{reply}\n")).unwrap();
+        assert_eq!(f.w.terminals_list().sessions[0].title, "/code-review 123");
+    }
+
+    // Prevents: an answer said to have failed that holds all the same: it
+    // does, and the save is tried again.
+    #[tokio::test]
+    async fn an_answer_holds_when_the_disk_does_not_take_it() {
+        let f = Fixture::new();
+        f.record(ONE, json!({}));
+        f.prompt(ONE, "Hi");
+        let state = &f.w.config.state_dir;
+        let _ = std::fs::remove_dir_all(state);
+        std::fs::write(state, "not a folder").unwrap();
+        let off = f.w.terminals_set(TerminalsSetRequest {
+            dismiss: vec![ONE.into()],
+            ask: None,
+        });
+        assert_eq!(off.await.unwrap().sessions, []);
     }
 
     // Prevents: a question about a script's run, an app's, the daemon's, a

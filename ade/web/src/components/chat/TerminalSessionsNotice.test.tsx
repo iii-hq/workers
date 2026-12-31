@@ -46,7 +46,10 @@ vi.mock('@/lib/iii-client', () => ({
 vi.mock('@/lib/backend', () => ({ getDefaultBackend: () => ({ id: 'real' }) }))
 
 import { seedTerminalSessionsForTests } from '@/lib/terminal-sessions'
-import { TerminalSessionsNotice } from './TerminalSessionsNotice'
+import {
+  TerminalSessionsButton,
+  TerminalSessionsNotice,
+} from './TerminalSessionsNotice'
 
 const row = (id: string, title: string) => ({
   agent_session_id: id,
@@ -213,4 +216,24 @@ it('shows nothing without the list, or while Claude Code is not ready', async ()
   expect(host.textContent).toBe('')
   await act(async () => engineWith('ready'))
   expect(host.textContent).toContain('Fix the login redirect')
+})
+
+// Prevents: a question answered with the list hidden that opens by itself for
+// the next session, and takes the focus from what the person is typing.
+it('waits for a click again after "Not now" with the list hidden', async () => {
+  engine.answer = asking(row('s1', 'Fix the login redirect'))
+  await act(async () => {
+    root.render(
+      <TooltipProvider>
+        <TerminalSessionsButton side="right" onOpened={opened} />
+      </TooltipProvider>,
+    )
+  })
+  await click('Claude Code is open in a terminal')
+  engine.answer = asking()
+  await click('Not now')
+  engine.answer = asking(row('s2', 'Another thing'))
+  await act(async () => engine.changed?.())
+  expect(button('Claude Code is open in a terminal')).toBeDefined()
+  expect(document.body.textContent).not.toContain('Another thing')
 })
