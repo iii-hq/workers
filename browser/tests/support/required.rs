@@ -1,4 +1,5 @@
-//! What an engine test needs before it can run: the `iii` engine, a Chromium.
+//! What an engine test needs before it can run: the `iii` engine, a Chromium,
+//! ffmpeg for the ones that record.
 //!
 //! Without one the test returns early, so a machine that has neither still
 //! builds and runs the rest. CI sets `BROWSER_TEST_REQUIRE_ENGINE`: there a
