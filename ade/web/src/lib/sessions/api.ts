@@ -249,15 +249,16 @@ export async function loadMoreSessions(): Promise<SessionMeta[]> {
         : readConversations(kinds, cursor, () => LIST_PAGE_LIMIT)
     }),
   )
-  // The list was read from its top meanwhile: Load more goes on from there, or
-  // it would skip what is new between the two.
-  if (from === listPositions)
-    setListPositions(
-      pages.map(({ next, sessions }, part) => ({
-        cursor: next,
-        loaded: from[part].loaded + sessions.length,
-      })),
-    )
+  // The list was read from its top meanwhile: Load more goes on from there. This
+  // page may hold what is gone by now, and going on after it would skip what is
+  // new.
+  if (from !== listPositions) return []
+  setListPositions(
+    pages.map(({ next, sessions }, part) => ({
+      cursor: next,
+      loaded: from[part].loaded + sessions.length,
+    })),
+  )
   return eachOnce(pages)
 }
 
