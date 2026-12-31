@@ -63,6 +63,9 @@ pub fn repos() -> Repos {
 pub fn cfg() -> Arc<ShellConfig> {
     let mut cfg = ShellConfig::default();
     cfg.fs.allow_unjailed = true;
+    // It asks git in the background, and these tests look for what runs in a
+    // worktree. `packages_tests` has its own.
+    cfg.worktrees.packages = false;
     // Nobody knows how full the disk is a test runs on.
     cfg.worktrees.keep_free_mb = 0;
     Arc::new(cfg)
@@ -71,6 +74,7 @@ pub fn cfg() -> Arc<ShellConfig> {
 /// Only what is in `roots` is allowed.
 pub fn inside(roots: &[&Path]) -> Arc<ShellConfig> {
     let mut cfg = ShellConfig::default();
+    cfg.worktrees.packages = false;
     cfg.fs.host_roots = roots.iter().map(|root| root.to_path_buf()).collect();
     Arc::new(cfg)
 }

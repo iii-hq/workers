@@ -23,6 +23,9 @@ mod losses;
 mod mark;
 mod named;
 mod overview;
+mod packages;
+mod packages_fit;
+mod packages_place;
 mod processes;
 mod remove;
 mod restore;
@@ -45,6 +48,8 @@ pub use disk::{DiskUse, free_bytes};
 pub use fast_checkout::{CheckoutCache, Filled};
 #[allow(unused_imports)]
 pub use overview::{LIST_FN_ID, ListRequest, ListResponse, MadeWorktree, list};
+#[allow(unused_imports)]
+pub use packages::{PACKAGES_FN_ID, PackagesRequest, PackagesResponse, packages};
 #[allow(unused_imports)]
 pub use remove::{REMOVE_FN_ID, RemoveRequest, Removed, remove};
 #[allow(unused_imports)]

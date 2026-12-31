@@ -44,6 +44,7 @@ fn repo() -> (tempfile::TempDir, PathBuf) {
 /// The worktree `repo.a`, while `keep_free_mb` has to stay free.
 async fn made(repo: &Path, keep_free_mb: u64) -> Result<CreateResponse, &'static str> {
     let mut cfg = ShellConfig::default();
+    cfg.worktrees.packages = false;
     cfg.fs.allow_unjailed = true;
     cfg.worktrees.keep_free_mb = keep_free_mb;
     let ask = CreateRequest {

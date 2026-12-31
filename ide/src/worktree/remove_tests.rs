@@ -479,6 +479,7 @@ async fn a_folder_outside_the_host_roots_is_left_alone() {
     let r = repos();
     let folder = made(&r, "a").await;
     let mut cfg = ShellConfig::default();
+    cfg.worktrees.packages = false;
     cfg.fs.host_roots = vec![r.repo.clone()];
     let err = remove(take(&folder, false), Arc::new(cfg), None)
         .await

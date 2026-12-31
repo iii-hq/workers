@@ -20,7 +20,9 @@ use ide::worktree::{CheckoutCache, Filled};
 
 /// The worker's own defaults: git gets PATH, HOME and the locale.
 fn cfg() -> ShellConfig {
-    ShellConfig::default()
+    let mut cfg = ShellConfig::default();
+    cfg.worktrees.packages = false;
+    cfg
 }
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
