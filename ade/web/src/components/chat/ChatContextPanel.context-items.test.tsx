@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { parseContextItems } from '@/lib/backend/context-items'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { resetKnownChecksForTests } from '@/lib/known-checks'
 import { getChatMessageFocus, resetTraceLinksForTests } from '@/lib/trace-links'
 import type { Conversation, Message } from '@/types/chat'
 ;(
@@ -138,6 +139,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetKnownChecksForTests()
   act(() => root?.unmount())
   container?.remove()
 })

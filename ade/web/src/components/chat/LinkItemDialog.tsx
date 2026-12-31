@@ -20,6 +20,7 @@ import {
   parsePullRequestUrl,
   prState,
 } from '@/lib/chat-aside'
+import { readItemAddress } from '@/lib/item-address'
 import {
   linkErrorText,
   linkItem,
@@ -31,6 +32,11 @@ import {
 export type ReadPullRequest = (
   pr: PullRequestRef,
 ) => Promise<GhPullRequest | null>
+
+/** What the harness will link: it reads an address as a browser does, so
+    `…/pull/1/../2` is number 2. */
+const pullRequestOf = (url: string) =>
+  parsePullRequestUrl(readItemAddress(url)?.page ?? '')
 
 /** Typing an address names a new number with every key: ask once it settles. */
 const SETTLE_MS = 300
@@ -51,7 +57,7 @@ function Preview({
     pr: GhPullRequest
   } | null>(null)
   useEffect(() => {
-    const ref = parsePullRequestUrl(url)
+    const ref = pullRequestOf(url)
     if (!ref) return
     let alive = true
     const timer = window.setTimeout(() => {
@@ -64,7 +70,7 @@ function Preview({
       window.clearTimeout(timer)
     }
   }, [url, readPullRequest])
-  const ref = parsePullRequestUrl(url)
+  const ref = pullRequestOf(url)
   if (!ref) return null
   const pr = answer?.url === url ? answer.pr : null
   const state = pr && prState(pr)

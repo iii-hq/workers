@@ -48,6 +48,7 @@ import {
   isChatBlockedByHarness,
   isHarnessAvailable,
 } from '@/hooks/use-harness-status'
+import { useLinkedItems } from '@/hooks/use-linked-items'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
   DESKTOP_POINTER_QUERY,
@@ -169,7 +170,7 @@ import {
   limitCardModel,
   limitDismissed,
 } from '@/lib/limit-card'
-import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
+import { linkedExtra, linkHolder } from '@/lib/linked-items'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
   type ProviderListEntry,
@@ -304,10 +305,12 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
+import { FollowLinkedChecks } from './FollowLinkedChecks'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
+import { LinkedItemsContext } from './linked-item-look'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
@@ -802,9 +805,11 @@ export function ChatView({
     [conversationMetadata],
   )
   const gathered = contextItems.items
-  const { sessionMetadata: linkMetadata } = linkHolder(
-    conversation,
-    conversationsCtx?.conversations ?? [],
+  // The chat on screen: its text says how what is linked stands.
+  const linked = useLinkedItems(
+    linkHolder(conversation, conversationsCtx?.conversations ?? []),
+    realBackend,
+    conversation.status,
   )
   const contextCount = useMemo(() => {
     if (!gathered) return 0
@@ -813,12 +818,12 @@ export function ChatView({
     )
     return (
       contextItemCount(gathered, dismissedPrKeys) +
-      linkedExtra(linkedItems({ sessionMetadata: linkMetadata }), {
+      linkedExtra(linked, {
         pullRequests,
         links: gathered.links,
       })
     )
-  }, [gathered, dismissedPrKeys, linkMetadata])
+  }, [gathered, dismissedPrKeys, linked])
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [detailsSection, setDetailsSection] = useState<
     ConversationDetailsSection | undefined
@@ -5163,6 +5168,16 @@ export function ChatView({
         className="chat-conversation-body flex min-h-0 flex-1 flex-col"
         data-welcome={welcome || undefined}
       >
+        {conversationsCtx ? (
+          <FollowLinkedChecks
+            linked={linked}
+            status={conversation.status}
+            chatRef={conversationBodyRef}
+            githubAvailable={conversationsCtx.githubAvailable}
+            shellAvailable={conversationsCtx.shellAvailable}
+            workingDir={conversation.workingDir ?? null}
+          />
+        ) : null}
         <WelcomeHandoff
           bodyRef={conversationBodyRef}
           welcome={welcome}
@@ -5188,79 +5203,81 @@ export function ChatView({
                   <LockedAccountContext.Provider value={lockedAccount}>
                     <ReplyHarnessContext.Provider value={replyHarness}>
                       <BackgroundStoreContext.Provider value={backgroundStore}>
-                        <MessageList
-                          messages={shownMessages}
-                          header={
-                            side && shownMessages.length === 0
-                              ? side.empty
-                              : continuedEmpty
-                                ? continuedLine
+                        <LinkedItemsContext.Provider value={linked}>
+                          <MessageList
+                            messages={shownMessages}
+                            header={
+                              side && shownMessages.length === 0
+                                ? side.empty
+                                : continuedEmpty
+                                  ? continuedLine
+                                  : undefined
+                            }
+                            startedBy={startedByLine(
+                              conversation.sessionMetadata,
+                            )}
+                            agentName={conversation.agentProfile?.name}
+                            sessionId={conversation.id}
+                            spawnContext={{
+                              title: conversation.title,
+                              model: effectiveModel,
+                              appearance: conversation.subagentAppearance && {
+                                ...conversation.subagentAppearance,
+                                name:
+                                  subagentName(conversation) ??
+                                  conversation.subagentAppearance.name,
+                              },
+                            }}
+                            transcriptHydrated={conversation.hydrated !== false}
+                            isThinking={isThinking || showWaitingOnAnswer}
+                            waitingOnPerson={showWaitingOnAnswer}
+                            turnVisualPhase={turnVisualState.phase}
+                            turnKey={turnVisualState.turnKey}
+                            thinkingDetail={
+                              showWaitingOnAnswer
+                                ? WAITING_ON_ANSWER_LABEL
+                                : conversation.status === 'working' &&
+                                    conversation.statusReason
+                                  ? conversation.statusReason
+                                  : (phaseDetail ?? waitingFallback)
+                            }
+                            density={density}
+                            onResolveApproval={resolveApproval}
+                            onAlwaysAllow={handleAlwaysAllow}
+                            onResolveFilesystemAccess={handleFilesystemResolve}
+                            onManageFilesystemAccess={
+                              handleManageFilesystemAccess
+                            }
+                            onConfigureProvider={handleConfigureProvider}
+                            ownModelList={ownModelList}
+                            workingDir={conversation.workingDir ?? null}
+                            onWorkingDirChange={
+                              workingDirEnabled
+                                ? handleWorkingDirChange
                                 : undefined
-                          }
-                          startedBy={startedByLine(
-                            conversation.sessionMetadata,
-                          )}
-                          agentName={conversation.agentProfile?.name}
-                          sessionId={conversation.id}
-                          spawnContext={{
-                            title: conversation.title,
-                            model: effectiveModel,
-                            appearance: conversation.subagentAppearance && {
-                              ...conversation.subagentAppearance,
-                              name:
-                                subagentName(conversation) ??
-                                conversation.subagentAppearance.name,
-                            },
-                          }}
-                          transcriptHydrated={conversation.hydrated !== false}
-                          isThinking={isThinking || showWaitingOnAnswer}
-                          waitingOnPerson={showWaitingOnAnswer}
-                          turnVisualPhase={turnVisualState.phase}
-                          turnKey={turnVisualState.turnKey}
-                          thinkingDetail={
-                            showWaitingOnAnswer
-                              ? WAITING_ON_ANSWER_LABEL
-                              : conversation.status === 'working' &&
-                                  conversation.statusReason
-                                ? conversation.statusReason
-                                : (phaseDetail ?? waitingFallback)
-                          }
-                          density={density}
-                          onResolveApproval={resolveApproval}
-                          onAlwaysAllow={handleAlwaysAllow}
-                          onResolveFilesystemAccess={handleFilesystemResolve}
-                          onManageFilesystemAccess={
-                            handleManageFilesystemAccess
-                          }
-                          onConfigureProvider={handleConfigureProvider}
-                          ownModelList={ownModelList}
-                          workingDir={conversation.workingDir ?? null}
-                          onWorkingDirChange={
-                            workingDirEnabled
-                              ? handleWorkingDirChange
-                              : undefined
-                          }
-                          defaultWorkingDir={defaultWorkingDir}
-                          worktreePicker={
-                            worktreeEnabled
-                              ? { enabled: true, onPick: handlePickWorktree }
-                              : undefined
-                          }
-                          observersById={observersById}
-                          awaitingQuestionIds={awaitingQuestionIds}
-                          onQuestionsOffscreen={handleQuestionsOffscreen}
-                          focusMessageId={quoteFocusId ?? focusMessageId}
-                          onFocusMessageHandled={() => {
-                            setQuoteFocusId(null)
-                            handleFocusMessageHandled()
-                          }}
-                          history={side ? undefined : conversation.history}
-                          onLoadOlder={side ? undefined : handleLoadOlder}
-                          onLoadActivityEntries={handleLoadActivityEntries}
-                          onShowObservers={
-                            asideEnabled ? showObservers : undefined
-                          }
-                        />
+                            }
+                            defaultWorkingDir={defaultWorkingDir}
+                            worktreePicker={
+                              worktreeEnabled
+                                ? { enabled: true, onPick: handlePickWorktree }
+                                : undefined
+                            }
+                            observersById={observersById}
+                            awaitingQuestionIds={awaitingQuestionIds}
+                            onQuestionsOffscreen={handleQuestionsOffscreen}
+                            focusMessageId={quoteFocusId ?? focusMessageId}
+                            onFocusMessageHandled={() => {
+                              setQuoteFocusId(null)
+                              handleFocusMessageHandled()
+                            }}
+                            history={side ? undefined : conversation.history}
+                            onLoadOlder={side ? undefined : handleLoadOlder}
+                            onLoadActivityEntries={handleLoadActivityEntries}
+                            onShowObservers={
+                              asideEnabled ? showObservers : undefined
+                            }
+                          />
+                        </LinkedItemsContext.Provider>
                       </BackgroundStoreContext.Provider>
                     </ReplyHarnessContext.Provider>
                   </LockedAccountContext.Provider>

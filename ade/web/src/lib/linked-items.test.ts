@@ -9,6 +9,8 @@ import {
   linkedItems,
   linkHolder,
   readLinkInput,
+  unlinkedFrom,
+  withReadings,
 } from './linked-items'
 
 const pr = {
@@ -40,6 +42,28 @@ describe('linkedItems', () => {
     expect(items[1].state).toEqual({ category: 'open', name: 'In review' })
     expect(linkedItems({ sessionMetadata: { linked_items: 'x' } })).toEqual([])
     expect(linkedItems(null)).toEqual([])
+  })
+
+  it('puts what was read over the items, and links nothing by it', () => {
+    const state = { category: 'open', name: 'In review' }
+    const stack = { id: 'acme/shop:till', size: 3, position: 2 }
+    const old = { ...pr, id: 'old', title: 'Old', state, stack }
+    const named = read(pr, { ...pr, id: 'mine', title: 'Mine' }, old)
+    expect(withReadings(named, [])).toBe(named)
+    const [first, mine, last, ...more] = withReadings(
+      named,
+      read(
+        { ...pr, title: 'Fix the till', state, stack },
+        { ...pr, id: 'mine', state },
+        { ...pr, id: 'unlinked', state },
+      ),
+    )
+    expect(first).toEqual({ ...named[0], title: 'Fix the till', state, stack })
+    // Nobody read a title there: the one given by hand stays.
+    expect(mine).toEqual({ ...named[1], state })
+    // Nothing was read of it: it stays as it is.
+    expect(last).toEqual(named[2])
+    expect(more).toEqual([])
   })
 
   it('gives an item once, however often the metadata has it', () => {
@@ -168,6 +192,38 @@ it('a sub-agent, also of a side chat, shows what its root is linked to', () => {
   expect(linkHolder(loop, [loop])).toBe(loop)
 })
 
+it('takes an unlinked pull request off its chat and the one that held it', () => {
+  const root = { id: 'root' }
+  const child = { id: 'child', parentId: 'root' }
+  expect(unlinkedFrom(child, [root, child])).toEqual([child, root])
+  expect(unlinkedFrom(root, [root, child])).toEqual([root])
+})
+
+it('knows a ticket by the address of its board or its list', () => {
+  const site = 'https://acme.atlassian.net'
+  const [ticket] = linkedItems({
+    sessionMetadata: {
+      linked_items: [
+        {
+          id: 'issue:acme.atlassian.net/SHOP-7',
+          kind: 'issue',
+          provider: 'jira',
+          key: 'SHOP-7',
+          url: `${site}/browse/SHOP-7`,
+        },
+      ],
+    },
+  })
+  for (const page of [
+    '/jira/software/projects/SHOP/boards/1?selectedIssue=SHOP-7',
+    '/jira/software/c/projects/SHOP/issues/SHOP-7',
+  ])
+    expect(isPageOf(ticket, site + page), page).toBe(true)
+  expect(isPageOf(ticket, `${site}/jira/boards/1?selectedIssue=SHOP-71`)).toBe(
+    false,
+  )
+})
+
 describe('foreignHost', () => {
   it('names the host an item that says GitHub really leads to', () => {
     const host = (url?: string, provider = 'github') =>
@@ -181,6 +237,17 @@ describe('foreignHost', () => {
     expect(host('https://github.com:8443/1')).toBe('github.com:8443')
     expect(host('https://[')).toBeUndefined()
     expect(host()).toBeUndefined()
-    expect(host('https://git.example.org/1', 'gitlab')).toBeUndefined()
+  })
+
+  it('names the server of any service, and not where a worker keeps its own', () => {
+    const host = (provider: string, url: string) =>
+      foreignHost({ provider, url })
+    expect(host('gitlab', 'https://git.example.org/1')).toBe('git.example.org')
+    expect(host('gitlab', 'https://gitlab.com/1')).toBeUndefined()
+    expect(host('jira', 'https://acme.atlassian.net/1')).toBeUndefined()
+    expect(host('jira', 'https://jira.example.org/1')).toBe('jira.example.org')
+    expect(host('forgejo', 'https://codeberg.org/1')).toBe('codeberg.org')
+    expect(host('kanban', 'https://board.example.org/1')).toBeUndefined()
+    expect(host('constructor', 'https://x.example.org/1')).toBeUndefined()
   })
 })

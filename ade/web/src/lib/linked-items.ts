@@ -3,7 +3,8 @@
  * or anything a worker names. The links are in the session's metadata
  * (`linked_items`), so a chat's row and its panel read them from the
  * conversation they already have; writing goes through the harness, which
- * keeps two writers from losing each other's link.
+ * keeps two writers from losing each other's link. How the items stand is the
+ * harness's to say (`harness::links`).
  */
 import {
   type PullRequestRef,
@@ -11,11 +12,15 @@ import {
   sideChatOf,
 } from '@/lib/chat-aside'
 import { getIiiClient } from '@/lib/iii-client'
+import { readItemAddress } from '@/lib/item-address'
 import type { Conversation } from '@/types/chat'
 
 export const LINKED_ITEMS_KEY = 'linked_items'
 export const LINK_FUNCTION_ID = 'harness::link'
 export const UNLINK_FUNCTION_ID = 'harness::unlink'
+export const LINKS_FUNCTION_ID = 'harness::links'
+/** Says which items of a chat to read again, never how they stand. */
+export const LINKS_CHANGED_FUNCTION_ID = 'harness::links::on-changed'
 
 const STATES = ['open', 'draft', 'merged', 'closed'] as const
 export type LinkedItemCategory = (typeof STATES)[number]
@@ -96,11 +101,7 @@ function parseItem(raw: unknown): LinkedItem | null {
   }
 }
 
-/** The chat's linked items, each once, in the order they were linked. */
-export function linkedItems(
-  conversation: Pick<Conversation, 'sessionMetadata'> | null | undefined,
-): LinkedItem[] {
-  const list = conversation?.sessionMetadata?.[LINKED_ITEMS_KEY]
+function parseItems(list: unknown): LinkedItem[] {
   const items = new Map<string, LinkedItem>()
   for (const entry of Array.isArray(list) ? list : []) {
     const item = parseItem(entry)
@@ -109,7 +110,51 @@ export function linkedItems(
   return [...items.values()]
 }
 
+/**
+ * The chat's linked items, each once, in the order they were linked: what the
+ * metadata says of them.
+ */
+export function linkedItems(
+  conversation: Pick<Conversation, 'sessionMetadata'> | null | undefined,
+): LinkedItem[] {
+  return parseItems(conversation?.sessionMetadata?.[LINKED_ITEMS_KEY])
+}
+
+/** The chat's linked items with how they stand, as the harness read them. */
+export async function readLinkedItems(
+  sessionId: string,
+): Promise<LinkedItem[]> {
+  const client = await getIiiClient()
+  const answer = await client.call<{ items?: unknown } | null>(
+    LINKS_FUNCTION_ID,
+    { session_id: sessionId },
+  )
+  return parseItems(answer?.items)
+}
+
+/**
+ * `items` of the metadata with what was `read` of them. The metadata says what
+ * is linked: one that was only read is not, and one nobody read stays as it is.
+ */
+export function withReadings(
+  items: LinkedItem[],
+  read: readonly LinkedItem[],
+): LinkedItem[] {
+  if (read.length === 0) return items
+  const readings = new Map(read.map((item) => [item.id, item]))
+  return items.map((item) => {
+    const reading = readings.get(item.id)
+    if (!reading) return item
+    const { title = item.title, state = item.state, stack } = reading
+    return { ...item, title, state, stack }
+  })
+}
+
 export const isPullRequest = (item: LinkedItem) => item.kind === 'pull_request'
+
+/** The service's own word for where it stands, else ours. */
+export const linkedItemState = (item: LinkedItem): string | null =>
+  item.state ? (item.state.name ?? STATE_LABEL[item.state.category]) : null
 
 /** Closed without the work being done: it must not look finished. */
 export const isDropped = (item: LinkedItem) =>
@@ -137,18 +182,30 @@ export function linkHolder<
 }
 
 /**
+ * The chats that no longer list a pull request once it is unlinked from
+ * `conversation`: that one, and the one that held the link.
+ */
+export function unlinkedFrom<
+  T extends Pick<Conversation, 'id' | 'parentId' | 'sessionMetadata'>,
+>(conversation: T, conversations: readonly T[]): T[] {
+  const holder = linkHolder(conversation, conversations)
+  return holder.id === conversation.id ? [holder] : [conversation, holder]
+}
+
+/**
  * Whether an address is the item's own page or, for a pull request or an
- * issue, one below it (its files tab). What is below another page, such as a
- * whole repository, is something else.
+ * issue, another one of it: its files tab, a comment, a ticket over its board.
+ * What is below another page, such as a whole repository, is something else.
  */
 export function isPageOf(item: LinkedItem, address: string): boolean {
   const own = item.url?.toLowerCase()
+  if (!own) return false
   const other = address.toLowerCase()
-  if (!own || !other.startsWith(own)) return false
-  const rest = other.slice(own.length)
+  if (other === own) return true
+  if (!isPullRequest(item) && item.kind !== 'issue') return false
   return (
-    !rest ||
-    ((isPullRequest(item) || item.kind === 'issue') && /^[/?#]/.test(rest))
+    readItemAddress(address)?.page.toLowerCase() === own ||
+    (other.startsWith(own) && /^[/?#]/.test(other.slice(own.length)))
   )
 }
 
@@ -158,33 +215,45 @@ export function githubPullRequest(item: LinkedItem): PullRequestRef | null {
   return pr && githubPullRequestId(pr) === item.id ? pr : null
 }
 
+/** Where a service is by itself. Forgejo has no such place. */
+const OWN_HOSTS: Record<string, RegExp | null> = {
+  github: /^github\.com$/,
+  gitlab: /^gitlab\.com$/,
+  bitbucket: /^bitbucket\.org$/,
+  gitea: /^gitea\.com$/,
+  forgejo: null,
+  jira: /\.atlassian\.net$/,
+  linear: /^linear\.app$/,
+}
+
 /**
- * Where an item that says it is on GitHub leads, when that is not github.com:
- * an Enterprise server, or a site that only claims to be it. Anybody can write
- * a session's metadata.
+ * Where an item leads when that is not its service's own site: somebody's own
+ * server, or a site that only claims to be the service. Anybody can write a
+ * session's metadata.
  */
 export function foreignHost({
   provider,
   url,
 }: Pick<LinkedItem, 'provider' | 'url'>): string | undefined {
-  if (provider !== 'github' || !url) return undefined
+  if (!url || !Object.hasOwn(OWN_HOSTS, provider)) return undefined
   try {
     const { host } = new URL(url)
-    return host === 'github.com' ? undefined : host
+    return OWN_HOSTS[provider]?.test(host) ? undefined : host
   } catch {
     // No browser opens it either.
     return undefined
   }
 }
 
+export const isFinished = ({ state }: LinkedItem) =>
+  state?.category === 'merged' || state?.category === 'closed'
+
 /** The newest link first, and finished work after everything else. */
 export function newestOpenFirst(items: readonly LinkedItem[]): LinkedItem[] {
-  const finished = ({ state }: LinkedItem) =>
-    state?.category === 'merged' || state?.category === 'closed'
   const newest = [...items].reverse()
   return [
-    ...newest.filter((item) => !finished(item)),
-    ...newest.filter(finished),
+    ...newest.filter((item) => !isFinished(item)),
+    ...newest.filter(isFinished),
   ]
 }
 
