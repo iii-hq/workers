@@ -1021,3 +1021,109 @@ async fn on_another_machine_the_chats_are_there_without_an_invite() {
     let all = ["Bom dia", "Chegou alguém?"];
     desktop.sees("#general", &all).await;
 }
+
+/// What is begun, and what waits for its time, is on both machines of a person, and it goes out by itself, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_written_on_one_machine_goes_on_on_the_other() {
+    let Some(binaries) = binaries() else {
+        return;
+    };
+    let (server, ana, mut desktop) = tokio::join!(
+        Machine::server(&binaries),
+        Machine::person(&binaries, "ana-laptop"),
+        Machine::person(&binaries, "ana-desktop"),
+    );
+    ana.join(&server, "ana").await;
+    ana.stage("new_person").await;
+    ana.get("chat-client::setup::create", json!({})).await;
+    ana.stage("ready").await;
+    desktop.join(&server, "ana").await;
+    desktop.stage("new_machine").await;
+    ana.lets_in(&desktop, "ana-desktop").await;
+    desktop.stage("ready").await;
+
+    let begun = json!({ "conversation": "#general", "text": "Pessoal, amanhã" });
+    ana.get("chat-client::draft::set", begun).await;
+    let draft = async |machine: &Machine| {
+        let list = machine.get("chat-client::draft::list", json!({})).await;
+        list["drafts"][0]["text"].clone()
+    };
+    until("the draft is on the other machine", async || {
+        draft(&desktop).await == "Pessoal, amanhã"
+    })
+    .await;
+    // Sent from there, it is gone from both.
+    desktop.say("#general", "Pessoal, amanhã às 9").await;
+    until("the draft is gone", async || draft(&ana).await.is_null()).await;
+
+    let zone = "America/Sao_Paulo";
+    let waits = async |machine: &Machine| {
+        let list = machine.get("chat-client::schedule::list", json!({ "zone": zone }));
+        list.await["scheduled"].as_array().unwrap().clone()
+    };
+    let later = async |text: &str, after: i64| {
+        let at = iii_chat_client::now_ms() + after;
+        let add = json!({ "conversation": "#general", "text": text, "at": at, "zone": zone });
+        ana.get("chat-client::schedule::add", add).await["scheduled"]["id"].clone()
+    };
+    later("Bom dia!", 6_000).await;
+    until("it waits on the other machine", async || {
+        waits(&desktop).await.len() == 1
+    })
+    .await;
+    assert_eq!(ana.said("#general").await, ["Pessoal, amanhã às 9"]);
+    // Both are on when it is time.
+    for machine in [&ana, &desktop] {
+        machine
+            .sees("#general", &["Pessoal, amanhã às 9", "Bom dia!"])
+            .await;
+    }
+    until("it waits nowhere", async || {
+        waits(&ana).await.is_empty() && waits(&desktop).await.is_empty()
+    })
+    .await;
+
+    // One that was off when it was time sends what the other left behind, as soon as it is back.
+    desktop.chat = None;
+    later("Boa tarde!", 3_000).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    desktop.start_chat();
+    desktop.stage("ready").await;
+    let all = ["Pessoal, amanhã às 9", "Bom dia!", "Boa tarde!"];
+    desktop.sees("#general", &all).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(ana.said("#general").await, all);
+
+    // A line with a command is the person's own.
+    let line = json!({ "conversation": "#general", "text": "/me acena", "zone": zone });
+    let turn = [("iii.session.id", "s_1")];
+    let asked = ana.ask("chat-client::command::run", line.clone());
+    let refused = run_with_baggage(&turn, asked).await.unwrap_err();
+    assert!(refused.to_string().contains("Only the person can do this"));
+    ana.get("chat-client::command::run", line).await;
+    until("what she does is on the other machine", async || {
+        let list = json!({ "conversation": "#general" });
+        let page = desktop.get("chat-client::message::list", list).await;
+        let last = page["messages"].as_array().unwrap().last().unwrap().clone();
+        last["me"] == true && last["text"] == "acena"
+    })
+    .await;
+
+    // An emoji of the team, with its picture, on the machine that did not add it.
+    let mut picture = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x40\0\0\0\x40".to_vec();
+    picture.resize(900, 1);
+    let picture = base64::engine::general_purpose::STANDARD.encode(picture);
+    let add = json!({ "name": "ship_day", "picture": picture });
+    ana.get("chat-client::emoji::add", add).await;
+    let emoji = async || {
+        let list = desktop.get("chat-client::emoji::list", json!({})).await;
+        list["emoji"][0].clone()
+    };
+    until("the emoji is there", async || {
+        emoji().await["name"] == "ship_day"
+    })
+    .await;
+    let file = json!({ "file": emoji().await["file"]["id"] });
+    let read = desktop.get("chat-client::file::get", file).await;
+    assert!(read.to_string().contains(&picture), "{read:#}");
+}

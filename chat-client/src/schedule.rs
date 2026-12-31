@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::Core;
 use crate::personal::{LATER, Later};
-use crate::session::{Session, new_id, offline, passing};
+use crate::session::{Session, Stage, new_id, offline, passing};
 use crate::view::{self, Place};
 use crate::when::Clock;
 
@@ -181,6 +181,10 @@ impl Session {
 
     /// Sends what is due. Called now and then while the server is there, and does nothing when it is at it already.
     pub async fn send_due(self: &Arc<Self>) -> Res<()> {
+        // A machine that is not let in yet, or not any more, has nothing to say.
+        if self.stage() != Stage::Ready {
+            return Ok(());
+        }
         let Ok(_one) = self.later.try_lock() else {
             return Ok(());
         };
