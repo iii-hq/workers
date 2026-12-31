@@ -327,23 +327,6 @@ fn has_a_plan(sql: &str) -> bool {
     )
 }
 
-/// Whether a later statement of the same transaction may read otherwise than on
-/// a new session: after `SET LOCAL timezone`, `'2026-01-01'::timestamptz` is
-/// another constant from the moment the statement is prepared. A function or a
-/// trigger that changes a setting by itself goes unnoticed: [`has_string`] covers
-/// what is read by it, but not a `search_path` that leads to a table of the same
-/// name and other types (README, `statement_cache`).
-pub(crate) fn may_change_reading(sql: &str) -> bool {
-    !has_a_plan(sql) || sql.to_ascii_lowercase().contains("set_config")
-}
-
-/// Whether `sql` has a string constant, or may have one. Only these are read by
-/// the settings of the moment.
-pub(crate) fn has_string(sql: &str) -> bool {
-    let mut after_dollar = sql.split('$').skip(1);
-    sql.contains('\'') || after_dollar.any(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
-}
-
 /// A query that calls a function which changes the schema goes unnoticed.
 fn changes_schema(sql: &str) -> bool {
     matches!(
@@ -365,7 +348,6 @@ mod tests {
             "/* a /* nested */ comment */ -- why\n (SELECT 1) UNION (SELECT 2)",
         ] {
             assert!(has_a_plan(sql) && !changes_schema(sql), "{sql}");
-            assert!(!may_change_reading(sql), "{sql}");
         }
         for sql in [
             "",
@@ -374,20 +356,7 @@ mod tests {
             "selection",
             "-- SELECT",
         ] {
-            assert!(!has_a_plan(sql) && may_change_reading(sql), "{sql}");
-        }
-        assert!(may_change_reading(
-            "SELECT Set_Config('timezone', 'UTC', true)"
-        ));
-    }
-
-    #[test]
-    fn a_string_constant_is_seen() {
-        for sql in ["SELECT 'a'", "SELECT $$a$$", "SELECT $1, $a$b$a$"] {
-            assert!(has_string(sql), "{sql}");
-        }
-        for sql in ["SELECT 1", "SELECT $1, $23 FROM \"a\""] {
-            assert!(!has_string(sql), "{sql}");
+            assert!(!has_a_plan(sql), "{sql}");
         }
     }
 
