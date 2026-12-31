@@ -968,12 +968,22 @@ export function MessageList({
   /** The room under the last row while the list is not paused; more is
    *  added while it is. Null until it was paused once. */
   const roomBelowRef = useRef<number | null>(null)
+  /** Paused by `holdPlace`: with nothing left below, the list follows again. */
+  const heldRef = useRef(false)
   const transitionTailState = useCallback((next: TailScrollState) => {
+    if (next !== 'paused') heldRef.current = false
     if (tailStateRef.current === next) return
     if (next === 'paused' && containerRef.current)
       roomBelowRef.current = paddingBelow(containerRef.current)
     tailStateRef.current = next
     setTailState(next)
+  }, [])
+
+  /** At the tail, not counting the room a paused list adds under its last row. */
+  const isNothingLeftBelow = useCallback((container: HTMLElement) => {
+    const room = paddingBelow(container)
+    const added = room - (roomBelowRef.current ?? room)
+    return tailDistanceFromBottom(container) - added <= TAIL_REARM_DISTANCE_PX
   }, [])
 
   const cancelTailAnimation = useCallback(() => {
@@ -1242,7 +1252,12 @@ export function MessageList({
       const growth = Math.max(0, target - previousTarget)
       previousTarget = target
       noteOpeningLayout()
-      if (tailStateRef.current === 'paused') return
+      if (tailStateRef.current === 'paused') {
+        // The browser takes a folded text out a frame after the click.
+        if (heldRef.current && isNothingLeftBelow(container))
+          transitionTailState('following')
+        return
+      }
       if (!didInitialScrollRef.current || openingRef.current) {
         // Hydration and the veiled settle include late layout (images, rich
         // cards, fonts). Keep the tail pinned with direct writes: nothing
@@ -1268,6 +1283,7 @@ export function MessageList({
     observer.observe(content)
     return () => observer.disconnect()
   }, [
+    isNothingLeftBelow,
     hasScrollableContent,
     noteOpeningLayout,
     scheduleTailFollow,
@@ -1403,6 +1419,7 @@ export function MessageList({
       return
     }
     cancelTailAnimation()
+    heldRef.current = false
     transitionTailState('paused')
   }, [cancelTailAnimation, transitionTailState])
 
@@ -1412,16 +1429,13 @@ export function MessageList({
   const holdPlace = useCallback(() => {
     cancelTailAnimation()
     transitionTailState('paused')
+    heldRef.current = true
     requestAnimationFrame(() => {
       const container = containerRef.current
-      if (!container) return
-      // The room a paused list adds under its last row is nothing left to read.
-      const room = paddingBelow(container)
-      const added = room - (roomBelowRef.current ?? room)
-      if (tailDistanceFromBottom(container) - added <= TAIL_REARM_DISTANCE_PX)
+      if (container && heldRef.current && isNothingLeftBelow(container))
         transitionTailState('following')
     })
-  }, [cancelTailAnimation, transitionTailState])
+  }, [cancelTailAnimation, isNothingLeftBelow, transitionTailState])
 
   const handleScroll = useCallback(
     (event: UIEvent<HTMLElement>) => {
