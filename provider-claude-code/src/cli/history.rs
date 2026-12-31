@@ -158,6 +158,23 @@ pub fn has_messages(file: &Path) -> bool {
         })
 }
 
+/// The person's first words in the transcript `file`.
+pub fn first_prompt(file: &Path) -> Option<String> {
+    let ctx = LabelCtx {
+        cwd: None,
+        home: None,
+    };
+    std::io::BufReader::new(std::fs::File::open(file).ok()?)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
+        .filter(|entry| entry["type"] == "user" && entry["isSidechain"] != true)
+        .find_map(|entry| match said("user", &entry, &ctx)? {
+            Said::User(text) => Some(text.chars().take(FIRST_MESSAGE_CHARS).collect()),
+            _ => None,
+        })
+}
+
 /// What the Chat shows of `entry`, as `mirror.rs` reads it live.
 fn said(kind: &str, entry: &Value, ctx: &LabelCtx) -> Option<Said> {
     match kind {

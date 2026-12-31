@@ -90,6 +90,8 @@ pub struct Worker {
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
+    /// The sessions in the person's terminals (`terminals.rs`).
+    pub(crate) terminals: Mutex<crate::cli::terminals::Terminals>,
     /// Where this worker's background item `rev`s start (its start, in ms
     /// since 1970): above every earlier worker's, so a `rev` never goes back
     /// for the same item across a restart (H26).
@@ -186,6 +188,7 @@ impl Worker {
             return changed;
         };
         self.world().deleted = saved.deleted;
+        *self.terminals() = saved.terminals;
         let mut restored = 0;
         for saved in saved.sessions {
             let mut s = Sess::new(&saved.session_id, &saved.cwd);
@@ -448,6 +451,7 @@ impl Worker {
         SavedState {
             sessions,
             deleted: w.deleted.clone(),
+            terminals: self.terminals().clone(),
         }
     }
 
@@ -624,6 +628,16 @@ impl Worker {
                 me.in_use_tick();
             }
         });
+        // The sessions in the person's terminals that no conversation has.
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(2));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                me.terminals_tick().await;
+            }
+        });
         // The background shells' and monitors' files (H26).
         let me = self.clone();
         tokio::spawn(async move {
@@ -721,6 +735,7 @@ impl Worker {
             version_said: Mutex::new(None),
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
+            terminals: Mutex::default(),
             bg_base: now_ms(),
             #[cfg(test)]
             calls: Mutex::new(None),
@@ -1078,6 +1093,58 @@ fn register(worker: &Arc<Worker>) {
     register_background(worker);
     register_permissions(worker);
     register_accounts(worker);
+    register_terminals(worker);
+}
+
+/// `claude-code::terminals::*` (`terminals.rs`): the sessions in the person's
+/// terminals that no conversation has, for the ADE to ask about.
+fn register_terminals(worker: &Arc<Worker>) {
+    let iii = &worker.iii;
+    let w = worker.clone();
+    iii.register_function(
+        surface::TERMINALS_LIST_ID,
+        typed(
+            RegisterFunction::new_async(move |_: Value| {
+                let w = w.clone();
+                async move {
+                    w.wait_resumed().await;
+                    w.terminals_tell()
+                        .await
+                        .map_err(|e| Error::Handler(format!("{e:#}")))
+                }
+            }),
+            surface::TERMINALS_LIST_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::TERMINALS_SET_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::TerminalsSetRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a set request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.terminals_set(request)
+                        .await
+                        .map_err(|e| Error::Handler(format!("{e:#}")))
+                }
+            }),
+            surface::TERMINALS_SET_ID,
+        )
+        .metadata(internal()),
+    );
+    iii.register_function(
+        surface::TERMINALS_ON_CHANGED_ID,
+        typed(
+            RegisterFunction::new(|event: Value| Ok::<Value, Error>(event)),
+            surface::TERMINALS_ON_CHANGED_ID,
+        )
+        .private()
+        .metadata(internal()),
+    );
 }
 
 /// `claude-code::accounts::*` (harness-hub D393, D394): what the harness's
