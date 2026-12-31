@@ -266,6 +266,7 @@ async fn a_call_that_names_a_server_that_is_off_is_refused() {
     let nothing_off = policy_off(&deps, ToolsOff::default()).await;
     let step = |id: &str| json!({ "function": id, "payload": {} });
     let batch = |steps: Value| json!({ "calls": steps });
+    let line = |line: &str| json!({ "command": "bash", "args": ["-lc", line] });
     let linear = "mcp::linear::whoami";
     let refused = [
         (linear, json!({})),
@@ -291,6 +292,14 @@ async fn a_call_that_names_a_server_that_is_off_is_refused() {
         (
             "shell::exec",
             json!({ "command": "iii call mcp::linear::whoami" }),
+        ),
+        (
+            "shell::exec",
+            line("cd /tmp && iii call mcp::linear::whoami"),
+        ),
+        (
+            "shell::exec_bg",
+            line("iii call state::get; iii trigger mcp::linear::whoami | head"),
         ),
     ];
     for (id, payload) in refused {
@@ -329,6 +338,11 @@ async fn a_call_that_names_a_server_that_is_off_is_refused() {
     let runs = [
         ("fp::batch", batch(json!([step("mcp::github::whoami")]))),
         ("fp::batch", batch(json!([{}]))),
+        (
+            "shell::exec",
+            line("cd /tmp && iii call mcp::github::whoami"),
+        ),
+        ("shell::exec", line("grep -rn mcp::linear::whoami . | head")),
         ("fp::batch", json!({})),
         // A server of this name on another engine is another one.
         (

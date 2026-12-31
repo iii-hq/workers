@@ -198,8 +198,7 @@ fn find_at_depth<T>(
     if !matches!(machine, Some("" | "engine::")) {
         return Ok(None);
     }
-    for inner in inside(call) {
-        let Inside::Call(inner) = inner else { continue };
+    for inner in made(call) {
         if inner.elsewhere {
             continue;
         }
@@ -219,10 +218,10 @@ fn find_at_depth<T>(
     Ok(None)
 }
 
-/// [`persons_own`], of `call` and of what [`inside`] and [`among`] read of it,
-/// and what no agent calls among that. What can't be read is for the policy
-/// ([`judged`]), or for approval-gate. `in_folder`: the call carries the
-/// conversation's folder, without which none writes files.
+/// [`persons_own`], of `call` and of the calls it [`made`], and what no agent
+/// calls among those. What can't be read is for the policy ([`judged`]), or for
+/// approval-gate. `in_folder`: the call carries the conversation's folder,
+/// without which none writes files.
 pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Option<String> {
     let function_id = call.function_id;
     if let Some(reason) = persons_own(function_id, call.payload) {
@@ -235,11 +234,7 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
         ));
     }
     let in_folder = in_folder && matches!(bare(function_id), "fp::pipe" | "fp::batch");
-    let made = inside(call).into_iter().flat_map(|inner| match inner {
-        Inside::Call(inner) => vec![inner],
-        Inside::Unread(_) | Inside::Refused(_) => among(call),
-    });
-    made.into_iter().find_map(|inner| {
+    made(call).into_iter().find_map(|inner| {
         if depth == DEEPEST {
             return Some(TOO_DEEP.into());
         }
@@ -382,6 +377,15 @@ fn inside(call: Called) -> Vec<Inside> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The calls `call` makes, as far as they can be read: [`inside`] and [`among`].
+fn made(call: Called) -> Vec<Inner> {
+    let read = |inner| match inner {
+        Inside::Call(inner) => vec![inner],
+        Inside::Unread(_) | Inside::Refused(_) => among(call),
+    };
+    inside(call).into_iter().flat_map(read).collect()
 }
 
 /// The calls of a shell command that is not plainly one, as far as they can be
