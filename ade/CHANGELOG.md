@@ -187,6 +187,10 @@
 - **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **A new side chat keeps what you typed in it.** Leaving one in which nothing was sent yet deletes
+  it, and text or files in its message box went with it. Now one with something in the box stays in
+  the list, with its draft and, until a reload, the quote that the text is about. With a harness that has this change
+  too, the draft also outlives the two hours after which an unused side chat goes.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness

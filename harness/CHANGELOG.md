@@ -129,6 +129,9 @@
   project's file checked and a clean answer, and the agent delivered a file that
   starts nothing. A call that names another file is refused
   (`compose_validate_file_not_read`) and says the file was not read.
+- **`harness::side-chat::close` keeps a side chat with a draft in it.** It looked
+  only for messages, so words or files written in a new side chat and not sent yet
+  went with it.
 - **A read that fails while the harness starts no longer costs a session its
   observers.** The startup sweep gave up on it, and nothing observed those
   bindings again: a parent then heard of its sub-agent's end only at the

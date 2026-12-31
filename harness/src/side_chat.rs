@@ -65,7 +65,7 @@ pub const OPEN_DESC: &str = "Internal control-plane: open a side chat of a conve
 
 pub const CLOSE_ID: &str = "harness::side-chat::close";
 pub const CLOSE_DESC: &str = "Internal control-plane: close a side chat. One in which nothing was sent is deleted \
-     (`deleted: true`); one with messages is kept (`deleted: false`).";
+     (`deleted: true`); one with messages or an unsent draft is kept (`deleted: false`).";
 
 pub const KEEP_ID: &str = "harness::side-chat::keep";
 pub const KEEP_DESC: &str = "Internal control-plane: make a side chat an ordinary conversation, in its conversation's \
@@ -1371,7 +1371,9 @@ pub async fn close(
 ) -> Result<SideChatCloseResponse, HarnessError> {
     let session = deps.session().await;
     let (summary, _) = side_chat(&session, &req.session_id).await?;
-    if sent_in(&session, &summary).await? {
+    // Written and not sent is not empty either, wherever it was written: who asks may
+    // not have seen it.
+    if sent_in(&session, &summary).await? || session.holds_draft(&req.session_id).await? {
         return Ok(SideChatCloseResponse {
             deleted: false,
             operation_id: None,
