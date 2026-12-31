@@ -11,6 +11,14 @@ const holds = (text: string, part: string) =>
 export function joinTexts(before: string, here: string, there: string): string {
   // Emptied there, or never known there: no telling, so it stays.
   if (!there.trim()) return here
+  // Sent or deleted here: only what they wrote around it is left.
+  const mine = before.trim()
+  if (!here.trim() && mine && holds(there, before)) {
+    const all = there.trim()
+    return all.startsWith(mine)
+      ? all.slice(mine.length).trim()
+      : all.slice(0, -mine.length).trim()
+  }
   if (here === before || holds(there, here)) return there
   if (there === before || holds(here, there)) return here
   // Only the end typed here is new.

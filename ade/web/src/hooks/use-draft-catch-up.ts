@@ -45,6 +45,7 @@ export function useDraftCatchUp({
   draftAttachmentsRef,
   loadedDraftFilesRef,
   draftPlacesRef: places,
+  writtenHereRef,
   lastSavedDraftRef,
   isSaving,
   setConversations,
@@ -67,6 +68,8 @@ export function useDraftCatchUp({
   /** The places of the files in each session's draft when it was last read: the
    *  composer's own chips don't tell, and it stays when a chat is closed. */
   draftPlacesRef: RefObject<Map<string, string>>
+  /** The chats a person wrote in here. */
+  writtenHereRef: RefObject<Set<string>>
   lastSavedDraftRef: RefObject<Map<string, SavedDraft>>
   /** Something in the composer hasn't reached the session yet. */
   isSaving: (id: string) => boolean
@@ -157,11 +160,13 @@ export function useDraftCatchUp({
         wrote || text !== there.text || ids.join() !== there.files.join()
       // A save from here may have gone over theirs: only the next one tells.
       if (more) lastSavedDraftRef.current.delete(id)
-      else
+      else {
+        writtenHereRef.current.delete(id)
         lastSavedDraftRef.current.set(id, {
           text: there.text,
           attachmentIds: [...there.files],
         })
+      }
       caughtUp(id, more)
       setConversations((list) =>
         list.map((c) =>
@@ -183,6 +188,7 @@ export function useDraftCatchUp({
       draftTextsRef,
       lastSavedDraftRef,
       places,
+      writtenHereRef,
       setConversations,
       revision,
       caughtUp,

@@ -1150,15 +1150,16 @@ describe('unsent text in a started chat', () => {
     ...(draft ? { draft } : {}),
   })
   /** Another browser sends `text` in the chat; its draft is saved empty. */
-  const sentElsewhere = async (text: string, after = session()) => {
+  const sentElsewhere = async (text: string | string[], after = session()) => {
     vi.mocked(getSession).mockResolvedValue(after)
     vi.mocked(fetchTranscriptTail).mockResolvedValue({
-      items: [
-        {
-          entry_id: 'e_9',
-          message: { role: 'user', content: [{ type: 'text', text }] },
-        } as unknown as TranscriptItem,
-      ],
+      items: [text].flat().map(
+        (text, i) =>
+          ({
+            entry_id: `e_${i + 9}`,
+            message: { role: 'user', content: [{ type: 'text', text }] },
+          }) as unknown as TranscriptItem,
+      ),
       hasMore: false,
     })
     await act(async () => {
@@ -1184,15 +1185,116 @@ describe('unsent text in a started chat', () => {
     expect(setSessionDraft).not.toHaveBeenCalled()
   })
 
-  it('stays, and is saved again, when another browser sent something else', async () => {
+  it.each([
+    ['replaced there before the send', 'and by twelve'],
+    ['deleted there, or sent and not written down yet', 'an older message'],
+  ])(
+    'goes, and is never saved back, when it was only read here: %s',
+    async (_how, newest) => {
+      vi.mocked(listSessions).mockResolvedValue([session('and by two')])
+      vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+      await boot()
+      expect(api.getDraftText('s_1')).toBe('and by two')
+      await sentElsewhere(newest)
+      await wait(600)
+      expect(api.getDraftText('s_1')).toBeUndefined()
+      expect(setSessionDraft).not.toHaveBeenCalled()
+    },
+  )
+
+  /** Something else about the chat changes, and it is read again. */
+  const recordChanges = (now: SessionMeta) => {
+    vi.mocked(getSession).mockResolvedValue(now)
+    return act(async () => {
+      vi.mocked(subscribeSessionDirectory)
+        .mock.calls.at(-1)?.[1]
+        .onMetaUpdated?.({
+          session_id: 's_1',
+          title: 'Renamed',
+          description: '',
+          timestamp: Date.now(),
+        } as never)
+      await vi.advanceTimersByTimeAsync(400)
+    })
+  }
+  /** Written here and saved. */
+  const write = async (text: string) => {
+    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+    await act(async () => api.setDraftText('s_1', text))
+    await wait(600)
+    vi.mocked(setSessionDraft).mockClear()
+  }
+
+  it('stays where it was written, and is not saved again, until its message is there', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    await boot()
+    await write('and by three')
+    await sentElsewhere('an older message')
+    await wait(600)
+    expect(api.getDraftText('s_1')).toBe('and by three')
+    await sentElsewhere('and by three, please')
+    await wait(600)
+    expect(api.getDraftText('s_1')).toBeUndefined()
+    expect(setSessionDraft).not.toHaveBeenCalled()
+  })
+
+  it('counts as only read again once what was written here was sent from here', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    await boot()
+    await write('one')
+    await write('')
+    await recordChanges(session('two'))
+    expect(api.getDraftText('s_1')).toBe('two')
+    await recordChanges(session())
+    await wait(600)
+    expect(api.getDraftText('s_1')).toBeUndefined()
+    expect(setSessionDraft).not.toHaveBeenCalled()
+  })
+
+  it('counts as only read once the open chat showed what another browser made of it', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    await boot()
+    await write('one')
+    vi.mocked(getSession).mockResolvedValue(session('one two'))
+    let close = () => {}
+    await act(async () => {
+      close = api.watchConversation('s_1')
+    })
+    expect(api.getDraftText('s_1')).toBe('one two')
+    await act(async () => close())
+    await sentElsewhere('three')
+    await wait(600)
+    expect(api.getDraftText('s_1')).toBeUndefined()
+    expect(setSessionDraft).not.toHaveBeenCalled()
+  })
+
+  it('stays where it was written also when the chat is renamed in between', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    await boot()
+    await write('and by three')
+    await recordChanges(session('and by three'))
+    await sentElsewhere('something else')
+    expect(api.getDraftText('s_1')).toBe('and by three')
+    expect(setSessionDraft).not.toHaveBeenCalled()
+  })
+
+  it('goes when it was sent, whatever was sent after it', async () => {
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    await boot()
+    await write('and by three')
+    await sentElsewhere(['and by three', 'and by four'])
+    expect(api.getDraftText('s_1')).toBeUndefined()
+  })
+
+  it('is not saved by a composer that was only filled with it', async () => {
     vi.mocked(listSessions).mockResolvedValue([session('and by two')])
     vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
     await boot()
-    // That one was open since before this draft, and emptied it with its own.
-    await sentElsewhere('and by twelve')
+    await act(async () => api.setDraftText('s_1', 'and by two'))
     await wait(600)
-    expect(api.getDraftText('s_1')).toBe('and by two')
-    expect(setSessionDraft).toHaveBeenCalledWith('s_1', 'and by two', [])
+    expect(setSessionDraft).not.toHaveBeenCalled()
+    await sentElsewhere('and by two')
+    expect(api.getDraftText('s_1')).toBeUndefined()
   })
 
   const parked = (id: string) => ({
@@ -1216,28 +1318,30 @@ describe('unsent text in a started chat', () => {
   it.each([
     ['words and a file', 'my draft'],
     ['a lone file', ''],
-  ])('is saved again in the open chat too: %s', async (_what, text) => {
-    vi.mocked(listSessions).mockResolvedValue([session()])
-    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
-    await boot()
-    let close = () => {}
-    await act(async () => {
-      close = api.watchConversation('s_1')
-    })
-    await act(async () => {
-      if (text) api.setDraftText('s_1', text)
-      api.setDraftAttachments('s_1', [chip('pears')])
-    })
-    await wait(600)
-    vi.mocked(setSessionDraft).mockClear()
-    await sentElsewhere('plums')
-    await wait(600)
-    const now = [text || null, ['pears']]
-    expect(setSessionDraft).toHaveBeenCalledExactlyOnceWith('s_1', ...now)
-    expect(api.getDraftText('s_1') ?? '').toBe(text)
-    expect(fileIds()).toEqual(['pears'])
-    await act(async () => close())
-  })
+  ])(
+    'stays in the open chat it was written in, and is not saved again: %s',
+    async (_what, text) => {
+      vi.mocked(listSessions).mockResolvedValue([session()])
+      vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+      await boot()
+      let close = () => {}
+      await act(async () => {
+        close = api.watchConversation('s_1')
+      })
+      await act(async () => {
+        if (text) api.setDraftText('s_1', text)
+        api.setDraftAttachments('s_1', [chip('pears')])
+      })
+      await wait(600)
+      vi.mocked(setSessionDraft).mockClear()
+      await sentElsewhere('plums')
+      await wait(600)
+      expect(setSessionDraft).not.toHaveBeenCalled()
+      expect(api.getDraftText('s_1') ?? '').toBe(text)
+      expect(fileIds()).toEqual(['pears'])
+      await act(async () => close())
+    },
+  )
 
   it('stays in an open composer when that very draft was sent, and is not saved again', async () => {
     vi.mocked(listSessions).mockResolvedValue([session('and by two')])

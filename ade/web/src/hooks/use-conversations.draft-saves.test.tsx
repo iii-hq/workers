@@ -161,6 +161,39 @@ it('is empty after a message whose draft was saved although the call failed', as
   expect(api.getDraftText(ID)).toBeUndefined()
 })
 
+it('does not take an older draft of its own for the newest one', async () => {
+  await boot()
+  // The answer is lost, not the save: the session is read again soon.
+  vi.mocked(setSessionDraft).mockImplementationOnce(async (_id, text) => {
+    land(text)
+    throw new Error('timed out')
+  })
+  await write('one')
+  let answerSave = () => {}
+  vi.mocked(setSessionDraft).mockImplementationOnce(
+    (_id, text) =>
+      new Promise((resolve) => {
+        answerSave = () => resolve(land(text))
+      }),
+  )
+  await write('one two')
+  // That read leaves before the second save lands, and answers after it.
+  const older = { ...meta }
+  let answerRead = () => {}
+  vi.mocked(getSession).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answerRead = () => resolve(older)
+      }),
+  )
+  await act(async () => vi.advanceTimersByTimeAsync(2_000))
+  await act(async () => answerSave())
+  await act(async () => answerRead())
+  await later()
+  expect(api.getDraftText(ID)).toBe('one two')
+  expect(meta.draft).toBe('one two')
+})
+
 it('saves the same words once', async () => {
   await boot()
   await write('hello')
