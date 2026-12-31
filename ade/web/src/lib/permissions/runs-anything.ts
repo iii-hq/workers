@@ -17,7 +17,8 @@ const AGENTS = [
  * Functions that do whatever their arguments say, and those that write what
  * other functions act on. No lasting answer covers one, even if its worker
  * says that it needs nobody. A second lock, so it need not be complete: a
- * function whose worker says nothing gets no such answer either.
+ * function whose worker says nothing gets no such answer either. The test beside
+ * it finds a new one by its arguments, where its worker keeps schemas.
  */
 export const RUNS_ANYTHING: readonly string[] = [
   // Code and commands.
@@ -93,6 +94,8 @@ export const RUNS_ANYTHING: readonly string[] = [
   'directory::skills::update',
   'harness::chat-settings::set',
   'session::append',
+  'session::append-many',
+  'session::store::*',
   'harness::spawn',
   'harness::send',
   'hermes::send',
@@ -100,6 +103,7 @@ export const RUNS_ANYTHING: readonly string[] = [
   'pi::follow_up',
   'pi::task',
   'claude::task',
+  'claude-code::harness::*',
   'devin::session::create',
   'devin::session::message',
   'iii-cloud::agent::send',
@@ -113,6 +117,7 @@ export const RUNS_ANYTHING: readonly string[] = [
   'state::claim-namespace',
   'configuration::*',
   'approval::*',
+  'harness::limits::always',
 ]
 
 export function runsAnything(functionId: string): boolean {

@@ -3,7 +3,6 @@ import type { JsonValue } from '@/pages/Configuration/tabs/WorkersTab/api'
 import {
   type LastingAnswer,
   loadMarkOffer,
-  type MarkChange,
   type MarkEffect,
   type MarkedCall,
   markFunction,
@@ -519,26 +518,43 @@ describe('undo', () => {
     expect(engine.stored).toEqual(before)
   })
 
-  it('says when it lets agents write configuration again', async () => {
-    const bare: Entry = { rules: ['!approval::*'] }
-    const answered = async () =>
-      markFunction(LIST, 'always_ask', await effect(LIST, 'always_ask'))
-    store(bare)
-    const first = await answered()
-    expect(first.settings).toBe('closed')
-    // Another list got an entry since: that one still keeps agents out.
-    store({ ...(engine.stored as Entry), never: ['db::drop'] })
-    expect((await undoMark(first.change as MarkChange)).settings).toBe(
-      undefined,
-    )
-
-    store(bare)
-    const again = await answered()
-    expect((await undoMark(again.change as MarkChange)).settings).toBe('open')
-
-    store({ ...bare, never: ['db::drop'] })
-    expect((await answered()).settings).toBe(undefined)
+  it('that lets agents write configuration again waits for a yes to that', async () => {
+    store({ rules: ['!approval::*'] })
+    const change = await made(LIST, 'always_ask')
+    const stored = engine.stored
+    expect(await undoMark(change)).toMatchObject({ opens: true, made: false })
+    expect(engine.stored).toEqual(stored)
+    const undone = await undoMark(change, true)
+    expect(undone).toMatchObject({ notSaved: null, made: true })
+    expect(undone.opens).toBeUndefined()
+    expect(engine.stored).toEqual({ rules: ['!approval::*'] })
   })
+
+  it('goes by the lists as they are stored then', async () => {
+    // Empty when the answer was given, and not any more.
+    store({ rules: ['!approval::*'] })
+    const first = await made(LIST, 'always_ask')
+    store({ ...(engine.stored as Entry), never: ['db::drop'] })
+    expect(await undoMark(first)).toMatchObject({ notSaved: null, made: true })
+
+    // The other way round.
+    store({ rules: ['!approval::*'], never: ['db::drop'] })
+    const second = await made(LIST, 'always_ask')
+    const { never: _, ...rest } = engine.stored as Entry
+    store(rest)
+    expect(await undoMark(second)).toMatchObject({ opens: true })
+    expect(engine.stored).toEqual(rest)
+  })
+
+  it.each(['never', 'always_judge', 'needs_no_human'])(
+    'goes at once while %s has an entry',
+    async (list) => {
+      store({ rules: ['!approval::*'], [list]: ['db::drop'] })
+      const undone = await undoMark(await made(LIST, 'always_ask'))
+      expect(undone).toMatchObject({ notSaved: null, made: true })
+      expect(undone.opens).toBeUndefined()
+    },
+  )
 
   it('makes a function ask again that was on "always ask" before', async () => {
     const before = { ...ENTRY, always_ask: ['laptop/mail::list'] }

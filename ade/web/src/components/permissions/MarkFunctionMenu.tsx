@@ -102,6 +102,9 @@ export function MarkFunctionMenu({
   const [asking, setAsking] = useState(false)
   /** Kept while its dialog closes. */
   const [question, setQuestion] = useState<Question | null>(null)
+  /** An undo that waits for a yes, kept while its dialog closes. */
+  const [opening, setOpening] = useState<MarkChange | null>(null)
+  const [askingUndo, setAskingUndo] = useState(false)
   const { functionId, namespace } = call
   const saving = outcome?.state === 'saving'
 
@@ -141,9 +144,17 @@ export function MarkFunctionMenu({
     if (typeof now !== 'string') ask(answer, now, true)
   }
 
-  const undo = async (change: MarkChange) => {
+  const undo = async (change: MarkChange, mayOpen = false) => {
+    const before = outcome
     setOutcome({ state: 'saving' })
-    const result = await gate.undo(change).catch(failed)
+    const result = await gate.undo(change, mayOpen).catch(failed)
+    if (result.opens) {
+      // Nothing was written: the answer stands until the person says yes.
+      setOutcome(before)
+      setOpening(change)
+      setAskingUndo(true)
+      return
+    }
     setOutcome({ state: 'undone', result, change })
   }
 
@@ -181,6 +192,17 @@ export function MarkFunctionMenu({
           onOpenChange={setAsking}
           {...questionText(question, functionId, namespace)}
           onConfirm={() => void save(question.answer, question.effect)}
+        />
+      ) : null}
+      {opening ? (
+        <ConfirmDialog
+          open={askingUndo}
+          onOpenChange={setAskingUndo}
+          title="Undo, and let agents change settings?"
+          description={`It's the last entry on the lists that keep agents out of the settings. Without it, agents can call ${WRITES} again.`}
+          confirmLabel="Undo"
+          tone="danger"
+          onConfirm={() => void undo(opening, true)}
         />
       ) : null}
     </div>
@@ -289,15 +311,12 @@ function Answers({
 }
 
 function outcomeText(outcome: Exclude<Outcome, { state: 'saving' }>): string {
-  const { notSaved, known, made, settings } = outcome.result
+  const { notSaved, known, made } = outcome.result
   const undone = outcome.state === 'undone'
   if (notSaved && !known)
     return `Not known to be ${undone ? 'undone' : 'saved'}: ${notSaved}`
   if (notSaved) return `${undone ? 'Not undone' : 'Not saved'}: ${notSaved}`
-  if (undone)
-    return settings === 'open'
-      ? `Undone. Agents can call ${WRITES} again.`
-      : 'Undone.'
+  if (undone) return 'Undone.'
   return made
     ? ANSWERS[outcome.answer].saved
     : 'Nothing to change: it was set that way already.'
@@ -317,7 +336,7 @@ function OutcomeLine({
         Saving
       </p>
     )
-  const { notSaved, notice, change, settings } = outcome.result
+  const { notSaved, notice, change } = outcome.result
   const undoable =
     outcome.state === 'undone' ? (notSaved ? outcome.change : null) : change
   return (
@@ -330,11 +349,6 @@ function OutcomeLine({
           {outcomeText(outcome)}
         </p>
         {notice ? <p className="text-destructive">{notice}</p> : null}
-        {undoable && settings === 'closed' ? (
-          <p className="text-muted-foreground">
-            Undo also lets agents call {WRITES} again.
-          </p>
-        ) : null}
       </div>
       {undoable ? (
         <Button

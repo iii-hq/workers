@@ -65,9 +65,9 @@ export type MarkResult = Pick<SaveResult, 'notSaved' | 'known' | 'notice'> & {
   change: MarkChange | null
   /** It is stored since this answer, and wasn't before. */
   made: boolean
-  /** Whether agents may write configuration, where this answer or its undo
-   *  changed that. */
-  settings?: 'closed' | 'open'
+  /** Not undone: it would take the last entry off the lists, and agents could
+   *  then write configuration. It goes on once the person says yes to that. */
+  opens?: true
 }
 
 const CHANGED = 'This changed meanwhile.'
@@ -286,15 +286,12 @@ export async function markFunction(
   const { stored, notSaved, known, notice, base } =
     await updateApprovalGateEntry(make, { refuse })
   const change = !notSaved && base ? difference(base, make(base)) : null
-  const closed =
-    change && base && effectOf(base, make(base)).configurationDenied
   return {
     notSaved,
     known,
     notice,
     changed: changed && notSaved === CHANGED,
     made: change !== null,
-    ...(closed ? { settings: 'closed' } : {}),
     // An undo that could only refuse is none.
     change: change && stored && holds(stored, change.after) ? change : null,
   }
@@ -316,29 +313,33 @@ function difference(from: GateEntry, to: GateEntry): MarkChange | null {
 }
 
 /** Put back exactly what an answer changed, a rule at its old place too. If
- *  one of those fields was changed since, nothing is. */
-export async function undoMark({
-  before,
-  after,
-}: MarkChange): Promise<MarkResult> {
+ *  one of those fields was changed since, nothing is. `mayOpen`: the person
+ *  knows that agents can write configuration afterwards; without it an undo
+ *  that empties the lists, as they are stored now, is not made. */
+export async function undoMark(
+  { before, after }: MarkChange,
+  mayOpen = false,
+): Promise<MarkResult> {
+  const undone = (entry: GateEntry): GateEntry => {
+    if (holds(entry, before)) return entry
+    const next = { ...entry }
+    for (const field of Object.keys(before)) {
+      if (before[field] === null) delete next[field]
+      else next[field] = before[field]
+    }
+    return next
+  }
   let opens = false
   const { notSaved, known, notice } = await updateApprovalGateEntry(
-    (entry) => {
-      opens = false
-      if (holds(entry, before)) return entry
-      const next = { ...entry }
-      for (const field of Object.keys(before)) {
-        if (before[field] === null) delete next[field]
-        else next[field] = before[field]
-      }
-      opens = hasFloor(entry) && !hasFloor(next)
-      return next
-    },
+    undone,
     {
-      refuse: (entry) =>
-        holds(entry, after) || holds(entry, before)
-          ? null
-          : "These settings were changed since, so nothing is put back. Look under rules and always_ask in the approval gate's configuration.",
+      refuse: (entry) => {
+        opens = false
+        if (!holds(entry, after) && !holds(entry, before))
+          return "These settings were changed since, so nothing is put back. Look under rules and always_ask in the approval gate's configuration."
+        opens = !mayOpen && hasFloor(entry) && !hasFloor(undone(entry))
+        return opens ? "It's the last entry on your lists." : null
+      },
     },
   )
   return {
@@ -347,7 +348,7 @@ export async function undoMark({
     notice,
     changed: false,
     made: !notSaved,
-    ...(opens && !notSaved ? { settings: 'open' } : {}),
+    ...(opens && notSaved ? { opens } : {}),
     change: null,
   }
 }

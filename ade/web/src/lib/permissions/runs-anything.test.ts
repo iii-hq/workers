@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { RUNS_ANYTHING, runsAnything } from './runs-anything'
@@ -9,6 +9,7 @@ const REPOSITORY = join(import.meta.dirname, '../../../../..')
 const FOLDER: Record<string, string> = {
   approval: 'approval-gate',
   claude: 'claude-code',
+  'claude-code': 'provider-claude-code',
   coder: 'ide',
   directory: 'iii-directory',
   session: 'session-manager',
@@ -50,6 +51,53 @@ describe('functions that run whatever they are given', () => {
     const names = [...(writes ?? '').matchAll(/"(.+)"/g)].map(([, id]) => id)
     expect(names.length).toBeGreaterThan(2)
     expect(names.filter((id) => !runsAnything(id))).toEqual([])
+  })
+
+  // A new function that takes a command, a prompt or another function's name is
+  // red here until somebody puts it on the list, or below with the reason.
+  it('hold every function whose arguments say what to do', () => {
+    const TELLS =
+      /^(command|commands|cmd|code|script|sql|statements?|expression|js|javascript|program|functions?|function_id|prompt|system_prompt|instructions|goal|task|steps|argv|args|arguments|payload|shell)$/
+    const NOT_ONE: Record<string, string> = {
+      'browser::handoff': 'what the person reads who takes over',
+      'context::assemble': 'puts a prompt together and runs nothing',
+      'context::count-tokens': 'counts',
+      'harness::compact': 'a summary of the chat itself',
+      'harness::limits::check': 'says what the limits say of a command',
+      'iii-cloud::problem::skip': "a problem's code",
+      'router::chat': 'an answer of a model, which calls nothing by itself',
+      'router::complete': 'the same',
+      'router::count_tokens': 'counts',
+      'router::draft': 'a short text',
+      'router::talk': 'an answer of a model, spoken',
+      'router::transcribe': 'words from sound',
+    }
+    const telling: string[] = []
+    let functions = 0
+    for (const folder of readdirSync(REPOSITORY)) {
+      const schemas = join(REPOSITORY, folder, 'tests/golden/schemas')
+      if (!existsSync(schemas)) continue
+      for (const file of readdirSync(schemas)) {
+        const { function_id: id, request_schema: request } = JSON.parse(
+          readFileSync(join(schemas, file), 'utf8'),
+        )
+        if (typeof id !== 'string') continue
+        functions += 1
+        // Events, and what only the router calls.
+        if (/::on[-_]/.test(id) || id.startsWith('provider::')) continue
+        if (Object.keys(request?.properties ?? {}).some((k) => TELLS.test(k)))
+          telling.push(id)
+      }
+    }
+    expect(functions).toBeGreaterThan(900)
+    expect(
+      telling.filter((id) => !runsAnything(id) && !(id in NOT_ONE)),
+      'Does it do whatever it is given? Then it belongs in RUNS_ANYTHING.',
+    ).toEqual([])
+    // No reason outlives its function.
+    expect(Object.keys(NOT_ONE).filter((id) => !telling.includes(id))).toEqual(
+      [],
+    )
   })
 
   it.each([

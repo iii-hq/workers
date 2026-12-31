@@ -179,23 +179,35 @@ describe('an answer', () => {
       'Saved. It asks you from the next call on, in every chat except where you approved it always.',
     )
     await click(one('button', 'Undo'))
-    expect(gate.undo).toHaveBeenCalledWith(CHANGE)
+    expect(gate.undo).toHaveBeenCalledWith(CHANGE, false)
     expect(status()).toBe('Undone.')
     expect(one('button', 'Undo')).toBeUndefined()
   })
 
-  it('says before and after what Undo opens for agents', async () => {
-    gate.mark.mockResolvedValue({ ...SAVED, settings: 'closed' })
-    gate.undo.mockResolvedValue({ ...OK, made: true, settings: 'open' })
+  it('says before an undo that agents can then change settings', async () => {
+    gate.undo.mockResolvedValueOnce({ ...OK, notSaved: 'last', opens: true })
     await render({ functionId: 'mail::list' })
     await choose(ALWAYS)
-    expect(status()).toContain(
-      'Undo also lets agents call configuration::set, ensure, register and migrate again.',
-    )
     await click(one('button', 'Undo'))
-    expect(status()).toBe(
-      'Undone. Agents can call configuration::set, ensure, register and migrate again.',
+    expect(gate.undo).toHaveBeenCalledExactlyOnceWith(CHANGE, false)
+    const dialog = document.querySelector('[role="alertdialog"]')
+    expect(dialog?.textContent).toContain(
+      'agents can call configuration::set, ensure, register and migrate again',
     )
+    // Nothing is undone yet, and nothing says so.
+    expect(status()).toContain('Saved.')
+    await confirm('Undo')
+    expect(gate.undo).toHaveBeenLastCalledWith(CHANGE, true)
+    expect(status()).toBe('Undone.')
+  })
+
+  it('undoes at once, without that sentence, where nothing opens', async () => {
+    await render({ functionId: 'mail::list' })
+    await choose(ALWAYS)
+    await click(one('button', 'Undo'))
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(document.body.textContent).not.toContain('configuration::set')
+    expect(status()).toBe('Undone.')
   })
 
   it('that needs nobody any more always asks once more', async () => {
@@ -346,7 +358,7 @@ describe('an answer', () => {
     await click(one('button', 'Undo'))
     expect(alert()).toBe('Not undone: changed since')
     await click(one('button', 'Undo'))
-    expect(gate.undo).toHaveBeenLastCalledWith(CHANGE)
+    expect(gate.undo).toHaveBeenLastCalledWith(CHANGE, false)
     expect(status()).toBe('Undone.')
   })
 })
