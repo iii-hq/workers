@@ -34,6 +34,7 @@ describe('"Open in browser" in a transcript', () => {
     press({ iii })
     expect(iii.call).toHaveBeenCalledWith('browser::sessions::start', {
       url: 'https://pears.example/',
+      by: 'person',
     })
   })
 })
@@ -76,7 +77,10 @@ describe('a request for a tab', () => {
     expect((await shared)?.session_id).toBe('b1')
     expect((await own)?.session_id).toBe('b1')
     expect(call.mock.calls).toEqual([
-      ['browser::sessions::start', { url: PEARS.url, preview: false, conversation_id: 'B' }],
+      [
+        'browser::sessions::start',
+        { url: PEARS.url, preview: false, conversation_id: 'B', by: 'person' },
+      ],
     ])
     // Handed out again later, to a page that comes back, and an older one.
     expect(openRequested(iii, event, PEARS, 'B', false)).toBeNull()
@@ -91,6 +95,7 @@ describe('a request for a tab', () => {
       incognito: true,
       preview: false,
       conversation_id: 'A',
+      by: 'person',
     })
   })
 
