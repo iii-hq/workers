@@ -362,7 +362,7 @@ export function AskCard(props: { of: Asking; room: number; onChange: (next: Aski
             </Card>
           </Show>
         </Row>
-        <Row gap={8} align="center">
+        <Row gap={8} align="center" wrap>
           <Segmented
             testTag="ask-several"
             compact

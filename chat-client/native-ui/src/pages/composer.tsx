@@ -93,6 +93,8 @@ export function Composer(props: {
   const text = () => (props.editing ? edited() : textIn(key))
   /** How wide it is inside, without its edge and the room beside that. */
   const room = () => props.column - 2 * props.side - 22
+  /** Five of them between the first button and the last, which the smallest phones have less room for. */
+  const tool = () => Math.min(TOOL, Math.floor((room() - 2 * BOX) / 5))
   let told = 0
   drafts.place(key, props.conversation.id, props.thread)
   // Of what was passed on only the note is one's own.
@@ -617,7 +619,7 @@ export function Composer(props: {
                   testTag="format"
                   icon="case-sensitive"
                   label="Formatting"
-                  size={TOOL}
+                  size={tool()}
                   active={formatting()}
                   onPress={() => setFormatting((on) => !on)}
                 />
@@ -625,16 +627,16 @@ export function Composer(props: {
                   testTag="add-emoji"
                   icon="heart"
                   label="Emoji"
-                  size={TOOL}
+                  size={tool()}
                   onPress={() => setSheet('emoji')}
                 />
-                <IconButton testTag="mention" icon="at-sign" label="Mention somebody" size={TOOL} onPress={mention} />
+                <IconButton testTag="mention" icon="at-sign" label="Mention somebody" size={tool()} onPress={mention} />
                 <Show when={!props.editing && status()?.can.voice}>
                   <IconButton
                     testTag="speak"
                     icon="mic"
                     label="Record a voice message"
-                    size={TOOL}
+                    size={tool()}
                     onPress={() => void recorder.begin()}
                   />
                 </Show>
@@ -653,7 +655,7 @@ export function Composer(props: {
                     testTag="wait"
                     icon="chevron-up"
                     label="Send later"
-                    size={TOOL}
+                    size={tool()}
                     enabled={mayWait()}
                     onPress={() => setSheet('later')}
                   />
