@@ -3498,9 +3498,10 @@ impl Sessions {
         }
         let origin_gate_enabled = origin_gate_configured(&cfg);
 
-        let (browser, mut handler) = Browser::connect(cdp_url.clone())
-            .await
-            .map_err(|e| format!("failed to connect to '{cdp_url}': {e}"))?;
+        let (browser, mut handler) =
+            Browser::connect_with_config(cdp_url.clone(), checking_certificates())
+                .await
+                .map_err(|e| format!("failed to connect to '{cdp_url}': {e}"))?;
         let handler_task = tokio::spawn(async move {
             while let Some(event) = handler.next().await {
                 if let Err(e) = event {
@@ -3677,9 +3678,10 @@ impl Sessions {
     /// throwaway CDP connection, lists, and drops it without touching any
     /// tab. Used by `browser::tabs::list`.
     pub async fn remote_tabs(&self, cdp_url: &str) -> Result<Vec<TabInfo>, String> {
-        let (browser, mut handler) = Browser::connect(cdp_url.to_string())
-            .await
-            .map_err(|e| format!("failed to connect to '{cdp_url}': {e}"))?;
+        let (browser, mut handler) =
+            Browser::connect_with_config(cdp_url.to_string(), checking_certificates())
+                .await
+                .map_err(|e| format!("failed to connect to '{cdp_url}': {e}"))?;
         let pump = tokio::spawn(async move { while handler.next().await.is_some() {} });
         let pages = discovered_pages(&browser).await?;
         let mut tabs = Vec::new();
@@ -5536,7 +5538,7 @@ async fn launch_server(
                 height: cfg.viewport_height,
                 ..Default::default()
             }),
-            ..Default::default()
+            ..checking_certificates()
         };
         match Browser::connect_with_config(endpoint.clone(), handler_config).await {
             Ok((browser, handler)) => {
@@ -5552,6 +5554,14 @@ async fn launch_server(
                 return Err(format!("{name} did not accept CDP on {endpoint}: {e}"));
             }
         }
+    }
+}
+
+/// Left to its default, chromiumoxide has every tab take any certificate.
+fn checking_certificates() -> chromiumoxide::handler::HandlerConfig {
+    chromiumoxide::handler::HandlerConfig {
+        ignore_https_errors: false,
+        ..Default::default()
     }
 }
 
@@ -5612,7 +5622,10 @@ fn build_browser_config(
     provided: Option<&crate::chromium::provider::Launch>,
     user_agent: Option<&str>,
 ) -> Result<BrowserConfig, String> {
-    let mut builder = BrowserConfig::builder();
+    // Certificates are checked, but a dev server on localhost may sign its own.
+    let mut builder = BrowserConfig::builder()
+        .respect_https_errors()
+        .arg("allow-insecure-localhost");
     // A provider that leaves default switches out gets chromiumoxide's
     // defaults without them; otherwise chromiumoxide adds its defaults
     // itself, exactly as without a provider.
@@ -5742,10 +5755,11 @@ fn reap_orphan_chromium(profile: &std::path::Path) -> bool {
 
 /// The `http://` twin of an `https://` url on a local host whose TLS
 /// handshake failed — `https://localhost:3000` against a plain dev server
-/// answers `net::ERR_SSL_PROTOCOL_ERROR`. Public hosts never downgrade.
+/// answers `net::ERR_SSL_PROTOCOL_ERROR`. Public hosts never downgrade. A
+/// refused certificate (`net::ERR_CERT_*`) is no reason to retry: that server
+/// does speak TLS.
 fn http_fallback_url(url: &str, error: &str) -> Option<String> {
     let tls_failure = error.starts_with("net::ERR_SSL_")
-        || error.starts_with("net::ERR_CERT_")
         || matches!(
             error,
             "net::ERR_CONNECTION_CLOSED" | "net::ERR_CONNECTION_RESET" | "net::ERR_EMPTY_RESPONSE"
@@ -7500,6 +7514,29 @@ mod tests {
 }
 
 #[cfg(test)]
+mod certificate_tests {
+    use super::*;
+
+    #[test]
+    fn a_launched_browser_checks_certificates() {
+        let config = build_browser_config(
+            &WorkerConfig::default(),
+            std::path::Path::new("chrome"),
+            false,
+            true,
+            std::path::Path::new("profile"),
+            None,
+            None,
+        )
+        .unwrap();
+        // chromiumoxide shows its settings only through Debug.
+        let config = format!("{config:?}");
+        assert!(config.contains("ignore_https_errors: false"), "{config}");
+        assert!(config.contains("\"allow-insecure-localhost\""), "{config}");
+    }
+}
+
+#[cfg(test)]
 mod fallback_tests {
     use super::http_fallback_url;
 
@@ -7510,13 +7547,13 @@ mod fallback_tests {
             Some("http://localhost:3000/app".to_string())
         );
         assert_eq!(
-            http_fallback_url("https://127.0.0.1/", "net::ERR_CERT_AUTHORITY_INVALID"),
-            Some("http://127.0.0.1/".to_string())
-        );
-        assert_eq!(
             http_fallback_url("https://app.localhost:8443/", "net::ERR_SSL_PROTOCOL_ERROR"),
             Some("http://app.localhost:8443/".to_string())
         );
+        // A refused certificate stays an error, on a local address too.
+        for url in ["https://127.0.0.1/", "https://192.168.1.1/"] {
+            assert!(http_fallback_url(url, "net::ERR_CERT_AUTHORITY_INVALID").is_none());
+        }
         assert!(http_fallback_url("https://example.com/", "net::ERR_SSL_PROTOCOL_ERROR").is_none());
         assert!(
             http_fallback_url("https://localhost:3000/", "net::ERR_NAME_NOT_RESOLVED").is_none()

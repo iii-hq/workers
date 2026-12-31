@@ -648,6 +648,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
+            // The key that ties another harness's agent to its chat.
+            "harness::chat-key::",
             // What a conversation asks the person about, and what the person
             // always allows in it.
             "harness::limits::",
@@ -1161,7 +1163,8 @@ async fn handle(
     // for ITS OWN session. The session scope is force-stamped, so an agent
     // can gate its own completions but never anyone else's.
     if req.function_id == crate::hooks::ON_POST_TURN_FN {
-        return observe_post_turn(deps, req, session_id, policy).await;
+        let functions = caller.and_then(|caller| caller.functions);
+        return observe_post_turn(deps, req, session_id, policy, functions).await;
     }
     reject_forbidden_source(&req.function_id)?;
     // An observer reads the calls of its source that other workers make, and
@@ -1823,12 +1826,14 @@ fn registration_dedup_key(req: &ObserveRequest, once: bool) -> Value {
 /// rule as call bindings: only functions you could call yourself), and the
 /// args' `sessions` scope is FORCE-STAMPED to the calling session —
 /// self-gating only. The harness hosts the hook function; the handle is kept
-/// for owner-checked removal.
+/// for owner-checked removal. What the harness would refuse to call at every
+/// turn's end is refused here, while the agent can still do something else.
 async fn observe_post_turn(
     deps: &Deps,
     req: ObserveRequest,
     session_id: &str,
     policy: &CompiledPolicy,
+    functions: Option<&crate::types::turn::FunctionPolicy>,
 ) -> Result<ObserveResponse, HarnessError> {
     let Some(validator) = req.target.as_ref().map(|t| t.function_id.clone()) else {
         return Err(HarnessError::InvalidRequest(format!(
@@ -1849,6 +1854,25 @@ async fn observe_post_turn(
         validate_post_turn_scope(session_id, args.sessions.take())
             .map_err(HarnessError::InvalidRequest)?,
     );
+    let template = args.payload.clone().unwrap_or_else(|| json!({}));
+    if let Some(reason) = crate::limits::persons_only_without_folder(&validator, &template) {
+        return Err(HarnessError::InvalidRequest(reason));
+    }
+    crate::limits::still_runs(functions, &validator, &template).map_err(|e| {
+        let why = e.trim_end_matches('.');
+        HarnessError::InvalidRequest(format!("{why}. {VALIDATOR_ADVICE}"))
+    })?;
+    let limited = policy.asks();
+    approval_allows(
+        deps,
+        &validator,
+        session_id,
+        &template,
+        limited,
+        VALIDATOR_ADVICE,
+    )
+    .await
+    .map_err(HarnessError::InvalidRequest)?;
     let args = serde_json::to_value(&args)
         .map_err(|e| HarnessError::InvalidRequest(format!("hook args serialize: {e}")))?;
     let topology = deps.topology.lock().await;
@@ -1857,7 +1881,7 @@ async fn observe_post_turn(
         &deps.hooks,
         Source::function(crate::hooks::ON_POST_TURN_FN).args(args),
         validator,
-        ObserverOptions::default(),
+        ObserverOptions::default().id(crate::ids::agents_validator_id()),
     );
     let observer_id = deps.hooks.record_owned(session_id, handle.clone());
     drop(topology);
@@ -2019,18 +2043,48 @@ pub(crate) async fn approval_allows_unattended(
     arguments: &Value,
     limited: bool,
 ) -> Result<(), String> {
+    approval_allows(
+        deps,
+        target,
+        session_id,
+        arguments,
+        limited,
+        OBSERVER_ADVICE,
+    )
+    .await
+}
+
+/// What the agent reads when the gate withholds what an observer would call.
+pub(crate) const OBSERVER_ADVICE: &str = "A call an observer delivers runs outside any turn and \
+     cannot ask for approval, so it cannot be bound. Call it yourself on a turn its notification \
+     starts, or have an operator allow it.";
+
+/// The same, of a post-turn validator.
+pub(crate) const VALIDATOR_ADVICE: &str = "The harness calls a validator at the end of each turn, \
+     where nobody can be asked, so it must be a function that is allowed without asking. Use \
+     another validator, check the result yourself before you end the turn, or have an operator \
+     allow it.";
+
+/// [`approval_allows_unattended`], telling the agent `advice` when the gate
+/// withholds the call.
+pub(crate) async fn approval_allows(
+    deps: &Deps,
+    target: &str,
+    session_id: &str,
+    arguments: &Value,
+    limited: bool,
+    advice: &str,
+) -> Result<(), String> {
     match approval_verdict(deps, target, session_id, arguments, limited).await {
         Ok(Verdict::Allow) => Ok(()),
         Ok(Verdict::Withheld { verdict, reason }) => Err(format!(
-            "`{target}` is `{verdict}` for this session: {reason}. A call an observer delivers \
-             runs outside any turn and cannot ask for approval, so it cannot be bound. Call it \
-             yourself on a turn its notification starts, or have an operator allow it."
+            "`{target}` is `{verdict}` for this session: {reason}. {advice}"
         )),
         Err(problem) => {
-            tracing::warn!(target, error = %problem, "approval probe failed; refusing the binding");
+            tracing::warn!(target, error = %problem, "approval probe failed; refusing the call");
             Err(format!(
-                "could not check whether `{target}` needs approval ({problem}); refusing to \
-                 bind a reaction that would run unattended"
+                "could not check whether `{target}` needs approval ({problem}); refusing a call \
+                 that would run unattended"
             ))
         }
     }
@@ -3308,6 +3362,9 @@ pub(crate) mod tests {
         "state::claim-namespace",
         "engine::observers::dispose",
         "harness::child-report",
+        crate::chat_key::REGISTER_ID,
+        crate::chat_key::REVOKE_ID,
+        crate::chat_key::CHECK_ID,
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",
