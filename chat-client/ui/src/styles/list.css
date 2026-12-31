@@ -24,10 +24,6 @@
 [data-iii-ui="chat-client"] .tc-nav__loading > * {
   height: 12px;
 }
-[data-iii-ui="chat-client"] .tc-nav__none {
-  padding: 16px 10px;
-  color: var(--color-ink-faint);
-}
 [data-iii-ui="chat-client"] .tc-nav__foot {
   flex: none;
   padding: 6px 8px;

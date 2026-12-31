@@ -250,12 +250,13 @@ on their way to it, it says so.
   words of your own. What is due stands first. Done on one machine is done on
   all.
 
-A reminder is told once on each machine that is on, also without a connection and
-while your notices are paused: by the ADE where it is open, and by the iii app
-while Team chat is open there. A machine that was off tells it when it is back,
-unless you were done with it elsewhere or it is a day old: then it only stands in
-Later. The team's server knows nothing of it, so it cannot reach you with all your
-machines off.
+A reminder is told once on each machine that is on, also without a connection: by
+the ADE where it is open, and by the iii app while Team chat is open there. While
+your notices are paused, and in your quiet hours, it only counts in Later, and is
+told when they end. A machine that was off tells it when it is back, unless you
+were done with it elsewhere or it is a day old: then it only stands in Later. The
+team's server knows nothing of it, so it cannot reach you with all your machines
+off.
 
 A saved message is not a copy. When it is deleted, or you left its conversation,
 Later says so in its place.
@@ -328,7 +329,7 @@ to hear only some:
 | `reload` | Many changed at once: read the conversation again (`*`: all of them) |
 | `lists` | Conversations, unread counts, people or waiting machines changed |
 | `people` | Who is active, a status, a title or a pause changed: `people` has these people as they are now, and no list has to be read again |
-| `reminded` | A reminder is due: `item` is what it is about, as `saved::list` has it |
+| `reminded` | A reminder is due, and notices are not paused: `item` is what it is about, as `saved::list` has it; `sound` says whether with a sound |
 | `emoji` | The team's own emoji changed |
 | `personal` | What you keep for yourself changed; `keys` says what, and is empty when it is much |
 | `typing` | Somebody is writing |

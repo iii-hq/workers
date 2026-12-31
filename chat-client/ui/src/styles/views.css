@@ -44,11 +44,6 @@
   gap: 2px;
   padding: 4px 6px 0 0;
 }
-[data-iii-ui="chat-client"] .tc-tile--sm {
-  width: 20px;
-  height: 20px;
-  border-radius: var(--radius-md);
-}
 [data-iii-ui="chat-client"] .tc-threads .tc-hit__head .tc-custom {
   vertical-align: -3px;
 }
