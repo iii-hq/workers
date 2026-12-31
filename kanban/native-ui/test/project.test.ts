@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs'
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
+import { AGAIN_BY } from '../src/rest'
 import { across, endsSaid, inView, nowSaid, type SessionProject } from '../src/session'
 import { FakeKanban, type Payload, shown, start, topCard } from './fake'
 
@@ -149,10 +150,40 @@ describe('a touch', () => {
     // Each press goes to the next one, and round again.
     const seen = []
     for (const _ of [1, 2, 3]) {
+      await host.tick(AGAIN_BY)
       await host.press('others')
       seen.push(text('name'))
     }
     expect(seen).toEqual(['Checkout in one page', 'Photos in Storage', 'Mugs'])
+  })
+
+  it('made twice quickly looks at one project, not at the first again', async () => {
+    await pane()
+    await host.press('others')
+    await host.tick(150)
+    await host.press('others')
+    expect([text('name'), text('others')]).toEqual(['Photos in Storage', 'Also Checkout in one page'])
+    await host.tick(AGAIN_BY)
+    await host.press('others')
+    expect(text('name')).toBe('Checkout in one page')
+  })
+
+  it('opens no ticket that has just come under it', async () => {
+    const fake = new FakeKanban()
+    fake.add({ title: 'Receipt by mail', status: 'in_progress', key: 'ACME-15' })
+    host = (await start({ fake, mount: false, now: NOW })).host
+    const inst = await host.mountContext('project', known() as never, { w: 354 })
+    const next = known((p) => {
+      p.ticket = { key: 'ACME-15', title: 'Receipt by mail', stage: 'doing', part: 1, since: NOW }
+    })
+    await host.setKnown(inst, next as never)
+    await host.press('ticket')
+    await host.settle()
+    expect(topCard(host)?.name).not.toBe('ticket')
+    await host.tick(AGAIN_BY)
+    await host.press('ticket')
+    await host.settle()
+    expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key: 'ACME-15' } })
   })
 })
 

@@ -21,6 +21,7 @@ import {
   Widget,
 } from '@iii-dev/native-ui'
 import { openTicket, tell } from '../actions'
+import { justChanged } from '../rest'
 import {
   APART,
   across,
@@ -72,8 +73,15 @@ function ProjectView() {
     return across(Math.max(...piles().map((m) => m.total)), (width() - APART * (n - 1)) / n)
   }
   const nameOf = (m: Pile) => m.name ?? (view().piles.length > 1 ? 'No milestone' : '')
+  // "Also …" says the one before once it was pressed, and the ticket goes on to the next as the conversation does. They
+  // stay buttons meanwhile: a press on what is none opens the board.
+  const rests = justChanged(createMemo(() => `${p().id} ${next().id} ${p().ticket?.key}`))
+  const look = () => {
+    if (!rests()) setChosen({ id: next().id, on: known().project.id })
+  }
   const open = (t: OnTicket) =>
     void tell(async () => {
+      if (rests()) return
       await switchBoard(p().board === 'team' ? 'team' : 'local')
       await openTicket(t.key)
     })
@@ -136,14 +144,7 @@ function ProjectView() {
           )}
         </Show>
         <Show when={rest() >= 0}>
-          <Text
-            testTag="others"
-            role="small"
-            tone="muted"
-            maxLines={1}
-            padding={[0, EDGE, 14, EDGE]}
-            onPress={() => setChosen({ id: next().id, on: known().project.id })}
-          >
+          <Text testTag="others" role="small" tone="muted" maxLines={1} padding={[0, EDGE, 14, EDGE]} onPress={look}>
             {`Also ${next().name}${rest() ? ` and ${rest()} more` : ''}`}
           </Text>
         </Show>
