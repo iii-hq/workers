@@ -66,6 +66,7 @@ import {
   ProviderMoreRow,
   ProviderRow,
 } from './MentionRow'
+import { useClosedSign } from './use-closed-sign'
 import { useFileSearch } from './use-file-search'
 import { $createWorkerMentionNode } from './WorkerMentionNode'
 
@@ -165,19 +166,25 @@ export function MentionsPlugin({
     results: providerResults,
     loading: filesLoading,
   })
+  const openRef = useRef(false)
+  const typedAt = useClosedSign(
+    atTriggerFn,
+    openRef,
+    () => at.trigger?.leadOffset,
+  )
   const triggerFn = useCallback(
     (text: string, editor: LexicalEditor) => {
       const selection = $getSelection()
       const node = $isRangeSelection(selection)
         ? selection.anchor.getNode()
         : null
-      return follow(atTriggerFn(text, editor), {
+      return follow(typedAt(text, editor), {
         block: node?.getKey() ?? '',
         text: node?.getTextContent() ?? text,
         caret: text.length,
       })
     },
-    [follow],
+    [follow, typedAt],
   )
   /* Where the highlight should land after a page is revealed. */
   const revealAtRef = useRef<number | null>(null)
@@ -229,7 +236,6 @@ export function MentionsPlugin({
      `@worker:` menu always claims it: Enter there means "pick", never
      "send the half-typed search". Written only while this menu is open, so
  it never clears another menu's claim. */
-  const openRef = useRef(false)
   useEffect(() => {
     if (menuOpenRef && openRef.current) {
       menuOpenRef.current = options.length > 0 || scoped !== null

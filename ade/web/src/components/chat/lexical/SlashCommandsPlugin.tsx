@@ -35,6 +35,7 @@ import { namesIt } from '@/lib/slash-search'
 import { FlipMenu } from './FlipMenu'
 import { SlashRow } from './MentionRow'
 import { $createSlashCommandNode } from './SlashCommandNode'
+import { useClosedSign } from './use-closed-sign'
 
 class SlashCommandOption extends MenuOption {
   entry: SlashCommand
@@ -199,6 +200,10 @@ export function SlashCommandsPlugin({
  Written only while this menu is open, so a fetch landing late never
  clears another menu's claim. */
   const openRef = useRef(false)
+  const triggerFn = useClosedSign(
+    other ? agentSlashTriggerFn : slashTriggerFn,
+    openRef,
+  )
   const release = () => {
     openRef.current = false
     if (menuOpenRef) menuOpenRef.current = false
@@ -264,7 +269,7 @@ export function SlashCommandsPlugin({
         refresh()
       }}
       onClose={release}
-      triggerFn={other ? agentSlashTriggerFn : slashTriggerFn}
+      triggerFn={triggerFn}
       // NORMAL so the typeahead consumes Enter before the composer's send,
       // which listens at the front of LOW.
       commandPriority={COMMAND_PRIORITY_NORMAL}

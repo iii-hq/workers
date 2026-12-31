@@ -29,6 +29,7 @@ import {
 import { $createFileMentionNode } from './FileMentionNode'
 import { FlipMenu } from './FlipMenu'
 import { FileGlyph, MentionRow, MoreRow } from './MentionRow'
+import { useClosedSign } from './use-closed-sign'
 import { useFileSearch } from './use-file-search'
 
 type FileRowModel =
@@ -105,6 +106,7 @@ export function FileMentionsPlugin({
  Written only while this menu is open, so it never clears another
  menu's claim. */
   const openRef = useRef(false)
+  const triggerFn = useClosedSign(hashTriggerFn, openRef)
   useEffect(() => {
     if (menuOpenRef && openRef.current) {
       menuOpenRef.current = options.length > 0
@@ -153,7 +155,7 @@ export function FileMentionsPlugin({
         if (menuOpenRef) menuOpenRef.current = options.length > 0
       }}
       onClose={release}
-      triggerFn={hashTriggerFn}
+      triggerFn={triggerFn}
       /* Run the typeahead's KEY_ENTER_COMMAND (and arrows/tab/escape) at NORMAL
  so it consumes Enter before the composer's send, which listens at
  the front of LOW. */
