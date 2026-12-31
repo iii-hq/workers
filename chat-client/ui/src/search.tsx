@@ -3,7 +3,7 @@
 import { Button, Input, Popover, PopoverContent, PopoverTrigger, SearchField } from '@iii-dev/console-ui'
 import { useDebounce } from '@iii-dev/console-ui/hooks'
 import { Clock, Hash, Lock, Users, X } from '@iii-workers/icons'
-import { type KeyboardEvent, type ReactNode, useCallback, useId, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Conversation, Filter, Hits as Found, Hit as FoundOne, Person, Sent } from './api'
 import { Avatar, useWhen } from './bits'
 import { Said } from './custom'
@@ -17,16 +17,19 @@ import {
   CHIPS,
   type Chip,
   chipLabel,
+  chipsOf,
   DAYS,
   goTo,
   HAS,
   isOf,
+  joined,
   looked,
   nothing,
   peopleFor,
   placesFor,
   put,
   remembered,
+  settled,
   snippet,
   standing,
   without,
@@ -44,22 +47,26 @@ type Tab = 'messages' | 'files' | 'people'
 export interface Finding {
   /** The search stands in the place of the list, also before something is typed. */
   open: boolean
-  query: string
+  /** The filters that are chips, and are not in the field any more. */
+  set: string
+  /** What is in the field. */
+  typed: string
   tab: Tab
   /** The hit that was opened last. */
   at: string | null
 }
 
-const NOTHING: Finding = { open: false, query: '', tab: 'messages', at: null }
+const NOTHING: Finding = { open: false, set: '', typed: '', tab: 'messages', at: null }
 
-export type Find = Finding & { change: (to: Partial<Finding>) => void; close: () => void }
+/** `query` is all of it. */
+export type Find = Finding & { query: string; change: (to: Partial<Finding>) => void; close: () => void }
 
 /** Kept by the page: on a narrow screen the list is away while one looks at what was found. */
 export function useFind(): Find {
   const [state, setState] = useState(NOTHING)
   const change = useCallback((to: Partial<Finding>) => setState((was) => ({ ...was, ...to })), [])
   const close = useCallback(() => setState(NOTHING), [])
-  return useMemo(() => ({ ...state, change, close }), [state, change, close])
+  return useMemo(() => ({ ...state, query: joined(state.set, state.typed), change, close }), [state, change, close])
 }
 
 /* the last searches, of this browser */
@@ -230,7 +237,7 @@ function Options({ chip, onChoose }: { chip: Chip; onChoose: (filter: string, mo
 
 interface Set {
   find: Find
-  /** The filters in what is typed. */
+  /** The filters that are set, as chips or in what is typed. */
   filters: readonly Filter[]
 }
 
@@ -243,12 +250,12 @@ function FilterChip({
   onChosen,
 }: Set & { chip: Chip; filter?: Filter; onChosen: () => void }) {
   const [open, setOpen] = useState(false)
-  const { query, change } = find
+  const { set, change } = find
   const choose = (text: string, more = false) => {
     // The days of a period: the other end of it stays, and so does what they are chosen in.
     const is = text.slice(0, text.indexOf(':'))
     const same = filters.find((f) => f.is === is) ?? filters.find((f) => f.is === 'on')
-    change({ query: put(query, text, more ? same : filter) })
+    change({ set: put(set, text, more ? same : filter).trim() })
     if (more) return
     setOpen(false)
     onChosen()
@@ -294,7 +301,7 @@ function SetChip({ filter, find, name, children }: { filter: Filter; find: Find;
       <button
         aria-label={`Clear ${name}`}
         className="tc-filter__off"
-        onClick={() => find.change({ query: without(find.query, [filter]) })}
+        onClick={() => find.change({ set: without(find.set, [filter]) })}
         type="button"
       >
         <X size={16} />
@@ -344,14 +351,24 @@ export function Search({ find }: { find: Find }) {
   const asked = useMemo(() => (typed && wanted ? { query: wanted, zone, hour12 } : null), [typed, wanted, zone, hour12])
   const messages = usePages('message::search', asked, hits, 30)
   const known = messages.first?.filters
-  const filters = useMemo(() => (known ? standing(find.query, known) : []), [known, find.query])
+  const { people, conversations } = useScreen()
+  const { set, typed: words, query, change } = find
+  const chips = useMemo(() => chipsOf(set, known ?? []), [set, known])
+  const filters = useMemo(() => {
+    const written = known ? standing(query, known).filter((f) => f.start >= joined(set, '').length) : []
+    return [...chips, ...written]
+  }, [chips, known, query, set])
+  useEffect(() => {
+    const next = settled(set, words, filters, people, conversations)
+    if (next) change(next)
+  }, [set, words, filters, people, conversations, change])
   return (
     <>
-      <Filters filters={filters} find={find} />
+      <Filters filters={chips} find={find} />
       {asked ? (
         <Results asked={asked} filters={filters} find={find} messages={messages} />
       ) : typed ? null : (
-        <LastSearches onChoose={(query) => find.change({ query: `${query} ` })} />
+        <LastSearches onChoose={(query) => change({ set: '', typed: `${query} ` })} />
       )}
     </>
   )
@@ -456,7 +473,7 @@ function Nothing({ find, filters }: Set) {
       <p>{nothing(find.query, filters)}</p>
       {filters.length > 0 ? (
         <Button
-          onClick={() => find.change({ query: without(find.query, filters) })}
+          onClick={() => find.change({ set: '', typed: without(find.query, filters) })}
           size="sm"
           type="button"
           variant="secondary"

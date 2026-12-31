@@ -64,6 +64,7 @@ import { useChat } from './model'
 import { askToNotify, canAskToNotify, dismissNotifyHint, useNotifyState } from './notices'
 import { OwnRow } from './own'
 import { useMenuPress } from './press'
+import { withoutLast } from './query'
 import { type Side, useScreen } from './screen'
 import { type Find, keepSearch, Search as Searching } from './search'
 import { VIEWS, type View } from './views'
@@ -487,7 +488,7 @@ export function Sidebar({
   useDrafts(conversations.map((c) => c.id))
   // Only a machine that is in can take another one out.
   const cameIn = outside ? [] : machines.filter((m) => m.new)
-  const { query, open: finding, change, close } = find
+  const { query, set, typed, open: finding, change, close } = find
   const nav = useRef<HTMLDivElement>(null)
   // Nothing is typed, and the person goes on elsewhere: the list is back.
   const idle = finding && query.trim() === ''
@@ -504,6 +505,13 @@ export function Sidebar({
       document.removeEventListener('focusin', leave)
     }
   }, [idle, close])
+  /** Back to the list, and to the field one writes in. */
+  const leaveSearch = () => {
+    close()
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    if (!matchMedia('(pointer: fine)').matches) return
+    nav.current?.closest('.tc-page')?.querySelector<HTMLElement>('.tc-talk textarea')?.focus()
+  }
   const [renaming, setRenaming] = useState<ListPart | null>(null)
   const { on, dialogs } = useConversationMenu()
   const { confirm, dialog } = useConfirm()
@@ -538,6 +546,11 @@ export function Sidebar({
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     // The menus, and what a chip of the search opens, are drawn elsewhere and have keys of their own.
     if (e.defaultPrevented || !e.currentTarget.contains(e.target as Node)) return
+    if (e.key === 'Escape' && finding) {
+      e.stopPropagation()
+      leaveSearch()
+      return
+    }
     const inSearch = (e.target as Element).closest('[data-chat-search], .tc-nav__search') !== null
     if (e.altKey || e.metaKey || e.ctrlKey || (e.key === 'Enter' && !inSearch)) return
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return
@@ -652,19 +665,21 @@ export function Sidebar({
           <SearchField
             aria-label="Search messages, channels and people"
             data-chat-search=""
-            onChange={(query) => change({ query, open: true })}
+            onChange={(typed) => change({ typed, open: true })}
             onFocus={() => change({ open: true })}
             onKeyDown={(e) => {
+              if (e.key === 'Backspace' && !typed && set) {
+                change({ set: withoutLast(set) })
+                return
+              }
               if (e.key !== 'Escape' || !finding) return
               e.stopPropagation()
-              if (query) change({ query: '' })
-              else {
-                close()
-                e.currentTarget.blur()
-              }
+              // First what is looked for, then the search.
+              if (query) change({ set: '', typed: '' })
+              else leaveSearch()
             }}
             placeholder="Search"
-            value={query}
+            value={typed}
           />
           {finding ? null : <Options />}
         </div>

@@ -195,6 +195,17 @@
   width: 20px;
   color: var(--color-ink-faint);
 }
+/* While one types, what Enter opens looks as it does under the pointer: the first place, else the first hit. */
+[data-iii-ui="chat-client"]
+  .tc-nav:has([data-chat-search]:focus)
+  .tc-nav__list:has(.tc-found-tabs)
+  :is(
+    .tc-section > .tc-section__head + .tc-row,
+    .tc-filters + .tc-found-tabs + .tc-hit,
+    .tc-filters + .tc-found-tabs + .tc-found-files > :first-child > .tc-person
+  ) {
+  background: var(--color-surface-hover);
+}
 [data-iii-ui="chat-client"] .tc-found-tabs {
   margin: 8px -8px 6px;
 }
