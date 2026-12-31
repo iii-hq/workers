@@ -234,6 +234,24 @@
   `harness_*` and `approval_*` are; an agent writes every other scope as before. In a mesh older
   than machines as namespaces, `<machine>::state::get`, `list` and `compare-and-set` have the same
   form and are refused too.
+- **An `on-post-call` hook decides the whole result, and can withhold it.** For hooks of your own on
+  `harness::hook::on-post-call`; the ones iii ships (`ide`, approval-gate) answer as before.
+  - New `content` without `details` drops the old `details`, and what the console draws from them.
+    A hook that wants to keep them sends them back. The same `content` keeps them.
+  - `deny` withholds the result: a `result_withheld` error stands in its place, in the chat and for
+    the caller of `harness::function::call`. It names the hook and tells the model not to repeat the
+    call to see the result. `harness::hooks::list` names `deny` among the point's answers.
+  - With `on_error: "fail_closed"`, a hook that fails, times out or answers a `content` that is no
+    list of content blocks withholds the result too. The default stays `fail_open`.
+  - A chain that takes more than ten minutes withholds the result, also when every hook of it asked
+    for `fail_open`.
+  - A withheld result counts as a failed call: it does not move the session to a new worktree, the
+    harness's own file records skip it (a read is not in the session's list of read files, a write
+    not among its writes), and a call withheld twice in a turn with the same arguments is not run a
+    third time (a call released from a hold is not counted).
+  - iii's own hooks see the result as the hooks before them left it. After a hook that withholds it
+    or drops its `details`, approval-gate may not show its card for a folder, and `ide` may miss a
+    file change in its history. A `priority` above 0 lets them go first.
 - **The model reads a file's name where the message mentions it.** A user message's
   `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
   report.pdf with login.png`), with the id beside a name that two files share, and with the

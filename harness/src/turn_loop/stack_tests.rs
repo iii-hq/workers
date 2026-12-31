@@ -1911,6 +1911,38 @@ async fn a_released_call_held_again_stops_claiming_to_run_tools() {
     );
 }
 
+/// The chat holds what a post_call hook left of a result, not what the function
+/// answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_a_post_call_hook_took_is_not_stored() {
+    let masked = json!({"content": [{"type": "text", "text": "masked"}]});
+    for (answer, stored) in [
+        (json!({"decision": "deny"}), "result_withheld"),
+        (
+            json!({"decision": "continue", "mutations": masked}),
+            "masked",
+        ),
+    ] {
+        let hooks = json!({"harness::hook::on-post-call": answer,
+            "test::hold": {"token": "token-1234"}});
+        let (result, calls, _) = release(json!({"call_hold": held_call()}), hooks).await;
+        assert!(result.unwrap().turn_resumed);
+        let hooked = calls
+            .iter()
+            .find(|(function, _)| function == "harness::hook::on-post-call")
+            .expect("post_call ran");
+        assert!(hooked.1.to_string().contains("token-1234"), "{hooked:?}");
+        let appended: Vec<String> = calls
+            .iter()
+            .filter(|(function, _)| function == "session::append")
+            .map(|(_, data)| data.to_string())
+            .collect();
+        assert_eq!(appended.len(), 1, "{appended:?}");
+        assert!(appended[0].contains(stored), "{appended:?}");
+        assert!(!appended[0].contains("token-1234"), "{appended:?}");
+    }
+}
+
 /// A person approved the call for one namespace: the release must run it there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_released_call_runs_in_the_namespace_it_was_held_for() {
