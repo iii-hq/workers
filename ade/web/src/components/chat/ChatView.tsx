@@ -38,7 +38,11 @@ import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useChatStarting, useMakingWorktree } from '@/hooks/use-chat-starting'
-import { harnessStartingModel, uid } from '@/hooks/use-conversations'
+import {
+  harnessStartingModel,
+  hasOnlyNotices,
+  uid,
+} from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
 import {
@@ -86,6 +90,7 @@ import {
 } from '@/lib/autocompact'
 import type { ChatBackend } from '@/lib/backend'
 import { approvalBelongsToConversationTree } from '@/lib/backend/approval-events-live'
+import { approveAlways } from '@/lib/backend/approval-settings'
 import {
   CLAUDE_CODE_PROVIDER,
   parseAccountsError,
@@ -120,7 +125,11 @@ import {
   dismissBackgroundNotice,
   noticeBackgroundStart,
 } from '@/lib/background-notices'
-import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
+import {
+  isWaitingOnAnswer,
+  isWaitingOnObserver,
+  WAITING_ON_ANSWER_LABEL,
+} from '@/lib/chat-activity'
 import {
   AskInSideChatContext,
   dismissedPullRequests,
@@ -140,6 +149,7 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import { chatBeside, chatOrder } from '@/lib/chat-order'
 import {
   beginChatStart,
   type ChatStart,
@@ -193,6 +203,7 @@ import {
   limitCardModel,
   limitDismissed,
 } from '@/lib/limit-card'
+import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
   type ProviderListEntry,
@@ -207,6 +218,7 @@ import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
+import { heldCall } from '@/lib/sessions/stored-records'
 import {
   expandSlashInvocations,
   loadedSkillIds,
@@ -214,6 +226,7 @@ import {
   slashChip,
 } from '@/lib/slash-commands'
 import { startInBackground } from '@/lib/start-in-background'
+import { startedByLine } from '@/lib/started-by'
 import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
@@ -276,6 +289,7 @@ import {
   type ModelId,
   type ModelOption,
   type ObserverFiredData,
+  type ObserverWaiting,
   type SpeedLevel,
   type SystemMessage,
   type ThinkingLevel,
@@ -291,7 +305,7 @@ import type {
 import { AccountDot } from './AccountCard'
 import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
-import { subagentName } from './active-subagents'
+import { collectSubagentDescendants, subagentName } from './active-subagents'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
 import {
   optionChanges,
@@ -328,7 +342,11 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { ChatComposer } from './composer/ChatComposer'
-import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
+import type {
+  ComposerHost,
+  ComposerSubmitPayload,
+  HeldDropReason,
+} from './composer/host'
 import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
@@ -482,10 +500,17 @@ interface ChatViewProps {
   onStartNewChat?: (draft: NewChatDraft) => void
   /** The same, left in the new chat's composer for the person to send. */
   onOpenNewChat?: (draft: NewChatDraft) => void
-  /** Go on in another new chat with this one's choices, its message sent. */
-  onOpenNextChat?: (from: Conversation) => void
+  /** Go on in chat `next`, or without one in another new chat with this one's
+      choices, its message sent. */
+  onOpenNextChat?: (from: Conversation, next?: string | null) => void
+  /** The chats a live observer will report to: the list's own marks. */
+  observerWaiting?: ReadonlyMap<string, ObserverWaiting>
   onAppendMessage: (id: string, message: Message) => void
-  onPatchMessage: (id: string, messageId: string, patch: MessagePatch) => void
+  onPatchMessage: (
+    id: string,
+    messageId: string,
+    patch: MessagePatch | ((message: Message) => MessagePatch),
+  ) => void
   onCompactConversation: (id: string, marker: Message) => void
   /**
    * Render as a side chat inside another chat's side panel: no page header,
@@ -549,6 +574,13 @@ const NO_PROVIDERS: ProviderListEntry[] = []
  */
 const stops = new Map<string, number>()
 
+/**
+ * The chats whose draft was written while a turn ran, or came back from its
+ * queue: it is a word for that work, also when the turn ends just before it
+ * is sent, and when the person looks into another chat meanwhile.
+ */
+const turnDrafts = new Set<string>()
+
 /** How long a Stop waits for a queue the console has not read. */
 const STOP_READS_QUEUE_MS = 2_000
 
@@ -594,6 +626,7 @@ export function ChatView({
   onStartNewChat,
   onOpenNewChat,
   onOpenNextChat,
+  observerWaiting,
   onAppendMessage,
   onPatchMessage,
   onCompactConversation,
@@ -779,6 +812,12 @@ export function ChatView({
       (conversation.hydrated !== false &&
         harnessId !== DEFAULT_HARNESS_ID &&
         !effectiveModel))
+  // It comes by itself once the harness's list is read, right after a switch
+  // above all: until then a message waits instead of asking for a model.
+  const startingModelComing =
+    needsStartingModel &&
+    ownModelList &&
+    (catalogLoading || ownStartingModel !== null)
   useEffect(() => {
     if (!needsStartingModel || !ownStartingModel) return
     conversationsCtx?.setHarness(conversation.id, harnessId, ownStartingModel)
@@ -838,9 +877,24 @@ export function ChatView({
       new Set(dismissedPullRequests({ sessionMetadata: conversationMetadata })),
     [conversationMetadata],
   )
-  const contextCount = contextItems.items
-    ? contextItemCount(contextItems.items, dismissedPrKeys)
-    : 0
+  const gathered = contextItems.items
+  const { sessionMetadata: linkMetadata } = linkHolder(
+    conversation,
+    conversationsCtx?.conversations ?? [],
+  )
+  const contextCount = useMemo(() => {
+    if (!gathered) return 0
+    const pullRequests = gathered.pull_requests.filter(
+      (pr) => !dismissedPrKeys.has(`${pr.repo}#${pr.number}`),
+    )
+    return (
+      contextItemCount(gathered, dismissedPrKeys) +
+      linkedExtra(linkedItems({ sessionMetadata: linkMetadata }), {
+        pullRequests,
+        links: gathered.links,
+      })
+    )
+  }, [gathered, dismissedPrKeys, linkMetadata])
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [detailsSection, setDetailsSection] = useState<
     ConversationDetailsSection | undefined
@@ -2025,6 +2079,13 @@ export function ChatView({
     await retryTurn(conversation.id)
   }, [conversation.id])
 
+  // Switches of model or harness that did not happen. An Enter pressed while
+  // one ran was meant for the other model, so it stays in the composer.
+  const [failedSwitches, setFailedSwitches] = useState(0)
+  const markStayed = useCallback(
+    () => setFailedSwitches((count) => count + 1),
+    [],
+  )
   const modelSwitch = useModelSwitch({
     backend,
     sessionId: conversation.id,
@@ -2041,6 +2102,7 @@ export function ChatView({
     transcript: conversation.messages,
     revision: conversation.updatedAt,
     onSwitch: (model) => onUpdateModel(conversation.id, model),
+    onStayed: markStayed,
     onCompacted: (switchApplied) => {
       announcer.announce(
         switchApplied
@@ -2054,6 +2116,7 @@ export function ChatView({
     sessionId: conversation.id,
     catalog: harnessCatalog,
     onSwitched: (to) => conversationsCtx?.setHarness(conversation.id, to),
+    onStayed: markStayed,
     onNotice: (text) => {
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
       announcer.announceAssertive(text)
@@ -2062,10 +2125,16 @@ export function ChatView({
   // Synchronous send guard covers the check, confirmation and compaction.
   // `submit` re-checks an imported session itself, so the ref keeps the execution blocks
   // only (see `executionBlocked`), plus a model or harness switch in flight.
-  submitBlockedRef.current =
-    executionBlocked ||
-    modelSwitch.pending ||
-    harnessSwitch.pending ||
+  const switching = modelSwitch.pending || harnessSwitch.pending
+  submitBlockedRef.current = executionBlocked || switching || stopGoingOut
+  // Sends that are not with the harness yet: their folder is checked, their
+  // files go up. The next one waits, or it could overtake them.
+  const [preparing, setPreparing] = useState(0)
+  const composerBlocked =
+    submitBlocked ||
+    switching ||
+    startingModelComing ||
+    preparing > 0 ||
     stopGoingOut
 
   const contextWindow = useMemo(() => {
@@ -2345,7 +2414,8 @@ export function ChatView({
       functionCallId: string,
       decision: 'allow' | 'deny',
       namespace?: string,
-    ) => fn(sessionId, functionCallId, decision, { namespace })
+      pendingAt?: number,
+    ) => fn(sessionId, functionCallId, decision, { namespace, pendingAt })
   }, [backend])
 
   // Approval UI + `approval::*` RPC require BOTH the harness AND the optional
@@ -2391,14 +2461,16 @@ export function ChatView({
           // Delivered after the call already ran (unordered against the
           // transcript's events): the prompt must not reopen.
           if (isCallSettled(existing)) return
-          onPatchMessage(conversation.id, existing.id, {
+          onPatchMessage(conversation.id, existing.id, (row) => ({
             pendingApproval: true,
             running: false,
+            ...heldCall(event, row as FunctionCallMessage),
             functionCallId: event.functionCallId,
             sessionId: event.sessionId,
             namespace: event.namespace,
             filesystemAccess: event.filesystemAccess,
-          })
+            pendingAt: event.pendingAt,
+          }))
           return
         }
         const message: FunctionCallMessage = {
@@ -2406,12 +2478,14 @@ export function ChatView({
           role: 'function-call',
           functionId: event.functionId,
           input: event.input,
+          inputExcerpt: true,
           running: false,
           pendingApproval: true,
           functionCallId: event.functionCallId,
           sessionId: event.sessionId,
           namespace: event.namespace,
           filesystemAccess: event.filesystemAccess,
+          pendingAt: event.pendingAt,
           createdAt: Date.now(),
         }
         onAppendMessage(conversation.id, message)
@@ -2632,12 +2706,35 @@ export function ChatView({
       functionCallId: string,
       functionId: string,
       namespace?: string,
+      pendingAt?: number,
     ) => {
-      await approvalSettings.approveAlways(functionId, namespace)
-      await resolveFn(sId, functionCallId, 'allow', { namespace })
+      let approved = false
+      try {
+        // Answered first: an answer that decided nothing leaves no grant.
+        await resolveFn(sId, functionCallId, 'allow', { namespace, pendingAt })
+        approved = true
+        // The gate reads the grants of the chat that made the call, and that
+        // can be a sub-agent's.
+        if (sId === sessionId) {
+          await approvalSettings.approveAlways(functionId, namespace)
+        } else {
+          await approveAlways(sId, functionId, namespace)
+        }
+      } catch (err) {
+        // Said in the chat: the card shows no error once the call left it.
+        onAppendMessage(
+          sessionId,
+          makeSystemNotice(
+            `“approve always” was not saved for ${functionId}: ${err instanceof Error ? err.message : String(err)}`,
+            'warn',
+          ),
+        )
+        if (!approved) throw err
+        return
+      }
       announcer.announce(approvedAlwaysText(functionId, namespace))
     }
-  }, [backend, approvalSettings, announcer])
+  }, [backend, approvalSettings, announcer, sessionId, onAppendMessage])
 
   const filesystemGrants = useFilesystemGrants(sessionId)
   const [filesystemDialogOpen, setFilesystemDialogOpen] = useState(false)
@@ -2653,6 +2750,7 @@ export function ChatView({
       functionCallId: string,
       action: FilesystemAccessAction,
       namespace?: string,
+      pendingAt?: number,
     ) => {
       const requestedRoot = messagesRef.current.find(
         (m): m is FunctionCallMessage =>
@@ -2660,7 +2758,7 @@ export function ChatView({
       )?.filesystemAccess?.requestedRoot
 
       if (action === 'deny') {
-        await resolveFn(sId, functionCallId, 'deny')
+        await resolveFn(sId, functionCallId, 'deny', { pendingAt })
         announcer.announce(
           filesystemDecisionText(
             requestedRoot
@@ -2675,6 +2773,7 @@ export function ChatView({
       await resolveFn(sId, functionCallId, 'allow', {
         accessDuration: action,
         namespace,
+        pendingAt,
       })
       if (requestedRoot && (action === 'session' || action === 'always')) {
         filesystemGrants.addOptimistic(requestedRoot)
@@ -2706,8 +2805,34 @@ export function ChatView({
   const composerInitialText = conversationsCtx
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
+  const workingRef = useRef(false)
+  /** Sends that aren't through yet: before the turn, files go up first. */
+  const sendsRef = useRef(0)
+  workingRef.current = isStreaming || serverWorking
+  const waitsOnObserver = (chat: Conversation) =>
+    isWaitingOnObserver({ ...chat, waitingOn: observerWaiting?.get(chat.id) })
+  /** Something still goes on here that the next message belongs to. */
+  const owesWork = () =>
+    workingRef.current ||
+    sendsRef.current > 0 ||
+    turnDrafts.has(conversation.id) ||
+    queuedStripCountRef.current > 0 ||
+    waitsOnObserver(conversation) ||
+    collectSubagentDescendants(
+      conversationsCtx?.conversations ?? [],
+      conversation.id,
+    ).descendants.some(
+      ({ conversation: child }) =>
+        child.status === 'working' || waitsOnObserver(child),
+    )
+  const owesWorkRef = useRef(owesWork)
+  owesWorkRef.current = owesWork
   const handleComposerTextChange = useCallback(
     (text: string) => {
+      const files = conversationsCtx?.getDraftAttachments(conversation.id)
+      if (!text.trim() && !files?.length) turnDrafts.delete(conversation.id)
+      else if (text.trim() && workingRef.current)
+        turnDrafts.add(conversation.id)
       conversationsCtx?.setDraftText(conversation.id, text)
     },
     [conversationsCtx, conversation.id],
@@ -2726,6 +2851,13 @@ export function ChatView({
     : conversation.draftAttachments
   const handleComposerAttachmentsChange = useCallback(
     (attachments: Attachment[], change: DraftAttachmentChange) => {
+      if (change.reason === 'attach' && workingRef.current)
+        turnDrafts.add(conversation.id)
+      else if (
+        attachments.length === 0 &&
+        !conversationsCtx?.getDraftText(conversation.id)?.trim()
+      )
+        turnDrafts.delete(conversation.id)
       conversationsCtx?.setDraftAttachments(
         conversation.id,
         attachments,
@@ -2895,8 +3027,12 @@ export function ChatView({
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
+  /** Tells the composer that the send being prepared is with the harness. */
+  const handedOverRef = useRef<() => void>(() => {})
   const submit = useCallback(
     async (payload: ComposerSubmitPayload) => {
+      const handedOver = handedOverRef.current
+      handedOverRef.current = () => {}
       if (submitBlockedRef.current || isStopGoingOut(conversation.id)) {
         await composerCleared()
         restoreDraft(payload)
@@ -3376,6 +3512,7 @@ export function ChatView({
           createdAt: Date.now(),
         })
         setIsStreaming(true)
+        handedOver()
         try {
           const result = await backend.compactSession(
             sessionId,
@@ -3539,18 +3676,15 @@ export function ChatView({
           // chip hand the original back out once the bytes are gone from here.
           if (!willQueue) {
             const byId = new Map(expanded.read.map((r) => [r.id, r.label]))
-            const storedById = new Map(
-              stored.uploaded.map((u) => [u.id, u.attachmentId]),
-            )
+            const storedById = new Map(stored.uploaded.map((u) => [u.id, u]))
             onPatchMessage(conversationId, userMsg.id, {
               attachments: (userMsg.attachments ?? []).map(({ file, ...a }) => {
                 void file
-                const label = byId.get(a.id)
-                const attachmentId = storedById.get(a.id)
+                const kept = storedById.get(a.id)
                 return {
                   ...a,
-                  ...(label ? { name: label } : {}),
-                  ...(attachmentId ? { attachmentId } : {}),
+                  name: byId.get(a.id) ?? kept?.name ?? a.name,
+                  ...(kept ? { attachmentId: kept.attachmentId } : {}),
                 }
               }),
               upload: undefined,
@@ -3620,7 +3754,7 @@ export function ChatView({
         setQueuedDrafts((drafts) => [...drafts, userMsg])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
-          await backend.queueMessage(
+          const queued = backend.queueMessage(
             payload.text || '(attachments only)',
             model,
             {
@@ -3648,6 +3782,8 @@ export function ChatView({
                 : {}),
             },
           )
+          handedOver()
+          await queued
           arrived()
           markQuoteSent()
         } catch (err) {
@@ -3679,6 +3815,7 @@ export function ChatView({
       const controller = new AbortController()
       abortRef.current = controller
       setIsStreaming(true)
+      handedOver()
       setDrainingQueue(false)
       stopSeenRef.current = false
       setTurnPhase('sending')
@@ -3772,14 +3909,18 @@ export function ChatView({
                       m.functionCallId === event.functionCallId,
                   )?.id
                 if (existing) {
-                  onPatchMessage(conversationId, existing, {
+                  onPatchMessage(conversationId, existing, (row) => ({
                     pendingApproval: event.pendingApproval,
                     running: !event.pendingApproval,
+                    ...(event.pendingApproval
+                      ? heldCall(event, row as FunctionCallMessage)
+                      : {}),
                     functionCallId: event.functionCallId,
                     sessionId: event.sessionId,
                     namespace: event.namespace,
                     filesystemAccess: event.filesystemAccess,
-                  })
+                    pendingAt: event.pendingAt,
+                  }))
                   fcallId = existing
                   break
                 }
@@ -3796,12 +3937,14 @@ export function ChatView({
                 role: 'function-call',
                 functionId: event.functionId,
                 input: event.input,
+                inputExcerpt: event.pendingApproval,
                 running: !event.pendingApproval,
                 pendingApproval: event.pendingApproval,
                 functionCallId: event.functionCallId,
                 sessionId: event.sessionId,
                 namespace: event.namespace,
                 filesystemAccess: event.filesystemAccess,
+                pendingAt: event.pendingAt,
                 createdAt: Date.now(),
               }
               fcallId = msg.id
@@ -4116,17 +4259,56 @@ export function ChatView({
     },
     [submit, sideQuote, onQuoteSent],
   )
-  const handleSubmit = useMemo(
-    () => withScreenWakeLock(submitWithQuote),
-    [submitWithQuote],
+  const handleSubmit = useMemo(() => {
+    const send = withScreenWakeLock(async (payload: ComposerSubmitPayload) => {
+      let open = true
+      const handedOver = () => {
+        if (!open) return
+        open = false
+        setPreparing((count) => count - 1)
+      }
+      setPreparing((count) => count + 1)
+      handedOverRef.current = handedOver
+      try {
+        await submitWithQuote(payload)
+      } finally {
+        handedOver()
+      }
+    })
+    return async (payload: ComposerSubmitPayload) => {
+      sendsRef.current += 1
+      try {
+        await send(payload)
+      } finally {
+        sendsRef.current -= 1
+      }
+    }
+  }, [submitWithQuote])
+  const tellNotSent = useCallback(
+    (why: HeldDropReason) => {
+      const text =
+        why === 'replaced'
+          ? 'Your message was not sent, because its box was replaced first. It is kept as your draft.'
+          : `${
+              why === 'failed'
+                ? 'the switch did not happen'
+                : 'the chat cannot send right now'
+            }, so your message was not sent. It is still in the composer.`
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
+      announcer.announceAssertive(text)
+    },
+    [onAppendMessage, conversation.id, announcer],
   )
 
   const permissionMode = approvalEnabled
     ? (approvalSettings.mode ?? 'stored')
     : null
   const submitInBackground = useCallback(
-    (payload: ComposerSubmitPayload) => {
+    (payload: ComposerSubmitPayload, to: 'new' | 'next' = 'new') => {
       const from = conversationNowRef.current
+      // Read before the send, which can move this chat in the list.
+      const order =
+        to === 'next' && !owesWorkRef.current() ? chatOrder(from.id) : null
       const chat = { ...from, model: effectiveModel ?? from.model }
       const command =
         harnessSendRef.current.compact && parseCompactCommand(payload.text)
@@ -4135,11 +4317,17 @@ export function ChatView({
       // sent as always: a chat that has started, a command. Without a model,
       // or before the list of them is read, that waits or says so here.
       const unread = catalogLoading || modelOptions.length === 0
-      const stays = command || (from.draft && (!chat.model || unread))
+      const stays =
+        command ||
+        // Without a model the message comes back into this chat.
+        !chat.model ||
+        (from.draft && unread) ||
+        // Without its place in a list nobody can say which one is next.
+        (to === 'next' && !order?.includes(from.id))
       if (!from.draft || stays || !conversationsCtx || !send) {
         const leaves = !stays && onOpenNextChat !== undefined
         void handleSubmit(payload)
-        if (leaves) onOpenNextChat(chat)
+        if (leaves) onOpenNextChat(chat, chatBeside(from.id, 1, { order }))
         return
       }
       const { harness } = harnessSendRef.current
@@ -4214,8 +4402,19 @@ export function ChatView({
     [handleSubmit, conversationsCtx, conversation.id],
   )
 
+  const takeHeldBack = useCallback(() => {
+    const held = conversationsCtx ? heldSendsRef.current.splice(0) : []
+    if (held.length === 0) return
+    putBack(
+      conversation.id,
+      held.map((text, i) => ({ id: `held-${i}`, text })),
+    )
+    setComposerGeneration((generation) => generation + 1)
+  }, [conversationsCtx, putBack, conversation.id])
   const handleStop = useCallback(() => {
     if (isChatStarting(conversation.id)) {
+      // It would start the chat again as soon as that one is back.
+      takeHeldBack()
       // Nothing runs yet: the send sees this and gives the message back.
       stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
       stopChatStart(conversation.id)
@@ -4233,6 +4432,8 @@ export function ChatView({
     // A queued message the composer is releasing unchanged must not start
     // a turn after this Stop; it goes to the draft instead.
     queuedEdits.stopped()
+    // Nor may a text that waits beside the draft until the chat can send.
+    takeHeldBack()
     // Re-enable the button if the stop RPC fails while the server still
     // reports working — otherwise `stopping` never clears (the reset
     // effect waits on the indicator) and the user can't retry.
@@ -4331,6 +4532,7 @@ export function ChatView({
         for (const row of back) backInComposer.add(row.id)
         if (back.length === 0) return
         if (restored.length > 0) {
+          turnDrafts.add(conversationId)
           putBack(conversationId, restored)
           refillComposers(conversationId)
         }
@@ -4352,6 +4554,7 @@ export function ChatView({
     conversation.id,
     onAppendMessage,
     queuedEdits.stopped,
+    takeHeldBack,
   ])
 
   // Rescue a parked stream loop: the session hit a terminal error server-side
@@ -4877,6 +5080,19 @@ export function ChatView({
       : null
   }, [agentProfileName])
   const working = conversation.status === 'working'
+  // The row last clicked or focused, waiting or not: the only one the approve,
+  // deny and always commands answer, wherever the focus went since. The click
+  // counts by itself, since Safari does not focus a button on one.
+  const usedRowRef = useRef<string | null | undefined>(undefined)
+  const rememberUsedRow = (event: { target: EventTarget }) => {
+    const row = (event.target as Element).closest<HTMLElement>(
+      '[data-message-row]',
+    )
+    if (!row) return
+    // A group has the key of its first row, and is itself no call: null.
+    const group = row.querySelector(':scope > [data-function-call-group]')
+    usedRowRef.current = group ? null : row.dataset.messageRow
+  }
   useEffect(() => {
     if (!commands) return
     const messageNodes = () =>
@@ -4884,8 +5100,11 @@ export function ChatView({
         viewRef.current?.querySelectorAll<HTMLElement>('[data-message-row]') ??
           [],
       )
+    // The innermost: a group's row holds the rows of its calls.
     const focusedRow = () =>
-      messageNodes().find((node) => node.contains(document.activeElement))
+      messageNodes()
+        .filter((node) => node.contains(document.activeElement))
+        .at(-1)
     const actOnFocused = (action: string) => {
       const row = focusedRow()
       const button = row?.querySelector<HTMLButtonElement>(
@@ -4893,34 +5112,29 @@ export function ChatView({
       )
       if (button && !button.disabled) button.click()
     }
-    const pendingApproval = () => {
-      const view = viewRef.current
-      return (
-        view !== null && view.querySelector('[data-approval-actions]') !== null
-      )
-    }
-    const answerApproval = (action: 'approve' | 'deny' | 'always-allow') => {
-      const row = focusedRow()
+    // The row last used, and none while it does not wait; with no row used,
+    // the only waiting call. Two are a choice the keyboard must not make.
+    const approvalButton = (action: 'approve' | 'deny' | 'always-allow') => {
+      const used = usedRowRef.current
       const waiting = Array.from(
         viewRef.current?.querySelectorAll('[data-approval-actions]') ?? [],
+      ).filter(
+        (actions) =>
+          used === undefined ||
+          actions.closest<HTMLElement>('[data-message-row]')?.dataset
+            .messageRow === used,
       )
-      // The focused row if it is waiting; else the only waiting call. Two
-      // waiting calls and no focus is a choice the keyboard must not make.
-      const scope = row?.querySelector('[data-approval-actions]')
-        ? row
-        : waiting.length === 1
-          ? waiting[0]
-          : null
-      scope
-        ?.querySelector<HTMLButtonElement>(`[data-message-action="${action}"]`)
-        ?.click()
+      return waiting.length === 1
+        ? waiting[0].querySelector<HTMLButtonElement>(
+            `[data-message-action="${action}"]`,
+          )
+        : null
     }
     const focusMessage = (delta: 1 | -1) => {
       const nodes = messageNodes()
       if (nodes.length === 0) return
-      const current = nodes.findIndex((node) =>
-        node.contains(document.activeElement),
-      )
+      const row = focusedRow()
+      const current = row ? nodes.indexOf(row) : -1
       const start = delta === 1 ? 0 : nodes.length - 1
       const index =
         current === -1
@@ -4972,24 +5186,24 @@ export function ChatView({
         title: 'Approve function call',
         detail: 'Let the waiting function call run',
         keywords: ['allow', 'yes', 'permission'],
-        enabled: pendingApproval,
-        run: () => answerApproval('approve'),
+        enabled: () => approvalButton('approve') !== null,
+        run: () => approvalButton('approve')?.click(),
       },
       {
         id: 'deny',
         title: 'Deny function call',
         detail: 'Stop the waiting function call from running',
         keywords: ['reject', 'no', 'permission'],
-        enabled: pendingApproval,
-        run: () => answerApproval('deny'),
+        enabled: () => approvalButton('deny') !== null,
+        run: () => approvalButton('deny')?.click(),
       },
       {
         id: 'always-allow',
         title: 'Always allow this function',
         detail: 'Approve it now and stop asking',
         keywords: ['allow', 'permission', 'session', 'trust'],
-        enabled: pendingApproval,
-        run: () => answerApproval('always-allow'),
+        enabled: () => approvalButton('always-allow') !== null,
+        run: () => approvalButton('always-allow')?.click(),
       },
       {
         id: 'expand',
@@ -5152,7 +5366,7 @@ export function ChatView({
       catalogLoading ||
       !harnessControls.model)
   // The profile, and a draft's harness, are fixed once the conversation has a
-  // message (D5); a started chat's harness moves only through harness::switch.
+  // message (D5), which a notice is not; a started chat's harness moves only through harness::switch.
   const selectionLocked =
     streamingIndicator ||
     chatStarting ||
@@ -5160,7 +5374,7 @@ export function ChatView({
     (!importedAwaitingSetup &&
       (sessionHydrating ||
         conversation.started === true ||
-        conversation.messages.length > 0))
+        !hasOnlyNotices(conversation)))
   const draftHarness = conversation.draft === true
   const harnessPicker =
     harnessUi && conversationsCtx ? (
@@ -5372,7 +5586,11 @@ export function ChatView({
       onSpeedChange: side ? undefined : handleSpeedChange,
       harnessPicker,
     },
-    commands: { functions: functionEntries, mentionContext },
+    commands: {
+      functions: functionEntries,
+      mentionContext,
+      chatTitle: (id) => listedConversations?.find((c) => c.id === id)?.title,
+    },
     files: {
       search: searchFiles,
       onOpenMention: workingDirEnabled ? handleOpenFileMention : undefined,
@@ -5401,14 +5619,20 @@ export function ChatView({
       streaming: streamingIndicator || chatStarting,
       stopping: stopping || stopGoingOut,
       queueWhileStreaming: !!backend.queueMessage,
-      submitBlocked:
-        submitBlocked ||
-        modelSwitch.pending ||
-        harnessSwitch.pending ||
+      submitBlocked: composerBlocked,
+      // Blocks that end by themselves: an Enter meanwhile waits for it instead
+      // of doing nothing. The folder is checked after every turn.
+      holdSubmit:
+        sessionHydrating ||
+        workingDirResolving ||
+        (checkingImportedTurn && !importTurnError) ||
+        switching ||
+        startingModelComing ||
+        preparing > 0 ||
         stopGoingOut,
-      // An Enter while the transcript still loads (a side chat just
-      // opened) waits for it instead of doing nothing.
-      holdSubmit: sessionHydrating || stopGoingOut,
+      insertsWait: preparing > 0,
+      dropHeld: failedSwitches,
+      onHeldDropped: tellNotSent,
       heldSends: heldSendsRef,
       claimDraftSend: claimComposerSend,
     },
@@ -5452,6 +5676,8 @@ export function ChatView({
   const view = (
     <section
       ref={viewRef}
+      onFocusCapture={rememberUsedRow}
+      onPointerDownCapture={rememberUsedRow}
       data-chat-session-id={conversation.id}
       data-chat-session-hydrated={conversation.hydrated}
       data-phone-chrome={phoneViewport ? '' : undefined}
@@ -5767,6 +5993,9 @@ export function ChatView({
                                 ? continuedLine
                                 : undefined
                           }
+                          startedBy={startedByLine(
+                            conversation.sessionMetadata,
+                          )}
                           agentName={conversation.agentProfile?.name}
                           sessionId={conversation.id}
                           spawnContext={{

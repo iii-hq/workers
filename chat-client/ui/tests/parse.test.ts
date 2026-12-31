@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest'
+import { inline, onlyEmoji, parse } from '../src/parse'
+import { plain } from '../src/plain'
+
+const names = { people: new Set(['ana', 'bia.costa']), channels: new Set(['general']) }
+const kinds = (text: string) => inline(text, names).map((p) => ('text' in p ? `${p.is}:${p.text}` : p.is))
+
+describe('what people write', () => {
+  it('keeps lines as lines', () => {
+    expect(kinds('one\ntwo')).toEqual(['text:one', 'break', 'text:two'])
+  })
+  it('reads the marks and leaves arithmetic and names alone', () => {
+    expect(kinds('**now** `a*b*c` 2*3*4 snake_case_name _yes_')).toEqual([
+      'strong',
+      'text: ',
+      'code:a*b*c',
+      'text: 2*3*4 snake_case_name ',
+      'em',
+    ])
+  })
+  it('links addresses without the end of the sentence', () => {
+    const [, link, rest] = inline('(see https://a.dev/x_(y)).', names)
+    expect(link).toMatchObject({ is: 'link', href: 'https://a.dev/x_(y)' })
+    expect(rest).toMatchObject({ is: 'text', text: ').' })
+  })
+  it('never makes a link of anything but web and mail addresses', () => {
+    expect(kinds('[x](javascript:alert(1)) [y](data:text/html,1)').every((k) => k.startsWith('text:'))).toBe(true)
+  })
+  it('shows a linked picture as a link, never as a picture', () => {
+    expect(inline('![cat](https://a.dev/cat.png)', names)).toEqual([
+      { is: 'link', href: 'https://a.dev/cat.png', children: [{ is: 'text', text: 'cat' }] },
+    ])
+  })
+  it('knows people and channels, not every @ and #', () => {
+    expect(kinds('@ana, @Bia.Costa. @nobody a@ana.dev #general #42')).toEqual([
+      'person:@ana',
+      'text:, ',
+      'person:@Bia.Costa',
+      'text:. @nobody ',
+      'link',
+      'text: ',
+      'channel:#general',
+      'text: #42',
+    ])
+    expect(kinds('@channel look')).toEqual(['everyone:@channel', 'text: look'])
+  })
+  it('reads code, quotes, lists and tables as blocks', () => {
+    const blocks = parse(
+      'hi\n```ts\nlet a = 1\n\n# no\n```\n> said\n> **x**\n1. a\n2. b\n- c\n  - d\n| a | b |\n| 1 | 2 |',
+      names,
+    )
+    expect(blocks.map((b) => b.is)).toEqual(['text', 'code', 'quote', 'list', 'list', 'code'])
+    expect(blocks[1]).toMatchObject({ language: 'ts', text: 'let a = 1\n\n# no' })
+    expect(blocks[4]).toMatchObject({ items: [{ depth: 0 }, { depth: 1 }] })
+  })
+  it('keeps an open code fence as code', () => {
+    expect(parse('```\nstill typing', names)).toEqual([{ is: 'code', language: '', text: 'still typing' }])
+  })
+  it('says a message in one line', () => {
+    expect(plain('**Hi** [there](https://a.dev)\n- `x`\n> y')).toBe('Hi there x y')
+  })
+  it('stays fast on a hostile text', () => {
+    const start = performance.now()
+    for (const text of [
+      '*'.repeat(20_000),
+      '['.repeat(20_000),
+      '`'.repeat(20_000),
+      '_a'.repeat(10_000),
+      '**a '.repeat(5_000),
+      '@'.repeat(20_000),
+    ]) {
+      parse(text, names)
+      onlyEmoji(text)
+      plain(text)
+    }
+    expect(performance.now() - start).toBeLessThan(1_500)
+  })
+  it('knows a message of only emoji', () => {
+    expect(onlyEmoji('🎉')).toBe(true)
+    expect(onlyEmoji('👍🏽 ❤️')).toBe(true)
+    expect(onlyEmoji('🇧🇷')).toBe(true)
+    expect(onlyEmoji('3')).toBe(false)
+    expect(onlyEmoji('ok 👍')).toBe(false)
+  })
+})

@@ -170,6 +170,8 @@ export function ChatPanel({
     conversationsError,
     conversationLoadErrors,
     retryConversations,
+    conversationsHasMore,
+    loadMoreConversations,
     missingConversationIds,
     restoreDraft,
     addDraft,
@@ -477,8 +479,14 @@ export function ChatPanel({
     askProjectRef.current?.ask(id)
   }, [newChatMode, newChatOpen, createNew, showInPane, openNewChatDialog])
   // Start in background: the same choices in an empty chat, ready to write in.
+  // Send and go on: the next chat of the list.
   const openNextChat = useCallback(
-    (from: Conversation) => {
+    (from: Conversation, nextId?: string | null) => {
+      if (nextId && conversations.some(({ id }) => id === nextId)) {
+        handleSelect(nextId)
+        if (hasDesktopPointer()) requestComposerFocus()
+        return
+      }
       const written = (id: string) =>
         Boolean(getDraftText(id)?.trim() || getDraftAttachments(id))
       // One that holds words of its own is the next one already: it is in no
@@ -852,6 +860,9 @@ export function ChatPanel({
               onCreateInProject={handleProjectAdded}
               onImport={() => setImportOpen(true)}
               onSelect={handleSelect}
+              onLoadMore={
+                conversationsHasMore ? loadMoreConversations : undefined
+              }
               onRename={rename}
               onRemove={requestRemoval}
               chatProjects={
@@ -896,6 +907,7 @@ export function ChatPanel({
             onStartNewChat={handleNewChat}
             onOpenNewChat={openChatUnsent}
             onOpenNextChat={pinned || !realBackend ? undefined : openNextChat}
+            observerWaiting={observerWaiting}
             onAppendMessage={appendMessage}
             onPatchMessage={updateMessage}
             onCompactConversation={compactConversation}

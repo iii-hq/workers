@@ -51,12 +51,7 @@ import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
 import type { MentionSearchContext } from '@/lib/mentions/types'
-import {
-  isBackgroundSendEvent,
-  isNewLineEvent,
-  isSendEvent,
-  useSendKey,
-} from '@/lib/send-key'
+import { isNewLineEvent, type SendTo, sendTo, useSendKey } from '@/lib/send-key'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 import { animateComposerHeight } from './composer-height'
 import { AttachmentNode } from './lexical/AttachmentNode'
@@ -93,7 +88,10 @@ interface LexicalShellProps {
  the other way in. */
   onSubmit: () => void
   /** Send and go on in another new chat; `newChat` says this one is new too. */
-  background?: { newChat: boolean; submit: () => void }
+  background?: {
+    newChat: boolean
+    submit: (to: SendTo) => void
+  }
   placeholder?: string
   /** Drawn in the placeholder's place; `placeholder` stays its words. */
   placeholderView?: ReactNode
@@ -206,7 +204,10 @@ function ComposerEnterPlugin({
   menuOpenRef,
 }: {
   onSubmit: () => void
-  background?: { newChat: boolean; submit: () => void }
+  background?: {
+    newChat: boolean
+    submit: (to: SendTo) => void
+  }
   menuOpenRef: React.MutableRefObject<boolean>
 }) {
   const [editor] = useLexicalComposerContext()
@@ -221,13 +222,11 @@ function ComposerEnterPlugin({
         // break the line.
         if (event.isComposing || event.keyCode === 229) return true
         if (menuOpenRef.current) return false
-        const inBackground =
-          background !== undefined &&
-          isBackgroundSendEvent(sendKey, event, background.newChat)
-        if (!inBackground && !isSendEvent(sendKey, event)) return false
+        const to = sendTo(sendKey, event, background?.newChat)
+        if (to === null) return false
         event.preventDefault()
-        if (inBackground) background.submit()
-        else onSubmit()
+        if (to === 'here') onSubmit()
+        else background?.submit(to)
         return true
       },
       COMMAND_PRIORITY_BEFORE_LOW,

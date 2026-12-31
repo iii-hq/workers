@@ -50,6 +50,7 @@ export function RichComposerFromProps(props: Props) {
     commands: {
       functions: props.functionEntries,
       mentionContext: props.mentionContext,
+      chatTitle: props.chatTitle,
     },
     files: {
       search: props.searchFiles,
@@ -75,6 +76,9 @@ export function RichComposerFromProps(props: Props) {
       queueWhileStreaming: props.queueWhileStreaming ?? false,
       submitBlocked: props.submitBlocked ?? false,
       holdSubmit: props.holdSubmit ?? false,
+      insertsWait: props.insertsWait,
+      dropHeld: props.dropHeld,
+      onHeldDropped: props.onHeldDropped,
       heldSends: props.heldSends ?? OWN_HELD_SENDS,
       claimDraftSend: props.claimDraftSend ?? (() => undefined),
     },

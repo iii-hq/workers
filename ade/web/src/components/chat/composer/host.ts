@@ -43,6 +43,7 @@ import type { FunctionEntry } from '@/lib/functions'
 import type { HarnessCapabilities } from '@/lib/harnesses'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
+import type { SendTo } from '@/lib/send-key'
 import type {
   Attachment,
   ModelId,
@@ -52,6 +53,11 @@ import type {
 } from '@/types/chat'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
+
+/** Why a held send did not go out: what it waited for failed, the chat came
+ *  into a block that does not end by itself, or another composer took this
+ *  one's place first. */
+export type HeldDropReason = 'failed' | 'blocked' | 'replaced'
 
 /**
  * One message as it leaves the composer: the text trimmed, and each chip's
@@ -143,6 +149,11 @@ export interface ComposerCommandsHost {
   functions?: FunctionEntry[]
   /** Where worker mention searches (`@kanban:…`) are asked from. */
   mentionContext?: MentionSearchContext
+  /**
+   * The title of a chat dragged in from the chat list; `undefined` for one that
+   * is not known. Absent = no chat can be dropped here.
+   */
+  chatTitle?: (id: string) => string | undefined
 }
 
 /** Files the message can name, and the folder it runs in. */
@@ -171,9 +182,13 @@ export interface ComposerSendHost {
    * back as the draft of a new composer, so clear in the same tick.
    */
   submit: (payload: ComposerSubmitPayload) => void
-  /** The same, and go on in another new chat. Absent where that isn't
-      offered; an edit of a queued message never goes there. */
-  submitInBackground?: (payload: ComposerSubmitPayload) => void
+  /** The same, and go on in another new chat or in the next one of the list.
+      Absent where that isn't offered; an edit of a queued message never goes
+      there. */
+  submitInBackground?: (
+    payload: ComposerSubmitPayload,
+    to?: Exclude<SendTo, 'here'>,
+  ) => void
   /** This chat has no message yet. */
   newChat?: boolean
   stop: () => void
@@ -191,6 +206,17 @@ export interface ComposerSendHost {
    * the draft was changed since: then it is theirs to send again.
    */
   holdSubmit: boolean
+  /** A message before this one is still on its way. A text a page asks to send
+   *  waits beside the draft then, not in the editor, where typing would call it
+   *  off. */
+  insertsWait?: boolean
+  /** Counts up when what a held send waited for did not happen (a model
+   *  switch that failed): the send is off, its text stays in the editor. */
+  dropHeld?: number
+  /** A held send is off, because of `dropHeld`, because the chat came into a
+   *  block that `holdSubmit` does not wait for, or because the composer went
+   *  away. Say so: nothing went out. */
+  onHeldDropped?: (why: HeldDropReason) => void
   /**
    * Where inserts that send themselves wait beside a draft. The host's, so
    * replacing the composer does not lose them.

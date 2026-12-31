@@ -126,6 +126,29 @@ describe('NewChatDialog', () => {
     )
   })
 
+  it('calls a second file of the same name by one of its own', async () => {
+    const shot = () => new File(['x'], 'image.png', { type: 'image/png' })
+    const { onOpenFull } = await mount({
+      workingDir: '/w/web',
+      noProject: false,
+      text: 'before and after',
+      files: [shot(), shot()],
+    })
+    await vi.waitFor(async () => {
+      await act(async () => new Promise((done) => setTimeout(done, 5)))
+      expect(byLabel('Attachments')).not.toBeNull()
+    })
+    await act(async () => byLabel('Open as a full chat')?.click())
+    expect(onOpenFull).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachments: [
+          expect.objectContaining({ name: 'image.png' }),
+          expect.objectContaining({ name: 'image-2.png' }),
+        ],
+      }),
+    )
+  })
+
   /** A file that is read only once the test says so. */
   const slowFile = () => {
     const file = new File(['x'], 'notes.txt', { type: 'text/plain' })

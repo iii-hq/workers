@@ -1,7 +1,11 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
-import { continuesListItem } from './line-syntax'
+import {
+  continuesListItem,
+  findClosingFence,
+  parseOpeningFence,
+} from './line-syntax'
 import {
   type ComposerListEdit,
   currentLine,
@@ -46,6 +50,7 @@ function editSelectedLines(
     value: string,
     cursor: number,
     selectedEnd: number,
+    tokens?: ReturnType<typeof inlineTokenRanges>,
   ) => ComposerListEdit | null,
 ): ComposerListEdit | null {
   const tokens = inlineTokenRanges(value)
@@ -71,6 +76,9 @@ function editSelectedLines(
   let endFromLineEnd = 0
   let endAtLineStart = false
   let lastSelected = 0
+  // The last line of the code block a line is in, which can begin above the selection.
+  let codeEnd = -1
+  const lines = value.split('\n')
   const originalStarts: number[] = []
   for (let lineStart = 0, index = 0; lineStart <= value.length; index += 1) {
     originalStarts.push(lineStart)
@@ -81,15 +89,23 @@ function editSelectedLines(
       endFromLineEnd = lineEnd - end
       endAtLineStart = end === lineStart
     }
+    const inToken = isInsideInlineToken(tokens, lineStart)
+    const opening =
+      index > codeEnd && !inToken ? parseOpeningFence(lines[index]!) : null
+    if (opening) {
+      const close = findClosingFence(lines, index, opening)
+      if (close !== null) codeEnd = close < 0 ? lines.length : close
+    }
+    const inCode = index <= codeEnd
     // A selection ending at the start of a line does not select that line.
     if (lineEnd >= start && lineStart < end) {
       lastSelected = index
-      const parsed = parseListMarker(value.slice(lineStart, lineEnd))
+      const parsed = inCode ? null : parseListMarker(lines[index]!)
       if (parsed && (parsed.marker.indent || parsed.marker.kind === 'ordered'))
         flatBullets = false
-      if (!parsed || isInsideInlineToken(tokens, lineStart)) {
-        const line = value.slice(lineStart, lineEnd)
-        if (parsed || !continuesListItem(line)) open.length = 0
+      if (!parsed || inToken) {
+        if (parsed || inCode || !continuesListItem(lines[index]!))
+          open.length = 0
       } else {
         const { indent } = parsed.marker
         const width = indentWidth(indent)
@@ -129,6 +145,15 @@ function editSelectedLines(
     if (nextBreak === -1 || lineStart > end) break
     lineStart = nextBreak + 1
   }
+  // Only a token spanning a line break affects a line edit; an earlier edit can only create one
+  // from a multiline file link (`%0a`) or a quoted `@"` mention.
+  const mayHaveMultilineToken =
+    tokens.some((token) =>
+      value.slice(token.start, token.end).includes('\n'),
+    ) ||
+    (value.includes('](') && /%0a/i.test(value)) ||
+    value.includes('@"')
+  const lineTokens = mayHaveMultilineToken ? undefined : []
   let next = value
   // An edit never moves its own line's start or any above it, so the last edited line stays a
   // valid place to walk from. Walking from the top for every line is quadratic.
@@ -148,11 +173,8 @@ function editSelectedLines(
   const editAt = (index: number) => {
     const lineStart = nextLineStart(index)
     known = { index, start: lineStart }
-    const edit = editLine(
-      next,
-      lineStart,
-      currentLine(next, nextLineStart(lastSelected)).end,
-    )
+    const selectedEnd = currentLine(next, nextLineStart(lastSelected)).end
+    const edit = editLine(next, lineStart, selectedEnd, lineTokens)
     if (!edit) return
     next = next.slice(0, edit.start) + edit.replacement + next.slice(edit.end)
     shifts.set(index, shiftAt(index))
@@ -192,6 +214,7 @@ function editSelectedLines(
   const first = roots[0]
   if (
     editLine === indentListLine &&
+    lineTokens &&
     tokens.length === 0 &&
     flatBullets &&
     first
@@ -289,11 +312,12 @@ function indentListLine(
   value: string,
   start: number,
   selectedEnd = 0,
+  knownTokens?: ReturnType<typeof inlineTokenRanges>,
 ): ComposerListEdit | null {
   const line = currentLine(value, start)
   const parsed = parseListMarker(line.text)
   if (!parsed) return null
-  const tokens = inlineTokenRanges(value)
+  const tokens = knownTokens ?? inlineTokenRanges(value)
   if (isInsideInlineToken(tokens, start)) return null
   const { marker } = parsed
   const width = indentWidth(marker.indent)
@@ -368,11 +392,12 @@ function outdentListLine(
   value: string,
   start: number,
   selectedEnd = 0,
+  knownTokens?: ReturnType<typeof inlineTokenRanges>,
 ): ComposerListEdit | null {
   const line = currentLine(value, start)
   const parsed = parseListMarker(line.text)
   if (!parsed?.marker.indent) return null
-  const tokens = inlineTokenRanges(value)
+  const tokens = knownTokens ?? inlineTokenRanges(value)
   if (isInsideInlineToken(tokens, start)) return null
   const { marker } = parsed
   const parent = parentMarker(value, line.start, marker, tokens)

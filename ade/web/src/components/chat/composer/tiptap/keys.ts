@@ -3,7 +3,7 @@
 
 import type { Editor } from '@tiptap/core'
 import { newlineInCode, splitBlockKeepMarks } from '@tiptap/pm/commands'
-import { Selection, TextSelection } from '@tiptap/pm/state'
+import { type EditorState, Selection, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { stepCaretAcrossStyledEdge } from '@/lib/composer-editor/caret'
 import {
@@ -21,11 +21,7 @@ import {
   listOutdentForTab,
 } from '@/lib/composer-editor/list-edit-indent'
 import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
-import {
-  isBackgroundSendEvent,
-  isSendEvent,
-  type SendKey,
-} from '@/lib/send-key'
+import { type SendKey, type SendTo, sendTo } from '@/lib/send-key'
 import { moveToBoundary } from './boundary-keys'
 import { applyMarkdownEdit, markdownSelection } from './draft'
 import { hasAncestor } from './input-rules'
@@ -34,8 +30,11 @@ import { hasAncestor } from './input-rules'
 export interface ComposerKeyHandlers {
   sendKey: SendKey
   submit: () => void
-  /** Send and go on in another new chat; `newChat` says this one is new. */
-  background?: { newChat: boolean; submit: () => void }
+  /** Send and go on elsewhere; `newChat` says this one is new. */
+  background?: {
+    newChat: boolean
+    submit: (to: SendTo) => void
+  }
   /** An open menu's keys come first: arrows, Enter, Tab, Escape. */
   menu: (event: KeyboardEvent) => boolean
   /** ↑ and ↓ with nowhere to go in the draft: the queued messages. */
@@ -78,6 +77,16 @@ function newLine(editor: Editor, view: EditorView): boolean {
     .run()
 }
 
+/** One item is enough: code or words can stand between those selected. */
+function selectsListItem({ doc, selection }: EditorState): boolean {
+  let found = false
+  doc.nodesBetween(selection.from, selection.to, ({ type }) => {
+    found ||= type.name === 'listItem' || type.name === 'taskItem'
+    return !found
+  })
+  return found
+}
+
 /** Tab nests a list item or indents code; elsewhere it moves the focus. */
 function tab(editor: Editor, view: EditorView, back: boolean): boolean {
   if (selectionInOneCodeBlock(view.state)) {
@@ -85,7 +94,7 @@ function tab(editor: Editor, view: EditorView, back: boolean): boolean {
       view.dispatch(tr),
     )
   }
-  if (!editor.isActive('listItem') && !editor.isActive('taskItem')) return false
+  if (!selectsListItem(view.state)) return false
   const { value, start, end } = markdownSelection(view.state)
   const edit = (back ? listOutdentForTab : listIndentForTab)(value, start, end)
   if (edit) applyMarkdownEdit(editor, edit)
@@ -133,23 +142,13 @@ export function handleComposerKey(
   const plain =
     !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
   switch (event.key) {
-    case 'Enter':
-      if (
-        handlers.background &&
-        isBackgroundSendEvent(
-          handlers.sendKey,
-          event,
-          handlers.background.newChat,
-        )
-      ) {
-        handlers.background.submit()
-        return true
-      }
-      if (isSendEvent(handlers.sendKey, event)) {
-        handlers.submit()
-        return true
-      }
+    case 'Enter': {
+      const to = sendTo(handlers.sendKey, event, handlers.background?.newChat)
+      if (to === 'here') handlers.submit()
+      else if (to !== null) handlers.background?.submit(to)
+      if (to !== null) return true
       return newLine(editor, view)
+    }
     case 'Tab':
       if (event.altKey || event.metaKey || event.ctrlKey) return false
       return tab(editor, view, event.shiftKey)

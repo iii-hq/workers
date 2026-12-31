@@ -5,7 +5,7 @@ import { Editor } from '@tiptap/core'
 import { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { EditorState, TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ComposerCodeBlockExtension } from './block-extensions'
 import { caretTakesMarksBefore, stepCaretAcrossStyledEdge } from './caret'
 import { schema, stubAtom } from './editor-schema.fixture'
@@ -17,6 +17,11 @@ import {
   ComposerStrikeExtension,
   surroundSelectionWithMark,
 } from './inline-marks'
+import {
+  ComposerMarkdownSourceExtension,
+  markdownSourceKey,
+} from './markdown-source'
+import * as sourceRegions from './markdown-source-regions'
 import { serializeEditorDoc } from './to-markdown'
 import { COMPOSER_TOKEN_NODE } from './tokens'
 
@@ -278,4 +283,48 @@ describe('surroundSelectionWithMark', () => {
       ).toBe(selected)
     },
   )
+})
+
+describe('Markdown source scans', () => {
+  function editorFor(value: string) {
+    const editor = new Editor({
+      element: null,
+      extensions: [
+        StarterKit.configure({ trailingNode: false }),
+        ComposerMarkdownSourceExtension,
+      ],
+      content: buildDocJson(value),
+    })
+    editor.view.updateState(
+      editor.state.reconfigure({ plugins: editor.extensionManager.plugins }),
+    )
+    onTestFinished(() => editor.destroy())
+    return editor
+  }
+
+  it('does not scan the document while typing away from styled text', () => {
+    const editor = editorFor(`${'plain\n'.repeat(80)}**bold**`)
+    const regions = vi.spyOn(sourceRegions, 'sourceRegions')
+    const styles = vi.spyOn(sourceRegions, 'collectStyledRanges')
+    try {
+      editor.view.dispatch(editor.state.tr.insertText('x', 1))
+      expect(editor.state.doc.firstChild?.textContent).toBe('xplain')
+      expect(regions).not.toHaveBeenCalled()
+      expect(styles).not.toHaveBeenCalled()
+    } finally {
+      regions.mockRestore()
+      styles.mockRestore()
+    }
+  })
+
+  it('still reveals styled text at the caret and collapses it when the caret leaves', () => {
+    const editor = editorFor('plain\n**bold**')
+    editor.commands.setTextSelection(9)
+    expect(editor.state.doc.lastChild?.textContent).toBe('**bold**')
+    expect(markdownSourceKey.getState(editor.state)?.hasSource).toBe(true)
+    editor.commands.setTextSelection(1)
+    expect(editor.state.doc.lastChild?.textContent).toBe('bold')
+    expect(serializeEditorDoc(editor.state.doc).value).toBe('plain\n**bold**')
+    expect(markdownSourceKey.getState(editor.state)?.hasSource).toBe(false)
+  })
 })
