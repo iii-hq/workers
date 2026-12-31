@@ -11,8 +11,12 @@
   (answers, errors, observed events, a validator's or a condition's reason) is
   searched for the values before it is written or sent to the model; when
   `secrets` can't check it, or when an answer lists many guesses, it is held back
-  and the agent is told so. After the first such list, that conversation gets no
-  list shaped like a stored key or password, with one in it or without. The form
+  and the agent is told so. After the first such list, that conversation and
+  those its agent opens get no list shaped like a stored key or password, with
+  one in it or without. While `secrets` does not answer, the person reads that
+  answers are held back, a worker's `harness::send` fails instead of being taken
+  in, and conversations that observe with `filters` hear afterwards in which time
+  events may be missing. The form
   waits in "Needs you" (`kind: "form"`), can be put off, and is erased with its
   conversation where the person chose that. Only for iii's own agents: another
   harness hears `NOT_HERE` and sends the person to Settings, Private. An agent

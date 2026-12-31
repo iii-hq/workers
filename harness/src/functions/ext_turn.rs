@@ -653,6 +653,7 @@ pub async fn send(
     target: ForeignTarget,
     stored: Option<StoredSession>,
     person: bool,
+    asked_by: Option<&str>,
 ) -> Result<SendResponse, HarnessError> {
     let options = req.options.clone().unwrap_or_default();
     if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
@@ -820,6 +821,12 @@ pub async fn send(
     drop(topology);
     if guard.is_none() {
         guard = Some(deps.locks.guard(&session_id).await);
+    }
+    // As for an iii turn: one that an agent opens counts with its own.
+    if last.is_none()
+        && let Some(asked_by) = asked_by
+    {
+        crate::private_form::opened(deps, &session_id, asked_by).await?;
     }
     // Membership on send (D8), as for an iii turn: a conversation without
     // `project_id` whose working folder belongs to a project joins it before

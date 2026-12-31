@@ -29,7 +29,8 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
-use super::{Failed, Inner, SCRUB_ID, call, call_within, lists};
+use super::lists::{self, Known as Lists};
+use super::{Failed, Inner, SCRUB_ID, away, call, call_within};
 use crate::call::ResultData;
 use crate::deps::Deps;
 use crate::hooks::runner::HookChainOutcome;
@@ -190,15 +191,17 @@ impl Held {
         json!({ "held_back": self.told() })
     }
 
-    /// What the person reads in the conversation, the first time.
+    /// What the person reads in the conversation, the first time. Of an
+    /// outage they read it once for each ([`away`]), and of one answer that was
+    /// too long the agent alone hears.
     fn notice(self, counted: Counted) -> Option<&'static str> {
         Some(match (self, counted) {
             (Self::Unchecked | Self::Late, _) => return None,
             (Self::Guesses, Counted::Agent) => {
                 "A worker's answer had something private of yours among many values like it. \
                  That can be a long list, or an agent that guesses. The agent did not get it, \
-                 and from now on it gets no such list in this conversation. A new conversation \
-                 starts without this."
+                 and from now on it gets no such list in this conversation, nor in one it opens. A \
+                 new conversation of yours starts without this."
             }
             (Self::Again, Counted::Agent) => {
                 "Workers keep repeating a key or a password you gave. It was cut out each time. \
@@ -207,8 +210,8 @@ impl Held {
             (Self::Guesses, Counted::Widgets) => {
                 "A worker's answer to a widget had something private of yours among many values \
                  like it. That can be a long list, or a widget that guesses. The widget did not \
-                 get it, and from now on this conversation and its widgets get no such list. A \
-                 new conversation starts without this."
+                 get it, and from now on this conversation, its widgets and the conversations its \
+                 agent opens get no such list. A new conversation of yours starts without this."
             }
             (Self::Again, Counted::Widgets) => {
                 "Workers keep repeating a key or a password you gave to the widgets of this \
@@ -223,7 +226,9 @@ impl Held {
 pub(super) fn filled(deps: &Deps, session_id: &str) {
     deps.private_forms.with(|inner| {
         inner.know(Known::Some);
-        inner.forget_shown(session_id);
+        let root = inner.lists.get(session_id).and_then(Lists::opened_by);
+        let root = root.unwrap_or(session_id).to_owned();
+        inner.forget_shown(&root);
         inner
             .filled
             .get_or_insert_default()
@@ -264,7 +269,7 @@ pub(super) async fn probe(deps: &Deps) {
 
 /// What `secrets` said of whether anything is stored. `false`: it said
 /// nothing of it, so that was no answer of its.
-fn learn(deps: &Deps, answer: &Value) -> bool {
+pub(super) fn learn(deps: &Deps, answer: &Value) -> bool {
     let Some(any) = answer["any"].as_bool() else {
         return false;
     };
@@ -279,9 +284,10 @@ fn learn(deps: &Deps, answer: &Value) -> bool {
     true
 }
 
-/// Whether a person filled a form in this conversation, or in the one its
-/// sub-agent works for. When that cannot be told, yes.
-async fn given_here(deps: &Deps, session_id: &str) -> bool {
+/// Whether a person filled a form in this conversation, in the one its
+/// sub-agent works for, or in the one whose agent opened it. When that cannot
+/// be told, yes.
+pub(super) async fn given_here(deps: &Deps, session_id: &str) -> bool {
     let read = |deps: &Deps| {
         deps.private_forms
             .with(|inner| inner.filled.clone())
@@ -296,8 +302,8 @@ async fn given_here(deps: &Deps, session_id: &str) -> bool {
     if here || filled.is_empty() {
         return here;
     }
-    let tree = crate::needs_you::tree(deps, session_id).await;
-    tree.failed || filled.contains(&tree.root_session_id)
+    let place = lists::place(deps, session_id).await;
+    place.failed || place.path.iter().any(|id| filled.contains(id))
 }
 
 fn nothing_stored(deps: &Deps) -> bool {
@@ -315,7 +321,18 @@ pub(crate) struct Kept {
 /// `value` without private values, or why it must be held back. Boxed: it is
 /// inside every write of a conversation.
 fn cut<'a>(deps: &'a Deps, reader: Reader<'a>, value: Value) -> BoxFuture<'a, Result<Value, Held>> {
-    Box::pin(async move { cut_now(deps, reader, value).await.map_err(|kept| kept.why) })
+    Box::pin(async move {
+        let kept = match cut_now(deps, reader, value).await {
+            Ok(value) => return Ok(value),
+            Err(kept) => kept,
+        };
+        // Not in `cut_now`: an event with filters that nobody checked is
+        // dropped, and a row in the conversation would say that there was one.
+        if kept.why == Held::Unchecked {
+            away::held(deps, reader.session_id).await;
+        }
+        Err(kept.why)
+    })
 }
 
 async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value, Kept> {
@@ -397,6 +414,10 @@ async fn unanswered(deps: &Deps, session_id: &str, silent: bool) -> Option<Held>
             }
         }
     };
+    if !there {
+        // Before a restart it may have said that it holds something.
+        away::read(deps).await;
+    }
     let stored = deps
         .private_forms
         .with(|inner| matches!(inner.known, Known::Some));
@@ -419,9 +440,10 @@ struct List {
 }
 
 /// Whether an answer tells too much even with every value cut out, counted over
-/// a conversation and its sub-agents. What is cut is missing, and an agent that
-/// has a worker repeat its guesses reads which one it is. `words`: which answer
-/// it is, when a key or a password was in it.
+/// a conversation, its sub-agents and the conversations its agent opens. What
+/// is cut is missing, and an agent that has a worker repeat its guesses reads
+/// which one it is. `words`: which answer it is, when a key or a password was
+/// in it.
 async fn guessed(deps: &Deps, reader: Reader<'_>, words: Option<u64>, list: List) -> Option<Held> {
     let Reader {
         session_id,
@@ -430,8 +452,12 @@ async fn guessed(deps: &Deps, reader: Reader<'_>, words: Option<u64>, list: List
     if words.is_none() && !list.has_a_value && !list.may_have {
         return None;
     }
-    let tree = crate::needs_you::tree(deps, session_id).await;
-    let root = tree.root_session_id;
+    if session_id.is_empty() {
+        // What a worker opens a conversation with: nobody counts there yet.
+        return list.has_a_value.then_some(Held::Guesses);
+    }
+    let place = lists::place(deps, session_id).await;
+    let root = place.root().to_owned();
     let again = deps.private_forms.with(|inner| {
         let shown = inner.shown.entry((root.clone(), counted)).or_default();
         if let Some(words) = words
@@ -442,22 +468,30 @@ async fn guessed(deps: &Deps, reader: Reader<'_>, words: Option<u64>, list: List
         }
         words.is_some() && shown.answers.len() > SHOWN
     });
-    let (held, first) = if list.has_a_value {
-        (Held::Guesses, lists::close(deps, &root).await)
-    } else if list.may_have && (tree.failed || lists::closed(deps, &root).await) {
-        (Held::Guesses, false)
+    let (held, new) = if list.has_a_value {
+        (Held::Guesses, lists::close(deps, &place).await)
+    } else if list.may_have && lists::closed(deps, &place).await {
+        let new = match place.failed {
+            true => Vec::new(),
+            false => lists::close(deps, &place).await,
+        };
+        (Held::Guesses, new)
     } else if again {
-        let first = deps.private_forms.with(|inner| {
+        let new = deps.private_forms.with(|inner| {
             let shown = inner.shown.entry((root.clone(), counted)).or_default();
-            !std::mem::replace(&mut shown.told, true)
+            let new = place
+                .path
+                .iter()
+                .filter(|id| shown.told.insert((*id).clone()));
+            new.cloned().collect()
         });
-        (Held::Again, first)
+        (Held::Again, new)
     } else {
         return None;
     };
     tracing::warn!(%session_id, ?counted, why = held.code(), "a worker's words were held back: they may tell a private value");
-    if first {
-        tell_the_person(deps, reader, root, held);
+    if !new.is_empty() {
+        tell_the_person(deps, reader, new, held);
     }
     Some(held)
 }
@@ -466,47 +500,50 @@ async fn guessed(deps: &Deps, reader: Reader<'_>, words: Option<u64>, list: List
 #[derive(Default)]
 pub(super) struct Shown {
     answers: Vec<u64>,
-    /// The person was told that they are held back now.
-    told: bool,
+    /// The conversations whose person was told that they are held back now.
+    told: BTreeSet<String>,
 }
 
-/// A row for the person, where it happened and in the conversation they are
-/// in. The model does not read it.
-fn tell_the_person(deps: &Deps, reader: Reader<'_>, root: String, held: Held) {
+/// A row for the person, where it happened and in the conversations that count
+/// it: the one they are in, and the one whose agent opened it. The model does
+/// not read it.
+fn tell_the_person(deps: &Deps, reader: Reader<'_>, places: Vec<String>, held: Held) {
     let Reader {
         session_id,
         counted,
     } = reader;
-    let Some(message) = held.notice(counted) else {
-        return;
-    };
     let entry = match counted {
         Counted::Agent => format!("e_{}", held.code()),
         Counted::Widgets => format!("e_{}_widgets", held.code()),
     };
-    let deps = deps.clone();
     let mut sessions = vec![session_id.to_owned()];
-    if root != session_id {
-        sessions.push(root);
+    sessions.extend(places.into_iter().filter(|id| id != session_id));
+    if let Some(message) = held.notice(counted) {
+        tokio::spawn(notices(deps, sessions, held.code(), message, entry));
     }
-    let write: BoxFuture<'static, ()> = Box::pin(async move {
+}
+
+/// The same row in each of `sessions`, once for each `entry`. In this
+/// harness's own words: nothing is cut out of them, so that they can say that
+/// nobody cuts.
+pub(super) fn notices(
+    deps: &Deps,
+    sessions: Vec<String>,
+    reason: &'static str,
+    message: &'static str,
+    entry: String,
+) -> BoxFuture<'static, ()> {
+    let deps = deps.clone();
+    Box::pin(async move {
         let session = deps.session().await;
         for id in sessions {
-            let written = session
-                .append_custom(
-                    &id,
-                    "notice",
-                    json!({ "reason": held.code(), "message": message }),
-                    &format!("{entry}_{id}"),
-                    None,
-                )
-                .await;
-            if let Err(error) = written {
-                tracing::warn!(session_id = %id, %error, "the person was not told of an answer that was held back");
+            let row = json!({ "reason": reason, "message": message });
+            let entry = format!("{entry}_{id}");
+            if let Err(error) = session.append_own_notice(&id, row, &entry).await {
+                tracing::warn!(session_id = %id, %error, "the person was not told of what is held back");
             }
         }
-    });
-    tokio::spawn(write);
+    })
 }
 
 /// The words in `blocks`, without what says which kind each block is: a
@@ -591,6 +628,28 @@ pub(crate) async fn clean_message(
     session_id: &str,
     message: &AgentMessage,
 ) -> Option<AgentMessage> {
+    let (message, _) = cut_message(deps, session_id, message).await?;
+    Some(message)
+}
+
+/// The same, for who does not send it at all when it is held back.
+pub(crate) async fn checked_message(
+    deps: &Deps,
+    session_id: &str,
+    message: AgentMessage,
+) -> Result<AgentMessage, Held> {
+    match cut_message(deps, session_id, &message).await {
+        Some((_, Some(held))) => Err(held),
+        Some((clean, None)) => Ok(clean),
+        None => Ok(message),
+    }
+}
+
+async fn cut_message(
+    deps: &Deps,
+    session_id: &str,
+    message: &AgentMessage,
+) -> Option<(AgentMessage, Option<Held>)> {
     if nothing_stored(deps) || matches!(message, AgentMessage::Assistant(_)) {
         return None;
     }
@@ -607,11 +666,11 @@ pub(crate) async fn clean_message(
     };
     let held = cut_content(deps, Reader::agent(session_id), content, details)
         .await
-        .is_err();
+        .err();
     if let AgentMessage::FunctionResult(result) = &mut message {
-        result.is_error |= held;
+        result.is_error |= held.is_some();
     }
-    Some(message)
+    Some((message, held))
 }
 
 /// The data of a custom entry, or of a message's origin. What nobody could

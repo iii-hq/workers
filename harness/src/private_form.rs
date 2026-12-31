@@ -12,8 +12,12 @@
 //!   [`reconcile`]s at boot, when a worker comes or goes, and each minute.
 //! - [`clean`] and its like have `secrets` cut every private value out of
 //!   what a worker says, before it is stored or read ([`scrub`]).
+//! - [`opened`] keeps which conversation's agent opened another one: they count
+//!   as one ([`lists`]).
+//! - While `secrets` does not answer, [`away`] says so to who has to know.
 //! - [`forget`] tells `secrets` that a conversation was deleted.
 
+mod away;
 mod lists;
 mod scrub;
 
@@ -26,10 +30,11 @@ use iii_sdk::{Capture, RegisterFunction, Source};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+pub(crate) use away::SCOPE as AWAY_SCOPE;
 pub(crate) use lists::SCOPE as LISTS_SCOPE;
 pub(crate) use scrub::{
-    Held, clean, clean_call, clean_entry, clean_message, clean_outcome, clean_text, clean_value,
-    for_the_log, may_be_kept,
+    Held, checked_message, clean, clean_call, clean_entry, clean_message, clean_outcome,
+    clean_text, clean_value, for_the_log, may_be_kept,
 };
 pub use scrub::{Known, Reader};
 
@@ -105,8 +110,9 @@ struct Inner {
     /// that had a key in them.
     shown: BTreeMap<(String, scrub::Counted), scrub::Shown>,
     /// By the conversation a person is in, as far as it was read: whether
-    /// lists are held back there.
-    lists: BTreeMap<String, bool>,
+    /// lists are held back there, and whose agent opened it.
+    lists: BTreeMap<String, lists::Known>,
+    away: away::State,
 }
 
 impl Forms {
@@ -622,14 +628,29 @@ pub(crate) async fn forget(deps: &Deps, session_id: &str) {
     }
     deps.private_forms.with(|inner| {
         inner.waiting.retain(|_, session| session != session_id);
-        inner.forget_shown(session_id);
         if let Some(filled) = &mut inner.filled {
             filled.remove(session_id);
         }
     });
-    if let Err(error) = lists::forget(deps, session_id).await {
-        tracing::warn!(%session_id, %error, "that lists were held back in a deleted conversation is still kept");
+    match lists::forget(deps, session_id).await {
+        Ok(over) => deps.private_forms.with(|inner| {
+            for id in over {
+                inner.forget_shown(&id);
+            }
+        }),
+        Err(error) => {
+            tracing::warn!(%session_id, %error, "that lists were held back in a deleted conversation is still kept");
+        }
     }
+}
+
+/// The agent of `by` opened `session_id`, before its first turn runs.
+pub(crate) fn opened<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    by: &'a str,
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(lists::opened(deps, session_id, by))
 }
 
 /// Reconcile once now, then on every engine worker change and at least once
@@ -678,6 +699,7 @@ pub fn register(deps: &Arc<Deps>) {
         )
     });
     tokio::spawn(run(deps.clone()));
+    tokio::spawn(away::watch(deps.clone()));
 }
 
 #[cfg(test)]

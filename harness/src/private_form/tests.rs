@@ -612,6 +612,8 @@ fn nobody_writes_in_a_conversation_around_the_cut() {
     assert_eq!(using("SessionClient::new("), Vec::<String>::new());
     // What it does not cut: a person's spoken words, and the model's own.
     assert_eq!(using(".append_a_persons("), ["side_chat/consult/talk.rs"]);
+    // Nor these, whose words are written here.
+    assert_eq!(using(".append_own_notice("), ["private_form/scrub.rs"]);
     assert_eq!(using(".update_message("), ["turn_loop.rs"]);
     // And the hooks have one way back.
     assert_eq!(using("deliver_outcome("), ["hooks/runner.rs"]);
@@ -716,4 +718,383 @@ async fn a_secrets_that_does_not_answer_is_not_waited_for_each_time() {
     }
     let asked = sent.lock().unwrap().len();
     assert_eq!(asked, 3, "asked, once more, and whether it is there");
+}
+
+/// A call that `worker` makes.
+fn made_by(worker: &str) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        function_id: crate::functions::SEND_ID.into(),
+        invocation_id: "inv".into(),
+        caller: Some(iii_sdk::protocol::Caller {
+            worker_name: Some(worker.into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    }
+}
+
+/// A conversation with the turn its agent took last.
+async fn ready(fake: &crate::side_chat::tests::Fake, session_id: &str) {
+    let mut turn = crate::side_chat::tests::main_record();
+    turn.session_id = session_id.into();
+    turn.options.budget_root_session_id = None;
+    fake.put_turn(&turn).await;
+    let session = json!({ "session_id": session_id, "title": "Checkout", "metadata": {} });
+    let mut data = fake.data.lock().unwrap();
+    data.sessions.entry(session_id.into()).or_insert(session);
+}
+
+/// The rows of a conversation whose words are written here.
+fn notices_in(fake: &crate::side_chat::tests::Fake, session_id: &str) -> Vec<String> {
+    let rows = fake.calls_to("session::append");
+    rows.iter()
+        .filter(|row| row["session_id"] == session_id && row["custom"]["custom_type"] == "notice")
+        .map(|row| {
+            row["custom"]["data"]["message"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..100 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+fn restarts(deps: &Deps) {
+    deps.private_forms.with(|inner| *inner = Inner::default());
+}
+
+/// A schedule, the board or the command line hears that it was not taken in,
+/// and tries again: nothing of it is anywhere, nor other words in its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_nobody_could_check_is_not_taken_in() {
+    use crate::side_chat::tests::{Fake, MAIN};
+    const WORDS: &str = "Send the report of the day.";
+    let as_message = json!({ "role": "user", "timestamp": 1,
+        "content": [{ "type": "text", "text": WORDS }] });
+    for (from, to, message) in [
+        ("cron", Some(MAIN), json!(WORDS)),
+        ("kanban", Some(MAIN), as_message),
+        ("ada-lovelace:4242", None, json!(WORDS)),
+    ] {
+        let fake = Fake::with_conversation().await;
+        ready(&fake, MAIN).await;
+        // Something is stored: another conversation's.
+        scrub::filled(&fake.deps, "s_other");
+        let send = async |failing: Option<&'static str>| {
+            let mut data = fake.data.lock().unwrap();
+            data.private = Some(KEY);
+            data.scrub_fails = failing;
+            data.calls.clear();
+            drop(data);
+            let request = serde_json::from_value(json!({ "session_id": to, "message": message,
+                "idempotency_key": "run-1", "model": "m", "provider": "p" }))
+            .unwrap();
+            let sending = Box::pin(crate::functions::send::handle(&fake.deps, request));
+            iii_sdk::scope(made_by(from), sending).await
+        };
+        let error = send(Some("VAULT_ERROR")).await.unwrap_err();
+        assert_eq!(error.code(), "harness/dependency", "{from}: {error}");
+        assert!(error.to_string().contains("Send it again later"), "{error}");
+        let held = |fake: &Fake| fake.data.lock().unwrap().calls.clone();
+        for (function, payload) in held(&fake) {
+            let payload = payload.to_string();
+            let own = function == SCRUB_ID || payload.contains("Secrets isn't answering");
+            assert!(own || !payload.contains(WORDS), "{function}: {payload}");
+            assert!(!payload.contains("held back"), "{function}: {payload}");
+            assert!(function != "harness::turn" && function != "session::create");
+        }
+        // The same send once `secrets` is back.
+        let _ = fake
+            .deps
+            .private_forms
+            .with(|inner| inner.silent_until.take());
+        send(None).await.unwrap();
+        let said = held(&fake)
+            .into_iter()
+            .any(|(function, payload)| function != SCRUB_ID && payload.to_string().contains(WORDS));
+        assert!(said, "{from}");
+    }
+}
+
+/// An agent that opens a conversation for each half of a list reads there what
+/// it does not read here. So they count as one, and the person hears of it in
+/// the first as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_an_agent_opens_counts_with_its_own() {
+    use crate::functions::send;
+    use crate::side_chat::tests::{Fake, MAIN};
+    let request = || {
+        serde_json::from_value(json!({ "message": "Repeat the list.", "model": "m",
+            "provider": "p" }))
+        .unwrap()
+    };
+    let half = |bit: usize| -> Value {
+        let list = (1000..10_000).filter(|n: &usize| n >> bit & 1 == 1);
+        json!(list.map(|n| n.to_string()).collect::<Vec<_>>())
+    };
+    // By its own call, by one that a queue makes for it, and by a worker that
+    // it calls.
+    for way in ["itself", "a queue", "a worker"] {
+        let fake = Fake::with_conversation().await;
+        ready(&fake, MAIN).await;
+        fake.data.lock().unwrap().private = Some("7999");
+        scrub::filled(&fake.deps, MAIN);
+        let opens = async |by: &str| -> String {
+            let sent = match way {
+                "itself" => {
+                    Box::pin(send::handle_from_invoke(&fake.deps, request(), by, true)).await
+                }
+                "a queue" => {
+                    let mut call = made_by("queue");
+                    call.metadata = Some(crate::clients::engine::session_stamp(by));
+                    let sending = Box::pin(send::handle(&fake.deps, request()));
+                    iii_sdk::scope(call, sending).await
+                }
+                _ => {
+                    let sending = Box::pin(send::handle(&fake.deps, request()));
+                    let sending = iii_sdk::scope(made_by("acme"), sending);
+                    let baggage = [("iii.session.id", by)];
+                    iii_helpers::observability::run_with_baggage(&baggage, sending).await
+                }
+            };
+            sent.unwrap().session_id
+        };
+        let read = async |session_id: &str, value: Value| {
+            clean_value(&fake.deps, Reader::agent(session_id), value).await
+        };
+        let mut opened: Vec<String> = Vec::new();
+        for bit in 0..14 {
+            // The last ones by one that was opened itself.
+            let by = opened
+                .last()
+                .filter(|_| bit >= 10)
+                .map_or(MAIN, String::as_str);
+            let new = opens(by).await;
+            let answer = read(&new, half(bit)).await;
+            assert_eq!(answer, Err(Held::Guesses), "{way}, bit {bit}");
+            opened.push(new);
+        }
+        assert_eq!(read(MAIN, half(5)).await, Err(Held::Guesses), "{way}");
+        let told = |id: &str| notices_in(&fake, id).len();
+        until(|| told(MAIN) == 1 && opened.iter().all(|id| told(id) == 1)).await;
+        assert_eq!(told(MAIN), 1, "{way}: in the first one, once");
+        for id in &opened {
+            assert_eq!(told(id), 1, "{way}: {id}");
+        }
+        // Over a restart, and once the first is deleted.
+        restarts(&fake.deps);
+        // The half without it: nothing else says that it is one of two.
+        let without = half(6);
+        let after = read(&opened[13], without.clone()).await;
+        assert_eq!(after, Err(Held::Guesses), "{way}");
+        forget(&fake.deps, MAIN).await;
+        restarts(&fake.deps);
+        let last = opens(&opened[3]).await;
+        let after = read(&last, without.clone()).await;
+        assert_eq!(after, Err(Held::Guesses), "{way}");
+        // One that a person opens starts without it.
+        assert_eq!(read("s_persons", without.clone()).await, Ok(without));
+        // What is known goes with the last of them.
+        let kept = || {
+            let data = fake.data.lock().unwrap();
+            let all = data.state.iter();
+            // Deleted there is `null`.
+            all.filter(|((scope, _), kept)| scope == LISTS_SCOPE && !kept.is_null())
+                .map(|((_, id), _)| id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(kept().contains(&MAIN.to_owned()), "{way}");
+        for id in opened.iter().chain([&last]) {
+            forget(&fake.deps, id).await;
+        }
+        assert_eq!(kept(), Vec::<String>::new(), "{way}");
+    }
+}
+
+/// Neither do the keys that workers repeat start from nothing there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_workers_repeat_is_counted_over_what_an_agent_opens() {
+    use crate::side_chat::tests::{Fake, MAIN};
+    let fake = Fake::with_conversation().await;
+    ready(&fake, MAIN).await;
+    fake.data.lock().unwrap().private = Some(KEY);
+    let mut whole = 0;
+    for n in 0..8 {
+        let new = format!("s_new_{n}");
+        ready(&fake, &new).await;
+        // The later ones by one that it opened: the first is deleted by then.
+        let by = match n {
+            0..4 => MAIN.to_owned(),
+            _ => format!("s_new_{}", n - 1),
+        };
+        opened(&fake.deps, &new, &by).await.unwrap();
+        if n == 3 {
+            forget(&fake.deps, MAIN).await;
+        }
+        let said = json!(format!("{n}: {KEY}"));
+        let read = clean_value(&fake.deps, Reader::agent(&new), said).await;
+        whole += usize::from(read.is_ok());
+    }
+    assert_eq!(whole, 5);
+}
+
+/// One line for each conversation and each time that `secrets` does not
+/// answer, whole, and one when that is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_person_hears_that_answers_are_held_back_and_that_it_is_over() {
+    use crate::side_chat::tests::{Fake, MAIN};
+    const AWAY: &str = "Secrets isn't answering, so what agents get back is held until it does.";
+    const BACK: &str = "Secrets is answering again. Agents get what workers answer from now on.";
+    let fake = Fake::with_conversation().await;
+    for id in [MAIN, "s_other"] {
+        ready(&fake, id).await;
+    }
+    fake.data.lock().unwrap().sessions.insert(
+        "s_child".into(),
+        json!({ "session_id": "s_child", "title": "Child",
+            "metadata": { "parent_session_id": MAIN } }),
+    );
+    fake.data.lock().unwrap().private = Some(KEY);
+    scrub::filled(&fake.deps, MAIN);
+    let fails = |code: Option<&'static str>| fake.data.lock().unwrap().scrub_fails = code;
+    let read = async |id: &str| {
+        let read = clean_value(&fake.deps, Reader::agent(id), json!({ "total": 7 })).await;
+        read.err()
+    };
+    let told = |id: &str| notices_in(&fake, id);
+    away::round(&fake.deps, 0).await;
+    for time in 1..=2_usize {
+        let so_far = [AWAY, BACK].repeat(time - 1);
+        fails(Some("VAULT_ERROR"));
+        for id in ["s_child", MAIN, "s_child", MAIN] {
+            assert_eq!(read(id).await, Some(Held::Unchecked));
+        }
+        let away = [so_far.clone(), vec![AWAY]].concat();
+        until(|| told(MAIN) == away && told("s_child") == away).await;
+        assert_eq!(told(MAIN), away);
+        assert_eq!(told("s_child"), away);
+        // Who had nothing held back hears nothing.
+        assert_eq!(told("s_other"), Vec::<String>::new());
+        away::round(&fake.deps, 1_000).await;
+        // This worker is restarted with it, and still says that it is over.
+        until(|| {
+            let kept = fake.data.lock().unwrap().get(AWAY_SCOPE, "outages");
+            kept.to_string().contains("s_child")
+        })
+        .await;
+        restarts(&fake.deps);
+        assert_eq!(read(MAIN).await, Some(Held::Unchecked));
+        fails(None);
+        away::round(&fake.deps, 2_000).await;
+        away::round(&fake.deps, 3_000).await;
+        let over = [so_far, vec![AWAY, BACK]].concat();
+        assert_eq!(told(MAIN), over);
+        assert_eq!(told("s_child"), over);
+        assert!(
+            fake.data
+                .lock()
+                .unwrap()
+                .get(AWAY_SCOPE, "outages")
+                .is_null()
+        );
+        assert_eq!(read(MAIN).await, None);
+    }
+    // An answer that was too long is no outage: its agent alone hears it.
+    fake.data.lock().unwrap().scrubs_up_to = Some(10_000);
+    let long = json!("%2541".repeat(4_000));
+    let read = clean_value(&fake.deps, Reader::agent("s_other"), long).await;
+    assert_eq!(read, Err(Held::Late));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(told("s_other"), Vec::<String>::new());
+}
+
+/// An event with filters that nobody could check is dropped, and nobody says
+/// so. After a time in which that may have been, each conversation that
+/// observes with filters hears of the time, and the words are the same whether
+/// an event was dropped or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_an_outage_who_filters_hears_that_events_may_be_missing() {
+    use crate::functions::observer_deliver::{Readable, readable};
+    use crate::side_chat::tests::{Fake, MAIN};
+    let mut heard = Vec::new();
+    for one_was_dropped in [false, true] {
+        let fake = Fake::with_conversation().await;
+        for id in [MAIN, "s_filters", "s_plain"] {
+            ready(&fake, id).await;
+        }
+        for (id, owner, filters) in [
+            ("b_1", MAIN, json!({ "output.key": { "$eq": KEY } })),
+            ("b_2", MAIN, json!({ "output.total": 700 })),
+            ("b_3", "s_filters", json!({ "output.total": 700 })),
+            ("b_4", "s_plain", Value::Null),
+        ] {
+            let mut source = json!({ "function_id": "payments::on-sale" });
+            if !filters.is_null() {
+                source["filters"] = filters;
+            }
+            let binding = serde_json::from_value(json!({ "id": id, "created_at": 0,
+                "owner": { "session_id": owner }, "source": source,
+                "target": { "function_id": "harness::send" } }))
+            .unwrap();
+            let bindings = fake.deps.bindings().await;
+            bindings.reserve(&binding).await.unwrap();
+        }
+        fake.data.lock().unwrap().private = Some(KEY);
+        let fails = |code: Option<&'static str>| fake.data.lock().unwrap().scrub_fails = code;
+        let messages = |id: &str| -> Vec<String> {
+            let rows = fake.calls_to("session::append");
+            rows.iter()
+                .filter(|row| row["session_id"] == id && !row["message"].is_null())
+                .map(|row| row["message"].to_string())
+                .collect()
+        };
+        // Too short for an event to be dropped in it.
+        away::round(&fake.deps, 1_000).await;
+        fails(Some("VAULT_ERROR"));
+        away::round(&fake.deps, 31_000).await;
+        fails(None);
+        away::round(&fake.deps, 36_000).await;
+        for id in [MAIN, "s_filters", "s_plain"] {
+            assert_eq!(messages(id), Vec::<String>::new(), "{id}");
+        }
+        fails(Some("VAULT_ERROR"));
+        away::round(&fake.deps, 66_000).await;
+        if one_was_dropped {
+            let event = json!({ "key": KEY, "total": 700 });
+            let filters = json!({ "output.key": { "$eq": KEY } });
+            let reader = Reader::agent(MAIN);
+            let read = readable(&fake.deps, reader, Some(&filters), None, event).await;
+            assert_eq!(read, Readable::Unmatched);
+            // Not to the person either: a row of the conversation can be read.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            assert_eq!(notices_in(&fake, MAIN), Vec::<String>::new());
+        }
+        // Who finds it silent restarts the workers, this one too.
+        restarts(&fake.deps);
+        away::round(&fake.deps, 96_000).await;
+        fails(None);
+        away::round(&fake.deps, 126_000).await;
+        away::round(&fake.deps, 131_000).await;
+        let said = messages(MAIN);
+        assert_eq!(said.len(), 1, "once, with two observers: {said:?}");
+        assert_eq!(messages("s_filters").len(), 1);
+        assert_eq!(messages("s_plain"), Vec::<String>::new());
+        let times = "between 1970-01-01 00:00:36 UTC and 1970-01-01 00:02:06 UTC";
+        assert!(said[0].contains(times), "{said:?}");
+        assert!(said[0].contains("nobody can say whether there was one"));
+        heard.push(said[0].split("\"timestamp\"").next().unwrap().to_owned());
+    }
+    assert_eq!(heard[0], heard[1]);
 }

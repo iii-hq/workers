@@ -980,6 +980,24 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         .await;
     held(&guesses.results("payments::lists", 4).await[3]);
     guesses.quiet().await;
+    // Nor in a conversation that this agent opens, where it would be the first.
+    let opened = Chat {
+        app: &app,
+        model: &model,
+        id: "canary-opened".into(),
+    };
+    model.will(&opened.id, [without_it(), Says::Text("Hm.")]);
+    let opens = json!({ "session_id": opened.id, "message": "Try some keys.", "model": "stand-in",
+        "provider": "stand-in", "options": { "functions": { "allow": ["*"] } } });
+    guesses
+        .say(
+            "Ask somewhere else.",
+            [Says::Calls("harness::send", opens), Says::Text("Asked.")],
+        )
+        .await;
+    held(&opened.results("payments::lists", 1).await[0]);
+    opened.quiet().await;
+    guesses.quiet().await;
 
     // 1e. A worker writes to an agent as a person's app does, with a key of
     // its own for the message: it is a worker, so its words are cut.
@@ -1372,14 +1390,25 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     assert!(again.matches("[private]").count() >= 5, "{again}");
     chat.quiet().await;
     stack.stop("secrets");
-    chat.say(
-        "And again.",
+    // What a worker sends there cannot be checked, so it is not taken in, and
+    // the worker hears it. What a person types is theirs.
+    let mut and_again = json!({ "session_id": chat.id, "message": "And again.", "model": "stand-in",
+        "provider": "stand-in", "options": { "functions": { "allow": ["*"] } } });
+    let refused = call(&app, "harness::send", and_again.clone())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("not taken in"), "{refused}");
+    model.will(
+        &chat.id,
         [
             Says::Calls("state::get", json!({ "scope": "x", "key": "y" })),
             Says::Text("Done."),
         ],
-    )
-    .await;
+    );
+    let window = connect(&url, "iii-desktop-canary").await;
+    and_again["idempotency_key"] = json!("typed-once");
+    call(&window, "harness::send", and_again).await.unwrap();
     let held = chat.results("state::get", 1).await;
     assert_eq!(
         held[0]["details"]["error"], "private_value_check_failed",
@@ -1409,6 +1438,24 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         passed[0]
     );
     plain.quiet().await;
+    // The person reads that answers are held back there, and that it is over.
+    let reads = |words: &'static str, id: &str| {
+        let file = stack.root.join(format!("sessions/{id}.jsonl"));
+        let all = std::fs::read_to_string(file).unwrap_or_default();
+        all.matches(words).count()
+    };
+    let (away, back) = ("Secrets isn't answering", "Secrets is answering again");
+    until("the person to read it", || async {
+        (reads(away, &chat.id) > 0).then_some(())
+    })
+    .await;
+    stack.worker("secrets");
+    until("the person to read that it is over", || async {
+        (reads(back, &chat.id) > 0).then_some(())
+    })
+    .await;
+    assert_eq!((reads(away, &chat.id), reads(back, &chat.id)), (1, 1));
+    assert_eq!((reads(away, &plain.id), reads(back, &plain.id)), (0, 0));
 
     // How often each conversation had something cut out of a worker's words:
     // the harness holds them back after a few with a key.

@@ -361,7 +361,8 @@ impl StartOutcome {
 }
 
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
-    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, None).await
+    let direct = DeliveryChannel::Direct;
+    handle_with_delivery_lock(deps, req, false, direct, None, false, None).await
 }
 
 /// The registered `harness::send`: [`handle`], then a person's message
@@ -392,6 +393,7 @@ pub(crate) async fn send_and_settle(
         req,
         false,
         DeliveryChannel::Direct,
+        None,
         false,
         written_at,
     ))
@@ -531,6 +533,7 @@ pub(crate) async fn handle_ask(
         req,
         false,
         DeliveryChannel::Direct,
+        None,
         true,
         None,
     ))
@@ -555,17 +558,20 @@ pub(crate) async fn handle_from_invoke(
         req,
         caller_holds_target_session_lock,
         DeliveryChannel::InvokedAgent,
+        Some(caller_session_id),
         false,
         None,
     )
     .await
 }
 
+/// `asked_by`: the conversation whose agent sends.
 async fn handle_with_delivery_lock(
     deps: &Deps,
     mut req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
+    asked_by: Option<&str>,
     allow_reserved_idempotency_key: bool,
     written_at: Option<i64>,
 ) -> Result<SendResponse, HarnessError> {
@@ -584,9 +590,13 @@ async fn handle_with_delivery_lock(
     let a_workers = channel == DeliveryChannel::Direct
         && !allow_reserved_idempotency_key
         && !typed(iii_sdk::current_invocation().as_ref(), &req);
+    let through = a_workers.then(sent_for).flatten();
+    let asked_by = asked_by.or(through.as_deref());
     if a_workers {
-        let session_id = req.session_id.clone().unwrap_or_default();
-        req.message = without_private_values(deps, &session_id, req.message).await;
+        // One it opens has nobody yet: it is the opener's.
+        let reads = req.session_id.as_deref().or(asked_by).unwrap_or_default();
+        let reads = reads.to_owned();
+        req.message = without_private_values(deps, &reads, req.message).await?;
     }
     if asks_the_person(&req) && made_by_an_agent(channel) {
         return Err(HarnessError::rejected(
@@ -633,7 +643,7 @@ async fn handle_with_delivery_lock(
         let person = channel == DeliveryChannel::Direct
             && !spoken(&req)
             && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
-        return super::ext_turn::send(deps, req, target, stored, person).await;
+        return super::ext_turn::send(deps, req, target, stored, person, asked_by).await;
     }
     if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
@@ -643,6 +653,7 @@ async fn handle_with_delivery_lock(
         req,
         caller_holds_target_session_lock,
         channel,
+        asked_by,
         written_at,
     )
     .await?;
@@ -658,21 +669,63 @@ async fn handle_with_delivery_lock(
     })
 }
 
+/// What a worker sends, without private values. When it cannot be said that
+/// there is none in it, the send is refused: its sender would hear that it was
+/// taken in, and the agent would read why it was held back in place of its
+/// task.
 async fn without_private_values(
     deps: &Deps,
     session_id: &str,
     message: MessageInput,
-) -> MessageInput {
-    use crate::private_form::{Reader, clean_message, clean_text};
-    match message {
+) -> Result<MessageInput, HarnessError> {
+    use crate::private_form::{Held, Reader, checked_message, clean_value};
+    let checked = match message {
         MessageInput::Text(text) => {
-            MessageInput::Text(clean_text(deps, Reader::agent(session_id), text).await)
+            match clean_value(deps, Reader::agent(session_id), Value::String(text)).await {
+                Ok(Value::String(text)) => Ok(MessageInput::Text(text)),
+                Ok(_) => Err(Held::Unchecked),
+                Err(held) => Err(held),
+            }
         }
-        MessageInput::Message(message) => {
-            let clean = clean_message(deps, session_id, &message).await;
-            MessageInput::Message(clean.map_or(message, Box::new))
-        }
-    }
+        MessageInput::Message(message) => checked_message(deps, session_id, *message)
+            .await
+            .map(|message| MessageInput::Message(Box::new(message))),
+    };
+    checked.map_err(|held| match held {
+        Held::Unchecked => HarnessError::Dependency(
+            "the message was not taken in: a person gave this engine a private value, and \
+             `secrets`, which cuts such values out of what workers send, does not answer. Send \
+             it again later."
+                .into(),
+        ),
+        Held::Late => HarnessError::Dependency(
+            "the message was not taken in: it could not be checked for private values in time. \
+             Send it again, or a shorter one."
+                .into(),
+        ),
+        Held::Guesses | Held::Again => HarnessError::rejected(
+            "message_held_back",
+            "The message was not taken in: it has a person's private value in it, among others \
+             like it or once more after several. Send it without them.",
+            Value::Null,
+        ),
+    })
+}
+
+/// The conversation that a worker's send comes from: stamped by the harness, or
+/// in the baggage of the call that it is a part of. A schedule has neither.
+fn sent_for() -> Option<String> {
+    use iii_helpers::observability::opentelemetry::{Context, baggage::BaggageExt as _};
+    let ctx = iii_sdk::current_invocation()?;
+    let stamped = (ctx.metadata.as_ref())
+        .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    stamped.or_else(|| {
+        let context = Context::current();
+        let session = context.baggage().get("iii.session.id")?.to_string();
+        (!session.is_empty()).then_some(session)
+    })
 }
 
 /// The send brings a policy that asks, which replaces the one its session has.
@@ -936,7 +989,7 @@ async fn remember_compact_send(
 
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
-    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None).await
+    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None, None).await
 }
 
 async fn start_with_delivery_lock(
@@ -944,6 +997,7 @@ async fn start_with_delivery_lock(
     req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
+    asked_by: Option<&str>,
     written_at: Option<i64>,
 ) -> Result<StartOutcome, HarnessError> {
     // Only the workflow worker's own direct send joins a run ledger: an
@@ -1394,6 +1448,12 @@ async fn start_with_delivery_lock(
     )?;
 
     drop(topology);
+    // Its first turn is an agent's: the two count as one conversation.
+    if prev.is_none()
+        && let Some(asked_by) = asked_by
+    {
+        crate::private_form::opened(deps, &session_id, asked_by).await?;
+    }
     // Membership on send (D8): a conversation without `project_id` whose
     // working folder belongs to a project joins it before its turn, through
     // session::patch-meta. `"none"` (kept out on purpose) is never stamped.

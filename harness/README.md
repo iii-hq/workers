@@ -1342,19 +1342,45 @@ which a value stood among many like it is held back whole
 (`private_value_among_many`). That is an answer as well: after the first one,
 every list shaped like a stored key or password is held back in that
 conversation, in its sub-agents and in its widgets, with a value in it or
-without, also after a restart and after another form. Only a new conversation
-starts without it. The README of `secrets` says what is left to a patient agent.
-A conversation and its sub-agents read five
+without, also after a restart and after another form. A conversation that its
+agent opens (`harness::send` without a session, or the first message of one) is
+the same conversation here: the two are counted and closed together, whether the
+agent sends itself, through a queue or through a worker it calls, and the person
+is told in both. Only a new conversation of the person's starts without it. A
+conversation and its sub-agents read five
 different answers with a key or a password cut out of them, and from then on
 every such answer is held back (`private_value_repeated`); the same words
 again count once. The widgets of a conversation count apart from its agent,
 all of them together. The person is told in the conversation. A new form starts
-this count again, and so does a restart. An observer's `filters` and
+this count again, and so does a restart.
+
+All of that is for an agent that comes upon a list. It does not protect a short
+number or a word from one that sets out to find it, and the README of `secrets`
+says so; a long random key it does not find. An observer's `filters` and
 `conditions` read the call without the values too: the engine is only given
 the plain equalities and `$exists` of a filter, to spare calls, and the
 harness compares the whole filter with the cleaned call. An event that is held
 back answers no filter: one that does not match is not delivered, held or not,
 and one that nobody could check is tried again for a minute and then dropped.
+
+**While `secrets` does not answer** and something is stored, what workers say is
+held back in every conversation. This is said:
+
+- To the person, in each conversation where something was held back: one line,
+  "Secrets isn't answering, so what agents get back is held until it does.", and
+  one when it is over (`notice` rows, `private_value_check_failed` and
+  `private_value_check_back`).
+- To each conversation that observes with `filters`, once `secrets` is back after
+  a minute or more: a notification with the two times between which events may be
+  missing. Every such conversation gets it, whether an event was dropped or not,
+  and the times come from a clock that asks `secrets` every 30 seconds: a word
+  about one event would say that its filter matched.
+- To a worker that sends a message: `harness::send` fails with
+  `harness/dependency`, and nothing of the message is taken in, so a schedule,
+  the board or the command line sends it again.
+
+What was begun is kept in the private state scope `harness_private_away`, so a
+restart of this worker does not lose it.
 
 While a private value is stored, a worker's error is not in this worker's log,
 and the calls that carry workers' words (`harness::observer::deliver`,

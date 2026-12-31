@@ -909,6 +909,18 @@ impl SessionClient {
         self.call("session::append", payload).await.map(|_| ())
     }
 
+    /// A `notice` row in this harness's own words, which nothing is cut out of
+    /// ([`crate::private_form`]).
+    pub(crate) async fn append_own_notice(
+        &self,
+        session_id: &str,
+        data: Value,
+        entry_id: &str,
+    ) -> Result<(), HarnessError> {
+        let payload = custom_append_payload(session_id, "notice", data, entry_id, None);
+        self.call("session::append", payload).await.map(|_| ())
+    }
+
     /// Replace a message entry's content (streaming + final write). Returns
     /// the new revision. `stop_reason` belongs on the final write of a
     /// streamed reply only: it records the real one and ends the stream.
