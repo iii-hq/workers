@@ -211,7 +211,8 @@ impl SessionService {
             Ok(Err(stop)) => return Err(stop),
             Err(_) => return Err(Stop::CannotAsk("no answer in time".to_string())),
         }
-        let placed = tokio::task::spawn_blocking(move || rewrite.put_in_place())
+        let connected = others.connected();
+        let placed = tokio::task::spawn_blocking(move || rewrite.put_in_place(&connected))
             .await
             .unwrap_or_else(|e| Err(StoreError(format!("replace {session_id}: {e}"))));
         Ok(match placed {

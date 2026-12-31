@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use iii_sdk::IIIClient;
 use iii_sdk::runtime::IIIConnectionState;
 
 use crate::configuration::AppState;
@@ -22,10 +23,14 @@ const BETWEEN_LOOKS: Duration = Duration::from_secs(30);
 /// runs and is connected to its engine. One look at a time: the next one waits
 /// for the last to end.
 pub async fn trim_session_files(state: AppState) {
-    let iii = state.ctx.iii.clone();
-    let connected: Connected =
-        Arc::new(move || iii.get_connection_state() == IIIConnectionState::Connected);
+    let connected = connected(&state.ctx.iii);
     look_every(state, connected, FIRST_LOOK, BETWEEN_LOOKS).await;
+}
+
+/// Whether the worker has its engine, asked anew each time.
+pub(crate) fn connected(iii: &IIIClient) -> Connected {
+    let iii = iii.clone();
+    Arc::new(move || iii.get_connection_state() == IIIConnectionState::Connected)
 }
 
 pub(crate) async fn look_every(

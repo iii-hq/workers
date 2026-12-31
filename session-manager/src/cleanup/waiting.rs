@@ -19,6 +19,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::returned_values;
+use crate::store::Connected;
 use crate::types::{AgentMessage, ContentBlock, SessionEntry};
 
 /// Every question card, closed ones too.
@@ -44,6 +45,11 @@ pub trait Others: Send + Sync {
 
     /// The function's answer, or why there is none.
     async fn call(&self, function_id: &str, payload: Value) -> Result<Value, String>;
+
+    /// Asked right before a file is replaced.
+    fn connected(&self) -> Connected {
+        std::sync::Arc::new(|| true)
+    }
 }
 
 /// What waited for a person when it was read.

@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 
 use crate::cleanup::{MIN_TRANSCRIPT_BYTES, Others};
 use crate::configuration::{self, AppState};
+use crate::store::Connected;
 
 /// The target of the nightly observer.
 pub const TICK_FN: &str = "session::tool-output::on-night";
@@ -122,6 +123,10 @@ impl Others for Engine {
             })
             .await
             .map_err(|e| e.to_string())
+    }
+
+    fn connected(&self) -> Connected {
+        crate::trim_timer::connected(&self.0)
     }
 }
 

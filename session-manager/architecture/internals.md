@@ -386,11 +386,11 @@ Off by default. `SessionService::delete_old_tool_output` goes over every chat;
      of that, since a message to the chat waits meanwhile. When it takes longer,
      the pass ends.
   5. `Rewrite::put_in_place` renames the file under the lock of the cache
-     (§5.2), which all stores on the folder share, only if the chat's file is
-     still the one read in step 1, to the byte. Every change adds a line or
-     replaces the file, so this proves that each entry is still the one judged
-     and that the chat was not used. It also covers a bridged instance, whose
-     writes do not take the session's lock.
+     (§5.2), which all stores on the folder share, only while the worker has its
+     engine, and only if the chat's file is still the one read in step 1, to the
+     byte. Every change adds a line or replaces the file, so this proves that
+     each entry is still the one judged and that the chat was not used. It also
+     covers a bridged instance, whose writes do not take the session's lock.
 - **A crash** leaves the old file or the new one, each complete. A `.cut` file
   left behind is never listed; the next start, rewrite or delete of the chat
   removes it.

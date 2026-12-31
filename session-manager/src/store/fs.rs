@@ -1068,13 +1068,13 @@ pub struct Rewrite {
 
 impl Rewrite {
     /// Put the new file in the old one's place; `false`, with nothing
-    /// changed, when the store is retired or the old one is not to the byte
-    /// the file the messages were chosen from. Every change of a session, by
+    /// changed, when the store is retired, the engine is gone, or the old one
+    /// is not to the byte the file the messages were chosen from. Every change of a session, by
     /// a bridged instance too, adds a line or replaces the file, so nothing
     /// written since is lost, and no entry is another one than was judged.
     ///
     /// It waits for the disk: not for an async thread.
-    pub fn put_in_place(mut self) -> Result<bool, StoreError> {
+    pub fn put_in_place(mut self, connected: &Connected) -> Result<bool, StoreError> {
         let Some(copy) = self.copy.take() else {
             return Ok(false);
         };
@@ -1095,6 +1095,7 @@ impl Rewrite {
             || !names_file(&path, &self.judged).map_err(err)?
             || self.judged.metadata().map_err(err)?.len() != end
             || !names_file(&self.trim.tmp, &copy.out).map_err(err)?
+            || !connected()
         {
             return Ok(false);
         }
@@ -1987,7 +1988,7 @@ impl FsStore {
     /// `seen` holds the length each large file had at the last look. A file is
     /// read again only when that changed, which is enough: lines are only ever
     /// appended, so a file gains no superseded ones without growing, and one
-    /// written anew, by a delete or a trim, starts without any. Should it come
+    /// written anew, by a delete, a trim or a [`Rewrite`], starts without any. Should it come
     /// back to the very same length, its next line changes that.
     pub fn trim_files(
         &self,
@@ -2665,7 +2666,7 @@ impl SessionStore for FsStore {
                 rewrites,
                 session: chat.session,
                 retired,
-                // The pass asks the harness over the engine right before the swap.
+                // Only a trim asks this one: `put_in_place` is given its own.
                 connected: std::sync::Arc::new(|| true),
                 own: None,
                 #[cfg(test)]
@@ -6576,6 +6577,10 @@ mod tests {
             .commit_append("s_1", &entry("e_2", Some("r_1"), "two", 0), true)
             .await
             .unwrap();
+        cut_ready_again(store).await
+    }
+
+    async fn cut_ready_again(store: &FsStore) -> Rewrite {
         let chat = store.open_apart("s_1").await.unwrap().unwrap();
         let cut = HashMap::from([("r_1".to_string(), cut_message("gone"))]);
         store.rewrite("s_1", chat, cut).await.unwrap()
@@ -6595,7 +6600,7 @@ mod tests {
         let path = store.file_path("s_1");
         let old = std::fs::read(&path).unwrap();
         let before = readable(&store).await;
-        assert!(rewrite.put_in_place().unwrap());
+        assert!(rewrite.put_in_place(&connected()).unwrap());
         assert!(!left_over(&store));
 
         let text = std::fs::read_to_string(&path).unwrap();
@@ -6629,7 +6634,7 @@ mod tests {
         store.set_index_cache_bytes(0);
         assert!(!store.lock().slots.contains_key("s_1"));
         let evictions = store.lock().evictions("s_1");
-        assert!(rewrite.put_in_place().unwrap());
+        assert!(rewrite.put_in_place(&connected()).unwrap());
         // A replay that read the old file does not publish.
         assert_eq!(store.lock().evictions("s_1"), evictions + 1);
 
@@ -6662,7 +6667,7 @@ mod tests {
                 release.send(()).unwrap();
                 trim_finished(&store).await;
             }
-            assert_eq!(rewrite.put_in_place().unwrap(), !trim_first);
+            assert_eq!(rewrite.put_in_place(&connected()).unwrap(), !trim_first);
             let path = store.file_path("s_1");
             let placed = std::fs::read(&path).unwrap();
             if !trim_first {
@@ -6699,12 +6704,13 @@ mod tests {
         let looked = look_aside(&store);
         read.recv_timeout(PATIENCE).unwrap();
 
-        assert!(rewrite.put_in_place().unwrap());
+        assert!(rewrite.put_in_place(&connected()).unwrap());
         let path = store.file_path("s_1");
         let placed = std::fs::read(&path).unwrap();
         go_on.send(()).unwrap();
         looked.join().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), placed);
+        assert!(store.lock().trim_after.is_empty(), "no failed trim");
         let fresh = FsStore::new(dir.path()).unwrap();
         assert_eq!(readable(&fresh).await.entries.len(), 2);
     }
@@ -6734,7 +6740,7 @@ mod tests {
             let path = store.file_path("s_1");
             let changed = std::fs::read(&path).ok();
             assert_eq!(changed.is_none(), change == "delete");
-            assert!(!rewrite.put_in_place().unwrap(), "{change}");
+            assert!(!rewrite.put_in_place(&connected()).unwrap(), "{change}");
             assert_eq!(std::fs::read(&path).ok(), changed, "{change}");
             assert!(!left_over(&store), "{change}");
         }
@@ -6748,6 +6754,14 @@ mod tests {
         let old = std::fs::read(store.file_path("s_1")).unwrap();
         assert!(left_over(&store));
         drop(rewrite);
+        assert!(!left_over(&store));
+        assert_eq!(std::fs::read(store.file_path("s_1")).unwrap(), old);
+
+        // Nor is it put in place without the engine: another worker may have the
+        // folder by now.
+        let rewrite = cut_ready_again(&store).await;
+        let gone: Connected = std::sync::Arc::new(|| false);
+        assert!(!rewrite.put_in_place(&gone).unwrap());
         assert!(!left_over(&store));
         assert_eq!(std::fs::read(store.file_path("s_1")).unwrap(), old);
 
@@ -6777,7 +6791,7 @@ mod tests {
         let chat = store.open_apart("s_1").await.unwrap().unwrap();
         let cut = HashMap::from([("r_1".to_string(), cut_message("gone"))]);
         let rewrite = store.rewrite("s_1", chat, cut).await.unwrap();
-        assert!(rewrite.put_in_place().unwrap());
+        assert!(rewrite.put_in_place(&connected()).unwrap());
 
         let text = std::fs::read_to_string(&path).unwrap();
         let kept = serde_json::json!({ "type": "meta", "meta": newer["meta"] });
@@ -6804,7 +6818,7 @@ mod tests {
                 .await
         });
         opened.recv_timeout(PATIENCE).unwrap();
-        let placed = tokio::task::spawn_blocking(move || rewrite.put_in_place());
+        let placed = tokio::task::spawn_blocking(move || rewrite.put_in_place(&connected()));
         // Long enough for one that does not wait.
         for _ in 0..100 {
             if placed.is_finished() {
