@@ -687,7 +687,7 @@ async fn a_machine_is_updated_and_what_is_ones_own_is_on_the_other_one() {
     ana.get("chat-client::setup::create", json!({})).await;
     ana.stage("ready").await;
     // What the server takes is offered, and nothing more.
-    let can = json!({ "pins": true, "bookmarks": true, "emoji": true, "people": false });
+    let can = json!({ "pins": true, "bookmarks": true, "emoji": true, "people": true });
     until("the server said what it takes", async || {
         ana.status().await["can"] == can
     })
@@ -740,7 +740,7 @@ async fn a_machine_is_updated_and_what_is_ones_own_is_on_the_other_one() {
         list(&desktop).await[0]["starred"] == true
     })
     .await;
-    assert!(told(&desktop, "personal"));
+    until("its page is told", async || told(&desktop, "personal")).await;
     // It makes no conversation appear, and the server does not know what it is.
     assert_eq!(list(&desktop).await.len(), 1);
     assert_eq!(server.files_with(&star), [""; 0]);
@@ -910,6 +910,103 @@ async fn the_list_is_ones_own_on_every_machine_and_the_bookmarks_are_everyones()
         .unwrap_err();
     assert!(refused.to_string().contains("CHANGED_MEANWHILE"));
     assert_eq!(marks(&bia).await.as_array().unwrap().len(), 2);
+}
+
+/// Who is there, what they say of themselves, and what they are told of: on their own machines and on the others'.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_says_what_they_do_and_pauses_on_every_machine() {
+    let Some(binaries) = binaries() else {
+        return;
+    };
+    let (server, ana, desktop, bia) = tokio::join!(
+        Machine::server(&binaries),
+        Machine::person(&binaries, "ana-laptop"),
+        Machine::person(&binaries, "ana-desktop"),
+        Machine::person(&binaries, "bia-laptop"),
+    );
+    for (machine, name) in [(&ana, "ana"), (&bia, "bia")] {
+        machine.join(&server, name).await;
+        machine.stage("new_person").await;
+        machine.get("chat-client::setup::create", json!({})).await;
+        machine.stage("ready").await;
+    }
+    desktop.join(&server, "ana").await;
+    desktop.stage("new_machine").await;
+    ana.lets_in(&desktop, "ana-desktop").await;
+    desktop.stage("ready").await;
+    ana.say("#general", "Bom dia").await;
+    bia.sees("#general", &["Bom dia"]).await;
+
+    // Ana uses her desktop only: Bia sees her there, with what she says of herself.
+    let person = async |machine: &Machine, name: &str| {
+        let list = machine.get("chat-client::person::list", json!({})).await;
+        let mut people = list["people"].as_array().unwrap().iter();
+        people
+            .find(|p| p["name"] == name)
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(person(&bia, "ana").await["active_now"], false);
+    let zone = json!({ "zone": "America/Sao_Paulo" });
+    desktop.get("chat-client::presence::set", zone).await;
+    let status = json!({ "emoji": "🎯", "text": "Na revisão" });
+    ana.get("chat-client::person::set-status", status).await;
+    let title = json!({ "title": "Engenheira" });
+    ana.get("chat-client::person::set-profile", title).await;
+    until("Bia sees Ana, her status, title and zone", async || {
+        let ana = person(&bia, "ana").await;
+        ana["active_now"] == true
+            && ana["status"]["text"] == "Na revisão"
+            && ana["title"] == "Engenheira"
+            && ana["zone"] == "America/Sao_Paulo"
+    })
+    .await;
+    let told = |machine: &Machine, kind: &str| {
+        let heard = machine.heard.lock().unwrap();
+        heard.iter().filter(|e| e["type"] == kind).count()
+    };
+    assert!(told(&bia, "people") > 0);
+
+    // A keyword set on one machine is told of on the other one, and a pause there holds for both.
+    let keyword = json!({ "keywords": ["fatura", "aluguel"] });
+    ana.get("chat-client::prefs::set", keyword).await;
+    let prefs = async |machine: &Machine| machine.get("chat-client::prefs::get", json!({})).await;
+    until("the desktop follows", async || {
+        prefs(&desktop).await["keywords"][0] == "fatura"
+    })
+    .await;
+    let said = |machine: &Machine, text: &str| {
+        let heard = machine.heard.lock().unwrap();
+        heard
+            .iter()
+            .any(|e| e["type"] == "arrived" && e["message"]["text"] == text)
+    };
+    bia.say("#general", "Nada demais").await;
+    bia.say("#general", "A fatura chegou").await;
+    until("both are told of the keyword", async || {
+        said(&ana, "A fatura chegou") && said(&desktop, "A fatura chegou")
+    })
+    .await;
+    assert!(!said(&ana, "Nada demais") && !said(&desktop, "Nada demais"));
+    let hour = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 3_600_000;
+    let pause = json!({ "paused_until": hour });
+    desktop.get("chat-client::prefs::set", pause).await;
+    until("Bia and Ana's laptop know of the pause", async || {
+        person(&bia, "ana").await["paused"] == true && prefs(&ana).await["paused_until"] == hour
+    })
+    .await;
+    bia.say("@ana", "Você viu a fatura?").await;
+    ana.sees("@bia", &["Você viu a fatura?"]).await;
+    desktop.sees("@bia", &["Você viu a fatura?"]).await;
+    assert!(!said(&ana, "Você viu a fatura?") && !said(&desktop, "Você viu a fatura?"));
+
+    // The server has what is for the others, and not what is her own.
+    assert_ne!(server.files_with("Engenheira"), [""; 0]);
+    assert_eq!(server.files_with("aluguel"), [""; 0]);
 }
 
 /// Without a computer of its own, the team's chat can be on the machine of one of them.

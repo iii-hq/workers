@@ -27,6 +27,8 @@ const WATCH_EVERY: Duration = Duration::from_millis(500);
 /// How often the server is asked what is new although it said nothing: an event can be lost.
 const SYNC_EVERY: Duration = Duration::from_secs(45);
 const RETRY_EVERY: Duration = Duration::from_secs(4);
+/// How often it is looked who came and went, and whether a status is over.
+const PEOPLE_EVERY: Duration = Duration::from_secs(1);
 /// How long a connection that was cut may take to be back before anybody is told.
 const QUIET: Duration = Duration::from_secs(2);
 /// More new messages than this at once are read by the page, not sent to it.
@@ -395,6 +397,7 @@ impl Chat {
         let core = Core::new(store, server.me.clone(), keys);
         let session = Arc::new(Session::new(core, machine_name(), send));
         tokio::spawn(tell(self.clone(), Arc::downgrade(&session), notes));
+        tokio::spawn(follow_people(Arc::downgrade(&session)));
         *self.open.write().unwrap_or_else(|p| p.into_inner()) = Some(Open {
             server: server.clone(),
             folder,
@@ -706,6 +709,20 @@ pub async fn told(session: &Session) {
     }
 }
 
+/// Follows who is around while this team is open. By itself, so that it never holds up the messages.
+async fn follow_people(session: std::sync::Weak<Session>) {
+    loop {
+        tokio::time::sleep(PEOPLE_EVERY).await;
+        let Some(session) = session.upgrade() else {
+            return;
+        };
+        if let Err(error) = session.follow_people(now_ms()).await {
+            tracing::debug!(%error, "who is around is asked for again");
+            tokio::time::sleep(RETRY_EVERY).await;
+        }
+    }
+}
+
 /// Tells the pages what changed, several changes at a time.
 async fn tell(
     chat: Arc<Chat>,
@@ -725,6 +742,7 @@ async fn tell(
         let mut machines = Vec::new();
         let mut typing = Vec::new();
         let mut personal = BTreeSet::new();
+        let mut around = BTreeSet::new();
         for note in all {
             match note {
                 Note::Status => status = true,
@@ -739,6 +757,7 @@ async fn tell(
                     person,
                 } => typing.push((conversation, thread, person)),
                 Note::Personal { keys } => personal.extend(keys),
+                Note::People { people } => around.extend(people),
                 Note::Arrived { ids } => arrived.extend(ids),
                 Note::Machine { name, waiting } => {
                     lists = true;
@@ -791,6 +810,13 @@ async fn tell(
                     thread,
                     person: view::person_ref(&core, &person),
                 });
+            }
+            let people: Vec<_> = around
+                .iter()
+                .filter_map(|name| view::person(&core, name))
+                .collect();
+            if !people.is_empty() {
+                events.push(ChatEvent::People { people });
             }
             let news = view::news(&core, &arrived, since);
             events.extend(news.unwrap_or_default());

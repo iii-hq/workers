@@ -51,6 +51,7 @@ import { fold, setListOptions, useListOptions } from './list-options'
 import { calls, isNew, type ListOptions, type ListPart, listed, rowsOf, type Stays, staying } from './lists'
 import { useChat } from './model'
 import { askToNotify, canAskToNotify, dismissNotifyHint, useNotifyState } from './notices'
+import { OwnRow } from './own'
 import { plain } from './plain'
 import { useMenuPress } from './press'
 import { say } from './say'
@@ -613,13 +614,17 @@ export function Sidebar({
       </div>
       {outside ? null : <NotifyHint />}
       <footer className="tc-nav__foot">
-        <ListItem
-          description={status.machine}
-          label={me?.display_name ?? status.me?.display_name}
-          leading={me ? <Avatar person={me} /> : null}
-          onClick={() => (outside ? letIn() : show({ is: 'machines' }))}
-          title={outside ? 'Let this machine in' : 'Your machines and recovery code'}
-        />
+        {me && !outside ? (
+          <OwnRow me={me} />
+        ) : (
+          <ListItem
+            description={status.machine}
+            label={me?.display_name ?? status.me?.display_name}
+            leading={me ? <Avatar person={me} /> : null}
+            onClick={() => (outside ? letIn() : show({ is: 'machines' }))}
+            title={outside ? 'Let this machine in' : 'Your machines and recovery code'}
+          />
+        )}
       </footer>
     </PageSidebar>
   )

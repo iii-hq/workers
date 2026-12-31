@@ -9,6 +9,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import type { Message } from './api'
 import { type ChatModel, type News, type State, waitingFor } from './model'
 import { plain } from './plain'
+import { ring } from './sound'
 
 export const PAGE_ID = 'chat-client'
 const STAYS = 8_000
@@ -142,6 +143,7 @@ export function createNotices(host: Host, model: ChatModel) {
         if (event.type === 'arrived' && document.hasFocus() && document.querySelector('.tc-page .tc-nav')) return
         if (event.type === 'machine' && model.isWatched('machines')) return
         const n = noticeOf(event)
+        if (event.type === 'arrived' && event.sound) void ring()
         if (!document.hasFocus() && notifyState() === 'on') {
           // The same `tag` from every open tab is one notification.
           const shown = new Notification(n.headline, { body: n.words, tag: n.key })

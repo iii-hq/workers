@@ -20,11 +20,13 @@ use iii_chat_protocol::conversation::{
 };
 use iii_chat_protocol::entry::{Body, Entry, FILE_CHUNK, MAX_ENTRY};
 use iii_chat_protocol::keys::MachineKind;
+use iii_chat_protocol::people::{About, PeopleGet, PresenceSet, ProfileSet, StatusSet};
 use iii_chat_protocol::{ChatError, PROTOCOL, Res, Signed, b64, check_id, unb64};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::people::{At, People};
 use crate::store::{Store, broken};
 
 /// Entries in one answer, and how much they may weigh together.
@@ -61,6 +63,7 @@ struct Inner {
     team: Vec<Member>,
     chains: BTreeMap<String, Vec<Chain>>,
     talks: BTreeMap<String, Talk>,
+    people: People,
 }
 
 pub struct Service {
@@ -106,6 +109,7 @@ impl Service {
         Ok(Self {
             inner: Mutex::new(Inner {
                 version: store.version()?,
+                people: People::new(store.abouts()?),
                 store,
                 team: Vec::new(),
                 chains,
@@ -154,6 +158,39 @@ impl Service {
         let inner = self.lock();
         let (messages, files) = inner.store.counts()?;
         Ok((inner.chains.len(), inner.talks.len(), messages, files))
+    }
+
+    /// Who came and went, and what people say of themselves, since the last time, for everybody on the team. `here`: the
+    /// machines that are connected.
+    pub fn people_news(&self, here: &BTreeSet<At>, now: i64) -> Res<Vec<Push>> {
+        let mut inner = self.lock();
+        let Inner {
+            store,
+            team,
+            chains,
+            people,
+            ..
+        } = &mut *inner;
+        let on_team = |person: &str| team.iter().any(|m| m.name == person && m.active);
+        people.keep(now, |person, machine| {
+            let chain = chains.get(person).and_then(|c| c.last());
+            chain.is_some_and(|c| c.active(machine).is_some())
+                && here.contains(&(person.to_owned(), machine.to_owned()))
+        });
+        for (person, about) in people.over(now) {
+            store.set_about(&person, &about)?;
+        }
+        let events = people.news(now, on_team);
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
+        let to = inner.everyone();
+        let push = |event| Push {
+            to: to.clone(),
+            open: false,
+            event,
+        };
+        Ok(events.into_iter().map(push).collect())
     }
 
     pub fn call(
@@ -214,6 +251,30 @@ impl Service {
             api::TYPING => inner.typing(me, args(payload)?),
             api::FILE_PUT => inner.file_put(me, args(payload)?, now, self.max_file_bytes),
             api::FILE_GET => inner.file_get(me, args(payload)?),
+            api::PRESENCE_SET => {
+                let set: PresenceSet = args(payload)?;
+                inner.people.at_machine(me, machine, set.active, now);
+                Ok((answer(Done { ok: true })?, Vec::new()))
+            }
+            api::PRESENCE_GET => {
+                args::<PeopleGet>(payload)?;
+                let people = inner.people.now(now, |person| inner.on_team(person));
+                Ok((answer(people)?, Vec::new()))
+            }
+            api::PERSON_SET_STATUS => {
+                let set: StatusSet = args(payload)?;
+                set.status.as_ref().map(|s| s.check()).transpose()?;
+                inner.say(me, now, |about| about.status = set.status)
+            }
+            api::PERSON_SET_PROFILE => {
+                let set: ProfileSet = args(payload)?;
+                set.check()?;
+                inner.say(me, now, |about| {
+                    about.title = set.title.unwrap_or(std::mem::take(&mut about.title));
+                    about.zone = set.zone.unwrap_or(std::mem::take(&mut about.zone));
+                    about.paused_until = set.paused_until.or(about.paused_until);
+                })
+            }
             _ => Err(ChatError::new(
                 "NOT_ALLOWED",
                 format!("{function_id} is not a function for members."),
@@ -309,6 +370,16 @@ impl Inner {
             }
         }
         Ok(true)
+    }
+
+    /// Kept and shown to the team, without what is over. Others are told by [`Service::people_news`].
+    fn say(&mut self, me: &str, now: i64, change: impl FnOnce(&mut About)) -> Outcome {
+        let mut about = self.people.about(me);
+        change(&mut about);
+        let about = about.at(now);
+        self.store.set_about(me, &about)?;
+        self.people.say(me, about);
+        Ok((answer(Done { ok: true })?, Vec::new()))
     }
 
     fn open_talk(&self, id: &str) -> Res<()> {

@@ -98,6 +98,16 @@ host_can_chat: false          # let who works at this machine chat from this sam
 | Changing a message without being noticed | No, each is signed | No |
 | Holding a message back, or not delivering it | Yes | Yes |
 
+- **What people say of themselves is not encrypted**: their status, their title,
+  the time zone of the machine they are at, and until when they paused their
+  notices, which is how the others see the small moon. The server keeps it until
+  it is changed or over, and gives it to everybody in the chat. It does not learn
+  what a person keeps for themselves: what they star or save, their reminders,
+  the words they want to be told of, their quiet hours.
+- **Who is active** is what each connected machine says: that it was used in the
+  last 10 minutes. The server has it in memory only, forgets a machine that went
+  away within a minute, and does not write down when somebody was there. "Show me
+  as away" looks to it like nobody being there.
 - Whoever comes in as somebody on the team, with an invite or their account,
   reads the open channels at once, on a new machine too, and learns how many
   private conversations the person has. Their private messages, and writing as

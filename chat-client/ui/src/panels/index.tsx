@@ -8,6 +8,7 @@ import { Browse } from './browse'
 import { Details } from './details'
 import { Machines } from './machines'
 import { PersonPanel } from './person'
+import { Preferences } from './preferences'
 import { Team } from './team'
 import { Threads } from './threads'
 
@@ -29,6 +30,7 @@ const PANELS: Panels = {
   browse: (_, { onClose }) => <Browse onClose={onClose} />,
   team: (_, { onClose }) => <Team onClose={onClose} />,
   machines: (_, { onClose }) => <Machines onClose={onClose} />,
+  preferences: (_, { onClose }) => <Preferences onClose={onClose} />,
   person: ({ name }, { onClose }) => <PersonPanel key={name} name={name} onClose={onClose} />,
 }
 

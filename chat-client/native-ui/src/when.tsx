@@ -21,7 +21,14 @@ import { act, type Choices, call, type Moment, type Purpose } from './api'
 
 /** Where a clock says 9:00 AM. The app does not tell how the device writes the time. */
 const TWELVE = /^(en|en-(us|ca|au|nz|in|ph)|hi(-in)?|es-(mx|co|us)|ar(-eg|-sa)?|ko(-kr)?)$/i
-const place = () => ({ zone: iii.env.timeZone, hour12: TWELVE.test(iii.env.locale) })
+export const place = () => ({ zone: iii.env.timeZone, hour12: TWELVE.test(iii.env.locale) })
+
+/** `19:00` as a clock here writes it. */
+export function asClock(time: string): string {
+  const [hour, minute] = time.split(':').map(Number)
+  if (!place().hour12) return `${hour}:${String(minute).padStart(2, '0')}`
+  return `${hour % 12 || 12}:${String(minute).padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`
+}
 
 type Read = Moment & { passed: boolean }
 
@@ -42,6 +49,20 @@ export interface Ask {
 export const pickTime = async (ask: Ask): Promise<Moment | null> =>
   (await iii.nav.push('when', { ...ask } as JsonObject)) as Moment | null
 
+/** A time of the day, such as `19:00`. Null when the person went back. */
+export const pickClock = async (title: string, from: string): Promise<string | null> =>
+  (await iii.nav.push('when', { title, from, kind: 'time' })) as string | null
+
+/** Which moments are the usual ones. Null until the worker said so. */
+export function usualMoments(purpose: () => Purpose) {
+  const [found, setFound] = createSignal<Choices | null>(null)
+  createEffect(() => {
+    const asked = purpose()
+    void act(async () => setFound(await call<Choices>('when::choices', { purpose: asked, ...place() }, 10_000)))
+  })
+  return found
+}
+
 /** The usual moments. A press on one is the whole choice; the last one opens the page. */
 export function WhenChips(props: {
   purpose: Purpose
@@ -49,11 +70,7 @@ export function WhenChips(props: {
   onChoose: (moment: Moment | null) => void
   onPick: () => void
 }) {
-  const [found, setFound] = createSignal<Choices | null>(null)
-  createEffect(() => {
-    const { purpose } = props
-    void act(async () => setFound(await call<Choices>('when::choices', { purpose, ...place() }, 10_000)))
-  })
+  const found = usualMoments(() => props.purpose)
   return (
     <Row wrap gap={8} padding={[4, 0, 16, 0]}>
       <For each={found()?.choices ?? []}>
@@ -64,7 +81,32 @@ export function WhenChips(props: {
   )
 }
 
-export function WhenPage(props: { params: JsonObject }) {
+export const WhenPage = (props: { params: JsonObject }) =>
+  props.params.kind === 'time' ? <ClockPage params={props.params} /> : <MomentPage params={props.params} />
+
+function ClockPage(props: { params: JsonObject }) {
+  const page = usePage()
+  const [time, setTime] = createSignal(String(props.params.from))
+  return (
+    <Page
+      testTag="when"
+      title={String(props.params.title)}
+      bottom={
+        <Row padding={[8, 12]}>
+          <Button testTag="when-choose" kind="primary" onPress={() => page.pop(time())}>
+            Save
+          </Button>
+        </Row>
+      }
+    >
+      <Column padding={[12, 16]} align="center">
+        <TimePicker testTag="when-picker" kind="time" step={5} value={time()} onChange={setTime} />
+      </Column>
+    </Page>
+  )
+}
+
+function MomentPage(props: { params: JsonObject }) {
   const ask = props.params as unknown as Ask
   const page = usePage()
   const [found, setFound] = createSignal<Choices | null>(null)

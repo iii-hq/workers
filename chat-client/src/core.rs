@@ -18,6 +18,7 @@ use iii_chat_protocol::entry::{Author, Body};
 use iii_chat_protocol::keys::{DataKey, Machine, MachineKeys, MachineKind, SealKeys};
 use iii_chat_protocol::{ChatError, Res, Signed, codes};
 
+use crate::people::Around;
 use crate::session::newer_here;
 use crate::store::{Item, Outgoing, Pin, Store};
 
@@ -141,6 +142,7 @@ pub struct Core {
     pub locked: Option<u32>,
     secrets: Vec<(String, u32, SealKeys)>,
     rings: HashMap<String, Ring>,
+    pub around: Around,
 }
 
 impl Core {
@@ -162,6 +164,7 @@ impl Core {
             locked: None,
             secrets: Vec::new(),
             rings: HashMap::new(),
+            around: Around::default(),
         };
         if let Err(error) = core.known_people() {
             tracing::warn!(%error, "people are known again once the server answers");

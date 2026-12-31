@@ -1,8 +1,9 @@
 import { batch, createEffect, createRoot, createSignal, iii, on } from '@iii-dev/native-ui'
 import { lastWins, oneAtATime } from '../../ui/src/reads'
 import type { Ask, ChatEvent, Conversation, Level, Machine, Person, Section, Status, ThreadItem } from './api'
-import { act, call, hear, heard, inside, inTheList, onlyLooks, say } from './api'
+import { act, call, hear, heard, inside, inTheList, onlyLooks, say, touches } from './api'
 import { readListOptions } from './list-options'
+import { readPrefs, showPrefs, used } from './own'
 
 export const [status, setStatus] = createSignal<Status | null>(null)
 export const [problem, setProblem] = createSignal<string | null>(null)
@@ -52,6 +53,7 @@ function stand(next: Status) {
       setSections([])
       setRead(false)
       setPeople([])
+      showPrefs(null)
       setMachines([])
       setWaiting([])
       setThreads([])
@@ -142,6 +144,8 @@ export const keptRecovery = () =>
 export async function refresh(): Promise<void> {
   try {
     stand(await call<Status>('status'))
+    if (inside(status())) void readPrefs().catch(() => {})
+    used()
     await Promise.all([readLists(), askCode()])
   } catch (error) {
     setProblem(say(error))
@@ -156,7 +160,14 @@ const onEvent = (event: ChatEvent) => {
     const other = before?.team?.id !== now?.team?.id || before?.stage !== now?.stage
     if (other || before?.locked !== now?.locked) void readLists()
   } else if (event.type === 'lists') void readLists()
-  else if (event.type === 'personal' && inTheList(event.keys)) void readConversations()
+  else if (event.type === 'personal') {
+    if (inTheList(event.keys)) void readConversations()
+    if (touches(event.keys, 'prefs')) void readPrefs().catch(() => {})
+  } else if (event.type === 'people') {
+    // They stand where they stood: no list is read again for who is active now.
+    const now = new Map(list<Person>(event.people).map((p) => [p.name, p]))
+    setPeople((all) => all.map((p) => now.get(p.name) ?? p))
+  }
 }
 
 let started = false
@@ -180,6 +191,7 @@ export function start() {
         { defer: true },
       ),
     )
+    createEffect(on(open, used, { defer: true }))
   })
 }
 

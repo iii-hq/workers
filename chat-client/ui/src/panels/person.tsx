@@ -1,16 +1,67 @@
-import { Button, StatusPanel, useConfirm } from '@iii-dev/console-ui'
-import { MessageCircle, ShieldAlert, ShieldCheck } from '@iii-workers/icons'
+import { Button, Input, StatusPanel, uiClasses, useConfirm } from '@iii-dev/console-ui'
+import { Clock, Hash, Lock, MessageCircle, Moon, PenLine, ShieldAlert, ShieldCheck } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
-import { THIS_ENGINE } from '../api'
-import { ActButton, Avatar, SwitchRow } from '../bits'
+import { type Person, THIS_ENGINE } from '../api'
+import { ActButton, SwitchRow } from '../bits'
+import { Field, Foot, FormDialog, useSubmit } from '../form'
 import { Group } from '../invites'
+import { useAbout } from '../own'
+import { inCommon } from '../people'
+import { PresentFace } from '../presence'
 import { useScreen } from '../screen'
 import { Panel } from './panel'
 
+/** Under their name: what they do on the team, else how they stand to it. */
+function doing(p: Person): string {
+  if (!p.active) return 'Left the team'
+  if (p.title) return p.admin ? `${p.title} · Admin` : p.title
+  if (p.admin) return 'Admin'
+  return p.in_chat ? 'On the team' : 'Has not opened the chat yet'
+}
+
+function EditTitle({ title, onClose }: { title: string; onClose: () => void }) {
+  const { model } = useScreen()
+  const [text, setText] = useState(title)
+  const { busy, error, submit } = useSubmit(onClose)
+  return (
+    <FormDialog
+      onClose={onClose}
+      onSubmit={submit(() => model.call('person::set-profile', { title: text.trim() }))}
+      title="Edit your profile"
+    >
+      <Field
+        hint="Your team sees it under your name, with the time where you are. Your team's server sees both."
+        label="Title"
+      >
+        {(id) => (
+          <Input
+            autoFocus
+            id={id}
+            maxLength={100}
+            onChange={setText}
+            placeholder="What do you do on the team?"
+            value={text}
+          />
+        )}
+      </Field>
+      <Foot
+        busy={busy}
+        busyLabel="Saving…"
+        disabled={text.trim() === title}
+        error={error}
+        label="Save"
+        onCancel={onClose}
+      />
+    </FormDialog>
+  )
+}
+
 export function PersonPanel({ name, onClose }: { name: string; onClose: () => void }) {
-  const { model, status, people, me, act, openDirect, outside } = useScreen()
+  const { model, status, people, me, act, conversations, openConversation, openDirect, outside } = useScreen()
   const { confirm, dialog } = useConfirm()
   const p = people.find((x) => x.name === name)
+  const about = useAbout(p?.active && !outside ? p : undefined)
+  const [editing, setEditing] = useState(false)
   const [safety, setSafety] = useState<{ number: string } | null>(null)
   const inChat = p?.in_chat && !p.me && !outside
   const changed = p?.key_changed
@@ -35,32 +86,63 @@ export function PersonPanel({ name, onClose }: { name: string; onClose: () => vo
     )
   }
   const here = status.team?.id === THIS_ENGINE
+  const common = p.me ? [] : inCommon(conversations, p.name)
+  const facts = [
+    p.status
+      ? {
+          key: 'status',
+          icon: <span aria-hidden>{p.status.emoji}</span>,
+          words: p.status.text,
+        }
+      : null,
+    about?.there && !p.me
+      ? { key: 'time', icon: <Clock aria-hidden size={16} />, words: `${about.there} there` }
+      : null,
+    p.paused
+      ? {
+          key: 'paused',
+          icon: <Moon aria-hidden size={16} />,
+          words: `${p.me ? 'You have' : 'Has'} paused notifications${about?.paused_until ? ` until ${about.paused_until}` : ''}`,
+        }
+      : null,
+  ].filter((fact) => fact !== null)
   return (
     <Panel onClose={onClose} title={p.display_name}>
       {dialog}
       <div className="tc-card">
-        <Avatar person={p} size="lg" />
+        <PresentFace person={p} size="lg" />
         <div>
           <strong>{p.display_name}</strong>
           <span>@{p.name}</span>
-          <span>
-            {!p.active
-              ? 'Left the team'
-              : p.admin
-                ? 'Admin'
-                : p.in_chat
-                  ? 'On the team'
-                  : 'Has not opened the chat yet'}
-          </span>
+          <span>{doing(p)}</span>
         </div>
       </div>
+      {facts.length > 0 ? (
+        <div className="tc-facts">
+          {facts.map(({ key, icon, words }) => (
+            <p key={key}>
+              {icon} {words}
+            </p>
+          ))}
+        </div>
+      ) : null}
       {p.active && (p.in_chat || p.me) && !outside ? (
         <div className="tc-panel__actions">
-          <ActButton onAct={() => act(() => openDirect(p.name))} size="sm" variant="primary">
+          {p.me && status.can.people ? (
+            <Button onClick={() => setEditing(true)} size="sm" variant="secondary">
+              <PenLine size={16} /> Edit
+            </Button>
+          ) : null}
+          <ActButton
+            onAct={() => act(() => openDirect(p.name))}
+            size="sm"
+            variant={p.me && status.can.people ? 'secondary' : 'primary'}
+          >
             <MessageCircle size={16} /> {p.me ? 'Notes to yourself' : 'Message'}
           </ActButton>
         </div>
       ) : null}
+      {editing ? <EditTitle onClose={() => setEditing(false)} title={p.title ?? ''} /> : null}
       {p.active && !p.in_chat && !p.me ? (
         <p className="tc-panel__faint">
           Private messages are locked for {p.display_name}'s machines, so they need to open Team chat once before you
@@ -91,6 +173,25 @@ export function PersonPanel({ name, onClose }: { name: string; onClose: () => vo
           icon={<ShieldAlert size={16} />}
           variant="warn"
         />
+      ) : null}
+      {common.length > 0 ? (
+        <Group title="Conversations in common">
+          <div className={`${uiClasses.tree} tc-common`}>
+            {common.map((c) => (
+              <button
+                className={`${uiClasses.treeItem} tc-row`}
+                key={c.id}
+                onClick={() => openConversation(c.id)}
+                type="button"
+              >
+                <span className={uiClasses.treeItemIcon}>
+                  {c.kind === 'private' ? <Lock size={16} /> : <Hash size={16} />}
+                </span>
+                <span className={uiClasses.treeItemLabel}>{c.title}</span>
+              </button>
+            ))}
+          </div>
+        </Group>
       ) : null}
       {safety ? (
         <Group title="Safety number">

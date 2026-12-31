@@ -14,6 +14,7 @@ export type Side =
   | { is: 'browse' }
   | { is: 'team' }
   | { is: 'machines' }
+  | { is: 'preferences' }
   | { is: 'person'; name: string }
 
 /** What takes the conversation's place, and not only stands beside it: it is as wide as one. */

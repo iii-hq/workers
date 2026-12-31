@@ -121,6 +121,17 @@ impl Clock {
         format!("{day} at {}", self.time(at))
     }
 
+    /// The same after "until": "15:20", "midnight", "tomorrow at 9:00", "Thursday 14 January at 8:30".
+    pub fn until(&self, at: i64) -> String {
+        if at == self.at(self.day(1).and_time(NaiveTime::MIN)) {
+            return "midnight".to_owned();
+        }
+        let words = self.words(at);
+        let bare = words.strip_prefix("today at ");
+        let bare = bare.or_else(|| words.strip_prefix("on "));
+        bare.unwrap_or(&words).to_owned()
+    }
+
     pub fn moment(&self, at: i64) -> Moment {
         Moment {
             at,
@@ -240,6 +251,13 @@ mod tests {
         assert_eq!(
             twelve.words(at("2026-06-03T13:05:00Z")),
             "on Wednesday 3 June at 1:05 PM"
+        );
+        assert_eq!(here.until(at("2026-12-31T02:45:00Z")), "23:45");
+        assert_eq!(here.until(at("2026-12-31T03:00:00Z")), "midnight");
+        assert_eq!(here.until(at("2026-12-31T12:00:00Z")), "tomorrow at 9:00");
+        assert_eq!(
+            here.until(at("2027-01-14T11:30:00Z")),
+            "Thursday 14 January 2027 at 8:30"
         );
         assert!(Clock::new(0, "Mars/Olympus", false).is_err());
     }

@@ -19,6 +19,7 @@ export const GONE: Person = {
   title: null,
   zone: null,
   paused: false,
+  paused_until: null,
 }
 
 export function PersonRow({ person: p, onOpen }: { person: Person; onOpen: () => void }) {

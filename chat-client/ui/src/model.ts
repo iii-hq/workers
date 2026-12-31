@@ -17,11 +17,12 @@ import type {
   MessagePage,
   Person,
   PersonRef,
+  Prefs,
   Section,
   Status,
   ThreadItem,
 } from './api'
-import { inside, inTheList } from './api'
+import { inside, inTheList, onlyLooks, touches } from './api'
 import { merge, withEvent, withNewer } from './order'
 import { asMessage, drop, keep, later, load, type Outbound } from './outbox'
 import { lastWins, oneAtATime } from './reads'
@@ -37,6 +38,9 @@ const TYPING_LATE = 1_500
 /** A connection that is back this soon was never away, for who looks. */
 const AWAY_AFTER = 1_500
 const SEND_AGAIN = 4_000
+/** Who uses the page is active for ten minutes; it is said again after one at the soonest. */
+const USED_EVERY = 60_000
+const USES = ['pointerdown', 'pointermove', 'keydown', 'wheel'] as const
 
 export interface Talk {
   messages: readonly Message[]
@@ -71,6 +75,8 @@ export interface State {
   /** Of what the person is told where they chose nothing else. */
   level: Level
   people: readonly Person[]
+  /** What the person set for themselves. Null until it was read. */
+  prefs: Prefs | null
   machines: readonly Machine[]
   waiting: readonly Ask[]
   talks: Readonly<Record<string, Talk>>
@@ -124,6 +130,7 @@ export class ChatModel {
     sections: [],
     level: 'mentions',
     people: [],
+    prefs: null,
     machines: [],
     waiting: [],
     talks: {},
@@ -150,6 +157,9 @@ export class ChatModel {
   /** When each person's last message came, by where they wrote it. */
   #wrote = new Map<string, number>()
   #again: ReturnType<typeof setTimeout> | undefined
+  #used = 0
+  /** Another number for each change of the preferences: what was read before one is not shown after it. */
+  #chosen = 0
   /** The person said "later" to the recovery code; the list goes on reminding them. */
   #postponed = false
 
@@ -239,6 +249,8 @@ export class ChatModel {
     })
     for (const out of load()) this.#outbox.set(out.id, out)
     document.addEventListener('visibilitychange', again)
+    const heard = { capture: true, passive: true }
+    for (const use of USES) document.addEventListener(use, this.#use, heard)
     this.#stop = () => {
       off()
       unobserve()
@@ -246,6 +258,7 @@ export class ChatModel {
       clearTimeout(away)
       clearTimeout(this.#again)
       document.removeEventListener('visibilitychange', again)
+      for (const use of USES) document.removeEventListener(use, this.#use, heard)
     }
     void this.refresh()
   }
@@ -263,6 +276,8 @@ export class ChatModel {
   async #ready(): Promise<void> {
     void this.#askCode()
     void this.#send()
+    void this.readPrefs().catch(() => {})
+    if (document.hasFocus()) this.#use()
     await this.#readLists()
     const { talks, threads } = this.#state
     await Promise.all([
@@ -307,8 +322,12 @@ export class ChatModel {
           if (thread.root?.conversation === event.conversation) void this.openThread(id)
         }
         break
+      case 'people':
+        this.#know(event.people)
+        break
       case 'personal':
         if (inTheList(event.keys)) void this.#readConversations()
+        if (touches(event.keys, 'prefs')) void this.readPrefs().catch(() => {})
         for (const listener of this.#personal) listener(event.keys)
         break
       case 'typing':
@@ -318,6 +337,49 @@ export class ChatModel {
       case 'machine':
         for (const listener of this.#news) listener(event)
         break
+    }
+  }
+
+  /** They stand where they stood: neither the lists are read again for it, nor does anybody come or go. */
+  #know(people: readonly Person[]): void {
+    const now = new Map(people.map((p) => [p.name, p]))
+    this.#set({ people: this.#state.people.map((p) => now.get(p.name) ?? p) })
+  }
+
+  /** The person is here: whoever moves, types or scrolls in this tab, where the chat tells them of messages. */
+  #use = (): void => {
+    const now = Date.now()
+    const { status } = this.#state
+    if (now - this.#used < USED_EVERY || !inside(status) || onlyLooks(status)) return
+    this.#used = now
+    const { timeZone: zone } = Intl.DateTimeFormat().resolvedOptions()
+    void this.call('presence::set', { zone }).catch(() => {})
+  }
+
+  readPrefs = async (): Promise<void> => {
+    const turn = this.#turn
+    const chosen = this.#chosen
+    const prefs = await this.call<Prefs>('prefs::get')
+    if (turn === this.#turn && chosen === this.#chosen) this.#set({ prefs })
+  }
+
+  /** Shown at once. What could not be kept goes back to what it was, and whoever changed it says why. */
+  async setPrefs(change: Partial<Prefs>): Promise<void> {
+    const turn = this.#turn
+    const chosen = ++this.#chosen
+    const { prefs } = this.#state
+    if (prefs) this.#set({ prefs: { ...prefs, ...change } })
+    const last = () => turn === this.#turn && chosen === this.#chosen
+    try {
+      const kept = await this.call<Prefs>('prefs::set', { ...change })
+      if (last()) this.#set({ prefs: kept })
+    } catch (error) {
+      if (last()) {
+        this.#set({ prefs })
+        // One before this may have been kept meanwhile.
+        void this.readPrefs().catch(() => {})
+      }
+      throw error
     }
   }
 
@@ -336,6 +398,7 @@ export class ChatModel {
       conversations: null,
       sections: [],
       people: [],
+      prefs: null,
       machines: [],
       waiting: [],
       talks: {},

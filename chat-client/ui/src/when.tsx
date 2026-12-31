@@ -1,20 +1,21 @@
 /** Choosing a moment: the usual ones in a menu, any other in a dialog. Which they are, the worker says. */
 
-import { DropdownMenuItem, Input } from '@iii-dev/console-ui'
+import { DropdownMenuItem, DropdownMenuSeparator, Input } from '@iii-dev/console-ui'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Calendar, Clock } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import type { Choices, Moment, Purpose } from './api'
+import { twelveHours } from './clock'
 import { Field, Foot, FormDialog, useSubmit } from './form'
 import { useScreen } from './screen'
 
 /** Where the person is, and how they read the time: as they chose for the whole console, else as the browser does. */
-function usePlace() {
+export function usePlace() {
   const { clock } = useDateTimeFormat()
   const { timeZone, hour12 } = Intl.DateTimeFormat(undefined, {
     hour: 'numeric',
   }).resolvedOptions()
-  return { zone: timeZone, hour12: clock ? clock === '12h' : hour12 === true }
+  return { zone: timeZone, hour12: twelveHours(clock, hour12) }
 }
 
 export function useChoices(purpose: Purpose): Choices | null {
@@ -53,29 +54,32 @@ export function WhenItems({
           {c.label}
         </DropdownMenuItem>
       ))}
+      <DropdownMenuSeparator />
       <DropdownMenuItem onClick={onPick}>Pick a time…</DropdownMenuItem>
     </>
   )
 }
 
 /** The browser's own field for a day or a time, with the set's icon. */
-function Part({
+export function Part({
   id,
   type,
   value,
   min,
   onChange,
+  onBlur,
 }: {
   id: string
   type: 'date' | 'time'
   value: string
   min?: string
   onChange: (value: string) => void
+  onBlur?: () => void
 }) {
   const Icon = type === 'date' ? Calendar : Clock
   return (
     <div className="tc-when__field">
-      <Input id={id} min={min} onChange={onChange} required type={type} value={value} />
+      <Input id={id} min={min} onBlur={onBlur} onChange={onChange} required type={type} value={value} />
       <Icon aria-hidden size={16} />
     </div>
   )

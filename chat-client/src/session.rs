@@ -85,6 +85,10 @@ pub enum Note {
     Personal {
         keys: Vec<String>,
     },
+    /// These are at a machine now, or not any more, or say something else of themselves.
+    People {
+        people: Vec<String>,
+    },
     /// New messages from others that came just now.
     Arrived {
         ids: Vec<String>,
@@ -110,6 +114,8 @@ pub struct Session {
     recovery: Mutex<Option<String>>,
     /// The machines the person was told of since the start.
     announced: Mutex<BTreeSet<String>>,
+    /// Who changes the person's preferences has it.
+    pub(crate) prefs: Mutex<()>,
 }
 
 /// The entry that says that nobody confirmed having kept the recovery code.
@@ -170,6 +176,7 @@ impl Session {
             machine_name,
             recovery: Mutex::default(),
             announced: Mutex::default(),
+            prefs: Mutex::default(),
         }
     }
 
@@ -206,8 +213,10 @@ impl Session {
     }
 
     pub fn set_remote(&self, remote: Option<Arc<dyn Remote>>) {
+        self.core().around.connected(remote.is_some());
         *self.remote.write().unwrap_or_else(|p| p.into_inner()) = remote;
         self.note(Note::Status);
+        self.look_around(now_ms());
     }
 
     fn remote(&self) -> Res<Arc<dyn Remote>> {
@@ -726,6 +735,7 @@ impl Session {
         let _line = self.line.lock().await;
         self.pull().await?;
         self.take_out_who_left().await?;
+        self.core().around.synced();
         self.tell_reads().await?;
         self.flush().await
     }
@@ -925,8 +935,10 @@ impl Session {
                 });
                 Ok(true)
             }
-            // A server says these to who said that they hear them, which this client does not yet.
-            Event::Presence { .. } | Event::Person { .. } => Ok(true),
+            Event::Presence { .. } | Event::Person { .. } => {
+                self.hear_people(event);
+                Ok(true)
+            }
         }
     }
 

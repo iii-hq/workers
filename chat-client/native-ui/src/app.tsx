@@ -12,6 +12,8 @@ import { DetailsPage } from './pages/details'
 import { PicturePage } from './pages/files'
 import { MachinesPage } from './pages/machines'
 import { ChannelPage, DirectPage } from './pages/new'
+import { PersonPage } from './pages/person'
+import { PreferencesPage } from './pages/preferences'
 import { RootPage } from './pages/root'
 import { SearchPage } from './pages/search'
 import { LetInPage } from './pages/setup'
@@ -29,6 +31,8 @@ defineApp({
     machines: MachinesPage,
     details: DetailsPage,
     browse: BrowsePage,
+    person: PersonPage,
+    preferences: PreferencesPage,
     'let-in': LetInPage,
     direct: { component: DirectPage, modal: true },
     channel: { component: ChannelPage, modal: true },

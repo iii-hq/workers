@@ -11,6 +11,7 @@ mod file;
 mod machine;
 mod message;
 mod person;
+mod prefs;
 mod section;
 mod team;
 mod when;
@@ -109,7 +110,11 @@ fn persons_own(id: &str) -> bool {
     ["setup::", "machine::", "recovery::", "team::"]
         .iter()
         .any(|group| name.starts_with(group))
-        || matches!(name, "person::verify" | "person::trust")
+        || matches!(
+            name,
+            // Nor whether the person is at their machine.
+            "person::verify" | "person::trust" | "presence::set"
+        )
 }
 
 /// Whether an agent's turn is behind this call: the harness says so in the call's baggage, which goes along through
@@ -218,6 +223,7 @@ pub fn register(chat: &Arc<Chat>) {
     team::register(chat);
     machine::register(chat);
     person::register(chat);
+    prefs::register(chat);
     conversation::register(chat);
     section::register(chat);
     message::register(chat);
@@ -238,10 +244,18 @@ mod tests {
             "recovery::renew",
             "team::join",
             "person::trust",
+            "presence::set",
         ] {
             assert!(persons_own(&format!("chat-client::{id}")), "{id}");
         }
-        for id in ["status", "person::list", "message::send", "thread::get"] {
+        for id in [
+            "status",
+            "person::list",
+            "person::set-status",
+            "prefs::set",
+            "message::send",
+            "thread::get",
+        ] {
             assert!(!persons_own(&format!("chat-client::{id}")), "{id}");
         }
     }
