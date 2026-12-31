@@ -113,6 +113,9 @@ test('lights up, says which skill it is, and takes it along', async ({
     place?.y ?? 0,
   )
   await expect(editor(page)).toBeFocused()
+  await expect(
+    card(page).getByRole('button', { name: 'View instructions' }),
+  ).toBeVisible()
   await shot(page, '2-card')
   await page.mouse.move(5, 5)
   await expect(card(page)).toHaveCount(0)

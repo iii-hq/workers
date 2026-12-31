@@ -234,7 +234,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           commands={host.commands}
           search={files.search}
         />
-        <SkillPhraseCard editor={editor} />
+        <SkillPhraseCard editor={editor} openFile={openFile} />
         <div
           ref={cardRef}
           className={cn(
