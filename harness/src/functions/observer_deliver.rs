@@ -712,19 +712,14 @@ pub(crate) fn notification_origin(binding: &Binding, child_report: Option<Value>
 /// the target is checked against what the registrant could call WHEN IT
 /// REGISTERED — never the owner's policy now, which may have widened since.
 fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
-    if target.starts_with("harness::") {
-        return Err(format!(
-            "`{target}` is an internal harness function and cannot be a deferred call target"
-        ));
-    }
     // A binding stored before one of these refusals existed must not fire either.
+    if let Some(reason) = crate::functions::observe::own_turn_only(target) {
+        return Err(reason);
+    }
     if crate::functions::observe::agents_never_call(target) {
         return Err(format!(
             "`{target}` is not available to agents, including through bindings"
         ));
-    }
-    if let Some(e) = crate::functions::observe::unstamped_target_refusal(target) {
-        return Err(e);
     }
     if !CompiledPolicy::from(binding.capability.as_ref()).allows(target) {
         return Err(format!(
@@ -1340,11 +1335,14 @@ mod tests {
         // here it lets that one run.
         let all = json!({ "allow": ["*"] });
         let refunds_not = json!({ "allow": ["*"], "deny": ["shop::refund"] });
-        for (set_up_with, now, gate_denies, runs) in [
-            (&all, &all, None, true),
-            (&refunds_not, &all, None, false),
-            (&all, &refunds_not, None, false),
-            (&all, &all, Some("shop::refund"), false),
+        for (queued, set_up_with, now, gate_denies, runs) in [
+            ("shop::refund", &all, &all, None, true),
+            ("shop::refund", &refunds_not, &all, None, false),
+            ("shop::refund", &all, &refunds_not, None, false),
+            ("shop::refund", &all, &all, Some("shop::refund"), false),
+            // No target of an observer either.
+            ("harness::spawn", &all, &all, None, false),
+            ("workflow::start", &all, &all, None, false),
         ] {
             {
                 let mut data = fake.data.lock().unwrap();
@@ -1359,16 +1357,16 @@ mod tests {
                 "owner": { "session_id": MAIN }, "target": { "function_id": QUEUE },
             }))
             .unwrap();
-            let message = json!({ "queue": "later", "function_id": "shop::refund", "data": {} });
+            let message = json!({ "queue": "later", "function_id": queued, "data": {} });
             let before = fake.calls_to(QUEUE).len();
             let (_, outcome) = call_target(&fake.deps, &binding, QUEUE, message).await;
             let ran = fake.calls_to(QUEUE).len() > before;
             assert_eq!(
                 ran, runs,
-                "{set_up_with} {now} {gate_denies:?}: {outcome:?}"
+                "{queued} {set_up_with} {now} {gate_denies:?}: {outcome:?}"
             );
             let told = outcome.err().unwrap_or_default();
-            assert_eq!(told.contains("shop::refund"), !runs, "{told}");
+            assert_eq!(told.contains(queued), !runs, "{told}");
         }
     }
 

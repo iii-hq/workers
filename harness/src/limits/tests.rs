@@ -1380,12 +1380,55 @@ async fn no_queue_calls_what_the_policy_refuses() {
         }
     }
     // Another machine's function of that name is one the policy may allow.
-    let functions = json!({ "allow": ["queue::enqueue", "laptop/shop::*"] });
+    let functions = json!({ "allow": ["queue::enqueue", "laptop/shop::*", "laptop/queue::*"] });
     turn.options.functions = Some(serde_json::from_value(functions).unwrap());
-    for (namespace, allowed) in [("laptop", true), ("default", false)] {
-        let args = json!({ "queue": "later", "function_id": REFUND, "namespace": namespace });
-        let outcome = called(&fake.deps, &turn, "queue::enqueue", args).await;
-        assert_eq!(runs(&outcome), allowed, "{namespace}: {outcome:?}");
+    let there = json!({ "queue": "later", "function_id": REFUND, "namespace": "laptop" });
+    // Every queue calls in `default` what names no machine, laptop's too.
+    let default = json!({ "queue": "later", "function_id": REFUND });
+    let in_laptops = json!({ "queue": "later", "function_id": "queue::enqueue",
+        "namespace": "laptop", "data": default });
+    for (args, allowed) in [(there, true), (default, false), (in_laptops, false)] {
+        let outcome = called(&fake.deps, &turn, "queue::enqueue", args.clone()).await;
+        assert_eq!(runs(&outcome), allowed, "{args}: {outcome:?}");
+    }
+}
+
+// What goes by the conversation that calls it is called from that
+// conversation's own turn, and never by a queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_queue_calls_what_only_the_agents_own_turn_calls() {
+    let (fake, mut turn) = limited().await;
+    for functions in [
+        json!({ "allow": ["*"] }),
+        json!({ "allow": ["*"], "ask": [POST] }),
+        json!({ "allow": [], "ask": ["*"] }),
+    ] {
+        turn.options.functions = Some(serde_json::from_value(functions.clone()).unwrap());
+        for function in [
+            "harness::spawn",
+            "harness::send",
+            "harness::status",
+            "workflow::start",
+            "workflow-result::submit",
+        ] {
+            let given = json!({ "task": "x", "message": "x" });
+            let inside = pipe(&[step(LOOK, json!({})), step(function, given.clone())]);
+            let typed = json!({ "command": format!("cd /tmp && iii call {function} task=x") });
+            let ways = [(function, given), ("fp::pipe", inside), (SHELL, typed)]
+                .into_iter()
+                .flat_map(|(inner, data)| queued_ways(inner, data));
+            for (queue, args) in ways {
+                let outcome = called(&fake.deps, &turn, queue, args.clone()).await;
+                let PreCallOutcome::Deny(reason) = &outcome else {
+                    panic!("{functions} {queue} {args}: {outcome:?}");
+                };
+                assert!(reason.contains(function), "{queue} {args}: {reason}");
+                assert!(reason.contains("not from a queue"), "{queue}: {reason}");
+            }
+            // As before, of a turn's own call.
+            let outcome = called(&fake.deps, &turn, function, json!({})).await;
+            assert!(!denied(&outcome), "{functions} {function}: {outcome:?}");
+        }
     }
 }
 

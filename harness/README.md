@@ -1736,7 +1736,11 @@ queue's topic calls is not in the payload: `code-runner::*`, `sandbox-code-runne
 conversation, with `ask` lists or without. `engine::queue::enqueue` is refused when the
 function it names is one that the policy refuses or that approval-gate denies, also as a step
 of a pipe, the target of a schedule, or what an observer or a validator of the conversation
-calls. Under an allow list, name in it what may be queued, not only the queue.
+calls; and so is a queued pipe, batch, schedule or `iii call` of a shell command that would
+call one. A function named without a namespace is judged in `default`, where the queue calls
+it. Under an allow list, name in it what may be queued, not only the queue. `harness::*`,
+`workflow::start` and `workflow-result::submit` are never queued for an agent, nor called by
+its observers: they go by the conversation that calls them, so the agent calls them itself.
 
 A call that asks waits for a permission card in the conversation ("The agent asks"), in
 Needs you too, and any device answers it: **Allow once**, **Always allow this here** and

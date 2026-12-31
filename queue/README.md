@@ -179,6 +179,10 @@ an earlier version stored.
   always, and in the baggage (`iii.session.id`) the conversation that published.
 - No function here shows it: who can read a queue is told no more than before.
 
+The harness judges what a conversation queues when it is queued: a function that
+is refused to the conversation later doesn't stop the messages that wait, nor
+their redrive.
+
 ### Under the worker's own name
 
 The older ids stay as they are. The same work also answers under `queue::`,
@@ -482,7 +486,9 @@ seconds. The same feed drives the `redeliver_on_engine_restart` restart check.
   back to the broker (unspent) after one engine change or a second, for another
   worker. Use it when one app is scaled out as several namespaces, each with
   its own queue worker. Needs the `rabbitmq` adapter and
-  `engine::functions::info`.
+  `engine::functions::info`. The harness can't tell which worker will take a
+  job: it judges what an agent queues by the namespace in the message, or
+  `default`.
 
 `poll_interval_ms` is deprecated and ignored (still accepted so existing
 definitions validate): consumers wake on enqueue, and a backed-off retry is

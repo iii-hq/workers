@@ -339,6 +339,12 @@ async fn a_validator_that_would_be_refused_is_not_made() {
             "doesn't call shop::refund for you either. a rule",
         ),
         (
+            "queue::enqueue",
+            json!({ "queue": "later", "function_id": "harness::spawn", "data": {} }),
+            "allow",
+            "from a turn, not from a queue",
+        ),
+        (
             "fp::pipe",
             pipe,
             "allow",

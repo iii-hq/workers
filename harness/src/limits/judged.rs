@@ -191,11 +191,7 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
         ));
     }
     let in_folder = in_folder && matches!(bare(function_id), "fp::pipe" | "fp::batch");
-    let made = inside(call).into_iter().flat_map(|inner| match inner {
-        Inside::Call(inner) => vec![inner],
-        Inside::Unread(_) | Inside::Refused(_) => among(call),
-    });
-    made.into_iter().find_map(|inner| {
+    makes(call).into_iter().find_map(|inner| {
         if depth == DEEPEST {
             return Some(TOO_DEEP.into());
         }
@@ -219,32 +215,38 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
     })
 }
 
-/// The calls that `call`, or one its payload names, puts in a queue. A queue
-/// makes them later, where nobody judges them.
+/// The calls that `call`, or one its payload names, puts in a queue, and those
+/// that they make here. A queue makes them later, where nobody judges them.
 pub(super) fn queued(call: Called) -> Vec<Inner> {
-    fn gather(call: Called, depth: usize, found: &mut Vec<Inner>) {
+    fn gather(call: Called, queued: bool, depth: usize, found: &mut Vec<Inner>) {
         if depth == DEEPEST {
             return;
         }
-        let queues = bare(call.function_id) == "queue::enqueue";
-        for inner in inside(call) {
-            let Inside::Call(inner) = inner else {
-                continue;
-            };
+        let queued = queued || bare(call.function_id) == QUEUE;
+        for inner in makes(call) {
             let call = Called {
                 function_id: &inner.function_id,
                 namespace: &inner.namespace,
                 payload: &inner.payload,
             };
-            gather(call, depth + 1, found);
-            if queues {
+            gather(call, queued, depth + 1, found);
+            if queued && !inner.elsewhere {
                 found.push(inner);
             }
         }
     }
     let mut found = Vec::new();
-    gather(call, 0, &mut found);
+    gather(call, false, 0, &mut found);
     found
+}
+
+/// The calls that `call` makes, as far as they can be read.
+fn makes(call: Called) -> Vec<Inner> {
+    let made = inside(call).into_iter().flat_map(|inner| match inner {
+        Inside::Call(inner) => vec![inner],
+        Inside::Unread(_) | Inside::Refused(_) => among(call),
+    });
+    made.collect()
 }
 
 /// Why `id` is refused to a call that reaches it through another program, when
@@ -290,6 +292,11 @@ fn inside(call: Called) -> Vec<Inside> {
         namespace,
         payload,
     } = call;
+    // The queue calls there what names no namespace, wherever it is itself.
+    let namespace = match bare(function_id) {
+        QUEUE => "default",
+        _ => namespace,
+    };
     let named = |value: &Value, id: &str, input: &str| {
         let function_id = value[id].as_str().filter(|id| !id.trim().is_empty())?;
         let named = value["namespace"].as_str();
@@ -340,7 +347,7 @@ fn inside(call: Called) -> Vec<Inside> {
             target if target["agent"].is_null() => one(named(target, "function_id", "input")),
             _ => vec![Inside::Unread(AN_AGENT)],
         },
-        "queue::enqueue" => one(named(payload, "function_id", "data")),
+        QUEUE => one(named(payload, "function_id", "data")),
         "bridge.invoke" | "bridge.invoke_async" => {
             let mut inner = named(payload, "function_id", "data");
             if let Some(inner) = &mut inner {
@@ -390,11 +397,13 @@ fn typed(call: shell::Call) -> Inner {
     }
 }
 
+const QUEUE: &str = "queue::enqueue";
+
 /// The functions that make other calls, which [`inside`] reads.
 pub(super) const CARRIERS: [&str; 9] = [
     "bridge.invoke",
     "bridge.invoke_async",
-    "queue::enqueue",
+    QUEUE,
     "fp::pipe",
     "fp::batch",
     "cron::schedules::create",
@@ -447,7 +456,7 @@ fn hides(function_id: &str, landing: &str) -> bool {
     let read: &[&str] = match bare(function_id) {
         "shell::exec" | "shell::exec_bg" => &["command", "args", "env", "stdin"],
         "cron::schedules::create" | "cron::schedules::update" => &["target"],
-        "bridge.invoke" | "bridge.invoke_async" | "queue::enqueue" => &["function_id", "data"],
+        "bridge.invoke" | "bridge.invoke_async" | QUEUE => &["function_id", "data"],
         id if is_state(id) => &["scope"],
         _ => return false,
     };

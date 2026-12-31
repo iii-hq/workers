@@ -762,15 +762,23 @@ async fn agent_send_refusal(deps: &Deps, arguments: &Value, caller: &str) -> Opt
     }
 }
 
-/// `workflow::start` trusts the `caller_fs_root` its pre-call hook stamps from
-/// the caller's turn, and `workflow-result::submit` the caller session it
-/// stamps. A delivered call skips that hook, so a binding's payload could pick
-/// the folder every node of a run works in, or deliver another node's result.
-pub(crate) fn unstamped_target_refusal(target: &str) -> Option<String> {
+/// Why only the agent's own turn calls `target`, whatever its policy says: not
+/// a delivery, nor a queue. The harness answers `harness::*` there itself, by
+/// the limits of the conversation that calls. `workflow::start` trusts the
+/// `caller_fs_root` its pre-call hook stamps from the caller's turn, and
+/// `workflow-result::submit` the caller session it stamps: a call that skips
+/// that hook could pick the folder every node of a run works in, or deliver
+/// another node's result.
+pub(crate) fn own_turn_only(target: &str) -> Option<String> {
+    if target.starts_with("harness::") {
+        return Some(format!(
+            "`{target}` goes by the conversation that calls it: call it from a turn"
+        ));
+    }
     matches!(target, "workflow::start" | "workflow-result::submit").then(|| {
         format!(
-            "`{target}` is not a binding target: a delivered call skips the pre-call hook \
-             that stamps the caller; call it from a turn"
+            "a `{target}` that no turn makes skips the pre-call hook that stamps the caller: call \
+             it from a turn"
         )
     })
 }
@@ -1886,13 +1894,13 @@ async fn observe_post_turn(
     if let Some(reason) = crate::limits::persons_only_without_folder(&validator, &template) {
         return Err(HarnessError::InvalidRequest(reason));
     }
+    crate::limits::queues(deps, session_id, Some(policy), &validator, &template)
+        .await
+        .map_err(HarnessError::InvalidRequest)?;
     crate::limits::still_runs(functions, &validator, &template).map_err(|e| {
         let why = e.trim_end_matches('.');
         HarnessError::InvalidRequest(format!("{why}. {VALIDATOR_ADVICE}"))
     })?;
-    crate::limits::queues(deps, session_id, Some(policy), &validator, &template)
-        .await
-        .map_err(HarnessError::InvalidRequest)?;
     let limited = policy.asks();
     approval_allows(
         deps,
@@ -2017,11 +2025,11 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
     if target.is_empty() {
         return Err("`function_id` must name the function to call".into());
     }
-    if target.starts_with("harness::") {
+    if let Some(reason) = own_turn_only(target) {
         return Err(format!(
-            "`{target}` is not a binding target: a binding can notify you (omit `target`) or \
-             call a plain non-harness function — it never starts an agent. Spawn children \
-             directly from a turn and observe what they write."
+            "`{target}` is not a binding target: {reason}. A binding can notify you (omit \
+             `target`) or call a plain non-harness function; it never starts an agent. Spawn \
+             children directly from a turn and observe what they write."
         ));
     }
     if agent_call_forbidden(target) {
@@ -2031,9 +2039,6 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
     }
     if let Some(reason) = crate::limits::persons_only(target, &Value::Null) {
         return Err(reason);
-    }
-    if let Some(e) = unstamped_target_refusal(target) {
-        return Err(e);
     }
     if !policy.allows(target) {
         return Err(format!(
@@ -3904,8 +3909,16 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_target_that_queues_what_the_policy_refuses_is_refused_when_it_is_made() {
         let deps = disconnected_deps();
-        let policy = policy_allowing(&["queue::enqueue", "shop::ship"]);
-        for (id, refused) in [("shop::refund", true), ("shop::ship", false)] {
+        let policy = policy_allowing(&["queue::enqueue", "shop::ship", "harness::*"]);
+        for (id, refused) in [
+            ("shop::refund", Some("is not allowed in")),
+            ("shop::ship", None),
+            // Its own to call, but not a queue's.
+            (
+                "harness::spawn",
+                Some("call it from a turn, not from a queue"),
+            ),
+        ] {
             let r = req(json!({
                 "function_id": STATE_ON_CHANGED_FN,
                 "target": { "function_id": "queue::enqueue",
@@ -3921,11 +3934,10 @@ pub(crate) mod tests {
                 Ok(Err(HarnessError::InvalidRequest(reason))) => reason,
                 _ => String::new(),
             };
-            assert_eq!(
-                reason.contains("is not allowed in"),
-                refused,
-                "{id}: {reason}"
-            );
+            match refused {
+                Some(why) => assert!(reason.contains(why), "{id}: {reason}"),
+                None => assert!(!reason.contains("queue::enqueue was"), "{id}: {reason}"),
+            }
         }
     }
 
