@@ -41,6 +41,7 @@ pub mod link;
 pub mod links;
 pub mod native_ui;
 pub mod notify;
+pub mod parts;
 pub mod people;
 pub mod personal;
 pub mod pictures;

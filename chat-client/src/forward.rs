@@ -7,11 +7,12 @@
 
 use iii_chat_protocol::conversation::Conversation;
 use iii_chat_protocol::entry::{Content, Forward, MAX_TEXT, Preview, Text};
+use iii_chat_protocol::parts::Voice;
 use iii_chat_protocol::{ChatError, Res};
 
 use crate::core::Core;
 use crate::session::Session;
-use crate::store::{Item, Message, Store};
+use crate::store::{Item, Message, More, Store, to_json};
 
 /// How much of a message a quote in a field shows.
 const QUOTE_LINES: usize = 12;
@@ -134,12 +135,19 @@ impl Store {
                 continue;
             };
             let note = split(&copy.text).0;
-            if note == copy.text && copy.all_files().next().is_none() {
+            // The cards and the voice were of the message that is gone.
+            let more = More {
+                ask: None,
+                things: Vec::new(),
+                voice: None,
+                ..copy.more.clone()
+            };
+            if note == copy.text && more == copy.more && copy.all_files().next().is_none() {
                 continue;
             }
             self.run(
-                "UPDATE messages SET text = ?2, files = '[]', previews = '[]' WHERE id = ?1",
-                [&id, &note],
+                "UPDATE messages SET text = ?2, more = ?3, files = '[]', previews = '[]' WHERE id = ?1",
+                [&id, &note, &to_json(&more)?],
             )?;
             self.index(&id, &note, &[])?;
             self.drop_files(&copy);
@@ -215,12 +223,22 @@ impl Session {
         // Before anything is sent for it.
         let conversation = self.may_write(to)?;
         let from = self.origin(message, &conversation)?;
+        let parts = self.core().parts_of(message)?;
+        let mut voice = parts.voice;
         let mut sent = Vec::new();
         let mut files = Vec::new();
         for file in &message.files {
-            let file = self.send_again(message, &file.id, to, max_file).await?;
-            sent.push(file.id.clone());
-            files.push(file);
+            let again = self.send_again(message, &file.id, to, max_file).await?;
+            // The sound has another id there.
+            voice = voice.map(|voice| match voice.file == file.id {
+                true => Voice {
+                    file: again.id.clone(),
+                    ..voice
+                },
+                false => voice,
+            });
+            sent.push(again.id.clone());
+            files.push(again);
         }
         let mut previews = Vec::new();
         for preview in &message.previews {
@@ -239,6 +257,9 @@ impl Session {
             text: compose(note, &words(message)),
             previews,
             forward: Some(from),
+            // Not its question: the answers are where it was asked. Its words are in the quote, as all the others are.
+            things: parts.things,
+            voice,
             ..self.content(note, None, files, agent)
         });
         let id = self.queue_as(id, to, Item::Content { content })?;

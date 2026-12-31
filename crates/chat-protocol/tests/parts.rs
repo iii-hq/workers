@@ -1,87 +1,12 @@
-//! A question, a card and a voice message: what a first release reads of them, and what a peer can not do with them.
+//! A question, a card and a voice message: their words in the text, and what a peer can not do with them.
 
-use iii_chat_protocol::entry::{App, Content, FileRef, Forward, MAX_TEXT, Preview, Text};
+use iii_chat_protocol::entry::{Content, FileRef, MAX_TEXT, Text};
 use iii_chat_protocol::parts::{
     Ask, Mark, Row, Thing, Tone, Voice, answer, answered, ending, said, spoken, with_ending,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 const ID: &str = "7b0f6c1e-0000-4000-8000-00000000000a";
-
-/// How the release 0.1.2 reads a content, word for word.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-#[allow(dead_code)]
-enum Released {
-    Text {
-        text: String,
-        #[serde(default)]
-        thread: Option<String>,
-        #[serde(default)]
-        files: Vec<FileRef>,
-        #[serde(default)]
-        mentions: Vec<String>,
-        #[serde(default)]
-        agent: bool,
-    },
-    Edit {
-        target: String,
-        text: String,
-        #[serde(default)]
-        mentions: Vec<String>,
-    },
-    React {
-        target: String,
-        emoji: String,
-        on: bool,
-    },
-}
-
-impl Released {
-    /// What it asks of one; the ids are checked as they are now.
-    fn takes(&self) -> bool {
-        let long = |text: &str| text.chars().count() > 12_000;
-        match self {
-            Self::Text { text, files, .. } => {
-                !(text.trim().is_empty() && files.is_empty()) && files.len() <= 10 && !long(text)
-            }
-            Self::Edit { text, .. } => !text.trim().is_empty() && !long(text),
-            Self::React { emoji, .. } => {
-                !(emoji.is_empty()
-                    || emoji.chars().count() > 16
-                    || emoji.contains(char::is_whitespace))
-            }
-        }
-    }
-}
-
-/// The message of the version on `main` before this one, word for word.
-#[derive(Debug, Deserialize)]
-#[allow(dead_code)]
-struct OnMain {
-    text: String,
-    #[serde(default)]
-    thread: Option<String>,
-    #[serde(default)]
-    files: Vec<FileRef>,
-    #[serde(default)]
-    mentions: Vec<String>,
-    #[serde(default)]
-    agent: bool,
-    #[serde(default)]
-    also: bool,
-    #[serde(default)]
-    me: bool,
-    #[serde(default)]
-    here: bool,
-    #[serde(default)]
-    previews: Vec<Preview>,
-    #[serde(default)]
-    forward: Option<Forward>,
-    #[serde(default)]
-    app: Option<App>,
-}
 
 fn ask() -> Ask {
     Ask {
@@ -175,50 +100,23 @@ fn taken(value: Value) -> Text {
 }
 
 #[test]
-fn a_released_version_reads_a_message_with_every_part_as_its_words() {
+fn the_text_says_what_every_part_says() {
     let content = Content::Text(full("Two things."));
     content.check().unwrap();
     let written = serde_json::to_string(&content).unwrap();
     assert_eq!(Content::read(&written).unwrap(), content);
-    let released: Released = serde_json::from_str(&written).unwrap();
-    assert!(released.takes());
-    let Released::Text { text, files, .. } = released else {
-        panic!("a message is a message");
-    };
-    assert_eq!(files.len(), 1);
-    let main: OnMain = serde_json::from_str(&written).unwrap();
-    assert_eq!((&main.text, main.files.len()), (&text, 1));
-    // Written out, and not made with the function: a change of it would hide nothing any more from what was sent before.
+    // Written out, and not made with the function: after a change of it the messages that were sent would show their
+    // endings.
     assert_eq!(
-        text,
+        full("Two things.").text,
         "Two things.\n\n\
          🎤 1:08\nhello there\n\n\
          When do we record the demo?\n1️⃣ Thu 15:00\n2️⃣ Fri 10:00\n\n\
          WEB-31 Pictures for the launch page · In progress\nhttps://iii.dev/web-31\n\n\
          Orders by day\nMon: 1,842.50\nTue"
     );
-}
-
-#[test]
-fn a_released_version_reads_an_edit_as_the_new_words_with_the_same_ending() {
-    let mut text = full("Two things.");
-    let ending = ending(text.ask.as_ref(), &text.things, text.voice.as_ref());
-    let edit = Content::Edit {
-        target: ID.into(),
-        text: with_ending("Three things.", &ending),
-        mentions: vec![],
-        previews: None,
-    };
-    edit.check().unwrap();
-    let released: Released = serde_json::from_str(&serde_json::to_string(&edit).unwrap()).unwrap();
-    assert!(released.takes());
-    let Released::Edit { text: words, .. } = released else {
-        panic!("an edit is an edit");
-    };
-    text.text = "Three things.".into();
-    text.say_parts();
-    assert_eq!(words, text.text);
-    assert_eq!(said(&words, &ending), "Three things.");
+    assert_eq!(full("Two things.").said(), "Two things.");
+    assert_eq!(full("").said(), "");
 }
 
 #[test]
@@ -265,7 +163,7 @@ fn a_voice_message_that_nobody_listened_to_says_how_long_it_is() {
 }
 
 #[test]
-fn an_answer_is_one_emoji_that_a_released_version_sends_too() {
+fn an_answer_is_one_emoji() {
     assert_eq!(answer(0, None), "1️⃣");
     assert_eq!(answer(4, Some(24)), "5️⃣×24");
     for (at, number) in [(0, None), (4, None), (1, Some(1)), (2, Some(999))] {
@@ -277,10 +175,7 @@ fn an_answer_is_one_emoji_that_a_released_version_sends_too() {
             on: true,
         };
         react.check().unwrap();
-        let written = serde_json::to_string(&react).unwrap();
-        let released: Released = serde_json::from_str(&written).unwrap();
-        assert!(released.takes(), "{written}");
-        // So a first server takes it.
+        // Every server takes it.
         assert!(!react.is_new());
     }
     assert_eq!(answered("1\u{20e3}"), Some((0, None)));

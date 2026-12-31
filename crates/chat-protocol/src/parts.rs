@@ -1,7 +1,8 @@
 //! What a message carries besides its words: a question, things of other workers, what somebody said aloud.
 //!
-//! A version that does not know them reads the words, so whoever sends such a part writes what it says into the text as
-//! well, at its end ([`ending`]). Whoever draws the part cuts exactly that ending off again ([`said`]).
+//! Whoever sends such a part writes what it says into the text as well, at its end ([`ending`]). So search, an agent and a
+//! message that is passed on have it as words, like any other. Whoever draws the part cuts exactly that ending off again
+//! ([`said`]).
 
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -31,8 +32,7 @@ pub const MAX_SHOWN: usize = 40;
 pub const MAX_SECONDS: u32 = 600;
 pub const MAX_PEAKS: usize = 96;
 
-/// A question that is answered by pressing. An answer is a reaction ([`answer`]), so everybody counts them, and a
-/// version that does not know questions can answer.
+/// A question that is answered by pressing. An answer is a reaction ([`answer`]), so everybody counts the same ones.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Ask {
     /// One line of 1 to 300 characters.
@@ -207,13 +207,17 @@ impl Voice {
         }
     }
 
+    /// How long it is, such as `🎤 1:08`.
+    pub fn length(&self) -> String {
+        format!("🎤 {}:{:02}", self.seconds / 60, self.seconds % 60)
+    }
+
     /// What a voice message is for who has no player: how long it is, and what was said.
     fn spoken(&self) -> String {
-        let length = format!("🎤 {}:{:02}", self.seconds / 60, self.seconds % 60);
         if self.words.is_empty() {
-            length
+            self.length()
         } else {
-            format!("{length}\n{}", self.words)
+            format!("{}\n{}", self.length(), self.words)
         }
     }
 }
@@ -272,10 +276,18 @@ impl Text {
         self.voice.take_if(|voice| bad(voice.check(files)));
     }
 
+    fn ending(&self) -> String {
+        ending(self.ask.as_ref(), &self.things, self.voice.as_ref())
+    }
+
     /// Writes what the parts say after the words.
     pub fn say_parts(&mut self) {
-        let ending = ending(self.ask.as_ref(), &self.things, self.voice.as_ref());
-        self.text = with_ending(&self.text, &ending);
+        self.text = with_ending(&self.text, &self.ending());
+    }
+
+    /// The words without what stands for the parts.
+    pub fn said(&self) -> &str {
+        said(&self.text, &self.ending())
     }
 }
 
