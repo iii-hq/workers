@@ -86,6 +86,34 @@ pub struct Status {
     pub max_file_bytes: u64,
     /// This machine made a recovery code and nobody said that they kept it.
     pub code_not_kept: bool,
+    /// In `new_machine`, once the open channels can be read here: how many private conversations of this person open
+    /// when the machine is let in. Null when nothing can be read yet.
+    pub locked: Option<u32>,
+}
+
+/// What this person's account leads to, for a machine that is on no team yet.
+#[derive(Debug, Default, Serialize, schemars::JsonSchema)]
+pub struct Found {
+    /// The teams with a chat that can be joined without an invite.
+    pub teams: Vec<FoundTeam>,
+    /// Those that were opened by this call: the person is on them from another machine.
+    pub opened: u32,
+    /// Nobody is signed in here with an account; who is finds their teams.
+    pub sign_in: bool,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct FoundTeam {
+    /// `host[:port]`, as in [`TeamRef`].
+    pub id: String,
+    /// What `chat-client::team::join` takes.
+    pub address: String,
+    /// What the computer is called that the team is on.
+    pub computer: String,
+    /// Whose machine it is on.
+    pub host: Option<String>,
+    /// What the team calls this person when they are on it already.
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -206,6 +234,7 @@ impl Chat {
             code_not_kept: open
                 .as_ref()
                 .is_some_and(|o| o.session.code_not_kept().is_ok_and(|(open, _)| open)),
+            locked: open.as_ref().and_then(|o| o.session.locked()),
         }
     }
 
@@ -345,6 +374,76 @@ impl Chat {
             open.session.set_remote(None);
         }
         open.is_some()
+    }
+
+    /// Looks where this person's account leads, and opens the chats they are in from another machine. Not one they left
+    /// here: that one is only shown.
+    pub async fn find(&self) -> Res<Found> {
+        let look = json!({ "having": "chat-server::status" });
+        let answer = match ask(&self.iii, "identity::servers::find", look, 60_000).await {
+            Err(error) if error.code() == Some("SIGN_IN_REQUIRED") => {
+                return Ok(Found {
+                    sign_in: true,
+                    ..Found::default()
+                });
+            }
+            Err(error) if error.code() == Some("NO_ACCOUNT") => return Ok(Found::default()),
+            Err(error) if error.code() == Some("function_not_found") => {
+                return Err(ChatError::new(
+                    "NO_IDENTITY",
+                    "The identity worker of this machine is not running, or is too old to look for teams. Start it, or update it.",
+                ));
+            }
+            answer => answer.map_err(plain)?,
+        };
+        let mut found = Found::default();
+        for row in answer["teams"].as_array().into_iter().flatten() {
+            let text = |field: &str| row[field].as_str().map(str::to_owned);
+            let (Some(id), Some(address)) = (text("server"), text("url")) else {
+                continue;
+            };
+            let team = FoundTeam {
+                computer: text("computer").unwrap_or_else(|| id.clone()),
+                host: text("host"),
+                name: text("name"),
+                id,
+                address,
+            };
+            if team.name.is_none() || row["left"] == true {
+                found.teams.push(team);
+                continue;
+            }
+            let join = json!({ "url": team.address, "unasked": true });
+            match ask(&self.iii, "identity::join", join, 60_000).await {
+                Ok(_) => found.opened += 1,
+                // Another page here was faster.
+                Err(error) if error.code() == Some("ALREADY_JOINED") => found.opened += 1,
+                Err(error) => {
+                    tracing::warn!(team = team.id, %error, "a team of this person did not open");
+                    found.teams.push(team);
+                }
+            }
+        }
+        if found.opened > 0 {
+            self.wake();
+        }
+        Ok(found)
+    }
+
+    /// The link that opens this chat for everybody with an account on the team's server, or none when it takes invites
+    /// only.
+    pub async fn link(&self) -> Res<Option<String>> {
+        let open = self.opened().ok_or_else(crate::session::offline)?;
+        let of = match open.server.id.as_str() {
+            HERE => json!({}),
+            server => json!({ "server": server }),
+        };
+        let team = ask(&self.iii, "identity::team::get", of, 30_000)
+            .await
+            .map_err(plain)?;
+        let accounts = team["accounts"].as_str().is_some_and(|a| !a.is_empty());
+        let url = team["url"].as_str().filter(|_| accounts);
+        Ok(url.map(link_to))
     }
 
     /// This machine was removed and comes back as a new one, or the person started over elsewhere.
@@ -494,7 +593,8 @@ impl Chat {
                 event = events.recv() => {
                     let Some(event) = event else { return Ok(()) };
                     let ready = session.stage() == Stage::Ready;
-                    if !ready || !session.hear(event)? {
+                    let reads = ready || session.locked().is_some();
+                    if !reads || !session.hear(event)? {
                         self.settle(session, !ready).await?;
                     }
                 }
@@ -528,6 +628,15 @@ impl Chat {
         }
         session.enter().await.map(drop)
     }
+}
+
+/// Opens Team chat on the machine it is clicked on, which asks whether to join this team. The page makes the same one
+/// (`linkTo` in ui/src/team.ts).
+fn link_to(address: &str) -> String {
+    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+    let context = json!({ "join": address }).to_string();
+    let context = utf8_percent_encode(&context, NON_ALPHANUMERIC);
+    format!("http://localhost:3113/#/worker/chat-client/chat-client?context={context}")
 }
 
 /// Sends the outbox now if it can; what can not go now goes with the next connection.
