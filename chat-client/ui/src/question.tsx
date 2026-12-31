@@ -1,7 +1,7 @@
 /** A question in a conversation: it is answered by pressing, and says who chose what. */
 
 import { CircleCheck, Minus, Plus } from '@iii-workers/icons'
-import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { between, isLong, MOST, type Press, pressed } from './answers'
 import type { Message, PersonRef, Question } from './api'
 import { figureOf, hueOfOption, settled, standing } from './ask'
@@ -69,6 +69,14 @@ function Card({ message, question, canWrite }: { message: Message; question: Que
   const { me, people } = useScreen()
   const { shown, press } = useAnswers(message, question)
   const [last, setLast] = useState(1)
+  /** The whole card goes, and not one choice of it. Known before the parts of it are told that they go. */
+  const goes = useRef(false)
+  useLayoutEffect(() => {
+    goes.current = false
+    return () => {
+      goes.current = true
+    }
+  }, [])
   const short = (p: PersonRef) =>
     p.name === me?.name ? 'you' : (shortNames(people).get(p.name) ?? firstName(p.display_name))
   // One that is not there yet for the others is answered by nobody.
@@ -120,6 +128,7 @@ function Card({ message, question, canWrite }: { message: Message; question: Que
       {shown.count && can
         ? mine.map((option) => (
             <HowMany
+              cardGoes={goes}
               key={option.at}
               label={shown.several ? option.text : 'How many?'}
               onNumber={(number) => {
@@ -144,7 +153,17 @@ const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1
 const RESTS = 450
 
 /** How many of what was chosen. */
-function HowMany({ label, value, onNumber }: { label: string; value: number; onNumber: (number: number) => void }) {
+function HowMany({
+  label,
+  value,
+  cardGoes,
+  onNumber,
+}: {
+  label: string
+  value: number
+  cardGoes: RefObject<boolean>
+  onNumber: (number: number) => void
+}) {
   const [typed, setTyped] = useState<string | null>(null)
   const says = useRef(onNumber)
   says.current = onNumber
@@ -164,8 +183,14 @@ function HowMany({ label, value, onNumber }: { label: string; value: number; onN
     if (!/\d/.test(words)) return
     next.current = { number: between(Number(words)), timer: setTimeout(say, RESTS) }
   }
-  // Whoever leaves the conversation at once has said it, too.
-  useEffect(() => () => say(), [])
+  // Whoever leaves the conversation at once has said it, too. Whoever took the choice back, or chose another, has not.
+  useEffect(
+    () => () => {
+      if (cardGoes.current) say()
+      else clearTimeout(next.current?.timer)
+    },
+    [cardGoes],
+  )
   const now = typed ?? String(value)
   const number = between(Number(now))
   return (

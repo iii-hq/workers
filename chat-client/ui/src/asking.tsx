@@ -2,7 +2,16 @@
 
 import { IconButton } from '@iii-dev/console-ui'
 import { Hash, PenLine, Plus, X } from '@iii-workers/icons'
-import { type CSSProperties, type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  type FocusEvent,
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { type Asking, changed, hueOfOption, MOST_OPTIONS, withOption, withoutOption } from './ask'
 import { Figure } from './figure'
 import { Big, Options } from './question'
@@ -98,6 +107,14 @@ export function AskingCard({
     onChange((a) => withoutOption(a, at))
     setGoTo(Math.max(0, at - 1))
   }
+  /**
+   * One that was added and left empty was not meant. On the way from its words to its own X it is not left: both of them
+   * would take one out.
+   */
+  const leave = (at: number) => (e: FocusEvent) => {
+    if (options[at].trim() || options.length <= 2) return
+    if (!e.currentTarget.closest('.tc-option')?.contains(e.relatedTarget)) onChange((a) => withoutOption(a, at))
+  }
   const same = (at: number) =>
     options.some((o, i) => i !== at && o.trim() !== '' && o.trim().toLowerCase() === options[at].trim().toLowerCase())
   return (
@@ -126,8 +143,7 @@ export function AskingCard({
                     aria-label={`Choice ${at + 1}`}
                     dir="auto"
                     maxLength={LONGEST_OPTION}
-                    // One that was added and left empty was not meant.
-                    onBlur={() => !option.trim() && options.length > 2 && onChange((a) => withoutOption(a, at))}
+                    onBlur={leave(at)}
                     onChange={(e) => rename(at, e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Backspace' && !option && options.length > 2) {
@@ -143,7 +159,10 @@ export function AskingCard({
                   <button
                     aria-label={`Take ${option.trim() || 'this choice'} out`}
                     className="tc-option__out"
+                    onBlur={leave(at)}
                     onClick={() => takeOut(at)}
+                    // Some browsers give a pressed button no focus, and would say that the choice was left.
+                    onMouseDown={(e) => e.preventDefault()}
                     title="Take it out"
                     type="button"
                   >
