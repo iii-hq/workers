@@ -3,22 +3,27 @@
 use crate::config::{PoolConfig, TlsConfig};
 use crate::connector::Connector;
 use crate::error::DbError;
-use deadpool_postgres::{Manager, ManagerConfig, Pool as DpPool, RecyclingMethod};
+use crate::pool::pg_session::PgManager;
+use deadpool::Runtime;
+use deadpool::managed::{Object, Pool as DpPool, PoolError};
+use deadpool_postgres::{Manager, ManagerConfig, RecyclingMethod};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_postgres::NoTls;
 
 #[derive(Clone)]
 pub struct PostgresPool {
-    inner: Arc<DpPool>,
+    inner: Arc<DpPool<PgManager>>,
     db_name: Arc<str>,
     acquire_timeout: Duration,
+    /// How long it may take to reset a connection.
+    reset_timeout: Duration,
     /// Keeps the entry's SSH tunnel (if any) alive as long as the pool.
     connector: Arc<Connector>,
     id: super::PoolId,
 }
 
-pub type PgClient = deadpool_postgres::Object;
+pub type PgClient = Object<PgManager>;
 
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -59,12 +64,11 @@ impl PostgresPool {
         let (config, tls) = connector.pg().ok_or_else(|| DbError::ConfigError {
             message: "internal: postgres pool built from a non-postgres connector".into(),
         })?;
-        // `Clean` resets session state when a connection is drawn again:
-        // `RESET ALL`, `UNLISTEN *`, `pg_advisory_unlock_all()`, temp tables
-        // and sequences, open cursors. Without it one caller's
-        // `set_config(…, false)` or advisory lock leaked into whoever drew the
-        // connection next. Until then a lock blocks other clients, so a read
-        // releases its own (`driver::postgres::ReadClient`).
+        // `Clean` resets session state: `RESET ALL`, `UNLISTEN *`,
+        // `pg_advisory_unlock_all()`, temp tables and sequences, open cursors.
+        // Without it one caller's `set_config(…, false)` or advisory lock
+        // leaked into whoever drew the connection next. `PgManager` runs it
+        // unless the session is known to be as new.
         // Prepared statements survive (no `DISCARD ALL`).
         let manager_config = || ManagerConfig {
             recycling_method: RecyclingMethod::Clean,
@@ -78,12 +82,13 @@ impl PostgresPool {
             }
             None => Manager::from_config(config.clone(), NoTls, manager_config()),
         };
-        let pool = DpPool::builder(manager)
+        let reset_timeout = Duration::from_millis(pool_cfg.idle_timeout_ms);
+        let pool = DpPool::builder(PgManager::new(manager, pool_cfg))
             .max_size(pool_cfg.max as usize)
             .wait_timeout(Some(Duration::from_millis(pool_cfg.acquire_timeout_ms)))
             .create_timeout(Some(Duration::from_millis(pool_cfg.acquire_timeout_ms)))
-            .recycle_timeout(Some(Duration::from_millis(pool_cfg.idle_timeout_ms)))
-            .runtime(deadpool_postgres::Runtime::Tokio1)
+            .recycle_timeout(Some(reset_timeout))
+            .runtime(Runtime::Tokio1)
             .build()
             .map_err(|_| DbError::ConfigError {
                 message: "postgres pool init failed; check the configured connection".into(),
@@ -92,6 +97,7 @@ impl PostgresPool {
             inner: Arc::new(pool),
             db_name: Arc::from("(unset)"),
             acquire_timeout: Duration::from_millis(pool_cfg.acquire_timeout_ms),
+            reset_timeout,
             connector,
             id: super::PoolId::next(),
         })
@@ -108,6 +114,33 @@ impl PostgresPool {
     pub fn with_db_name(mut self, name: &str) -> Self {
         self.db_name = Arc::from(name);
         self
+    }
+
+    /// Give `client` back when its caller has left nothing in the session. One
+    /// that is only dropped is reset when the next caller draws it.
+    pub(crate) fn give_back_as_new(&self, mut client: PgClient) {
+        client.mark_as_new();
+    }
+
+    /// Give `client` back after a write. With `pool.reset_on_return` its session
+    /// is reset at once, on a task of its own: the caller has its answer first.
+    /// A connection that can't be reset is closed.
+    pub(crate) fn give_back_used(&self, mut client: PgClient) {
+        if !self.inner.manager().resets_on_return() || client.is_closed() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let limit = self.reset_timeout;
+        runtime.spawn(async move {
+            if !matches!(
+                tokio::time::timeout(limit, client.reset()).await,
+                Ok(Ok(()))
+            ) {
+                drop(PgClient::take(client));
+            }
+        });
     }
 
     /// Close `client`, and stop the statement that it may still run: the
@@ -137,11 +170,11 @@ impl PostgresPool {
         let db_name = self.db_name.to_string();
         let waited_ms = self.acquire_timeout.as_millis() as u64;
         self.inner.get().await.map_err(|e| match e {
-            deadpool_postgres::PoolError::Timeout(_) => DbError::PoolTimeout {
+            PoolError::Timeout(_) => DbError::PoolTimeout {
                 db: db_name.clone(),
                 waited_ms,
             },
-            deadpool_postgres::PoolError::Backend(be) => {
+            PoolError::Backend(be) => {
                 let class = crate::pool::tunnel_class(&self.connector)
                     .unwrap_or_else(|| classify_pg_error(&be));
                 // `deadpool_postgres::PoolError::Display` chains through
@@ -294,6 +327,7 @@ mod tests {
             max: 1,
             idle_timeout_ms: 1_000,
             acquire_timeout_ms: 500,
+            ..Default::default()
         };
         let tls = TlsConfig {
             mode: TlsMode::Disable,

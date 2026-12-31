@@ -73,7 +73,8 @@ export function Messages(props: { talk: Talk; thread: boolean; writable: boolean
   const mine = (m: Message | null, emoji: string) => !!m?.reactions.some((r) => r.emoji === emoji && r.mine)
   const react = (m: Message | null | undefined, emoji: string | undefined) => {
     setReacting(null)
-    if (m && emoji) void act(() => call('message::react', { message: m.id, emoji, on: !mine(m, emoji) }))
+    if (m && emoji && props.writable)
+      void act(() => call('message::react', { message: m.id, emoji, on: !mine(m, emoji) }))
   }
   const thread = (row: MessageRow) => {
     const m = find(row)
@@ -102,7 +103,7 @@ export function Messages(props: { talk: Talk; thread: boolean; writable: boolean
         run: () => act(() => call('message::discard', { id: m.outbox_id })),
       })
     } else {
-      actions.push({ label: 'React', icon: 'heart', run: () => setReacting(m) })
+      if (props.writable) actions.push({ label: 'React', icon: 'heart', run: () => setReacting(m) })
       if (!props.thread) actions.push({ label: 'Reply in a thread', icon: 'message-square', run: () => thread(row) })
     }
     if (m.text)
@@ -119,7 +120,7 @@ export function Messages(props: { talk: Talk; thread: boolean; writable: boolean
         icon: 'eye-off',
         run: () => act(() => call('conversation::read', { conversation: m.conversation, seq: Math.max(0, m.seq - 1) })),
       })
-    if (!m.sending && !m.error && m.mine) {
+    if (!m.sending && !m.error && m.mine && props.writable) {
       if (m.text) actions.push({ label: 'Edit', icon: 'pencil', run: () => props.onEdit(m) })
       actions.push({
         label: 'Delete',
