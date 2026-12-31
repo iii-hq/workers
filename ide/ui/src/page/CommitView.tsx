@@ -37,6 +37,7 @@ import { readScmShowUnversioned, readScmViewMode, writeScmShowUnversioned, write
 import { TextDialog } from './TextDialog'
 import type { SourceControlState } from './use-source-control'
 import { useSpin } from './use-spin'
+import { writeStashMessage } from './written-texts'
 
 interface CommitViewProps {
   host: Host
@@ -461,6 +462,11 @@ export function CommitView({
           label="Message"
           placeholder="WIP: login form"
           allowEmpty
+          write={
+            stashEntries === null || root === null
+              ? undefined
+              : (revision) => writeStashMessage(host, root, stashEntries, revision)
+          }
           confirmLabel="Stash"
           onCancel={() => setStashEntries(null)}
           onConfirm={(message) => {

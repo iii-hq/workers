@@ -1,5 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hasher;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +14,9 @@ use image::imageops::FilterType;
 use image::{GenericImageView, ImageEncoder};
 use serde_json::{Map, Value, json};
 
+use crate::chromium::{self, Resolved, Source};
 use crate::config::{SecurityMode, WorkerConfig};
+use crate::functions::doctor::SCRAPING_SANDBOX_HOW;
 use crate::scrapling::cdp::{CdpClient, CdpEvent, CdpSession, EventReceiver};
 use crate::scrapling::egress_gate::EgressGate;
 use crate::scrapling::fetch::{REDIRECT_REFUSED, RedirectCheck};
@@ -673,7 +676,7 @@ impl RawBrowser {
                 true,
             )
         } else {
-            let executable = chromium_executable(config, options.real_chrome)?;
+            let resolved = chromium_executable(config, options.real_chrome)?;
             // The exact-version pin exists for the compat fingerprint story
             // (its error message says so); safe mode must accept whatever
             // Chromium the system has or the default config is dead on every
@@ -684,19 +687,19 @@ impl RawBrowser {
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))
             {
-                let executable = executable.clone();
+                let executable = resolved.path.clone();
                 tokio::task::spawn_blocking(move || certify_chromium(&executable))
                     .await
                     .map_err(|e| e.to_string())??;
             }
-            let profile = TempProfile::new()?;
-            let mut command =
-                launch_command(&executable, &profile.path, options, stealth, gate.as_ref());
-            let client = CdpClient::launch_pipe(&mut command).map_err(|e| e.to_string())?;
+            let (profile, client) =
+                launch(&resolved, options, stealth, gate.as_ref(), persistent).await?;
             (Some(profile), client, false)
         };
 
-        initialize_root(&client, persistent && !remote).await?;
+        if remote {
+            initialize_root(&client, false).await?;
+        }
         let child_router = tokio::spawn(route_child_targets(client.clone(), stealth));
         let context_id = if remote {
             Some(create_browser_context(&client, options.proxy.as_deref()).await?)
@@ -2384,25 +2387,129 @@ fn box_origin(quad: &Value) -> Option<(f64, f64)> {
     (max_x > min_x && max_y > min_y).then_some((min_x, min_y))
 }
 
-fn chromium_executable(config: &WorkerConfig, _real_chrome: bool) -> Result<PathBuf, String> {
+fn chromium_executable(config: &WorkerConfig, _real_chrome: bool) -> Result<Resolved, String> {
     if !config.scrapling.chromium_executable.is_empty() {
         let path = PathBuf::from(&config.scrapling.chromium_executable);
-        return path.is_file().then_some(path).ok_or_else(|| {
-            "configured browser.scrapling.chromium_executable is not a file".to_string()
+        if !path.is_file() {
+            return Err(
+                "configured browser.scrapling.chromium_executable is not a file".to_string(),
+            );
+        }
+        return Ok(Resolved {
+            path,
+            source: Source::Configured,
         });
     }
     // Scrapling drives a real Chromium regardless of the interactive engine.
     let mut interactive = config.clone();
     interactive.engine = crate::config::BrowserEngine::Chromium;
     interactive.executable.clear();
-    crate::chromium::resolve_executable(&interactive)
-        .map(|resolved| resolved.path)
-        .ok_or_else(|| {
-            format!(
-                "{} (or configure browser.scrapling.chromium_executable)",
-                crate::chromium::missing_error(&interactive)
-            )
-        })
+    chromium::resolve_executable(&interactive).ok_or_else(|| {
+        format!(
+            "{} (or configure browser.scrapling.chromium_executable)",
+            chromium::missing_error(&interactive)
+        )
+    })
+}
+
+/// The Chromiums that had no sandbox at their last start in it, and whether
+/// that lasts.
+static SANDBOX_FAILURES: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
+
+/// Keeps how a start in the sandbox went: `failure` is whether its want of one
+/// lasts, `None` when it worked.
+fn note_sandbox(path: &Path, options: &RawBrowserOptions, failure: Option<bool>) {
+    // A caller's own switches (compat mode) say nothing about the next start.
+    if !options.extra_flags.is_empty() {
+        return;
+    }
+    let mut failures = SANDBOX_FAILURES.lock().unwrap_or_else(|p| p.into_inner());
+    match failure {
+        Some(lasts) => failures.insert(path.to_path_buf(), lasts),
+        None => failures.remove(path),
+    };
+}
+
+/// Whether scraping has no sandbox for this Chromium, `None` when it has.
+/// Where that lasts it starts without one; else it tries the sandbox first.
+/// The tabs' rule, plus what only a start can tell: a configured or system
+/// Chromium may bring a sandbox of its own.
+fn sandbox_missing(resolved: &Resolved) -> Option<bool> {
+    if chromium::runs_as_root()
+        || chromium::runs_without_sandbox(resolved.source, chromium::userns_sandbox_blocked())
+    {
+        return Some(true);
+    }
+    let failures = SANDBOX_FAILURES.lock().unwrap_or_else(|p| p.into_inner());
+    failures.get(&resolved.path).copied()
+}
+
+/// [`sandbox_missing`] for the Chromium scraping would start now.
+pub(crate) fn without_sandbox(config: &WorkerConfig) -> Option<bool> {
+    sandbox_missing(&chromium_executable(config, false).ok()?)
+}
+
+/// Starts Chromium in its sandbox, and once more without it when it has none
+/// here. No page is open in it yet.
+async fn launch(
+    resolved: &Resolved,
+    options: &RawBrowserOptions,
+    stealth: bool,
+    gate: Option<&EgressGate>,
+    persistent: bool,
+) -> Result<(TempProfile, CdpClient), String> {
+    let path = &resolved.path;
+    let mut no_sandbox = sandbox_missing(resolved) == Some(true);
+    if no_sandbox {
+        tracing::warn!(
+            path = %path.display(),
+            "launching chromium for scraping with --no-sandbox: it has no sandbox on this \
+             machine; browser::doctor says how to get one"
+        );
+    }
+    loop {
+        // Drops run last to first: Chromium is killed before its profile is removed.
+        let profile = TempProfile::new()?;
+        let mut command = launch_command(path, &profile.path, options, stealth, gate, no_sandbox);
+        // shortcut: no size limit while the browser lives (it is in the
+        // profile's folder), read it through a pipe if that matters.
+        let log = profile.path.join("stderr.log");
+        let stderr = std::fs::File::create(&log);
+        command.stderr(stderr.map_err(|e| format!("creating the browser's log: {e}"))?);
+        let client = CdpClient::launch_pipe(&mut command).map_err(|e| e.to_string())?;
+        let started = initialize_root(&client, persistent).await;
+        let Err(mut error) = started else {
+            if !no_sandbox {
+                note_sandbox(path, options, None);
+            }
+            return Ok((profile, client));
+        };
+        let mut said = Vec::new();
+        if let Ok(log) = std::fs::File::open(&log) {
+            let _ = log.take(64 * 1024).read_to_end(&mut said);
+        }
+        let said = String::from_utf8_lossy(&said);
+        if !said.trim().is_empty() {
+            error = format!("{error}: {}", crate::session::truncate(said.trim(), 2_000));
+        }
+        if no_sandbox {
+            return Err(error);
+        }
+        let failure = chromium::sandbox_failure(&said, chromium::userns_denied())
+            .or_else(|| chromium::sandbox_namespaces_refused().then_some(false));
+        let Some(lasts) = failure else {
+            return Err(format!(
+                "{error}. If this is about its sandbox: {SCRAPING_SANDBOX_HOW}"
+            ));
+        };
+        note_sandbox(path, options, Some(lasts));
+        tracing::warn!(
+            path = %path.display(),
+            %error,
+            "chromium has no usable sandbox for scraping here; launching it once more with --no-sandbox"
+        );
+        no_sandbox = true;
+    }
 }
 
 fn certify_chromium(path: &Path) -> Result<(), String> {
@@ -2571,6 +2678,7 @@ fn launch_command(
     options: &RawBrowserOptions,
     stealth: bool,
     gate: Option<&EgressGate>,
+    no_sandbox: bool,
 ) -> Command {
     let mut command = Command::new(executable);
     command
@@ -2591,7 +2699,9 @@ fn launch_command(
             .arg("--mute-audio")
             .arg("--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4");
     }
-    command.arg("--no-sandbox");
+    if no_sandbox {
+        command.arg("--no-sandbox");
+    }
     command.args(scrapling_browser_args(options, stealth));
     if options.dns_over_https {
         command.arg("--dns-over-https-templates=https://cloudflare-dns.com/dns-query");
@@ -2827,6 +2937,7 @@ mod tests {
             &options,
             false,
             Some(&gate),
+            false,
         );
         let args = command
             .get_args()
@@ -2849,6 +2960,7 @@ mod tests {
             &options,
             false,
             None,
+            true,
         );
         let actual = command
             .get_args()
@@ -2873,6 +2985,253 @@ mod tests {
             .map(str::to_string)
             .collect::<Vec<_>>();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn the_sandbox_is_dropped_only_when_asked() {
+        let options = RawBrowserOptions::from_payload(&json!({})).unwrap();
+        for stealth in [false, true] {
+            let switches = |no_sandbox| {
+                let path = Path::new("/tmp/profile");
+                launch_command(path, path, &options, stealth, None, no_sandbox)
+                    .get_args()
+                    .map(|value| value.to_string_lossy().to_string())
+                    .collect::<Vec<_>>()
+            };
+            let mut without = switches(true);
+            without.retain(|switch| switch != "--no-sandbox");
+            assert_eq!(switches(false), without, "stealth {stealth}");
+            assert_eq!(switches(true).len(), without.len() + 1);
+        }
+    }
+
+    /// A stand-in for Chromium in a folder of its own, since what a start
+    /// says is kept per path. It writes down its switches and answers every
+    /// CDP command. Started with the sandbox, it says what stands in
+    /// `chromium.says` and ends instead, if anything does; started without
+    /// it, what stands in `chromium.says-without`.
+    #[cfg(unix)]
+    struct StandIn {
+        folder: TempProfile,
+        config: WorkerConfig,
+    }
+
+    #[cfg(unix)]
+    impl StandIn {
+        fn new(says: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+
+            let folder = TempProfile::new().unwrap();
+            let draft = folder.path.join("draft");
+            let script = folder.path.join("chromium");
+            std::fs::write(
+                &draft,
+                r#"#!/usr/bin/env bash
+echo "$*" >> "$0.starts"
+says="$0.says"
+if [[ " $* " == *" --no-sandbox "* ]]; then says="$0.says-without"; fi
+if [[ -s $says ]]; then
+  cat "$says" >&2
+  exit 1
+fi
+while IFS= read -r -d '' command <&3; do
+  [[ $command =~ \"id\":([0-9]+) ]]
+  printf '{"id":%s,"result":{}}\0' "${BASH_REMATCH[1]}" >&4
+done
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&draft, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Written by another process: a test that forks meanwhile would
+            // hold it open, and Linux runs no file somebody writes.
+            let copied = Command::new("cp").args([&draft, &script]).status();
+            assert!(copied.unwrap().success());
+            let mut config = WorkerConfig::default();
+            config.scrapling.chromium_executable = script.display().to_string();
+            let stand_in = Self { folder, config };
+            stand_in.says(says);
+            stand_in
+        }
+
+        fn says(&self, words: &str) {
+            std::fs::write(self.folder.path.join("chromium.says"), words).unwrap();
+        }
+
+        async fn start(&self, stealth: bool) -> Result<(), String> {
+            let options = RawBrowserOptions::from_payload(&json!({})).unwrap();
+            let started = RawBrowser::start(&self.config, &options, stealth, true);
+            started.await.map(drop)
+        }
+
+        /// Whether each start since the last look was in the sandbox.
+        fn sandboxed(&self) -> Vec<bool> {
+            let starts = self.folder.path.join("chromium.starts");
+            let switches = std::fs::read_to_string(&starts).unwrap();
+            std::fs::remove_file(starts).unwrap();
+            switches
+                .lines()
+                .map(|line| !line.split(' ').any(|switch| switch == "--no-sandbox"))
+                .collect()
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scraping_starts_in_the_sandbox_and_goes_without_only_where_there_is_none() {
+        if crate::chromium::runs_as_root() {
+            return; // Root has no sandbox to start in.
+        }
+        for stealth in [false, true] {
+            let works = StandIn::new("");
+            works.start(stealth).await.unwrap();
+            assert_eq!(works.sandboxed(), [true], "stealth {stealth}");
+
+            let without = StandIn::new("[1:1:FATAL:zygote_host_impl_linux.cc] No usable sandbox!");
+            without.start(stealth).await.unwrap();
+            assert_eq!(without.sandboxed(), [true, false], "stealth {stealth}");
+
+            if crate::chromium::sandbox_namespaces_refused() {
+                continue; // Any end counts as no sandbox here.
+            }
+            let broken = StandIn::new("Missing X server or $DISPLAY");
+            let error = broken.start(stealth).await.unwrap_err();
+            assert!(error.contains("Missing X server or $DISPLAY"), "{error}");
+            assert_eq!(broken.sandboxed(), [true], "stealth {stealth}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_start_without_the_sandbox_carries_chromiums_words() {
+        if crate::chromium::runs_as_root() {
+            return; // Root has no sandbox to start in.
+        }
+        let broken = StandIn::new("[1:1:FATAL:zygote_host_impl_linux.cc] No usable sandbox!");
+        let words = "Missing X server or $DISPLAY";
+        std::fs::write(broken.folder.path.join("chromium.says-without"), words).unwrap();
+
+        // The second start of a call, then one that goes without straight away.
+        for sandboxed in [&[true, false][..], &[false]] {
+            let error = broken.start(false).await.unwrap_err();
+            assert!(error.contains(words), "{error}");
+            assert_eq!(broken.sandboxed(), sandboxed);
+            let options = RawBrowserOptions::from_payload(&json!({})).unwrap();
+            let path = Path::new(&broken.config.scrapling.chromium_executable);
+            note_sandbox(path, &options, Some(true));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_lasting_sandbox_failure_skips_the_next_try() {
+        use crate::functions::doctor::scraping_sandbox_issue;
+
+        if crate::chromium::runs_as_root() {
+            return; // Root has no sandbox to start in.
+        }
+        let options = RawBrowserOptions::from_payload(&json!({})).unwrap();
+        let noted = |stand_in: &StandIn, options: &RawBrowserOptions, failure| {
+            let path = Path::new(&stand_in.config.scrapling.chromium_executable);
+            note_sandbox(path, options, failure);
+        };
+
+        let lasting = StandIn::new("");
+        assert!(scraping_sandbox_issue(&lasting.config).is_none());
+        noted(&lasting, &options, Some(true));
+        lasting.start(false).await.unwrap();
+        assert_eq!(lasting.sandboxed(), [false]);
+        assert!(scraping_sandbox_issue(&lasting.config).is_some());
+        let other = StandIn::new("");
+        other.start(false).await.unwrap();
+        assert_eq!(other.sandboxed(), [true], "another Chromium has its own");
+
+        // Out of namespaces for a moment: tried again every time, and
+        // forgotten once the sandbox is back.
+        let passing = StandIn::new(
+            "Failed to move to new namespace: PID namespaces supported, Network namespace \
+             supported, but failed: errno = Resource temporarily unavailable",
+        );
+        for _ in 0..2 {
+            passing.start(false).await.unwrap();
+            assert_eq!(passing.sandboxed(), [true, false]);
+            assert!(scraping_sandbox_issue(&passing.config).is_some());
+        }
+        passing.says("");
+        passing.start(false).await.unwrap();
+        assert_eq!(passing.sandboxed(), [true]);
+        assert!(scraping_sandbox_issue(&passing.config).is_none());
+
+        // A start with switches of its caller's says nothing about the others.
+        let flags = RawBrowserOptions::from_payload(&json!({"extra_flags": ["--x"]})).unwrap();
+        noted(&other, &flags, Some(true));
+        assert!(scraping_sandbox_issue(&other.config).is_none());
+        noted(&lasting, &flags, None);
+        assert!(scraping_sandbox_issue(&lasting.config).is_some());
+    }
+
+    /// From here on the kernel gives this thread, and what it starts, no
+    /// network namespace, as in a systemd unit with `RestrictNamespaces=~net`.
+    #[cfg(target_os = "linux")]
+    fn refuse_network_namespaces() {
+        let load = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
+        let equal = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
+        let any_bit = (libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K) as u16;
+        let answer = (libc::BPF_RET | libc::BPF_K) as u16;
+        // SAFETY: the filter outlives the call that copies it into the kernel.
+        // It reads the call's number (at 0) and its flags (at 16).
+        unsafe {
+            let mut filter = [
+                libc::BPF_STMT(load, 0),
+                libc::BPF_JUMP(equal, libc::SYS_clone as u32, 0, 3),
+                libc::BPF_STMT(load, 16),
+                libc::BPF_JUMP(any_bit, libc::CLONE_NEWNET as u32, 0, 1),
+                libc::BPF_STMT(answer, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32),
+                libc::BPF_STMT(answer, libc::SECCOMP_RET_ALLOW),
+            ];
+            let program = libc::sock_fprog {
+                len: filter.len() as u16,
+                filter: filter.as_mut_ptr(),
+            };
+            let (on, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+            let set = libc::prctl(libc::PR_SET_NO_NEW_PRIVS, on, unused, unused, unused);
+            assert_eq!(set, 0);
+            let mode = libc::SECCOMP_MODE_FILTER as libc::c_ulong;
+            assert_eq!(libc::prctl(libc::PR_SET_SECCOMP, mode, &program), 0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wordless_end_means_no_sandbox_only_where_its_namespaces_are_refused() {
+        use crate::functions::doctor::scraping_sandbox_issue;
+
+        if crate::chromium::runs_as_root()
+            || crate::chromium::userns_denied()
+            || crate::chromium::sandbox_namespaces_refused()
+        {
+            return; // Nothing is left here for this test to refuse.
+        }
+        let start = |stand_in: &StandIn| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            runtime.unwrap().block_on(stand_in.start(false))
+        };
+        let wordless = StandIn::new("\n");
+        start(&wordless).unwrap_err();
+        assert_eq!(wordless.sandboxed(), [true]);
+        assert!(scraping_sandbox_issue(&wordless.config).is_none());
+
+        // A thread of its own, since a filter stays as long as its thread.
+        let refused = std::thread::spawn(move || {
+            refuse_network_namespaces();
+            for _ in 0..2 {
+                start(&wordless).unwrap();
+                assert_eq!(wordless.sandboxed(), [true, false]);
+                assert!(scraping_sandbox_issue(&wordless.config).is_some());
+            }
+        });
+        refused.join().unwrap();
     }
 
     #[test]
@@ -2914,6 +3273,7 @@ mod tests {
             &options,
             true,
             None,
+            true,
         );
         let actual = command
             .get_args()

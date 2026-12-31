@@ -697,6 +697,20 @@ export const FLOWS = [
       await h.emit('log', 'startReached')
     },
   },
+  {
+    name: 'catalog9-screen',
+    app: 'catalog9-screen',
+    description:
+      'Catalogue 9, in an app that declares catalogue 1 and asks iii.env.catalog: a host that draws 9 does all of it for any app. RemoteScreen: foot (27) in dp, mark (28, [x, y, w, h]) and drag (29, [way], a name of dragWay): up makes the bar on the foot small, down large again. Image: the same mark (25). The mark goes (null), and chatOpen (35) has text beside session.',
+    host: { ns: 'demo', ...HOST },
+    ui: { chat: (asked) => asked.text === 'Look at step 3' },
+    async run(h) {
+      await h.mount('root')
+      await h.drag('remote', 'up')
+      await h.drag('remote', 'down')
+      await h.press('ask')
+    },
+  },
 ]
 
 /** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns. */
