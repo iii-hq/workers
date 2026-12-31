@@ -206,7 +206,7 @@ impl Session {
     }
 
     /// Queues this person's answer to a question, or takes it back. The answer goes before what it takes the place of,
-    /// so that nobody sees them without one; the last one counts.
+    /// so that nobody sees them without one; the last one counts. Where one answer counts, taking it back leaves none.
     pub fn answer(
         &self,
         message: &Message,
@@ -237,10 +237,15 @@ impl Session {
             let mine = given.into_iter().filter(|(_, person)| *person == core.me);
             mine.map(|(emoji, _)| emoji).collect()
         };
-        let mut goes = mine.iter().filter(|emoji| {
+        let at = |emoji: &String| {
             let at = answered(emoji).map(|(at, _)| at);
-            let at = at.filter(|at| *at < ask.options.len());
-            let replaced = at.is_some_and(|at| at == option || on && !ask.several);
+            at.filter(|at| *at < ask.options.len())
+        };
+        // Another machine may have given one at the same time, which shows as soon as the one that counts is gone.
+        let counts = mine.iter().rev().find_map(at) == Some(option);
+        let all = !ask.several && (on || counts);
+        let mut goes = mine.iter().filter(|emoji| {
+            let replaced = at(emoji).is_some_and(|at| at == option || all);
             replaced && !(on && **emoji == new)
         });
         let react = |emoji: &str, on: bool| {

@@ -188,6 +188,41 @@ async fn a_question_is_answered_by_pressing_and_the_last_answer_counts() {
 }
 
 #[tokio::test]
+async fn an_answer_that_is_taken_back_leaves_none_of_another_machine() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, code) = hub.person("bia").await;
+    let phone = hub.device("bia", "phone");
+    phone.session.enter().await.unwrap();
+    phone.session.recover(&code).await.unwrap();
+    let place = ana.general();
+    for several in [false, true] {
+        let parts = Parts {
+            ask: Some(Ask {
+                several,
+                ..ask("When?", &["Mon", "Tue"])
+            }),
+            ..Parts::default()
+        };
+        let id = send(&ana, &place, "", vec![], parts).await;
+        bia.hear().await;
+        phone.hear().await;
+        // At the same time, so neither takes back what the other said.
+        answer(&bia, &id, 0, true, None).await;
+        answer(&phone, &id, 1, true, None).await;
+        phone.hear().await;
+        ana.hear().await;
+        let both = if several { ["bia", "bia"] } else { ["", "bia"] };
+        assert_eq!(chosen(&question(&ana, &place, &id)), both);
+        answer(&phone, &id, 1, false, None).await;
+        ana.hear().await;
+        let left = if several { ["bia", ""] } else { ["", ""] };
+        assert_eq!(chosen(&question(&ana, &place, &id)), left);
+        bia.hear().await;
+    }
+}
+
+#[tokio::test]
 async fn an_answer_shows_before_it_is_sent() {
     let team = Team::new().await;
     let place = &team.places[1];
