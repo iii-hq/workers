@@ -12,6 +12,9 @@ export type Side =
   | { is: 'machines' }
   | { is: 'person'; name: string }
 
+/** What takes the conversation's place, and not only stands beside it: it is as wide as one. */
+export const WIDE: ReadonlySet<Side['is']> = new Set([])
+
 /** What every part of the page can read and do. */
 export interface Screen {
   host: Host

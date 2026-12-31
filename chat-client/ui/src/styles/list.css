@@ -87,7 +87,9 @@
   background: var(--color-warn-muted);
 }
 [data-iii-ui="chat-client"] .tc-ask:hover {
-  background: linear-gradient(var(--color-surface-hover), var(--color-surface-hover)), var(--color-warn-muted);
+  background:
+    linear-gradient(var(--color-surface-hover), var(--color-surface-hover)),
+    var(--color-warn-muted);
 }
 [data-iii-ui="chat-client"] .tc-ask .iii-ui-list-item__icon {
   color: var(--color-warn-strong);
@@ -181,4 +183,88 @@
   border-radius: 2px;
   background: var(--color-pick-wash);
   color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-nav__top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+[data-iii-ui="chat-client"] .tc-nav__top > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-section__head {
+  gap: 2px;
+}
+[data-iii-ui="chat-client"] .tc-section__head h3 {
+  flex: 1;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-section__fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-section__fold svg {
+  flex: none;
+  opacity: 0;
+}
+[data-iii-ui="chat-client"] .tc-section__fold[aria-expanded="false"] svg {
+  opacity: 1;
+}
+[data-iii-ui="chat-client"] .tc-section__menu {
+  opacity: 0;
+}
+[data-iii-ui="chat-client"]
+  .tc-section__head:hover
+  :is(.tc-section__fold svg, .tc-section__menu),
+[data-iii-ui="chat-client"]
+  .tc-section__head:focus-within
+  :is(.tc-section__fold svg, .tc-section__menu) {
+  opacity: 1;
+}
+[data-iii-ui="chat-client"] .tc-row__after {
+  flex: none;
+  margin-left: 6px;
+  font-size: 13px;
+  font-weight: var(--font-weight-normal);
+  line-height: 1;
+}
+[data-iii-ui="chat-client"]
+  .tc-row
+  .iii-ui-tree-item__action[data-state="open"],
+[data-iii-ui="chat-client"]
+  .tc-row
+  .iii-ui-tree-item__action[aria-expanded="true"] {
+  opacity: 1;
+  background: var(--color-surface-active);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-own__status {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-only {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 0;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+}
+[data-iii-ui="chat-client"] .tc-only > span {
+  flex: 1;
 }

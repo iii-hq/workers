@@ -17,6 +17,7 @@
 @import './src/styles/composer.css';
 @import './src/styles/emoji.css';
 @import './src/styles/panels.css';
+@import './src/styles/views.css';
 @import './src/styles/forms.css';
 @import './src/styles/notices.css';
 @import './src/styles/focus.css';

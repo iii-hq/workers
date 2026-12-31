@@ -93,7 +93,12 @@ export interface Message {
   deleted: boolean
   happened: string | null
   reactions: Reaction[]
-  replies: { count: number; unread: number; last_at: number; people: PersonRef[] } | null
+  replies: {
+    count: number
+    unread: number
+    last_at: number
+    people: PersonRef[]
+  } | null
   sending: 'waiting' | 'failed' | null
   error: string | null
   outbox_id: string | null
@@ -276,15 +281,43 @@ export interface Invite {
   expires_at: string
 }
 
+/** What a moment is for: each has its usual ones. */
+export type Purpose = 'send' | 'remind' | 'pause' | 'status'
+
+export interface Moment {
+  at: number
+  /** The same as a date and time field takes it, `2027-01-14T08:30`. */
+  local: string
+  /** As in a sentence: "tomorrow at 9:00". */
+  words: string
+}
+
+export interface Choices {
+  /** `moment` is null for "Don't clear". */
+  choices: { label: string; moment: Moment | null }[]
+  start: Moment
+  soonest: Moment
+}
+
 export type ChatEvent =
   | { type: 'status'; status: Status }
   | { type: 'lists' }
-  | { type: 'messages'; conversation: string; messages: Message[]; gone: string[] }
+  | {
+      type: 'messages'
+      conversation: string
+      messages: Message[]
+      gone: string[]
+    }
   | { type: 'reload'; conversation: string }
   | { type: 'machine'; name: string; waiting: boolean }
   /** What the person keeps for themselves changed under these keys; without keys, under many. See [`touches`]. */
   | { type: 'personal'; keys: string[] }
-  | { type: 'typing'; conversation: string; thread: string | null; person: PersonRef }
+  | {
+      type: 'typing'
+      conversation: string
+      thread: string | null
+      person: PersonRef
+    }
   | { type: 'arrived'; conversation: string; title: string; message: Message }
 
 /** Something under one of these prefixes, such as `saved:`, may be another now. */

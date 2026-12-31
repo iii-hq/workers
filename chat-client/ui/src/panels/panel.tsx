@@ -1,9 +1,53 @@
-import { IconButton } from '@iii-dev/console-ui'
+import { IconButton, Tabs, TabsList, TabsTrigger } from '@iii-dev/console-ui'
 import { ArrowLeft, X } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { useScreen } from '../screen'
 
-export function Panel({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+/** The parts of a view, under its name. */
+export function PanelTabs<T extends string>({
+  tabs,
+  value,
+  onChange,
+}: {
+  /** With a count only where there is one: "Pins 2". */
+  tabs: readonly { id: T; label: string; count?: number }[]
+  value: T
+  onChange: (id: T) => void
+}) {
+  return (
+    <Tabs className="tc-tabs" onValueChange={(id: string) => onChange(id as T)} value={value}>
+      <TabsList>
+        {tabs.map(({ id, label, count }) => (
+          <TabsTrigger icon={false} key={id} value={id}>
+            {count ? `${label} ${count}` : label}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
+  )
+}
+
+export function Panel({
+  title,
+  about,
+  actions,
+  tabs,
+  flush,
+  onClose,
+  children,
+}: {
+  title: string
+  /** After the title, fainter: where it is about. */
+  about?: ReactNode
+  /** Before what closes it. */
+  actions?: ReactNode
+  /** A [`PanelTabs`]. */
+  tabs?: ReactNode
+  /** The rows go from side to side. */
+  flush?: boolean
+  onClose: () => void
+  children: ReactNode
+}) {
   const { narrow } = useScreen()
   return (
     <section aria-label={title} className="tc-side">
@@ -15,14 +59,17 @@ export function Panel({ title, onClose, children }: { title: string; onClose: ()
         ) : null}
         <span className="tc-bar__title">
           <strong>{title}</strong>
+          {about ? <span className="tc-bar__topic">{about}</span> : null}
         </span>
+        {actions}
         {narrow ? null : (
           <IconButton label="Close" onClick={onClose} size="sm">
             <X size={16} />
           </IconButton>
         )}
       </header>
-      <div className="tc-panel">{children}</div>
+      {tabs}
+      {flush ? children : <div className="tc-panel">{children}</div>}
     </section>
   )
 }

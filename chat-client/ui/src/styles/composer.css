@@ -16,7 +16,9 @@
   box-shadow: var(--shadow-lift);
 }
 [data-iii-ui="chat-client"] .tc-composer__box:focus-within {
-  box-shadow: var(--shadow-lift), 0 0 0 1px var(--color-rule-focus);
+  box-shadow:
+    var(--shadow-lift),
+    0 0 0 1px var(--color-rule-focus);
 }
 [data-iii-ui="chat-client"] .tc-composer__mode {
   display: flex;
@@ -221,4 +223,79 @@
 [data-iii-ui="chat-client"] .tc-loading__text {
   display: block;
   height: 11px;
+}
+[data-iii-ui="chat-client"] .tc-format {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 10px 0;
+}
+[data-iii-ui="chat-client"] .tc-format i {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--color-edge);
+}
+[data-iii-ui="chat-client"] .tc-format__letter {
+  font-size: 14px;
+  line-height: 1;
+}
+[data-iii-ui="chat-client"] .tc-tool[aria-pressed="true"] {
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 28px;
+  margin: 0 0 4px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  text-align: left;
+}
+[data-iii-ui="chat-client"] .tc-line > svg {
+  flex: none;
+}
+[data-iii-ui="chat-client"] .tc-line > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] button.tc-line {
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] button.tc-line:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-composer__box[data-focus] {
+  box-shadow:
+    var(--shadow-lift),
+    0 0 0 1px var(--color-rule-focus);
+}
+[data-iii-ui="chat-client"] .tc-composer__also {
+  padding: 4px 16px 4px;
+}
+[data-iii-ui="chat-client"] .tc-choice > .tc-custom,
+[data-iii-ui="chat-client"] .tc-choice__glyph {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  font-size: 16px;
+  line-height: 1;
+}
+[data-iii-ui="chat-client"] .tc-choice[data-wide] .tc-choice__label {
+  flex: none;
+  font-family: var(--font-code);
+  font-size: 12.5px;
 }

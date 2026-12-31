@@ -14,6 +14,7 @@ import { RootPage } from './pages/root'
 import { SearchPage } from './pages/search'
 import { LetInPage } from './pages/setup'
 import { viewPages } from './views'
+import { WhenPage } from './when'
 
 defineApp({
   catalog: 7,
@@ -28,5 +29,6 @@ defineApp({
     'let-in': LetInPage,
     direct: { component: DirectPage, modal: true },
     channel: { component: ChannelPage, modal: true },
+    when: { component: WhenPage, modal: true },
   },
 })

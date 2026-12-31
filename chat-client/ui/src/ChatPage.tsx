@@ -21,7 +21,7 @@ import { type ChatModel, useChat } from './model'
 import { listed } from './order'
 import { beside } from './panels'
 import { say } from './say'
-import { type Screen, ScreenContext, type Side } from './screen'
+import { type Screen, ScreenContext, type Side, WIDE } from './screen'
 import { JoinByLink, Setup } from './setup'
 import { Sidebar } from './sidebar'
 import { askedToJoin, hostOf } from './team'
@@ -304,7 +304,8 @@ export function ChatPage({
 
   const showSide = sidePanel !== null
   const showList = !narrow || (listing && !showSide)
-  const showTalk = narrow ? !listing && !showSide : !(medium && showSide)
+  const alone = medium || (side !== null && WIDE.has(side.is))
+  const showTalk = narrow ? !listing && !showSide : !(alone && showSide)
 
   return (
     // A recording of the console never holds the chat.

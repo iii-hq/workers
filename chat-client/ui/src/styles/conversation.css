@@ -145,3 +145,58 @@
 [data-iii-ui="chat-client"] .tc-new-line::before {
   background: var(--color-accent-border);
 }
+[data-iii-ui="chat-client"] .tc-star[aria-pressed]:not(:hover) {
+  background: transparent;
+}
+[data-iii-ui="chat-client"] .tc-star[aria-pressed="true"] {
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-marks {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--color-edge);
+  overflow: hidden;
+}
+[data-iii-ui="chat-client"] .tc-mark {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-mark > svg {
+  flex: none;
+}
+[data-iii-ui="chat-client"] .tc-mark > span {
+  overflow: hidden;
+  max-width: 180px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-mark:hover,
+[data-iii-ui="chat-client"] .tc-mark[data-open] {
+  background: var(--color-surface-hover);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-day button {
+  margin: -4px -8px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
