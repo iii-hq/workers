@@ -58,12 +58,17 @@ function hasWords(text: string, words: string, added = NOWHERE): boolean {
 }
 
 /** The spaces of a sent message that can be the send's own: it puts one between
- *  a word and a file right behind it (`writeMarks`). */
-function spacesBeforeFiles({ content, attachments = [] }: UserMessage) {
+ *  a word and a file right behind it (`writeMarks`). Only beside `files`. */
+function spacesBeforeFiles(
+  { content, attachments = [] }: UserMessage,
+  files: readonly string[],
+) {
   const lead = content.length - content.trimStart().length
   return new Set<number>(
-    attachments.flatMap(({ offset }) =>
-      offset !== undefined && content[offset - 1] === ' '
+    attachments.flatMap(({ offset, attachmentId = '' }) =>
+      offset !== undefined &&
+      content[offset - 1] === ' ' &&
+      files.includes(attachmentId)
         ? [offset - 1 - lead]
         : [],
     ),
@@ -90,7 +95,7 @@ export function isDraftSent(
       hasWords(
         message.content.trim(),
         draft.text.trim(),
-        spacesBeforeFiles(message),
+        spacesBeforeFiles(message, draft.files),
       ) && draft.files.every((id) => files.includes(id))
     )
   })
@@ -136,13 +141,12 @@ export function asksIfSent({
  * - `join`: both changed. The next key here would save over theirs.
  * - `keep` it here only: another device emptied it, and nobody sent it.
  *
- * `sent`: whether it was sent since the break, `undefined` when that can't be
- * told. Then a draft the session had and has no more goes, and words it never
- * had stay.
+ * `sent`: it stands in a message that was sent since the break. Without one
+ * the words stay: sent twice is better than lost.
  */
 export function draftAfterBreak(
   facts: DraftFacts,
-  sent: boolean | undefined,
+  sent: boolean,
 ): 'done' | 'take' | 'save' | 'join' | 'keep' {
   const { here, confirmed, attempts, there } = facts
   if (isSameDraft(here, there)) return 'done'
@@ -150,7 +154,7 @@ export function draftAfterBreak(
     if (sent) return 'take'
     if (isEmptyDraft(there)) {
       if (!isSameDraft(here, confirmed)) return 'save'
-      return sent === false ? 'keep' : 'take'
+      return 'keep'
     }
   }
   if ([confirmed, ...attempts].some((draft) => isSameDraft(draft, there)))

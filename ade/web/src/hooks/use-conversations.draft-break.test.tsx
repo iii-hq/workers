@@ -474,6 +474,17 @@ it.each(['still waits', 'was taken in the break'])(
   },
 )
 
+it('keeps words when so much came in that nobody can tell', async () => {
+  await start()
+  await type('water the beds')
+  await goes()
+  draft = ''
+  for (let n = 0; n < 230; n++)
+    messages.push({ id: `agent-${n}`, text: 'Done.' })
+  await comes()
+  expect(text()).toBe('water the beds')
+})
+
 it('keeps words that only repeat an older message', async () => {
   messages.push({ id: 'older', text: 'continue' })
   await start()

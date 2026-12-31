@@ -31,7 +31,7 @@ const RETRY_MOST_MS = 30_000
 const OLD_SAVE_MS = 3_000
 /** The newest messages; further back only when none of them is known. */
 const TAIL_LIMITS = [15, 200]
-/** After so many failures it counts as unknown whether a draft was sent. */
+/** After so many failures nobody knows whether a draft was sent: it stays. */
 const READ_TRIES = 3
 /** A message that was just sent is in neither place for a moment: the harness
  *  reads the agent and the folder's rules before it writes it down. */
@@ -44,12 +44,6 @@ const SAVE_TRIES = 3
 export interface HeldDraft {
   text: string
   attachments: Attachment[]
-}
-
-interface NewMessages {
-  messages: Message[]
-  /** Whether that is all of them. */
-  isAll: boolean
 }
 
 interface Break {
@@ -167,7 +161,8 @@ export function useDraftAfterBreak(drafts: {
     breaks.current.set(id, {
       known: new Set(entries(id)),
       // Opened after the break, what was asked last can be from after it.
-      waited: how === 'opening' ? new Set() : lastQueued(id),
+      waited:
+        how === 'opening' && !offline.current ? new Set() : lastQueued(id),
       isSaving: attempts(id).length > 0,
       shown,
       confirmed,
@@ -181,7 +176,7 @@ export function useDraftAfterBreak(drafts: {
     async (
       id: string,
       { known, waited }: Pick<Break, 'known' | 'waited'>,
-    ): Promise<NewMessages> => {
+    ): Promise<Message[]> => {
       const queued = await readQueued(id, READ_MS)
       for (const limit of TAIL_LIMITS) {
         const { items, hasMore } = await latest.current.newest(id, {
@@ -197,10 +192,10 @@ export function useDraftAfterBreak(drafts: {
           const news = [...items.slice(lastKnown + 1), ...queued].filter(
             ({ entry_id: e }) => !waited.has(e),
           )
-          return { messages: transcriptToMessages(news), isAll }
+          return transcriptToMessages(news)
         }
       }
-      return { messages: [], isAll: false }
+      return []
     },
     [],
   )
@@ -224,7 +219,7 @@ export function useDraftAfterBreak(drafts: {
       }
       hasOldSaveArrived()
       let meta = await getSession(id)
-      let news: (NewMessages & { asked: DraftContent }) | undefined
+      let news: { messages: Message[]; asked: DraftContent } | undefined
       let hasLookedAgain = false
       for (let round = 1; ; round++) {
         if (!isCurrent()) return
@@ -252,17 +247,18 @@ export function useDraftAfterBreak(drafts: {
           news && (isSameDraft(news.asked, there) || round > ROUNDS_MOST)
         if (!isAsked && asksIfSent(facts)) {
           news = {
-            ...(await readNew(id, since).catch((error: unknown) => {
+            messages: await readNew(id, since).catch((error: unknown) => {
               if (failures < READ_TRIES) throw error
-              return { messages: [], isAll: false }
-            })),
+              return []
+            }),
             asked: there,
           }
           // It may hold another draft by now, and this tab too.
           meta = await getSession(id)
           continue
         }
-        const wasSent = news && isDraftSent(facts.here, news.messages)
+        const wasSent =
+          news !== undefined && isDraftSent(facts.here, news.messages)
         const isGone = asksIfSent(facts) && isEmptyDraft(there)
         if (isGone && !wasSent && !hasLookedAgain) {
           hasLookedAgain = true
@@ -271,10 +267,7 @@ export function useDraftAfterBreak(drafts: {
           meta = await getSession(id)
           continue
         }
-        const step = draftAfterBreak(
-          facts,
-          wasSent || (news?.isAll ? false : undefined),
-        )
+        const step = draftAfterBreak(facts, wasSent)
         let draft = mine
         if (step === 'take')
           draft = {

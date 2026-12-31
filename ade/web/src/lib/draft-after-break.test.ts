@@ -17,7 +17,7 @@ const step = (
     attempts = [],
     ...facts
   }: Partial<DraftFacts> & Omit<DraftFacts, 'attempts'>,
-  sent?: boolean,
+  sent = false,
 ) => draftAfterBreak({ attempts, ...facts }, sent)
 
 describe('only the session changed', () => {
@@ -30,13 +30,12 @@ describe('only the session changed', () => {
     )
   })
 
-  it('lets go of a draft that was sent, and where that cannot be told', () => {
+  it('lets go of a draft that was sent', () => {
     expect(step({ ...facts, there: none }, true)).toBe('take')
-    expect(step({ ...facts, there: none }, undefined)).toBe('take')
   })
 
-  it('keeps words that were only emptied over there', () => {
-    expect(step({ ...facts, there: none }, false)).toBe('keep')
+  it('keeps words that were only emptied over there, or where nobody knows', () => {
+    expect(step({ ...facts, there: none })).toBe('keep')
   })
 })
 
@@ -127,11 +126,14 @@ describe('whether a draft was sent', () => {
       type: 'image/png',
       size: 1,
     }
-    const { text } = readMarks(prompt, [plan])
+    const { text, attachments } = readMarks(prompt, [plan])
     expect(text).not.toBe('see this now')
-    const sent = said(text, { attachments: [plan] })
+    const sent = said(text, { attachments })
     expect(isDraftSent(words('see this now', 'plan'), [sent])).toBe(true)
     expect(isDraftSent(words('see this now!', 'plan'), [sent])).toBe(false)
+    // Somebody else's file, and a space of the person's own.
+    expect(isDraftSent(words('seethis now'), [sent])).toBe(false)
+    expect(isDraftSent(words('see thisnow'), [sent])).toBe(false)
     const quoted = said(`> look\n\n${text}`, {
       attachments: [{ ...plan, offset: 17 }],
     })
