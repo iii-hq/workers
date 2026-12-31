@@ -4100,6 +4100,7 @@ export function ChatView({
         conversation.id,
         held.map((text, i) => ({ id: `held-${i}`, text })),
       )
+      stopPutsTextBack()
       setComposerGeneration((generation) => generation + 1)
     }
     // Re-enable the button if the stop RPC fails while the server still
