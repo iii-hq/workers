@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::TicketRef;
 use crate::days::{Calendar, date, instant};
+use crate::members::ME;
 use crate::questions::{AskOption, asked};
 use crate::stages::{Stage, Stages};
 use crate::store::{Activity, Board, Comment, Ticket, default_actor};
@@ -77,6 +78,9 @@ pub struct ForYou {
     pub project_id: Option<String>,
     /// Who asked, who did the work, or who gave the ticket to the person.
     pub who: String,
+    /// On a team board, the member whose agent that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     /// Since when it waits, epoch ms.
     pub at: i64,
     /// The question, or the ticket's title.
@@ -85,6 +89,59 @@ pub struct ForYou {
     pub due: Option<String>,
     /// Null unless the kind is ask.
     pub question: Option<Asked>,
+}
+
+/// Whom an answer about the board is for. On a team board each of its people
+/// has their own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    /// `user` on the machine that holds the board, else a member of its team.
+    pub name: String,
+    /// Every name that is a person's.
+    pub people: Vec<String>,
+}
+
+impl Default for Person {
+    fn default() -> Self {
+        Self {
+            name: ME.to_string(),
+            people: vec![ME.to_string()],
+        }
+    }
+}
+
+impl Person {
+    /// Whether an agent called `agent`, of this owner, is theirs. One with no
+    /// owner is of the machine that holds the board.
+    fn owns(&self, agent: &str, owner: Option<&str>) -> bool {
+        match owner {
+            Some(owner) => owner == self.name,
+            None => self.name == ME && !self.people.iter().any(|person| person == agent),
+        }
+    }
+
+    /// Whether the work on a ticket is theirs to look at: they have it, or an
+    /// agent of theirs; one that nobody has is of who made it.
+    fn answers_for(&self, ticket: &Ticket) -> bool {
+        let holder = ticket.assignee.as_deref().map(str::trim);
+        let (who, owner) = match holder.filter(|holder| !holder.is_empty()) {
+            Some(holder) => (holder, ticket.assignee_owner.as_deref()),
+            None => (
+                ticket.created_by.as_str(),
+                ticket
+                    .activity
+                    .first()
+                    .and_then(|made| made.owner.as_deref()),
+            ),
+        };
+        who == self.name || self.owns(who, owner)
+    }
+
+    /// The questions on a ticket that wait for them: only the machine of the
+    /// agent that asked can take the answer.
+    pub fn asked<'a>(&'a self, ticket: &'a Ticket) -> impl Iterator<Item = &'a Comment> {
+        asked(ticket).filter(|comment| self.owns(&comment.author, comment.owner.as_deref()))
+    }
 }
 
 /// A text of at most `most` characters, with what was left out told by "…".
@@ -96,8 +153,8 @@ pub fn cut(text: &str, most: usize) -> String {
     }
 }
 
-fn is_yours(ticket: &Ticket, today: NaiveDate) -> bool {
-    ticket.assignee.as_deref().map(str::trim) == Some("user")
+fn is_yours(ticket: &Ticket, person: &Person, today: NaiveDate) -> bool {
+    ticket.assignee.as_deref().map(str::trim) == Some(&person.name)
         && ticket
             .due_at
             .as_deref()
@@ -107,21 +164,32 @@ fn is_yours(ticket: &Ticket, today: NaiveDate) -> bool {
 
 /// Why a live ticket waits for the person; `busy` when a session works on it.
 /// One with an open question waits for the answer first.
-pub fn need(ticket: &Ticket, stages: &Stages, busy: bool, today: NaiveDate) -> Option<Need> {
+pub fn need(
+    ticket: &Ticket,
+    person: &Person,
+    stages: &Stages,
+    busy: bool,
+    today: NaiveDate,
+) -> Option<Need> {
     if ticket.deleted_at.is_some() {
         return None;
     }
-    if asked(ticket).next().is_some() {
+    if person.asked(ticket).next().is_some() {
         return Some(Need::Ask);
     }
     match stages.of(&ticket.status) {
         Stage::Review => (!busy
+            && person.answers_for(ticket)
             && !ticket.criteria.is_empty()
             && ticket.criteria.iter().all(|criterion| criterion.met))
         .then_some(Need::Ready),
-        Stage::Todo | Stage::Doing => is_yours(ticket, today).then_some(Need::Yours),
+        Stage::Todo | Stage::Doing => is_yours(ticket, person, today).then_some(Need::Yours),
         Stage::Done | Stage::Canceled => None,
     }
+}
+
+fn writer(entry: &Activity) -> (String, Option<String>) {
+    (entry.actor.clone(), entry.owner.clone())
 }
 
 /// The last write that did `what`, or the ticket's first one.
@@ -159,26 +227,34 @@ fn of_comment(comment: &Comment) -> Option<Asked> {
 
 /// What a live ticket has for the person: an entry for each open question, or
 /// one for the other two.
-pub fn of_ticket(ticket: &Ticket, stages: &Stages, busy: bool, calendar: &Calendar) -> Vec<ForYou> {
-    let told = |kind: Need, who: Option<String>, at: i64| ForYou {
+pub fn of_ticket(
+    ticket: &Ticket,
+    person: &Person,
+    stages: &Stages,
+    busy: bool,
+    calendar: &Calendar,
+) -> Vec<ForYou> {
+    let told = |kind: Need, (who, owner): (String, Option<String>), at: i64| ForYou {
         kind,
         ticket: TicketRef::of(ticket, stages),
         project_id: ticket.project_id.clone(),
-        who: who.unwrap_or_default(),
+        who,
+        owner,
         at,
         title: ticket.title.clone(),
         due: ticket.due_at.clone(),
         question: None,
     };
-    match need(ticket, stages, busy, calendar.today()) {
+    match need(ticket, person, stages, busy, calendar.today()) {
         None => Vec::new(),
-        Some(Need::Ask) => asked(ticket)
+        Some(Need::Ask) => person
+            .asked(ticket)
             .map(|comment| {
                 let question = of_comment(comment);
                 let asked_at = comment.question.as_ref().map(|question| question.asked_at);
                 let mut entry = told(
                     Need::Ask,
-                    Some(comment.author.clone()),
+                    (comment.author.clone(), comment.owner.clone()),
                     asked_at.unwrap_or_else(|| ms(&comment.created_at)),
                 );
                 if let Some(question) = &question {
@@ -191,16 +267,17 @@ pub fn of_ticket(ticket: &Ticket, stages: &Stages, busy: bool, calendar: &Calend
             let moved = last(ticket, |entry| changed(entry, "status"));
             let met = ticket.criteria.iter().filter_map(|c| c.at.as_deref());
             let at = met.chain(moved.map(|entry| entry.at.as_str())).max();
-            let who = ticket.assignee.clone().filter(|who| who != "user");
-            let who = who.or_else(|| moved.map(|entry| entry.actor.clone()));
-            vec![told(Need::Ready, who, at.map_or(0, ms))]
+            let holder = ticket.assignee.clone().filter(|who| *who != person.name);
+            let who = holder
+                .map(|who| (who, ticket.assignee_owner.clone()))
+                .or_else(|| moved.map(writer));
+            vec![told(Need::Ready, who.unwrap_or_default(), at.map_or(0, ms))]
         }
         Some(Need::Yours) => {
             let given = last(ticket, |entry| changed(entry, "assignee"));
-            let who = given.map(|entry| entry.actor.clone());
             vec![told(
                 Need::Yours,
-                Some(who.unwrap_or_else(default_actor)),
+                given.map_or_else(|| (default_actor(), None), writer),
                 given.map_or_else(|| ms(&ticket.created_at), |entry| ms(&entry.at)),
             )]
         }
@@ -212,6 +289,7 @@ pub fn of_ticket(ticket: &Ticket, stages: &Stages, busy: bool, calendar: &Calend
 pub fn for_you<'a>(
     board: &Board,
     tickets: impl IntoIterator<Item = &'a Ticket>,
+    person: &Person,
     stages: &Stages,
     busy: impl Fn(&str) -> bool,
     calendar: &Calendar,
@@ -225,7 +303,7 @@ pub fn for_you<'a>(
     let mut found: Vec<ForYou> = tickets
         .into_iter()
         .flat_map(|ticket| {
-            let mut found = of_ticket(ticket, stages, busy(&ticket.id), calendar);
+            let mut found = of_ticket(ticket, person, stages, busy(&ticket.id), calendar);
             // An agent waits for its answer, wherever its project was put.
             if archived(ticket) {
                 found.retain(|entry| entry.kind == Need::Ask);
@@ -238,4 +316,84 @@ pub fn for_you<'a>(
             .then_with(|| a.ticket.key.cmp(&b.ticket.key))
     });
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use serde_json::{Value, json};
+
+    fn person(name: &str) -> Person {
+        Person {
+            name: name.into(),
+            people: ["user", "ana", "bruno"].map(String::from).into(),
+        }
+    }
+
+    fn ticket(fields: Value) -> Ticket {
+        let mut ticket = json!({ "id": "u-1", "key": "TEAM-1", "title": "t", "status": "in_review",
+            "priority": "low", "created_at": "1", "updated_at": "1" });
+        let ticket_fields = ticket.as_object_mut().unwrap();
+        ticket_fields.extend(fields.as_object().unwrap().clone());
+        serde_json::from_value(ticket).unwrap()
+    }
+
+    /// Whom the ticket waits for: the host is `user` on its own board.
+    fn waits_for(fields: Value) -> Vec<&'static str> {
+        let stages = crate::config::KanbanConfig::default().stages();
+        let ticket = ticket(fields);
+        ["user", "ana", "bruno"]
+            .into_iter()
+            .filter(|name| {
+                let today = Utc::now().date_naive();
+                need(&ticket, &person(name), &stages, false, today).is_some()
+            })
+            .collect()
+    }
+
+    fn asked_by(owner: Option<&str>) -> Value {
+        json!({ "id": "c-1", "ticket_id": "u-1", "author": "tech-lead", "owner": owner, "body": "?", "created_at": "1",
+            "question": { "session_id": "s", "question_id": "q", "asked_at": 1, "blocking": true,
+                "questions": [{ "header": "H", "question": "Which?", "options": [] }] } })
+    }
+
+    #[test]
+    fn a_question_waits_for_the_one_whose_agent_asked() {
+        let of = |owner| waits_for(json!({ "assignee": "bruno", "comments": [asked_by(owner)] }));
+        assert_eq!(of(Some("ana")), ["ana"]);
+        assert_eq!(of(None), ["user"], "an agent of the machine with the board");
+    }
+
+    #[test]
+    fn work_that_is_ready_waits_for_the_one_who_has_it() {
+        let ready = |fields: Value| {
+            let mut fields = fields;
+            fields["criteria"] = json!([{ "id": "k", "text": "Tests pass", "met": true, "proof": { "text": "12" } }]);
+            waits_for(fields)
+        };
+        assert_eq!(ready(json!({ "assignee": "ana" })), ["ana"]);
+        assert_eq!(
+            ready(json!({ "assignee": "tech-lead", "assignee_owner": "bruno" })),
+            ["bruno"]
+        );
+        assert_eq!(ready(json!({ "assignee": "tech-lead" })), ["user"]);
+        assert_eq!(
+            ready(json!({ "created_by": "ana" })),
+            ["ana"],
+            "nobody has it: who made it"
+        );
+    }
+
+    #[test]
+    fn a_due_day_waits_for_its_assignee_alone() {
+        let due = |fields: Value| {
+            let mut fields = fields;
+            fields["status"] = json!("todo");
+            fields["due_at"] = json!("2020-01-01");
+            waits_for(fields)
+        };
+        assert_eq!(due(json!({ "assignee": "bruno" })), ["bruno"]);
+        assert!(due(json!({ "assignee": "tech-lead", "assignee_owner": "bruno" })).is_empty());
+    }
 }

@@ -1498,7 +1498,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "llm-router"
-version = "1.8.0"
+version = "1.8.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2000,7 +2000,7 @@ dependencies = [
 
 [[package]]
 name = "provider-claude-code"
-version = "0.14.1"
+version = "0.14.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "provider-openai-codex"
-version = "0.7.3"
+version = "0.7.5"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "secrets"
-version = "0.2.8"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

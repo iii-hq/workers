@@ -30,6 +30,21 @@ pub const RATE_LIMIT_BACKOFF_MS: u64 = 15 * 60_000;
 /// How long one request may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// How far from a whole minute a reset may be named and still mean it.
+const RESET_WOBBLE_MS: u64 = 2_000;
+
+/// Claude resets a window on a whole minute, but each answer names it a moment
+/// earlier or later: 17:00:00.1, then 16:59:59.6. Taken as it is, one reset
+/// shows as two times and counts as two.
+fn steady(at_ms: u64) -> u64 {
+    let minute = (at_ms + 30_000) / 60_000 * 60_000;
+    if at_ms.abs_diff(minute) <= RESET_WOBBLE_MS {
+        minute
+    } else {
+        at_ms
+    }
+}
+
 fn limit(value: &Value) -> Option<Limit> {
     let object = value.as_object()?;
     let used = object
@@ -38,7 +53,7 @@ fn limit(value: &Value) -> Option<Limit> {
         .and_then(Value::as_f64)?;
     Some(Limit {
         used_percent: used.max(0.0),
-        resets_at_ms: object.get("resets_at").and_then(json_time_ms),
+        resets_at_ms: object.get("resets_at").and_then(json_time_ms).map(steady),
         reset_since_read: false,
     })
 }
@@ -348,6 +363,29 @@ mod tests {
       "spend": {"percent": 0, "enabled": false}
     }"#;
 
+    // Prevents: one reset shown as 17:00 and 16:59 by turns, and a limit card
+    // that comes back after somebody put it away.
+    #[test]
+    fn a_reset_is_the_same_in_every_answer() {
+        let reset = |at: &str| {
+            let value = serde_json::json!({ "utilization": 100, "resets_at": at });
+            limit(&value).unwrap().resets_at_ms
+        };
+        let on_the_minute = Some(1_794_675_600_000);
+        for at in [
+            "2026-11-14T17:00:00Z",
+            "2026-11-14T17:00:00.129271+00:00",
+            "2026-11-14T17:00:01.2+00:00",
+            "2026-11-14T16:59:59.6+00:00",
+            "2026-11-14T16:59:58.9+00:00",
+        ] {
+            assert_eq!(reset(at), on_the_minute, "{at}");
+        }
+        // One that is named to the second stays as it is.
+        assert_eq!(reset("2026-11-14T17:00:20Z"), Some(1_794_675_620_000));
+        assert_eq!(reset("2026-11-14T16:59:40Z"), Some(1_794_675_580_000));
+    }
+
     #[test]
     fn a_real_answer_parses() {
         let value: Value = serde_json::from_str(REAL_SHAPE).unwrap();
@@ -355,7 +393,7 @@ mod tests {
         assert_eq!(usage.five_hour.as_ref().unwrap().used_percent, 34.0);
         let week = usage.week.as_ref().unwrap();
         assert_eq!(week.used_percent, 62.0);
-        assert_eq!(week.resets_at_ms, Some(1_794_675_600_129));
+        assert_eq!(week.resets_at_ms, Some(1_794_675_600_000));
         assert_eq!(usage.week_opus.as_ref().unwrap().used_percent, 88.0);
         assert!(usage.week_sonnet.is_none());
         assert_eq!(

@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use iii_device_control::{Gesture, calling_session, keys};
+use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
@@ -315,6 +316,19 @@ pub struct ButtonInput {
     pub holder: Option<String>,
 }
 
+/// What somebody types, or an error that does not repeat what came instead:
+/// serde's own says it (`invalid type: integer 4821`).
+fn typed<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    serde_json::from_value(value).map_err(|_| {
+        serde::de::Error::custom("`text` must be a string, `keys` an array of strings")
+    })
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TypeInput {
     #[serde(default)]
@@ -322,6 +336,7 @@ pub struct TypeInput {
     pub udid: String,
     /// Text for the focused field. US-keyboard characters are typed; anything
     /// else is pasted.
+    #[serde(deserialize_with = "typed")]
     pub text: String,
     /// The word you took control with (`ios-simulator::control`).
     #[serde(default)]
@@ -334,6 +349,7 @@ pub struct KeyInput {
     pub tenant: Option<String>,
     pub udid: String,
     /// One key or a chord: `["enter"]`, `["cmd", "a"]`, `["shift", "tab"]`.
+    #[serde(deserialize_with = "typed")]
     pub keys: Vec<String>,
     /// The word you took control with (`ios-simulator::control`).
     #[serde(default)]
@@ -535,6 +551,10 @@ fn handler_err(e: String) -> Error {
 /// ~60 Hz moves: SimulatorKit drops drags closer than 16 ms apart.
 const MOVE_MS: u64 = 17;
 
+/// What a person types or touches, and the picture of their screen: nobody
+/// observes these, and `main` keeps their error texts out of the traces.
+pub const UNOBSERVED: [&str; 5] = [TYPE.0, KEY.0, TOUCH.0, GESTURE.0, FRAME.0];
+
 /// Register one async function whose body gets the shared `Sim`.
 fn register<Req, Resp, F, Fut>(iii: &IIIClient, sim: &Arc<Sim>, (id, desc): (&str, &str), body: F)
 where
@@ -546,11 +566,12 @@ where
     let sim = sim.clone();
     iii.register_function(
         id,
-        RegisterFunction::new_async(move |req: Req| {
+        RegisterFunction::new_async(move |Quiet(req): Quiet<Req>| {
             let sim = sim.clone();
             async move { body(sim, req).await.map_err(handler_err) }
         })
-        .description(desc),
+        .description(desc)
+        .observable(!UNOBSERVED.contains(&id)),
     );
 }
 

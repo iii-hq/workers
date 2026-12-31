@@ -88,11 +88,11 @@ pub fn type_commands(text: &str) -> Option<Vec<Value>> {
 /// A chord (`["cmd", "v"]`): every key down in order, then up in reverse.
 pub fn chord_commands(keys: &[String]) -> Result<Vec<Value>, String> {
     let mut usages = Vec::new();
-    for (i, k) in keys.iter().enumerate() {
-        // Which one, never what it says: it may be typed text, and errors are
-        // kept in traces.
-        let (usage, shift) =
-            key_usage(k).ok_or_else(|| format!("keys[{i}] is no key name or single character"))?;
+    for k in keys {
+        // It may be something typed: it is not repeated.
+        let (usage, shift) = key_usage(k).ok_or(
+            "unknown key: each is a name (enter, esc, tab, up, cmd, …) or one character of a US keyboard",
+        )?;
         if shift && !usages.contains(&SHIFT) {
             usages.push(SHIFT);
         }
@@ -116,9 +116,11 @@ mod tests {
 
     #[test]
     fn an_unknown_key_is_not_repeated() {
-        let error = chord_commands(&["cmd".into(), "hunter2".into()]).unwrap_err();
-        assert!(error.contains("keys[1]"), "{error}");
-        assert!(!error.contains("hunter2"), "{error}");
+        for key in ["é", "e\u{301}", "made-up-Passw0rd"] {
+            let told = chord_commands(&["cmd".into(), key.into()]).unwrap_err();
+            assert!(told.starts_with("unknown key: "), "{told}");
+            assert!(!told.contains(key), "{told}");
+        }
     }
 
     #[test]

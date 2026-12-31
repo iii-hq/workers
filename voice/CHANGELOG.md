@@ -4,6 +4,14 @@
 
 ### Added
 
+- **`voice::cleanup`: the clean-up of a dictation, for a text an app already
+  has.** It takes `text`, and `hints`, `agreed` and `cleanup` as
+  `voice::dictation::stop` does, and answers `text`, `raw_text`, `cleanup_model`,
+  `cleanup_error` and `cleanup_problem` with the same meaning. The model, the
+  settings and the comparison with what was said are the same. `text` can always
+  be used: it is the one that was sent when nothing good comes of the clean-up.
+  A text of over 5952 characters or 3000 words is not sent, and `cleanup_error`
+  says so.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what
@@ -113,7 +121,8 @@
 - **A dictation with a step of a pipe in it says why its text stays as it was
   said**: `cleanup_problem` has the code `stays_on_engine` and offers no yes, also
   when `agreed` names nobody. It said `not_agreed`, and a yes would have changed
-  nothing.
+  nothing. Its sentence says that a step "had a part in" the dictation, which is
+  true of `voice::cleanup` too.
 - **`voice::choices::list` with a `language` offers the voice of Piper that reads
   it**, with the sizes of that voice, while something else reads. It was the
   configured one, in Brazilian Portuguese at first. `voice::choices::set` keeps the

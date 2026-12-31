@@ -208,6 +208,132 @@ describe('live', () => {
     expect(rows(host)[2]).toMatchObject({ key: 't2', kind: 0, title: 'iii', icon: 'globe' })
   })
 
+  it('goes with the window a tap opened, and back when it ends, one step at a time', async () => {
+    const { host, fake } = await start({ tabs: TABS })
+    const opens = async (opener: string, id: string, by: string) => {
+      const window = { session_id: id, url: `https://pay.example/${id}`, opener, active: true }
+      fake.tabs.splice(fake.tabs.findIndex((t) => t.session_id === opener) + 1, 0, { title: '', ...window })
+      await host.emitObserved('browser::on-session-started', { ...window, by, preview: false })
+    }
+    const ends = async (id: string, reason: string) => {
+      fake.tabs = fake.tabs.filter((t) => t.session_id !== id)
+      await host.emitObserved('browser::on-session-stopped', { session_id: id, reason })
+    }
+    const shown = () => host.find('screen').props?.session
+
+    await host.itemPress('tabs', 't1')
+    await opens('t1', 'w1', 'person')
+    expect(shown()).toBe('w1')
+    // Below the tab it came from, before the worker's list says so.
+    expect(rows(host).map((r) => r.key)).toEqual(['header:tabs', 't1', 'w1', 't2', 'header:incognito', 't3'])
+    await opens('w1', 'w2', 'agent')
+    expect(shown()).toBe('w2')
+    // One that the page opens on its own, or that comes from another tab, is only in the list.
+    await opens('w2', 'w3', 'page')
+    await opens('t2', 'w4', 'person')
+    expect(shown()).toBe('w2')
+    await host.tick(150)
+    expect(shown()).toBe('w2')
+
+    await ends('w2', 'closed')
+    expect(shown()).toBe('w1')
+    await host.itemPress('tabs', 'w1', 'tab-close')
+    expect(shown()).toBe('t1')
+
+    // Whoever went elsewhere stays there.
+    await opens('t1', 'w5', 'person')
+    await host.itemPress('tabs', 't3')
+    await ends('w5', 'closed')
+    expect(shown()).toBe('t3')
+    // No page was loaded again for the way.
+    expect(callsOf(host, 'browser::history')).toEqual([])
+  })
+
+  it('goes back to the tab that opened a window whose end it missed', async () => {
+    const { host, fake } = await start({ tabs: TABS })
+    await host.itemPress('tabs', 't1')
+    fake.tabs.splice(1, 0, { session_id: 'w1', url: 'https://pay.example/', title: '', opener: 't1', active: true })
+    await host.emitObserved('browser::on-session-started', {
+      session_id: 'w1',
+      url: 'https://pay.example/',
+      opener: 't1',
+      by: 'person',
+    })
+    await host.tick(150)
+    expect(host.find('screen').props?.session).toBe('w1')
+    fake.tabs.splice(1, 1)
+    await host.emitObserved('browser::on-navigated', { session_id: 't2', url: 'https://iii.dev/' })
+    await host.tick(150)
+    expect(host.find('screen').props?.session).toBe('t1')
+  })
+
+  it('keeps no row of a window whose end was heard before its start', async () => {
+    const { host } = await start({ tabs: TABS })
+    await host.itemPress('tabs', 't1')
+    const window = { session_id: 'w1', url: 'https://pay.example/', opener: 't1' }
+    await host.emitObserved('browser::on-session-stopped', { session_id: 'w1', reason: 'closed' })
+    await host.emitObserved('browser::on-session-started', { ...window, by: 'person' })
+    await host.tick(150)
+    expect(host.find('screen').props?.session).toBe('t1')
+    expect(rows(host).map((r) => r.key)).toEqual(['header:tabs', 't1', 't2', 'header:incognito', 't3'])
+  })
+
+  it('keeps a window that a read on its way does not know yet', async () => {
+    const { host, fake } = await start({ tabs: TABS })
+    await host.itemPress('tabs', 't1')
+    let answer = (_: unknown) => {}
+    fake.overrides['browser::sessions::list'] = () => new Promise((done) => (answer = done))
+    await host.emitObserved('browser::on-navigated', { session_id: 't2', url: 'https://iii.dev/' })
+    await host.tick(150)
+    const window = { session_id: 'w1', url: 'https://pay.example/', opener: 't1' }
+    await host.emitObserved('browser::on-session-started', { ...window, by: 'person' })
+    delete fake.overrides['browser::sessions::list']
+    const before = [...fake.tabs]
+    fake.tabs.splice(1, 0, { title: '', active: true, ...window })
+    answer({ sessions: before })
+    await host.tick(0)
+    expect(host.find('screen').props?.session).toBe('w1')
+    await host.tick(150)
+    expect(host.find('screen').props?.session).toBe('w1')
+    expect(rows(host).map((r) => r.key)).toEqual(['header:tabs', 't1', 'w1', 't2', 'header:incognito', 't3'])
+  })
+  it('keeps every window that opened since a read began', async () => {
+    const { host, fake } = await start({ tabs: TABS })
+    await host.itemPress('tabs', 't1')
+    let answer = (_: unknown) => {}
+    fake.overrides['browser::sessions::list'] = () => new Promise((done) => (answer = done))
+    await host.emitObserved('browser::on-navigated', { session_id: 't2', url: 'https://iii.dev/' })
+    await host.tick(150)
+    const first = { session_id: 'w1', url: 'https://pay.example/', opener: 't1' }
+    const second = { session_id: 'w2', url: 'https://bank.example/', opener: 'w1' }
+    await host.emitObserved('browser::on-session-started', { ...first, by: 'person' })
+    await host.emitObserved('browser::on-session-started', { ...second, by: 'person' })
+    // The next read is slow too.
+    answer({ sessions: [...fake.tabs] })
+    await host.tick(0)
+    const keys = rows(host).map((r) => r.key)
+    expect(keys).toContain('w1')
+    expect(keys).toContain('w2')
+    // The end of the second leads back to the first.
+    await host.emitObserved('browser::on-session-stopped', { session_id: 'w2', reason: 'closed' })
+    expect(host.find('screen').props?.session).toBe('w1')
+  })
+  it('says no reason for a tab that only left the list, and shows it again when it is back', async () => {
+    const { host, fake } = await start({ tabs: TABS })
+    await host.itemPress('tabs', 't1')
+    const [tab] = fake.tabs.splice(0, 1)
+    await host.emitObserved('browser::on-navigated', { session_id: 't2', url: 'https://iii.dev/' })
+    await host.tick(150)
+    expect(host.find('tab-closed').props?.title).toBe('This tab was closed')
+    fake.tabs.unshift(tab)
+    await host.emitObserved('browser::on-navigated', { session_id: 't2', url: 'https://iii.dev/' })
+    await host.tick(150)
+    expect(host.findAll({ testTag: 'tab-closed' })).toHaveLength(0)
+    // One that the worker says has ended stays so.
+    await host.emitObserved('browser::on-session-stopped', { session_id: 't1', reason: 'closed' })
+    expect(host.find('tab-closed').props?.title).toBe('This tab was closed (by its page)')
+  })
+
   it('stops listening while hidden and reads again when visible', async () => {
     const { host, fake } = await start({ tabs: TABS })
     await host.env({ visible: false })
