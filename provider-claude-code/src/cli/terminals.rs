@@ -132,9 +132,15 @@ impl Worker {
         self: &Arc<Self>,
         request: TerminalsSetRequest,
     ) -> anyhow::Result<TerminalSessions> {
+        if let Some(id) = request.dismiss.iter().find(|id| !adopt::is_uuid(id)) {
+            anyhow::bail!(
+                "`dismiss` has {id:?}, which is no session: each is a UUID, the `agent_session_id` \
+                 that claude-code::terminals::list answers. Nothing was changed"
+            );
+        }
         {
             let mut terminals = self.terminals();
-            for id in request.dismiss.iter().filter(|id| adopt::is_uuid(id)) {
+            for id in &request.dismiss {
                 terminals.answer(id);
             }
             if let Some(ask) = request.ask {
@@ -350,7 +356,7 @@ mod tests {
             f.prompt(id, "Hi");
         }
         let dismiss = TerminalsSetRequest {
-            dismiss: vec![ONE.into(), "no id".into()],
+            dismiss: vec![ONE.into()],
             ask: None,
         };
         let left = f.w.terminals_set(dismiss).await.unwrap();
@@ -360,6 +366,24 @@ mod tests {
         again.load_state().await;
         assert_eq!(again.terminals().answered, [ONE]);
         assert_eq!(again.terminals_list(), left);
+    }
+
+    // Prevents: an answer that was not kept said to be, or half of one kept.
+    #[tokio::test]
+    async fn an_answer_about_no_session_is_refused_whole() {
+        let f = Fixture::new();
+        f.record(ONE, json!({}));
+        f.prompt(ONE, "Hi");
+        let answer = f.w.terminals_set(TerminalsSetRequest {
+            dismiss: vec![ONE.into(), "no id".into()],
+            ask: Some(false),
+        });
+        let refused = answer.await.unwrap_err().to_string();
+        assert!(
+            refused.contains("no id") && refused.contains("UUID"),
+            "{refused}"
+        );
+        assert_eq!(f.ids(), [ONE]);
     }
 
     // Prevents: a person who turned the question off asked again, or one who

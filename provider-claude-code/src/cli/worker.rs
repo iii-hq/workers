@@ -631,6 +631,8 @@ impl Worker {
             }
         });
         // The sessions in the person's terminals that no conversation has.
+        // Looked for, not watched: a terminal that is killed leaves its record
+        // as it was, and a first message goes into a folder made for it.
         let me = self.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(2));
