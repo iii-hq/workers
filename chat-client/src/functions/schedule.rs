@@ -92,7 +92,7 @@ async fn change(chat: Arc<Chat>, input: ChangeInput) -> Res<One> {
         return Err(ChatError::invalid("send it now, or at another time"));
     }
     if input.text.is_some() || input.at.is_some() {
-        session.change_later(&input.id, input.text.as_deref(), input.at)?;
+        session.change_later(&input.id, input.text.as_deref(), input.at, by_agent())?;
     }
     if input.now {
         session.send_later_now(&input.id).await?;

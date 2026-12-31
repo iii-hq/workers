@@ -147,8 +147,14 @@ impl Session {
     }
 
     /// Queues another text for a message of this person. The previews of links that are not in it any more go, those of
-    /// new links come a moment later; what the person took away does not come back.
-    pub fn say_again(self: &Arc<Self>, message: &Message, text: &str) -> Res<()> {
+    /// new links come a moment later; what the person took away does not come back. With `stay` only the previews of
+    /// these addresses are kept.
+    pub fn say_again(
+        self: &Arc<Self>,
+        message: &Message,
+        text: &str,
+        stay: Option<&[String]>,
+    ) -> Res<()> {
         let before = self.as_it_is(&message.id)?;
         let before = before.map_or((Vec::new(), Vec::new()), |now| {
             (links(&now.text), now.previews)
@@ -156,7 +162,9 @@ impl Session {
         let text = text.trim_end();
         let now = links(text);
         let mut kept = before.1.clone();
-        kept.retain(|preview| now.contains(&preview.url));
+        kept.retain(|preview| {
+            now.contains(&preview.url) && stay.is_none_or(|stay| stay.contains(&preview.url))
+        });
         let content = Content::Edit {
             target: message.id.clone(),
             text: text.to_owned(),

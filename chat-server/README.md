@@ -105,6 +105,8 @@ host_can_chat: false          # let who works at this machine chat from this sam
 - Keys are made on people's machines and are never sent here unsealed. Each
   person's machines are a chain of signatures that others check, so this worker
   cannot add a machine to somebody.
+- The team's own emoji belong to everybody, so the server sees their names,
+  their pictures and who added them. In which private messages they are, it is not told.
 - When a person or a machine leaves a private conversation, the next message
   uses a new key that they do not get. What they had read before, they may
   have kept.

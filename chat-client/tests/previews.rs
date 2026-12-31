@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use iii_chat_client::personal::PREFS;
 use iii_chat_client::previews::{Reach, read};
 use iii_chat_client::store::Message;
-use iii_chat_protocol::entry::{Content, Preview};
 use serde_json::json;
 use support::{Device, Hub, people};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -278,13 +277,13 @@ async fn an_edit_changes_only_the_links_that_changed() {
     let (one, other) = (web.page("launch"), web.page("one"));
     let id = say(&ana, &general, &format!("{one} {other}")).await;
     assert_eq!(titles(&ana, &id).len(), 2);
-    let edit = async |text: &str| {
+    let edit = async |text: &str, stay: Option<&[String]>| {
         let now = message(&ana, &id);
-        ana.session.say_again(&now, text).unwrap();
+        ana.session.say_again(&now, text, stay).unwrap();
         ana.session.send_waiting().await.unwrap();
         bia.hear().await;
     };
-    edit(&format!("only {other}")).await;
+    edit(&format!("only {other}"), None).await;
     let urls = |device: &Device| {
         let previews = message(device, &id).previews.into_iter();
         previews.map(|p| p.url).collect::<Vec<_>>()
@@ -293,21 +292,20 @@ async fn an_edit_changes_only_the_links_that_changed() {
     assert!(message(&bia, &id).edited.is_some());
 
     let new = web.page("two");
-    edit(&format!("{new} before {other}")).await;
+    edit(&format!("{new} before {other}"), None).await;
     until(|| urls(&ana).len() == 2).await;
     bia.hear().await;
     assert_eq!(urls(&bia), [new.clone(), other]);
 
     // What the person took away stays away, whatever they write then.
-    let none = Content::Edit {
-        target: id.clone(),
-        text: message(&ana, &id).text,
-        mentions: vec![],
-        previews: Some(Vec::<Preview>::new()),
-    };
-    ana.send(&general, none).await;
+    let text = message(&ana, &id).text;
+    let stay = [new.clone()];
+    edit(&text, Some(&stay)).await;
+    assert_eq!(urls(&bia), stay);
+    edit(&text, Some(&[])).await;
+    assert!(urls(&bia).is_empty());
     let asked = web.asked();
-    edit(&format!("{new} again")).await;
+    edit(&format!("{new} again"), None).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!((urls(&ana), web.asked()), (vec![], asked));
 }

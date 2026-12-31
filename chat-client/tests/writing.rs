@@ -198,7 +198,7 @@ async fn late_it_goes_within_a_day_and_not_after() {
     assert_eq!(left[0].problem.as_ref(), Some(&expected));
 
     // The person says what becomes of it: now, or at another time.
-    let passed = ana.session.change_later(&left[0].id, None, Some(1));
+    let passed = ana.session.change_later(&left[0].id, None, Some(1), false);
     assert_eq!(passed.unwrap_err().message, "That time has passed.");
     ana.session.send_later_now(&left[0].id).await.unwrap();
     assert_eq!(
@@ -241,12 +241,14 @@ async fn it_stays_with_the_reason_when_nothing_can_be_written_there() {
     let id = waits(&ana)[0].id.clone();
     let soon = ana.session.now() + 20;
     ana.session
-        .change_later(&id, Some("again"), Some(soon))
+        .change_later(&id, Some("again"), Some(soon), true)
         .unwrap();
     assert_eq!(waits(&ana)[0].problem, None);
     tokio::time::sleep(Duration::from_millis(30)).await;
     ana.session.send_due().await.unwrap();
     assert_eq!(ana.said(&archived), ["ana: again"]);
+    // An agent wrote these words, over the person's.
+    assert!(ana.messages(&archived).last().unwrap().agent);
 
     for (id, reason) in [
         (&left, "Not sent: join the channel to write in it."),
@@ -312,7 +314,7 @@ async fn what_changed_meanwhile_counts() {
     // Another text names others.
     let id = ana.session.send_at(at(&general, "@bia", soon())).unwrap();
     ana.session
-        .change_later(&id, Some("@dani and @channel, @here"), None)
+        .change_later(&id, Some("@dani and @channel, @here"), None, false)
         .unwrap();
     ana.session.send_later_now(&id).await.unwrap();
     let sent = ana.messages(&general);
@@ -382,6 +384,6 @@ async fn what_can_not_be_sent_later_is_said_at_once() {
         "Write something first."
     );
     assert!(waits(&ana).is_empty());
-    let gone = ana.session.change_later(&uuid(), Some("x"), None);
+    let gone = ana.session.change_later(&uuid(), Some("x"), None, false);
     assert_eq!(gone.unwrap_err().code, "NOT_FOUND");
 }

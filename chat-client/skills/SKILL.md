@@ -46,6 +46,8 @@ before you send.
 | `chat-client::message::search` | Every word has to be in the message |
 | `chat-client::message::send` | Write: `conversation` is `#channel`, `@person` or an id; `thread` answers a message |
 | `chat-client::message::react` | A reaction, often enough of an answer |
+| `chat-client::schedule::add` | Write later: as `message::send`, and `at`, in milliseconds since 1970. `schedule::list`, `change` and `remove` for what waits |
+| `chat-client::emoji::list` | The team's own emoji, for `:name:` in a text or a reaction |
 
 - When `stage` is not `ready`, ask the user to open **Team chat** and finish
   setting it up. You cannot do that for them.

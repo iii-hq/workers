@@ -77,6 +77,38 @@ Your machines tell you when another one asks to come in, or came in elsewhere.
 If one that asks is not yours, press **Not mine**: it cannot ask again, nor start
 over in your name. If one that came in is not yours, remove it.
 
+### Writing
+
+Mark words in the field as **bold** or `code`, in a list or a link, with the row
+of buttons or by hand. After an `@`, a `#`, a `:` and, at the beginning, a `/`,
+people, channels, emoji and commands are offered. In the iii app this works at the
+end of what you write, and the marks and **Send later** are behind the **+**.
+
+- **Commands** do what you would press: `/me`, `/msg`, `/invite`, `/topic`,
+  `/remind`, `/status`, `/pause`, `/mute` and `/leave`. A line with another name
+  is not sent until you say that it is a message.
+- **`@channel`** gives everybody in the conversation a notice, **`@here`** those
+  who are active. From 10 people up you are asked first.
+- **Drafts** wait on all your machines, sealed as what else is only yours. Text
+  alone: files stay in the page where you attached them. What you are writing is
+  never replaced by what another machine has.
+- **Send later** holds text, up to 100 messages and a year ahead. The server does
+  not hold them, for it could not read them: one of your machines has to be on at
+  that time. One that was missed goes out late, up to 24 hours; after that it
+  stays in **Drafts & sent**, marked "Not sent", until you send or delete it.
+- **The team's own emoji** are added in the picker of the ADE, by anybody: a
+  picture, made 128×128 there, and a name. Who added one, or an admin, removes
+  it, and its messages show the name again. The server sees them, as it does an
+  open channel. A team has up to 500.
+
+A **link** that you send gets a card with the title of its page. Your machine
+reads the page, once, and sends what it found along; who reads the message asks
+nothing of that site, and the site learns the address of your machine only. Not
+asked for: anything that is not on the open web, a link with something that looks
+like a key, and one that does something when opened, such as an invite. A machine
+that reaches the web through a proxy alone makes no cards. Switch them off under
+**Preferences**, or remove one from its message.
+
 ### Is it really them?
 
 Each two people have a number, on the person's page. When both see the same,
@@ -131,6 +163,7 @@ to hear only some:
 | `messages` | Messages are new or changed; `gone` lists the ones that were taken away |
 | `reload` | Many changed at once: read the conversation again (`*`: all of them) |
 | `lists` | Conversations, unread counts, people or waiting machines changed |
+| `emoji` | The team's own emoji changed |
 | `personal` | What you keep for yourself changed; `keys` says what, and is empty when it is much |
 | `typing` | Somebody is writing |
 | `machine` | A machine of yours asks to come in (`waiting`), or came in from elsewhere |

@@ -151,11 +151,19 @@ impl Session {
         Ok(())
     }
 
-    /// Another text or another time. One that did not go waits again with a new time.
-    pub fn change_later(&self, id: &str, text: Option<&str>, at: Option<i64>) -> Res<()> {
+    /// Another text or another time. One that did not go waits again with a new time. The words are of who wrote them
+    /// last, the person or an `agent`.
+    pub fn change_later(
+        &self,
+        id: &str,
+        text: Option<&str>,
+        at: Option<i64>,
+        agent: bool,
+    ) -> Res<()> {
         let later: Option<Later> = self.core().store.personal_as(&key(id))?;
         let mut later = later.ok_or_else(missing)?;
         if let Some(text) = text {
+            later.agent = agent;
             self.write_later(&mut later, text)?;
         }
         if let Some(at) = at {

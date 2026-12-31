@@ -93,7 +93,12 @@ struct Sent {
 #[derive(Debug, Deserialize, JsonSchema)]
 struct EditInput {
     message: String,
-    text: String,
+    /// The new words. Left out: they stay.
+    #[serde(default)]
+    text: Option<String>,
+    /// The addresses of the link previews that stay. Left out: all of them.
+    #[serde(default)]
+    previews: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -383,7 +388,7 @@ pub(super) fn register(chat: &Arc<Chat>) {
         chat,
         "chat-client::message::edit",
         Some("Edit a message"),
-        "Change the text of a message this person wrote.",
+        "Change the text of a message this person wrote, or take link previews off it.",
         async |chat: Arc<Chat>, input: EditInput| {
             let session = chat.session()?;
             let target = the_message(&session, &input.message)?;
@@ -393,7 +398,8 @@ pub(super) fn register(chat: &Arc<Chat>) {
                     "Only who wrote a message edits it.",
                 ));
             }
-            session.say_again(&target, &input.text)?;
+            let text = input.text.as_deref().unwrap_or(&target.text);
+            session.say_again(&target, text, input.previews.as_deref())?;
             sent(&session, &target.conversation, &target.id).await
         },
     );
