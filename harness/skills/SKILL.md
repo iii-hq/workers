@@ -179,13 +179,19 @@ reply's entry id joins `side_chat_summaries`). Their refusals:
 `nested_side_chat`, `nothing_to_fork`, `side_chat_locked`, `side_chat_busy`,
 `not_side_chat`, `not_found`. Agents are denied the writes and the side-chat
 functions, and no approval changes that. The same for
-`harness::filesystem::grant` and for `configuration::set` (`register`,
-`ensure`, `migrate`) on the entries `approval-gate`, `harness` and
-`harness-chat`: tell the person what to change in the console. The same for
+`harness::filesystem::grant` and `revoke` and for `configuration::set`
+(`register`, `ensure`, `migrate`) on the entries `approval-gate`, `harness` and
+`harness-chat`: tell the person what to change in the console. What a chat holds
+is the person's as well, your own chat's included: `session::*` but its reads,
+`harness::compact`, and `/compact` sent with `harness::send` or by a schedule.
+Tell the person what to add, rename, delete or compact. Denied as well:
 `queue::replace` (queue a corrected message with `engine::queue::enqueue` and
-discard the old one with `queue::discard`, or ask the person), for a worker's
-private state (`<worker>::state::get`, `list`, `compare-and-set`) and for state
-writes in the scopes `harness_*`, `approval_*` and workflow's own. Write files with
+discard the old one with `queue::discard`, or ask the person), a worker's
+private state (`<worker>::state::get`, `list`, `compare-and-set`) and state
+writes in the scopes `harness_*`, `approval_*` and workflow's own. You still read
+and search chats, observe `session::on-*`, call `session::archive` and
+`session::unarchive`, describe your own chat with `harness::set-description`,
+and start an agent with `harness::spawn`. Write files with
 your own `coder::*` or `shell::fs::*` call or as a step of `fp::pipe` or
 `fp::batch`; from a schedule, a queued message, a bridge or `iii call` in a
 shell it is refused.

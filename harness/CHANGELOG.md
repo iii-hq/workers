@@ -202,6 +202,26 @@
   pipe, a batch, a schedule, a queued message, a bridge or a plain `iii call` in iii's shell. So an
   agent can no longer set the default model, change the Chat settings, or create, change or delete
   a chat project when asked to. Reading them stays as it was, and so do the other settings entries.
+- **What a chat holds is changed by a person.** An agent's call is refused in every chat and every
+  mode, its own chat included, with no card, and the refusal says to ask the person: every
+  `session::*` function but its reads and its events (so also `session::store::*`, and a function
+  that the session-manager adds later), `harness::compact`, `/compact` (in a Claude Code chat also
+  `/claude-compact`) sent with `harness::send` or by a schedule, `harness::side-chat::*` but a side
+  chat's reads of its source, and `harness::filesystem::revoke`. It holds for the calls that the
+  entry above names, and an observer, a condition or a post-turn validator with such a target is
+  refused when it is made, and doesn't run when it was made before the update. None of those calls
+  links a card to a chat either (`harness::link-card`), nor does an `iii call` that another
+  harness's agent writes in a chat with limits: only the agent's own call does, to its own chat. So
+  an agent can no longer rename, copy, delete or compact a chat, or change the memory bank saved on
+  it, when asked to. It still reads and searches chats, archives and unarchives them as the chat's mode
+  says, describes its own chat with `harness::set-description`, and starts sub-agents. `/compact`
+  from a code-runner script or out of a queue is refused as well (`compact_not_yours`). The name
+  decides on any machine: a function of another worker called `<name>::session::*` is refused to
+  agents too, but for Devin's.
+- **An `iii call` among other commands is held to what one alone on its line is.** In iii's shell,
+  in every chat, `cd x && iii call …`, one in a pipe, a loop or `sh -c`, and one with `--engine` are
+  read for the function and what it is given, and refused by this section's other entries as the
+  plain one is. Any other such call runs as before.
 - **What an agent's call makes another worker call is held to what the agent may call itself.** In
   a pipe, a batch, a schedule, a queued message, a bridge and a plain `iii call` in iii's shell, in
   every chat: a function no agent calls (`approval::*`, `harness::function::resolve`) is refused. A
