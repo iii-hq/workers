@@ -19,10 +19,15 @@ const FORGET_FUNCTION_ID = 'shell::repository::forget'
 /** The workers whose account the `ide` worker knows how to use, by host. */
 const HOSTS: Readonly<Record<string, string>> = { github: 'github.com' }
 
+/** Whether the `ide` worker knows how to use this worker's account at all. */
+export function hasAccountClones(worker: string): boolean {
+  return Object.hasOwn(HOSTS, worker)
+}
+
 /** Whether this worker's account can be used for the repository at `url`. */
 export function accountFits(worker: string, url: string): boolean {
   return (
-    Object.hasOwn(HOSTS, worker) &&
+    hasAccountClones(worker) &&
     URL.canParse(url) &&
     new URL(url).host.toLowerCase() === HOSTS[worker]
   )
@@ -57,12 +62,18 @@ export async function startAccountClone(input: {
   return id
 }
 
-/** The folder above the clone's is missing, or the worker has no such clone. */
-export function isUnknown(error: unknown): boolean {
-  return (
-    parseProjectError(error)?.ide_code === 'S211' || errorCode(error) === 'S211'
-  )
+/** What the `ide` worker says, to this page or to the harness. */
+function ideCode(error: unknown): string | undefined {
+  return parseProjectError(error)?.ide_code ?? errorCode(error) ?? undefined
 }
+
+/** The folder above the clone's is missing, or the worker has no such clone. */
+export const isUnknown = (error: unknown): boolean => ideCode(error) === 'S211'
+/** Something else is in the folder. */
+export const isNotFree = (error: unknown): boolean => ideCode(error) === 'S213'
+/** The folder is a clone of this repository already. */
+export const isHereAlready = (error: unknown): boolean =>
+  ideCode(error) === 'S228'
 
 const ASK_EVERY_MS = 300
 /** The service is asked first, which takes a second or two. */

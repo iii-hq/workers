@@ -65,15 +65,10 @@ describe('a service nobody is signed in to', () => {
     await open()
     await click(row('GitHub repository'))
     expect(shown()).toContain('Nobody is signed in to GitHub.')
-    expect(button('Continue')).toBeDefined()
     await type('acme/web')
-    await press('Enter')
-    expect(shown()).toContain('https://github.com/acme/web.git')
-    expect(field().value).toBe('~/web')
     await press('Enter')
     expect(callsOf('harness::projects::clone')[0]).toMatchObject({
       url: 'https://github.com/acme/web.git',
-      path: '/home/ada/web',
     })
     expect(callsOf('github::repo::view')).toHaveLength(0)
   })
@@ -109,7 +104,7 @@ describe('a service nobody is signed in to', () => {
     await type('acme/web')
     await press('Enter')
     expect(toast()).toMatchObject({ title: 'Repository lookup failed' })
-    expect(shown()).not.toContain('https://github.com/acme/web.git')
+    expect(callsOf('harness::projects::clone')).toHaveLength(0)
   })
 })
 
@@ -144,10 +139,9 @@ describe('a service without a worker', () => {
     await click(row('GitLab repository'))
     await type('acme/platform/web')
     await press('Enter')
-    expect(shown()).toContain('https://gitlab.com/acme/platform/web.git')
-    expect(field().value).toBe('~/web')
-    await goBack()
-    expect(field().value).toBe('acme/platform/web')
+    expect(callsOf('harness::projects::clone')[0]).toMatchObject({
+      url: 'https://gitlab.com/acme/platform/web.git',
+    })
   })
 
   it('says what a name has to look like', async () => {

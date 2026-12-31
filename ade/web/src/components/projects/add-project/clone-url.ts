@@ -302,3 +302,8 @@ export function getCloneDirectoryName(
     : lastSegment
   return name === '.' || name === '..' ? '' : name
 }
+
+/** The folder of a clone, as the harness calls it: never a hidden one. */
+export function projectFolderName(url: string): string {
+  return getCloneDirectoryName(url).replace(/^[.\s]+/, '') || 'repository'
+}

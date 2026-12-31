@@ -6,20 +6,18 @@
  * https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
  *
- * iii: what the sources are is in `sources.ts`. Added: the folder of a new
- * project, the account's repositories, a repository that is here already,
- * cloning with that account and fetching older versions later.
+ * iii: what the sources are is in `sources.ts`. Added: the account's
+ * repositories, cloning with that account, and a repository that is here
+ * already.
  */
 import {
   ChevronRight,
   Folder,
   FolderGit2,
   FolderPlus,
-  History,
   KeyRound,
   TriangleAlert,
 } from '@iii-workers/icons'
-import type { ReactNode } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Checkbox } from '@/components/shadcn/checkbox'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
@@ -117,27 +115,9 @@ export function buildAddProjectSourceGroups(input: {
 }
 
 export function buildNewProjectGroups(input: {
-  projectsRoot: string
-  startNewProjectFolder: (pendingItemValue: string) => Promise<void>
   showExistingProjectSources: () => void
 }): CommandPaletteGroup[] {
   return [
-    {
-      value: 'new-project-options',
-      label: 'Options',
-      items: [
-        {
-          kind: 'action',
-          value: 'new-project:folder',
-          searchTerms: [],
-          title: 'Folder',
-          description: tildePath(input.projectsRoot),
-          icon: <Folder aria-hidden className={ITEM_ICON_CLASS} />,
-          titleTrailingContent: OPENS,
-          run: () => input.startNewProjectFolder('new-project:folder'),
-        },
-      ],
-    },
     {
       value: 'new-project-existing',
       label: '',
@@ -194,104 +174,72 @@ export function buildRepositoryGroups(input: {
   ].filter((group) => group.items.length > 0)
 }
 
-/** iii: what stands above the folders a clone can go to. */
-export function buildCloneGroups(input: {
-  existing: ExistingRepository | null
+/** iii: what to do about a repository that another project here has. */
+export function buildExistingGroups(input: {
+  existing: ExistingRepository
   projects: readonly ChatProject[]
-  /** The signed-in account it can be cloned with, if there is one. */
-  account: { service: string; isUsed: boolean; toggle: () => void } | null
-  olderFilesLater: boolean
-  toggleOlderFilesLater: () => void
   openRepositoryProject: () => void
   cloneSecondCopy: () => Promise<void>
 }): CommandPaletteGroup[] {
-  if (input.existing) {
-    const { projectId, projectName } = input.existing
-    const project = input.projects.find(({ id }) => id === projectId)
-    const folder = project?.folders[0]
-    return [
-      {
-        value: 'clone-existing',
-        label: `“${projectName}” has this repository already`,
-        items: [
-          {
-            kind: 'action',
-            value: 'clone:open-existing',
-            searchTerms: [],
-            title: `Open ${projectName}`,
-            description: folder ? tildePath(folder) : undefined,
-            icon: <Folder aria-hidden className={ITEM_ICON_CLASS} />,
-            run: async () => input.openRepositoryProject(),
-          },
-          {
-            kind: 'action',
-            value: 'clone:second-copy',
-            searchTerms: [],
-            title: 'Clone a second copy',
-            description: 'Another project, in the folder above',
-            icon: <FolderGit2 aria-hidden className={ITEM_ICON_CLASS} />,
-            run: input.cloneSecondCopy,
-          },
-        ],
-      },
-    ]
-  }
-  const { account } = input
+  const { projectId, projectName } = input.existing
+  const project = input.projects.find(({ id }) => id === projectId)
+  const folder = project?.folders[0]
   return [
     {
-      value: 'clone-options',
-      label: 'Options',
+      value: 'clone-existing',
+      label: `“${projectName}” has this repository already`,
       items: [
-        ...(account
-          ? [
-              optionItem({
-                value: 'clone:with-account',
-                title: `Use your ${account.service} account`,
-                description:
-                  'Also for private repositories. Later fetches use this computer’s Git sign-in.',
-                icon: <KeyRound aria-hidden className={ITEM_ICON_CLASS} />,
-                checked: account.isUsed,
-                toggle: account.toggle,
-              }),
-            ]
-          : []),
-        // With an account everything is fetched at once.
-        ...(account?.isUsed
-          ? []
-          : [
-              optionItem({
-                value: 'clone:older-files-later',
-                title: 'Older versions only when needed',
-                description:
-                  'For a very large repository. Fetching them later needs the network.',
-                icon: <History aria-hidden className={ITEM_ICON_CLASS} />,
-                checked: input.olderFilesLater,
-                toggle: input.toggleOlderFilesLater,
-              }),
-            ]),
+        {
+          kind: 'action',
+          value: 'clone:open-existing',
+          searchTerms: [],
+          title: `Open ${projectName}`,
+          description: folder ? tildePath(folder) : undefined,
+          icon: <Folder aria-hidden className={ITEM_ICON_CLASS} />,
+          run: async () => input.openRepositoryProject(),
+        },
+        {
+          kind: 'action',
+          value: 'clone:second-copy',
+          searchTerms: [],
+          title: 'Clone a second copy',
+          description: 'Another project, in a folder of its own',
+          icon: <FolderGit2 aria-hidden className={ITEM_ICON_CLASS} />,
+          run: input.cloneSecondCopy,
+        },
       ],
     },
   ]
 }
 
-function optionItem(option: {
-  value: string
-  title: string
-  description: string
-  icon: ReactNode
-  checked: boolean
-  toggle: () => void
-}): CommandPaletteActionItem {
-  const { toggle, ...item } = option
-  return {
-    ...item,
-    kind: 'action',
-    searchTerms: [],
-    titleTrailingContent: (
-      <span className="pointer-events-none ms-auto flex">
-        <Checkbox checked={option.checked} tabIndex={-1} aria-hidden />
-      </span>
-    ),
-    run: async () => toggle(),
-  }
+/** iii: with whose sign-in a repository of the service is cloned. */
+export function buildAccountGroups(account: {
+  readonly service: string
+  readonly isUsed: boolean
+  readonly toggle: () => void
+}): CommandPaletteGroup[] {
+  return [
+    {
+      value: 'clone-options',
+      label: 'Options',
+      items: [
+        {
+          kind: 'action',
+          value: 'clone:with-account',
+          searchTerms: [],
+          title: `Use your ${account.service} account`,
+          description:
+            'Also for private repositories. Later fetches use this computer’s Git sign-in.',
+          icon: <KeyRound aria-hidden className={ITEM_ICON_CLASS} />,
+          titleTrailingContent: (
+            <span className="pointer-events-none ms-auto flex">
+              <Checkbox checked={account.isUsed} tabIndex={-1} aria-hidden />
+            </span>
+          ),
+          checked: account.isUsed,
+          run: async () => account.toggle(),
+        },
+      ],
+    },
+  ]
 }

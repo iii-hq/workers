@@ -9,12 +9,9 @@
  * palette, and a page can come back with what was typed.
  */
 import type { ReactNode } from 'react'
+import type { FilesystemBrowseEntry } from './filesystem'
 import {
-  type FilesystemBrowseEntry,
-  filterFilesystemBrowseEntries,
-} from './filesystem'
-import {
-  type AddProjectCloneFlow,
+  type AddProjectRemoteSource,
   addProjectRemoteSourceLabel,
   addProjectRemoteSourcePathHint,
 } from './operations'
@@ -43,7 +40,7 @@ export interface CommandPaletteGroup {
   readonly items: readonly CommandPaletteActionItem[]
 }
 
-export type AddProjectStep = 'sources' | 'local' | 'clone' | 'new' | 'folder'
+export type AddProjectStep = 'sources' | 'local' | 'clone' | 'new'
 
 export interface CommandPaletteView {
   readonly step: AddProjectStep
@@ -161,35 +158,9 @@ export function buildBrowseGroups(input: {
     : []
 }
 
-export function filterPinnedBrowseEntries(input: {
-  browseEntries: readonly FilesystemBrowseEntry[]
-  filterQuery: string
-  pinnedDirectoryName: string
-}): ReturnType<typeof filterFilesystemBrowseEntries> {
-  const visibleFilterQuery =
-    input.filterQuery === input.pinnedDirectoryName ? '' : input.filterQuery
-  const { visibleEntries } = filterFilesystemBrowseEntries(
-    input.browseEntries,
-    visibleFilterQuery,
-  )
-  const normalizedFilterQuery = input.filterQuery.normalize('NFC')
-  const exactEntry =
-    input.filterQuery.length > 0
-      ? (input.browseEntries.find(
-          (entry) => entry.name === input.filterQuery,
-        ) ??
-        input.browseEntries.find(
-          (entry) => entry.name.normalize('NFC') === normalizedFilterQuery,
-        ) ??
-        null)
-      : null
-  return { visibleEntries, exactEntry }
-}
-
 export function remoteProjectInputPlaceholder(
-  flow: AddProjectCloneFlow | null,
-): string | null {
-  if (!flow || flow.step === 'confirm') return null
-  if (flow.source === 'url') return 'Enter Git clone URL'
-  return `Enter ${addProjectRemoteSourceLabel(flow.source)} repository (${addProjectRemoteSourcePathHint(flow.source)})`
+  source: AddProjectRemoteSource,
+): string {
+  if (source === 'url') return 'Enter Git clone URL'
+  return `Enter ${addProjectRemoteSourceLabel(source)} repository (${addProjectRemoteSourcePathHint(source)})`
 }

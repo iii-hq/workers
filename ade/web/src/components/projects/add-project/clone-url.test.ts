@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   getCloneDirectoryName,
   normalizePastedCloneUrl,
+  projectFolderName,
   repositoryAddress,
   repositoryNameIn,
   repositorySearchText,
@@ -209,4 +210,13 @@ describe('a service', () => {
   ])('%s is searched for as words, not addresses', (input, words) => {
     expect(repositorySearchText('github', input)).toBe(words)
   })
+})
+
+it.each([
+  ['https://github.com/acme/web.git', 'web'],
+  // One with a dot in front would be hidden.
+  ['https://github.com/acme/.github', 'github'],
+  ['https://github.com/acme/...', 'repository'],
+])('the folder of %s is %s, as the harness calls it', (url, folder) => {
+  expect(projectFolderName(url)).toBe(folder)
 })

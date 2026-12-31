@@ -63,7 +63,7 @@ export function useAddProjectHost({
   const { conversations, active, shellAvailable } = useConversationsCtx()
   const capabilities = useChatCapabilities(live)
   const { projects } = useChatProjects(live)
-  const { settings } = useChatSettings(live)
+  const { projectsFolder } = useChatSettings(live)
   const now = useRef({ conversations, projects, activeId: active?.id })
   now.current = { conversations, projects, activeId: active?.id }
 
@@ -93,17 +93,13 @@ export function useAddProjectHost({
     else openFolderChat(project.folders[0] ?? '', forChat)
   }
 
-  const projectsFolder = settings?.projects_folder
   return {
     openExistingProject: (project) => openLatestChat(project),
     host: {
       projects,
       capabilities,
       canBrowse: shellAvailable,
-      projectsFolder:
-        typeof projectsFolder === 'string' && projectsFolder
-          ? projectsFolder
-          : null,
+      projectsFolder: projectsFolder ?? null,
       currentProjectCwd: active
         ? (projectOfChat(active, projects)?.folders[0] ??
           active.workingDir ??

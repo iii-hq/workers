@@ -1,6 +1,6 @@
 /**
- * What the "Add project" screen works with: its steps, where a clone goes, and
- * which services it offers.
+ * What the "Add project" screen works with: where a project goes, and which
+ * services it offers.
  *
  * Taken from T3 Code (packages/client-runtime/src/operations/projects.ts and
  * contractLabels.ts at 5a09406d4c, https://github.com/pingdotgg/t3code),
@@ -9,9 +9,7 @@
  * iii: a service has the name of the worker that can look up a repository there
  * (`<worker>::repo::view`), and there is one engine, so no environments.
  */
-import type { RepositoryInfo } from '@/lib/backend/repositories'
 import {
-  appendBrowsePathSegment,
   ensureBrowseDirectoryPath,
   isExplicitRelativePath,
   isHostPath,
@@ -20,21 +18,6 @@ import {
 
 /** `url`, or the name of a service's worker. */
 export type AddProjectRemoteSource = string
-
-export type AddProjectCloneFlow =
-  | {
-      readonly step: 'repository'
-      readonly source: AddProjectRemoteSource
-    }
-  | {
-      readonly step: 'confirm'
-      readonly source: AddProjectRemoteSource
-      readonly repositoryInput: string
-      readonly repository: RepositoryInfo | null
-      readonly remoteUrl: string
-      /** iii: the address had a login, which was taken out. */
-      readonly loginRemoved: boolean
-    }
 
 const SOURCE_CONTROL_CLIENTS: Record<
   string,
@@ -116,32 +99,9 @@ export function getAddProjectInitialQuery(
   return ensureBrowseDirectoryPath(isAnchored ? trimmed : `~/${trimmed}`)
 }
 
-export function getCloneDestinationPath(
-  directoryPath: string,
-  directoryName: string | null | undefined,
-): string {
-  const name = directoryName?.trim() ?? ''
-  if (name.length === 0) return directoryPath
-  return `${ensureBrowseDirectoryPath(directoryPath)}${name}`
-}
-
 export function getNewProjectPathPreview(
   newProjectsRoot: string,
   name: string,
 ): string {
-  return getCloneDestinationPath(newProjectsRoot, newProjectFolderName(name))
-}
-
-export function getCloneDestinationBrowsePath(input: {
-  readonly browseDirectoryPath: string
-  readonly selectedDirectoryName: string
-  readonly cloneDirectoryName: string
-}): string {
-  const selectedDirectoryPath = appendBrowsePathSegment(
-    input.browseDirectoryPath,
-    input.selectedDirectoryName,
-  )
-  return input.selectedDirectoryName === input.cloneDirectoryName
-    ? selectedDirectoryPath
-    : getCloneDestinationPath(selectedDirectoryPath, input.cloneDirectoryName)
+  return `${ensureBrowseDirectoryPath(newProjectsRoot)}${newProjectFolderName(name)}`
 }

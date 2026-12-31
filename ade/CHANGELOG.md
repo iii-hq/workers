@@ -146,7 +146,9 @@
   shows the progress, also after a reload. What you write there stays, and you can send it once the
   clone is done. "Cancel" stops it; after that, or when it failed, "Retry" clones again and "Remove
   project" takes the project out of the list. "Local folder" works with every harness that has
-  projects. The other rows need newer workers: a new project `harness::projects::create-new` and
+  projects. Nothing asks where a clone or a new project goes: that is Settings › Chat › "Folder for
+  projects", empty for the home folder, and when the name is taken the next free number follows. The
+  other rows need newer workers: a new project `harness::projects::create-new` and
   the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
   worker's `shell::repository::clone`.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
