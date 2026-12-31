@@ -154,8 +154,16 @@ function ChangePlugin({ onChange }: { onChange: (text: string) => void }) {
   useLayoutEffect(
     () =>
       editor.registerUpdateListener(
-        ({ editorState, prevEditorState, tags }) => {
+        ({
+          editorState,
+          prevEditorState,
+          tags,
+          dirtyElements,
+          dirtyLeaves,
+        }) => {
           if (tags.has(HISTORY_MERGE_TAG)) return
+          // Only the caret moved, or the editor got the focus.
+          if (dirtyElements.size === 0 && dirtyLeaves.size === 0) return
           const text = editorState.read(() => $exportComposerMarkdown())
           if (text === '' && prevEditorState.isEmpty()) return
           onChange(text)
