@@ -332,8 +332,7 @@ export default function AcpSignInTerminal({
         >
           <SharedTerminal
             ref={term}
-            // The mark is drawn in the token's colour, which a light console has light.
-            className="bg-terminal text-terminal-ink [--color-surface-active:color-mix(in_srgb,var(--color-terminal-ink)_25%,var(--color-terminal))]"
+            dark
             fontSize={fontSize}
             onReply={(bytes, asked) => reply.current(bytes, asked)}
             onLink={(href) => setLink(webLink(href))}

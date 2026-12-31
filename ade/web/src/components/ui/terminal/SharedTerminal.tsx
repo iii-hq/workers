@@ -218,8 +218,9 @@ interface SharedTerminalProps {
   /** File paths in the output open too, by this. Set it from the start. */
   files?: TerminalFiles
   fontSize?: number
-  /** Layout, or another background and text colour: the terminal paints with
-      this element's own. */
+  /** Dark in a light console too, for a command that paints for a dark terminal. */
+  dark?: boolean
+  /** Layout. The colours are the terminal's own. */
   className?: string
 }
 
@@ -259,6 +260,7 @@ export function SharedTerminal({
   touchKeys = true,
   files,
   fontSize,
+  dark = false,
   className,
 }: SharedTerminalProps) {
   const mountRef = useRef<HTMLDivElement>(null)
@@ -669,7 +671,7 @@ export function SharedTerminal({
   }
   const disarm = useCallback(() => arm(null), [arm])
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the class decides the colours read from the element; the observer catches theme changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `dark` and the class decide the colours read from the element; the observer catches theme changes.
   useEffect(() => {
     const mount = mountRef.current
     if (!mount || !backend) return
@@ -683,7 +685,7 @@ export function SharedTerminal({
       attributeFilter: ['data-theme', 'class'],
     })
     return () => observer.disconnect()
-  }, [backend, className])
+  }, [backend, dark, className])
 
   useEffect(() => {
     if (!mountRef.current) return
@@ -700,10 +702,13 @@ export function SharedTerminal({
       data-terminal=""
       style={SCROLLBAR}
       className={cn(
-        // The page's own background and text, so the terminal follows the app
-        // theme (`readTerminalTheme` reads these off the element); a caller
-        // that wants another terminal colour overrides with `className`.
-        'flex size-full min-h-0 flex-col overflow-hidden bg-bg font-mono text-ink',
+        'flex size-full min-h-0 flex-col overflow-hidden font-mono',
+        // `readTerminalTheme` reads the background and the text off the element.
+        // The page's own, so that it follows the app theme, or dark in each: then
+        // the mark too, which is drawn in a token that a light console has light.
+        dark
+          ? 'bg-terminal text-terminal-ink [--color-surface-active:color-mix(in_srgb,var(--color-terminal-ink)_25%,var(--color-terminal))]'
+          : 'bg-bg text-ink',
         className,
       )}
     >

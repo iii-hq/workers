@@ -608,10 +608,9 @@ describe('the sign-in terminal', () => {
     expect(button('Not now')).toBeUndefined()
   })
 
-  // Dark in both themes, from the design system's tokens.
-  it('paints with the tokens of a terminal', async () => {
+  it('asks for a terminal that is dark in both themes', async () => {
     await render()
-    expect(term().props.className).toContain('bg-terminal text-terminal-ink')
+    expect(term().props.dark).toBe(true)
   })
 
   it('names its box, and gives a pointer the F6 hint', async () => {

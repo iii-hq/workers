@@ -360,6 +360,16 @@ describe('SharedTerminal', () => {
     expect(second.exists).toHaveBeenCalledOnce()
   })
 
+  it('has the colours of the page, or is dark in each theme', () => {
+    const colours = () =>
+      container.querySelector('[data-terminal]')?.className ?? ''
+    mount()
+    expect(colours()).toContain('bg-bg text-ink')
+    mount(false, undefined, { dark: true })
+    expect(colours()).toContain('bg-terminal text-terminal-ink')
+    expect(colours()).not.toContain('bg-bg')
+  })
+
   it('looks after no paths for a page that opens none', () => {
     mount()
     expect(surfaces[0].options.validateLink).toBeUndefined()
