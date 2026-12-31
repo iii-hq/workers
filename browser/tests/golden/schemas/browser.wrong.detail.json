@@ -1,0 +1,105 @@
+{
+  "function_id": "browser::wrong::detail",
+  "description": "Internal: one row of browser::wrong::read in full: the request with its query and the first 2,000 characters of what the server answered, or the error's stack. kept is false when the tab shows another page, or the answer is gone. Not an agent function.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "WrongDetailInput",
+    "type": "object",
+    "required": [
+      "id",
+      "session_id"
+    ],
+    "properties": {
+      "id": {
+        "description": "Of a row of `browser::wrong::read`.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "session_id": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Detail",
+    "description": "`browser::wrong::detail`: the last time of a row, as far as it is known.",
+    "type": "object",
+    "required": [
+      "kept"
+    ],
+    "properties": {
+      "cut": {
+        "description": "True when the answer or the stack goes on.",
+        "type": "boolean"
+      },
+      "error": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "kept": {
+        "description": "False when there is nothing to show any more: the tab shows another page (then this comes alone), or Chromium let go of the answer.",
+        "type": "boolean"
+      },
+      "last": {
+        "description": "When it happened.",
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "int64"
+      },
+      "method": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "mime_type": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "secret_answer": {
+        "description": "The first 2,000 characters of what the server answered. Absent when that isn't text, and when there was no answer.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "secret_stack": {
+        "description": "The first 2,000 characters of what was thrown or reported, and where.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "secret_url": {
+        "description": "The request's address, with its query.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "status": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "int64"
+      },
+      "took_ms": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0.0
+      }
+    }
+  }
+}

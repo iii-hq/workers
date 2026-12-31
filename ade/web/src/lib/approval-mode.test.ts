@@ -341,7 +341,7 @@ describe('what holds in the end', () => {
       's',
       (s) => s,
       () => Promise.reject(new Error('refused')),
-    )
+    ).catch(() => {})
     void pickApprovalMode('s', 'full')
     expect(await outcome(approvalModeSettled('s'))).toBe('goes')
     expect([record.mode, shown()]).toEqual(['full', 'full'])
