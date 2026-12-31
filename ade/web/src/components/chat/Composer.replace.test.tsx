@@ -51,7 +51,7 @@ const box = () =>
   document.querySelector<HTMLElement & { __lexicalEditor: LexicalEditor }>(
     '[contenteditable="true"]',
   )
-const later = () => new Promise((resolve) => setTimeout(resolve, 30))
+const later = () => new Promise((resolve) => setTimeout(resolve, 100))
 const add = (text: string, source?: string, name = 'a/config.json') =>
   act(async () => {
     const file = new File([text], name, { type: 'text/plain' })
@@ -85,14 +85,25 @@ it('puts the newer copy where the older one stood, and undo brings that back', a
 it('keeps the last of two reads, whichever is done first', async () => {
   const source = 'ide:/one/a/config.json'
   await add('one', source)
+  let finish = () => {}
+  const read = new Promise<void>((resolve) => {
+    finish = resolve
+  })
   const slow = new File(['two'], 'a/config.json', { type: 'text/plain' })
   slow.arrayBuffer = async () => {
-    await later()
+    await read
     return new TextEncoder().encode('two').buffer
   }
   await act(async () => {
     attachToComposer([slow], undefined, [source])
-    await add('six', source)
+    await later()
+  })
+  await add('six', source)
+  // The later one is read, and waits for its turn.
+  expect(await held()).toEqual(['one'])
+  await act(async () => {
+    finish()
+    await vi.waitFor(async () => expect(await held()).toEqual(['six']))
     await later()
   })
   expect(await held()).toEqual(['six'])
@@ -121,52 +132,54 @@ it('goes by the file, not by its name', async () => {
   expect(await held()).toEqual(['one', 'two', 'three', 'hand', 'hand again'])
 })
 
-it.each([
-  'replaced',
-  'deleted',
-])('keeps what is stored of a queued message when its %s chip comes back', async (how) => {
-  const onEditQueued = vi.fn()
-  const source = 'ide:/one/a/config.json'
-  const file = new File(['old'], 'a/config.json', { type: 'text/plain' })
-  const chip = {
-    id: 'c1',
-    name: file.name,
-    size: file.size,
-    type: file.type,
-    file,
-    source,
-    attachmentId: 'stored',
-  }
-  const queuedForEdit = [{ id: 'q1', text: 'look', attachments: [chip] }]
-  await render({
-    onEditQueued,
-    queuedForEdit,
-    editQueuedRequest: { id: 'q1', nonce: 1 },
-  })
-  if (how === 'replaced') await add('new', source)
-  else
-    await act(async () => {
-      box()?.__lexicalEditor.update(() => {
-        for (const node of $nodesOfType(AttachmentNode)) node.remove()
+it.each(['replaced', 'deleted'])(
+  'keeps what is stored of a queued message when its %s chip comes back',
+  async (how) => {
+    const onEditQueued = vi.fn()
+    const source = 'ide:/one/a/config.json'
+    const file = new File(['old'], 'a/config.json', { type: 'text/plain' })
+    const chip = {
+      id: 'c1',
+      name: file.name,
+      size: file.size,
+      type: file.type,
+      file,
+      source,
+      attachmentId: 'stored',
+    }
+    const queuedForEdit = [{ id: 'q1', text: 'look', attachments: [chip] }]
+    await render({
+      onEditQueued,
+      queuedForEdit,
+      editQueuedRequest: { id: 'q1', nonce: 1 },
+    })
+    if (how === 'replaced') await add('new', source)
+    else
+      await act(async () => {
+        box()?.__lexicalEditor.update(() => {
+          for (const node of $nodesOfType(AttachmentNode)) node.remove()
+        })
+        await later()
       })
+    await act(async () => {
+      box()?.__lexicalEditor.dispatchCommand(UNDO_COMMAND, undefined)
       await later()
     })
-  await act(async () => {
-    box()?.__lexicalEditor.dispatchCommand(UNDO_COMMAND, undefined)
-    await later()
-  })
-  await act(async () => {
-    const enter = { key: 'Enter', code: 'Enter', keyCode: 13 }
-    box()?.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        ...enter,
-        bubbles: true,
-        cancelable: true,
-      }),
-    )
-  })
-  expect(onEditQueued).toHaveBeenCalledOnce()
-  const [id, edit] = onEditQueued.mock.calls[0]
-  expect(id).toBe('q1')
-  expect(edit.attachments).toMatchObject([{ id: 'c1', attachmentId: 'stored' }])
-})
+    await act(async () => {
+      const enter = { key: 'Enter', code: 'Enter', keyCode: 13 }
+      box()?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          ...enter,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+    expect(onEditQueued).toHaveBeenCalledOnce()
+    const [id, edit] = onEditQueued.mock.calls[0]
+    expect(id).toBe('q1')
+    expect(edit.attachments).toMatchObject([
+      { id: 'c1', attachmentId: 'stored' },
+    ])
+  },
+)
