@@ -263,7 +263,9 @@ export function SheetOptionList<Value extends string>({
               <span className="shrink-0 text-ink-faint">{option.icon}</span>
             ) : null}
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="[font-weight:var(--row-weight,var(--font-weight-medium))]">{option.label}</span>
+              <span className="[font-weight:var(--row-weight,var(--font-weight-medium))]">
+                {option.label}
+              </span>
               {option.description ? (
                 <span className="text-base leading-relaxed text-ink-faint">
                   {option.description}
@@ -271,7 +273,11 @@ export function SheetOptionList<Value extends string>({
               ) : null}
             </span>
             {selected ? (
-              <Check {...part('sheet.tick')} className="size-5 shrink-0 text-ink [visibility:var(--selected-tick,inherit)]" aria-hidden />
+              <Check
+                {...part('sheet.tick')}
+                className="size-5 shrink-0 text-ink [visibility:var(--selected-tick,inherit)]"
+                aria-hidden
+              />
             ) : null}
           </label>
         )

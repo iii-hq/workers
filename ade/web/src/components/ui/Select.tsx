@@ -547,7 +547,9 @@ function SelectSheetPanel<T extends string>({
           className="sr-only"
         />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="[font-weight:var(--row-weight,var(--font-weight-medium))]">{option.label}</span>
+          <span className="[font-weight:var(--row-weight,var(--font-weight-medium))]">
+            {option.label}
+          </span>
           {option.description || option.title ? (
             <span className="text-sm leading-relaxed text-ink-faint">
               {option.description ?? option.title}
@@ -555,7 +557,11 @@ function SelectSheetPanel<T extends string>({
           ) : null}
         </span>
         {selected ? (
-          <Check {...part('sheet.tick')} className="size-5 shrink-0 text-ink [visibility:var(--selected-tick,inherit)]" aria-hidden />
+          <Check
+            {...part('sheet.tick')}
+            className="size-5 shrink-0 text-ink [visibility:var(--selected-tick,inherit)]"
+            aria-hidden
+          />
         ) : null}
       </label>
     )
@@ -568,7 +574,7 @@ function SelectSheetPanel<T extends string>({
           <fieldset
             disabled={disabled}
             {...part('sheet.list')}
-className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
+            className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
           >
             <legend className="sr-only">{label}</legend>
             {optionRow(emptyOption)}
@@ -576,11 +582,16 @@ className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1
         ) : null}
         {groups.map((group) => (
           <fieldset key={group.label} disabled={disabled}>
-            <legend {...part('select.label')} className="px-1 pb-1 font-inter text-sm font-medium text-ink-faint">
+            <legend
+              {...part('select.label')}
+              className="px-1 pb-1 font-inter text-sm font-medium text-ink-faint"
+            >
               {group.label}
             </legend>
-            <div {...part('sheet.list')}
-className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge">
+            <div
+              {...part('sheet.list')}
+              className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
+            >
               {group.options.map((option) => optionRow(option))}
             </div>
           </fieldset>
@@ -593,7 +604,7 @@ className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1
     <fieldset
       disabled={disabled}
       {...part('sheet.list')}
-className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
+      className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
     >
       <legend className="sr-only">{label}</legend>
       {allowEmpty ? optionRow(emptyOption) : null}
