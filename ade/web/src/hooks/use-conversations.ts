@@ -170,7 +170,7 @@ import {
 import {
   type DraftContent,
   isDraftIn,
-  newestSent,
+  sentMessages,
 } from '@/lib/unsent-elsewhere'
 import { workingDirScopeNotice } from '@/lib/working-dir'
 import { releaseConsoleClaimIfAny } from '@/lib/worktree-claims'
@@ -2753,11 +2753,11 @@ export function useConversations(
     else writtenHereRef.current.add(id)
   }, [])
   /**
-   * Take over what the session holds unsent. A copy goes at once: over there
-   * it was sent, replaced or deleted. What was written here stays until it is
-   * in that draft or in a sent message. It is never saved again from here: the
-   * message can still be on its way, and what was sent would come back. An
-   * `open` composer keeps what is in it either way.
+   * Take over what the session holds unsent. A copy goes with it: over there
+   * it was sent, replaced or deleted. What was written in this tab stays until
+   * it is in another draft there or in a sent message. It is never saved again
+   * from here: the message can still be on its way, and what was sent would
+   * come back. An `open` composer keeps what is in it either way.
    */
   const followServerDraft = useCallback(
     async (id: string, meta: SessionMeta, open: boolean) => {
@@ -2774,11 +2774,15 @@ export function useConversations(
         text: draftFromMeta(meta).draftText ?? '',
         files: (meta.draft_attachments ?? []).map((a) => a.attachment_id),
       }
-      if (writtenHereRef.current.has(id) && !isDraftIn(here, there)) {
-        const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
-        const sent = newestSent(tail.items)
-        // Written on here meanwhile, or no telling what was sent: it stays.
-        if (!sent || savesDraft(id) || !isDraftIn(here, there, sent)) return
+      if (writtenHereRef.current.has(id)) {
+        // Still as it was saved from here.
+        if (here.text === there.text && sameIds(here.files, there.files)) return
+        if (!isDraftIn(here, there)) {
+          const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
+          const sent = sentMessages(tail.items)
+          // Written on here meanwhile, or not sent yet: it stays.
+          if (savesDraft(id) || !isDraftIn(here, there, ...sent)) return
+        }
       }
       if (open || watchCountsRef.current.has(id)) return
       draftTextsRef.current.delete(id)
@@ -5264,15 +5268,18 @@ export function useConversations(
       publishLiveDraft(id, text)
       if (!serverEnabled) return
       if (!conv || conv.draft) return
+      // A composer also reports a draft it was only filled with.
+      if (!isChanged && !savesDraft(id)) return
       queueDraftSave(id, { text })
     },
-    [serverEnabled, noteWritten, queueDraftSave, keepUnsentText],
+    [serverEnabled, noteWritten, savesDraft, queueDraftSave, keepUnsentText],
   )
 
   // Words that were still in a chat when it got its session (typed while its
   // first message went out, or left by a send whose answer was lost).
   handToSessionRef.current = async (id, text, files) => {
     if (!serverEnabled) return
+    noteWritten(id)
     if (text) {
       queueDraftSave(id, { text })
       flushDraft()
@@ -5449,6 +5456,7 @@ export function useConversations(
     draftTextsRef,
     draftAttachmentsRef,
     loadedDraftFilesRef,
+    writtenHereRef,
     lastSavedDraftRef,
     isSaving: savesDraft,
     setConversations,
