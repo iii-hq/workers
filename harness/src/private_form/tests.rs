@@ -595,8 +595,10 @@ fn nobody_writes_in_a_conversation_around_the_cut() {
             .filter(|path| !path.to_string_lossy().contains("tests"))
             .filter(|path| {
                 let text = std::fs::read_to_string(path).unwrap();
-                let code = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
-                code.contains(what)
+                let tests = ["mod tests {", "pub(crate) mod tests {"]
+                    .iter()
+                    .filter_map(|module| text.find(&format!("\n#[cfg(test)]\n{module}")));
+                text[..tests.min().unwrap_or(text.len())].contains(what)
             })
             .map(|path| path.strip_prefix(&src).unwrap().display().to_string())
             .collect();
