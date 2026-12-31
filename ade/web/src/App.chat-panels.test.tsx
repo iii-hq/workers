@@ -108,11 +108,18 @@ async function run(action: () => void) {
   })
 }
 
-async function wait(ms: number) {
-  await act(async () => {
-    await new Promise((done) => setTimeout(done, ms))
-  })
+/** Until `check` holds, with what happens meanwhile drawn. */
+async function until(check: () => void) {
+  await act(async () => vi.waitFor(check, { timeout: 5_000 }))
 }
+
+/** Until no panel is on its way in or out. */
+const atRest = () =>
+  until(() =>
+    expect(
+      host.querySelectorAll('[data-motion-state]:not([data-motion-state=idle])'),
+    ).toHaveLength(0),
+  )
 
 /** Show the workspace on a phone or a desktop, without motion by default. */
 async function render(phone: boolean, motion = false) {
@@ -250,11 +257,11 @@ it('a sub-agent keeps its page when its own chat comes while the panel closes', 
   await render(false, true)
   await run(() => commandsRef.current?.openScreen('ext:ide', { forChat: 'b' }))
   // The panel has arrived, then it leaves, and the chat changes under it.
-  await wait(500)
+  await atRest()
   await run(() => closePage.ide?.())
   expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
   await run(() => setPaneChatShown('home:pane-chat', 'b'))
-  await wait(500)
+  await atRest()
   expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
   await run(() => setPaneChatShown('home:pane-chat', 'a'))
   expect(workspace.activeTab.screens).toEqual(['chat'])
@@ -264,9 +271,9 @@ it('a close that waits its turn counts where it was asked for', async () => {
   publishSessionParents([{ id: 'b', parent: 'a', since: 1 }])
   await render(false, true)
   await run(() => commandsRef.current?.openScreen('ext:browser'))
-  await wait(500)
+  await atRest()
   await run(() => commandsRef.current?.openScreen('ext:ide', { forChat: 'b' }))
-  await wait(500)
+  await atRest()
   expect(workspace.activeTab.screens).toHaveLength(3)
   // The second one waits for the first; then the chat and the tab are left.
   await run(() => closePage.browser?.())
@@ -275,7 +282,8 @@ it('a close that waits its turn counts where it was asked for', async () => {
     setPaneChatShown('home:pane-chat', 'b')
     workspace.activateTab('other')
   })
-  await wait(500)
-  expect(Object.keys(server.chatPanels as object)).toEqual(['b'])
-  expect(server.chatClosedPages).toMatchObject({ a: { pages: ['ext:ide'] } })
+  await until(() => {
+    expect(Object.keys(server.chatPanels as object)).toEqual(['b'])
+    expect(server.chatClosedPages).toMatchObject({ a: { pages: ['ext:ide'] } })
+  })
 })
