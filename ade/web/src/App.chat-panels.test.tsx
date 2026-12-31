@@ -110,7 +110,14 @@ async function run(action: () => void) {
 
 /** Until `check` holds, with what happens meanwhile drawn. */
 async function until(check: () => void) {
-  await act(async () => vi.waitFor(check, { timeout: 5_000 }))
+  // An `act` for each look: React draws nothing until one has ended.
+  await vi.waitFor(
+    async () => {
+      await act(() => new Promise<void>((done) => setTimeout(done, 20)))
+      check()
+    },
+    { timeout: 4_000 },
+  )
 }
 
 /** Until no panel is on its way in or out. */
@@ -267,7 +274,7 @@ it('a sub-agent keeps its page when its own chat comes while the panel closes', 
   expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
   await run(() => setPaneChatShown('home:pane-chat', 'a'))
   expect(workspace.activeTab.screens).toEqual(['chat'])
-})
+}, 20_000)
 
 it('a close that waits its turn counts where it was asked for', async () => {
   publishSessionParents([{ id: 'b', parent: 'a', since: 1 }])
@@ -288,4 +295,4 @@ it('a close that waits its turn counts where it was asked for', async () => {
     expect(Object.keys(server.chatPanels as object)).toEqual(['b'])
     expect(server.chatClosedPages).toMatchObject({ a: { pages: ['ext:ide'] } })
   })
-})
+}, 20_000)
