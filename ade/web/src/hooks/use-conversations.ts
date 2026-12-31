@@ -2780,29 +2780,34 @@ export function useConversations(
   )
   /** What is in the composer here (nothing, after a send) hasn't reached the
       session yet. */
-  const savesDraft = useCallback((id: string): boolean => {
-    if (
-      pendingDraftRef.current?.id === id ||
-      draftSaveChainRef.current.has(id) ||
-      draftUploadChainRef.current.has(id) ||
-      unsavedDraftsRef.current.has(id) ||
-      sentDraftsRef.current.has(id) ||
-      draftSync.isUnread(id)
-    )
-      return true
-    const saved = lastSavedDraftRef.current.get(id)
-    const files = draftAttachmentsRef.current.get(id)
-    if (files) {
-      if (hasUnstoredDraftAttachments(files)) return true
-      const came = loadedDraftFilesRef.current.get(id)
-      const known = saved?.attachmentIds ?? (came && draftAttachmentIds(came))
-      if (known && !sameIds(draftAttachmentIds(files), known)) return true
-    }
-    const typed = draftTextsRef.current.get(id)
-    if (typed === undefined) return false
-    const loaded = conversationsRef.current.find((c) => c.id === id)?.draftText
-    return typed !== (saved?.text ?? loaded ?? '')
-  }, [draftSync])
+  const savesDraft = useCallback(
+    (id: string): boolean => {
+      if (
+        pendingDraftRef.current?.id === id ||
+        draftSaveChainRef.current.has(id) ||
+        draftUploadChainRef.current.has(id) ||
+        unsavedDraftsRef.current.has(id) ||
+        sentDraftsRef.current.has(id) ||
+        draftSync.isUnread(id)
+      )
+        return true
+      const saved = lastSavedDraftRef.current.get(id)
+      const files = draftAttachmentsRef.current.get(id)
+      if (files) {
+        if (hasUnstoredDraftAttachments(files)) return true
+        const came = loadedDraftFilesRef.current.get(id)
+        const known = saved?.attachmentIds ?? (came && draftAttachmentIds(came))
+        if (known && !sameIds(draftAttachmentIds(files), known)) return true
+      }
+      const typed = draftTextsRef.current.get(id)
+      if (typed === undefined) return false
+      const loaded = conversationsRef.current.find(
+        (c) => c.id === id,
+      )?.draftText
+      return typed !== (saved?.text ?? loaded ?? '')
+    },
+    [draftSync],
+  )
   /** Set where newer drafts are looked for, below. */
   const catchUpRef = useRef<ReturnType<typeof useDraftCatchUp>>(null)
   /** Set where drafts are saved, below. */
@@ -2972,41 +2977,46 @@ export function useConversations(
    * left (the sidebar only hid them), so the sessions it showed come back by
    * id; the sidebar's list adds the ones this client never held, once more
    * after a failure while the root stays active. */
-  const restoreArchivedTree = useCallback((rootId: string) => {
-    const attempt = (retries: number) => {
-      const began = archiveReadBegins(archiveRef.current)
-      const deletesBefore = deletesRef.current.count
-      void listSessions({ keepPosition: true })
-        .then((metas) => {
-          const archive = archiveRef.current
-          if (archive.roots.has(rootId)) return
-          restartSingleConversations()
-          for (const meta of metas)
-            rememberParentLink(archive, meta.session_id, meta.metadata, began)
-          setArchiveVersion(archive.version)
-          // The tree as the sidebar knows it (a grandchild whose parent the
-          // page left out included), less what was deleted since the read
-          // began or is known missing.
-          const tree = metasInTree(
-            metas,
-            rootId,
-            recordLinks(conversationsRef.current, archive),
-          ).filter(
-            (meta) =>
-              !missingSessionLookupGenerationRef.current.has(meta.session_id) &&
-              (deletesRef.current.at.get(meta.session_id) ?? 0) <=
-                deletesBefore,
-          )
-          if (tree.length === 0) return
-          setConversations((prev) => mergeSessionListSnapshot(prev, tree))
-        })
-        .catch(() => {
-          if (retries > 0 && !archiveRef.current.roots.has(rootId))
-            setTimeout(() => attempt(retries - 1), 1_000)
-        })
-    }
-    attempt(1)
-  }, [restartSingleConversations])
+  const restoreArchivedTree = useCallback(
+    (rootId: string) => {
+      const attempt = (retries: number) => {
+        const began = archiveReadBegins(archiveRef.current)
+        const deletesBefore = deletesRef.current.count
+        void listSessions({ keepPosition: true })
+          .then((metas) => {
+            const archive = archiveRef.current
+            if (archive.roots.has(rootId)) return
+            restartSingleConversations()
+            for (const meta of metas)
+              rememberParentLink(archive, meta.session_id, meta.metadata, began)
+            setArchiveVersion(archive.version)
+            // The tree as the sidebar knows it (a grandchild whose parent the
+            // page left out included), less what was deleted since the read
+            // began or is known missing.
+            const tree = metasInTree(
+              metas,
+              rootId,
+              recordLinks(conversationsRef.current, archive),
+            ).filter(
+              (meta) =>
+                !missingSessionLookupGenerationRef.current.has(
+                  meta.session_id,
+                ) &&
+                (deletesRef.current.at.get(meta.session_id) ?? 0) <=
+                  deletesBefore,
+            )
+            if (tree.length === 0) return
+            setConversations((prev) => mergeSessionListSnapshot(prev, tree))
+          })
+          .catch(() => {
+            if (retries > 0 && !archiveRef.current.roots.has(rootId))
+              setTimeout(() => attempt(retries - 1), 1_000)
+          })
+      }
+      attempt(1)
+    },
+    [restartSingleConversations],
+  )
 
   const conversationsHasMore = useSyncExternalStore(
     subscribeSessionListHasMore,
@@ -5196,7 +5206,9 @@ export function useConversations(
         // It begins without a draft. Else one that another browser writes
         // later would look like words from here that were never saved.
         if (!lastSavedDraftRef.current.has(id))
-          lastSavedDraftRef.current.set(id, { text: draftFromMeta(resp.meta).draftText ?? '' })
+          lastSavedDraftRef.current.set(id, {
+            text: draftFromMeta(resp.meta).draftText ?? '',
+          })
         patchConversation(id, (c) => ({
           ...mergeConversationMeta(
             { ...c, draft: false, hydrated: false },
