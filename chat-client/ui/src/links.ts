@@ -51,6 +51,8 @@ export interface LinkTo {
 
 /** Wherever the console runs: it is opened here, and nothing goes to that address. */
 const PAGE = /^https?:\/\/[^\s#]+#\/worker\/chat-client\/chat-client\?context=([^\s&#]+)$/
+/** The same of a message, as a quote has it: short, for it stands in the field where somebody writes. */
+const SHORT = /^iii:\/\/chat\/([\w-]{1,80})$/i
 const ID = /^[\w-]{1,80}$/
 
 /** What a link asks for. Somebody else wrote it: only ids are taken from it. */
@@ -66,6 +68,8 @@ export function linkTo(context: unknown): LinkTo | null {
 
 /** Where a link leads, or null when it is one of the web. */
 export function readLink(href: string): LinkTo | null {
+  const message = SHORT.exec(href)?.[1]
+  if (message) return { message }
   const context = PAGE.exec(href)?.[1]
   if (!context) return null
   try {

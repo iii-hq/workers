@@ -5,7 +5,8 @@ import { call, type Linked, say } from './api'
 import { setOpen, setShown } from './state'
 import { place } from './when'
 
-const LINK = /(\]\(|<)?(https?:\/\/[^\s#()<>]+#\/worker\/chat-client\/chat-client\?context=[\w%.~-]+)/g
+const LINK =
+  /(\]\(|<)?(https?:\/\/[^\s#()<>]+#\/worker\/chat-client\/chat-client\?context=[\w%.~-]+|iii:\/\/chat\/[\w-]+)/g
 
 const idOf = (to: LinkTo) => to.message ?? to.conversation ?? ''
 const [found, setFound] = createSignal<ReadonlyMap<string, string>>(new Map())
@@ -24,7 +25,7 @@ const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]+`)/
 
 /** The words with each link to a message as a link that says where it leads. One that has words of its own keeps them. */
 export const withLinks = (text: string): string =>
-  text.includes('/chat-client?context=')
+  text.includes('/chat-client?context=') || text.includes('iii://chat/')
     ? text
         .split(CODE)
         .map((part, i) =>

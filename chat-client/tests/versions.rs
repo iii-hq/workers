@@ -270,7 +270,7 @@ async fn say_new_things(ana: &Device, bia: &Device, conversation: &str) {
         text: "an answer".into(),
         thread: Some(root.clone()),
         also: true,
-        me: true,
+        here: true,
         previews: vec![preview("first")],
         forward: Some(Forward {
             conversation: conversation.into(),

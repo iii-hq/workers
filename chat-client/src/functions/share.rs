@@ -12,7 +12,7 @@ use super::message::change;
 use super::{MessageInput, add, by_agent, conversation, the_message, yes};
 use crate::chat::{self, Chat};
 use crate::forward;
-use crate::links::Linked;
+use crate::links::{self, Linked};
 use crate::now_ms;
 use crate::session::{Session, new_id};
 use crate::view::{self, MessageView};
@@ -165,8 +165,9 @@ async fn pass_on(chat: Arc<Chat>, input: ForwardInput) -> Res<Forwarded> {
 }
 
 fn tells_everyone(session: &Session, from: &str, places: &[(String, String)]) -> bool {
-    let sealed = |id: &str| session.conversation(id).is_ok_and(|c| c.kind.sealed());
-    sealed(from) && places.iter().any(|(_, id)| !sealed(id))
+    let open = |id: &str| session.conversation(id).is_ok_and(|c| !c.kind.sealed());
+    // One the person left is not known to be open.
+    !open(from) && places.iter().any(|(_, id)| open(id))
 }
 
 pub(super) fn register(chat: &Arc<Chat>) {
@@ -229,9 +230,8 @@ pub(super) fn register(chat: &Arc<Chat>) {
         async |chat: Arc<Chat>, input: MessageInput| {
             let session = chat.session()?;
             let message = the_message(&session, &input.message)?;
-            let link = session.core().link_to_message(&message.id)?.link;
             Ok(Quote {
-                text: forward::quoted(&message, &link),
+                text: forward::quoted(&message, &links::short(&message.id)),
             })
         },
     );

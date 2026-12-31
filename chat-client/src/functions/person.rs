@@ -184,7 +184,8 @@ pub(super) fn register(chat: &Arc<Chat>) {
             let session = chat.session()?;
             session.need_ready()?;
             let name = person(&session, &input.person)?;
-            session.core().trust(&name)?;
+            let shown = session.core().trust(&name)?;
+            session.tell_touched(shown);
             session.note(session::Note::Lists);
             // What failed for that reason goes out now.
             let waiting = session.core().store.outbox()?;

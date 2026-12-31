@@ -200,7 +200,7 @@ pub(super) fn register(chat: &Arc<Chat>) {
         async |chat: Arc<Chat>, input: ConversationInput| {
             let session = chat.session()?;
             let id = conversation(&session, &input.conversation, false).await?;
-            session.change_conversation(&id, Op::Join).await?;
+            session.join(&id).await?;
             // What was said before is there to read, not news. (Asked on a line of its own: in the `if let` the
             // core would stay locked, and `mark_read` waits for it.)
             let last = session.core().store.last(&id)?;

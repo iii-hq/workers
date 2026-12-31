@@ -124,6 +124,8 @@ pub struct Session {
     reach: Mutex<Reach>,
     /// One round of sending what is due at a time ([`crate::schedule`]).
     pub(crate) later: tokio::sync::Mutex<()>,
+    /// Whoever joins a channel holds it: twice at once is once.
+    joining: tokio::sync::Mutex<()>,
     /// How far the server's clock is ahead of this machine's, in milliseconds.
     ahead: std::sync::atomic::AtomicI64,
 }
@@ -205,6 +207,7 @@ impl Session {
             held: Mutex::default(),
             reach: Mutex::default(),
             later: tokio::sync::Mutex::new(()),
+            joining: tokio::sync::Mutex::new(()),
             ahead: Default::default(),
         }
     }
@@ -918,6 +921,9 @@ impl Session {
             emoji |= touched.emoji;
             personal.extend(touched.personal);
             new.extend(touched.messages.first().filter(|_| touched.news).cloned());
+            for (conversation, id) in touched.copies {
+                messages.entry(conversation).or_default().push(id);
+            }
             if !touched.messages.is_empty() {
                 let of = messages.entry(touched.conversation).or_default();
                 of.extend(touched.messages);
@@ -1032,7 +1038,12 @@ impl Session {
             }
             core.store.outbox()?
         };
-        for out in waiting.into_iter().filter(|out| out.error.is_none()) {
+        for out in waiting {
+            // As it is now: a preview may have come for it, or the person may have taken it back.
+            let now = self.core().store.outgoing(&out.id)?;
+            let Some(out) = now.filter(|out| out.error.is_none()) else {
+                continue;
+            };
             // What was written after a message that waits a moment does not overtake it.
             if self.held().values().any(|held| *held == out.conversation) {
                 continue;
@@ -1248,12 +1259,13 @@ impl Session {
         files: Vec<FileRef>,
         agent: bool,
     ) -> Text {
+        let text = self.with_emoji(words.trim_end());
         Text {
-            text: words.trim_end().to_owned(),
+            mentions: view::mentions(&self.core(), &text),
+            here: view::names_only_who_is_here(&text),
+            text,
             thread,
             files,
-            mentions: view::mentions(&self.core(), words),
-            here: view::names_only_who_is_here(words),
             agent,
             ..Text::default()
         }
@@ -1423,6 +1435,15 @@ impl Session {
     }
 
     /// Everything but adding people, which brings keys ([`Session::add_people`]).
+    /// Joins an open channel, once however often it is asked for.
+    pub async fn join(&self, id: &str) -> Res<()> {
+        let _one = self.joining.lock().await;
+        if self.conversation(id)?.members.contains(&self.core().me) {
+            return Ok(());
+        }
+        self.change_conversation(id, Op::Join).await
+    }
+
     pub async fn change_conversation(&self, id: &str, change: Op) -> Res<()> {
         self.need_ready()?;
         for last in [false, false, true] {

@@ -2,11 +2,15 @@
 
 mod support;
 
+use iii_chat_client::activity::{self, Which};
 use iii_chat_client::forward::quoted;
 use iii_chat_client::store::Item;
 use iii_chat_client::view::{self, ForwardView, MessageView};
+use iii_chat_client::when::Clock;
+use iii_chat_client::{now_ms, query, search};
 use iii_chat_protocol::conversation::Op;
-use iii_chat_protocol::entry::{Content, Preview, Text};
+use iii_chat_protocol::entry::{Content, Forward, Preview, Text};
+use serde_json::json;
 use support::{Device, Hub, pair, people};
 
 const MAX: u64 = 1024 * 1024;
@@ -500,8 +504,33 @@ async fn a_quote_is_short_and_leads_to_the_message() {
     // It names nobody again.
     let named = view::mentions(&ana.session.core(), &format!("{text}@ana look"));
     assert_eq!(named, ["ana"]);
+    // Nor does a name with a space cut it short.
+    let named = view::mentions(&ana.session.core(), "@Ana, @anabel and x@ana.example");
+    assert_eq!(named, ["ana"]);
     let (text, _) = quote(&long);
     assert_eq!(text.lines().filter(|l| l.starts_with('>')).count(), 12);
+    // Of a message that passes another on: what this person said of it, for the rest is another's.
+    let copy = passes_on(&ana, &id, &general, "Can someone take this?").await;
+    assert!(quote(&copy).0.starts_with("> Can someone take this?\nhttp"));
+    let bare = passes_on(&ana, &id, &general, "").await;
+    assert!(quote(&bare).0.starts_with("> one\n>\n> @channel two\n"));
+}
+
+#[tokio::test]
+async fn the_list_has_the_last_words_of_the_conversation_itself() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let general = ana.general();
+    let root = ana.say(&general, "Who is in?").await;
+    ana.say_in(&general, "only in the thread", Some(&root), &[])
+        .await;
+    let last = || {
+        let list = view::conversations(&ana.session.core()).unwrap();
+        list[0].last.clone().unwrap().text
+    };
+    assert_eq!(last(), "Who is in?");
+    answers(&ana, &general, &root, "for everybody").await;
+    assert_eq!(last(), "for everybody");
 }
 
 #[tokio::test]
@@ -525,4 +554,72 @@ async fn a_day_is_found_by_its_time() {
     assert_eq!(after(two.at + 1).as_deref(), Some("three"));
     assert_eq!(core.store.before(&general, 0).unwrap(), 0);
     assert_eq!(after(i64::MAX), None);
+}
+
+/// Whoever could read a message in its own place has nothing of it left once it is deleted: not in a list, not in a
+/// search, not in what happened.
+#[tokio::test]
+async fn deleted_words_go_from_the_copies_too() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let (caio, _) = hub.person("caio").await;
+    ana.hear().await;
+    let general = ana.general();
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    bia.hear().await;
+    let first = bia.say(&direct, "the salary is 9000").await;
+    ana.hear().await;
+    let copy = passes_on(&ana, &first, &general, "@bia look").await;
+    for device in [&bia, &caio] {
+        device.hear().await;
+    }
+    bia.session.delete(&first).unwrap();
+    bia.session.send_waiting().await.unwrap();
+    for device in [&ana, &caio] {
+        device.hear().await;
+    }
+    let found = |device: &Device| {
+        let core = device.session.core();
+        let clock = Clock::new(now_ms(), "UTC", false).unwrap();
+        let asked = search::understand(&core, query::parse("salary"), &clock).unwrap();
+        let hits = search::messages(&core, asked, None, 10).unwrap();
+        hits.hits.len()
+    };
+    let everything = |device: &Device| {
+        let core = device.session.core();
+        let lists = view::conversations(&core).unwrap();
+        let happened = activity::list(&core, now_ms(), Which::All, None, 50).unwrap();
+        let message = view::one(&core, &general, &copy).unwrap();
+        serde_json::to_string(&json!([lists, happened, message])).unwrap()
+    };
+    for device in [&ana, &bia] {
+        assert_eq!(found(device), 0, "{}", device.name);
+        let all = everything(device);
+        assert!(all.contains("look") && !all.contains("9000"), "{all}");
+        assert!(shown(device, &copy).forward.unwrap().deleted);
+    }
+    // Who could not read it there reads what was passed on: that is another message, and of who sent it.
+    assert_eq!(found(&caio), 1);
+    assert!(everything(&caio).contains("9000"));
+
+    // Whoever changes the note then has nothing of it to send, and a copy that comes later brings nothing.
+    let mine = ana.session.core().store.message(&copy).unwrap().unwrap();
+    ana.session.say_again(&mine, "never mind", None).unwrap();
+    ana.session.send_waiting().await.unwrap();
+    caio.hear().await;
+    assert!(!everything(&caio).contains("9000"));
+    let late = Content::Text(Text {
+        text: "> the salary is 9000".into(),
+        forward: Some(Forward {
+            conversation: String::new(),
+            message: first.clone(),
+            person: "bia".into(),
+            at: 1,
+        }),
+        ..Text::default()
+    });
+    ana.send(&general, late).await;
+    bia.hear().await;
+    assert_eq!((found(&ana), found(&bia), found(&caio)), (0, 0, 0));
 }

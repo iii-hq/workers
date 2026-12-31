@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::entry::{is_emoji, is_line, is_named_emoji};
-use crate::{ChatError, Res};
+use crate::{ChatError, Res, is_moment};
 
 pub const MAX_STATUS: usize = 100;
 pub const MAX_JOB: usize = 100;
@@ -96,7 +96,7 @@ impl Doing {
                 "A status is one line of at most 100 characters.",
             ));
         }
-        Ok(())
+        check_moment(self.until)
     }
 }
 
@@ -126,7 +126,9 @@ impl About {
                 .filter(|z| is_zone(z))
                 .cloned()
                 .unwrap_or_default(),
-            paused_until: self.paused_until.filter(|until| *until > now),
+            paused_until: self
+                .paused_until
+                .filter(|until| *until > now && is_moment(*until)),
         }
     }
 }
@@ -145,6 +147,13 @@ impl ProfileSet {
         {
             return Err(ChatError::invalid("this is not the name of a time zone"));
         }
-        Ok(())
+        check_moment(self.paused_until)
     }
+}
+
+fn check_moment(at: Option<i64>) -> Res<()> {
+    if at.is_some_and(|at| !is_moment(at)) {
+        return Err(ChatError::invalid("this time is too far away"));
+    }
+    Ok(())
 }

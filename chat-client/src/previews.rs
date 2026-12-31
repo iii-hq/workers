@@ -549,6 +549,26 @@ fn is_public_6(address: Ipv6Addr) -> bool {
     }
 }
 
+/// The address of this machine that a connection there would come from. Nothing is sent.
+fn own_side(to: SocketAddr) -> Option<IpAddr> {
+    let any: SocketAddr = match to {
+        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+    };
+    let socket = std::net::UdpSocket::bind(any).ok()?;
+    socket.connect(to).ok()?;
+    socket.local_addr().ok().map(|own| own.ip())
+}
+
+/// Whether an address is this machine's own, or in its network: with IPv6, what stands beside it at home has an address
+/// of the whole web, too, and begins with the same 48 bits.
+fn is_near(to: SocketAddr, own: Option<IpAddr>) -> bool {
+    match (to.ip(), own) {
+        (IpAddr::V6(to), Some(IpAddr::V6(own))) => to.segments()[..3] == own.segments()[..3],
+        (to, own) => Some(to) == own,
+    }
+}
+
 /// Where the host of a link really is. None when any of its addresses is not of the web: the connection goes to one of
 /// these, and the name is not asked a second time.
 async fn addresses(url: &Url, reach: Reach) -> Option<Vec<SocketAddr>> {
@@ -562,7 +582,9 @@ async fn addresses(url: &Url, reach: Reach) -> Option<Vec<SocketAddr>> {
         Ok(address) => vec![SocketAddr::new(address, port)],
         Err(_) => tokio::net::lookup_host((host, port)).await.ok()?.collect(),
     };
-    let fits = |a: &SocketAddr| is_public(a.ip()) || here && a.ip().is_loopback();
+    let fits = |a: &SocketAddr| {
+        is_public(a.ip()) && !is_near(*a, own_side(*a)) || here && a.ip().is_loopback()
+    };
     (!found.is_empty() && found.iter().all(fits)).then_some(found)
 }
 
@@ -993,6 +1015,22 @@ mod tests {
         ] {
             assert!(!is_public(address.parse().unwrap()), "{address}");
         }
+    }
+
+    #[test]
+    fn what_stands_beside_this_machine_is_not_of_the_web() {
+        let near = |to: &str, own: &str| {
+            let to = SocketAddr::new(to.parse().unwrap(), 80);
+            is_near(to, own.parse().ok())
+        };
+        // A camera in the same home, in another part of its network, and the machine itself.
+        assert!(near("2804:14c:5b:1::20", "2804:14c:5b:1::7"));
+        assert!(near("2804:14c:5b:ff::20", "2804:14c:5b:1::7"));
+        assert!(near("93.184.216.34", "93.184.216.34"));
+        assert!(!near("2606:2800:21f:cb07::1", "2804:14c:5b:1::7"));
+        assert!(!near("93.184.216.34", "192.168.0.7"));
+        // Without a way there, no address of its own.
+        assert!(!near("2606:2800:21f:cb07::1", ""));
     }
 
     #[tokio::test]

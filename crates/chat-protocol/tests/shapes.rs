@@ -72,7 +72,6 @@ fn full() -> Text {
         text: "look".into(),
         thread: Some(ID.into()),
         also: true,
-        me: true,
         here: true,
         previews: vec![preview()],
         forward: Some(Forward {

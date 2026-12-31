@@ -9,7 +9,7 @@ use chrono::{
     DateTime, Datelike, Days, MappedLocalTime, Month, NaiveDate, NaiveDateTime, NaiveTime, Weekday,
 };
 use chrono_tz::Tz;
-use iii_chat_protocol::{ChatError, Res};
+use iii_chat_protocol::{ChatError, MAX_TIME, Res};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -85,7 +85,8 @@ impl Clock {
     }
 
     fn there(&self, at: i64) -> DateTime<Tz> {
-        DateTime::from_timestamp_millis(at)
+        // A little before the last one there is: the time of a zone can be ahead.
+        DateTime::from_timestamp_millis(at.clamp(0, MAX_TIME - DAY))
             .unwrap_or_default()
             .with_timezone(&self.zone)
     }

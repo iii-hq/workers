@@ -116,3 +116,9 @@ it('a changed bookmark takes its place, or comes last when somebody took it away
   expect(withBookmark([b], a, c)).toEqual([b, c])
   expect(withBookmark([a], null, b)).toEqual([a, b])
 })
+
+it('a quote names its message in short', () => {
+  expect(readLink('iii://chat/0b5c-1')).toEqual({ message: '0b5c-1' })
+  expect(readLink('iii://chat/0b5c-1/more')).toBeNull()
+  expect(readLink('iii://storage/files')).toBeNull()
+})

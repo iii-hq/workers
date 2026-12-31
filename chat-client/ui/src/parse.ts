@@ -39,7 +39,7 @@ const INLINE = new RegExp(
     String.raw`(?<![\p{L}\p{N}*])\*(?<star>[^\s*](?:[^*\n]*[^\s*])?)\*(?![\p{L}\p{N}*])`,
     String.raw`(?<![\p{L}\p{N}_])_(?<under>[^\s_](?:[^_\n]*[^\s_])?)_(?![\p{L}\p{N}_])`,
     String.raw`!?\[(?<label>[^\]\n]+)\]\((?<href>(?:https?:\/\/|mailto:)[^\s)]+)\)`,
-    String.raw`(?<![\p{L}\p{N}])(?<url>https?:\/\/[^\s<>]+|www\.[\p{L}\p{N}-]+\.[^\s<>]+)`,
+    String.raw`(?<![\p{L}\p{N}])(?<url>https?:\/\/[^\s<>]+|iii:\/\/chat\/[\w-]+|www\.[\p{L}\p{N}-]+\.[^\s<>]+)`,
     String.raw`(?<![\p{L}\p{N}._%+\-])(?<mail>[\p{L}\p{N}._%+\-]+@[\p{L}\p{N}\-]+(?:\.[\p{L}\p{N}\-]+)+)`,
     String.raw`(?<![\p{L}\p{N}])@(?<person>[\p{L}\p{N}_.\-]+)`,
     String.raw`(?<![\p{L}\p{N}&/])#(?<channel>[\p{L}\p{N}_\-]+)`,
@@ -109,7 +109,10 @@ export function inline(source: string, names: Names): Inline[] {
 const FENCE = /^\s*(`{3,}|~{3,})\s*([\w+#.-]*)\s*$/
 const ITEM = /^(\s*)(?:([-*•])|(\d{1,9})[.)])\s+(.*)$/
 
-export function parse(source: string, names: Names): Block[] {
+/** Quotes inside quotes: deeper ones are read as words, or a line of a thousand `>` would end the page. */
+const DEEPEST = 6
+
+export function parse(source: string, names: Names, depth = 0): Block[] {
   const lines = source.replace(/\r\n?/g, '\n').split('\n')
   const blocks: Block[] = []
   let words: string[] = []
@@ -129,12 +132,12 @@ export function parse(source: string, names: Names): Block[] {
       i = end
       continue
     }
-    if (/^\s*>/.test(line)) {
+    if (depth < DEEPEST && /^\s*>/.test(line)) {
       let end = i
       while (end < lines.length && /^\s*>/.test(lines[end])) end++
       flush()
       const inner = lines.slice(i, end).map((l) => l.replace(/^\s*> ?/, ''))
-      blocks.push({ is: 'quote', blocks: parse(inner.join('\n'), names) })
+      blocks.push({ is: 'quote', blocks: parse(inner.join('\n'), names, depth + 1) })
       i = end - 1
       continue
     }

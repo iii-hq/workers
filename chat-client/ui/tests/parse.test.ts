@@ -10,6 +10,11 @@ const names = {
 const kinds = (text: string) => inline(text, names).map((p) => ('text' in p ? `${p.is}:${p.text}` : p.is))
 
 describe('what people write', () => {
+  it('a line of a thousand marks is not a thousand quotes', () => {
+    expect(JSON.stringify(parse('>'.repeat(5000), names)).split('"quote"')).toHaveLength(7)
+    expect(plain(`> yes\niii://chat/0b5c-1 then`)).toBe('yes a message then')
+    expect(kinds('see iii://chat/0b5c-1.')).toEqual(['text:see ', 'link', 'text:.'])
+  })
   it('keeps lines as lines', () => {
     expect(kinds('one\ntwo')).toEqual(['text:one', 'break', 'text:two'])
   })

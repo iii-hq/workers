@@ -11,9 +11,11 @@ use iii_chat_client::now_ms;
 use iii_chat_client::personal::{LATER, Later};
 use iii_chat_client::schedule::{self, NewLater, Scheduled};
 use iii_chat_client::session::Stage;
+use iii_chat_client::store::{Item, Outgoing};
 use iii_chat_client::when::Clock;
 use iii_chat_protocol::api::Member;
 use iii_chat_protocol::conversation::Op;
+use iii_chat_protocol::entry::{Content, Text};
 use support::{Device, Hub, pair, people};
 
 const HOUR: i64 = 60 * 60 * 1000;
@@ -121,7 +123,7 @@ async fn a_draft_is_on_every_machine_until_it_is_sent() {
 }
 
 #[tokio::test]
-async fn a_draft_of_a_channel_that_was_left_is_not_shown() {
+async fn a_draft_of_a_channel_the_person_is_out_of_is_still_theirs() {
     let hub = Hub::new();
     let (ana, _) = hub.person("ana").await;
     let (bia, _) = hub.person("bia").await;
@@ -133,11 +135,16 @@ async fn a_draft_of_a_channel_that_was_left_is_not_shown() {
         .unwrap();
     bia.hear().await;
     bia.session.set_draft(&board, None, "numbers").unwrap();
-    assert_eq!(begun(&bia).len(), 1);
-    bia.session
-        .change_conversation(&board, Op::Leave)
-        .await
-        .unwrap();
+    assert!(!begun(&bia)[0].gone);
+    let out = Op::Remove {
+        person: "bia".into(),
+    };
+    ana.session.change_conversation(&board, out).await.unwrap();
+    bia.hear().await;
+    let left = begun(&bia);
+    assert_eq!((left[0].text.as_str(), left[0].gone), ("numbers", true));
+    assert_eq!(left[0].place.title, "board");
+    bia.session.set_draft(&board, None, "").unwrap();
     assert!(begun(&bia).is_empty());
 }
 
@@ -386,4 +393,108 @@ async fn what_can_not_be_sent_later_is_said_at_once() {
     assert!(waits(&ana).is_empty());
     let gone = ana.session.change_later(&uuid(), Some("x"), None, false);
     assert_eq!(gone.unwrap_err().code, "NOT_FOUND");
+}
+
+/// Makes one that is due while the connection goes: it was tried, and the server never got it.
+async fn cut(ana: &Device, conversation: &str, words: &str) -> String {
+    let soon = ana.session.now() + 20;
+    let id = ana.session.send_at(at(conversation, words, soon)).unwrap();
+    ana.disconnect();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(ana.session.send_due().await.is_err());
+    id
+}
+
+/// The machine is on again, and has the server.
+async fn back(ana: Device) -> Device {
+    let ana = ana.restart(true);
+    ana.session.enter().await.unwrap();
+    ana.session.send_waiting().await.unwrap();
+    ana.session.send_due().await.unwrap();
+    ana
+}
+
+#[tokio::test]
+async fn after_a_cut_it_goes_as_the_person_left_it() {
+    type Change = fn(&Device, &str);
+    let cases: [(&str, Change, &[&str]); 4] = [
+        ("nothing", |_, _| {}, &["ana: first words"]),
+        (
+            "deleted",
+            |ana, id| ana.session.drop_later(id).unwrap(),
+            &[],
+        ),
+        (
+            "other words",
+            |ana, id| {
+                let change = ana
+                    .session
+                    .change_later(id, Some("other words"), None, false);
+                change.unwrap();
+            },
+            &["ana: other words"],
+        ),
+        (
+            "another time",
+            |ana, id| {
+                let at = ana.session.now() + HOUR;
+                let change = ana.session.change_later(id, None, Some(at), false);
+                change.unwrap();
+            },
+            &[],
+        ),
+    ];
+    for (name, change, said) in cases {
+        let hub = Hub::new();
+        let (ana, _) = hub.person("ana").await;
+        let general = ana.general();
+        let id = cut(&ana, &general, "first words").await;
+        // It is among those that wait for their time, and there alone.
+        assert!(ana.session.core().store.outbox().unwrap().is_empty());
+        change(&ana, &id);
+        let ana = back(ana).await;
+        assert_eq!(ana.said(&general), said, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn deleted_on_another_machine_it_does_not_go_from_the_one_that_was_cut_off() {
+    let hub = Hub::new();
+    let (ana, desktop) = two_machines(&hub).await;
+    let general = ana.general();
+    let soon = ana.session.now() + 200;
+    let id = ana.session.send_at(at(&general, "no", soon)).unwrap();
+    agree(&ana, &desktop).await;
+    ana.disconnect();
+    tokio::time::sleep(Duration::from_millis(220)).await;
+    assert!(ana.session.send_due().await.is_err());
+    // As if the worker had stopped while it was on its way.
+    let later: Later = ana
+        .session
+        .core()
+        .store
+        .personal_as(&format!("{LATER}{id}"))
+        .unwrap()
+        .unwrap();
+    let content = Content::Text(Text {
+        text: later.text,
+        ..Text::default()
+    });
+    let out = Outgoing {
+        id: id.clone(),
+        conversation: general.clone(),
+        item: Item::Content { content },
+        at: soon,
+        error: None,
+    };
+    ana.session.core().store.queue(&out).unwrap();
+    desktop.session.drop_later(&id).unwrap();
+    desktop
+        .session
+        .personal()
+        .send(now_ms() + 2_000)
+        .await
+        .unwrap();
+    let ana = back(ana).await;
+    assert!(ana.said(&general).is_empty() && waits(&ana).is_empty());
 }

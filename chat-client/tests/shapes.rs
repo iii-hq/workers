@@ -155,7 +155,6 @@ async fn a_message_brings_more_than_words() {
     };
     let content = Content::Text(Text {
         text: "it is done https://iii.dev".into(),
-        me: true,
         previews: vec![preview("iii", Some(&image))],
         // Out of a private conversation it does not say which: that id tells who is in it to whoever tries the names.
         forward: Some(Forward {
@@ -174,7 +173,7 @@ async fn a_message_brings_more_than_words() {
     bia.hear().await;
     caio.hear().await;
     let shown = message(&bia, &general, &id);
-    assert!(shown.me && !shown.also);
+    assert!(!shown.me && !shown.also);
     assert_eq!(shown.app.unwrap().name, "Deploys");
     let from = shown.forward.unwrap();
     assert_eq!((from.title.as_deref(), from.can_open), (Some("Ana"), true));

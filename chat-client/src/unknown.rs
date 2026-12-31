@@ -2,7 +2,9 @@
 //!
 //! Its author was checked when it came. It is kept as it was signed, shows
 //! nothing, and is read in its place, without a notice, once this worker
-//! knows other kinds than the one that kept it.
+//! knows other kinds than the one that kept it. So is what somebody did with
+//! a new key that this person did not accept yet, and that nothing would show
+//! to be in doubt: a reaction, a pin, a bookmark, an emoji.
 
 use iii_chat_protocol::api::Stored;
 use iii_chat_protocol::entry::{Body, Content, Entry};
@@ -10,7 +12,7 @@ use iii_chat_protocol::{Res, hash};
 use rusqlite::params;
 
 use crate::core::{Core, DOUBT_REMOVED};
-use crate::entries::{Checked, Round};
+use crate::entries::{Checked, Round, Touched};
 use crate::store::{Store, Voucher, json, to_json};
 
 /// What the worker that last read what is here could read.
@@ -81,10 +83,11 @@ impl Store {
         .map(|n| n > 0)
     }
 
-    fn unknown(&self) -> Res<Vec<Kept>> {
+    /// Of everybody, or of one `person`.
+    fn unknown(&self, person: Option<&str>) -> Res<Vec<Kept>> {
         self.rows(
-            "SELECT stored, plain, at FROM unknown ORDER BY conversation, seq",
-            [],
+            "SELECT stored, plain, at FROM unknown WHERE ?1 IS NULL OR person = ?1 ORDER BY conversation, seq",
+            [person],
             |r| {
                 Ok(Kept {
                     stored: json(r, 0)?,
@@ -107,31 +110,46 @@ impl Core {
         self.store.atomic(|| {
             // Who is in these may be others than it says here.
             self.store.read_newer_again()?;
-            for kept in self.store.unknown()? {
-                if let Err(error) = self.read_kept(&kept) {
-                    if error.code == "STORAGE" {
-                        return Err(error);
-                    }
-                    tracing::warn!(%error, "an entry of a newer version was left out");
-                }
-            }
+            self.read_all_kept(None)?;
             self.store.set(READ_BY, &reader)
         })
     }
 
-    fn read_kept(&self, kept: &Kept) -> Res<()> {
+    /// Reads what somebody did with a key that is accepted now.
+    pub(crate) fn read_accepted(&self, person: &str) -> Res<Vec<Touched>> {
+        self.store.atomic(|| self.read_all_kept(Some(person)))
+    }
+
+    fn read_all_kept(&self, person: Option<&str>) -> Res<Vec<Touched>> {
+        let mut all = Vec::new();
+        for kept in self.store.unknown(person)? {
+            match self.read_kept(&kept) {
+                Ok(touched) => all.push(Touched {
+                    conversation: kept.stored.conversation,
+                    news: false,
+                    ..touched
+                }),
+                Err(error) if error.code == "STORAGE" => return Err(error),
+                Err(error) => tracing::warn!(%error, "an entry that was kept was left out"),
+            }
+        }
+        Ok(all)
+    }
+
+    fn read_kept(&self, kept: &Kept) -> Res<Touched> {
+        let nothing = Touched::default();
         let stored = &kept.stored;
         let Some(signed) = &stored.signed else {
-            return Ok(());
+            return Ok(nothing);
         };
         let entry: Entry = signed.read()?;
         let Some(mut talk) = self.store.talk(&stored.conversation)? else {
-            return Ok(());
+            return Ok(nothing);
         };
         let doubt = self.doubt_of(&entry, kept.at);
         if let Body::Op { change, .. } = &entry.body {
             if *change == iii_chat_protocol::conversation::Op::Unknown {
-                return Ok(());
+                return Ok(nothing);
             }
             self.store.drop_unknown(&entry.id, &entry.person)?;
             // Only those of open channels are here, where nobody gives a key and nobody is vouched for.
@@ -140,14 +158,15 @@ impl Core {
                 genesis: String::new(),
                 removed: doubt == Some(DOUBT_REMOVED),
             };
-            self.read_change(stored, &entry, change, &mut talk, &voucher, doubt)?;
-            return self.store.save_talk(&talk);
+            let touched = self.read_change(stored, &entry, change, &mut talk, &voucher, doubt)?;
+            self.store.save_talk(&talk)?;
+            return Ok(touched);
         }
         let Some(content) = kept.content(&entry)? else {
-            return Ok(());
+            return Ok(nothing);
         };
         let Some(conversation) = &talk.conversation else {
-            return Ok(());
+            return Ok(nothing);
         };
         self.store.drop_unknown(&entry.id, &entry.person)?;
         let checked = Checked {
@@ -159,6 +178,5 @@ impl Core {
             round: Round::First,
         };
         self.read_content(&checked, content, kept.plain.as_deref())
-            .map(drop)
     }
 }

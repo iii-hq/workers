@@ -59,9 +59,10 @@ and reactions:
 - An answer in a thread can go to the channel, too: check **Also send to** under
   the field. It is one message, read in one place it is read in the other.
 
-What was forwarded stays as it was when the first message is edited. When that is
-deleted, its words go from the copies too, but only for who could read it in its
-own place: to take them from everyone, delete the copies as well.
+Who can read the first message sees its own words in every copy: as they are now
+when it was edited, and none once it was deleted. Everybody else reads them as
+they were when somebody forwarded them, so to take them from everyone, delete
+the copies as well. Files are those that whoever forwarded it sent along.
 
 Long code folds. A text file of up to 64 KB shows its first lines in the ADE; in
 the iii app it opens from its card.
@@ -166,7 +167,8 @@ end of what you write, and the marks and **Send later** are behind the **+**.
   who are active. From 10 people up you are asked first.
 - **Drafts** wait on all your machines, sealed as what else is only yours. Text
   alone: files stay in the page where you attached them. What you are writing is
-  never replaced by what another machine has.
+  never replaced by what another machine has. When somebody takes you out of a
+  conversation, what you began there stays in **Drafts & sent**, to copy.
 - **Files**, up to 10 in a message, are dropped, pasted or chosen in the ADE. In
   the iii app **+** has **Photos and files**, in a version of the app that can
   choose them; an older one shows what others sent. Send at once if you like: the
@@ -175,6 +177,8 @@ end of what you write, and the marks and **Send later** are behind the **+**.
   not hold them, for it could not read them: one of your machines has to be on at
   that time. One that was missed goes out late, up to 24 hours; after that it
   stays in **Drafts & sent**, marked "Not sent", until you send or delete it.
+- **`:name:`** becomes the emoji of that name, `:tada:` or `:white_check_mark:`,
+  also when an agent writes it.
 - **The team's own emoji** are added in the picker of the ADE, by anybody: a
   picture, made 128×128 there, and a name. Who added one, or an admin, removes
   it, and its messages show the name again. The server sees them, as it does an
@@ -193,7 +197,8 @@ that reaches the web through a proxy alone makes no cards. Switch them off under
 Each two people have a number, on the person's page. When both see the same,
 nobody is in between, not even the server. If somebody's key changes, private
 messages to them stop until you accept the new one: ask them first, in person or
-on a call.
+on a call. Until then what is written, edited or deleted with the new key says
+so, and a reaction, a pin, a bookmark or an emoji made with it is not shown.
 
 ### When not everybody has updated
 
@@ -206,7 +211,8 @@ an older one:
   can write there from this machine until you update: a message could go to the
   wrong people.
 - 0.1 dropped what it did not know. The first start after an update from it reads
-  your conversations once more, in the background, and brings that back.
+  your conversations once more, in the background, and brings that back. So does
+  the first one after 0.1 ran on this machine again for a while.
 - What the team's server does not take yet is not offered.
 
 After an update the data on this machine is of the new version, and an older

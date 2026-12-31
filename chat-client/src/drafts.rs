@@ -22,6 +22,9 @@ pub struct DraftView {
     pub text: String,
     /// When it was written, in milliseconds.
     pub at: i64,
+    /// The person is not in this conversation any more: the words are theirs still, to copy or to delete.
+    #[serde(default)]
+    pub gone: bool,
 }
 
 fn key(conversation: &str, thread: Option<&str>) -> String {
@@ -31,7 +34,7 @@ fn key(conversation: &str, thread: Option<&str>) -> String {
     }
 }
 
-/// The last written first. Not those of a conversation that this person can not read any more.
+/// The last written first, also those of a conversation that this person was taken out of.
 pub fn list(core: &Core) -> Res<Vec<DraftView>> {
     let mut drafts = Vec::new();
     for (key, draft) in core.store.personals_as::<Draft>(DRAFT)? {
@@ -40,14 +43,12 @@ pub fn list(core: &Core) -> Res<Vec<DraftView>> {
             None => (key.as_str(), None),
         };
         let gone = core.store.talk(conversation)?.is_none_or(|talk| talk.gone);
-        if gone {
-            continue;
-        }
         if let Some(place) = view::place(core, conversation, thread)? {
             drafts.push(DraftView {
                 place,
                 text: draft.text,
                 at: draft.at,
+                gone,
             });
         }
     }

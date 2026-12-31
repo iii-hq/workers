@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::conversation::{Conversation, Kind, Op};
 use crate::keys::{DataKey, MachineKeys};
-use crate::{ChatError, PROTOCOL, Res, Signed, b64, check_id, unb64};
+use crate::{ChatError, PROTOCOL, Res, Signed, b64, check_id, is_moment, unb64};
 
 pub const ENTRY_DOMAIN: &str = "chat/entry/v1";
 /// The most a message may have, in characters.
@@ -261,7 +261,8 @@ fn check_previews(previews: &[Preview]) -> Res<()> {
 impl Forward {
     pub fn check(&self) -> Res<()> {
         check_id(&self.message)?;
-        if !is_line(&self.conversation, 64) || !is_line(&self.person, 200) {
+        let fits = is_line(&self.conversation, 64) && is_line(&self.person, 200);
+        if !fits || !is_moment(self.at) {
             return Err(ChatError::invalid("this message is not well passed on"));
         }
         Ok(())
@@ -338,6 +339,12 @@ impl Text {
         if self.also && self.thread.is_none() {
             return Err(ChatError::invalid(
                 "only an answer in a thread is also shown in the conversation",
+            ));
+        }
+        // `/me` is said of the person, and beside a program stands the name that the program chose.
+        if self.me && self.app.is_some() {
+            return Err(ChatError::invalid(
+                "a program does not say what a person does",
             ));
         }
         check_previews(&self.previews)?;

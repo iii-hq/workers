@@ -423,7 +423,7 @@ fn happened(core: &Core, by: &str, change: &Op) -> String {
     }
 }
 
-fn names_me(core: &Core, mentions: &[String]) -> bool {
+pub(crate) fn names_me(core: &Core, mentions: &[String]) -> bool {
     mentions.iter().any(|m| *m == core.me || m == "*")
 }
 
@@ -436,7 +436,8 @@ fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageVi
         .into_iter()
         .map(|(emoji, people)| (emoji, people.into_iter().collect()))
         .collect();
-    let (mut text, mut mentions, mut previews) = (m.text, m.mentions, m.previews);
+    let mut text = core.text_of(&m)?;
+    let (mut mentions, mut previews) = (m.mentions, m.previews);
     let mut edited = m.edited.is_some();
     let mut pinned = core.store.pinned(&m.id)?;
     let mut open: Option<&Outgoing> = None;
@@ -556,19 +557,21 @@ fn about(core: &Core, root: Option<&str>) -> Res<Option<String>> {
         return Ok(None);
     };
     let root = core.store.message(root)?;
-    Ok(Some(root.map_or_else(String::new, |m| opening(&m))))
+    let words = root.map(|m| opening(core, &m)).transpose()?;
+    Ok(Some(words.unwrap_or_default()))
 }
 
 /// What a message begins with, or the first file it brings, on one line.
-fn opening(m: &Message) -> String {
+fn opening(core: &Core, m: &Message) -> Res<String> {
+    let text = core.text_of(m)?;
     let text = match &m.more.forward {
-        Some(_) => crate::forward::split(&m.text).1,
-        None => m.text.clone(),
+        Some(_) => crate::forward::split(&text).1,
+        None => text,
     };
-    match m.files.as_slice() {
+    Ok(match m.files.as_slice() {
         [file, ..] if text.trim().is_empty() => file_name(&file.name),
         _ => line(&text, 120),
-    }
+    })
 }
 
 fn is_saved(core: &Core, message: &str) -> Res<bool> {
@@ -831,6 +834,8 @@ fn conversation_with(core: &Core, talk: &Talk, own: &Own) -> Res<Option<Conversa
         Default::default()
     };
     let last = core.store.last(&c.id)?;
+    let last_words = last.as_ref().map(|m| core.text_of(m)).transpose()?;
+    let last_words = last_words.unwrap_or_default();
     let (bookmarks, pins) = beside(core, own, &c.id)?;
     Ok(Some(ConversationView {
         id: c.id.clone(),
@@ -853,8 +858,8 @@ fn conversation_with(core: &Core, talk: &Talk, own: &Own) -> Res<Option<Conversa
             mine: m.person == core.me,
             person: person_ref(core, &m.person),
             text: match m.files.as_slice() {
-                [file, ..] if m.text.is_empty() => file_name(&file.name),
-                _ => m.text.chars().take(200).collect(),
+                [file, ..] if last_words.is_empty() => file_name(&file.name),
+                _ => last_words.chars().take(200).collect(),
             },
             at: m.at,
         }),
@@ -1070,19 +1075,30 @@ pub fn place(core: &Core, conversation: &str, thread: Option<&str>) -> Res<Optio
     }))
 }
 
-/// What stands after each `@` of a text, in small letters. What is quoted names nobody again.
 fn names_in(text: &str) -> Vec<String> {
+    after_ats(text).iter().map(|after| word(after)).collect()
+}
+
+fn word(after: &str) -> String {
+    let word: String = after
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .collect();
+    word.trim_end_matches(['.', '-']).to_owned()
+}
+
+/// What stands after each `@` of a text, to the end of the line, in small letters. What is quoted names nobody again.
+fn after_ats(text: &str) -> Vec<String> {
     let said = text.lines().filter(|line| !line.starts_with('>'));
     let text = said.collect::<Vec<_>>().join("\n");
     let mut found = Vec::new();
     let mut before = ' ';
     for (at, c) in text.char_indices() {
         if c == '@' && !before.is_alphanumeric() {
-            let word: String = text[at + 1..]
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
-                .collect();
-            found.push(word.trim_end_matches(['.', '-']).to_lowercase());
+            let line = text[at + 1..].lines().next().unwrap_or_default();
+            // As much as a name has: a text of nothing but `@` is not read a thousand times over.
+            let line: String = line.chars().take(120).collect();
+            found.push(line.to_lowercase());
         }
         before = c;
     }
@@ -1098,11 +1114,23 @@ pub fn names_only_who_is_here(text: &str) -> bool {
         && !named.iter().any(|word| EVERYONE.contains(&word.as_str()))
 }
 
-/// The people a text names with `@name`, `@Display Name` not included, and `*` for `@channel`, `@everyone` or `@here`.
+/// The people a text names with `@name` or `@Display Name`, and `*` for `@channel`, `@everyone` or `@here`.
 pub fn mentions(core: &Core, text: &str) -> Vec<String> {
     let mut found = Vec::new();
-    for word in names_in(text) {
-        let name = match word.as_str() {
+    for after in after_ats(text) {
+        let called = |m: &&iii_chat_protocol::api::Member| {
+            let rest = after.strip_prefix(&m.display_name.to_lowercase());
+            m.display_name.contains(' ')
+                && rest.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+        };
+        let longest = core.team.iter().filter(called);
+        if let Some(member) = longest.max_by_key(|m| m.display_name.len()) {
+            if !found.contains(&member.name) {
+                found.push(member.name.clone());
+            }
+            continue;
+        }
+        let name = match word(&after).as_str() {
             "here" => Some("*".to_owned()),
             word if EVERYONE.contains(&word) => Some("*".to_owned()),
             word => core

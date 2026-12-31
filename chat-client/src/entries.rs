@@ -10,9 +10,9 @@ use std::collections::BTreeSet;
 use iii_chat_protocol::api::Stored;
 use iii_chat_protocol::conversation::{Conversation, Op};
 use iii_chat_protocol::entry::{Body, Content, Entry, Preview, Text};
-use iii_chat_protocol::{ChatError, Res, check_id};
+use iii_chat_protocol::{ChatError, MAX_TIME, Res, check_id, is_moment};
 
-use crate::core::{Core, DOUBT_REMOVED, DOUBT_UNKNOWN};
+use crate::core::{Core, DOUBT_CHANGED, DOUBT_REMOVED, DOUBT_UNKNOWN};
 use crate::store::{Edit, Message, More, Talk, Trust, Voucher};
 
 /// What came of an entry.
@@ -42,6 +42,8 @@ pub struct Touched {
     pub personal: Vec<String>,
     /// The team's emoji are others.
     pub emoji: bool,
+    /// Messages of other conversations that show it, each with its conversation.
+    pub copies: Vec<(String, String)>,
 }
 
 impl Touched {
@@ -122,6 +124,18 @@ impl Core {
         sure: bool,
         round: Round,
     ) -> Res<Option<Touched>> {
+        // The server says when it came, and nothing shows a time that no calendar has.
+        let dated;
+        let stored = if is_moment(stored.at) {
+            stored
+        } else {
+            let at = stored.at.clamp(0, MAX_TIME);
+            dated = Stored {
+                at,
+                ..stored.clone()
+            };
+            &dated
+        };
         let mut touched = match self.read_entry(stored, talk, sure, round) {
             Ok(Some(touched)) => touched,
             Ok(None) => return Ok(None),
@@ -228,7 +242,10 @@ impl Core {
             deleted: true,
             ..blank(stored, id, "")
         })?;
-        Ok(Touched::message(id))
+        Ok(Touched {
+            copies: self.store.empty_copies(id)?,
+            ..Touched::message(id)
+        })
     }
 
     /// A change of the conversation itself.
@@ -332,6 +349,15 @@ impl Core {
     ) -> Res<Touched> {
         content.check()?;
         content.fits(checked.conversation)?;
+        if let Some(doubt) = checked.doubt
+            && !shows_doubt(&content)
+        {
+            // Nobody would see that it is in doubt. It is read once the person's new key is accepted.
+            if doubt != DOUBT_CHANGED {
+                return Err(ChatError::untrusted(doubt));
+            }
+            return self.keep(checked, plain);
+        }
         let (stored, entry) = (checked.stored, checked.entry);
         let conversation = &entry.conversation;
         // What the older version could read it did, unless the message was not there.
@@ -443,6 +469,7 @@ impl Core {
             ..blank(stored, &entry.id, &entry.person)
         };
         let added = self.store.add_message(&message)?;
+        self.store.note_copy(&message)?;
         let mut touched = Touched::message(&entry.id);
         touched.messages.extend(message.thread.clone());
         if checked.round == Round::First {
@@ -455,6 +482,7 @@ impl Core {
         }
         // The older version has the message, without what is new in it.
         let changed = self.store.add_what_is_new(&message)?;
+        self.store.note_copy(&message)?;
         Ok(touched.when(changed))
     }
 
@@ -464,9 +492,13 @@ impl Core {
             return Err(ChatError::untrusted("only who wrote a message edits it"));
         }
         let touched = Touched::message(&message.id);
+        let doubted = checked
+            .doubt
+            .map_or(Ok(false), |doubt| self.store.set_doubt(&message.id, doubt))?;
         if checked.round == Round::First {
             if !message.deleted {
                 self.store.edit(message, edit)?;
+                self.store.note_copy(message)?;
             }
             return Ok(touched.news());
         }
@@ -475,13 +507,15 @@ impl Core {
             let set =
                 |previews: &[Preview]| self.store.set_previews(&message.id, previews, edit.seq);
             let changed = edit.previews.map_or(Ok(false), set)?;
-            return Ok(touched.when(changed));
+            self.store.note_copy(message)?;
+            return Ok(touched.when(changed || doubted));
         }
         let late = message.deleted || message.edited.is_some_and(|last| last > edit.at);
         if !late {
             self.store.edit(message, edit)?;
+            self.store.note_copy(message)?;
         }
-        Ok(touched.when(!late))
+        Ok(touched.when(!late || doubted))
     }
 
     fn read_delete(&self, checked: &Checked, target: &str) -> Res<Touched> {
@@ -500,7 +534,13 @@ impl Core {
             return Ok(Touched::default());
         }
         self.store.delete(&message, &entry.person)?;
-        Ok(Touched::message(target))
+        if let Some(doubt) = checked.doubt {
+            self.store.set_doubt(target, doubt)?;
+        }
+        Ok(Touched {
+            copies: self.store.empty_copies(target)?,
+            ..Touched::message(target)
+        })
     }
 
     /// Tries again what waited for a key, or for what had none.
@@ -548,6 +588,15 @@ impl Core {
             None => Some(DOUBT_UNKNOWN),
         }
     }
+}
+
+/// Whether what somebody signed with a key that is in doubt can be shown as that: a message says so, and what is done
+/// to it says it there.
+fn shows_doubt(content: &Content) -> bool {
+    matches!(
+        content,
+        Content::Text(_) | Content::Edit { .. } | Content::Unknown
+    )
 }
 
 /// Notes who brought in whoever is new, and that somebody went.

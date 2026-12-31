@@ -54,6 +54,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # Reads why a server turns a connection down, which the SDK does not tell. The version and TLS are the SDK's.
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
+emojis = "0.9"
 
 [dev-dependencies]
 tempfile = "3"

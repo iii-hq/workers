@@ -5,7 +5,9 @@ mod support;
 use std::sync::Arc;
 
 use iii_chat_client::now_ms;
-use iii_chat_client::personal::{DRAFT, LEVEL, Level, SAVED, SECTION, STAR, Saved, Section};
+use iii_chat_client::personal::{
+    DRAFT, LATER, LEVEL, Later, Level, SAVED, SECTION, STAR, Saved, Section,
+};
 use iii_chat_client::session::{Note, Remote};
 use iii_chat_client::view;
 use iii_chat_protocol::api::APPEND;
@@ -381,4 +383,59 @@ async fn it_has_bounds_and_takes_only_what_the_person_wrote() {
     bia.line.call(APPEND, entry).await.unwrap();
     ana.hear().await;
     assert_eq!(get(&ana, "prefs"), None);
+}
+
+/// 0.1 may run on a machine again for a while. It takes what comes, and forgets what it does not know: this version
+/// reads that once more, and sends nothing by itself before it did.
+#[tokio::test]
+async fn what_the_first_release_took_meanwhile_is_read_again() {
+    let hub = Hub::new();
+    let (ana, desktop, _) = two_machines(&hub).await;
+    let general = ana.general();
+    let first = ana.say(&general, "pin me").await;
+    let later = Later {
+        conversation: general.clone(),
+        text: "deleted on the desktop".into(),
+        at: now_ms() + 100,
+        ..Later::default()
+    };
+    let key = format!("{LATER}{first}");
+    ana.session.personal().put(&key, &later).unwrap();
+    send(&ana).await;
+    desktop.hear().await;
+    ana.disconnect();
+    desktop.session.personal().set(&key, None).unwrap();
+    send(&desktop).await;
+    let pin = Content::Pin {
+        target: first.clone(),
+        on: true,
+    };
+    desktop.send(&general, pin).await;
+
+    let there = rusqlite::Connection::open(desktop.folder.join("chat.db")).unwrap();
+    let here = rusqlite::Connection::open(ana.folder.join("chat.db")).unwrap();
+    let mut rows = there
+        .prepare("SELECT id, cursor FROM conversations")
+        .unwrap();
+    let cursors: Vec<(String, u64)> = rows
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for (id, cursor) in cursors {
+        let sql = "UPDATE conversations SET cursor = ?2 WHERE id = ?1";
+        here.execute(sql, rusqlite::params![id, cursor]).unwrap();
+    }
+    let ana = ana.restart(true);
+    ana.session.enter().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    ana.session.send_due().await.unwrap();
+    assert_eq!(ana.said(&general), ["ana: pin me"]);
+    ana.session.read_all_again().await.unwrap();
+    ana.session.send_due().await.unwrap();
+    assert_eq!(ana.said(&general), ["ana: pin me"]);
+    assert_eq!(ana.count("SELECT count(*) FROM pinned"), 1);
+    // Once is enough.
+    let ana = ana.restart(false);
+    assert_eq!(ana.count("SELECT count(*) FROM again"), 0);
 }

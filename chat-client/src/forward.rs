@@ -9,8 +9,9 @@ use iii_chat_protocol::conversation::Conversation;
 use iii_chat_protocol::entry::{Content, Forward, MAX_TEXT, Preview, Text};
 use iii_chat_protocol::{ChatError, Res};
 
+use crate::core::Core;
 use crate::session::Session;
-use crate::store::{Item, Message};
+use crate::store::{Item, Message, Store};
 
 /// How much of a message a quote in a field shows.
 const QUOTE_LINES: usize = 12;
@@ -42,6 +43,10 @@ pub fn compose(note: &str, words: &str) -> String {
         let parts: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).collect();
         parts.join("\n\n")
     };
+    // So that a quote at the end of the note is not taken for the words.
+    if words.is_empty() && note.lines().last().is_some_and(|l| l.starts_with('>')) {
+        return format!("{note}\n\n>");
+    }
     let whole = text(words);
     let over = whole.chars().count().saturating_sub(MAX_TEXT);
     if over == 0 {
@@ -75,6 +80,15 @@ fn words(message: &Message) -> String {
 /// A message for the field, to answer it by: its first words, or the names of its files, and the link to it.
 pub fn quoted(message: &Message, link: &str) -> String {
     let mut words = words(message);
+    // What is quoted is what this person said. The words they passed on are another's.
+    let note = message
+        .more
+        .forward
+        .as_ref()
+        .map(|_| split(&message.text).0);
+    if let Some(note) = note.filter(|note| !note.is_empty()) {
+        words = note;
+    }
     if words.trim().is_empty() {
         let names = message
             .files
@@ -88,6 +102,67 @@ pub fn quoted(message: &Message, link: &str) -> String {
         few.push('…');
     }
     format!("{}\n{link}\n\n", quote(&first(&few, QUOTE_CHARS)))
+}
+
+impl Core {
+    /// The text of a message as whoever reads it here should have it. Whoever can read what was passed on goes by it,
+    /// and not by what the one who passed it on says it was.
+    pub(crate) fn text_of(&self, message: &Message) -> Res<String> {
+        let Some(from) = &message.more.forward else {
+            return Ok(message.text.clone());
+        };
+        Ok(match self.store.message(&from.message)? {
+            Some(first) if first.deleted => split(&message.text).0,
+            Some(first) => compose(&split(&message.text).0, &first.text),
+            None => message.text.clone(),
+        })
+    }
+}
+
+impl Store {
+    /// The words and the files of a message that was deleted go from the messages here that passed it on, too. Answers
+    /// those, each with its conversation.
+    pub(crate) fn empty_copies(&self, original: &str) -> Res<Vec<(String, String)>> {
+        let copies: Vec<String> = self.rows(
+            "SELECT id FROM copies WHERE original = ?1",
+            [original],
+            |r| r.get(0),
+        )?;
+        let mut changed = Vec::new();
+        for id in copies {
+            let Some(copy) = self.message(&id)?.filter(|m| !m.deleted) else {
+                continue;
+            };
+            let note = split(&copy.text).0;
+            if note == copy.text && copy.all_files().next().is_none() {
+                continue;
+            }
+            self.run(
+                "UPDATE messages SET text = ?2, files = '[]', previews = '[]' WHERE id = ?1",
+                [&id, &note],
+            )?;
+            self.index(&id, &note, &[])?;
+            self.drop_files(&copy);
+            changed.push((copy.conversation, id));
+        }
+        Ok(changed)
+    }
+
+    /// Notes that a message, which just came or was changed, passes another on. When that was deleted, the same.
+    pub(crate) fn note_copy(&self, copy: &Message) -> Res<()> {
+        let Some(from) = &copy.more.forward else {
+            return Ok(());
+        };
+        self.run(
+            "INSERT OR IGNORE INTO copies (original, id) VALUES (?1, ?2)",
+            [&from.message, &copy.id],
+        )?;
+        let gone = self.message(&from.message)?.is_some_and(|m| m.deleted);
+        if gone {
+            self.empty_copies(&from.message)?;
+        }
+        Ok(())
+    }
 }
 
 impl Session {
@@ -199,6 +274,7 @@ mod tests {
             ("> a quote of my own", "> and one in the words\n\nafter it"),
             ("two\n\nparts", "```rust\nlet a = 1;\n\n    let b = 2;\n```"),
             ("only files", ""),
+            ("see\n> a quote of my own", ""),
         ] {
             let text = compose(note, words);
             assert_eq!(split(&text), (note.to_owned(), words.to_owned()), "{text}");

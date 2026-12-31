@@ -1,17 +1,19 @@
 //! Words that a person wants to be told of, found in what others write.
 
-/// Whether one of the words stands in the text as a word of its own, however it is written: "pay" is not in "payment",
-/// and nothing is found in code, where names are not meant for people.
+use crate::query::bare;
+
+/// Whether one of the words stands in the text as a word of its own, however it is written, accents included: "pay" is
+/// not in "payment", and nothing is found in code, where names are not meant for people.
 pub fn found(text: &str, words: &[String]) -> bool {
     let words: Vec<String> = words
         .iter()
-        .map(|w| w.trim().to_lowercase())
+        .map(|w| bare(w.trim()))
         .filter(|w| !w.is_empty())
         .collect();
     if words.is_empty() {
         return false;
     }
-    let text = without_code(text).to_lowercase();
+    let text = bare(&without_code(text));
     words.iter().any(|word| stands_in(&text, word))
 }
 
@@ -23,23 +25,33 @@ fn stands_in(text: &str, word: &str) -> bool {
     })
 }
 
-/// The text with a space where code was: from a run of backticks to the next run as long. One that is not closed is
-/// a mark like any other.
-pub(crate) fn without_code(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+/// The parts of a text, and whether each is code: from a run of backticks to the next run as long. One that is not
+/// closed is a mark like any other.
+fn parts(text: &str) -> Vec<(&str, bool)> {
+    let mut parts = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find('`') {
         let run = rest[start..].chars().take_while(|c| *c == '`').count();
         let after = &rest[start + run..];
-        out.push_str(&rest[..start]);
-        out.push(' ');
-        rest = match closing(after, run) {
-            Some(end) => &after[end + run..],
-            None => after,
-        };
+        let end = closing(after, run).map_or(0, |end| end + run);
+        parts.push((&rest[..start], false));
+        parts.push((&rest[start..start + run + end], true));
+        rest = &after[end..];
     }
-    out.push_str(rest);
-    out
+    parts.push((rest, false));
+    parts
+}
+
+/// The text with a space where code was.
+pub(crate) fn without_code(text: &str) -> String {
+    let words = |(part, code)| if code { " " } else { part };
+    parts(text).into_iter().map(words).collect()
+}
+
+/// The text with something done to all of it but code.
+pub(crate) fn outside_code(text: &str, change: impl Fn(&str) -> String) -> String {
+    let changed = |(part, code): (&str, bool)| if code { part.to_owned() } else { change(part) };
+    parts(text).into_iter().map(changed).collect()
 }
 
 fn closing(text: &str, run: usize) -> Option<usize> {
@@ -81,6 +93,8 @@ mod tests {
             assert!(!in_text(text, &["deploy"]), "{text}");
         }
         assert!(in_text("a reunião começou", &["Reunião"]));
+        assert!(in_text("a reuniao começou", &["Reunião"]));
+        assert!(in_text("MIGRAÇÃO", &["migracao"]));
         assert!(!in_text("reuniões", &["reuni"]));
         assert!(in_text(
             "the billing page broke",

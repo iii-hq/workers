@@ -42,6 +42,11 @@ pub fn page(context: &Value) -> String {
     format!("http://localhost:3113/#/worker/chat-client/chat-client?context={context}")
 }
 
+/// The same for a message, where only the chat reads it: in a field, and in the text it becomes.
+pub fn short(message: &str) -> String {
+    format!("iii://chat/{message}")
+}
+
 fn elsewhere() -> ChatError {
     ChatError::new("NOT_FOUND", "This message is not in your chat.")
 }

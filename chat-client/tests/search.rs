@@ -3,7 +3,8 @@
 mod support;
 
 use chrono::{NaiveDate, NaiveDateTime};
-use iii_chat_client::personal::{SAVED, Saved};
+use iii_chat_client::now_ms;
+use iii_chat_client::personal::{Reminder, SAVED, Saved};
 use iii_chat_client::query;
 use iii_chat_client::search::{self, FileKind, FilterView, Hits, Place, Sent, Wanted};
 use iii_chat_client::session::text;
@@ -154,6 +155,16 @@ async fn words_and_filters() {
         .unwrap();
     assert_eq!(found(&ana, "is:saved"), ["keep this"]);
     assert_eq!(found(&bia, "is:saved"), Vec::<String>::new());
+    // One to be reminded of stands in Later, too.
+    let last = |device: &Device| device.session.core().store.last(&general).unwrap();
+    let keep = last(&bia).unwrap();
+    let reminder = Reminder {
+        message: Some(keep.id.clone()),
+        at: now_ms() + 60_000,
+        ..Reminder::default()
+    };
+    bia.session.remind(reminder, None).unwrap();
+    assert_eq!(found(&bia, "is:saved"), [keep.text]);
     let pin = Content::Pin {
         target: id,
         on: true,

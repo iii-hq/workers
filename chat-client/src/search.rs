@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::Core;
-use crate::personal::{SAVED, Saved};
+use crate::personal::{REMIND, Reminder, SAVED, Saved};
 use crate::query::{self, Is, Query, bare};
 use crate::store::{MESSAGE, Message, Store, message, to_json};
 use crate::view::{self, FileView, MessageView, PersonRef};
@@ -356,7 +356,11 @@ pub fn understand(
             Is::Is if matches!(value.to_lowercase().as_str(), "saved" | "later") => {
                 let saved: BTreeMap<String, Saved> = core.store.personals_as(SAVED)?;
                 let saved = saved.into_iter().filter(|(_, saved)| !saved.done);
-                wanted.among = Some(saved.map(|(id, _)| id).collect());
+                // A message to be reminded of stands among them in Later, too, under the message's id.
+                let to_come: BTreeMap<String, Reminder> = core.store.personals_as(REMIND)?;
+                let to_come = to_come.into_iter().filter(|(_, r)| !r.done);
+                let among = saved.map(|(id, _)| id).chain(to_come.map(|(id, _)| id));
+                wanted.among = Some(among.collect());
                 ("saved".to_owned(), "that you saved".to_owned(), None)
             }
             Is::Is => {

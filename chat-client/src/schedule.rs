@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use iii_chat_protocol::conversation::direct_id;
 use iii_chat_protocol::entry::Content;
 use iii_chat_protocol::{ChatError, Res};
 use schemars::JsonSchema;
@@ -157,6 +158,7 @@ impl Session {
         at: Option<i64>,
         agent: bool,
     ) -> Res<()> {
+        self.is_held(id)?;
         let later: Option<Later> = self.core().store.personal_as(&key(id))?;
         let mut later = later.ok_or_else(missing)?;
         if let Some(text) = text {
@@ -173,7 +175,30 @@ impl Session {
 
     /// It does not go any more.
     pub fn drop_later(&self, id: &str) -> Res<()> {
+        self.is_held(id)?;
         self.personal().set(&key(id), None)
+    }
+
+    /// Whether it still waits for its time. What is on its way can not be changed here.
+    fn is_held(&self, id: &str) -> Res<()> {
+        if self.core().store.outbox()?.iter().any(|out| out.id == id) {
+            return Err(ChatError::new(
+                "BEING_SENT",
+                "This message is being sent now.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Takes one out of what is sent by itself. It is sent from the list of those that wait, which alone knows whether
+    /// it still should be, and with which words.
+    fn hold_back(&self, id: &str) -> Res<()> {
+        let left = self.core().store.outbox()?.into_iter().find(|o| o.id == id);
+        if let Some(left) = left {
+            self.core().store.sent(id)?;
+            self.note_of(&left);
+        }
+        Ok(())
     }
 
     /// Sends it now, whatever its time was.
@@ -193,6 +218,11 @@ impl Session {
         let Ok(_one) = self.later.try_lock() else {
             return Ok(());
         };
+        // What was deleted on another machine meanwhile is not known before that was read.
+        let own = direct_id([self.core().me.as_str()]);
+        if self.core().store.is_read_again(&own)? {
+            return Ok(());
+        }
         let now = self.now();
         let mut due: Vec<(String, Later)> = {
             let all = self.core().store.personals_as::<Later>(LATER)?;
@@ -217,7 +247,7 @@ impl Session {
         Ok(())
     }
 
-    /// Sends one and waits until the server has it. When it does not take it, nothing of it stays among what is sent.
+    /// Sends one and waits until the server has it. When it does not, nothing of it stays among what is sent.
     async fn send_later(self: &Arc<Self>, id: &str, later: &Later) -> Res<()> {
         let active = |name: &String| {
             let core = self.core();
@@ -243,13 +273,10 @@ impl Session {
         let Some(left) = waits.into_iter().find(|out| out.id == id) else {
             return Ok(());
         };
-        match &left.error {
-            Some(reason) => {
-                self.core().store.sent(id)?;
-                self.note_of(&left);
-                Err(ChatError::new("REFUSED", reason.clone()))
-            }
-            None => Err(sent.err().filter(passing).unwrap_or_else(offline)),
-        }
+        self.hold_back(id)?;
+        Err(match left.error {
+            Some(reason) => ChatError::new("REFUSED", reason),
+            None => sent.err().filter(passing).unwrap_or_else(offline),
+        })
     }
 }

@@ -9,6 +9,7 @@ use iii_chat_client::browse::{ChannelView, channels};
 use iii_chat_client::now_ms;
 use iii_chat_client::personal::{Level, PREFS, SECTION, Section};
 use iii_chat_client::sections::{Change, MAX_SECTIONS};
+use iii_chat_client::unreads;
 use iii_chat_client::view::{self, ConversationView};
 use iii_chat_protocol::conversation::Op;
 use iii_chat_protocol::entry::Bookmark;
@@ -427,4 +428,39 @@ async fn the_list_says_what_a_conversation_without_a_level_does() {
     let all = serde_json::json!({ "level": "all" });
     ana.session.personal().set(PREFS, Some(all)).unwrap();
     assert_eq!(usual(), Level::All);
+}
+
+#[tokio::test]
+async fn joining_twice_at_once_is_joining_once() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let id = channel(&ana, "random", "").await;
+    bia.hear().await;
+    let (one, other) = tokio::join!(bia.session.join(&id), bia.session.join(&id));
+    one.unwrap();
+    other.unwrap();
+    bia.session.join(&id).await.unwrap();
+    let joined = |m: &iii_chat_client::store::Message| m.change == Some(Op::Join);
+    assert_eq!(bia.messages(&id).iter().filter(|m| joined(m)).count(), 1);
+}
+
+#[tokio::test]
+async fn who_is_named_in_a_muted_conversation_finds_that_among_the_unread() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let general = ana.general();
+    ana.session.mute(&general, true).await.unwrap();
+    bia.say(&general, "just talk").await;
+    ana.hear().await;
+    let unread = || unreads::list(&ana.session.core(), None, 20).unwrap();
+    assert_eq!((unread().messages, unread().conversations.len()), (0, 0));
+    bia.say_in(&general, "@ana look", None, &["ana"]).await;
+    ana.hear().await;
+    let found = unread();
+    assert_eq!((found.messages, found.conversations.len()), (1, 1));
+    let one = &found.conversations[0];
+    assert_eq!((one.messages[0].text.as_str(), one.more), ("@ana look", 0));
 }

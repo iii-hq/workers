@@ -92,7 +92,8 @@ CREATE TABLE again_taken (
 INSERT INTO again (conversation) SELECT id FROM conversations WHERE cursor > 0;
 ",
     // What happened when, over all conversations, and which reminders this machine told. What happened before a machine
-    // that was in had an Activity is not new in it.
+    // that was in had an Activity is not new in it. Which messages pass another on. How far a version that knows all
+    // this read each conversation: one of 0.1 may run here again for a while ([`Store::read_what_others_took`]).
     "
 CREATE TABLE reaction_times (
   target TEXT NOT NULL, emoji TEXT NOT NULL, person TEXT NOT NULL, at INTEGER NOT NULL,
@@ -101,6 +102,8 @@ CREATE INDEX reacted ON reaction_times (at);
 CREATE INDEX message_times ON messages (at);
 CREATE INDEX message_sent ON messages (at) WHERE files <> '[]' OR instr(text, 'http');
 CREATE TABLE reminded (id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE copies (original TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (original, id)) WITHOUT ROWID;
+CREATE TABLE taken_here (conversation TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;
 INSERT INTO meta (key, value) SELECT 'activity_from', unixepoch() * 1000 FROM meta WHERE key = 'ready';
 ",
 ];
@@ -124,6 +127,8 @@ const PRIVATE: &[&str] = &[
     "unknown",
     "again",
     "again_taken",
+    "taken_here",
+    "copies",
     "outbox",
     "uploads",
     "reminded",
@@ -552,8 +557,8 @@ impl Store {
         self.run(
             "UPDATE conversations SET state = ?2, trust = ?3, cursor = ?4 WHERE id = ?1",
             params![talk.id, state, to_json(&talk.trust)?, talk.cursor],
-        )
-        .map(drop)
+        )?;
+        self.note_taken_here(&talk.id)
     }
 
     /// Notes that an entry came. False when it had come before: a signed text is good once.
@@ -685,10 +690,11 @@ impl Store {
     }
 
     /// The last thing somebody said in it.
+    /// The last message that stands in the conversation itself.
     pub fn last(&self, conversation: &str) -> Res<Option<Message>> {
         let sql = format!(
             "SELECT {MESSAGE} FROM messages WHERE conversation = ?1 AND change IS NULL AND NOT deleted
-             ORDER BY seq DESC LIMIT 1"
+               AND (thread IS NULL OR also) ORDER BY seq DESC LIMIT 1"
         );
         self.row(&sql, [conversation], message)
     }
@@ -728,7 +734,7 @@ impl Store {
         Ok(added > 0)
     }
 
-    fn index(&self, id: &str, text: &str, files: &[FileRef]) -> Res<()> {
+    pub(crate) fn index(&self, id: &str, text: &str, files: &[FileRef]) -> Res<()> {
         let mut words = text.to_owned();
         for file in files {
             words.push(' ');
@@ -787,12 +793,27 @@ impl Store {
                deleted = 1 WHERE id = ?1",
             [&target.id, person],
         )?;
-        for file in target.all_files() {
+        self.drop_files(target);
+        Ok(())
+    }
+
+    /// The files of a message leave this machine.
+    pub(crate) fn drop_files(&self, message: &Message) {
+        for file in message.all_files() {
             if let Ok(path) = self.file_path(&file.id) {
                 let _ = std::fs::remove_file(path);
             }
         }
-        Ok(())
+    }
+
+    /// Somebody whose key is not to be trusted wrote on in a message: it is theirs now. One of a machine that was taken
+    /// out stays that, whatever the person accepts.
+    pub(crate) fn set_doubt(&self, id: &str, doubt: &str) -> Res<bool> {
+        self.run(
+            "UPDATE messages SET doubt = ?2 WHERE id = ?1 AND (doubt IS NULL OR doubt = ?3) AND doubt IS NOT ?2",
+            [id, doubt, crate::core::DOUBT_CHANGED],
+        )
+        .map(|n| n > 0)
     }
 
     /// The person accepted another's new key: what was written with it is theirs.
@@ -1157,19 +1178,28 @@ impl Store {
         .map(drop)
     }
 
+    /// Takes out of it what waits for its time among the person's own things, and what waited there and was deleted.
+    pub(crate) fn hold_scheduled_back(&self) -> Res<()> {
+        self.run(
+            "DELETE FROM outbox WHERE EXISTS (SELECT 1 FROM personal WHERE key = ?1 || outbox.id)",
+            [crate::personal::LATER],
+        )
+        .map(drop)
+    }
+
     pub fn outbox(&self) -> Res<Vec<Outgoing>> {
         self.rows(
             "SELECT id, conversation, item, at, error FROM outbox ORDER BY n",
             [],
-            |r| {
-                Ok(Outgoing {
-                    id: r.get(0)?,
-                    conversation: r.get(1)?,
-                    item: json(r, 2)?,
-                    at: r.get(3)?,
-                    error: r.get(4)?,
-                })
-            },
+            outgoing,
+        )
+    }
+
+    pub fn outgoing(&self, id: &str) -> Res<Option<Outgoing>> {
+        self.row(
+            "SELECT id, conversation, item, at, error FROM outbox WHERE id = ?1",
+            [id],
+            outgoing,
         )
     }
 
@@ -1225,5 +1255,15 @@ fn talk(r: &Row<'_>) -> rusqlite::Result<Talk> {
         seen: r.get(4)?,
         muted: r.get(5)?,
         gone: r.get(6)?,
+    })
+}
+
+fn outgoing(r: &Row<'_>) -> rusqlite::Result<Outgoing> {
+    Ok(Outgoing {
+        id: r.get(0)?,
+        conversation: r.get(1)?,
+        item: json(r, 2)?,
+        at: r.get(3)?,
+        error: r.get(4)?,
     })
 }

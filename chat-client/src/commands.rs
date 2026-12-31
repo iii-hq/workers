@@ -265,6 +265,7 @@ impl Session {
             return Err(hint(SAY_WHAT));
         }
         let (words, at) = clock.find(words)?;
+        let words = unquoted(&words).to_owned();
         if words.is_empty() {
             return Err(hint(SAY_WHAT));
         }
@@ -373,18 +374,27 @@ impl Session {
     }
 }
 
-/// The first word of a status when it is a picture: an emoji as it is, or one of the team's by its name. The pages
-/// write the others as they are.
+/// Words without the quotes around them.
+fn unquoted(words: &str) -> &str {
+    let inside = |open, close| words.strip_prefix(open)?.strip_suffix(close);
+    inside('"', '"')
+        .or_else(|| inside('“', '”'))
+        .map_or(words, str::trim)
+}
+
+/// The first word of a status when it is a picture: an emoji as it is or by its name, or one of the team's by its name.
 fn emoji_of(session: &Session, word: &str) -> Res<Option<String>> {
     if let Some(name) = word.strip_prefix(':').and_then(|w| w.strip_suffix(':'))
         && !name.is_empty()
     {
         let known = session.core().store.emoji()?;
-        let known = known.iter().any(|(own, ..)| own == name);
-        return match known {
-            true => Ok(Some(word.to_owned())),
-            false => Err(hint(&format!("There is no emoji :{name}:."))),
-        };
+        if known.iter().any(|(own, ..)| own == name) {
+            return Ok(Some(word.to_owned()));
+        }
+        let emoji = crate::emoji::named(name).map(str::to_owned);
+        return emoji
+            .map(Some)
+            .ok_or_else(|| hint(&format!("There is no emoji :{name}:.")));
     }
     let picture = !word.is_empty()
         && word.chars().count() <= 12

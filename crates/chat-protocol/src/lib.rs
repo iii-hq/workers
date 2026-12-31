@@ -33,6 +33,14 @@ use sha2::{Digest, Sha256};
 /// The version of the format. A server and a client with another number do not talk.
 pub const PROTOCOL: u32 = 1;
 
+/// The last moment that programs and calendars agree on: the end of the year 9999, in milliseconds.
+pub const MAX_TIME: i64 = 253_402_300_799_999;
+
+/// Whether a time that somebody else says can be shown as one.
+pub fn is_moment(at: i64) -> bool {
+    (0..=MAX_TIME).contains(&at)
+}
+
 /// Why something was refused: a code for programs and a sentence for people.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatError {

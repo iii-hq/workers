@@ -18,6 +18,7 @@ use iii_chat_protocol::entry::{Author, Body};
 use iii_chat_protocol::keys::{DataKey, Machine, MachineKeys, MachineKind, SealKeys};
 use iii_chat_protocol::{ChatError, Res, Signed, codes};
 
+use crate::entries::Touched;
 use crate::people::Around;
 use crate::session::newer_here;
 use crate::store::{Item, Outgoing, Pin, Store};
@@ -168,6 +169,13 @@ impl Core {
         };
         if let Err(error) = core.known_people() {
             tracing::warn!(%error, "people are known again once the server answers");
+        }
+        // The worker may have stopped while it sent one.
+        if let Err(error) = core.store.hold_scheduled_back() {
+            tracing::warn!(%error, "a scheduled message may go though it was changed");
+        }
+        if let Err(error) = core.store.read_what_others_took() {
+            tracing::warn!(%error, "what an older version left out stays out");
         }
         if let Err(error) = core.read_unknown() {
             tracing::warn!(%error, "what a newer version wrote stays as it is");
@@ -346,8 +354,8 @@ impl Core {
             .collect())
     }
 
-    /// The person accepted that this one's machines are others now.
-    pub fn trust(&mut self, name: &str) -> Res<()> {
+    /// The person accepted that this one's machines are others now. Answers what is shown since then.
+    pub fn trust(&mut self, name: &str) -> Res<Vec<Touched>> {
         let person = self.people.get_mut(name).ok_or_else(|| not_in_chat(name))?;
         let last = person.chains.len();
         // When the one known before is not among them, those before the last are not hers to vouch for.
@@ -360,7 +368,8 @@ impl Core {
         person.changed = false;
         person.verified = false;
         self.store.pin(name, &person.pin(false))?;
-        self.store.clear_doubt(name, DOUBT_CHANGED)
+        self.store.clear_doubt(name, DOUBT_CHANGED)?;
+        self.read_accepted(name)
     }
 
     pub fn set_verified(&mut self, name: &str, verified: bool) -> Res<()> {

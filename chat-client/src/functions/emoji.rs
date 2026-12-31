@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::file::decode;
 use super::{DONE, Empty, add};
 use crate::chat::Chat;
-use crate::emoji;
+use crate::emoji::{self, EmojiGroup};
 use crate::view::EmojiView;
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -30,7 +30,24 @@ struct NameInput {
     name: String,
 }
 
+#[derive(Debug, Serialize, JsonSchema)]
+struct Every {
+    /// In the order of a picker.
+    groups: Vec<EmojiGroup>,
+}
+
 pub(super) fn register(chat: &Arc<Chat>) {
+    add(
+        chat,
+        "chat-client::emoji::all",
+        Some("List every emoji"),
+        "Every emoji with the names that people know it by, for a picker. In a message `:name:` becomes the emoji. Those of the team are in `chat-client::emoji::list`.",
+        async |_: Arc<Chat>, _: Empty| {
+            Ok(Every {
+                groups: emoji::every(),
+            })
+        },
+    );
     add(
         chat,
         "chat-client::emoji::list",

@@ -25,6 +25,7 @@ rules:
   # Names and state, and what people say of themselves to the whole team, such
   # as a status; never what somebody wrote in a conversation.
   - chat-client::status
+  - chat-client::emoji::all
   - chat-client::person::list
   - chat-client::person::get
   # Everything else waits for the person. Reading a conversation gives private

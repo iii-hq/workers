@@ -1,5 +1,6 @@
 //! Reads a conversation once more from its start, for what an older version
-//! left out: that of 0.1 forgot what it did not know.
+//! left out: that of 0.1 forgot what it did not know. It may have run here
+//! before this one, or for a while after it.
 //!
 //! It goes on beside the chat, a page at a time, and from where it was when
 //! the worker stopped. It follows who is in the conversation from the start
@@ -63,6 +64,7 @@ impl Store {
     }
 
     fn end_again(&self, conversation: &str) -> Res<()> {
+        self.note_taken_here(conversation)?;
         self.run("DELETE FROM again WHERE conversation = ?1", [conversation])?;
         self.run(
             "DELETE FROM again_taken WHERE conversation = ?1",
@@ -85,6 +87,26 @@ impl Store {
         self.run(
             "INSERT OR IGNORE INTO again (conversation) SELECT id FROM conversations
              WHERE cursor > 0 AND (state IS NULL OR json_extract(state, '$.newer'))",
+            [],
+        )
+        .map(drop)
+    }
+
+    /// Notes that this version read a conversation as far as it was read. One of 0.1 goes on without this note.
+    pub(crate) fn note_taken_here(&self, conversation: &str) -> Res<()> {
+        self.run(
+            "INSERT OR REPLACE INTO taken_here (conversation, seq) SELECT id, cursor FROM conversations WHERE id = ?1",
+            [conversation],
+        )
+        .map(drop)
+    }
+
+    /// Begins again with the conversations that an older version read on in, after this one did.
+    pub(crate) fn read_what_others_took(&self) -> Res<()> {
+        self.run(
+            "INSERT OR IGNORE INTO again (conversation)
+             SELECT c.id FROM conversations c LEFT JOIN taken_here t ON t.conversation = c.id
+             WHERE c.cursor > coalesce(t.seq, 0)",
             [],
         )
         .map(drop)

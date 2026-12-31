@@ -25,7 +25,7 @@ pub struct UnreadView {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Unreads {
-    /// Where something was said last first. Without the muted ones.
+    /// Where something was said last first. Of a muted one only what names the person.
     pub conversations: Vec<UnreadView>,
     /// How many conversations there are beside these.
     pub more: u32,
@@ -45,10 +45,11 @@ pub struct Mark {
 /// `only`: this conversation alone. `limit`: messages of each.
 pub fn list(core: &Core, only: Option<&str>, limit: usize) -> Res<Unreads> {
     let mut all = view::conversations(core)?;
-    all.retain(|c| c.unread > 0 && !c.muted && only.is_none_or(|id| id == c.id));
+    let calls = |c: &ConversationView| if c.muted { c.mentions } else { c.unread };
+    all.retain(|c| calls(c) > 0 && only.is_none_or(|id| id == c.id));
     all.sort_by_key(|c| std::cmp::Reverse(c.at));
     let mut answer = Unreads {
-        messages: all.iter().map(|c| c.unread).sum(),
+        messages: all.iter().map(calls).sum(),
         more: all.len().saturating_sub(CONVERSATIONS) as u32,
         ..Unreads::default()
     };
@@ -63,8 +64,10 @@ pub fn list(core: &Core, only: Option<&str>, limit: usize) -> Res<Unreads> {
             };
             after = end.seq;
             // What counts as new, and nothing between it.
-            let new =
-                |m: &crate::store::Message| m.person != core.me && m.change.is_none() && !m.deleted;
+            let new = |m: &crate::store::Message| {
+                let called = !conversation.muted || view::names_me(core, &m.mentions);
+                m.person != core.me && m.change.is_none() && !m.deleted && called
+            };
             found.extend(page.into_iter().filter(new));
         }
         found.truncate(limit);
@@ -76,10 +79,7 @@ pub fn list(core: &Core, only: Option<&str>, limit: usize) -> Res<Unreads> {
         });
     }
     for it in &mut answer.conversations {
-        it.more = it
-            .conversation
-            .unread
-            .saturating_sub(it.messages.len() as u64);
+        it.more = calls(&it.conversation).saturating_sub(it.messages.len() as u64);
     }
     Ok(answer)
 }
