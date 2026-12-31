@@ -22,7 +22,7 @@ export interface SentLine {
   title: string
   subtitle: string
   at: number
-  icon: IconName
+  icon: IconName | null
   picture: HostFile | null
   hasPicture: boolean
   hasTile: boolean
@@ -91,7 +91,7 @@ export const SentRow = (props: { row: Bound<SentLine>; find: (key: string) => Se
       }
       onPress={on(openSent)}
       onLongPress={on(menu)}
-      trailing={<Timestamp at={props.row.at} style="short" role="small" tone="faint" />}
+      trailing={<Timestamp at={props.row.at} style="short" role="codeSmall" tone="faint" />}
     />
   )
 }

@@ -30,7 +30,7 @@ const who = (name: string, display: string) => (name === me()?.name ? 'you' : fi
 const drawn = (m: Message): Line =>
   line(m.id, named(wordsOf(m)) || m.files.map((f) => f.name).join(', '), {
     subtitle: `${m.app?.name ?? m.person.display_name}${m.pinned ? ` · pinned by ${who(m.pinned.name, m.pinned.display_name)}` : ''}`,
-    who: m.app ? '' : m.person.display_name,
+    person: m.app ? null : m.person,
     icon: m.app ? 'bot' : null,
     at: m.at,
     to: { conversation: m.conversation, message: m.id },

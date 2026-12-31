@@ -39,7 +39,7 @@ import { EmojiSheet } from '../emoji-sheet'
 import { askLinks, openLink, openTo } from '../links'
 import { type Entry, menuOf, type OnMessage, takesReactions, wordsOf } from '../message-actions'
 import { named, showPerson } from '../names'
-import { cardWidth, LEAD } from '../parts'
+import { Bot, CARD, cardWidth, Face, FILE, hasHeads, isWide, Tile } from '../parts'
 import { ofMessage, useRemind } from '../remind'
 import {
   type Attached,
@@ -60,10 +60,6 @@ import { openFile, pickFile } from './files'
 /** As many as stand beside each other on a small phone, with the button for the others. */
 const FEW = QUICK.slice(0, 5)
 
-/** Where the words of a message begin: under the name, beside the picture of who wrote it. */
-const GAP = 10
-const INDENT = LEAD + GAP
-
 /** Rows in a Sheet: it brings its own sides. */
 const FLUSH: [number, number] = [0, 1]
 
@@ -74,11 +70,23 @@ export function Messages(props: {
   writable: boolean
   /** The room at each side. */
   side: number
+  /** It stands in a column beside the conversation. */
+  narrow?: boolean
+  /** Opens a thread. Without it, on a page of its own. */
+  onThread?: (message: string, at?: string) => void
   /** What stands over the field below. */
   under: string
   onEdit: (m: Message) => void
 }) {
   const list = createList<MessageRow>({ key: 'key', kind: 'kind' })
+  const face = () => (props.narrow ? 28 : isWide() ? 36 : 32)
+  /** Where the words of a message begin: under the name, beside the picture of who wrote it. */
+  const gap = () => (isWide() && !props.narrow ? 12 : 10)
+  const indent = () => face() + gap()
+  /** Over a message and under it. */
+  const over = () => (isWide() ? 9 : 8)
+  const below = () => over() - 2
+  const width = (most: number) => cardWidth(most, !!props.narrow)
   /** It begins at a message and goes on after it. The list is made anew when that changes. */
   const goesOn = props.talk.part() === 'after'
   const title = () =>
@@ -104,6 +112,7 @@ export function Messages(props: {
       whole: (id) => whole().has(id),
       team: emoji(),
       people: people(),
+      face: face(),
       found: props.talk.found(),
     }),
   )
@@ -138,10 +147,14 @@ export function Messages(props: {
     if (m && emoji && props.writable)
       void act(() => call('message::react', { message: m.id, emoji, on: !mine(m, emoji) }))
   }
+  const openThread = (m: Message, message: string, at?: string) => {
+    if (props.onThread) props.onThread(message, at)
+    else void iii.nav.push('thread', { conversation: m.conversation, message, ...(at ? { at } : {}) })
+  }
   const thread = (row: MessageRow) => {
     const m = find(row)
     // An answer that stands here, too, is of the thread it was written in.
-    if (m && !props.thread) void iii.nav.push('thread', { conversation: m.conversation, message: m.thread ?? m.id })
+    if (m && !props.thread) openThread(m, m.thread ?? m.id)
   }
   const retry = (row: MessageRow) => {
     const m = find(row)
@@ -150,7 +163,7 @@ export function Messages(props: {
   /** The thread that an answer beside it is from. */
   const from = (row: MessageRow) => {
     const m = find(row)
-    if (m?.thread) void iii.nav.push('thread', { conversation: m.conversation, message: m.thread, at: m.id })
+    if (m?.thread) openThread(m, m.thread, m.id)
   }
   const page = (row: MessageRow, at: number) => {
     const m = find(row)
@@ -174,14 +187,29 @@ export function Messages(props: {
   const menu = (row: MessageRow) => {
     const m = find(row)
     if (!m || m.happened || m.deleted) return
-    setChosen({
+    const on: OnMessage = {
       message: m,
       writable: props.writable,
       thread: props.thread,
       reply: () => thread(row),
       edit: () => props.onEdit(m),
       remind: () => remind(ofMessage(m), `${m.person.display_name}: ${named(wordsOf(m)) || (m.files[0]?.name ?? '')}`),
+    }
+    // With a mouse the menu opens at the message; on a phone it comes from below.
+    if (hasHeads()) void showMenu(on)
+    else setChosen(on)
+  }
+  const showMenu = async (on: OnMessage) => {
+    const all = [
+      ...(takesReactions(on)
+        ? [{ label: 'React…', icon: 'heart' as const, run: () => setReacting(on.message), destructive: false }]
+        : []),
+      ...menuOf(on).flat(),
+    ]
+    const which = await iii.ui.actionMenu(null, {
+      actions: all.map(({ label, icon, destructive }) => ({ label, icon, destructive })),
     })
+    await all[which]?.run()
   }
   /** What stands in the menu is read once: a message that changes meanwhile moves nothing under the finger. */
   const entries = createMemo(() => {
@@ -206,18 +234,20 @@ export function Messages(props: {
 
   const File = (p: { of: Bound<Attached>; at: number }) => (
     <Card
+      testTag={`file-${p.at}`}
       visible={p.of.on}
-      width={cardWidth()}
-      padding={[8, 12]}
+      width={width(FILE)}
+      padding={[8, 14, 8, 8]}
       onPress={(row: MessageRow) => attached(row, p.at)}
       onLongPress={menu}
     >
-      <Row gap={10} align="center">
-        <Icon name={p.of.icon} size={18} tone="muted" />
+      <Row gap={12} align="center">
+        <Tile icon={p.of.icon} size={44} />
         <Column gap={0} weight={1}>
-          <Text role="smallStrong" maxLines={1} overflow="middle" text={p.of.name} />
-          <Text role="small" tone="faint" text={p.of.size} />
+          <Text role="strong" maxLines={1} overflow="middle" text={p.of.name} />
+          <Text role="small" tone="muted" text={p.of.size} />
         </Column>
+        <Icon name="download" size={16} tone="muted" />
       </Row>
     </Card>
   )
@@ -226,6 +256,7 @@ export function Messages(props: {
       testTag={`reaction-${p.at}`}
       visible={p.of.on}
       selected={p.of.mine}
+      hue={p.of.hue}
       text={p.of.text}
       onPress={(row: MessageRow) => {
         const m = find(row)
@@ -239,26 +270,26 @@ export function Messages(props: {
     <Card
       testTag={`page-${p.at}`}
       visible={p.of.on}
-      width={cardWidth()}
-      padding={[10, 12]}
+      width={width(CARD)}
+      padding={p.of.room}
       onPress={(row: MessageRow) => page(row, p.at)}
       onLongPress={menu}
     >
-      <Row gap={12} align="start">
-        <Column gap={2} weight={1}>
-          <Text role="small" tone="faint" maxLines={1} text={p.of.site} />
-          <Text role="strong" maxLines={1} text={p.of.title} />
-          <Text role="small" tone="muted" maxLines={2} text={p.of.text} />
-        </Column>
+      <Row gap={12} align="center">
         <Image
           visible={p.of.hasPicture}
           file={p.of.picture}
-          width={56}
-          height={56}
-          radius={6}
+          width={84}
+          height={72}
+          radius={8}
           fit="cover"
           a11yLabel="Picture of the page"
         />
+        <Column gap={2} weight={1}>
+          <Text role="strong" maxLines={1} text={p.of.title} />
+          <Text role="small" tone="muted" maxLines={2} text={p.of.text} />
+          <Text visible={p.of.hasSite} role="small" tone="faint" maxLines={1} text={p.of.site} />
+        </Column>
         <IconButton
           testTag={`drop-${p.at}`}
           visible={p.of.mine}
@@ -273,28 +304,21 @@ export function Messages(props: {
   )
   /** What was passed on, as it was said there. */
   const PassedOn = (p: { of: Bound<Passed> }) => (
-    <Card
-      testTag="passed"
-      visible={p.of.on}
-      width={cardWidth()}
-      gap={6}
-      padding={[10, 12]}
-      onPress={original}
-      onLongPress={menu}
-    >
+    <Card testTag="passed" visible={p.of.on} selected gap={6} padding={[7, 11]} onPress={original} onLongPress={menu}>
       <Row gap={8} align="center">
-        <Avatar name={p.of.name} size={20} />
-        <Text role="smallStrong" maxLines={1} text={p.of.name} />
-        <Text role="small" tone="faint" weight={1} maxLines={1} text={p.of.from} />
-        <Timestamp at={p.of.at} style="dateTime" role="small" tone="faint" />
+        <Text role="smallStrong" maxLines={1} text={p.of.by} />
+        <Text visible={p.of.isBrief} role="small" tone="muted" weight={1} maxLines={1} text={p.of.brief} />
+        <Timestamp visible={p.of.isLong} at={p.of.at} style="dateTime" role="codeSmall" tone="faint" />
       </Row>
-      <Markdown
-        visible={p.of.hasText}
-        dense
-        text={p.of.text}
-        images={p.of.images}
-        onLink={itemHandler((_: MessageRow, href: string) => openLink(href))}
-      />
+      <Column visible={p.of.isLong}>
+        <Markdown
+          visible={p.of.hasText}
+          dense
+          text={p.of.text}
+          images={p.of.images}
+          onLink={itemHandler((_: MessageRow, href: string) => openLink(href))}
+        />
+      </Column>
     </Card>
   )
   /** The reactions, who answered, and how it stands with the message. */
@@ -308,11 +332,14 @@ export function Messages(props: {
         <Said of={p.row.reaction4} at={4} />
         <Said of={p.row.reaction5} at={5} />
       </Row>
-      <Row visible={p.row.hasReplies} gap={4} align="center">
-        <Avatar name={p.row.replier0} size={20} />
-        <Avatar visible={p.row.hasReplier1} name={p.row.replier1} size={20} />
-        <Button small kind="ghost" text={p.row.replies} onPress={thread} />
-        <Badge visible={p.row.hasFresh} variant="accent" text={p.row.fresh} />
+      <Row visible={p.row.hasReplies} gap={8} align="center" padding={[2, 0]}>
+        <Image src={p.row.repliers} width={p.row.repliersWidth} height={20} a11yLabel="Who answered" />
+        <Text testTag="answers" role="strong" padding={[4, 0]} text={p.row.replies} onPress={thread} />
+        <Badge visible={p.row.hasFresh} hue="teal" text={p.row.fresh} />
+        <Row gap={4}>
+          <Text role="small" tone="muted" text="Last one" />
+          <Timestamp at={p.row.lastReply} style={p.row.lastStyle} role="small" tone="muted" />
+        </Row>
       </Row>
       <Row visible={p.row.hasNote} gap={6} align="center">
         <Icon name={p.row.noteIcon} size={12} tone={p.row.noteTone} />
@@ -323,6 +350,7 @@ export function Messages(props: {
   )
   const Body = (p: { row: Bound<MessageRow> }) => (
     <Column gap={6}>
+      <PassedOn of={p.row.passed} />
       <Markdown
         testTag="words"
         visible={p.row.hasText}
@@ -331,7 +359,6 @@ export function Messages(props: {
         images={p.row.images}
         onLink={itemHandler((_: MessageRow, href: string) => openLink(href))}
       />
-      <PassedOn of={p.row.passed} />
       <Button testTag="unfold" visible={p.row.hasFold} small kind="ghost" text={p.row.fold} onPress={unfold} />
       <Image
         testTag="photo"
@@ -339,7 +366,7 @@ export function Messages(props: {
         file={p.row.picture}
         aspect={p.row.aspect}
         width={p.row.width}
-        radius={8}
+        radius={12}
         a11yLabel="Picture"
         onPress={itemHandler((row: MessageRow) => picture(row))}
       />
@@ -353,36 +380,41 @@ export function Messages(props: {
       <Under row={p.row} />
     </Column>
   )
-  const More = () => (
-    <IconButton testTag="menu" icon="ellipsis" label="More about this message" size={28} tone="faint" onPress={menu} />
+  const More = (p: { row?: Bound<MessageRow> }) => (
+    <IconButton
+      testTag="menu"
+      visible={p.row?.hasMenu ?? true}
+      icon="ellipsis"
+      label="More about this message"
+      size={24}
+      tone="faint"
+      onPress={menu}
+    />
   )
-  /** Over a message: that it is pinned, or that it stands in a thread and in the conversation. */
+  /** Over a message: that it stands in a thread and in the conversation. */
   const Over = (p: { row: Bound<MessageRow> }) => (
-    <>
-      <Row visible={p.row.hasPinned} gap={6} padding={[0, 0, 2, INDENT]} align="center">
-        <Icon name="pin" size={12} tone="faint" />
-        <Text role="small" tone="muted" weight={1} maxLines={1} text={p.row.pinned} />
-      </Row>
-      <Row visible={p.row.hasAlso} gap={6} padding={[0, 0, 2, INDENT]} align="center">
-        <Icon name="message-square" size={12} tone="faint" />
-        <Text
-          testTag="also"
-          role="small"
-          tone="muted"
-          weight={1}
-          maxLines={1}
-          text={p.row.also}
-          onPress={props.thread ? undefined : from}
-        />
-      </Row>
-    </>
+    <Row visible={p.row.hasAlso} gap={6} padding={[0, 0, 2, indent()]} align="center">
+      <Icon name="message-square" size={12} tone="faint" />
+      <Text
+        testTag="also"
+        role="small"
+        tone="muted"
+        weight={1}
+        maxLines={1}
+        text={p.row.also}
+        onPress={props.thread ? undefined : from}
+      />
+    </Row>
   )
+  /** What stands behind the name: whose it is, that it is pinned, when it was said, and what the person keeps of it. */
   const Marks = (p: { row: Bound<MessageRow> }) => (
     <>
+      <Text testTag="tag" visible={p.row.hasTag} role="small" tone="muted" maxLines={1} text={p.row.tag} />
+      <Timestamp at={p.row.at} style="time" role="codeSmall" tone="faint" />
       <Icon visible={p.row.saved} name="flag" size={14} tone="muted" />
       <Row visible={p.row.hasRemind} gap={4} align="center">
         <Icon name="timer" size={14} tone="muted" />
-        <Timestamp at={p.row.remind} style={p.row.remindStyle} role="small" tone="faint" />
+        <Timestamp at={p.row.remind} style={p.row.remindStyle} role="codeSmall" tone="faint" />
       </Row>
     </>
   )
@@ -403,7 +435,7 @@ export function Messages(props: {
         testTag={props.thread ? 'replies' : 'messages'}
         weight={1}
         anchor={goesOn ? null : 'bottom'}
-        contentPadding={[8, props.side]}
+        contentPadding={[14, props.side]}
         source={list}
         onStartReached={() => void props.talk.older()}
         onEndReached={props.talk.ended}
@@ -423,28 +455,33 @@ export function Messages(props: {
         }
         templates={[
           (row) => (
-            <Column padding={[12, 0, 2, 0]}>
+            <Column padding={[over(), 0, below(), 0]}>
               <Over row={row} />
-              <Row gap={GAP} align="start">
-                <Avatar testTag="face" visible={row.isPerson} name={row.name} size={LEAD} onPress={author} />
-                <Box visible={row.isApp} width={LEAD} height={LEAD} contentAlign="center">
-                  <Text size={24} text={row.app} />
+              <Row gap={gap()} align="start">
+                <Avatar
+                  testTag="face"
+                  visible={row.isPerson}
+                  name={row.name}
+                  image={row.face}
+                  size={face()}
+                  onPress={author}
+                />
+                <Box visible={row.isBot} width={face()} height={face()} contentAlign="center">
+                  <Bot onPress={author} />
                 </Box>
                 <Column gap={2} weight={1}>
                   <Row gap={8} align="center">
-                    <Text
-                      testTag="author"
-                      role="strong"
-                      text={row.name}
-                      maxLines={1}
-                      onPress={author}
-                      onLongPress={menu}
-                    />
-                    <Text visible={row.hasStatus} text={row.status} />
-                    <Badge visible={row.agent} icon="bot" text="agent" />
-                    <Badge visible={row.isApp} text="app" />
-                    <Text visible={row.isApp} role="small" tone="faint" maxLines={1} text={row.forWho} />
-                    <Timestamp at={row.at} style="time" role="small" tone="faint" />
+                    <Row gap={4} align="center">
+                      <Text
+                        testTag="author"
+                        role="strong"
+                        text={row.name}
+                        maxLines={1}
+                        onPress={author}
+                        onLongPress={menu}
+                      />
+                      <Text visible={row.hasStatus} text={row.status} />
+                    </Row>
                     <Marks row={row} />
                     <Spacer weight={1} />
                     <More />
@@ -455,32 +492,23 @@ export function Messages(props: {
             </Column>
           ),
           (row) => (
-            <Row gap={GAP} padding={[0, 0, 0, INDENT]} align="start">
-              <Column weight={1} padding={[4, 0]}>
+            <Row gap={gap()} padding={[0, 0, 0, indent()]} align="start">
+              <Column weight={1} padding={[2, 0, below(), 0]}>
                 <Body row={row} />
               </Column>
               <More />
             </Row>
           ),
           (row) => (
-            <Column gap={4} padding={[10, 0, 4, 0]}>
+            <Column gap={4} padding={[over(), 0, below(), 0]}>
               <Over row={row} />
-              <Row gap={8} padding={[0, 0, 0, INDENT]} align="center">
+              <Row gap={8} padding={[0, 0, 0, indent()]} align="center">
                 <Text visible={row.isEvent} role="small" tone="muted" text={row.name} />
                 <Markdown visible={row.me} weight={1} text={row.text} images={row.images} />
-                <Timestamp at={row.at} style="time" role="small" tone="faint" />
                 <Marks row={row} />
-                <IconButton
-                  testTag="menu"
-                  visible={row.hasMenu}
-                  icon="ellipsis"
-                  label="More about this message"
-                  size={28}
-                  tone="faint"
-                  onPress={menu}
-                />
+                <More row={row} />
               </Row>
-              <Column gap={6} padding={[0, 0, 0, INDENT]}>
+              <Column gap={6} padding={[0, 0, 0, indent()]}>
                 <Under row={row} />
               </Column>
             </Column>
@@ -488,7 +516,7 @@ export function Messages(props: {
           (row) => (
             <Column>
               <Spacer size={1} />
-              <Row visible={row.hasLine} padding={[14, 0, 2, 0]} justify="center">
+              <Row visible={row.hasLine} padding={[10, 0, 8, 0]} justify="center">
                 <Text role="smallStrong" tone={row.lineTone} text={row.line} />
               </Row>
             </Column>
@@ -513,17 +541,19 @@ export function Messages(props: {
         onPick={(one) => react(reacting(), one)}
         onDismiss={() => setReacting(null)}
       />
-      <Sheet testTag="menu-sheet" open={chosen() !== null} title="Message" onDismiss={() => setChosen(null)}>
+      <Sheet testTag="menu-sheet" open={chosen() !== null} onDismiss={() => setChosen(null)}>
         <Column>
           <Show when={toReact()}>
             {(m) => (
-              <Row gap={6} padding={[0, 0, 8, 0]} align="center">
+              <Row gap={6} padding={[0, 0, 8, 0]}>
                 <For each={FEW}>
                   {(emoji) => (
-                    <Chip
+                    <Button
                       testTag={`quick-${emoji}`}
+                      weight={1}
+                      height={48}
+                      kind={mine(m(), emoji) ? 'primary' : 'soft'}
                       text={emoji}
-                      selected={mine(m(), emoji)}
                       onPress={() => {
                         react(m(), emoji)
                         setChosen(null)
@@ -531,12 +561,11 @@ export function Messages(props: {
                     />
                   )}
                 </For>
-                <Spacer weight={1} />
                 <IconButton
                   testTag="more-reactions"
                   icon="heart"
                   label="More reactions"
-                  size={40}
+                  size={48}
                   onPress={() => {
                     setReacting(m())
                     setChosen(null)
@@ -574,7 +603,7 @@ export function Messages(props: {
                 testTag="giver"
                 padding={FLUSH}
                 title={p.name === me()?.name ? 'You' : p.display_name}
-                leading={<Avatar name={p.display_name} size={28} />}
+                leading={<Face of={p} size={28} />}
               />
             )}
           </For>

@@ -30,6 +30,9 @@ describe('me', () => {
       'Show me as away',
       'Preferences',
       'Your machines',
+      'Unread only',
+      'Recent first',
+      'By name',
     ])
     expect(did('prefs::set')).toEqual([{ away: true }])
     await say({
@@ -50,8 +53,8 @@ describe('me', () => {
     const { host } = await open(w, ui)
     await host.press('me')
     await host.tick(20)
-    expect(offered[0].labels).toEqual(['Pause notifications…', 'Preferences', 'Your machines'])
-    expect(host.prop('me', 'status')).toBeFalsy()
+    expect(offered[0].labels.slice(0, 3)).toEqual(['Pause notifications…', 'Preferences', 'Your machines'])
+    expect(offered[0].subtitle).toBeUndefined()
   })
 
   test('a pause begins with one press, and ends with one', async () => {
@@ -215,12 +218,13 @@ describe('people', () => {
     const w = world()
     const { host, say } = await open(w)
     const [listed, peopled] = [w.listed, w.peopled]
-    expect(host.prop('me', 'status')).toBeFalsy()
+    const here = () => (host.items('conversations').at(-1) as { active: unknown }).active !== null
+    expect(here()).toBe(false)
     await say({
       type: 'people',
-      people: [{ ...w.people[0], active_now: true }, person({ name: 'caio', display_name: 'Caio' })],
+      people: [{ ...w.people[1], active_now: true }, person({ name: 'caio', display_name: 'Caio' })],
     })
-    expect(host.prop('me', 'status')).toBe('ok')
+    expect(here()).toBe(true)
     expect([w.listed, w.peopled]).toEqual([listed, peopled])
   })
 

@@ -174,7 +174,7 @@ export function BrowsePage() {
               onPress={(item: Line) => (item.key === OLD ? setOld(!old()) : go(item.key))}
               trailing={
                 <Row gap={8} align="center">
-                  <Timestamp visible={row.hasAt} at={row.at} style="short" role="small" tone="faint" />
+                  <Timestamp visible={row.hasAt} at={row.at} style="short" role="codeSmall" tone="faint" />
                   <Button
                     visible={row.joins}
                     loading={row.joining}

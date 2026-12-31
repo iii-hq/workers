@@ -386,7 +386,7 @@ describe('drafts and sent', () => {
     w.drafts = [draft('**one**')]
     w.scheduled = [later('s', 'two')]
     await say({ type: 'personal', keys: [] })
-    expect(host.prop('view-drafts', 'text')).toBe('Drafts & sent 2')
+    expect(host.prop('view-drafts', 'a11yLabel')).toBe('Drafts and sent, 2 begun')
     await press(host, 'view-drafts')
     expect(host.prop('tabs', 'options')).toEqual(['Drafts 1', 'Scheduled 1', 'Sent'])
     expect(seen(host)).toEqual(['one | #general'])

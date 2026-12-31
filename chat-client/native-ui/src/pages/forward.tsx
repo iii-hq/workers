@@ -1,6 +1,5 @@
 /** The page to pass a message on: to whom, and what to say about it. */
 import {
-  Avatar,
   Button,
   Card,
   Column,
@@ -25,7 +24,7 @@ import type { Forwarded, Message } from '../api'
 import { act, call } from '../api'
 import { openConversation } from '../links'
 import { named } from '../names'
-import { LEAD, Section, Tile } from '../parts'
+import { Face, glyphOf, Section, Tile } from '../parts'
 import { fromOf } from '../rows'
 import { conversation, conversations, online, people } from '../state'
 import { newId } from '../uuid'
@@ -108,9 +107,9 @@ export function ForwardPage() {
   const where = () => {
     if (m?.forward) return fromOf(m.forward)
     const c = from()
-    if (!c) return 'from a private conversation'
+    if (!c) return 'in a private conversation'
     if (c.kind === 'direct') return 'in a direct message'
-    return c.kind === 'open' ? `from #${c.title}` : `from #${c.title}, private`
+    return c.kind === 'open' ? `in #${c.title}` : `in #${c.title}, private`
   }
   const words = () => {
     if (!m) return ''
@@ -148,7 +147,7 @@ export function ForwardPage() {
           <Column gap={12} padding={[12, 12, 0, 12]}>
             <Card gap={6} padding={[10, 12]}>
               <Row gap={8} align="center">
-                <Avatar name={(m?.forward?.person ?? m?.person)?.display_name ?? ''} size={20} />
+                <Show when={m?.forward?.person ?? m?.person}>{(by) => <Face of={by()} size={20} />}</Show>
                 <Text role="smallStrong" maxLines={1}>
                   {(m?.forward?.person ?? m?.person)?.display_name ?? ''}
                 </Text>
@@ -189,13 +188,7 @@ export function ForwardPage() {
                 subtitle={under(p)}
                 selected={has(p)}
                 onPress={() => toggle(p)}
-                leading={
-                  p.person ? (
-                    <Avatar name={p.title} size={LEAD} />
-                  ) : (
-                    <Tile icon={p.kind === 'open' ? 'hash' : p.kind === 'private' ? 'lock' : 'users'} />
-                  )
-                }
+                leading={p.person ? <Face of={p.person} /> : <Tile icon={glyphOf(p.kind)} />}
                 trailing={<Icon visible={has(p)} name="check" size={18} />}
               />
             )}

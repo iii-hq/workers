@@ -47,6 +47,8 @@ import { commandsOf, drafts, emoji, scheduled, textIn, write } from '../writing'
 
 /** The buttons under the words: five and the one that sends fit a small phone, each wide enough for a thumb. */
 const TOOL = 42
+/** What stands in a box of its own: what adds to a message, and what sends it. */
+const BOX = 40
 
 /** A message has up to so many letters; the worker refuses more. */
 const MAX_TEXT = 12_000
@@ -65,7 +67,7 @@ export function Composer(props: {
   /** Told when something comes or goes over the field, or the field grows. */
   onUnder: (what: string) => void
   onSent: (message: string) => void
-  /** Given what sends it, for the page's own keys. */
+  /** Given what sends it, for the page's own keys, and again as it is written in: two may be on one page. */
   onReady: (send: () => void) => void
 }) {
   const key = props.thread ?? props.conversation.id
@@ -104,6 +106,7 @@ export function Composer(props: {
   const change = (value: string) => {
     setAnswer(null)
     used()
+    props.onReady(go)
     if (props.editing) {
       setEdited(value)
       return
@@ -235,6 +238,7 @@ export function Composer(props: {
     }
   }
 
+  const go = () => void send()
   let asking = false
   const send = async (asText = false) => {
     if (!ready() && !(asText && text().trim() && !busy() && left() >= 0)) return
@@ -355,7 +359,7 @@ export function Composer(props: {
     !files().some((f) => f.error) &&
     left() >= 0 &&
     isWhole()
-  props.onReady(() => void send())
+  props.onReady(go)
   return (
     <Column gap={8} padding={[8, props.side]}>
       <Paused conversation={props.conversation} />
@@ -393,8 +397,8 @@ export function Composer(props: {
         <Offer mark={word()?.mark ?? ''} choices={choices()} onChoose={choose} />
       </Show>
       <Card padding={[10, 10, 8, 10]} gap={6}>
-        <Show when={props.conversation.kind !== 'open' && !props.editing}>
-          <Tray who={me()?.display_name ?? ''} icon="lock" rule="Encrypted end to end" />
+        <Show when={props.conversation.kind !== 'open' && !props.editing && me()}>
+          {(who) => <Tray who={who()} icon="lock" rule="Encrypted end to end" />}
         </Show>
         <Show when={props.editing}>
           <Row gap={8} align="center">
@@ -416,7 +420,7 @@ export function Composer(props: {
           lines={2}
           placeholder={
             props.thread
-              ? 'Reply…'
+              ? 'Reply in the thread'
               : `Message ${props.conversation.kind === 'direct' ? '' : '#'}${props.conversation.title}`
           }
           value={text()}
@@ -443,12 +447,15 @@ export function Composer(props: {
         </Show>
         <Row align="center">
           <Show when={!props.editing}>
-            <IconButton
+            <Button
               testTag="attach"
               visible={canAttach()}
+              small
+              kind="outline"
               icon="plus"
-              label="Photos and files"
-              size={TOOL}
+              a11yLabel="Photos and files"
+              width={BOX}
+              height={BOX}
               onPress={() => void attach(key, props.conversation.id)}
             />
           </Show>
@@ -485,8 +492,8 @@ export function Composer(props: {
           <Button
             testTag={props.thread ? 'send-reply' : 'send'}
             small
-            width={44}
-            height={40}
+            width={BOX}
+            height={BOX}
             a11yLabel={props.editing ? 'Save' : 'Send'}
             icon={props.editing ? 'check' : 'arrow-up'}
             kind={ready() ? 'primary' : 'outline'}

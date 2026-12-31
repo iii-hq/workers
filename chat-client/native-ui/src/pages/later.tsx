@@ -50,7 +50,7 @@ export function LaterPage() {
         line(it.id, named(laterWords(it)), {
           subtitle: under(it),
           subtitleTone: it.due && !it.done ? 'warning' : 'faint',
-          who: it.person?.display_name ?? '',
+          person: it.person,
           icon: it.person ? null : it.gone ? 'flag' : 'timer',
           to: { conversation: it.conversation ?? '' },
         }),

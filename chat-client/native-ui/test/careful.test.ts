@@ -89,7 +89,7 @@ describe('a second press while the first is on its way does nothing', () => {
 describe('when the chat on this machine is not running', () => {
   test('it is said so, over the list and where one writes, and it goes on by itself', async () => {
     const w = world()
-    w.people[0] = person(ana, { active_now: true })
+    w.people[1] = person(bia, { active_now: true })
     let runs = true
     const { host } = await open(
       w,
@@ -100,7 +100,8 @@ describe('when the chat on this machine is not running', () => {
         'draft::set': () => (runs ? { ok: true } : away()),
       },
     )
-    expect(host.prop('me', 'status')).toBe('ok')
+    const here = () => (host.items('conversations').at(-1) as { active: unknown }).active !== null
+    expect(here()).toBe(true)
     await into(host)
     runs = false
     await type(host, 'Words that must stay')
@@ -108,13 +109,13 @@ describe('when the chat on this machine is not running', () => {
     expect(host.toasts.at(-1)?.text).toBe('The chat on this machine is not running. Your words stay here.')
     expect(host.prop('message', 'value')).toBe('Words that must stay')
     expect(host.prop('offline', 'headline')).toBe('The chat on this machine is not running.')
-    expect(host.prop('me', 'status') ?? null).toBeNull()
+    expect(here()).toBe(false)
     // What was read before is still there to read.
     expect(host.keys('messages')).toContain('a')
     runs = true
     await host.tick(5_100)
     expect(host.findAll('offline')).toHaveLength(0)
-    expect(host.prop('me', 'status')).toBe('ok')
+    expect(here()).toBe(true)
   })
 
   test('at the start it says that, and not what the engine said', async () => {
@@ -291,7 +292,7 @@ test('of a channel that somebody archives it is told where the words are', async
   w.conversations = w.conversations.map((c) => (c.id === 'secret' ? { ...c, archived: true } : c))
   await say({ type: 'lists' })
   await host.tick(20)
-  expect(host.prop('closed', 'detail')).toBe('It can be read, not written in. What you wrote is in Drafts & sent.')
+  expect(host.prop('closed', 'detail')).toBe('It can be read, not written in. What you wrote is in Drafts and sent.')
 })
 
 describe('somebody took the person out', () => {
@@ -303,7 +304,7 @@ describe('somebody took the person out', () => {
     w.conversations = w.conversations.filter((c) => c.id !== 'secret')
     await say({ type: 'lists' })
     await host.tick(20)
-    expect(host.toasts.at(-1)?.text).toBe('You are not in #secret any more. What you wrote is in Drafts & sent.')
+    expect(host.toasts.at(-1)?.text).toBe('You are not in #secret any more. What you wrote is in Drafts and sent.')
     expect(host.findAll('conversation')).toHaveLength(0)
     expect(did('draft::set')).toEqual([{ conversation: 'secret', text: 'nearly done' }])
     // The drafts were read before that: the list knows better.
