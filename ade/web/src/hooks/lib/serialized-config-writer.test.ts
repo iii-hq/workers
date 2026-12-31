@@ -213,3 +213,46 @@ describe('SerializedConfigWriter', () => {
     await expect(writer.readForQuery()).resolves.toMatchObject({ count: 0 })
   })
 })
+
+describe('SerializedConfigWriter while the store is away', () => {
+  const away = (cached: ConsoleConfigValue | undefined) => {
+    const written: ConsoleConfigValue[] = []
+    let failures = 0
+    const writer = new SerializedConfigWriter({
+      readRemote: async () => null,
+      writeRemote: async (value) => {
+        written.push(value)
+      },
+      readCached: () => cached,
+      publish: () => {},
+      onCommitError: () => {
+        failures += 1
+      },
+    })
+    return { writer, written, failures: () => failures }
+  }
+
+  it('writes nothing: the change alone would replace the whole document', async () => {
+    const { writer, written, failures } = away({ views: ['a'], port: 1 })
+    writer.enqueue((value) => ({ ...value, views: ['b'] }))
+    await writer.whenIdle()
+    expect(written).toEqual([])
+    expect(failures()).toBe(1)
+  })
+
+  it.each([[{ port: 1 }], [undefined]])(
+    'fails the read, so that the query keeps %j and tries again',
+    async (held) => {
+      await expect(away(held).writer.readForQuery()).rejects.toThrow(
+        'The store did not answer.',
+      )
+    },
+  )
+
+  it('fails a read that a change crossed, too', async () => {
+    const { writer } = away({ port: 1 })
+    const read = writer.readForQuery()
+    writer.enqueue((value) => ({ ...value, port: 2 }))
+    await expect(read).rejects.toThrow('The store did not answer.')
+  })
+})

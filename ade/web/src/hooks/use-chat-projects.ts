@@ -9,6 +9,7 @@
  * the store re-lists (after a short settle that folds a burst into one read)
  * and keeps a list only when its revision is not older than the one held.
  */
+
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
   type ChatProject,
@@ -17,6 +18,7 @@ import {
   type ProjectList,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 
 export interface ChatProjectsState {
@@ -72,7 +74,7 @@ export async function refreshChatProjects(): Promise<void> {
     state = {
       ...state,
       loaded: true,
-      error: err instanceof Error ? err.message : String(err),
+      error: errText(err),
     }
     emit()
   }

@@ -4,6 +4,7 @@
  * and the ADE polls the worker until the sign-in lands. The device code
  * stays in memory here; only the user code is shown.
  */
+import { toError } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import type { StepProgress } from './api'
 import { addWorkersWithProgress, installedWorkerNames } from './api'
@@ -97,7 +98,7 @@ export function createLoginPoller({
     try {
       result = await poll()
     } catch (error) {
-      result = error instanceof Error ? error : new Error(String(error))
+      result = toError(error)
     }
     // A restart while this poll was out started a new round; it owns the
     // count and the schedule now.

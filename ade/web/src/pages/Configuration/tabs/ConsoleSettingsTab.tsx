@@ -51,6 +51,7 @@ import {
   subscribeCompletionBellPreference,
 } from '@/lib/completion-bell'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { errText } from '@/lib/errors'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
   type NewChatMode,
@@ -514,9 +515,7 @@ export function ConsoleSettingsTab({
                       void chatSettings
                         .setAgentWrites(checked === true)
                         .catch((err: unknown) =>
-                          setDescriptionsError(
-                            `Not saved: ${err instanceof Error ? err.message : String(err)}`,
-                          ),
+                          setDescriptionsError(`Not saved: ${errText(err)}`),
                         )
                     }}
                   />

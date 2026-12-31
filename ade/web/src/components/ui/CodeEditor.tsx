@@ -1,6 +1,7 @@
 import type * as monacoNs from 'monaco-editor'
 import * as React from 'react'
 import { createPortal } from 'react-dom'
+import { errText } from '@/lib/errors'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
@@ -882,7 +883,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
               current && {
                 ...current,
                 phase: 'prompt',
-                error: err instanceof Error ? err.message : String(err),
+                error: errText(err),
               },
           )
           requestAnimationFrame(() => quickEditInputRef.current?.focus())

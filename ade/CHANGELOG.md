@@ -242,6 +242,9 @@
   host name (a reverse proxy, a MagicDNS or `.local` name, an `/etc/hosts` alias) answers `403`
   until that page's origin, such as `https://console.example`, is in `allowed_origins`. That
   includes a `tailscale::share` link: list its `https://<node>.ts.net` origin.
+- **A call that fails says why.** Creating a session, compacting and other places could show
+  "[object Object]" for a failure. All of them use one helper now, which gives a plain sentence even
+  when the failure has no reason.
 - **Search finds a chat however old it is.** The palette asked session-manager, which reads every
   conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
   loaded: "No results" for a chat that is there. An older chat now shows with its matched line and

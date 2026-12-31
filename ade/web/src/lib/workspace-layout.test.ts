@@ -53,6 +53,12 @@ describe('workspace layout transport', () => {
     call.mockResolvedValueOnce({ value: {}, path: '' })
     expect(await fetchWorkspaceLayout()).toEqual({})
 
+    // The SDK rejects with a plain object, not with an Error.
+    call.mockRejectedValueOnce({
+      code: 'function_not_found',
+      message: 'no such function',
+    })
+    expect(await fetchWorkspaceLayout()).toBeNull()
     call.mockRejectedValue(new Error('function_not_found'))
     expect(await fetchWorkspaceLayout()).toBeNull()
     await expect(setWorkspaceLayout({}, {})).rejects.toThrow(

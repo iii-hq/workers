@@ -51,6 +51,7 @@ import {
   OPEN,
   rehypeChipMarks,
 } from '@/lib/attachments/chip-marks'
+import { errText } from '@/lib/errors'
 import {
   type FileMentionRef,
   parseFileMentionInner,
@@ -279,9 +280,7 @@ function FileReferenceButton({
             if (reference) await openFile?.(reference)
           } catch (cause) {
             setError(
-              cause instanceof Error
-                ? cause.message
-                : 'Could not open this file. Try again.',
+              cause ? errText(cause) : 'Could not open this file. Try again.',
             )
           }
         }}
@@ -337,8 +336,8 @@ function StorageLinkButton({
           setError(null)
           openStorageLink(link).catch((cause: unknown) => {
             setError(
-              cause instanceof Error
-                ? cause.message
+              cause
+                ? errText(cause)
                 : 'Could not open this storage link. Try again.',
             )
           })

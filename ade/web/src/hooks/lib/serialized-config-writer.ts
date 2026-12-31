@@ -10,6 +10,8 @@ export type ConfigTransform = (value: SerializedValue) => SerializedValue
  *  writer got there first. */
 const MAX_WRITE_ATTEMPTS = 3
 
+const STORE_AWAY = 'The store did not answer.'
+
 interface PendingConfigWrite {
   revision: number
   transform: ConfigTransform
@@ -75,6 +77,9 @@ export class SerializedConfigWriter {
     const issuedAtStart = this.issuedRevision
     const settledAtStart = this.settledRevision
     const remote = await this.options.readRemote()
+    // The store is away, as while its worker restarts. A failed read, not an
+    // empty one: the query keeps what it holds and tries again.
+    if (remote === null) throw new Error(STORE_AWAY)
     const crossedLocalWrite =
       issuedAtStart !== this.issuedRevision ||
       settledAtStart !== this.settledRevision
@@ -120,7 +125,10 @@ export class SerializedConfigWriter {
 
   private async write(transform: ConfigTransform): Promise<SerializedValue> {
     for (let attempt = 1; ; attempt++) {
-      const current = (await this.options.readRemote()) ?? {}
+      const current = await this.options.readRemote()
+      // The change replaces the whole document, so without the rest of it
+      // the write would drop everything else.
+      if (current === null) throw new Error(STORE_AWAY)
       const committed = transform(current)
       try {
         await this.options.writeRemote(committed, current)

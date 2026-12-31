@@ -16,6 +16,8 @@
  * than not attaching them at all.
  */
 
+import { errText } from '@/lib/errors'
+
 export interface ParsedSetError {
   message: string
   /** JSON Pointer of the offending field, when extractable. */
@@ -62,9 +64,9 @@ export function parseSetError(err: unknown): ParsedSetError {
     if (typeof o.code === 'string') code = o.code
     if (typeof o.message === 'string') raw = o.message
     else if (typeof o.error === 'string') raw = o.error
-    else raw = String(err)
+    else raw = errText(err)
   } else {
-    raw = String(err)
+    raw = errText(err)
   }
 
   // Strip noise the engine prepends to every validation error.

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { configurationFormFamily } from '@/lib/configuration-family'
+import { errText } from '@/lib/errors'
 import {
   isExtConfigFormPending,
   useExtConfigForm,
@@ -252,7 +253,9 @@ export function WorkerEditor({
           <EditorError
             embedded={embedded}
             message={
-              (valueQuery.error as Error)?.message ?? 'failed to load value'
+              valueQuery.error
+                ? errText(valueQuery.error)
+                : 'failed to load value'
             }
           />
         ) : null}

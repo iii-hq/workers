@@ -14,6 +14,7 @@
 
 import type { LucideIcon } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
+import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 
 export type PaletteKind =
@@ -157,7 +158,7 @@ function str(value: unknown, fallback = ''): string {
 }
 
 function reasonText(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason)
+  return errText(reason)
 }
 
 function num(value: unknown): number {

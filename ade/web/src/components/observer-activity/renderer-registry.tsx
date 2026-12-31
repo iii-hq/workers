@@ -9,6 +9,7 @@
  */
 
 import { useMemo } from 'react'
+import { toError } from '@/lib/errors'
 import { ExtErrorChip, ScopedExtension } from '@/lib/ui-loader'
 import {
   type RegisteredObserverActivityRenderer,
@@ -48,12 +49,7 @@ function fenceInjected(
         node = render(activity)
       } catch (error) {
         console.error(`[iii-ui] observer renderer ${renderer.id} threw`, error)
-        return (
-          <ExtErrorChip
-            path={path}
-            error={error instanceof Error ? error : new Error(String(error))}
-          />
-        )
+        return <ExtErrorChip path={path} error={toError(error)} />
       }
       if (node == null) return null
       return (

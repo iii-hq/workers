@@ -1,4 +1,5 @@
 import { isMap, parseDocument } from 'yaml'
+import { errText } from '@/lib/errors'
 import type { ContainerEntry } from './compose-api'
 import type { SettingsDraft } from './model'
 
@@ -74,7 +75,7 @@ export function validateSettingsDraft(
       // Parsing alone does not resolve aliases or validate their merge targets.
       document.toJS()
     } catch (cause) {
-      config = `Fix YAML: ${cause instanceof Error ? cause.message : String(cause)}`
+      config = `Fix YAML: ${errText(cause)}`
     }
   }
   return {

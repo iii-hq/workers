@@ -26,6 +26,7 @@ import {
 } from '@/lib/attachments/attachment-cache'
 import { useSmallPicture } from '@/lib/attachments/small-picture'
 import { base64ToBlob } from '@/lib/attachments/store'
+import { errText } from '@/lib/errors'
 import { slashCommandLabel } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
@@ -360,7 +361,7 @@ function DownloadButton({
       await downloadStoredAttachment(sessionId, attachmentId, name)
       setState({ phase: 'idle' })
     } catch (err) {
-      fail(err instanceof Error ? err.message : String(err))
+      fail(errText(err))
     }
   }
 

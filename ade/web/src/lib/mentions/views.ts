@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { errText } from '@/lib/errors'
 import { getLiveMentionView, subscribeLiveMentionViews } from './live-views'
 import {
   findMentionProvider,
@@ -169,7 +170,7 @@ export async function requestMentionView(
   } catch (error) {
     settle({
       status: 'error',
-      message: error instanceof Error ? error.message : String(error),
+      message: errText(error),
     })
   }
 }

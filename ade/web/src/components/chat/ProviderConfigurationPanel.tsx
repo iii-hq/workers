@@ -6,6 +6,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { CLAUDE_CODE_PROVIDER } from '@/lib/backend/claude-accounts'
 import { resolveConfigurationFamily } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { errText } from '@/lib/errors'
 import { fetchProviderList, type ProviderListEntry } from '@/lib/models-catalog'
 import { checkProviderKey, type ProviderKeyCheck } from '@/lib/onboarding/api'
 import { useExtProviderConfigForm } from '@/lib/ui-slots'
@@ -190,9 +191,7 @@ function providerSchemaOf(
 }
 
 function errorText(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message) return error.message
-  if (typeof error === 'string' && error) return error
-  return fallback
+  return error ? errText(error) : fallback
 }
 
 function retryButton(onRetry: () => void) {

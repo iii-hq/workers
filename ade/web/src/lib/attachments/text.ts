@@ -12,6 +12,7 @@
  * all. Trusting `type` alone would inline a video and refuse a Rust file.
  */
 
+import { errText } from '@/lib/errors'
 import type { Attachment } from '@/types/chat'
 import {
   type AttachmentFailure,
@@ -156,7 +157,7 @@ export async function expandTextAttachments(
         label: `${attachment.name} · ${full.length.toLocaleString('en-US')}${truncated ? '+' : ''} chars`,
       })
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err)
+      const reason = errText(err)
       blocks.push(
         failureBlock(attachment.name, reason, attachment.attachmentId),
       )

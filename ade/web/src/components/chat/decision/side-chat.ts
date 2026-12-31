@@ -9,6 +9,7 @@ import {
   sideChatQuotes,
   withSideChatQuote,
 } from '@/lib/chat-aside'
+import { errText } from '@/lib/errors'
 import type { IiiClient } from '@/lib/iii-client'
 import type { SessionMeta, TranscriptItem } from '@/lib/sessions/types'
 import type { DecisionChatRequest } from '@/types/injectable-ui'
@@ -233,7 +234,7 @@ async function create(
           })
         )?.meta ?? null
     } catch (error) {
-      if (!/session\/not_found/.test(String(error))) throw error
+      if (!/session\/not_found/.test(errText(error))) throw error
       source = null
     }
 
