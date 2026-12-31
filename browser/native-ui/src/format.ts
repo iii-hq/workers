@@ -81,8 +81,15 @@ function clean(message: string): string {
 export const short = (text: string, most: number): string =>
   text.length > most ? `${text.slice(0, most).trimEnd()}…` : text
 
-/** Of an address that goes to the Chat, which takes 32,000 characters: some hold a whole page. */
-export const MOST_URL = 1000
+/**
+ * The address of a page as the Chat has it: without its query, its fragment and
+ * a name and password in it. They can be a reset link or a sign-in's code, and
+ * nobody reads the end of an address before they send it. An agent that needs
+ * the rest reads it from the tab. A `data:` address is a whole page itself, and
+ * the Chat takes 32,000 characters: it has the first ones.
+ */
+export const addressOf = (url: string): string =>
+  short(/^data:/i.test(url) ? url : url.replace(/[?#].*$/s, '').replace(/^([^/]*:\/\/)[^/]*@/, '$1'), 1000)
 
 /** The longest run of backticks in `text`: what marks it as code has one more. */
 const ticks = (text: string): number => (text.match(/`+/g) ?? []).reduce((most, run) => Math.max(most, run.length), 0)

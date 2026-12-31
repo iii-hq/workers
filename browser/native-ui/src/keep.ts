@@ -3,7 +3,7 @@
 import { iii } from '@iii-dev/native-ui'
 import { hostOf } from './address'
 import { browser, type Conversation, type Moment, type Recording, type Step } from './api'
-import { long, MOST_URL, quoted, readable, short, stamp } from './format'
+import { addressOf, long, quoted, readable, short, stamp } from './format'
 
 /** The most of a video that one message to the iii app holds: 8 MiB of it is text, and base64 a third longer. */
 export const SHARE_MOST = 6_000_000
@@ -22,7 +22,7 @@ export function momentsOf(rec: Recording, steps: readonly Step[]): Moment[] {
 
 /** For an agent, who can't watch it: what it is, what was done in it, and how to its file. */
 export function toShow(rec: Recording, moments: readonly Moment[]): string {
-  const url = rec.url ? ` (${short(rec.url, MOST_URL)})` : ''
+  const url = rec.url ? ` (${addressOf(rec.url)})` : ''
   const lines = [
     `Look at this recording of ${rec.title ? quoted(short(rec.title, 200)) : 'a page'}${url}: ${long(rec.ms)}, ${rec.width} × ${rec.height}.`,
   ]

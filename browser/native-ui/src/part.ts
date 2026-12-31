@@ -1,7 +1,7 @@
 /** A part of a page that a person held: what to call it, where it is, and what an agent is told of it. */
 
 import type { Picked } from './api'
-import { fenced, MOST_URL, short } from './format'
+import { addressOf, fenced, short } from './format'
 
 export interface Held {
   name: string
@@ -88,7 +88,7 @@ export function unfilled(html: string): string {
 
 /** What goes to the Chat: what is held, and what the person wants of it. The page's code is told from their words. */
 export function toChange(url: string, tab: string, held: Held, wish: string): string {
-  const what = `On ${short(url, MOST_URL)} (browser tab ${tab}), “${held.name}” (${held.selector})`
+  const what = `On ${addressOf(url)} (browser tab ${tab}), “${held.name}” (${held.selector})`
   const html = short(unfilled(held.html), 600)
   return `${what}:\n\n${wish || 'Change this: '}${html && `\n\nIts HTML on the page:\n\n${fenced(html, 'html')}`}`
 }
