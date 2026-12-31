@@ -11,6 +11,7 @@ import {
   freshSessionState,
   resetFreshSessionsForTests,
 } from '@/lib/fresh-session'
+import { NOBODY_CHECKS } from '@/lib/goal'
 import {
   ALL_HARNESS_CAPABILITIES,
   BUILT_IN_HARNESS,
@@ -79,7 +80,12 @@ const chat: Conversation = {
 }
 
 function canClear(clear: boolean, stopAndHold = false) {
-  setChatCapabilitiesForTests({ harnesses: true, sideChats: true, stopAndHold })
+  setChatCapabilitiesForTests({
+    harnesses: true,
+    sideChats: true,
+    stopAndHold,
+    checkGoals: true,
+  })
   setHarnessCatalogForTests({
     default: 'iii',
     harnesses: [
@@ -984,6 +990,27 @@ describe('/goal', () => {
     await say('/goal clear')
     expect(lastNotice()).toContain('the engine is gone')
     expect(queueMessage).not.toHaveBeenCalled()
+  })
+
+  // Prevents: a goal set for one turn, because nobody can say whether it is met.
+  it('says why none can start without a check, and still pauses one', async () => {
+    const queueMessage = vi.fn<Queue>(async () => {})
+    await open({ queueMessage }, { ...working, sessionMetadata: { goal } })
+    act(() =>
+      setChatCapabilitiesForTests({ harnesses: true, checkGoals: false }),
+    )
+    engine.mockClear()
+    await say('/goal Another one')
+    expect(lastNotice()).toBe(NOBODY_CHECKS)
+    await say('/goal resume')
+    expect(lastNotice()).toBe(NOBODY_CHECKS)
+    expect(queueMessage).not.toHaveBeenCalled()
+    expect(engine).not.toHaveBeenCalledWith('harness::send', expect.anything())
+    await press('Pause the goal')
+    expect(engine).toHaveBeenCalledWith(
+      'harness::send',
+      expect.objectContaining({ message: '/goal pause' }),
+    )
   })
 
   // Prevents: a waiting goal shown, and sent anew after an edit, as a message.

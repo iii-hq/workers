@@ -116,6 +116,11 @@ export function describeGoal(
   return `${title}, ${facts.join(', ')}: ${goal.objective}${more}`
 }
 
+/** Why no goal can start or go on, on an engine without `router::goal-check`. The
+ *  harness would let it run one turn and pause it. */
+export const NOBODY_CHECKS =
+  'A goal needs a newer llm-router, which can check whether it is met.'
+
 /** The words that change a goal. Any others say what to reach. */
 export type GoalWord = 'pause' | 'resume' | 'clear'
 export function goalWord(words: string): GoalWord | null {

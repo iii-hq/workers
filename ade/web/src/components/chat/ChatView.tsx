@@ -164,7 +164,13 @@ import {
   sendInOrder,
   useFreshSession,
 } from '@/lib/fresh-session'
-import { changeGoal, describeGoal, type GoalWord, goalOf } from '@/lib/goal'
+import {
+  changeGoal,
+  describeGoal,
+  type GoalWord,
+  goalOf,
+  NOBODY_CHECKS,
+} from '@/lib/goal'
 import {
   ALL_HARNESS_CAPABILITIES,
   compactIsCommand,
@@ -2477,9 +2483,12 @@ export function ChatView({
     },
     [claudeAccounts],
   )
+  const newGoalFixed = chatCaps.checkGoals ? null : NOBODY_CHECKS
   const changeThisGoal = useCallback(
     async (word: GoalWord) => {
       try {
+        // The only word that sets the agent to work.
+        if (word === 'resume' && newGoalFixed) throw new Error(newGoalFixed)
         const now = await changeGoal(conversation.id, word)
         // The harness tells the chat of a change, and nothing when it is none.
         if (!now || now.status !== goal?.status) return
@@ -2489,7 +2498,7 @@ export function ChatView({
         onAppendMessage(conversation.id, makeSystemNotice(errText(err), 'warn'))
       }
     },
-    [conversation.id, goal, streamingIndicator, onAppendMessage],
+    [conversation.id, goal, newGoalFixed, streamingIndicator, onAppendMessage],
   )
   const retryFailedTurn = useCallback(async () => {
     await retryTurn(conversation.id, goal !== null)
@@ -3407,9 +3416,13 @@ export function ChatView({
           ? "A side chat can't have a goal. Set it in the main chat."
           : conversation.parentId
             ? 'This chat belongs to a sub-agent. Set the goal in the chat that started it.'
-            : clearHarness.capabilities.goal
-              ? null
-              : 'Needs a newer harness worker.',
+            : !clearHarness.capabilities.goal
+              ? 'Needs a newer harness worker.'
+              : // A goal that is there can still be paused and cleared.
+                goal
+                ? null
+                : newGoalFixed,
+    newGoalFixed,
     describeGoal: () => describeGoal(goal, streamingIndicator, Date.now()),
     changeGoal: changeThisGoal,
     showSideChat: (id) => {

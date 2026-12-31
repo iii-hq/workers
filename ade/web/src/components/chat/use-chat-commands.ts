@@ -66,6 +66,8 @@ interface ChatCommandsHost {
   /** Why this chat can't have a goal. Undefined: its agent has its own `/goal`,
    *  or none, and it isn't this page's to run. */
   goalFixed: string | null | undefined
+  /** Why no goal can be set, while the one there is can still be stopped. */
+  newGoalFixed: string | null
   /** The chat's goal in one sentence. */
   describeGoal: () => string
   changeGoal: (word: GoalWord) => Promise<void>
@@ -175,6 +177,11 @@ export function useChatCommands(host: ChatCommandsHost): {
     goalFixed,
   ])
 
+  const refuseWords = async (typed: Typed, why: string) => {
+    await host.giveBack(typed)
+    host.warn(why)
+    return true
+  }
   /** False when Stop came before anything was sent. */
   const carryOut = async (own: OwnCommand, typed: Typed): Promise<boolean> => {
     const lead = typed.text.length - own.rest.length
@@ -182,11 +189,7 @@ export function useChatCommands(host: ChatCommandsHost): {
       text: own.rest,
       attachments: shiftOffsets(typed.attachments, -lead),
     }
-    const refuse = async (why: string) => {
-      await host.giveBack(typed)
-      host.warn(why)
-      return true
-    }
+    const refuse = (why: string) => refuseWords(typed, why)
     if (own.entry.disabled) return refuse(own.entry.disabled)
     if (own.entry.run) {
       // The words and files beside it are no part of the command.
@@ -240,10 +243,7 @@ export function useChatCommands(host: ChatCommandsHost): {
     }
   }
   const askWorker = async (found: FoundWorkerCommand, typed: Typed) => {
-    const refuse = async (why: string) => {
-      await host.giveBack(typed)
-      host.warn(why)
-    }
+    const refuse = (why: string) => refuseWords(typed, why)
     if ('choices' in found) {
       return refuse(
         found.choices.length > 1
@@ -316,7 +316,11 @@ export function useChatCommands(host: ChatCommandsHost): {
     if (askedAbout.current !== typed.text.trim()) askedAbout.current = null
     const own = parseOwnCommand(typed.text, commands)
     if (own?.entry.yields) return unlessTheAgentHas(own, typed)
-    if (own) return setsGoal(own, typed) ? null : carryOut(own, typed)
+    if (own && setsGoal(own, typed)) {
+      const why = host.newGoalFixed
+      return why === null ? null : refuseWords(typed, why)
+    }
+    if (own) return carryOut(own, typed)
     // Null at once for all that can't be one: a message must not wait.
     return enabled && leadingCommand(typed.text) ? ofWorker(typed) : null
   }

@@ -125,7 +125,8 @@
   and what they cost, with Pause, Resume and Clear; Stop ends the goal too. It waits for your answer
   to a question or a permission, and says why when it pauses. "Try again" after a failed turn lets
   it go on. The turns it starts are marked "Goal · turn 2 of 25" in the chat, not as your messages.
-  It needs a harness worker with `capabilities.goal` and the `writing` worker; with an older harness
+  It needs a harness worker with `capabilities.goal` and an `llm-router` that can check a goal;
+  without one of them
   the menu says so. Claude Code and other agents keep their own `/goal`.
 - **Workers bring commands of their own.** A function with a `command` in its metadata is in the
   `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
