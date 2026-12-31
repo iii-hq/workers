@@ -35,19 +35,19 @@ export function CompactBeforeSendChip({
         render={
           <Button
             variant="quiet"
+            size="sm"
             data-compact-before-send={keep ? 'keep' : 'compact'}
             aria-pressed={!keep}
             aria-label={`Compact ${size} tokens of history before sending`}
             // The caret stays in the message.
             onPointerDown={(event) => event.preventDefault()}
             onClick={onToggle}
-            className="px-2 tabular-nums"
           >
             <Minimize2 aria-hidden className="size-4 text-ink-faint" />
             {narrow ? null : (
               <span data-compact-word="">{keep ? 'Keep' : 'Compact'}</span>
             )}
-            <span data-compact-size="" className="text-ink-faint">
+            <span data-compact-size="" className="text-ink-faint tabular-nums">
               {size}
             </span>
           </Button>
