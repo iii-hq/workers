@@ -1581,7 +1581,11 @@ impl Worker {
                 }
                 (Some(plan), message, entry)
             }
-            None => (None, Value::Null, None),
+            None => {
+                self.with(&session_id, forget_device);
+                self.save_state();
+                (None, Value::Null, None)
+            }
         };
         match plan {
             Some(Plan::Follow { wake, ended }) => {
@@ -4025,18 +4029,26 @@ pub(crate) fn keep_said(s: &mut Sess, payload: &Value) -> bool {
     let Some(said) = payload["said"].as_str().filter(|said| !said.is_empty()) else {
         return false;
     };
-    let kept = s.said.get_or_insert_default();
     // One that no prompt took yet is of an earlier message: the newest device
     // counts.
     if said.lines().any(|line| line.starts_with(SENT_FROM)) {
-        let others = kept.lines().filter(|line| !line.starts_with(SENT_FROM));
-        *kept = others.collect::<Vec<_>>().join("\n");
+        forget_device(s);
     }
+    let kept = s.said.get_or_insert_default();
     if !kept.is_empty() {
         kept.push('\n');
     }
     kept.push_str(said);
     true
+}
+
+/// Takes the line about a device out of what waits for the next prompt: the
+/// message it came with is refused, or a newer one names its own.
+fn forget_device(s: &mut Sess) {
+    s.said = s.said.take().and_then(|said| {
+        let others = said.lines().filter(|line| !line.starts_with(SENT_FROM));
+        Some(others.collect::<Vec<_>>().join("\n")).filter(|said| !said.is_empty())
+    });
 }
 
 /// What a turn types (or answers a card with), and whether that is the
@@ -4271,8 +4283,12 @@ mod tests {
             assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(!ends));
             if ends {
                 // Handed over only now: the harness ends it on that report.
-                let late = json!({ "session_id": "c1", "turn_id": "t1", "message": "hello", "user_entry_id": "e1" });
+                // What it said of its device is not the next message's.
+                let said = format!("Said aloud: hi\n{SENT_FROM}Mac.]");
+                let late = json!({ "session_id": "c1", "turn_id": "t1", "message": "hello", "user_entry_id": "e1", "said": said });
                 assert_eq!(w.on_turn(late).await, json!({ "accepted": false }));
+                let left = w.with("c1", |s| s.said.clone()).flatten();
+                assert_eq!(left.as_deref(), Some("Said aloud: hi"));
                 assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(false));
             }
             w.stop();
