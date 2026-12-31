@@ -790,7 +790,12 @@ export function ChatPanel({
     [showChat, visible, displayedId],
   )
   const wakeTime = useWakeTime(conversations)
-  const woken = useWokenChats(conversations, onScreen, wakeTime)
+  const woken = useWokenChats(
+    conversations,
+    onScreen,
+    wakeTime,
+    reading.readAt,
+  )
   const asleep = useMemo(
     () => asleepChats(listedConversations, wakeTime),
     [listedConversations, wakeTime],
@@ -893,12 +898,18 @@ export function ChatPanel({
     chat: archived ? null : openChat,
     view: openSettle,
   })
-  const finishedUnseen = useFinishedUnseen(conversations, onScreen, reading)
+  const finishedUnseen = useFinishedUnseen(
+    conversations,
+    onScreen,
+    reading,
+    wakeTime,
+  )
   const markUnread = useMarkUnread(reading, listedConversations)
   const seenFailures = useSeenFailures(
     conversations,
     onScreen,
     connectionState === 'connected' && !conversationsLoading,
+    reading.readAt,
   )
 
   return (

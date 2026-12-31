@@ -36,8 +36,9 @@
   you have gone elsewhere by then. Undo brings the chat back to the list; one archived on another
   device leaves this one as before.
 - **What is read is the same on every device.** A reply read on the phone is read at the desk, and
-  "Mark unread" in a chat's menu, or in the one for several, keeps a finished one for later. A chat
-  on screen counts as read only while somebody looks at the page. It is kept with the session
+  "Mark unread" in a chat's menu, or in the one for several, keeps a finished one for later. "Failed"
+  and "Woke" go quiet on every device as well, once the chat was opened on one. A chat on screen
+  counts as read for the other devices only while somebody looks at the page. It is kept with the session
   (`session::mark-read`, `session::mark-unread`); a session-manager without them: per browser, as
   before. A chat behind another tab of its pane is no longer taken for one on screen.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the

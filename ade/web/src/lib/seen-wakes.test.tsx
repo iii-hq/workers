@@ -8,13 +8,18 @@ const START = 1_000
 let root: Root
 let woken: string[]
 
-function List({ until, open, now }: Parameters<typeof render>[0]) {
+function List({ until, open, now, readAt }: Parameters<typeof render>[0]) {
   const chats = [{ id: 'a', snoozed: { at: 1, until } }, { id: 'plain' }]
-  woken = [...useWokenChats(chats, new Set(open ? ['a'] : []), now)]
+  const visible = new Set(open ? ['a'] : [])
+  woken = [...useWokenChats(chats, visible, now, () => readAt)]
   return null
 }
-const render = (props: { until?: number; open?: boolean; now: number }) =>
-  act(async () => root.render(<List {...props} />))
+const render = (props: {
+  until?: number
+  open?: boolean
+  now: number
+  readAt?: number
+}) => act(async () => root.render(<List {...props} />))
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -54,6 +59,13 @@ it('counts one that woke on the screen as seen', async () => {
   expect(woken).toEqual([])
 })
 
+it('is seen once the chat was opened on another device', async () => {
+  await render({ until: 2_000, now: 2_000, readAt: 1_999 })
+  expect(woken).toEqual(['a'])
+  await render({ until: 2_000, now: 2_000, readAt: 2_000 })
+  expect(woken).toEqual([])
+})
+
 it('makes no news of what woke before this browser kept it', async () => {
   await render({ until: 500, now: START })
   expect(woken).toEqual([])
@@ -65,7 +77,7 @@ it('says nothing of a chat without a time, and keeps nothing without snoozes', a
   expect(woken).toEqual([])
   localStorage.clear()
   const Plain = () => {
-    useWokenChats([{ id: 'plain' }], new Set(), 1)
+    useWokenChats([{ id: 'plain' }], new Set(), 1, () => undefined)
     return null
   }
   await act(async () => root.render(<Plain />))

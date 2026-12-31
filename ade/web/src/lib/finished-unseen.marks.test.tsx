@@ -13,22 +13,25 @@ const chat = (over: Partial<ReadableChat> = {}): ReadableChat => ({
   updatedAt: 100,
   ...over,
 })
+const NOW = 1_000
 const at = (...ids: string[]): ReadonlySet<string> => new Set(ids)
 
 let root: Root
 let unseen: ReadonlySet<string>
 let marks: Record<string, number | undefined>
 let available: boolean
+let now: number
 const read = vi.fn<ChatReading['read']>(async () => ({}))
 
 function Panel(props: { chats: ReadableChat[]; visible: ReadonlySet<string> }) {
-  unseen = useFinishedUnseen(props.chats, props.visible, {
+  const reading: ChatReading = {
     available,
     asking: !available,
     readAt: (id) => marks[id],
     read,
     unread: async () => ({}),
-  })
+  }
+  unseen = useFinishedUnseen(props.chats, props.visible, reading, now)
   return null
 }
 const show = (visible: ReadonlySet<string>, ...chats: ReadableChat[]) =>
@@ -43,6 +46,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   marks = {}
   available = true
+  now = NOW
   read.mockClear()
   root = createRoot(document.createElement('div'))
 })
@@ -108,6 +112,48 @@ it('leaves the open chat unread until it is opened again', async () => {
   await show(at(), chat())
   await show(at('a'), chat())
   expect(read.mock.calls).toEqual([['a', 100]])
+})
+
+// Prevents: "Failed" and "Woke" staying on the other devices.
+it('reads a failure and a wake with it, the newest of them once', async () => {
+  const woke = { at: 1, until: 300 }
+  await show(at('a'), chat({ status: 'error', statusChangedAt: 200 }))
+  await show(at('a'), chat({ statusChangedAt: 250, snoozed: woke }))
+  // Marked unread while it is open: neither comes back by itself.
+  marks = { a: 249 }
+  await show(at('a'), chat({ statusChangedAt: 250, snoozed: woke }))
+  expect(read.mock.calls).toEqual([
+    ['a', 200],
+    ['a', 300],
+  ])
+})
+
+// Prevents: a chat marked unread turning read because it wakes while open.
+it('leaves a reply unread that was marked so before the chat woke', async () => {
+  const until = NOW + 1
+  const snoozed = { at: 1, until }
+  marks = { a: 50 }
+  await show(at('a'), chat({ snoozed }))
+  marks = { a: 99 }
+  await show(at('a'), chat({ snoozed }), chat({ id: 'other' }))
+  now = until
+  await show(at('a'), chat({ snoozed }))
+  expect(read.mock.calls).toEqual([['a', 100]])
+  expect([...unseen]).toEqual(['a'])
+  // Its next reply is read like any other.
+  await show(at('a'), chat({ snoozed, statusChangedAt: until + 1 }))
+  expect(read.mock.calls.at(-1)).toEqual(['a', until + 1])
+})
+
+it('reads nothing of a chat asleep, nor of a sub-agent or a side chat', async () => {
+  const failed = { status: 'error' } as const
+  await show(
+    at('asleep', 'agent', 'side'),
+    chat({ id: 'asleep', status: 'idle', snoozed: { at: 1, until: 1_001 } }),
+    chat({ id: 'agent', parentId: 'a', ...failed }),
+    chat({ id: 'side', sessionMetadata: { side_chat_of: 'a' }, ...failed }),
+  )
+  expect(read).not.toHaveBeenCalled()
 })
 
 // Prevents: a reply unread on every device while the person looks at it.

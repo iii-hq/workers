@@ -6,8 +6,13 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { type ChatReading, NO_READING } from '@/hooks/use-chat-reading'
-import { hasResult, isUnread, type ReadableChat } from '@/lib/read-marks'
+import type { ChatReading } from '@/hooks/use-chat-reading'
+import {
+  endedAt,
+  isUnread,
+  newsAt,
+  type ReadableChat,
+} from '@/lib/read-marks'
 import type { Conversation } from '@/types/chat'
 
 /**
@@ -102,12 +107,14 @@ const isShown = () => document.visibilityState !== 'hidden'
 
 /**
  * The chats that finished unseen. `visible` are the chats on screen (the open
- * one): while the page is looked at, what they say is read.
+ * one): while the page is looked at, what they say is read, a failure and a
+ * wake up to `now` with it.
  */
 export function useFinishedUnseen(
   conversations: readonly ReadableChat[],
   visible: ReadonlySet<string>,
-  reading: ChatReading = NO_READING,
+  reading: ChatReading,
+  now: number,
 ): ReadonlySet<string> {
   const shown = useSyncExternalStore(onVisibility, isShown, () => true)
   const inSight = shown ? visible : NONE
@@ -120,7 +127,7 @@ export function useFinishedUnseen(
     return chats.length > 0 ? new Set(chats.map((c) => c.id)) : NONE
   }, [available, conversations, readAt])
 
-  /** The result each chat in sight was read at: one marked unread since stays
+  /** The time each chat in sight was read at: one marked unread since stays
    *  unread until it is opened again. */
   const seen = useRef(new Map<string, number>())
   const [tries, setTries] = useState(0)
@@ -131,9 +138,13 @@ export function useFinishedUnseen(
     for (const id of seen.current.keys())
       if (!visible.has(id)) seen.current.delete(id)
     for (const chat of conversations) {
-      if (!inSight.has(chat.id) || !hasResult(chat)) continue
-      const since = chat.statusChangedAt ?? chat.updatedAt
-      if ((seen.current.get(chat.id) ?? 0) >= since) continue
+      if (!inSight.has(chat.id)) continue
+      const since = newsAt(chat, now)
+      if (since === undefined) continue
+      const seenAt = seen.current.get(chat.id) ?? 0
+      if (seenAt >= since) continue
+      // It woke after its reply was marked unread: the reply stays so.
+      if (seenAt >= endedAt(chat) && isUnread(chat, readAt(chat.id))) continue
       seen.current.set(chat.id, since)
       if ((readAt(chat.id) ?? 0) >= since) continue
       void read(chat.id, since).then(({ error }) => {
@@ -146,7 +157,7 @@ export function useFinishedUnseen(
         }, RETRY_MS)
       })
     }
-  }, [available, conversations, visible, inSight, readAt, read, tries])
+  }, [available, conversations, visible, inSight, readAt, read, now, tries])
 
   if (available) return unread
   return asking ? NONE : here

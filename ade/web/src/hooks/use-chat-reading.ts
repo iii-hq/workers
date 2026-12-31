@@ -94,7 +94,13 @@ export function useChatReading({
       mark(
         id,
         upTo,
-        () => markSessionRead(id, upTo),
+        async () => {
+          const meta = await markSessionRead(id, upTo)
+          // The engine takes no time that is still ahead of its own clock.
+          if ((readAtIn(meta.metadata) ?? upTo) < upTo)
+            throw new Error('the engine is not there yet')
+          return meta
+        },
         (readAt) => readAt >= upTo,
       ),
     [mark],

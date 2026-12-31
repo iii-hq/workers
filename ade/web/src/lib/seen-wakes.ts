@@ -1,12 +1,14 @@
 import { useEffect, useMemo } from 'react'
+import type { ChatReading } from '@/hooks/use-chat-reading'
 import { wokeAt } from '@/lib/chat-snooze'
 import type { Conversation } from '@/types/chat'
 import { browserListState } from './browser-list-state'
 
 /**
  * Chats that woke from a snooze by themselves and were not opened since: their
- * rows say "Woke". Per browser, as "Done" is, since it is what the reader has
- * seen here.
+ * rows say "Woke". On another device that is the session's read mark. What this
+ * browser saw is kept here as well, for an engine without marks, and since when
+ * wakes are news in it.
  */
 export const SEEN_WAKES_KEY = 'iii-chat-seen-wakes'
 
@@ -75,11 +77,13 @@ export function nextSeenWakes(
   return same ? wakes : { ...wakes, seen: Object.fromEntries(kept) }
 }
 
-/** The chats that woke at `now` or before and wait to be opened. */
+/** The chats that woke at `now` or before and wait to be opened. `readAt`: how
+ *  far the person has seen a chat, on any device. */
 export function useWokenChats(
   conversations: readonly Row[],
   visible: ReadonlySet<string>,
   now: number,
+  readAt: ChatReading['readAt'],
 ): ReadonlySet<string> {
   const wakes = seenWakes.use()
   const any = conversations.some((c) => c.snoozed !== undefined)
@@ -99,11 +103,14 @@ export function useWokenChats(
           .filter((chat) => {
             const at = wokeAt(chat, now)
             return (
-              at !== undefined && at > wakes.since && wakes.seen[chat.id] !== at
+              at !== undefined &&
+              at > wakes.since &&
+              wakes.seen[chat.id] !== at &&
+              (readAt(chat.id) ?? 0) < at
             )
           })
           .map((chat) => chat.id),
       ),
-    [conversations, now, wakes],
+    [conversations, now, wakes, readAt],
   )
 }

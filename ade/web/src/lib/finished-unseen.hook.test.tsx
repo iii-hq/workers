@@ -2,6 +2,7 @@
 import { act, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
+import { NO_READING } from '@/hooks/use-chat-reading'
 import type { Conversation } from '@/types/chat'
 import { useFinishedUnseen } from './finished-unseen'
 
@@ -16,7 +17,7 @@ function Panel({ rows }: { rows: Row[] }) {
   useEffect(() => {
     if (rows.length > 0) setCount((count) => count + 1)
   }, [rows])
-  unseen = useFinishedUnseen(rows, nothingOpen)
+  unseen = useFinishedUnseen(rows, nothingOpen, NO_READING, 0)
   return null
 }
 
