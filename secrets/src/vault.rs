@@ -79,7 +79,8 @@ pub struct SecretRecord {
     pub created_by: Option<String>,
     /// `names::mask` of the value.
     pub hint: String,
-    /// `MasterKey::fingerprint` of the value.
+    /// `MasterKey::fingerprint` of the value. Stays in this file, where
+    /// `secrets::detect` compares against it; not part of `SecretMeta`.
     pub fingerprint: String,
     /// base64 24-byte nonce. Empty when another worker keeps the value.
     pub nonce: String,
@@ -271,7 +272,6 @@ impl SecretRecord {
             description: self.description.clone(),
             consumers: self.consumers.clone(),
             hint: self.hint.clone(),
-            fingerprint: Some(self.fingerprint.clone()),
             location: None,
             created_at: self.created_at.clone(),
             updated_at: self.updated_at.clone(),
@@ -294,7 +294,6 @@ impl EnvGrant {
             description: self.description.clone(),
             consumers: self.consumers.clone(),
             hint: value.map(|v| mask(v.value.expose())).unwrap_or_default(),
-            fingerprint: None,
             location: value.map(|v| v.location.clone()),
             created_at: self.created_at.clone(),
             updated_at: self.updated_at.clone(),
