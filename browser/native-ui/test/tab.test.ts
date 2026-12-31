@@ -743,6 +743,21 @@ eachApp('the page menu', ({ grid }) => {
     expect(host.toasts.at(-1)?.text).toMatch(/^Saved to Downloads\/iii\/screenshot-example\.com-/)
   })
 
+  it.each([
+    ['cancelled', []],
+    ['failed', ['The disk is full']],
+  ])('a picture that the person gives up saving is nothing that happened, a failed one is told: %s', async (code, says) => {
+    const { host } = await opened('t1', { ui: choose('Picture', 'Save to Downloads') })
+    // The iii app asks where to; it answers with this in place of a path.
+    host.saved.push = () => {
+      void host.fail(host.requests.at(-1)?.reqId as number, code, 'The disk is full')
+      return 0
+    }
+    await menu(host, 'Picture')
+    expect(host.requests.some((r) => r.method === 'saveFile')).toBe(true)
+    expect(host.toasts.map((t) => t.text)).toEqual(says)
+  })
+
   it('clearing site data asks first (destructive), then reloads', async () => {
     let ok = false
     const { host } = await opened('t1', { ui: { ...always('Forget this site…'), confirm: () => ok } })
