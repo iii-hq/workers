@@ -425,6 +425,17 @@ impl Library {
         }
     }
 
+    /// Nobody asks any more for the ones that they began before it on that tab.
+    pub fn replaces(&self, info: &RecordingInfo, is_theirs: impl Fn(&Starter) -> bool) {
+        let mut outcomes = self.outcomes();
+        let is_it = |owed: &Owed| owed.recording_id == info.recording_id;
+        let mut is_before = outcomes.iter().any(is_it);
+        outcomes.retain(|owed| {
+            is_before &= !is_it(owed);
+            !(is_before && owed.session_id == info.session_id && is_theirs(&owed.by))
+        });
+    }
+
     /// How a tab's last recording by them came out, once. The one with the id
     /// `but` still runs.
     pub fn own_outcome(
@@ -433,23 +444,38 @@ impl Library {
         is_theirs: impl Fn(&Starter) -> bool,
         but: Option<&str>,
     ) -> Option<Outcome> {
-        let mut outcomes = self.outcomes();
-        let at = outcomes.iter().rposition(|owed| {
-            owed.session_id == session_id
-                && Some(owed.recording_id.as_str()) != but
-                && is_theirs(&owed.by)
-        })?;
-        outcomes.remove(at).map(|owed| owed.outcome)
+        self.last_outcome(session_id, is_theirs, |owed, is_theirs| {
+            is_theirs && Some(owed.recording_id.as_str()) != but
+        })
     }
 
-    /// The same of anybody's that nobody was told of: its tab closed. Who began it
-    /// can still ask.
-    pub fn untold_outcome(&self, session_id: &str) -> Option<Outcome> {
+    /// The same of theirs and of any that nobody was told of: its tab closed. Who
+    /// began that one can still ask.
+    pub fn untold_outcome(
+        &self,
+        session_id: &str,
+        is_theirs: impl Fn(&Starter) -> bool,
+    ) -> Option<Outcome> {
+        self.last_outcome(session_id, is_theirs, |owed, is_theirs| {
+            is_theirs || !owed.told
+        })
+    }
+
+    fn last_outcome(
+        &self,
+        session_id: &str,
+        is_theirs: impl Fn(&Starter) -> bool,
+        is_meant: impl Fn(&Owed, bool) -> bool,
+    ) -> Option<Outcome> {
         let mut outcomes = self.outcomes();
-        let mut last = outcomes.iter_mut().rev();
-        let owed = last.find(|owed| owed.session_id == session_id && !owed.told)?;
-        owed.told = true;
-        Some(owed.outcome.clone())
+        let at = outcomes.iter().rposition(|owed| {
+            owed.session_id == session_id && is_meant(owed, is_theirs(&owed.by))
+        })?;
+        if is_theirs(&outcomes[at].by) {
+            return outcomes.remove(at).map(|owed| owed.outcome);
+        }
+        outcomes[at].told = true;
+        Some(outcomes[at].outcome.clone())
     }
 
     /// The still of a recording: its first picture, made small.
@@ -1142,10 +1168,10 @@ fn utc_stamp(ms: i64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn recording(id: &str, ended_ms: i64, size_bytes: u64) -> RecordingInfo {
+    pub fn recording(id: &str, ended_ms: i64, size_bytes: u64) -> RecordingInfo {
         RecordingInfo {
             recording_id: id.to_string(),
             session_id: "b1".to_string(),

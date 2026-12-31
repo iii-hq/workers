@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinHandle;
 
 use crate::caller::{Caller, Conversation};
 use crate::holder::Who;
@@ -67,15 +68,22 @@ impl Sessions {
     }
 
     /// Find out the name of the conversation that began a recording, which has to
-    /// be known after the worker started again too. Nobody waits for it.
-    pub(super) fn learn_starter(self: &Arc<Self>, info: &RecordingInfo) {
-        let (sessions, info) = (self.clone(), info.clone());
+    /// be known after the worker started again too, and with it which earlier ones
+    /// are theirs. Nobody waits for it.
+    pub(super) fn learn_starter(
+        self: &Arc<Self>,
+        info: &RecordingInfo,
+        by: &Starter,
+    ) -> JoinHandle<()> {
+        let (sessions, info, by) = (self.clone(), info.clone(), by.clone());
         tokio::spawn(async move {
             let mut infos = [info];
             sessions.name_starters(&mut infos).await;
             let [info] = infos;
             sessions.recordings.began_by(&info);
-        });
+            let is_theirs = |starter: &Starter| sessions.is_same_starter(starter, &by);
+            sessions.recordings.replaces(&info, is_theirs);
+        })
     }
 
     /// The conversations of these recordings by their names of now, or by the
@@ -96,6 +104,101 @@ impl Sessions {
             if now.name.is_some() || now.id != one.id {
                 **one = now;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::watch;
+
+    use super::*;
+    use crate::config::WorkerConfig;
+    use crate::events::Emitter;
+    use crate::recorder::library::tests::recording;
+
+    /// A registry that no engine and no browser is there for, and no folder.
+    fn registry() -> Arc<Sessions> {
+        let name = format!("iii-browser-test-starter-{}", uuid::Uuid::new_v4());
+        let cfg = WorkerConfig {
+            data_dir: std::env::temp_dir().join(name).display().to_string(),
+            ..WorkerConfig::default()
+        };
+        let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"));
+        let emitter = Arc::new(Emitter::for_iii(iii.clone()));
+        Sessions::new(cfg.into_shared(), emitter, iii)
+    }
+
+    fn agent(conversation: &str) -> Starter {
+        Starter::Agent(Some(conversation.to_string()))
+    }
+
+    /// A recording of the tab `b1` that is over.
+    fn records(sessions: &Sessions, id: &str, by: &Starter) -> RecordingInfo {
+        let info = recording(id, 1_000, 1);
+        let (_, outcome) = watch::channel(Some(Ok(info.clone())));
+        sessions.recordings.follow(&info, by, outcome);
+        info
+    }
+
+    /// What each stop of that tab has, until one has nothing.
+    async fn stops(sessions: &Sessions, by: &Starter) -> Vec<String> {
+        let mut had = Vec::new();
+        while let Some(stopped) = sessions.stop_recording("b1", by).await {
+            had.push(stopped.expect("a whole video").recording_id);
+        }
+        had
+    }
+
+    // Prevents: an old film for an agent that asks for the last one, as another of
+    // its conversation began that.
+    #[tokio::test]
+    async fn a_recording_takes_the_place_of_one_that_a_sub_agent_began() {
+        for (first, second) in [("s_1_a", "s_1"), ("s_1", "s_1_a")] {
+            let sessions = registry();
+            let shown = Conversation {
+                id: "s_1".to_string(),
+                name: None,
+            };
+            sessions.names().is_seen_as("s_1_a", shown);
+            let began =
+                [("first", first), ("others", "s_2"), ("second", second)].map(|(id, by)| {
+                    let info = records(&sessions, id, &agent(by));
+                    sessions.recordings.told(id, false);
+                    (info, agent(by))
+                });
+            // The first one's name may be there late, and the second is no older one.
+            for (info, by) in &began {
+                sessions.learn_starter(info, by).await.unwrap();
+            }
+            assert_eq!(stops(&sessions, &agent("s_1")).await, ["second"]);
+            assert_eq!(stops(&sessions, &agent("s_2")).await, ["others"]);
+        }
+    }
+
+    // Prevents: a stop that gives an older recording than the one that just closed
+    // with its tab.
+    #[tokio::test]
+    async fn a_person_has_what_ended_last_and_an_agent_its_own() {
+        let (person, agent) = (Starter::Person, agent("s_1"));
+        // Who began each, and whether somebody else stopped it.
+        let (mine, closed) = ((&person, true), (&person, false));
+        let (its, its_closed) = ((&agent, true), (&agent, false));
+        for (owed, asks, had) in [
+            (vec![mine, its_closed], &person, vec!["1", "0"]),
+            (vec![closed], &person, vec!["0"]),
+            (vec![its_closed, mine], &person, vec!["1", "0"]),
+            (vec![its, closed], &person, vec!["1"]),
+            (vec![its, closed], &agent, vec!["0", "1"]),
+        ] {
+            let sessions = registry();
+            for (id, (by, is_told)) in owed.into_iter().enumerate() {
+                records(&sessions, &id.to_string(), by);
+                if is_told {
+                    sessions.recordings.told(&id.to_string(), false);
+                }
+            }
+            assert_eq!(stops(&sessions, asks).await, had);
         }
     }
 }

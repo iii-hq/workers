@@ -1082,7 +1082,7 @@ async fn two_recordings_never_share_a_path_nor_touch_other_files() {
         assert!(refused.contains(&first), "{refused}");
     }
     assert_eq!(library.list(None).len(), 1, "nothing is left of it");
-    assert!(library.untold_outcome("b2").is_none());
+    assert!(library.untold_outcome("b2", |_| false).is_none());
 
     sleep(Duration::from_millis(500)).await;
     assert_true_to(&recording.stop(true).await.expect("the first one is whole"));
@@ -1287,9 +1287,9 @@ async fn a_recording_its_tab_ended_is_told_to_the_next_stop() {
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     sleep(Duration::from_millis(500)).await;
     let info = recording.close().await.unwrap();
-    let told = library.untold_outcome("b1").expect("an outcome");
+    let told = library.untold_outcome("b1", |_| false).expect("an outcome");
     assert_eq!(*told.borrow(), Some(Ok(info.clone())));
-    assert!(library.untold_outcome("b1").is_none(), "once");
+    assert!(library.untold_outcome("b1", |_| false).is_none(), "once");
     // Whoever began it can still ask.
     let told = library.own_outcome("b1", |by| *by == Starter::Person, None);
     assert_eq!(*told.expect("theirs").borrow(), Some(Ok(info)));
@@ -1299,7 +1299,7 @@ async fn a_recording_its_tab_ended_is_told_to_the_next_stop() {
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     sleep(Duration::from_millis(300)).await;
     recording.stop(true).await.unwrap();
-    assert!(library.untold_outcome("b1").is_none());
+    assert!(library.untold_outcome("b1", |_| false).is_none());
     assert!(library.own_outcome("b1", |_| true, None).is_none());
 }
 
@@ -1317,7 +1317,10 @@ async fn a_recording_somebody_else_stopped_waits_for_who_began_it() {
     let recording = start(&library, &ffmpeg, of_agent(), &page).await;
     sleep(Duration::from_millis(300)).await;
     let first = recording.stop(false).await.unwrap();
-    assert!(library.untold_outcome("b1").is_none(), "they were told");
+    assert!(
+        library.untold_outcome("b1", |_| false).is_none(),
+        "they were told"
+    );
 
     // The person begins one of their own meanwhile.
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;

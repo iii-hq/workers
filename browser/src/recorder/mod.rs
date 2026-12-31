@@ -460,7 +460,7 @@ impl Sessions {
         let info = recording.info.clone();
         *slot = Some(recording);
         drop(slot);
-        self.learn_starter(&info);
+        self.learn_starter(&info, by);
         Ok(info)
     }
 
@@ -497,8 +497,12 @@ impl Sessions {
             let is_theirs = is_theirs(&recording.by);
             return Some(recording.stop(is_theirs).await);
         }
-        let own = self.recordings.own_outcome(session_id, is_theirs, None);
-        let outcome = own.or_else(|| self.recordings.untold_outcome(session_id))?;
+        let own = match by {
+            Starter::Agent(_) => self.recordings.own_outcome(session_id, is_theirs, None),
+            // What closed last is what they saw, whoever began it.
+            Starter::Person => None,
+        };
+        let outcome = own.or_else(|| self.recordings.untold_outcome(session_id, is_theirs))?;
         Some(came_out(outcome).await)
     }
 }
