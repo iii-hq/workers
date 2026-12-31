@@ -6,9 +6,9 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { build, type Rollup } from 'vite'
 
-// The real composer in a real browser with touch, no engine: only that says
-// whether a tap gets its click. Chromium gives it either way; run this with
-// `--browser=webkit` to see what Safari's engine does.
+// The real composer in a real browser with touch, no engine. Some browsers drop
+// a tap's click once the page has cancelled the finger's own event. Chromium
+// doesn't, so the test also looks at what the row cancels.
 const ADE = 'http://ade.test'
 const web = (path: string) =>
   fileURLToPath(new URL(`../${path}`, import.meta.url))
@@ -82,9 +82,23 @@ test('a tap on a button of the row arrives and leaves the caret, and Send sends'
   await field.tap()
   await expect(field).toBeFocused()
 
+  await page.evaluate(() => {
+    const cancelled: string[] = []
+    Object.assign(window, { cancelled })
+    for (const type of ['pointerdown', 'touchstart', 'touchend', 'mousedown'])
+      window.addEventListener(type, (event) => {
+        if (event.defaultPrevented) cancelled.push(type)
+      })
+  })
   await page.getByRole('button', { name: 'Press me' }).tap()
   await expect(page.getByTestId('presses')).toHaveText('1')
   await expect(field).toBeFocused()
+  // Prevents: the caret kept by cancelling the touch, which costs the click.
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { cancelled: string[] }).cancelled,
+    ),
+  ).toEqual(['mousedown'])
 
   await field.pressSequentially('Add a test')
   await page.getByRole('button', { name: 'send message' }).tap()
