@@ -44,6 +44,8 @@ pub struct Touched {
     pub emoji: bool,
     /// Messages of other conversations that show it, each with its conversation.
     pub copies: Vec<(String, String)>,
+    /// Where words that waited for the person to send them went with it: the conversation, and the thread.
+    pub held: Vec<(String, Option<String>)>,
 }
 
 impl Touched {
@@ -244,6 +246,7 @@ impl Core {
         })?;
         Ok(Touched {
             copies: self.store.empty_copies(id)?,
+            held: self.store.drop_answers(id)?,
             ..Touched::message(id)
         })
     }
@@ -544,6 +547,7 @@ impl Core {
         }
         Ok(Touched {
             copies: self.store.empty_copies(target)?,
+            held: self.store.drop_answers(target)?,
             ..Touched::message(target)
         })
     }

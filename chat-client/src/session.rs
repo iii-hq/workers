@@ -101,6 +101,11 @@ pub enum Note {
         name: String,
         waiting: bool,
     },
+    /// What an agent wrote for the person to send is another there.
+    Held {
+        conversation: String,
+        thread: Option<String>,
+    },
 }
 
 pub struct Session {
@@ -912,7 +917,8 @@ impl Session {
         Ok(known)
     }
 
-    pub(crate) fn tell_touched(&self, all: Vec<Touched>) {
+    pub(crate) fn tell_touched(&self, mut all: Vec<Touched>) {
+        self.say_answers_gone(&mut all);
         let mut messages: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let (mut new, mut personal) = (Vec::new(), Vec::new());
         let (mut lists, mut emoji) = (false, false);

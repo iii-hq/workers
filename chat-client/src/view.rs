@@ -739,7 +739,7 @@ fn about(core: &Core, root: Option<&str>) -> Res<Option<String>> {
 }
 
 /// What a message begins with, or the first file it brings, on one line.
-fn opening(core: &Core, m: &Message) -> Res<String> {
+pub(crate) fn opening(core: &Core, m: &Message) -> Res<String> {
     let (said, parts) = core.said(m)?;
     let said = match &m.more.forward {
         Some(_) => crate::forward::split(&said).1,
