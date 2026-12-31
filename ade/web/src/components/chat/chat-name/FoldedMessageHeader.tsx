@@ -51,8 +51,9 @@ export function FoldedMessageHeader(props: {
             className={cn(
               labelClassName,
               'relative z-1 flex',
-              // Narrow, it fills the line: beside the name a tap opens the row.
-              '@max-lg:pointer-events-none @max-lg:[&_button]:pointer-events-auto',
+              // Narrow, it fills the line up to the row's padding, and beside the
+              // name a tap opens the row.
+              '@max-lg:pointer-events-none @max-lg:pr-3 @max-lg:[&_button]:pointer-events-auto',
             )}
           >
             {props.labelLink}
