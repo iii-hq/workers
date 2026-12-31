@@ -662,7 +662,7 @@ async fn a_secret_gists_view_event_carries_no_content_id_or_link() {
     let console = engine.client("console").await;
     let emitter = register_on_called(&iii);
     let cell: ConfigCell = Arc::new(tokio::sync::RwLock::new(Arc::new(mock.cfg.clone())));
-    github::functions::register_all(&iii, &cell, &emitter);
+    github::functions::register_all(&iii, &cell, &emitter, false);
     engine.function("github", gist::VIEW_ID).await;
     engine.function("github", gist::EDIT_ID).await;
     console.register_function(
