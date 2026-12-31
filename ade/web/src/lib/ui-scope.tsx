@@ -16,6 +16,16 @@ export function ExtensionScopeProvider({
   )
 }
 
+/** The console's own piece inside a worker's part: what it opens elsewhere on
+ *  the page keeps the console's styles. */
+export function ConsoleScope({ children }: { children: ReactNode }) {
+  return (
+    <ExtensionScopeContext.Provider value={undefined}>
+      {children}
+    </ExtensionScopeContext.Provider>
+  )
+}
+
 export function useExtensionScope(): string | undefined {
   return useContext(ExtensionScopeContext)
 }

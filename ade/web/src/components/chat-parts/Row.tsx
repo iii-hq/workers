@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { ConversationRow } from '@/components/sidebar/ConversationRow'
 import { shortAge } from '@/lib/short-age'
+import { ConsoleScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import type { ListProps } from './ChatListPart'
@@ -73,34 +74,38 @@ export const Row = memo(function Row({ chatId }: { chatId: string }) {
       className={cn(uiClasses.tree, 'conversation-tree')}
       data-narrow={state.narrow || undefined}
     >
-      <ConversationRow
-        conversation={state.conversation}
-        conversations={list.conversations}
-        active={state.active}
-        onSelect={() => rows.list().onSelect(chatId)}
-        onRename={(title) => rows.list().onRename(chatId, title)}
-        onRemove={() => rows.list().onRemove(chatId)}
-        onSaveDetails={
-          list.onSaveDetails
-            ? (draft) => rows.list().onSaveDetails?.(chatId, draft)
-            : undefined
-        }
-        // As in the ADE's own list: its place under a chat, and no project of
-        // its own.
-        depth={main ? 0 : 1}
-        projects={main ? state.projects : undefined}
-        onMoveToProject={
-          main && state.projects && list.onMoveToProject
-            ? (projectId) => rows.list().onMoveToProject?.(chatId, projectId)
-            : undefined
-        }
-        agentSwitch={state.agentSwitch}
-        finishedUnseen={state.unseen}
-        pinned={state.pinned}
-        onTogglePin={state.archived ? undefined : () => rows.togglePin(chatId)}
-        archived={state.archivedItself}
-        onToggleArchive={main ? () => rows.toggleArchive(chatId) : undefined}
-      />
+      <ConsoleScope>
+        <ConversationRow
+          conversation={state.conversation}
+          conversations={list.conversations}
+          active={state.active}
+          onSelect={() => rows.list().onSelect(chatId)}
+          onRename={(title) => rows.list().onRename(chatId, title)}
+          onRemove={() => rows.list().onRemove(chatId)}
+          onSaveDetails={
+            list.onSaveDetails
+              ? (draft) => rows.list().onSaveDetails?.(chatId, draft)
+              : undefined
+          }
+          // As in the ADE's own list: its place under a chat, and no project of
+          // its own.
+          depth={main ? 0 : 1}
+          projects={main ? state.projects : undefined}
+          onMoveToProject={
+            main && state.projects && list.onMoveToProject
+              ? (projectId) => rows.list().onMoveToProject?.(chatId, projectId)
+              : undefined
+          }
+          agentSwitch={state.agentSwitch}
+          finishedUnseen={state.unseen}
+          pinned={state.pinned}
+          onTogglePin={
+            state.archived ? undefined : () => rows.togglePin(chatId)
+          }
+          archived={state.archivedItself}
+          onToggleArchive={main ? () => rows.toggleArchive(chatId) : undefined}
+        />
+      </ConsoleScope>
     </div>
   )
 })

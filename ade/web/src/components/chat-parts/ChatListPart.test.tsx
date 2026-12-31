@@ -19,6 +19,7 @@ import {
   swapChatList,
   useChatListSwitch,
 } from '@/lib/chat-parts'
+import { useExtensionScope } from '@/lib/ui-scope'
 import type { Conversation } from '@/types/chat'
 import type { ChatListProps } from '@/types/injectable-ui'
 import { ChatListPart } from './ChatListPart'
@@ -61,7 +62,7 @@ vi.mock('@/components/sidebar/ConversationRow', async (original) => {
     await original<typeof import('@/components/sidebar/ConversationRow')>()
   return {
     ConversationRow: (props: Parameters<typeof ConversationRow>[0]) => {
-      rowDraws(props.conversation.id, props)
+      rowDraws(props.conversation.id, props, useExtensionScope())
       return <ConversationRow {...props} />
     },
   }
@@ -184,6 +185,18 @@ describe('the place of the chat list', () => {
     )
     await draw([chats[0], { ...chats[1], title: 'Another name' }, kid])
     expect(host.textContent).toContain('Another name')
+  })
+
+  it("keeps a row's pop-ups in the console's styles", async () => {
+    const around = vi.fn()
+    offer(({ Row }) => {
+      around(useExtensionScope())
+      return <Row chatId="b" />
+    })
+    chooseChatList('worker/mine')
+    await draw()
+    expect(around).toHaveBeenLastCalledWith('worker')
+    expect(rowDraws.mock.lastCall?.[2]).toBeUndefined()
   })
 
   it('takes away the row of a chat that is gone', async () => {
