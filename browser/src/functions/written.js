@@ -21,7 +21,7 @@
   };
   const isChosen = (e) =>
     e.matches(
-      'textarea,select,[aria-haspopup=listbox],input:not([type=button],[type=submit],' +
+      'textarea,select,[aria-haspopup=listbox i],input:not([type=button],[type=submit],' +
         '[type=reset],[type=image],[type=checkbox],[type=radio],[type=file],[type=hidden]),' +
         ['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox', 'slider']
           .map((role) => `[role~=${role} i]`)

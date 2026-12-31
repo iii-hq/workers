@@ -385,6 +385,7 @@ const WAYS: &str = "<!doctype html><title>Mail</title><style>body{margin:0}\
     <div role=tab id=slider>Sheet <b role=slider aria-valuetext=Ana></b></div>\
     <div role=textbox contenteditable aria-labelledby=head id=letter><h1 id=head>Ana</h1></div>\
     <button id=chosen aria-haspopup=listbox>Ana</button>\
+    <button id=loud aria-haspopup=LISTBOX>Ana</button>\
     <fieldset><legend contenteditable>Ana</legend>.</fieldset>\
     <button id=described aria-describedby=whom></button>\
     <button id=tip title=Tip></button>\
@@ -528,6 +529,7 @@ async fn no_other_way_to_a_name_brings_what_somebody_wrote() {
         ("slider", "a button"),
         ("letter", "a field"),
         ("chosen", "a button"),
+        ("loud", "a button"),
         ("described", "a button"),
         ("tip", "“Tip”"),
         ("mug", "“Mug”"),
