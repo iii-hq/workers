@@ -2074,7 +2074,7 @@ export function Composer({
                   providers={modelProviders}
                   showProviderConfiguration={modelProviders === undefined}
                   triggerAppearance="subtle"
-                  className="composer-model min-w-0 max-w-[20rem]"
+                  className="min-w-0 max-w-[20rem]"
                 />
               )}
               <ComposerActionsSlot layout="wide">
