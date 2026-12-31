@@ -28,6 +28,8 @@ pub(crate) struct Data {
     pub(crate) allowed: BTreeMap<String, Value>,
     /// How many reads of a turn's record fail before one answers.
     pub(crate) unread_turns: usize,
+    /// How many reads of a tree's count of sub-agents fail before one answers.
+    pub(crate) unread_counts: usize,
     /// How many `state::list` fail before one answers.
     pub(crate) unread_lists: usize,
     /// Functions that never answer.
@@ -68,6 +70,12 @@ impl Data {
                 if scope == crate::state::TURN_SCOPE && self.unread_turns > 0 =>
             {
                 self.unread_turns -= 1;
+                return Err(("adapter_error".into(), "the store is away".into()));
+            }
+            "state::get" | "harness::state::get"
+                if scope == crate::subagent::day_count::SCOPE && self.unread_counts > 0 =>
+            {
+                self.unread_counts -= 1;
                 return Err(("adapter_error".into(), "the store is away".into()));
             }
             "state::get" | "harness::state::get" => self.get(&scope, &key),

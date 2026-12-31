@@ -536,6 +536,25 @@ async fn a_count_that_cannot_be_read_asks_and_says_so() {
     assert!(start(&fake, &mut top, "fc_2", task()).await.is_some());
 }
 
+// Prevents: a restart that starts a sub-agent by itself while its card is still
+// open, because the count could not be read when the person was asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_opened_while_the_count_was_away_still_decides_after_a_restart() {
+    let (fake, mut top) = chat(60).await;
+    fake.data.lock().unwrap().unread_counts = 1;
+    assert!(start(&fake, &mut top, "fc_1", task()).await.is_none());
+    assert_eq!(fake.data.lock().unwrap().unread_counts, 0);
+    let card = open(&fake).await.remove(0);
+    let records = std::slice::from_ref(&top);
+    assert!(in_good_hands(&fake.deps, &top, "fc_1").await.unwrap());
+    heal(&fake.deps, records).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!((children(&fake), open(&fake).await.len()), (0, 1));
+    choose(&fake, &card, ONLY_THIS).await;
+    settled(&fake, MAIN, &["fc_1"]).await;
+    assert_eq!((children(&fake), open(&fake).await.len()), (1, 0));
+}
+
 // Prevents: 0 read as "none at all".
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn off_neither_counts_nor_asks() {

@@ -112,13 +112,17 @@ impl Call {
     }
 
     fn question_id(&self) -> String {
-        crate::ids::function_result_entry_id(&self.turn_id, &self.call_id).replacen("e_", "sp_", 1)
+        question_id(&self.turn_id, &self.call_id)
     }
 }
 
 /// Call ids are unique in their turn only.
 fn key(turn_id: &str, call_id: &str) -> String {
     format!("{turn_id}/{call_id}")
+}
+
+fn question_id(turn_id: &str, call_id: &str) -> String {
+    crate::ids::function_result_entry_id(turn_id, call_id).replacen("e_", "sp_", 1)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -971,7 +975,9 @@ async fn in_good_hands(
     })
     .await?;
     let Some(asking) = asking else {
-        return Ok(false);
+        // One asked about while the count could not be read is not in there.
+        let own = question_id(&record.turn_id, call_id);
+        return has_card(deps, &record.session_id, &own).await;
     };
     if asking.key() != own {
         let (session, turn) = (&asking.session_id, &asking.turn_id);
@@ -981,8 +987,13 @@ async fn in_good_hands(
         }
         return Ok(true);
     }
-    let card = crate::ask_store::find(deps, &asking.session_id, &asking.question_id()).await?;
-    // One being answered is delivered by the ask store, again if need be.
+    has_card(deps, &asking.session_id, &asking.question_id()).await
+}
+
+/// Whether that card is open, or being answered: the ask store delivers that
+/// answer, again if need be.
+async fn has_card(deps: &Deps, session_id: &str, question_id: &str) -> Result<bool, HarnessError> {
+    let card = crate::ask_store::find(deps, session_id, question_id).await?;
     Ok(card.is_some_and(|c| c.is_open() || c.state == crate::ask_store::AskState::Answering))
 }
 
