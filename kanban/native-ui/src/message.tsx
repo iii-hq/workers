@@ -9,6 +9,7 @@ import {
   Button,
   Checkbox,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   defineMessage,
@@ -17,6 +18,7 @@ import {
   Icon,
   iii,
   ListRow,
+  on,
   onCleanup,
   Places,
   Row,
@@ -30,6 +32,8 @@ import { latest, placeName, placesOf, type Told, toldBy, toldOf, whose, words } 
 /** The criteria and the tickets drawn: a message is 480 dp tall at the most. */
 const CRITERIA = 5
 const ROWS = 6
+/** The second click of a double one comes by then. As long as a card of the app's own waits once it changed. */
+const AGAIN_BY = 700
 
 const openTicket = (t: Told) => iii.nav.push('ticket', { key: t.key })
 
@@ -75,9 +79,30 @@ function One(props: { told: Told }) {
 
   const places = createMemo(() => placesOf(columns(), t().status))
   const at = () => places().findIndex((c) => c.id === t().status)
+  // A ticket that leaves a column of its own takes it away, and the others share the width: another one is under the
+  // pointer. They take no press until a double click is over.
+  const [rests, setRests] = createSignal(false)
+  let rested: ReturnType<typeof setTimeout> | undefined
+  const shown = createMemo(() =>
+    places()
+      .map((c) => c.id)
+      .join(),
+  )
+  createEffect(
+    on(
+      shown,
+      () => {
+        setRests(true)
+        clearTimeout(rested)
+        rested = setTimeout(() => setRests(false), AGAIN_BY)
+      },
+      { defer: true },
+    ),
+  )
+  onCleanup(() => clearTimeout(rested))
   const move = async (index: number) => {
     const to = places()[index]
-    if (!to || to.id === t().status) return
+    if (!to || to.id === t().status || rests()) return
     const mine = ++reads
     try {
       const moved = toldOf(await kanban.move(id, to.id))
@@ -132,7 +157,7 @@ function One(props: { told: Told }) {
         <Show
           when={t().deleted}
           fallback={
-            <Places titles={titles()} at={at()} testTag="places" onSelect={move}>
+            <Places titles={titles()} at={at()} testTag="places" onSelect={rests() ? undefined : move}>
               {paper()}
             </Places>
           }
