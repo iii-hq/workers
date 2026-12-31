@@ -18,7 +18,19 @@ export const SECRET_KEYS = [
   'refresh_token',
   'private_key',
 ]
-const MORE_SECRETS = ['passwd', 'pwd', 'passphrase', 'credential', 'credentials', 'cookie', 'jwt', 'otp', 'cvv', 'cvc', 'card_number']
+const MORE_SECRETS = [
+  'passwd',
+  'pwd',
+  'passphrase',
+  'credential',
+  'credentials',
+  'cookie',
+  'jwt',
+  'otp',
+  'cvv',
+  'cvc',
+  'card_number',
+]
 
 /** `apiKey` and `API-Key` → `api_key`. */
 const snake = (name: string): string =>
@@ -64,6 +76,7 @@ export function personalOf(name: string, values: readonly unknown[]): string | n
   if (is(EMAIL)) return 'email'
   if (is(PHONE)) return 'phone'
   // Yes or no, and how many: `email_verified`, `emails_sent`.
-  if (values.every((v) => v == null || typeof v === 'boolean' || (typeof v === 'number' && Math.abs(v) < 1_000_000))) return null
+  if (values.every((v) => v == null || typeof v === 'boolean' || (typeof v === 'number' && Math.abs(v) < 1_000_000)))
+    return null
   return PERSONAL.find(([, names]) => has(name, names))?.[0] ?? null
 }

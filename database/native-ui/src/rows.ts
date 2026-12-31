@@ -151,7 +151,11 @@ export const listed = (all: readonly string[]): string =>
 /** What isn't there, of `columns` in sight: `And 12 more rows, 3 more columns`. */
 export function restOf(a: Answer, columns: number): string {
   const left = a.moreColumns + a.columns.length - columns
-  const rows = a.most ? `At least ${plural(a.count, 'row')}` : a.moreRows ? `And ${a.moreRows} more ${a.moreRows === 1 ? 'row' : 'rows'}` : ''
+  const rows = a.most
+    ? `At least ${plural(a.count, 'row')}`
+    : a.moreRows
+      ? `And ${a.moreRows} more ${a.moreRows === 1 ? 'row' : 'rows'}`
+      : ''
   const more = left ? `${left} more ${left === 1 ? 'column' : 'columns'}` : ''
   return rows && more ? `${rows}, ${more}` : rows || (more && `And ${more}`)
 }
@@ -172,5 +176,8 @@ export const words = (all: readonly Answer[]): string =>
 /** What is on the screen, for the clipboard: a line for each row, with tabs. `columns`: those in sight. */
 export function copied(a: Answer, columns: readonly number[]): string {
   const line = (cells: string[]) => cells.map((c) => c.replace(/\t/g, ' ')).join('\t')
-  return [line(columns.map((i) => a.columns[i].title)), ...a.rows.map((r) => line(columns.map((i) => r[i] || '')))].join('\n')
+  return [
+    line(columns.map((i) => a.columns[i].title)),
+    ...a.rows.map((r) => line(columns.map((i) => r[i] || ''))),
+  ].join('\n')
 }

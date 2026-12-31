@@ -4,7 +4,7 @@
  */
 
 import type { MessageCall, StepState } from '@iii-dev/native-ui'
-import { type Fires, type Json, obj, type Mark, readSchedule, type Schedule } from './api'
+import { type Fires, type Json, type Mark, obj, readSchedule, type Schedule } from './api'
 import { countIn, nextOf, skipOf } from './fires'
 import { type Clock, clockTime, DAY, HOUR, midnight, parts, UTC, WEEKDAYS, whenText } from './time'
 import { cadenceOf, isBad, isDense, nameOf } from './words'
@@ -47,7 +47,8 @@ export const latest = (told: readonly Told[]): Schedule[] =>
   [...new Map(told.map((t) => [t.row.id, t])).values()].flatMap((t) => readSchedule(t.row) ?? [])
 
 /** `every 2 hours` in the middle of a sentence; a day keeps its capital. */
-const inside = (text: string): string => (/^(Every|Week|Once|Today|Tomorrow)/.test(text) ? text[0].toLowerCase() + text.slice(1) : text)
+const inside = (text: string): string =>
+  /^(Every|Week|Once|Today|Tomorrow)/.test(text) ? text[0].toLowerCase() + text.slice(1) : text
 
 /** `Check the stock, every 2 hours`. */
 export function titleOf(s: Schedule, clock: Clock, now: number): string {
@@ -78,7 +79,13 @@ export interface Line {
 const MOST = 48
 
 const wentAs = (m: Mark): StepState =>
-  isBad(m.status) || m.status === 'missed' ? 'failed' : m.status === 'running' ? 'active' : m.status === 'skipped' ? 'skipped' : 'done'
+  isBad(m.status) || m.status === 'missed'
+    ? 'failed'
+    : m.status === 'running'
+      ? 'active'
+      : m.status === 'skipped'
+        ? 'skipped'
+        : 'done'
 const WORST: StepState[] = ['failed', 'active', 'pending', 'skipped', 'done']
 
 /**

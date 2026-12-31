@@ -94,7 +94,11 @@ describe('one pull request', () => {
     expect(read(host, 'asks')[0]).toBe('Squash into main?')
     // The last button is where Merge was.
     const row = host.find('asks')
-    expect(Object.values(row.slots ?? {}).flat().map((n) => n.props?.testTag)).toEqual([undefined, 'yes', 'no'])
+    expect(
+      Object.values(row.slots ?? {})
+        .flat()
+        .map((n) => n.props?.testTag),
+    ).toEqual([undefined, 'yes', 'no'])
     await host.press('no')
     expect([called(host, 'github::pr::merge'), shown(host, 'merge')]).toEqual([[], true])
     await host.press('merge')
@@ -165,7 +169,11 @@ describe('several of one answer', () => {
 
 describe('what a call says', () => {
   it('its number is read off the address gh prints, also of another host', () => {
-    const there = call('create', { repo: 'git.acme.example/shop/web' }, { output: 'https://git.acme.example/shop/web/pull/7' })
+    const there = call(
+      'create',
+      { repo: 'git.acme.example/shop/web' },
+      { output: 'https://git.acme.example/shop/web/pull/7' },
+    )
     expect(toldBy(there)).toMatchObject({ repo: 'git.acme.example/shop/web', number: 7, did: 'opened' })
     expect(toldBy(call('create', {}, { output: 'a pull request already exists' }))).toBeNull()
     expect(toldBy(call('merge', {}, { unchanged: true }))).toBeNull()

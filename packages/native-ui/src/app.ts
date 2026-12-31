@@ -19,6 +19,8 @@ import {
 import { CATALOG_VERSION, COMMON_PROPS, FEATURES, IN, OP, ROOT_PAGE } from './generated/catalog'
 import { EVENTS } from './generated/events'
 import * as LIMITS from './generated/limits'
+import type { MessageDefinition } from './message'
+import { messageSupport } from './runtime/message-support'
 import {
   appCatalog,
   clearPage,
@@ -31,10 +33,8 @@ import {
   setPageRoot,
   warnOnce,
 } from './runtime/tree'
-import { messageSupport } from './runtime/message-support'
 import { widgetSupport } from './runtime/widget-support'
 import { isVmStop, onEntry, onFlush, push, reportError, run } from './runtime/wire'
-import type { MessageDefinition } from './message'
 import type { JsonObject } from './types'
 import { SDK_VERSION } from './version'
 import type { WidgetDeclaration, WidgetDefinition, WidgetHandle } from './widget'
@@ -96,7 +96,6 @@ export const PageContext = createContext<PageRef>()
 /** The widgets `defineApp` declared, by id: the definition and its wire declaration. */
 export const declaredWidgets = new Map<string, { def: WidgetDefinition; decl: WidgetDeclaration }>()
 
-
 /**
  * Declares the app's pages and tells the host the bundle is ready. Call it
  * once, at the top level of the bundle; `root` is required.
@@ -126,9 +125,14 @@ export function defineApp(app: AppDefinition): void {
   }
   // Installed by defineMessage (runtime/message-support), as the widgets' is.
   const messages = messageSupport.current?.declare(app?.messages ?? [], catalog) ?? []
-  if (app?.messages?.length && !messages.length) throw new Error('defineApp: message 0: is not a defineMessage(…) result')
+  if (app?.messages?.length && !messages.length)
+    throw new Error('defineApp: message 0: is not a defineMessage(…) result')
   appCatalog.version = catalog
-  appCatalog.widgets = Math.max(0, ...[...declaredWidgets.values()].map((w) => w.decl.catalog), ...messages.map((m) => m.catalog))
+  appCatalog.widgets = Math.max(
+    0,
+    ...[...declaredWidgets.values()].map((w) => w.decl.catalog),
+    ...messages.map((m) => m.catalog),
+  )
   push([
     OP.ready,
     {

@@ -25,12 +25,12 @@ const VIDEOS = /\.(mp4|m4v|mov|webm)$/i
 const PLAYS = 100 * 1024 * 1024
 
 /** One part of a reference, escaped as the worker does (src/uri.rs): all but A-Z a-z 0-9 - . _ ~. */
-const escape = (part: string) =>
+const escaped = (part: string) =>
   encodeURIComponent(part).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
 
 /** The reference to `key` in `bucket`, or to a folder, whose key ends in a slash. */
 export function uriOf(bucket: string, key: string): string {
-  return `${PREFIX}${escape(bucket)}/${key.split('/').map(escape).join('/')}`.replace(/\.$/, '%2E')
+  return `${PREFIX}${escaped(bucket)}/${key.split('/').map(escaped).join('/')}`.replace(/\.$/, '%2E')
 }
 
 /** The bucket and the key that a reference names. */
@@ -115,7 +115,11 @@ export function sharedPlace(files: readonly Put[]): { bucket: string; folder: st
   let depth = 0
   while (folders.every((f) => f.length > depth && f[depth] === folders[0][depth])) depth++
   const folder = folders[0].slice(0, depth).join('/')
-  return { bucket: first.bucket, folder, uri: folder ? `${uriOf(first.bucket, folder)}/` : PREFIX + escape(first.bucket) }
+  return {
+    bucket: first.bucket,
+    folder,
+    uri: folder ? `${uriOf(first.bucket, folder)}/` : PREFIX + escaped(first.bucket),
+  }
 }
 
 /** 48 KB in shop, 3 files in shop/covers. */
