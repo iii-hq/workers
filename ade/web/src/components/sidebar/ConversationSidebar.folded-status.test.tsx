@@ -234,7 +234,12 @@ describe('"N more"', () => {
     ])
     const [first, ...others] = three
     expect(
-      said([{ ...first, needsYou: 'approval' }, ...others, chat('four'), fifth]),
+      said([
+        { ...first, needsYou: 'approval' },
+        ...others,
+        chat('four'),
+        fifth,
+      ]),
     ).toEqual([])
     // Opened, it stands in the list and speaks for itself.
     expect(said([...three, fourth, fifth], { activeId: 'four' })).toEqual([])
