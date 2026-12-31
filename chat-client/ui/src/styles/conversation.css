@@ -108,7 +108,8 @@
   flex-direction: column;
   justify-content: flex-end;
   min-height: 100%;
-  padding: 18px 0 10px;
+  /* As wide as the ADE's own chat, in the middle. */
+  padding: 18px max(0px, (100% - 760px) / 2) 10px;
 }
 [data-iii-ui="chat-client"] .tc-side .tc-list__inner {
   justify-content: flex-start;

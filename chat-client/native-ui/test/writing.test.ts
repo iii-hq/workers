@@ -297,22 +297,22 @@ describe('telling many people', () => {
   })
 })
 
-describe('the plus', () => {
+describe('under the words', () => {
   test('mentions, puts emoji, and shows the marks', async () => {
     const w = world()
     w.emoji = [teamEmoji('lgtm')]
-    const { host } = await open(w, { actionMenu: picks('Mention somebody', 'Emoji', 'Formatting') })
+    const { host } = await open(w, {})
     await into(host)
     await type(host, 'hi')
-    await press(host, 'plus')
+    await press(host, 'mention')
     expect(field(host)).toBe('hi @')
     await type(host, 'fine')
-    await press(host, 'plus')
+    await press(host, 'add-emoji')
     expect(host.prop('emoji', 'open')).toBe(true)
     await press(host, 'emoji-:lgtm:')
     expect([field(host), host.prop('emoji', 'open')]).toEqual(['fine :lgtm: ', false])
     expect(host.findAll('formatting')).toHaveLength(0)
-    await press(host, 'plus')
+    await press(host, 'format')
     await press(host, 'mark-bold')
     expect([field(host), host.prop('mark-bold', 'selected')]).toEqual(['fine :lgtm: **', true])
     await type(host, 'fine :lgtm: **really')
@@ -322,10 +322,10 @@ describe('the plus', () => {
 
   test('puts a link on the last word, and takes only an address', async () => {
     const answers = ['not an address', 'example.com/plan']
-    const { host } = await open(world(), { actionMenu: picks('Formatting'), prompt: () => answers.shift() })
+    const { host } = await open(world(), { prompt: () => answers.shift() })
     await into(host)
     await type(host, 'read the plan')
-    await press(host, 'plus')
+    await press(host, 'format')
     await press(host, 'mark-link')
     expect(field(host)).toBe('read the plan')
     expect(host.toasts.at(-1)?.text).toBe('That is no address.')
@@ -335,17 +335,17 @@ describe('the plus', () => {
 
   test('sends later, at a usual time or a picked one', async () => {
     const w = world()
-    const { host, did } = await open(w, { actionMenu: picks('Send later…', 'Send later…') })
+    const { host, did } = await open(w)
     await into(host)
     await type(host, 'good morning')
-    await press(host, 'plus')
+    await press(host, 'wait')
     expect(host.prop('send-later', 'open')).toBe(true)
     await press(host, 'when Tomorrow at 9:00')
     const waits = { conversation: 'general', text: 'good morning', at: 1_798_100_000_000, ...clock }
     expect(did('schedule::add')).toEqual([waits])
     expect([field(host), host.prop('send-later', 'open')]).toEqual(['', false])
     await type(host, 'and again')
-    await press(host, 'plus')
+    await press(host, 'wait')
     await press(host, 'when-pick')
     expect(host.prop('when-words', 'text')).toBe(
       'Goes out tomorrow at 9:00. One of your machines has to be on at that time.',
@@ -358,17 +358,11 @@ describe('the plus', () => {
   test('keeps the words when they could not be scheduled, and offers nothing for later without words', async () => {
     const w = world()
     w.failing['schedule::add'] = 'That time has passed.'
-    const offered: string[][] = []
-    const actionMenu = (menu: { actions: { label: string }[] }) => {
-      offered.push(menu.actions.map((a) => a.label))
-      return offered.length === 1 ? -1 : 4
-    }
-    const { host } = await open(w, { actionMenu })
+    const { host } = await open(w)
     await into(host)
-    await press(host, 'plus')
-    expect(offered[0]).toEqual(['Photos and files', 'Mention somebody', 'Emoji', 'Formatting'])
+    expect(host.prop('wait', 'enabled')).toBe(false)
     await type(host, 'good morning')
-    await press(host, 'plus')
+    await press(host, 'wait')
     await press(host, 'when Tomorrow at 9:00')
     expect(field(host)).toBe('good morning')
     expect(host.toasts.at(-1)?.text).toBe('That time has passed.')

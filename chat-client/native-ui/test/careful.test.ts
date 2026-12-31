@@ -211,9 +211,9 @@ test('in an open channel no private one is offered, in a private one they are', 
 
 describe('marks', () => {
   test('left open are closed when the message goes', async () => {
-    const { host, did } = await open(world(), { actionMenu: pick('Formatting') })
+    const { host, did } = await open(world())
     await into(host)
-    await press(host, 'plus')
+    await press(host, 'format')
     await press(host, 'mark-bold')
     await type(host, '**left open')
     await press(host, 'send')
@@ -221,9 +221,9 @@ describe('marks', () => {
   })
 
   test('make room for what completes a word', async () => {
-    const { host } = await open(world(), { actionMenu: pick('Formatting') })
+    const { host } = await open(world())
     await into(host)
-    await press(host, 'plus')
+    await press(host, 'format')
     expect(host.findAll('formatting')).toHaveLength(1)
     await type(host, '@b')
     expect([host.findAll('formatting').length, host.findAll('choices').length]).toEqual([0, 1])
@@ -232,7 +232,7 @@ describe('marks', () => {
   })
 
   test('and whatever else comes over the field move the end of the list, which follows a new last row', async () => {
-    const { host, allKeys } = await open(world(), { actionMenu: pick('Formatting') })
+    const { host, allKeys } = await open(world())
     await into(host)
     const last = () => allKeys('messages').at(-1)
     const [before, seen] = [last(), new Set<unknown>()]
@@ -243,7 +243,7 @@ describe('marks', () => {
     expect(seen.size).toBe(4)
     expect(seen.has(before)).toBe(true)
     await type(host, '')
-    await press(host, 'plus')
+    await press(host, 'format')
     expect(last()).not.toBe(before)
   })
 })

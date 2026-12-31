@@ -38,7 +38,7 @@ import { EmojiSheet } from '../emoji-sheet'
 import { askLinks, openLink, openTo } from '../links'
 import { type Entry, menuOf, moreOf, type OnMessage, wordsOf } from '../message-actions'
 import { named, showPerson } from '../names'
-import { LEAD } from '../parts'
+import { cardWidth, LEAD } from '../parts'
 import { ofMessage, useRemind } from '../remind'
 import {
   type Attached,
@@ -68,6 +68,8 @@ export function Messages(props: {
   thread: boolean
   conversation: Conversation | undefined
   writable: boolean
+  /** The room at each side. */
+  side: number
   /** What stands over the field below. */
   under: string
   onEdit: (m: Message) => void
@@ -201,7 +203,13 @@ export function Messages(props: {
   const { remind, sheet } = useRemind()
 
   const File = (p: { of: Bound<Attached>; at: number }) => (
-    <Card visible={p.of.on} padding={[8, 12]} onPress={(row: MessageRow) => attached(row, p.at)} onLongPress={menu}>
+    <Card
+      visible={p.of.on}
+      width={cardWidth()}
+      padding={[8, 12]}
+      onPress={(row: MessageRow) => attached(row, p.at)}
+      onLongPress={menu}
+    >
       <Row gap={10} align="center">
         <Icon name={p.of.icon} size={18} tone="muted" />
         <Column gap={0} weight={1}>
@@ -229,6 +237,7 @@ export function Messages(props: {
     <Card
       testTag={`page-${p.at}`}
       visible={p.of.on}
+      width={cardWidth()}
       padding={[10, 12]}
       onPress={(row: MessageRow) => page(row, p.at)}
       onLongPress={menu}
@@ -262,7 +271,15 @@ export function Messages(props: {
   )
   /** What was passed on, as it was said there. */
   const PassedOn = (p: { of: Bound<Passed> }) => (
-    <Card testTag="passed" visible={p.of.on} gap={6} padding={[10, 12]} onPress={original} onLongPress={menu}>
+    <Card
+      testTag="passed"
+      visible={p.of.on}
+      width={cardWidth()}
+      gap={6}
+      padding={[10, 12]}
+      onPress={original}
+      onLongPress={menu}
+    >
       <Row gap={8} align="center">
         <Avatar name={p.of.name} size={20} />
         <Text role="smallStrong" maxLines={1} text={p.of.name} />
@@ -384,7 +401,7 @@ export function Messages(props: {
         testTag={props.thread ? 'replies' : 'messages'}
         weight={1}
         anchor={goesOn ? null : 'bottom'}
-        contentPadding={[8, 12]}
+        contentPadding={[8, props.side]}
         source={list}
         onStartReached={() => void props.talk.older()}
         onEndReached={props.talk.ended}

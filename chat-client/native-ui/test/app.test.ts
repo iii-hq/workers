@@ -1228,3 +1228,26 @@ describe('a machine that waits to be let in', () => {
     expect(host.findAll('outside')).toHaveLength(0)
   })
 })
+
+test('a conversation is as wide as in the Chat, in the middle, and its cards are no wider than they need', async () => {
+  const w = world()
+  const page = { url: 'https://example.com/1', site: 'example.com', title: 'One', text: '', image: null }
+  w.messages = [message('a', 1, 'look', { previews: [page] })]
+  const { host } = await open(w)
+  await host.env({ windowClass: 'wide' })
+  await host.itemPress('conversations', 'general')
+  await host.tick(20)
+  const drawn = () => {
+    const [card] = host.findAll('page-0', { templates: true })
+    return [host.prop('messages', 'contentPadding'), card?.props?.width ?? null]
+  }
+  // An older app does not say how wide it is.
+  expect(drawn()).toEqual([[8, 12], null])
+  await host.env({ width: 390, windowClass: 'compact' })
+  expect(drawn()).toEqual([[8, 12], null])
+  await host.env({ width: 700, windowClass: 'wide' })
+  expect(drawn()).toEqual([[8, 12], 259])
+  // 360 of the list and its line, and 720 in the middle of the rest.
+  await host.env({ width: 1481 })
+  expect(drawn()).toEqual([[8, 200], 440])
+})

@@ -27,6 +27,7 @@ import { useConversationMenu } from '../conversation-menu'
 import { takeLeft } from '../half-done'
 import { showPerson } from '../names'
 import { dot } from '../own'
+import { sides } from '../parts'
 import { conversation, me, online, outside, people, read, readLists, setOpen, setShown, shown } from '../state'
 import { type Talk, useTalk } from '../talk'
 import { textIn } from '../writing'
@@ -48,7 +49,7 @@ const Instead = (props: { testTag: string; title: string; words?: string; childr
 )
 
 /** In place of the field: why nothing can be written, and what to do about it. */
-export function Closed(props: { conversation: Conversation }) {
+export function Closed(props: { conversation: Conversation; side: number }) {
   const c = () => props.conversation
   const join = () =>
     act(async () => {
@@ -56,7 +57,7 @@ export function Closed(props: { conversation: Conversation }) {
       await readLists()
     }, `join ${c().id}`)
   return (
-    <Column padding={[8, 12]}>
+    <Column padding={[8, props.side]}>
       <Show when={outside()}>
         <Instead testTag="read-only" title={c().blocked ?? ''}>
           <Button testTag="let-in-here" small onPress={() => void iii.nav.push('let-in')}>
@@ -111,9 +112,9 @@ const sealed = (c: Conversation | undefined, words: string) =>
   c && c.kind !== 'open' ? [words, 'encrypted'].filter(Boolean).join(' · ') : words
 
 /** Over the field while the last message is not in view. */
-const ToLatest = (props: { talk: Talk }) => (
+const ToLatest = (props: { talk: Talk; side: number }) => (
   <Show when={props.talk.behind()}>
-    <Row gap={8} padding={[8, 12, 0, 12]}>
+    <Row gap={8} padding={[8, props.side, 0, props.side]}>
       <Show when={props.talk.part() === 'before'}>
         <Button testTag="later" small onPress={() => void props.talk.show(props.talk.found())}>
           Later messages
@@ -134,8 +135,18 @@ function takeShown(id: string): string | null {
   return now.message
 }
 
-/** `at`: the message it is opened at. `onLeft`: the person is not in it any more. `onAgain`: opens its page again. */
-export function ConversationView(props: { id: string; at?: string; onLeft?: () => void; onAgain?: () => void }) {
+/**
+ * `at`: the message it is opened at. `beside`: it stands beside the list. `onLeft`: the person is not in it any more.
+ * `onAgain`: opens its page again.
+ */
+export function ConversationView(props: {
+  id: string
+  at?: string
+  beside?: boolean
+  onLeft?: () => void
+  onAgain?: () => void
+}) {
+  const side = () => sides(!!props.beside)
   const c = createMemo(() => conversation(props.id))
   const talk = useTalk(props.id, null, c()?.unread ? (c()?.seen ?? 0) : 0, props.at ?? takeShown(props.id))
   createEffect(() => {
@@ -218,13 +229,14 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
       }
       top={bookmarks.bar()}
       bottom={[
-        <ToLatest talk={talk} />,
+        <ToLatest talk={talk} side={side()} />,
         <Show when={c()} keyed={false}>
           {(now) => (
-            <Show when={canWrite(now())} fallback={<Closed conversation={now()} />}>
+            <Show when={canWrite(now())} fallback={<Closed conversation={now()} side={side()} />}>
               <Composer
                 conversation={now()}
                 thread={null}
+                side={side()}
                 editing={editing()}
                 resumed={left?.text}
                 onEdited={() => setEditing(null)}
@@ -238,7 +250,7 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
       ]}
     >
       <Show when={(c()?.locked ?? 0) > 0}>
-        <Row gap={8} padding={[10, 12, 0, 12]}>
+        <Row gap={8} padding={[10, side(), 0, side()]}>
           <Icon name="lock" size={14} tone="muted" />
           <Text role="small" tone="muted" weight={1}>
             {c()?.locked === 1 ? 'One earlier message' : `${c()?.locked} earlier messages`} can't be opened here:
@@ -251,6 +263,7 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
           <Messages
             talk={talk}
             thread={false}
+            side={side()}
             conversation={c()}
             writable={writable()}
             under={stands()}
@@ -297,13 +310,14 @@ export function ThreadPage(props: { params: JsonObject }) {
       title="Thread"
       subtitle={under(talk, c() ? `${c()?.kind === 'direct' ? '' : '#'}${c()?.title}` : null)}
       bottom={[
-        <ToLatest talk={talk} />,
+        <ToLatest talk={talk} side={sides(false)} />,
         <Show when={c()} keyed={false}>
           {(now) => (
-            <Show when={canWrite(now())} fallback={<Closed conversation={now()} />}>
+            <Show when={canWrite(now())} fallback={<Closed conversation={now()} side={sides(false)} />}>
               <Composer
                 conversation={now()}
                 thread={root}
+                side={sides(false)}
                 editing={editing()}
                 resumed={left?.text}
                 onEdited={() => setEditing(null)}
@@ -318,7 +332,15 @@ export function ThreadPage(props: { params: JsonObject }) {
     >
       <Show when={talk.place()} keyed>
         {(_) => (
-          <Messages talk={talk} thread conversation={c()} writable={writable()} under={stands()} onEdit={setEditing} />
+          <Messages
+            talk={talk}
+            thread
+            side={sides(false)}
+            conversation={c()}
+            writable={writable()}
+            under={stands()}
+            onEdit={setEditing}
+          />
         )}
       </Show>
     </Page>

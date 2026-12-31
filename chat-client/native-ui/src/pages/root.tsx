@@ -495,7 +495,7 @@ export function RootPage() {
             list={<Conversations onHold={(c) => void show(c)} onHoldPart={(id) => void own.show(id)} />}
             detail={
               <Show when={open()} keyed>
-                {(id: string) => <ConversationView id={id} />}
+                {(id: string) => <ConversationView id={id} beside />}
               </Show>
             }
             emptyDetail={<EmptyState icon="messages-square" title="Pick a conversation" />}

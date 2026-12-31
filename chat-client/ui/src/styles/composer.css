@@ -3,7 +3,7 @@
 [data-iii-ui="chat-client"] .tc-foot {
   position: relative;
   flex: none;
-  padding: 0 16px 4px;
+  padding: 0 max(16px, (100% - 760px) / 2 + 16px) 4px;
 }
 [data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-foot {
   padding-inline: 8px;

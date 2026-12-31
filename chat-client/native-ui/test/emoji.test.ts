@@ -97,9 +97,9 @@ describe('every emoji', () => {
   test('goes into the field, and completes a name there', async () => {
     const w = world()
     w.emoji = [teamEmoji('ship_day')]
-    const { host } = await open(w, { actionMenu: pick('Emoji') }, { 'emoji::all': () => ALL })
+    const { host } = await open(w, {}, { 'emoji::all': () => ALL })
     await into(host)
-    await press(host, 'plus')
+    await press(host, 'add-emoji')
     await press(host, 'group-Travel')
     await host.itemPress('all-emoji', 'Travel 0', 'at-1')
     await host.tick(20)

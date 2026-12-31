@@ -14,11 +14,13 @@ import {
   Image,
   Index,
   iii,
+  type NodeRef,
   onCleanup,
   Row,
   Scroll,
   Sheet,
   Show,
+  Spacer,
   Text,
   TextField,
 } from '@iii-dev/native-ui'
@@ -93,6 +95,8 @@ function Waiting(props: { of: Attached; onOut: () => void }) {
 export function Composer(props: {
   conversation: Conversation
   thread: string | null
+  /** The room at each side: the page's own. */
+  side: number
   editing: Message | null
   /** What an edit goes on with that somebody left. */
   resumed?: string
@@ -352,32 +356,13 @@ export function Composer(props: {
     if (moment) await sendLater(moment.at)
   }
 
-  const add = async () => {
-    const entries = [
-      ...(canAttach()
-        ? [
-            {
-              label: 'Photos and files',
-              icon: 'paperclip' as const,
-              run: () => void attach(key, props.conversation.id),
-            },
-          ]
-        : []),
-      {
-        label: 'Mention somebody',
-        icon: 'at-sign' as const,
-        run: () => change(`${text()}${/\S$/.test(text()) ? ' ' : ''}@`),
-      },
-      { label: 'Emoji', icon: 'heart' as const, run: () => setSheet('emoji') },
-      { label: 'Formatting', icon: 'type' as const, run: () => setFormatting((on) => !on) },
-      // Only words can wait: a file would be gone from here by then.
-      ...(text().trim() && !mayBeCommand() && files().length === 0
-        ? [{ label: 'Send later…', icon: 'calendar-clock' as const, run: () => setSheet('later') }]
-        : []),
-    ]
-    const which = await iii.ui.actionMenu(null, { actions: entries.map(({ run: _, ...entry }) => entry) })
-    entries[which]?.run()
+  let field: NodeRef | undefined
+  const mention = () => {
+    change(`${text()}${/\S$/.test(text()) ? ' ' : ''}@`)
+    if (field) iii.ui.focus(field)
   }
+  /** Only words can wait: a file would be gone from here by then. */
+  const mayWait = () => text().trim() !== '' && !mayBeCommand() && files().length === 0
 
   const waits = () => goesOut(waitsIn(scheduled(), props.conversation.id, props.thread))
   const files = () => (props.editing ? [] : filesIn(key))
@@ -402,7 +387,7 @@ export function Composer(props: {
     !files().some((f) => f.error) &&
     isWhole()
   return (
-    <Column gap={8} padding={[8, 12]}>
+    <Column gap={8} padding={[8, props.side]}>
       <Paused conversation={props.conversation} />
       <Show when={!props.editing && waits()}>
         <Row gap={8} align="center">
@@ -460,18 +445,18 @@ export function Composer(props: {
           </For>
         </Scroll>
       </Show>
-      <Show when={files().length > 0}>
-        <Scroll testTag="attached" axis="horizontal" gap={8}>
-          <Index each={files()}>{(f) => <Waiting of={f()} onOut={() => takeOut(key, f().id)} />}</Index>
-        </Scroll>
-      </Show>
-      <Row gap={8} align="end">
-        <Show when={!props.editing}>
-          <IconButton testTag="plus" icon="plus" label="Add to the message" size={44} onPress={() => void add()} />
+      <Card padding={[8, 10]} gap={6}>
+        <Show when={files().length > 0}>
+          <Scroll testTag="attached" axis="horizontal" gap={8}>
+            <Index each={files()}>{(f) => <Waiting of={f()} onOut={() => takeOut(key, f().id)} />}</Index>
+          </Scroll>
         </Show>
         <TextField
           testTag={props.thread ? 'reply' : 'message'}
-          weight={1}
+          ref={(node) => {
+            field = node
+          }}
+          role="body"
           lines={2}
           placeholder={
             props.thread
@@ -481,15 +466,44 @@ export function Composer(props: {
           value={text()}
           onChange={(typed) => change(goesOn(text(), typed))}
         />
-        <Button
-          testTag={props.thread ? 'send-reply' : 'send'}
-          a11yLabel={props.editing ? 'Save' : 'Send'}
-          icon={props.editing ? 'check' : 'arrow-up'}
-          kind={ready() ? 'primary' : 'outline'}
-          enabled={ready()}
-          onPress={() => void send()}
-        />
-      </Row>
+        <Row gap={4} align="center">
+          <Show when={!props.editing}>
+            <IconButton
+              testTag="attach"
+              visible={canAttach()}
+              icon="plus"
+              label="Photos and files"
+              onPress={() => void attach(key, props.conversation.id)}
+            />
+            <IconButton testTag="mention" icon="at-sign" label="Mention somebody" onPress={mention} />
+            <IconButton testTag="add-emoji" icon="heart" label="Emoji" onPress={() => setSheet('emoji')} />
+            <IconButton
+              testTag="format"
+              icon="type"
+              label="Formatting"
+              active={formatting()}
+              onPress={() => setFormatting((on) => !on)}
+            />
+            <IconButton
+              testTag="wait"
+              icon="calendar-clock"
+              label="Send later"
+              enabled={mayWait()}
+              onPress={() => setSheet('later')}
+            />
+          </Show>
+          <Spacer weight={1} />
+          <Button
+            testTag={props.thread ? 'send-reply' : 'send'}
+            small
+            a11yLabel={props.editing ? 'Save' : 'Send'}
+            icon={props.editing ? 'check' : 'arrow-up'}
+            kind={ready() ? 'primary' : 'outline'}
+            enabled={ready()}
+            onPress={() => void send()}
+          />
+        </Row>
+      </Card>
       <Show when={props.thread && !props.editing}>
         <Checkbox
           testTag="also"
