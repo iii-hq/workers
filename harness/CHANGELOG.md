@@ -122,8 +122,7 @@
 
 - **An agent's validator and the conditions of its observers say whose conversation they
   are for.** The harness called both without the mark every other call of a conversation
-  carries, so a worker that tells conversations apart by it believed the `session_id` the
-  agent had written, another conversation's included, or took the call for a person's.
+  carries, so a worker that keeps conversations apart couldn't tell whose they were.
 - **A compaction keeps the last question when the harness wrote after it.** A notice to
   the model (the session context changed, a skills update, what a hook adds, a rejected
   result, a reply that was cut) is a user message, so a compaction took the newest one for
