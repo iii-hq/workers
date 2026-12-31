@@ -9,7 +9,10 @@ use iii_chat_protocol::conversation::{Conversation, KeyBatch};
 use iii_chat_protocol::{ChatError, Res, Signed};
 use rusqlite::{Connection, OptionalExtension, params};
 
-const SCHEMA: &str = "
+/// What brings the data from one version to the next, oldest first: a file says in `user_version` how many of them it
+/// had. A step that was released never changes; what is new is a new step at the end. The first is what the releases
+/// without a version made, so that it does nothing to their files.
+const STEPS: &[&str] = &["
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS links (
   person TEXT NOT NULL, chain INTEGER NOT NULL, seq INTEGER NOT NULL,
@@ -51,7 +54,24 @@ CREATE TABLE IF NOT EXISTS mutes (
 CREATE TABLE IF NOT EXISTS files (
   id TEXT PRIMARY KEY, conversation TEXT NOT NULL, person TEXT NOT NULL, total INTEGER NOT NULL,
   at INTEGER NOT NULL) WITHOUT ROWID;
-";
+"];
+
+/// Each step is kept whole or not at all, also when the machine goes off in the middle.
+fn migrate(db: &Connection) -> anyhow::Result<()> {
+    let done: usize = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    anyhow::ensure!(
+        done <= STEPS.len(),
+        "A newer version of chat-server wrote this data. Update chat-server."
+    );
+    for (at, step) in STEPS.iter().enumerate().skip(done) {
+        let next = at + 1;
+        let write = db.unchecked_transaction()?;
+        write.execute_batch(step)?;
+        write.pragma_update(None, "user_version", next)?;
+        write.commit()?;
+    }
+    Ok(())
+}
 
 pub struct Store {
     pub db: Connection,
@@ -90,7 +110,7 @@ impl Store {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "secure_delete", "ON")?;
-        db.execute_batch(SCHEMA)?;
+        migrate(&db)?;
         Ok(Self { db, files })
     }
 
@@ -122,7 +142,7 @@ impl Store {
 
     pub fn set_version(&self, version: u64) -> Res<()> {
         self.run(
-            "INSERT INTO meta VALUES ('version', ?1) ON CONFLICT (key) DO UPDATE SET value = ?1",
+            "INSERT INTO meta (key, value) VALUES ('version', ?1) ON CONFLICT (key) DO UPDATE SET value = ?1",
             [version.to_string()],
         )
         .map(drop)
@@ -150,7 +170,7 @@ impl Store {
 
     pub fn add_link(&self, person: &str, chain: usize, seq: usize, link: &Signed) -> Res<()> {
         self.run(
-            "INSERT INTO links VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO links (person, chain, seq, payload, signature) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![person, chain, seq, link.payload, link.signature],
         )
         .map(drop)
@@ -158,7 +178,7 @@ impl Store {
 
     pub fn add_box(&self, person: &str, chain: usize, sealed: &PersonBox) -> Res<()> {
         self.run(
-            "INSERT OR REPLACE INTO boxes VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO boxes (person, chain, epoch, machine, sealed) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 person,
                 chain,
@@ -206,7 +226,7 @@ impl Store {
     /// The person turned a waiting machine away: neither it nor its place on the team comes back as them.
     pub fn refuse(&self, person: &str, machine: &str) -> Res<()> {
         self.run(
-            "INSERT OR IGNORE INTO refused SELECT person, machine FROM asks WHERE person = ?1 AND machine = ?2
+            "INSERT OR IGNORE INTO refused (person, machine) SELECT person, machine FROM asks WHERE person = ?1 AND machine = ?2
              UNION SELECT person, door FROM asks WHERE person = ?1 AND machine = ?2 AND door IS NOT NULL",
             [person, machine],
         )
@@ -223,7 +243,7 @@ impl Store {
     /// A machine of the chat came in by this place on the team.
     pub fn note_door(&self, person: &str, door: &str, machine: &str) -> Res<()> {
         self.run(
-            "INSERT OR IGNORE INTO doors VALUES (?1, ?2, ?3)",
+            "INSERT OR IGNORE INTO doors (person, door, machine) VALUES (?1, ?2, ?3)",
             [person, door, machine],
         )
         .map(drop)
@@ -232,7 +252,7 @@ impl Store {
     /// The same for a machine that is let in, by the place it asked from.
     pub fn note_door_asked(&self, person: &str, machine: &str) -> Res<()> {
         self.run(
-            "INSERT OR IGNORE INTO doors SELECT person, door, machine FROM asks
+            "INSERT OR IGNORE INTO doors (person, door, machine) SELECT person, door, machine FROM asks
              WHERE person = ?1 AND machine = ?2 AND door IS NOT NULL",
             [person, machine],
         )
@@ -313,7 +333,7 @@ impl Store {
     pub fn save_conversation(&self, conversation: &Conversation, head: u64) -> Res<()> {
         let state = serde_json::to_string(conversation).map_err(broken)?;
         self.run(
-            "INSERT INTO conversations VALUES (?1, ?2, ?3)
+            "INSERT INTO conversations (id, state, head) VALUES (?1, ?2, ?3)
              ON CONFLICT (id) DO UPDATE SET state = ?2, head = ?3",
             params![conversation.id, state, head],
         )
@@ -323,7 +343,8 @@ impl Store {
     pub fn add_entry(&self, entry: &Stored, id: &str, person: &str, is_op: bool) -> Res<()> {
         let signed = entry.signed.as_ref();
         self.run(
-            "INSERT INTO entries VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO entries (conversation, seq, id, person, is_op, at, payload, signature)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 entry.conversation,
                 entry.seq,
@@ -496,7 +517,7 @@ impl Store {
 
     pub fn set_mute(&self, person: &str, conversation: &str, muted: bool) -> Res<bool> {
         let sql = if muted {
-            "INSERT OR IGNORE INTO mutes VALUES (?1, ?2)"
+            "INSERT OR IGNORE INTO mutes (person, conversation) VALUES (?1, ?2)"
         } else {
             "DELETE FROM mutes WHERE person = ?1 AND conversation = ?2"
         };
@@ -530,7 +551,7 @@ impl Store {
         at: i64,
     ) -> Res<()> {
         self.run(
-            "INSERT INTO files VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO files (id, conversation, person, total, at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![id, conversation, person, total, at],
         )
         .map(drop)
