@@ -262,7 +262,7 @@ async fn a_form_is_the_harnesss_to_ask_the_persons_to_fill_and_its_workers_to_re
     .unwrap();
     assert_eq!(
         scrubbed,
-        json!({ "value": { "error": "no [private]" }, "cut": 1, "any": true })
+        json!({ "value": { "error": "no [private]" }, "cut": 1, "secrets": 1, "many": false, "any": true })
     );
 
     // Nobody watches the functions a value passes through.
