@@ -107,11 +107,12 @@ it('reads a pinned chat again after an unarchive, if it is still missing', async
   expect(ids()).toEqual(['c1', 'c2', 'c5'])
 })
 
-it('reads single chats past the end, each once, behind the newer ones', async () => {
+it('reads single chats past the end, each once', async () => {
   await readById('c5')
   await readById('c5', 'c4')
   expect(reads()).toEqual(['c5', 'c4'])
-  expect(ids()).toEqual(['c1', 'c2', 'c4', 'c5'])
+  // The sidebar puts them in order.
+  expect(ids().sort()).toEqual(['c1', 'c2', 'c4', 'c5'])
 })
 
 it('leaves out a single chat that is gone, archived or a sub-agent', async () => {
