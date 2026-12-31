@@ -62,6 +62,9 @@ impl Act {
 
 impl History {
     fn tell(&self, to_tell: &ToTell, tab: &Tab, step: Step) {
+        if let Some(film) = tab.film() {
+            film.moments.step(&step, tokio::time::Instant::now());
+        }
         let session_id = tab.id.clone();
         let event = StepEvent { session_id, step };
         let _ = to_tell.send((Arc::downgrade(&self.current), event));

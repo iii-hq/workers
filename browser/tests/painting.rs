@@ -7,6 +7,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use browser::events::EventKind;
+use browser::recorder::starter::Starter;
 use browser::session::Session;
 use chromiumoxide::cdp::browser_protocol::browser::{GetWindowForTargetParams, WindowState};
 use chromiumoxide::page::ScreenshotParams;
@@ -247,7 +248,7 @@ async fn a_recording_restores_a_resting_page_and_keeps_it_drawing() {
     let tab = open(&sessions, None, serve_site()).await;
     rest(&tab).await;
     sessions
-        .start_recording(&tab, Some("webm"), None, None)
+        .start_recording(&tab, Some("webm"), None, None, &Starter::Person)
         .await
         .unwrap();
     assert!(tab.watched());
@@ -257,7 +258,11 @@ async fn a_recording_restores_a_resting_page_and_keeps_it_drawing() {
     assert!(!minimized(&tab).await);
     sessions.sleep(&tab.id, "idle").await;
     assert!(sessions.get(&tab.id).is_some());
-    let film = sessions.stop_recording(&tab.id).await.unwrap().unwrap();
+    let film = sessions
+        .stop_recording(&tab.id, &Starter::Person)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(film.frames > 0);
     rest(&tab).await;
     sessions.stop_all().await;

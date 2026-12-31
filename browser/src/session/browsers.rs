@@ -293,6 +293,7 @@ impl Sessions {
             self.sleep_inner(&session.id, "stopped").await;
         }
         self.close_browser(profile).await;
+        self.recordings.forget_moments(profile).await?;
         let tabs = self.tabs_of(profile);
         for tab in &tabs {
             tab.forget_steps();
@@ -348,6 +349,7 @@ impl Sessions {
             self.stop_inner(&tab.id, "stopped", false).await;
         }
         self.close_browser(profile).await;
+        self.recordings.forget_moments(profile).await?;
         remove_dir(&self.own_dir(profile)).await.map_err(|e| {
             format!(
                 "the data of browser profile \"{}\" could not be deleted, so the profile stays: \

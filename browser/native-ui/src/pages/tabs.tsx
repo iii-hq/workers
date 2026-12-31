@@ -396,7 +396,7 @@ export function NewTabButton() {
 
 export async function newTabMenu(anchor?: NodeRef): Promise<void> {
   // Profiles can be made and renamed in the console between visits.
-  const profiles = await browser.ownProfiles()
+  const profiles = (await browser.profiles()).filter((p) => !p.default)
   const choice = await iii.ui.actionMenu(anchor ?? null, {
     actions: [
       { label: 'New tab', icon: 'plus' },

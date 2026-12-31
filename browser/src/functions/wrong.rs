@@ -50,10 +50,11 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 get_tab(&sx, &req.session_id).await?;
-                let session = sx.get(&req.session_id);
-                Ok::<_, Error>(WrongReadOutput {
-                    entries: session.map_or_else(Vec::new, |session| session.wrong.read()),
-                })
+                let entries = sx
+                    .get(&req.session_id)
+                    .map_or_else(Vec::new, |session| session.wrong.read());
+                super::guard_closed(&sx, &crate::person::Asking::now(), &req.session_id).await?;
+                Ok::<_, Error>(WrongReadOutput { entries })
             }
         })
         .description(WRONG_READ_DESC)
@@ -73,6 +74,12 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         let detail = session.wrong_detail(req.id).await;
                         super::guard_closed(&sx, &crate::person::Asking::now(), &req.session_id)
                             .await?;
+                        if !sx
+                            .get(&req.session_id)
+                            .is_some_and(|now| Arc::ptr_eq(&now, &session))
+                        {
+                            return Ok(Detail::default());
+                        }
                         detail.map_err(handler_err)
                     }
                     None => Ok(Detail::default()),

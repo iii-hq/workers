@@ -299,6 +299,8 @@ impl Asked {
 /// another machine.
 #[derive(Default)]
 struct Pages {
+    /// The page ended. A last batch from Chromium must not put its errors back.
+    ended: bool,
     /// The document on the tab, by its loader. A step inside a single-page app
     /// keeps it, going back to a page that was kept brings the old one again.
     shown: Option<String>,
@@ -700,6 +702,13 @@ impl Wrongs {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    pub(crate) fn forget(&self) {
+        *self.pages() = Pages {
+            ended: true,
+            ..Pages::default()
+        };
+    }
+
     /// How many rows the page shown has.
     pub fn count(&self) -> u64 {
         self.pages().of_the_page().count() as u64
@@ -854,6 +863,9 @@ pub async fn watch(sessions: &Arc<Sessions>, session: &Arc<Session>) -> Option<J
                         break;
                     };
                     let mut pages = session.wrong.pages();
+                    if pages.ended {
+                        break;
+                    }
                     for said in &heard {
                         pages.learns(said, &main_frame);
                     }

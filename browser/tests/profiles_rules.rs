@@ -10,6 +10,7 @@ use std::time::Duration;
 use browser::events::{EventKind, ON_HANDOFF_RESOLVED_FN, ON_SESSION_STOPPED_FN};
 use browser::functions::{CLEAR_BROWSER_DATA_ID, HANDOFF_CONFIRM_ID, SESSIONS_STOP_ID};
 use browser::profiles::DEFAULT_ID;
+use browser::recorder::starter::Starter;
 use browser::session::{OpenRequest, Session};
 use serde_json::json;
 use tokio::time::timeout;
@@ -172,13 +173,13 @@ async fn closing_a_profile_to_agents_ends_its_recordings_and_hides_the_older_one
     let plain = open(&sessions, None, format!("{site}/check")).await;
     let record = async |tab: &Arc<Session>| {
         sessions
-            .start_recording(tab, Some("webm"), None, None)
+            .start_recording(tab, Some("webm"), None, None, &Starter::Person)
             .await
             .expect("record")
             .recording_id
     };
     let older = record(&in_work).await;
-    let whole = sessions.stop_recording(&in_work.id).await;
+    let whole = sessions.stop_recording(&in_work.id, &Starter::Person).await;
     whole.expect("it recorded").expect("a whole video");
     let closed = |id: &str| sessions.recording_closed(&sessions.recordings.get(id).unwrap());
     assert!(!closed(&older), "agents may use the profile so far");
@@ -187,10 +188,18 @@ async fn closing_a_profile_to_agents_ends_its_recordings_and_hides_the_older_one
     let (changed, ended) = sessions.set_agents(&work.id, false).await.unwrap();
     assert!(!changed.agents);
     assert_eq!(ended, std::slice::from_ref(&in_work.id));
-    assert!(sessions.stop_recording(&in_work.id).await.is_none());
+    assert!(
+        sessions
+            .stop_recording(&in_work.id, &Starter::Person)
+            .await
+            .is_none()
+    );
     assert!(closed(&older) && closed(&running) && !closed(&not_its));
     assert!(
-        sessions.stop_recording(&plain.id).await.is_some(),
+        sessions
+            .stop_recording(&plain.id, &Starter::Person)
+            .await
+            .is_some(),
         "not its tab"
     );
 
@@ -198,7 +207,12 @@ async fn closing_a_profile_to_agents_ends_its_recordings_and_hides_the_older_one
     record(&in_work).await;
     let (_, ended) = sessions.set_agents(&work.id, false).await.unwrap();
     assert!(ended.is_empty());
-    assert!(sessions.stop_recording(&in_work.id).await.is_some());
+    assert!(
+        sessions
+            .stop_recording(&in_work.id, &Starter::Person)
+            .await
+            .is_some()
+    );
 
     // A record from before there were profiles is of the default one, and an
     // incognito tab's of none.
@@ -308,4 +322,130 @@ async fn a_handoff_is_as_hidden_as_the_tab_it_waits_in() {
     }
     assert!(hidden(json!({ "session_id": "b2" })));
     assert!(!hidden(json!({ "session_id": "b1" })));
+}
+
+#[tokio::test]
+async fn clearing_and_removing_a_profile_forget_its_recorded_moments_only() {
+    if required::required(which::which("ffmpeg").ok(), "`ffmpeg` on PATH").is_none()
+        || !private_home::in_child()
+    {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (sessions, _) = worker(&scratch, |_| {});
+    let site = serve_site();
+    let work = sessions.profiles.create("Work", true, 0).unwrap();
+    let plain = open(&sessions, None, format!("{site}/plain")).await;
+    let record = async |session: &Arc<Session>| {
+        let info = sessions
+            .start_recording(session, Some("webm"), None, None, &Starter::Person)
+            .await
+            .unwrap();
+        sessions
+            .agent_does(&session.tab, browser::steps::Doing::Script, &None)
+            .is_over(true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        sessions
+            .stop_recording(&session.id, &Starter::Person)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!sessions.recordings.moments(&info.recording_id).is_empty());
+        info.recording_id
+    };
+    let other = record(&plain).await;
+    let (private, ..) = sessions
+        .open(OpenRequest {
+            url: Some(format!("{site}/private")),
+            incognito: true,
+            ..OpenRequest::default()
+        })
+        .await
+        .unwrap();
+    let private_id = record(&private).await;
+    let before = sessions.recordings.get(&private_id).unwrap();
+    assert!(before.started_by.is_some());
+    sessions.stop(&private.id, "stopped").await;
+    sessions.recordings.began_by(&before);
+    assert!(sessions.recordings.moments(&private_id).is_empty());
+    assert!(
+        sessions
+            .recordings
+            .get(&private_id)
+            .unwrap()
+            .started_by
+            .is_none()
+    );
+    let saved = |id: &str| {
+        let path = sessions.recordings.dir().join(format!("{id}.json"));
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        record.get("moments").is_some()
+    };
+    for remove in [false, true] {
+        let tab = open(&sessions, Some("Work"), format!("{site}/work")).await;
+        let id = record(&tab).await;
+        assert!(saved(&id));
+        if remove {
+            sessions.remove_profile(&work.id).await.unwrap();
+        } else {
+            // Even a recording whose tab no longer exists belongs to this profile.
+            sessions.stop(&tab.id, "stopped").await;
+            sessions.clear_browser_data(&work.id).await.unwrap();
+        }
+        assert!(sessions.recordings.moments(&id).is_empty() && !saved(&id));
+        assert!(sessions.recordings.get(&id).is_ok(), "the video stays");
+        assert!(!sessions.recordings.moments(&other).is_empty() && saved(&other));
+    }
+    sessions.stop_all().await;
+}
+
+#[tokio::test]
+async fn errors_go_with_a_cleared_removed_or_incognito_page_even_while_a_reader_holds_it() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (sessions, _) = worker(&scratch, |_| {});
+    let site = serve_site();
+    let work = sessions.profiles.create("Work", false, 0).unwrap();
+    let log = async |session: &Arc<Session>| {
+        session
+            .page
+            .evaluate_expression("console.error('private-page-error'); 1")
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(10), async {
+            while session.wrong.count() == 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("an error on the page");
+        session.wrong.read()[0].id
+    };
+    let (private, ..) = sessions
+        .open(OpenRequest {
+            url: Some(format!("{site}/check")),
+            incognito: true,
+            ..OpenRequest::default()
+        })
+        .await
+        .unwrap();
+    let id = log(&private).await;
+    sessions.stop(&private.id, "stopped").await;
+    assert!(private.wrong.read().is_empty());
+    assert!(!private.wrong_detail(id).await.unwrap().kept);
+    for remove in [false, true] {
+        let page = open(&sessions, Some("Work"), format!("{site}/check")).await;
+        let id = log(&page).await;
+        if remove {
+            sessions.remove_profile(&work.id).await.unwrap();
+        } else {
+            sessions.clear_browser_data(&work.id).await.unwrap();
+        }
+        assert!(page.wrong.read().is_empty());
+        assert!(!page.wrong_detail(id).await.unwrap().kept);
+    }
+    sessions.stop_all().await;
 }

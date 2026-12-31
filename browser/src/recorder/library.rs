@@ -11,6 +11,7 @@
 //! to it as to any video in the folder.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::convert::Infallible;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,6 +24,8 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use super::encoder::{Ffmpeg, Filmed, Format, modified_ms};
+use super::moments::{self, Moment, Moments};
+use super::starter::{StartedBy, Starter};
 use crate::config::{SharedConfig, WorkerConfig};
 use crate::events::{Emitter, EventKind, RecordingChange, RecordingChangedEvent};
 use crate::profiles::DEFAULT_ID;
@@ -44,7 +47,9 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 /// An event that takes longer than this to call is given up, so that the
 /// next one goes.
 const EVENT_LIMIT: Duration = Duration::from_secs(10);
-/// How many tabs' last recordings a stop can still ask about.
+/// How much of the moments of a film a crash may cost.
+const MOMENTS_EVERY: Duration = Duration::from_secs(5);
+/// How many recordings a stop can still ask about.
 const OUTCOMES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -108,6 +113,15 @@ pub struct RecordingInfo {
     /// Who asked for it, when the caller said so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_by: Option<String>,
+    /// Who began it, as the worker knows them. Absent for one of an older
+    /// worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<StartedBy>,
+    /// Where the page is pressed is drawn into the film for a moment: by a person only
+    /// in a recording that a person began. False for one of an older worker, and once
+    /// that failed in the middle of it.
+    #[serde(default)]
+    pub taps_drawn: bool,
     pub started_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<i64>,
@@ -161,6 +175,7 @@ pub struct Running {
     pub began: Instant,
     /// Pictures encoded so far.
     pub encoded: Arc<AtomicU64>,
+    pub moments: Arc<Moments>,
     /// The caller's path, with nothing in it that has two names: no other
     /// recording can go there meanwhile.
     pub place: Option<PathBuf>,
@@ -175,6 +190,8 @@ struct Entry {
     /// Why the film ended before its time. Why the last try to make a video
     /// of it failed is only in the note, and passes.
     cut: Option<String>,
+    /// While it is recorded, as they were when this was last saved.
+    moments: Vec<Moment>,
     /// The record on disk says the same.
     saved: bool,
     running: Option<Running>,
@@ -191,6 +208,12 @@ struct Record<Info> {
     asked_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cut: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "moments::known"
+    )]
+    moments: Vec<Moment>,
 }
 
 /// The limits of the settings; None is no limit.
@@ -214,6 +237,17 @@ impl Limits {
     }
 }
 
+/// How a recording comes out, for the one who began it.
+struct Owed {
+    session_id: String,
+    recording_id: String,
+    by: Starter,
+    /// Somebody else was told: they stopped it, or asked first after its tab
+    /// closed. Nobody but who began it hears of it again.
+    told: bool,
+    outcome: Outcome,
+}
+
 pub struct Library {
     dir: PathBuf,
     entries: Mutex<BTreeMap<String, Entry>>,
@@ -221,8 +255,9 @@ pub struct Library {
     emitter: Arc<Emitter>,
     /// The events, in their order, to the task that calls them.
     events: OnceLock<mpsc::UnboundedSender<RecordingChangedEvent>>,
-    /// Each tab's last recording, until a stop asked about it.
-    outcomes: Mutex<VecDeque<(String, Outcome)>>,
+    /// The last recording of each tab and starter, until its starter was told how
+    /// it came out.
+    outcomes: Mutex<VecDeque<Owed>>,
     /// Recordings came or went: the limits and the unfinished ones are
     /// looked at again.
     changed: Notify,
@@ -325,16 +360,70 @@ impl Library {
         let id = &entry.info.recording_id;
         let path = self.record_path(id);
         let partial = self.dir.join(partial_name(&format!("{id}.json")));
+        // An incognito film may be saved, but its activity and starter stay in memory.
+        let mut info = entry.info.clone();
+        let moments = if info.incognito {
+            info.started_by = None;
+            Vec::new()
+        } else {
+            entry.moments.clone()
+        };
         let record = Record {
-            info: &entry.info,
+            info,
             video_modified_ms: entry.modified_ms,
             asked_path: entry.asked_path.clone(),
             cut: entry.cut.clone(),
+            moments,
         };
         let json = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
         std::fs::write(&partial, json)
             .and_then(|()| std::fs::rename(&partial, &path))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
+
+    /// An incognito tab ended. Its explicitly requested videos stay, but
+    /// their activity and the names of their starters go with the tab.
+    pub(crate) fn forget_private(&self, session_id: &str) {
+        for entry in self
+            .entries()
+            .values_mut()
+            .filter(|e| e.info.incognito && e.info.session_id == session_id)
+        {
+            if let Some(running) = &entry.running {
+                running.moments.forget();
+            }
+            entry.moments.clear();
+            entry.info.started_by = None;
+        }
+    }
+
+    /// Clearing a profile keeps its videos but removes the steps and presses
+    /// from their records, including those of tabs that are long gone.
+    pub(crate) async fn forget_moments(self: &Arc<Self>, profile: &str) -> Result<(), String> {
+        let (library, profile) = (self.clone(), profile.to_string());
+        tokio::task::spawn_blocking(move || library.erase_moments(&profile))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    fn erase_moments(&self, profile: &str) -> Result<(), String> {
+        let mut entries = self.entries();
+        for entry in entries
+            .values_mut()
+            .filter(|e| e.info.of_profile() == Some(profile))
+        {
+            if let Some(running) = &entry.running {
+                running.moments.forget();
+            }
+            if entry.moments.is_empty() && entry.saved {
+                continue;
+            }
+            entry.moments.clear();
+            entry.saved = false;
+            self.save(entry)?;
+            entry.saved = true;
+        }
+        Ok(())
     }
 
     /// A film begins. Refused when another one is going to the same place.
@@ -356,6 +445,7 @@ impl Library {
                 modified_ms: None,
                 asked_path: (!info.in_worker).then(|| info.path.clone()),
                 cut: None,
+                moments: Vec::new(),
                 saved: true,
                 running: Some(running),
                 info,
@@ -367,24 +457,90 @@ impl Library {
         saved.inspect_err(|_| self.forget(&id))
     }
 
-    /// Remember how the recording of a tab comes out, for a stop that comes
-    /// after the tab closed.
-    pub fn follow(&self, session_id: &str, outcome: Outcome) {
-        let mut outcomes = self.outcomes.lock().unwrap_or_else(|p| p.into_inner());
-        outcomes.retain(|(session, _)| session != session_id);
+    fn outcomes(&self) -> MutexGuard<'_, VecDeque<Owed>> {
+        self.outcomes.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Remember how a recording comes out, for a stop that comes after its tab
+    /// closed or after somebody else stopped it.
+    pub fn follow(&self, info: &RecordingInfo, by: &Starter, outcome: Outcome) {
+        let mut outcomes = self.outcomes();
+        outcomes.retain(|owed| owed.session_id != info.session_id || owed.by != *by);
         if outcomes.len() == OUTCOMES {
             outcomes.pop_front();
         }
-        outcomes.push_back((session_id.to_string(), outcome));
+        outcomes.push_back(Owed {
+            session_id: info.session_id.clone(),
+            recording_id: info.recording_id.clone(),
+            by: by.clone(),
+            told: false,
+            outcome,
+        });
     }
 
-    /// The outcome of a tab's last recording, once.
-    pub fn take_outcome(&self, session_id: &str) -> Option<Outcome> {
-        let mut outcomes = self.outcomes.lock().unwrap_or_else(|p| p.into_inner());
-        let at = outcomes
-            .iter()
-            .position(|(session, _)| session == session_id)?;
-        outcomes.remove(at).map(|(_, outcome)| outcome)
+    /// A recording is stopped, and who stops it is told how it came out.
+    pub fn told(&self, recording_id: &str, is_theirs: bool) {
+        let mut outcomes = self.outcomes();
+        match is_theirs {
+            true => outcomes.retain(|owed| owed.recording_id != recording_id),
+            false => outcomes
+                .iter_mut()
+                .filter(|owed| owed.recording_id == recording_id)
+                .for_each(|owed| owed.told = true),
+        }
+    }
+
+    /// Nobody asks any more for the ones that they began before it on that tab.
+    pub fn replaces(&self, info: &RecordingInfo, is_theirs: impl Fn(&Starter) -> bool) {
+        let mut outcomes = self.outcomes();
+        let is_it = |owed: &Owed| owed.recording_id == info.recording_id;
+        let mut is_before = outcomes.iter().any(is_it);
+        outcomes.retain(|owed| {
+            is_before &= !is_it(owed);
+            !(is_before && owed.session_id == info.session_id && is_theirs(&owed.by))
+        });
+    }
+
+    /// How a tab's last recording by them came out, once. The one with the id
+    /// `but` still runs.
+    pub fn own_outcome(
+        &self,
+        session_id: &str,
+        is_theirs: impl Fn(&Starter) -> bool,
+        but: Option<&str>,
+    ) -> Option<Outcome> {
+        self.last_outcome(session_id, is_theirs, |owed, is_theirs| {
+            is_theirs && Some(owed.recording_id.as_str()) != but
+        })
+    }
+
+    /// The same of theirs and of any that nobody was told of: its tab closed. Who
+    /// began that one can still ask.
+    pub fn untold_outcome(
+        &self,
+        session_id: &str,
+        is_theirs: impl Fn(&Starter) -> bool,
+    ) -> Option<Outcome> {
+        self.last_outcome(session_id, is_theirs, |owed, is_theirs| {
+            is_theirs || !owed.told
+        })
+    }
+
+    fn last_outcome(
+        &self,
+        session_id: &str,
+        is_theirs: impl Fn(&Starter) -> bool,
+        is_meant: impl Fn(&Owed, bool) -> bool,
+    ) -> Option<Outcome> {
+        let mut outcomes = self.outcomes();
+        let at = outcomes.iter().rposition(|owed| {
+            owed.session_id == session_id && is_meant(owed, is_theirs(&owed.by))
+        })?;
+        if is_theirs(&outcomes[at].by) {
+            return outcomes.remove(at).map(|owed| owed.outcome);
+        }
+        outcomes[at].told = true;
+        Some(outcomes[at].outcome.clone())
     }
 
     /// The still of a recording: its first picture, made small.
@@ -416,6 +572,7 @@ impl Library {
     ) -> Result<(RecordingInfo, bool), String> {
         let mut entries = self.entries();
         let entry = entries.get_mut(id).ok_or_else(|| not_found(id))?;
+        entry.moments = entry.moments();
         change(entry);
         if entry.info.state != RecordingState::Recording {
             entry.running = None;
@@ -423,6 +580,10 @@ impl Library {
         let saved = self.save(entry);
         if let Err(error) = &saved {
             tracing::warn!(recording_id = %id, %error, "recording's record not saved");
+            // The keeper leaves it alone while it is made: `saves` tries again.
+            if let Some(running) = &entry.running {
+                running.moments.are_not_saved();
+            }
         }
         entry.saved = saved.is_ok();
         Ok((entry.info.clone(), entry.saved))
@@ -487,7 +648,7 @@ impl Library {
         if saved || made.in_worker {
             let _ = std::fs::remove_file(&film);
         }
-        self.changed(&info, RecordingChange::Finished);
+        self.changed(&made, RecordingChange::Finished);
         self.changed.notify_one();
         self.get(id)
     }
@@ -522,6 +683,7 @@ impl Library {
         }
         let filmed = found.ok().flatten().unwrap_or_else(|| Filmed {
             frames: info.frames,
+            // Nobody knows.
             duration_ms: 0,
             size_bytes: std::fs::metadata(&film).map(|m| m.len()).unwrap_or(0),
             modified_ms: None,
@@ -546,6 +708,12 @@ impl Library {
         info.duration_ms = filmed.duration_ms as i64;
         info.frames = filmed.frames;
         info.size_bytes = filmed.size_bytes;
+        // ffmpeg may have ended before the page did. Where that is not known, they
+        // wait for the video.
+        if filmed.duration_ms > 0 {
+            let is_filmed = |moment: &Moment| moment.at_ms <= filmed.duration_ms;
+            entry.moments.retain(is_filmed);
+        }
     }
 
     /// A record as it is, shown or not, and the path it was asked for.
@@ -558,8 +726,10 @@ impl Library {
     /// Its recorder broke down: what it filmed is finished as after a crash.
     pub fn abandon(&self, id: &str) {
         if let Some(entry) = self.entries().get_mut(id)
-            && entry.running.take().is_some()
+            && entry.running.is_some()
         {
+            entry.moments = entry.moments();
+            entry.running = None;
             entry.cut = Some("the recorder broke down".to_string());
         }
         self.changed.notify_one();
@@ -568,6 +738,7 @@ impl Library {
     /// Drop the record, the poster and the film, and what a copy of them
     /// left half done; not the video.
     pub fn forget(&self, id: &str) {
+        self.outcomes().retain(|owed| owed.recording_id != id);
         let entry = self.entries().remove(id);
         for path in [
             self.record_path(id),
@@ -592,6 +763,7 @@ impl Library {
             session_id: info.session_id.clone(),
             profile: info.of_profile().map(str::to_string),
             change,
+            started_by: info.started_by.clone(),
             timestamp: now_ms(),
         };
         let events = self.events.get_or_init(|| {
@@ -637,11 +809,20 @@ impl Library {
 
     /// Every recording, newest first, the running ones included.
     pub fn list(&self, session_id: Option<&str>) -> Vec<RecordingInfo> {
+        self.list_where(session_id, |_| true)
+    }
+
+    pub(crate) fn list_where(
+        &self,
+        session_id: Option<&str>,
+        visible: impl Fn(&RecordingInfo) -> bool,
+    ) -> Vec<RecordingInfo> {
         let mut list: Vec<RecordingInfo> = self
             .entries()
             .values()
             .filter(|entry| entry.presentable())
             .filter(|entry| session_id.is_none_or(|id| entry.info.session_id == id))
+            .filter(|entry| visible(&entry.info))
             .map(|entry| self.shown(entry))
             .collect();
         list.sort_by_key(|info| std::cmp::Reverse(info.started_ms));
@@ -654,6 +835,24 @@ impl Library {
             .filter(|entry| entry.presentable())
             .map(|entry| self.shown(entry))
             .ok_or_else(|| not_found(id))
+    }
+
+    /// What was done on the page while it was filmed, in the order of the film.
+    pub fn moments(&self, id: &str) -> Vec<Moment> {
+        let entries = self.entries();
+        entries.get(id).map(Entry::moments).unwrap_or_default()
+    }
+
+    /// Have the moments of a film on disk while it is made.
+    pub async fn saves(self: &Arc<Self>, id: &str, moments: &Moments) -> Infallible {
+        loop {
+            tokio::time::sleep(MOMENTS_EVERY).await;
+            if moments.is_news() {
+                let (library, id) = (self.clone(), id.to_string());
+                // The disk may be slow, and the film is not to wait for it.
+                let _ = tokio::task::spawn_blocking(move || library.update(&id, |_| ())).await;
+            }
+        }
     }
 
     /// A recording that is over.
@@ -719,6 +918,24 @@ impl Library {
             })
             .map_err(|e| format!("cannot read {}: {e}", info.path))?;
         Ok(bytes)
+    }
+
+    /// From now on nothing is drawn into the film of a recording.
+    pub fn draws_no_taps(&self, id: &str) {
+        let _ = self.update(id, |entry| entry.info.taps_drawn = false);
+    }
+
+    /// The conversation that began a recording has a name now.
+    pub fn began_by(&self, info: &RecordingInfo) {
+        let known = self.unshown(&info.recording_id);
+        if known.is_some_and(|(known, _)| known.started_by != info.started_by) {
+            let _ = self.update(&info.recording_id, |entry| {
+                // A name that arrived late must not undo forget_private.
+                if !entry.info.incognito || entry.info.started_by.is_some() {
+                    entry.info.started_by.clone_from(&info.started_by);
+                }
+            });
+        }
     }
 
     /// Remember the copy in Storage. The recording may have been deleted
@@ -882,6 +1099,11 @@ impl Entry {
         self.running.is_some() || self.info.state != RecordingState::Recording
     }
 
+    fn moments(&self) -> Vec<Moment> {
+        let made = self.running.as_ref().map(|running| running.moments.all());
+        made.unwrap_or_else(|| self.moments.clone())
+    }
+
     /// Whether `file` is the video the worker wrote. In its own folder the
     /// name and the length say so; at a path of the caller's another one can
     /// be as long, and was written at another time.
@@ -976,7 +1198,14 @@ fn read_records(dir: &Path) -> BTreeMap<String, Entry> {
                 video_modified_ms,
                 asked_path,
                 cut,
+                moments,
             }) if path.file_stem().is_some_and(|s| *s == *info.recording_id) => {
+                let moments = if info.incognito {
+                    info.started_by = None;
+                    Vec::new()
+                } else {
+                    moments
+                };
                 if info.in_worker {
                     // Beside its record, also when the whole folder moved.
                     let kind = match info.state {
@@ -993,6 +1222,7 @@ fn read_records(dir: &Path) -> BTreeMap<String, Entry> {
                         modified_ms: video_modified_ms,
                         asked_path,
                         cut,
+                        moments,
                         saved: true,
                         running: None,
                     },
@@ -1036,10 +1266,10 @@ fn utc_stamp(ms: i64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn recording(id: &str, ended_ms: i64, size_bytes: u64) -> RecordingInfo {
+    pub fn recording(id: &str, ended_ms: i64, size_bytes: u64) -> RecordingInfo {
         RecordingInfo {
             recording_id: id.to_string(),
             session_id: "b1".to_string(),
@@ -1054,6 +1284,8 @@ mod tests {
             incognito: false,
             profile: None,
             requested_by: None,
+            started_by: None,
+            taps_drawn: false,
             started_ms: ended_ms - 1_000,
             ended_ms: Some(ended_ms),
             duration_ms: 1_000,
@@ -1074,6 +1306,54 @@ mod tests {
             age_ms: Some(days * DAY_MS),
             bytes: Some(bytes),
         }
+    }
+
+    // Prevents: what was done on the page lost with a crash, as the disk was full once.
+    #[tokio::test(start_paused = true)]
+    async fn moments_that_the_disk_did_not_take_are_written_later() {
+        let name = format!("iii-browser-test-moments-{}", uuid::Uuid::new_v4());
+        let data_dir = std::env::temp_dir().join(name);
+        let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"));
+        let emitter = Arc::new(Emitter::for_iii(iii));
+        let library = Library::open(&data_dir, WorkerConfig::default().into_shared(), emitter);
+        library.create_dir().unwrap();
+        let moments = Arc::new(Moments::new(false));
+        let running = Running {
+            began: Instant::now(),
+            encoded: Arc::default(),
+            moments: moments.clone(),
+            place: None,
+        };
+        let mut info = recording("rec-1", NOW, 0);
+        info.state = RecordingState::Recording;
+        info.taps_drawn = true;
+        library.begin(info, running).unwrap();
+        // A folder is where the record is written first.
+        let refused = library.dir().join(partial_name("rec-1.json"));
+        std::fs::create_dir(&refused).unwrap();
+        moments.tap(Instant::now());
+        let saving = {
+            let library = library.clone();
+            tokio::spawn(async move { library.saves("rec-1", &moments).await })
+        };
+        let is_on_disk = |what: &str| {
+            let record = std::fs::read_to_string(library.record_path("rec-1")).unwrap();
+            record.contains(what)
+        };
+        tokio::time::sleep(MOMENTS_EVERY * 3 / 2).await;
+        assert!(!is_on_disk("Pressed"));
+        std::fs::remove_dir(&refused).unwrap();
+        tokio::time::sleep(MOMENTS_EVERY).await;
+        assert!(is_on_disk("Pressed"));
+        // Nor is anything else of the record lost, with no moment after it.
+        std::fs::create_dir(&refused).unwrap();
+        library.draws_no_taps("rec-1");
+        std::fs::remove_dir(&refused).unwrap();
+        assert!(is_on_disk("\"taps_drawn\": true"));
+        tokio::time::sleep(MOMENTS_EVERY).await;
+        assert!(is_on_disk("\"taps_drawn\": false"));
+        saving.abort();
+        let _ = std::fs::remove_dir_all(data_dir);
     }
 
     #[test]

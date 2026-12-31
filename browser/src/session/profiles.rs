@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::browsers::engine_check;
 use super::{Sessions, Tab};
 use crate::events::ON_RECORDING_CHANGED_FN;
-use crate::functions::recording::{RECORDING_LIST_ID, RECORDING_STOP_ID};
+use crate::functions::recording::{RECORDING_LIST_ID, RECORDING_START_ID, RECORDING_STOP_ID};
 use crate::functions::{
     CLEAR_BROWSER_DATA_ID, HANDOFF_CONFIRM_ID, HANDOFF_ID, SESSIONS_LIST_ID, SESSIONS_START_ID,
 };
@@ -300,6 +300,14 @@ impl Sessions {
             .is_some_and(|profile| !self.profiles.open_to_agents(profile))
     }
 
+    /// A stop may return an earlier recording even after its tab has gone.
+    pub(crate) fn recordings_closed(&self, id: &str) -> bool {
+        self.unseen_tab(id)
+            || self
+                .recordings
+                .any(|r| r.session_id == id && self.recording_closed(r))
+    }
+
     /// Whether an observer of `function_id` that is none of the person's screens
     /// gets nothing of a call with this input: it is about a tab or a profile
     /// that agents may not use. One that names no tab and answers with several
@@ -323,7 +331,7 @@ impl Sessions {
             ON_RECORDING_CHANGED_FN => {
                 return named("profile").is_some_and(|id| !self.profiles.open_to_agents(id));
             }
-            RECORDING_LIST_ID | RECORDING_STOP_ID => {
+            RECORDING_LIST_ID | RECORDING_START_ID | RECORDING_STOP_ID => {
                 let session = named("session_id");
                 let of_it = |r: &RecordingInfo| session.is_none_or(|id| r.session_id == id);
                 if self
@@ -354,8 +362,7 @@ impl Sessions {
     }
 
     /// Say whether agents may use a profile. Once they may not, the recordings
-    /// of its tabs end: one may be an agent's, and nobody knows which. Returns
-    /// the tabs whose recording ended, too.
+    /// of its tabs end. Return the tabs whose recording ended, too.
     pub async fn set_agents(
         &self,
         profile: &str,
@@ -387,9 +394,9 @@ impl Sessions {
                         .values()
                         .map(|v| super::close_stream(v, "stopped"));
                     futures::future::join_all(close).await;
-                }
-                if self.stop_recording(&tab.id).await.is_some() {
-                    ended.push(tab.id.clone());
+                    if self.end_recording(&session, None).await {
+                        ended.push(tab.id.clone());
+                    }
                 }
             }
         }

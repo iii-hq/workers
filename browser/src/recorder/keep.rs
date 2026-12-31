@@ -69,9 +69,22 @@ pub async fn keep(
     bucket: Option<String>,
     folder: Option<String>,
 ) -> Result<Kept, String> {
+    keep_if(storage, library, id, bucket, folder, |_| true).await
+}
+
+/// A profile may close while a chunk is on its way. In that case abort the
+/// upload before sending another chunk or committing the copy.
+pub async fn keep_if(
+    storage: Arc<dyn Storage>,
+    library: Arc<Library>,
+    id: String,
+    bucket: Option<String>,
+    folder: Option<String>,
+    allowed: impl Fn(&RecordingInfo) -> bool + Send + Sync + 'static,
+) -> Result<Kept, String> {
     let sending = async move {
         let (bucket, folder) = (bucket.as_deref(), folder.as_deref());
-        send_recording(&*storage, &library, &id, bucket, folder).await
+        send_recording(&*storage, &library, &id, bucket, folder, &allowed).await
     };
     tokio::spawn(sending)
         .await
@@ -84,16 +97,24 @@ async fn send_recording(
     id: &str,
     bucket: Option<&str>,
     folder: Option<&str>,
+    allowed: &(impl Fn(&RecordingInfo) -> bool + Sync),
 ) -> Result<Kept, String> {
     let (info, file) = {
         let (library, id) = (library.clone(), id.to_string());
         on_disk(move || library.open_video(&id)).await?
     };
+    let check = || {
+        allowed(&info)
+            .then_some(())
+            .ok_or_else(|| super::library::not_found(id))
+    };
+    check()?;
     let key = key_of(&info, folder)?;
     let bucket = match bucket.map(str::trim).filter(|bucket| !bucket.is_empty()) {
         Some(bucket) => bucket.to_string(),
         None => the_bucket(&ask(storage, "storage::listBuckets", json!({})).await?)?,
     };
+    check()?;
     let started = ask(
         storage,
         "storage::uploadStart",
@@ -121,6 +142,7 @@ async fn send_recording(
             file,
             info.size_bytes,
             most.min(CHUNK_BYTES),
+            &check,
         )
         .await
     };
@@ -152,10 +174,12 @@ async fn send(
     mut file: std::fs::File,
     size: u64,
     chunk_bytes: u64,
+    check: &(impl Fn() -> Result<(), String> + Sync),
 ) -> Result<Value, String> {
     let mut hash = Sha256::new();
     let mut offset = 0;
     while offset < size {
+        check()?;
         let want = chunk_bytes.min(size - offset);
         let read;
         let body;
@@ -169,6 +193,7 @@ async fn send(
             Ok((file, hash, chunk.len() as u64, STANDARD.encode(&chunk)))
         })
         .await?;
+        check()?;
         if read == 0 {
             return Err("the recording got shorter while it was being sent".to_string());
         }
@@ -176,6 +201,7 @@ async fn send(
         ask(storage, "storage::uploadChunk", input).await?;
         offset += read;
     }
+    check()?;
     let input = json!({
         "upload_id": upload,
         "sha256": STANDARD.encode(hash.finalize()),

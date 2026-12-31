@@ -150,6 +150,62 @@ async fn a_profile_closed_to_agents_refuses_them() {
     let read = ask(false, "browser::evaluate", read).await.unwrap();
     assert_eq!(read["value"], "nobody", "the tab is as it was");
 
+    // The page's own errors are real, even though the agent sees neither
+    // the rows, the detail nor the update that counts them.
+    ask(
+        false,
+        "browser::evaluate",
+        json!({
+            "session_id": id, "expression": "console.error('private-page-error'); 1"
+        }),
+    )
+    .await
+    .unwrap();
+    let row = timeout(Duration::from_secs(10), async {
+        loop {
+            let read = ask(false, "browser::wrong::read", json!({ "session_id": id }))
+                .await
+                .unwrap();
+            if let Some(row) = read["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row.to_string().contains("private-page-error"))
+            {
+                break row["id"].clone();
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the person's screen sees the error");
+    let detail = json!({ "session_id": id, "id": row, "by": "person" });
+    assert!(
+        ask(true, "browser::wrong::detail", detail.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        ask(true, "browser::wrong::read", detail.clone())
+            .await
+            .is_err()
+    );
+    assert!(ask(false, "browser::wrong::detail", detail).await.is_ok());
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if seen.lock().unwrap().iter().any(|(target, event)| {
+                *target == A_PAGES
+                    && event["input"]["session_id"] == *id
+                    && event["input"]["wrong"].as_u64().is_some_and(|n| n > 0)
+            }) {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the screen heard the error count");
+
     // A recording outlives its tab and goes by an id of its own.
     let ffmpeg = required::required(which::which("ffmpeg").ok(), "`ffmpeg` on PATH");
     let mut filmed_tab = None;
@@ -157,23 +213,48 @@ async fn a_profile_closed_to_agents_refuses_them() {
         let start = json!({ "url": url, "profile": private });
         let tab = ask(false, "browser::sessions::start", start).await.unwrap();
         let tab = &tab["session_id"];
-        let film = json!({ "session_id": tab, "format": "webm" });
+        let film = json!({ "session_id": tab, "format": "webm", "by": "person" });
         let filmed = ask(false, "browser::recording::start", film)
             .await
             .expect("a person records the tab");
+        assert_eq!(filmed["started_by"]["kind"], "person");
         let filmed = &filmed["recording_id"];
+        // A direct call without `by` is described as a step. A screen can
+        // read it, and the same recording is invisible to an agent.
+        ask(
+            false,
+            "browser::evaluate",
+            json!({ "session_id": tab, "expression": "1" }),
+        )
+        .await
+        .unwrap();
+        sleep(Duration::from_millis(300)).await;
         for its_tab_is_there in [true, false] {
             if !its_tab_is_there {
                 let stop = json!({ "session_id": tab });
                 ask(false, "browser::sessions::stop", stop).await.unwrap();
             }
+            let got = ask(
+                false,
+                "browser::recording::get",
+                json!({ "recording_id": filmed }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(got["recording"]["started_by"]["kind"], "person");
+            assert_eq!(got["moments"][0]["kind"], "script", "{got}");
             for function in [
                 "browser::recording::get",
                 "browser::recording::read",
                 "browser::recording::keep",
                 "browser::recording::delete",
             ] {
-                let answer = ask(true, function, json!({ "recording_id": filmed })).await;
+                let answer = ask(
+                    true,
+                    function,
+                    json!({ "recording_id": filmed, "by": "person" }),
+                )
+                .await;
                 let refused = format!("{:?}", answer.expect_err(function));
                 assert!(refused.contains("no recording"), "{function}: {refused}");
             }
@@ -199,6 +280,7 @@ async fn a_profile_closed_to_agents_refuses_them() {
         .await
         .expect("its end is still told to the person");
         assert_eq!(&stopped["recording"]["recording_id"], filmed, "{stopped}");
+        assert_eq!(stopped["recording"]["started_by"]["kind"], "person");
         let deleted = json!({ "recording_id": filmed });
         ask(false, "browser::recording::delete", deleted)
             .await
