@@ -32,43 +32,37 @@ export function isDraftIn(
   )
 }
 
-/** The last message a person sent, no notice and no task of a sub-agent. */
-export function newestSent(
-  items: readonly TranscriptItem[],
-): DraftContent | undefined {
-  const own = transcriptToMessages([...items])
-    .filter(
-      (message) =>
-        message.role === 'user' &&
-        !message.notification &&
-        !message.reaction &&
-        !message.spawn &&
-        !message.validation,
-    )
-    .at(-1)
-  return own?.role === 'user'
-    ? {
-        text: own.content,
-        files: (own.attachments ?? []).flatMap((a) => a.attachmentId ?? []),
-      }
-    : undefined
-}
-
 /**
- * Whether `sent` holds all of `draft`, which another browser went on writing
- * after it was read here: it may end in the middle of a word. Spaces don't
- * count, sending puts one beside a file.
+ * Whether a person sent all of `draft`, no notice and no task of a sub-agent.
+ * The last message may go on after it: another browser wrote on when it had
+ * been read here, even in the middle of a word. An earlier one has to be the
+ * same. Spaces don't count, sending puts one beside a file.
  */
-export function isBegunIn(
+export function wasSent(
   draft: DraftContent,
-  sent: DraftContent | undefined,
+  items: readonly TranscriptItem[],
 ): boolean {
   const bare = (text: string) => text.replace(/\s/g, '')
-  return (
-    sent !== undefined &&
-    bare(sent.text).startsWith(bare(draft.text)) &&
-    draft.files.every((id) => sent.files.includes(id))
+  const words = bare(draft.text)
+  const sent = transcriptToMessages([...items]).filter(
+    (message) =>
+      message.role === 'user' &&
+      !message.notification &&
+      !message.reaction &&
+      !message.spawn &&
+      !message.validation,
   )
+  return sent.some((message, at) => {
+    if (message.role !== 'user') return false
+    const text = bare(message.content)
+    const isLast = at === sent.length - 1
+    return (
+      (isLast ? text.startsWith(words) : text === words) &&
+      draft.files.every((id) =>
+        message.attachments?.some((a) => a.attachmentId === id),
+      )
+    )
+  })
 }
 
 /** The person's messages among these entries. */

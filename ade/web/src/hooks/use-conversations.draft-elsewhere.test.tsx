@@ -514,6 +514,20 @@ describe('an open composer, once its words were sent elsewhere', () => {
     expect(text()).toBe('water')
   })
 
+  it('is empty also when another message went out after them', async () => {
+    await show('water the beds')
+    elsewhere()
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [
+        message('water the beds'),
+        { ...message('and the roses'), entry_id: 'e_10' },
+      ],
+      hasMore: false,
+    } as never)
+    await comeBack()
+    expect(text()).toBeUndefined()
+  })
+
   it('is empty when they were read in the middle of a word', async () => {
     await show('water th')
     sentElsewhere('water the beds')

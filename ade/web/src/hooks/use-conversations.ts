@@ -169,10 +169,9 @@ import {
 } from '@/lib/unsent-chats'
 import {
   type DraftContent,
-  isBegunIn,
   isDraftIn,
-  newestSent,
   sentMessages,
+  wasSent,
 } from '@/lib/unsent-elsewhere'
 import { workingDirScopeNotice } from '@/lib/working-dir'
 import { releaseConsoleClaimIfAny } from '@/lib/worktree-claims'
@@ -2791,7 +2790,7 @@ export function useConversations(
       const now = shown()
       if (isOurs() || now.text !== here.text || !sameIds(now.files, here.files))
         return
-      if (!isBegunIn(here, newestSent(tail.items))) {
+      if (!wasSent(here, tail.items)) {
         // The message may still be on its way into the chat.
         if (looksAgain)
           setTimeout(() => {
