@@ -902,6 +902,7 @@ export function ConversationSidebar({
     chats: held,
     projects: chatProjects,
     archived: (id) => archivedGroups.has(CHAT_PROJECT_KEY_PREFIX + id),
+    harnesses: harnessCatalog,
     onMove: onMoveToProject,
     openChat: workingDirEnabled ? onSelect : undefined,
   })

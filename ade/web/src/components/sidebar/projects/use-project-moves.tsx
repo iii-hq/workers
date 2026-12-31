@@ -6,7 +6,7 @@ import {
   projectOf as projectForPath,
 } from '@/lib/backend/projects'
 import { errText } from '@/lib/errors'
-import { useHarnessCatalog } from '@/lib/harnesses'
+import type { HarnessCatalog } from '@/lib/harnesses'
 import { tellListFailure, tellStayed } from '@/lib/list-failure'
 import { canChangeProjectFolder, checkedFolder } from '@/lib/project-folder'
 import { offerUndo } from '@/lib/undo-offers'
@@ -59,6 +59,7 @@ export function useProjectMoves({
   chats,
   projects = NONE,
   archived,
+  harnesses,
   openChat,
   onMove,
 }: {
@@ -67,6 +68,8 @@ export function useProjectMoves({
   projects: readonly ChatProject[] | undefined
   /** Whether a project is out of the way: a chat would be gone from sight. */
   archived: (projectId: string) => boolean
+  /** Which harnesses follow a chat into another folder. */
+  harnesses: HarnessCatalog
   /** Only when the composer can pick a working directory. */
   openChat?: (id: string) => void
   /** Absent on an engine without projects. */
@@ -76,8 +79,6 @@ export function useProjectMoves({
   useEffect(() => {
     latest.current = { chats, projects, onMove, openChat }
   })
-  // The list has asked for it: this only hears when it changes.
-  const harnesses = useHarnessCatalog(false)
   const moves = useMemo<ProjectMoves>(() => {
     const chatOf = (id: string) =>
       latest.current.chats.find((chat) => chat.id === id)
