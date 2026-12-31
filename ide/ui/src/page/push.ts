@@ -38,6 +38,9 @@ export interface PushTarget extends Upstream {
   ahead: number | null
   /** What the branch tracks, when the push goes somewhere else. */
   tracks: string | null
+  /** This clone doesn't fetch what the branch tracks: a pull request's
+      `refs/pull/12/head`, or another branch in a single-branch clone. */
+  unfetched?: boolean
 }
 
 /** The remote `branch` pushes to: the one its settings name (`pushRemote`,
@@ -84,12 +87,15 @@ export async function pushTargetIn(host: Host, cwd: string, branch: string): Pro
   const intoUpstream = ['upstream', 'tracking'].includes(mode.stdout.trim())
   const isUpstream = up !== null && up.remote === remote && (up.ref === own || intoUpstream)
   const target = isUpstream ? up : { remote, ref: own, name: `${remote}/${branch}` }
+  // Its setting is not to be replaced, only because git has no name for it here.
+  const unfetched = up === null && followed !== '' && followed !== own
   const count = await git(host, cwd, ['rev-list', '--count', `refs/remotes/${target.name}..${own}`])
   return {
     ...target,
-    setUpstream: up === null,
+    setUpstream: up === null && followed === '',
     ahead: up !== null && count.exit_code === 0 ? Number(count.stdout.trim()) : null,
-    tracks: isUpstream ? null : (up?.name ?? null),
+    tracks: isUpstream ? null : (up?.name ?? (unfetched ? followed.replace(/^refs\/(heads\/)?/, '') : null)),
+    unfetched,
   }
 }
 
@@ -111,10 +117,13 @@ export async function gitPush(host: Host, root: string): Promise<string | null> 
   const asks =
     /has no upstream branch|no upstream configured|no configured push destination|does not match\s+the name of your current branch/i
   if (!asks.test(out.stderr)) throw new Error(message)
-  const branch = (await run(host, root, ['symbolic-ref', '--short', 'HEAD'], 'git symbolic-ref')).stdout.trim()
+  // Not `--short`: with a tag of the same name that says `heads/v2`.
+  const head = (await run(host, root, ['symbolic-ref', 'HEAD'], 'git symbolic-ref')).stdout.trim()
+  const branch = head.replace(/^refs\/heads\//, '')
   const target = await pushTargetIn(host, root, branch)
-  // Under another name only where the person sees it first, in the menu.
-  if (target.ref !== `refs/heads/${branch}`) throw new Error(message)
+  // Under another name, or away from what it tracks without a word of git's
+  // here, only where the person sees it first, in the menu.
+  if (target.unfetched || target.ref !== `refs/heads/${branch}`) throw new Error(message)
   await run(host, root, pushArgs(branch, target), 'git push', PUSH_TIMEOUT_MS)
   return target.name
 }

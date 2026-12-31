@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { entryPaths } from '../src/page/commit-tree'
 import { gitComparison, isConflicted } from '../src/page/git'
-import { gitCommitChanges } from '../src/page/git-actions'
+import { gitCommitChanges, gitDiscard } from '../src/page/git-actions'
 import { commit, env, host, setAfterGit, sh } from './git-host'
 
 let dir: string
@@ -105,6 +105,15 @@ describe('after a stash that conflicts', () => {
     await commitPaths(['a.txt'])
     expect(head('a.txt')).toBe('both')
     expect(status()).toBe('')
+  })
+
+  it('says what to do with a file settled to what HEAD has, when it is ticked alone', async () => {
+    stashConflict()
+    write('a.txt', 'theirs\n')
+    await expect(commitPaths(['a.txt'])).rejects.toThrow('Roll a file back to end its conflict')
+    expect(await rows()).toContain('!a.txt:modified')
+    await gitDiscard(host, repo, [{ path: 'a.txt', status: 'modified', staged: false }])
+    expect(await rows()).toEqual(['b.txt:modified'])
   })
 
   it('commits past a file that neither side has any more', async () => {
@@ -354,6 +363,66 @@ function mergeConflictWithout(file: string) {
   write(file, own)
 }
 
+/** A submodule `lib` whose new commit is on `side`, with a.txt changed on both.
+    Its folder is at the old commit, as `git merge` leaves it. */
+function submoduleBump(): string {
+  const lib = join(dir, 'lib')
+  sh(dir, 'init', '-q', '-b', 'main', lib)
+  commit(lib, 'l.txt', 'one\n', 'one')
+  sh(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'lib')
+  sh(repo, 'commit', '-q', '-m', 'with lib')
+  const own = join(repo, 'lib')
+  const old = sh(own, 'rev-parse', 'HEAD')
+  commit(own, 'l.txt', 'two\n', 'two')
+  const bumped = sh(own, 'rev-parse', 'HEAD')
+  sh(repo, 'switch', '-q', '-c', 'side')
+  write('a.txt', 'side\n')
+  sh(repo, 'commit', '-q', '-a', '-m', 'side')
+  sh(repo, 'switch', '-q', 'main')
+  sh(own, 'checkout', '-q', old)
+  commit(repo, 'a.txt', 'main\n', 'main')
+  return bumped
+}
+const libOf = () => sh(repo, 'rev-parse', 'HEAD:lib')
+
+describe('a submodule', () => {
+  it.each(['merge', 'cherry-pick'])('gets the commit the %s brings, not the one its folder is at', async (how) => {
+    const bumped = submoduleBump()
+    conflicting(how, 'side')
+    write('a.txt', 'both\n')
+    await expect(commitPaths(['a.txt'])).rejects.toThrow('lib belongs to it: tick it too')
+    await commitPaths(await everything())
+    expect(libOf()).toBe(bumped)
+    expect(head('a.txt')).toBe('both')
+  })
+
+  it('gets the commit its folder is at when only the person moved it', async () => {
+    const bumped = submoduleBump()
+    sh(repo, 'switch', '-q', '-c', 'other', 'main~1')
+    commit(repo, 'a.txt', 'other\n', 'other')
+    conflicting('merge', 'main')
+    write('a.txt', 'both\n')
+    sh(join(repo, 'lib'), 'checkout', '-q', bumped)
+    await commitPaths(['a.txt', 'lib'])
+    expect(libOf()).toBe(bumped)
+  })
+
+  it('goes with the merge that removes it', async () => {
+    submoduleBump()
+    sh(repo, 'switch', '-q', '-c', 'without', 'main')
+    sh(repo, 'rm', '-q', 'lib')
+    write('a.txt', 'without\n')
+    sh(repo, 'commit', '-q', '-a', '-m', 'without lib')
+    sh(repo, 'switch', '-q', 'main')
+    sh(repo, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q')
+    commit(repo, 'a.txt', 'more\n', 'more')
+    conflicting('merge', 'without')
+    write('a.txt', 'both\n')
+    await commitPaths(await everything())
+    expect(sh(repo, 'ls-tree', '--name-only', 'HEAD').split('\n')).not.toContain('lib')
+  })
+})
+
 describe('a cherry-pick', () => {
   it('is ended from the box too', async () => {
     sh(repo, 'switch', '-q', '-c', 'side')
@@ -457,6 +526,18 @@ describe('a commit git refuses', () => {
 })
 
 describe('a commit with no conflict', () => {
+  it('stages only what git has to be told about', async () => {
+    write('a.txt', 'changed\n')
+    write('fresh.txt', 'fresh\n')
+    const added: string[][] = []
+    setAfterGit((args) => {
+      if (args[0] === 'add') added.push(args)
+    })
+    await commitPaths(['a.txt', 'fresh.txt'])
+    expect(added).toEqual([['add', '-A', '--', ':(literal)fresh.txt']])
+    expect(status()).toBe('')
+  })
+
   it('amends after git revert -n', async () => {
     commit(repo, 'a.txt', 'two\n', 'two')
     commit(repo, 'b.txt', 'two\n', 'three')

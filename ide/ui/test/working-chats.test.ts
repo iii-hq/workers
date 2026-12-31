@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '../src/page/__tests__/bare-hooks'
 import { useWorktreeOps, type WorktreeOps, type WorktreesPage } from '../src/page/use-worktree-ops'
 import { refuseUnderAgents } from '../src/page/working-chats'
-import { commit, env, host as gitHost, sh } from './git-host'
+import { commit, env, host as gitHost, setAfterGit, sh } from './git-host'
 
 vi.mock('react', async (original) => {
   const { hooks } = await import('../src/page/__tests__/bare-hooks')
@@ -110,6 +110,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setAfterGit(null)
   view.unmount()
   rmSync(dir, { recursive: true, force: true })
 })
@@ -179,6 +180,26 @@ describe('a chat that is not beside the page', () => {
       `checkout failed: could not see where “Fix the login” is working (${folder}): timed out`,
     )
     expect(branch()).toBe('main')
+  })
+
+  it('stops an update when it begins to work during the fetch', async () => {
+    sh(dir, 'clone', '-q', '--bare', repo, join(dir, 'origin.git'))
+    sh(repo, 'remote', 'add', 'origin', join(dir, 'origin.git'))
+    sh(repo, 'fetch', '-q', 'origin')
+    sh(repo, 'branch', '-q', '--set-upstream-to=origin/main', 'main')
+    const old = sh(repo, 'rev-parse', 'HEAD')
+    commit(repo, 'a.txt', 'new\n', 'two')
+    sh(repo, 'push', '-q', 'origin', 'main')
+    sh(repo, 'reset', '-q', '--hard', old)
+    setAfterGit((args) => {
+      if (args.includes('fetch')) working = { 'Fix the login': repo }
+    })
+    expect(await ask((ops) => ops.updateBranch('main'))).toContain('“Fix the login” is working in shop')
+    expect(sh(repo, 'rev-parse', 'HEAD')).toBe(old)
+
+    setAfterGit(null)
+    working = {}
+    expect(await ask((ops) => ops.updateBranch('main'))).toContain('updated main to origin/main')
   })
 
   it('is no reason in another folder, nor in a worktree below this one', async () => {

@@ -473,8 +473,9 @@
   pull, update and removing a worktree only looked at the chat beside the
   IDE, and Revert commit and Unstash to a new branch at none. Another chat at
   work in the same checkout had its files changed under it. All of these now
-  leave the checkout alone while any chat works in it, also in a subfolder or
-  behind a link, and name that chat.
+  leave the checkout alone while a chat works in it whose folder is recorded,
+  also in a subfolder or behind a link, and name that chat. The chats of
+  Claude Code, Codex, Pi and Devin don't record theirs yet.
 - **A fresh project no longer fails on its first restart.** On the first boot
   the worker looked for a stored value before offering its default, found the
   default the stack injects for the entry, and offered nothing, so the engine

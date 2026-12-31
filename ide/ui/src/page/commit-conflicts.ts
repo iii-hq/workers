@@ -172,18 +172,34 @@ async function stageable(host: Host, root: string, paths: readonly string[], ign
   return paths.filter((path) => known.has(path))
 }
 
+/** Those of the `staged` paths that are submodules out of conflict. `git merge`
+    records a submodule's new commit but leaves its folder at the old one, which
+    `git add` would put back. */
+async function stagedSubmodules(host: Host, root: string, staged: readonly string[]): Promise<Set<string>> {
+  if (staged.length === 0) return new Set()
+  const entries = await readFields(host, root, ['ls-files', '-s', '-z', '--', ...literal(staged)], 120_000)
+  // `<mode> <object> <stage>\t<name>`
+  return new Set(entries.filter((entry) => /^160000 \w+ 0\t/.test(entry)).map((entry) => entry.slice(entry.indexOf('\t') + 1)))
+}
+
+interface WholeCommit {
+  /** Staged files that have no row: on disk they are back to what HEAD holds,
+      and the commit takes them as they are there, like any other. */
+  unlisted: readonly string[]
+  /** What it takes as it is staged, not as it is on disk. */
+  asStaged: ReadonlySet<string>
+}
+
 /** Refuses a whole commit that would take along something the panel does
     not show as ticked: an open conflict, a staged file left unticked, or
-    anything outside `root`, which the panel cannot show at all. Resolves to
-    the staged files that have no row: on disk they are back to what HEAD
-    holds, and the commit takes them as they are there, like any other. */
+    anything outside `root`, which the panel cannot show at all. */
 async function checkWhole(
   host: Host,
   root: string,
   operation: string,
   open: readonly string[],
   ticked: ReadonlySet<string>,
-): Promise<string[]> {
+): Promise<WholeCommit> {
   const whole = `a ${operation} is committed whole, and`
   const elsewhere = 'open the top folder of the repository to commit it'
   const [are, them] = open.length === 1 ? ['is', 'it'] : ['are', 'them']
@@ -205,14 +221,18 @@ async function checkWhole(
     throw new Error(`${whole} this one also changes ${nameFiles(outside)} outside this folder: ${elsewhere}`)
   }
   const visible = new Set(listed)
-  const unticked = staged.map((path) => path.slice(below.length)).filter((path) => !ticked.has(path))
+  const here = staged.map((path) => path.slice(below.length))
+  const unticked = here.filter((path) => !ticked.has(path))
   const left = unticked.filter((path) => visible.has(path))
   if (left.length > 0) {
     throw new Error(
       `${whole} ${nameFiles(left)} ${left.length === 1 ? 'belongs' : 'belong'} to it: tick ${left.length === 1 ? 'it' : 'them'} too`,
     )
   }
-  return unticked.filter((path) => !visible.has(path))
+  return {
+    unlisted: unticked.filter((path) => !visible.has(path)),
+    asStaged: await stagedSubmodules(host, root, here),
+  }
 }
 
 /** What a commit stages first, and the paths it then names: none (`null`)
@@ -249,9 +269,9 @@ export async function commitPlan(
       `${nameFiles(marked)} still ${marked.length === 1 ? 'has' : 'have'} conflict markers (<<<<<<< or >>>>>>>): resolve them, then commit. If they belong there, git add the file in a terminal`,
     )
   }
-  const unlisted =
+  const { unlisted, asStaged }: WholeCommit =
     operation === null
-      ? []
+      ? { unlisted: [], asStaged: new Set() }
       : await checkWhole(
           host,
           root,
@@ -266,7 +286,15 @@ export async function commitPlan(
   }
   return {
     // Staging a file that is gone only takes its conflict off git's list.
-    stage: [...(await stageable(host, root, [...only, ...unlisted], operation !== null)), ...gone],
+    stage: [
+      ...(await stageable(
+        host,
+        root,
+        [...only, ...unlisted].filter((path) => !asStaged.has(path)),
+        operation !== null,
+      )),
+      ...gone,
+    ],
     only: operation === null ? only : null,
   }
 }

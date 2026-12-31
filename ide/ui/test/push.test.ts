@@ -168,3 +168,35 @@ it('reports any other failure as git says it', async () => {
   commit(repo, 'c.txt', 'c\n', 'another two')
   await expect(gitPush(host, repo)).rejects.toThrow(/rejected/)
 })
+
+it('pushes a new branch that has the name of a tag', async () => {
+  addRemote('origin')
+  sh(repo, 'tag', 'v2')
+  sh(repo, 'switch', '-q', '-c', 'v2')
+  commit(repo, 'b.txt', 'b\n', 'two')
+  expect(await gitPush(host, repo)).toBe('origin/v2')
+  expect(tip(at('origin'), 'refs/heads/v2')).toBe(tip(repo, 'refs/heads/v2'))
+})
+
+describe('a branch that tracks what is not fetched here', () => {
+  const settings = () => sh(repo, 'config', '--get-regexp', '^branch\\.')
+
+  it.each(['refs/pull/12/head', 'refs/heads/next'])('keeps tracking %s', async (followed) => {
+    addRemote('origin')
+    sh(repo, 'config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main')
+    sh(repo, 'switch', '-q', '-c', 'pr-12')
+    sh(repo, 'config', 'branch.pr-12.remote', 'origin')
+    sh(repo, 'config', 'branch.pr-12.merge', followed)
+    commit(repo, 'b.txt', 'b\n', 'two')
+    const before = settings()
+    // git asks, and nobody has seen where it would go.
+    await expect(gitPush(host, repo)).rejects.toThrow(/does not match/)
+    expect(branches('origin')).toBe('main')
+
+    // The menu shows it first.
+    const name = followed.replace(/^refs\/(heads\/)?/, '')
+    expect(await push('pr-12')).toMatchObject({ name: 'origin/pr-12', setUpstream: false, tracks: name })
+    expect(tip(at('origin'), 'pr-12')).toBe(tip(repo, 'pr-12'))
+    expect(settings()).toBe(before)
+  })
+})

@@ -123,6 +123,10 @@ export function failure(out: ExecResponse, operation: string): string | null {
   if (out.exit_code !== 0) {
     const detail = out.stderr.trim()
     if (isIndexLocked(detail)) return 'another git process kept this repository locked; try again in a moment'
+    // git says this one on stdout, such as of a conflict settled to what HEAD has.
+    if (detail === '' && /nothing (added )?to commit|no changes added to commit/.test(out.stdout)) {
+      return 'nothing to commit: the ticked files are as in the last commit. Roll a file back to end its conflict'
+    }
     return detail || `${operation} exited ${out.exit_code}`
   }
   return null
