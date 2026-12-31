@@ -217,6 +217,49 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+/* The way ahead (catalogue 8): dashes, thinner and shorter for a line to compare with. */
+.nui-root .nui-chart-ahead {
+  stroke-dasharray: 6 5;
+  stroke-linecap: butt;
+}
+.nui-root .nui-chart-ahead[data-toned] {
+  stroke-width: 1.5px;
+  stroke-dasharray: 2 5;
+  stroke-opacity: 0.75;
+}
+.nui-root .nui-chart-cone {
+  fill-opacity: 0.2;
+}
+.nui-root .nui-chart-now {
+  stroke: var(--nui-text);
+  stroke-width: 1.5px;
+}
+/* A bar still to come: its outline, or, when it is too thin for one, its hue at 35 %. */
+.nui-root .nui-chart-bar-ahead {
+  fill: none;
+  stroke-width: 1.5px;
+}
+.nui-root .nui-chart-bar-ahead[data-thin] {
+  fill: inherit;
+  opacity: 0.35;
+}
+.nui-root .nui-chart-day {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.nui-root .nui-chart-words,
+.nui-root .nui-chart-value {
+  position: absolute;
+  color: var(--nui-text);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.nui-root .nui-chart-value {
+  transform: translateX(-50%);
+  color: var(--nui-muted);
+  font-variant-numeric: tabular-nums;
+}
 .nui-root .nui-chart-threshold line {
   stroke-width: 1px;
   stroke-dasharray: 4 3;
@@ -521,4 +564,102 @@
 }
 .nui-root .nui-wave-marker {
   fill: var(--nui-attention);
+}
+
+/* ── Countdown ──────────────────────────────────────────────────────────── */
+
+.nui-root .nui-count-digits {
+  font-family: var(--nui-font-ui-mono);
+  white-space: nowrap;
+}
+.nui-root .nui-count-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nui-root .nui-count-bar {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--nui-elevated);
+}
+.nui-root .nui-count-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: width 1s linear;
+}
+.nui-root .nui-count-arc {
+  transition: stroke-dasharray 1s linear;
+}
+
+/* ── Slider ─────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-slider {
+  min-width: 0;
+  align-self: stretch;
+}
+.nui-root .nui-slider[data-disabled] {
+  opacity: 0.4;
+}
+.nui-root .nui-slider-words {
+  position: relative;
+  height: 20px;
+}
+.nui-root .nui-slider-words > span {
+  position: absolute;
+  top: 0;
+  white-space: nowrap;
+}
+.nui-root .nui-slider-track {
+  position: relative;
+  width: 100%;
+  height: 28px;
+  outline: none;
+}
+.nui-root .nui-slider-rail,
+.nui-root .nui-slider-fill {
+  position: absolute;
+  top: 11px;
+  left: 0;
+  height: 6px;
+  border-radius: 999px;
+}
+.nui-root .nui-slider-rail {
+  width: 100%;
+  background: var(--nui-elevated);
+}
+.nui-root .nui-slider-mark {
+  position: absolute;
+  top: 10px;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  border: 2px solid var(--nui-input-edge);
+  border-radius: 50%;
+}
+.nui-root .nui-slider-thumb {
+  position: absolute;
+  top: 4px;
+  width: 20px;
+  height: 20px;
+  margin-left: -10px;
+  border: 1px solid var(--nui-hairline);
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.3);
+}
+.nui-root .nui-slider-track[tabindex="0"] {
+  cursor: pointer;
+}
+.nui-root .nui-slider-track:focus-visible .nui-slider-thumb {
+  outline: 2px solid var(--nui-blue);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nui-root .nui-count-bar > span,
+  .nui-root .nui-count-arc {
+    transition: none;
+  }
 }

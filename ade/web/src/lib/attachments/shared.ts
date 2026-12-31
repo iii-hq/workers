@@ -111,13 +111,33 @@ export function bytesToBase64(bytes: Uint8Array): string {
 /**
  * `>` has to be escaped as well as `&` and `"`. The header is parsed by finding
  * the first `>`, so a file name containing one would cut the header short and
- * lose every attribute after it.
+ * lose every attribute after it. `<` goes too: a name never reads as a tag.
  */
 export function escapeAttr(value: string): string {
   return value
     .replaceAll('&', '&amp;')
     .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
+}
+
+/**
+ * One attached file as the block the agent reads: `notes` are the console's
+ * words about it, `content` is the file's own text, which never ends the block
+ * it stands in.
+ */
+export function attachedFileBlock(
+  attrs: readonly string[],
+  notes: readonly string[],
+  content: string,
+): string {
+  const preamble = notes.length > 0 ? `${notes.join(' ')}\n\n` : ''
+  // A longer name, such as `<attached-files>`, is another tag.
+  const text = content.replace(
+    /<(?=\s*(?:\/\s*)?attached-file(?![\w.:-]))/gi,
+    '<\\',
+  )
+  return `${ATTACHED_FILE_PREFIX}${attrs.join(' ')}>\n${preamble}${text}\n</attached-file>`
 }
 
 /**

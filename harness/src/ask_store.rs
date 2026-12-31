@@ -271,10 +271,11 @@ pub struct RelayRequest {
     pub detail: Option<String>,
 }
 
-/// Who calls `harness::ask::relay`, as the engine stamps it from the calling
-/// connection (iii 0.27+: `caller.worker_id` is the connection's id and
-/// `caller.worker_name` its name, whatever the SDK asserted), and whether
-/// the call is an observer's activation rather than the worker's own call.
+/// Who calls `harness::ask::relay` or `harness::function::resolve`, as the
+/// engine stamps it from the calling connection (iii 0.26+: `caller.worker_id`
+/// is the connection's id and `caller.worker_name` its name, whatever the SDK
+/// asserted), and whether the call is an observer's activation rather than the
+/// worker's own call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RelayCaller {
     pub worker_id: Option<String>,
@@ -884,7 +885,7 @@ fn check_attach(value: &str) -> Result<(), HarnessError> {
     Ok(())
 }
 
-/// How long the owner lookup of `harness::ask::relay` may take.
+/// How long the lookup of the connection that calls may take ([`is_registrant`]).
 const RELAY_OWNER_TIMEOUT_MS: u64 = 5_000;
 
 /// The refusal of a relay state from anyone but the worker an answered
@@ -945,7 +946,7 @@ async fn connected_worker(
 /// there must be the caller's own connection (same id), and must register
 /// `answer_fn`. A name alone is no proof: names are unique per namespace
 /// only, and another namespace's worker may carry the same one.
-async fn is_registrant(
+pub(crate) async fn is_registrant(
     deps: &Deps,
     caller: &RelayCaller,
     answer_fn: &str,
@@ -1640,7 +1641,7 @@ fn message_after(
     if entry.origin.is_some() || is_ask_delivery(&entry.entry_id) || user.timestamp <= asked_at {
         return None;
     }
-    let text = crate::types::content::ContentBlock::join_text(&user.content);
+    let text = crate::types::attachment_names::words(&user.content);
     let text = text.trim();
     (!text.is_empty()).then(|| (text.to_owned(), user.timestamp))
 }

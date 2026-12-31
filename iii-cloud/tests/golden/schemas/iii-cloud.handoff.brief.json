@@ -1597,6 +1597,11 @@
         },
         "type": "array"
       },
+      "agents_deploy": {
+        "default": false,
+        "description": "The person lets any agent on this machine deploy a ready check to this environment, you too: `iii-cloud::auto::deploy {check_id}`. Always false in production.",
+        "type": "boolean"
+      },
       "auto": {
         "anyOf": [
           {
