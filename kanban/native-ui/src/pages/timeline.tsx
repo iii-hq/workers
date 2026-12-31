@@ -42,7 +42,7 @@ import { needOf, personOf, workOf } from '../derived'
 import { plural, sameIds } from '../format'
 import { header } from '../header'
 import { showOnBoard } from '../milestones'
-import { type Overview, PARTS, type Part, type Piece, type ProjectRow } from '../overview'
+import { type Overview, PARTS, type Part, type Piece, type ProjectRow, type Working } from '../overview'
 import {
   Bar,
   How,
@@ -69,7 +69,7 @@ import {
   needWords,
 } from '../progress'
 import { overview, pickedOf, pickMilestone, projectRow, subject, tried, when } from '../pulse'
-import { boardRows, filters } from '../state'
+import { boardRows, filters, holderIcon } from '../state'
 import { afterWords } from '../ties'
 import {
   awayWords,
@@ -106,17 +106,17 @@ export const TimelineView = () => (
 const all = () => overview() as Overview
 const working = () => all().working.length + all().left_out.working
 
-const faceOf = (id: string): Face => ({
-  name: nameOfPerson(id),
-  icon: id === 'user' ? 'user-round' : 'bot',
-  hue: personOf(id).hue,
+const faceOf = ({ who, owner }: Pick<Working, 'who' | 'owner'>): Face => ({
+  name: nameOfPerson(who, owner),
+  icon: who ? holderIcon(who) : 'bot',
+  hue: personOf(who).hue,
 })
 /** Who is at work on a milestone of a project, or in it outside of any: put together once for all the lanes. */
 function facesOf(): (project: string, milestone: string | null) => Face[] {
   const at = new Map<string, Face[]>()
   for (const w of all().working) {
     const key = `${w.project_id}/${w.milestone_id ?? ''}`
-    at.set(key, [...(at.get(key) ?? []), faceOf(w.who)])
+    at.set(key, [...(at.get(key) ?? []), faceOf(w)])
   }
   return (project, milestone) => at.get(`${project}/${milestone ?? ''}`) ?? []
 }
@@ -350,7 +350,7 @@ function One() {
   const drawn = createMemo(() => ({ ...tried(p()), milestones: fitting(tried(p()).milestones, MOST_LANES) }))
   const more = () => p().milestones.length - drawn().milestones.length
   const axis = createMemo(() => axisOfProject(drawn().milestones, when()))
-  const live = createMemo(() => new Map(all().working.map((w) => [w.ticket.id, faceOf(w.who)])))
+  const live = createMemo(() => new Map(all().working.map((w) => [w.ticket.id, faceOf(w)])))
   const tracks = createMemo(() => milestoneTracks(drawn(), when(), (ticket) => live().get(ticket)))
   const waits = () => all().for_you.length > 0
   const keyOf = (ticket: string) =>
@@ -412,7 +412,7 @@ function One() {
 
 /** What a ticket of a milestone is at: who is on it, and what they do or ask, or what it comes after. */
 interface Told {
-  who: string | null
+  who: { id: string; owner?: string | null } | null
   words: string
 }
 
@@ -422,7 +422,13 @@ const toldOf = (t: Piece): Told => {
   // The overview lists only so many of those who wait or work: the piece knows it is one.
   const calm = t.ask || t.live || need || work ? '' : afterWords((row ?? t).after)
   return {
-    who: work?.who || need?.ticket.assignee || row?.assignee || null,
+    who: work?.who
+      ? { id: work.who, owner: work.owner }
+      : row?.assignee
+        ? { id: row.assignee, owner: row.assignee_owner }
+        : need?.ticket.assignee
+          ? { id: need.ticket.assignee }
+          : null,
     words: need?.ask ? need.title : (work?.doing ?? calm),
   }
 }
@@ -551,7 +557,7 @@ function PieceCard(props: { piece: Piece }) {
         <Text role="small" tone={t().ask ? 'attention' : 'muted'} weight={1} maxLines={1}>
           {told().words}
         </Text>
-        <Show when={told().who}>{(who: () => string) => <Person id={who()} size={20} />}</Show>
+        <Show when={told().who}>{(who: () => NonNullable<Told['who']>) => <Person {...who()} size={20} />}</Show>
       </Row>
     </Card>
   )
@@ -621,7 +627,8 @@ function Down(props: DownProps) {
     if (day === null) return { mark: 'dot', label: 'No date' }
     return { mark: 'due', label: dateOf(day, when().today), detail: awayWords(day, when().today) }
   }
-  const people = () => [...new Set(all().working.map((w) => w.who))].slice(0, 4)
+  /** One of each: two people can have an agent of the same name. */
+  const people = () => [...new Map(all().working.map((w) => [`${w.who}@${w.owner ?? ''}`, w])).values()].slice(0, 4)
   return (
     <Scroll testTag="timeline" weight={1}>
       <Column gap={16} padding={[12, EDGE, 24, EDGE]}>

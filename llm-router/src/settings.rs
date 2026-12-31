@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::routing::Heuristic;
+use crate::small;
+use crate::writing::WritingConfig;
 
 /// Keep retry configuration within an operationally bounded range. Ten
 /// retries already span the exponential backoff ceiling and is intentionally
@@ -24,6 +26,23 @@ pub struct RouterSettings {
     /// imposes no cap: a request without an explicit budget is forwarded
     /// with the model's own output ceiling, so providers run unlimited.
     pub output_token_max: Option<u64>,
+    /// The order of small models. Like `writing`, it decides who gets a text,
+    /// so an invalid value is an error that names it, never a default.
+    pub small_models: Result<Vec<String>, String>,
+    /// How titles and drafts are written.
+    pub writing: Result<WritingConfig, String>,
+}
+
+impl RouterSettings {
+    /// Keep the last valid value of a setting that is invalid now.
+    pub fn keep_valid(&mut self, last: &Self) {
+        if self.small_models.is_err() && last.small_models.is_ok() {
+            self.small_models = last.small_models.clone();
+        }
+        if self.writing.is_err() && last.writing.is_ok() {
+            self.writing = last.writing.clone();
+        }
+    }
 }
 
 impl Default for RouterSettings {
@@ -35,6 +54,8 @@ impl Default for RouterSettings {
             idle_timeout_ms: 120_000,
             retry_max: 2,
             output_token_max: None,
+            small_models: Ok(small::built_in()),
+            writing: Ok(WritingConfig::default()),
         }
     }
 }
@@ -88,6 +109,16 @@ pub fn parse_settings(entry_value: &Value) -> RouterSettings {
             .get("output_token_max")
             .and_then(Value::as_u64)
             .filter(|v| *v > 0);
+    }
+    out.small_models = small::parse_order(root.get("small_models"));
+    if let Some(value) = root.get("writing") {
+        out.writing = WritingConfig::from_json(value);
+    }
+    for why in [out.small_models.as_ref().err(), out.writing.as_ref().err()]
+        .into_iter()
+        .flatten()
+    {
+        tracing::warn!(%why, "invalid setting; the last valid one stays, and without one nobody gets a text");
     }
     out
 }
@@ -178,6 +209,42 @@ mod tests {
             parse_settings(&json!({ "settings": { "output_token_max": 32000 } })).output_token_max,
             Some(32_000)
         );
+    }
+
+    #[test]
+    fn an_invalid_order_or_block_keeps_the_last_valid_one_and_no_default() {
+        let first = parse_settings(&json!({
+            "default_provider": "openai",
+            "small_models": "default",
+            "writing": { "kinds": { "commit": { "models": "a::b" } } },
+        }));
+        assert_eq!(first.default_provider.as_deref(), Some("openai"));
+        assert!(
+            first
+                .small_models
+                .as_ref()
+                .is_err_and(|why| why.contains("small_models"))
+        );
+        let why = first.writing.as_ref().unwrap_err();
+        assert!(
+            why.contains("writing.kinds") && why.contains("`models`"),
+            "{why}"
+        );
+
+        let valid = parse_settings(&json!({ "small_models": [], "writing": { "style": "Plain" } }));
+        let mut next = first.clone();
+        next.keep_valid(&valid);
+        assert_eq!(next.small_models, Ok(vec![]));
+        assert_eq!(next.writing, valid.writing);
+        // Each on its own: a valid order counts beside an invalid block.
+        let mut next = parse_settings(&json!({ "small_models": ["glm"], "writing": null }));
+        next.keep_valid(&valid);
+        assert_eq!(next.small_models, Ok(vec!["glm".to_string()]));
+        assert_eq!(next.writing, valid.writing);
+        // Removed settings are the defaults again.
+        let mut next = parse_settings(&json!({}));
+        next.keep_valid(&valid);
+        assert_eq!(next, RouterSettings::default());
     }
 
     #[test]
