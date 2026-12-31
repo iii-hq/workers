@@ -734,8 +734,8 @@ session::groups::list  asks
 session::groups::save  never
 session::list  asks
 session::list-attachments  asks
-session::mark-read  asks
-session::mark-unread  asks
+session::mark-read  never
+session::mark-unread  never
 session::mention::get  read
 session::mention::search  read
 session::messages  asks
@@ -750,7 +750,7 @@ session::on-meta-updated  asks
 session::on-settled-changed  asks
 session::on-status-changed  asks
 session::patch-meta  never
-session::pin  asks
+session::pin  never
 session::put-attachment  never
 session::read-attachment  asks
 session::reopen  never
@@ -794,7 +794,7 @@ session::store::read-attachment  never
 session::store::set-active-leaf  never
 session::store::stored-sizes  never
 session::unarchive  asks
-session::unpin  asks
+session::unpin  never
 session::unsnooze  never
 session::update-message  never
 session::upload-abort  never
