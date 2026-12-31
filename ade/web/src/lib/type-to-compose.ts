@@ -16,6 +16,10 @@
  *   to a composer. While the pane shows its field, or any for a password,
  *   nothing typed or pasted beside it does either: whoever missed the field
  *   would find the secret in a draft, which is saved.
+ *
+ * A worker's part that says none of this may be older than the rule. While it
+ * shows a field for text in the pane, nothing goes to a composer: what the
+ * field asks for could be a secret.
  */
 import { composersByUse, requestComposerFocus } from '@/lib/composer-insert'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
@@ -43,6 +47,25 @@ const TAKES_KEYS = [
 ].join()
 const PRIVATE = '[data-private-entry]'
 const SECRETS = `${PRIVATE} :is(${FIELDS}), input[type="password"]`
+/** Fields nobody writes in, such as the one inside a drawn checkbox. */
+const NO_TEXT = [
+  '[aria-hidden="true"]',
+  ...[
+    'button',
+    'checkbox',
+    'color',
+    'file',
+    'hidden',
+    'image',
+    'radio',
+    'range',
+    'reset',
+    'submit',
+  ].map((type) => `[type="${type}"]`),
+].join()
+/** What a worker draws (`ScopedExtension`). */
+const WORKERS = '[data-iii-ui]'
+const WORKERS_FIELDS = `${WORKERS} :is(${FIELDS}):not(select, ${NO_TEXT})`
 // Closed ones can stay in the page; only those open or closing count.
 const LAYERS =
   '[aria-modal="true"], :is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]):is([data-open], [data-ending-style])'
@@ -96,8 +119,16 @@ export function composerFor(
   const pane =
     paneRootOf(event.target) ??
     (lastPane?.isConnected && isShown(lastPane) ? lastPane : null)
-  const asked = (pane ?? document).querySelectorAll(SECRETS)
-  if ([...asked].some(isShown)) return null
+  const asked = [
+    ...(pane ?? document).querySelectorAll(`${SECRETS}, ${WORKERS_FIELDS}`),
+  ]
+  // A chat can be part of a worker's page: its own box asks for nothing, but a
+  // worker's control in that box can.
+  const isWorkers = (field: Element) =>
+    field.closest(`${WORKERS}, [data-composer-id]`)?.matches(WORKERS)
+  const isAsking = (field: Element) =>
+    isShown(field) && (field.matches(SECRETS) || isWorkers(field))
+  if (asked.some(isAsking)) return null
   for (const id of composersByUse()) {
     const field = document.querySelector<HTMLElement>(
       `[data-composer-id="${CSS.escape(id)}"] [contenteditable="true"]`,

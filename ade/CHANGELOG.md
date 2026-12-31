@@ -131,7 +131,8 @@
 - **Type or paste from anywhere, and it lands in the chat.** A letter or a paste that no field takes
   goes to the end of the draft of the chat used last. A worker's page keeps keys of its own with
   `data-page-keys` or `aria-keyshortcuts` and marks a card for a secret with `data-private-entry`
-  (`ade/injectable-ui`).
+  (`ade/injectable-ui`). While a worker's card shows a field for text in the chat, nothing typed
+  beside it is taken.
 - **A new message box to try: Settings › Chat › "Rich text composer".** It shows headings, lists,
   bold and code as you write, instead of their Markdown. It's off by default and set per browser. Both
   boxes keep the same draft, so an unsent message and its files stay when you switch. If it can't be

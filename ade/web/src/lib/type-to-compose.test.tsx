@@ -247,6 +247,11 @@ describe('leaves the key where it is', () => {
   it.each([
     '<div data-private-entry><input></div>',
     '<div><input type="password"></div>',
+    // A worker's card from before there was a way to say so.
+    '<div data-iii-ui="older"><label>Key <input type="text"></label></div>',
+    // One of its controls in the box itself.
+    '<div data-composer-id="a"><div data-iii-ui="older"><input></div></div>',
+    '<div data-composer-id="a"><input type="password"></div>',
   ])('what misses a field for a secret beside the chat: %s', async (html) => {
     const card = put(html)
     await press('h', {}, document.body)
@@ -260,6 +265,27 @@ describe('leaves the key where it is', () => {
     card.innerHTML = 'Saved'
     await press('h', {}, document.body)
     expect(caret()).toBe('a')
+  })
+
+  it("nothing for a worker's part without a field, nor for a chat inside one", async () => {
+    put('<div data-iii-ui="older"><button>Run</button></div>')
+    await press('h')
+    expect(caret()).toBe('a')
+    // A question's options: a drawn checkbox has a field inside.
+    await act(async () => (document.activeElement as HTMLElement).blur())
+    put(
+      '<div data-iii-ui="harness"><input type="checkbox"><input aria-hidden="true"></div>',
+    )
+    await press('h')
+    expect(caret()).toBe('a')
+    await render(
+      <div data-iii-ui="page" key="page">
+        {composer('rich', 'b')}
+      </div>,
+    )
+    await act(async () => (document.activeElement as HTMLElement).blur())
+    await press('h')
+    expect(caret()).toBe('b')
   })
 
   it("a question's digits, and only those", async () => {

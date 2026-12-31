@@ -521,6 +521,11 @@ Names are `KeyboardEvent.key` values, separated by spaces, in any case. Put `dat
 every card that asks for a secret: someone who misses the field would otherwise write the secret into
 a draft, which is saved. A visible `input[type="password"]` has the same effect without it.
 
+A field for text needs no mark: while a worker's part shows one in the chat's pane, nothing typed or
+pasted beside it goes to the draft. A field in a frame, a shadow root or a portal of your own isn't
+seen. A part without a field that reads single keys has to act: call `preventDefault()` on them, or
+name them as above. Else the letter is written into the draft as well.
+
 ## The dev loop (hot reload)
 
 Rebuild-on-save stays in the build tool; re-observing stays in the worker
