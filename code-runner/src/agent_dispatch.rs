@@ -135,6 +135,7 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::child-report",
     "harness::observer::deliver",
     "harness::agent-named",
+    "harness::regenerate-title",
 ];
 
 /// They use, hand out or replace a stored credential for whoever calls.

@@ -6,11 +6,7 @@ import type { ReactNode } from 'react'
 import './activity-shimmer.css'
 
 /** A light that runs over a text while something works on it. The text under it is muted. */
-export function ActivityShimmerOverlay({
-  children,
-}: {
-  children: ReactNode
-}) {
+export function ActivityShimmerOverlay({ children }: { children: ReactNode }) {
   return (
     <span
       aria-hidden

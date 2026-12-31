@@ -27,6 +27,7 @@
   {session_id}`, internal, reads the whole conversation and answers `renamed`,
   `unchanged` or `superseded`. `metadata.title_writing_at_ms` says while a
   title is being written, a first one too, and a rename in between always wins.
+  Scripts can't call `harness::regenerate-title` either; it belongs to the person.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

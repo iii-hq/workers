@@ -173,6 +173,7 @@ const FORBIDDEN: &[&str] = &[
     "harness::teardown",
     "harness::child-report",
     "harness::agent-named",
+    "harness::regenerate-title",
     "harness::delete-session-tree",
     "kanban::question::answer",
     "kanban::question::on-ask",
