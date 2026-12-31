@@ -76,6 +76,7 @@ export interface Asker {
 }
 
 export interface Run {
+  webhook?: boolean
   /** Also the id of its trace. */
   id: string
   status: RunStatus
@@ -233,6 +234,7 @@ export function readRun(v: unknown): Run | null {
   return {
     id,
     status,
+    webhook: o.webhook === true,
     scheduledAt: num(o.scheduled_at),
     startedAt: num(o.started_at),
     tookMs: num(o.took_ms),

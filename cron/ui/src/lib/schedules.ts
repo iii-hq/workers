@@ -38,6 +38,14 @@ export interface Waiting {
   started: boolean
 }
 
+export type Filter = { path: string; op: 'equals' | 'not_equals' | 'one_of'; values: string[] }
+export type Webhook = {
+  endpoint: string
+  generation?: string
+  signature: 'github' | 'plain'
+  filters: Filter[]
+}
+
 /** When something runs: a saved schedule, or a reminder an agent set. */
 export interface Timing {
   expression: string
@@ -49,6 +57,8 @@ export interface Timing {
 
 /** A saved schedule. */
 export interface Schedule extends Timing {
+  revision?: number
+  webhook?: Webhook
   id: string
   name: string
   enabled: boolean
@@ -69,6 +79,7 @@ export interface Schedule extends Timing {
     nothingToDo?: boolean
     chat?: string
     previousChat?: string
+    webhook?: boolean
   }
   /** The chat its prompts go to. One that calls a function has none. */
   chat?: string
@@ -120,6 +131,7 @@ function readLast(value: unknown): Schedule['last'] {
     nothingToDo: raw?.nothing_to_do === true,
     chat: asText(raw?.session_id),
     previousChat: asText(raw?.previous_session_id),
+    webhook: raw?.webhook === true,
   }
 }
 
@@ -170,6 +182,8 @@ export function readSchedules(answer: unknown): Schedule[] {
     return [
       {
         id,
+        revision: asNumber(row.revision),
+        webhook: asRecord(row.webhook) as Webhook | undefined,
         name: asText(row.name) ?? 'Untitled schedule',
         ...readTiming(row, expression ?? ''),
         enabled: row.enabled === true,

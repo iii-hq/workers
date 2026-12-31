@@ -114,7 +114,7 @@ export function withRun(schedule: Schedule, event: RunEvent): Schedule {
   if (run.status === 'running') {
     if (saved.running.includes(run.id)) return schedule
     // A run by hand is not one of its fires.
-    const fired = saved.fired + (run.scheduledAt === null ? 0 : 1)
+    const fired = saved.fired + (run.scheduledAt === null && !run.webhook ? 0 : 1)
     return { ...schedule, fires: schedule.fires + 1, saved: { ...saved, fired, running: [...saved.running, run.id] } }
   }
   // One that fails every few seconds keeps the reason that was read until the next is.

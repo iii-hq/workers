@@ -39,6 +39,7 @@ import {
 } from '../lib/schedules'
 import { type Draft, TEMPLATES } from './draft'
 import { ScheduleEditor } from './editor'
+import { WebhookDialog, WebhookStatus } from './webhook'
 
 /** What the editor is open on: a schedule by its id, or a new one, from an example or empty. */
 export type Editing = { id: string } | { from?: Partial<Draft> }
@@ -210,6 +211,7 @@ function SavedRow({
   const [busy, setBusy] = useState(false)
   const [refused, setRefused] = useState<string>()
   const [deleting, setDeleting] = useState(false)
+  const [webhook, setWebhook] = useState(false)
   const ask = async (functionId: string) => {
     if (busy) return
     setBusy(true)
@@ -237,6 +239,7 @@ function SavedRow({
         <span className="cron-saved-name">{schedule.name}</span>
         <span className="cron-saved-line">
           {broken ? 'Can’t run' : scheduleLine(schedule, viewerTimezone(), now)}
+          {schedule.webhook ? <WebhookStatus host={host} schedule={schedule} /> : null}
           {schedule.functionId ? ` · calls ${schedule.functionId}` : ''}
         </span>
         {schedule.freshSession ? <span className="cron-saved-line">Each run starts fresh in its chat.</span> : null}
@@ -248,6 +251,7 @@ function SavedRow({
                 {status === 'ok' && result ? result : (RUN_LABELS[status] ?? status)}
               </Badge>
             ) : null}
+            {!working && last?.webhook ? <span>From a webhook</span> : null}
             {chat && open ? (
               <button type="button" className="cron-saved-link" onClick={() => open(chat)}>
                 {schedule.chat ? 'Open its chat' : 'Open its latest chat'}
@@ -282,6 +286,9 @@ function SavedRow({
                 <Pencil aria-hidden />
                 Edit
               </ShadcnDropdownMenuItem>
+              {!schedule.functionId && schedule.revision ? (
+                <ShadcnDropdownMenuItem onClick={() => setWebhook(true)}>Webhook</ShadcnDropdownMenuItem>
+              ) : null}
               <ShadcnDropdownMenuItem disabled={!canRun(schedule)} onClick={() => void ask('cron::schedules::run')}>
                 <Play aria-hidden />
                 {runLabel(schedule)}
@@ -295,6 +302,16 @@ function SavedRow({
           </ShadcnDropdownMenuItem>
         </ShadcnDropdownMenuContent>
       </ShadcnDropdownMenu>
+      {webhook ? (
+        <WebhookDialog
+          host={host}
+          schedule={schedule}
+          onClose={() => {
+            setWebhook(false)
+            onChanged()
+          }}
+        />
+      ) : null}
       <ConfirmDialog
         open={deleting}
         onOpenChange={setDeleting}

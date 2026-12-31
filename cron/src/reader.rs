@@ -144,6 +144,7 @@ where
 
 fn run_of_others(run: Run) -> Run {
     let Run {
+        webhook,
         id,
         status,
         scheduled_at,
@@ -161,6 +162,7 @@ fn run_of_others(run: Run) -> Run {
         waited_for,
     } = run;
     Run {
+        webhook,
         id,
         status,
         scheduled_at,
@@ -256,6 +258,7 @@ fn name_of_others(origin: Origin, name: Option<String>) -> Option<String> {
 
 fn saved_of_others(saved: SavedRow) -> SavedRow {
     let SavedRow {
+        webhook: _,
         revision,
         missed,
         overlap,
@@ -276,6 +279,7 @@ fn saved_of_others(saved: SavedRow) -> SavedRow {
         waiting,
     } = saved;
     SavedRow {
+        webhook: None,
         revision,
         missed,
         overlap,
@@ -592,6 +596,7 @@ mod tests {
     /// Every field has something in it, `secret` wherever somebody's text goes.
     fn run() -> Run {
         Run {
+            webhook: true,
             id: "r-1".into(),
             status: RunStatus::Failed,
             scheduled_at: Some(1),
@@ -657,6 +662,10 @@ mod tests {
             broken: Some(format!("unknown field `{SECRET}`")),
             redacted: true,
             saved: Some(SavedRow {
+                webhook: Some(crate::webhook::Webhook {
+                    endpoint: SECRET.into(),
+                    settings: Default::default(),
+                }),
                 revision: 12,
                 missed: Missed::RunOnce,
                 overlap: Overlap::Queue,
@@ -737,12 +746,12 @@ mod tests {
             "id origin name owner target expression timezone description per_day enabled next_at \
              since ends_at fires failed dropped filtered broken redacted revision missed overlap \
              timeout_ms fired last last_failed running running_ids skipped_at waiting",
-            "max_fires expires_at authority created_by created_at updated_at skipped_by",
+            "webhook max_fires expires_at authority created_by created_at updated_at skipped_by",
         );
         classified(
             &run(),
             &run_of_others(run()),
-            "id status scheduled_at started_at took_ms quiet nothing_to_do late count until waited_for",
+            "webhook id status scheduled_at started_at took_ms quiet nothing_to_do late count until waited_for",
             "error session_id previous_session_id skipped_by",
         );
         classified(

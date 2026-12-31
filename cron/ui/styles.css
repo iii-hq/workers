@@ -904,3 +904,29 @@
     height: 44px;
   }
 }
+
+[data-iii-ui='cron'] .cron-webhook-copy,
+[data-iii-ui='cron'] .cron-webhook-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+[data-iii-ui='cron'] .cron-webhook-copy code {
+  flex: 1 1 18rem;
+  min-width: 0;
+  padding: 10px;
+  overflow-wrap: anywhere;
+  user-select: all;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--color-surface);
+  border-radius: var(--radius-field);
+}
+
+[data-iii-ui='cron'] .cron-webhook-filter > :not(:last-child) {
+  flex: 1 1 7rem;
+  min-width: 0;
+}

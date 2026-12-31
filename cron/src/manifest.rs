@@ -55,6 +55,10 @@ pub fn build_manifest() -> ModuleManifest {
                 private: true,
                 ..function::<CronTick, CronTick>(ON_TICK_FN, ON_TICK_DESCRIPTION)
             },
+            function::<crate::webhook::Request, Value>(
+                crate::webhook::RECEIVE,
+                crate::webhook::DESCRIPTION,
+            ),
             function::<schedules::ListRequest, schedules::ListResponse>(
                 schedules::LIST_FN,
                 schedules::LIST_DESCRIPTION,

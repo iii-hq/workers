@@ -11,7 +11,11 @@ use crate::manage::{
 use crate::on_tick::ON_TICK_FN;
 use crate::schedules::{FIRES_FN, LIST_FN, OPTIONS_FN, PREVIEW_FN};
 
-const TITLES: [(&str, &str); 17] = [
+const TITLES: [(&str, &str); 18] = [
+    (
+        crate::webhook::RECEIVE,
+        "Receive a schedule’s signed webhook",
+    ),
     (LIST_FN, "See every schedule, the next one first"),
     (GET_FN, "See one schedule in full"),
     (CREATE_FN, "Schedule a function or an agent"),

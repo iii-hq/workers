@@ -68,7 +68,7 @@ const CONNECTION_CHECK: Duration = Duration::from_millis(100);
 /// After a restart the workers come back one by one, and this one may be the
 /// first: a run that makes up for a missed one would fail for want of its
 /// target. Only asks, so it can be done before the run is claimed.
-pub async fn target_is_there(bus: &dyn Bus, definition: &Definition, patience: Duration) {
+pub async fn target_is_there(bus: &dyn Bus, definition: &Definition, patience: Duration) -> bool {
     let mut needed: Vec<(&str, Option<&str>)> = Vec::new();
     match &definition.target {
         Work::Function(target) => {
@@ -90,8 +90,8 @@ pub async fn target_is_there(bus: &dyn Bus, definition: &Definition, patience: D
                 match bus.call(call).await {
                     Err(Error::Remote { code, .. }) if code == "NOT_FOUND" => {}
                     Err(Error::NotConnected | Error::Timeout) => {}
-                    // There, or the engine cannot say.
-                    _ => break,
+                    Ok(_) => break,
+                    Err(_) => return false,
                 }
                 tokio::time::sleep(LOOK_EVERY).await;
             }
@@ -113,8 +113,11 @@ pub async fn target_is_there(bus: &dyn Bus, definition: &Definition, patience: D
                 tokio::time::sleep(LOOK_EVERY).await;
             }
         }
+        true
     };
-    let _ = tokio::time::timeout(patience, all_there).await;
+    tokio::time::timeout(patience, all_there)
+        .await
+        .unwrap_or(false)
 }
 
 /// How a run ended.

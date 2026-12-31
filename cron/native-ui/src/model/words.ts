@@ -145,6 +145,11 @@ export const isUntold = (run: Run): boolean => run.brief && (isBad(run.status) |
 
 /** Why a run did not go well, or how it went, in a sentence or two. */
 export function noteOf(run: Run, clock: Clock): string {
+  if (run.webhook) {
+    if (run.status === 'skipped') return 'From a webhook. Nothing was called.'
+    if (run.status === 'ok' && !run.quiet) return 'From a webhook.'
+    return `From a webhook. ${noteOf({ ...run, webhook: false }, clock)}`
+  }
   const times =
     run.count > 1 && run.until !== null ? ` (${count(run.count, 'time')}, until ${stamp(clock, run.until)})` : ''
   if (isUntold(run) && !run.error) return run.onRequest ? 'Reading who asked…' : 'Reading why…'

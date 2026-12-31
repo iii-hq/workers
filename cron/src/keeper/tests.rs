@@ -13,6 +13,7 @@ use crate::bus::Answer;
 use crate::definition::FunctionWork;
 
 mod overtime;
+mod signed;
 mod skip;
 mod targets;
 mod waits;
@@ -213,17 +214,25 @@ struct Worker {
 
 impl Worker {
     fn new(world: &Arc<World>) -> Self {
-        Self::with(world, SavedTargets::default())
+        Self::made(world, patience(), SavedTargets::default())
     }
 
     fn with(world: &Arc<World>, targets: SavedTargets) -> Self {
+        Self::made(world, patience(), targets)
+    }
+
+    fn with_patience(world: &Arc<World>, patience: Patience) -> Self {
+        Self::made(world, patience, SavedTargets::default())
+    }
+
+    fn made(world: &Arc<World>, patience: Patience, targets: SavedTargets) -> Self {
         let dead = Arc::new(AtomicBool::new(false));
         let wire = Wire {
             world: world.clone(),
             dead: dead.clone(),
         };
         Self {
-            keeper: Keeper::start(Arc::new(wire), patience(), targets),
+            keeper: Keeper::start(Arc::new(wire), patience, targets),
             dead,
         }
     }

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::cadence::Cadence;
 use crate::on_tick::codes::INVALID_CRON_EXPRESSION;
 use crate::schedules::codes::INVALID_TIMEZONE;
+use crate::webhook::{Settings, Webhook};
 use crate::zone;
 
 /// How long a run may take when nothing says otherwise.
@@ -20,8 +21,10 @@ const MAX_NAME: usize = 120;
 /// State writes every schedule each time one changes.
 const MAX_BYTES: usize = 64 * 1024;
 
-/// A schedule cannot change what runs or reset a chat as its target.
-const NOT_TARGETS: [&str; 5] = [
+/// A schedule cannot change what runs or reset a chat as its target, nor hand
+/// itself a signed request.
+const NOT_TARGETS: [&str; 6] = [
+    crate::webhook::RECEIVE,
     "cron::schedules::create",
     "cron::schedules::update",
     "cron::schedules::resume",
@@ -307,12 +310,15 @@ pub struct Definition {
     /// The revision that gave it the expression and the timezone it has.
     #[serde(default)]
     pub times_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<Webhook>,
 }
 
 /// The fields of a schedule as they are asked for, for a new one or over one
 /// that exists.
 #[derive(Debug, Clone, Default)]
 pub struct Wanted {
+    pub webhook: Option<Option<Settings>>,
     pub name: Option<String>,
     pub expression: Option<String>,
     pub timezone: Option<String>,
@@ -381,6 +387,7 @@ impl Definition {
             armed_at: now_ms,
             owned_since: None,
             times_revision: 1,
+            webhook: wanted.webhook.flatten().map(Webhook::new),
         };
         definition.tidy();
         definition.check()?;
@@ -416,8 +423,10 @@ impl Definition {
             armed_at: _,
             owned_since: _,
             times_revision: _,
+            webhook,
         } = self;
-        *id == other.id
+        webhook.as_ref().map(|w| &w.settings) == other.webhook.as_ref().map(|w| &w.settings)
+            && *id == other.id
             && *name == other.name
             && *expression == other.expression
             && *timezone == other.timezone
@@ -497,6 +506,20 @@ impl Definition {
                 agent.each_run = agent.each_run.or(old.each_run);
                 agent.quiet = agent.quiet.or(old.quiet);
             }
+        }
+        if let Some(settings) = wanted.webhook {
+            next.webhook = settings.map(|mut settings| match &self.webhook {
+                Some(old) => {
+                    if settings.generation.is_none() {
+                        settings.generation = old.settings.generation.clone();
+                    }
+                    Webhook {
+                        settings,
+                        endpoint: old.endpoint.clone(),
+                    }
+                }
+                None => Webhook::new(settings),
+            });
         }
         next.tidy();
         next.authority = match wanted.authority {
@@ -617,6 +640,9 @@ impl Definition {
         }
         self.cadence()?;
         self.check_target()?;
+        if let Some(hook) = &self.webhook {
+            hook.check(self)?;
+        }
         if self.timeout_ms < 1000 || self.timeout_ms > MAX_TIMEOUT_MS {
             return refuse(
                 codes::INVALID_SCHEDULE,

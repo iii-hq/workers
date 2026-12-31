@@ -158,6 +158,8 @@ impl Waiting {
 /// One fire, or a stretch of fires nothing ran.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Run {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub webhook: bool,
     /// Also the id of the run's trace: 32 hexadecimal digits.
     pub id: String,
     pub status: RunStatus,
@@ -210,6 +212,8 @@ pub struct Run {
 /// `cron::runs::list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunNews {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub webhook: bool,
     /// Also the id of the run's trace.
     pub id: String,
     pub status: RunStatus,
@@ -248,6 +252,7 @@ pub struct RunNews {
 impl From<&Run> for RunNews {
     fn from(run: &Run) -> Self {
         Self {
+            webhook: run.webhook,
             id: run.id.clone(),
             status: run.status,
             scheduled_at: run.scheduled_at,
@@ -267,6 +272,7 @@ impl From<&Run> for RunNews {
 impl Run {
     pub fn new(id: String, status: RunStatus, scheduled_at: Option<i64>) -> Self {
         Self {
+            webhook: false,
             id,
             status,
             scheduled_at,
@@ -352,6 +358,8 @@ pub struct Hour {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Log {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deliveries: Vec<crate::webhook::Delivery>,
     /// The schedule's.
     pub id: String,
     /// The latest scheduled time dealt with: run, skipped or written off.
@@ -468,6 +476,44 @@ impl Log {
             next.write_off(gap, gap_id);
         }
         next.active.push(run.clone());
+        Some(next)
+    }
+
+    pub(crate) fn skip_webhook(&mut self, id: String, at: i64) {
+        self.totals.skipped += 1;
+        self.push(Run {
+            webhook: true,
+            ..Run::new(id, RunStatus::Skipped, Some(at))
+        });
+    }
+
+    pub(crate) fn claim_webhook(
+        &self,
+        d: &Definition,
+        item: &crate::webhook::Delivery,
+        run: Run,
+        skip: bool,
+    ) -> Option<Self> {
+        if self.holds(&run.id) {
+            return Some(self.clone());
+        }
+        let mut next = self.clone();
+        let at = run.started_at?;
+        let full = self
+            .deliveries
+            .iter()
+            .filter(|old| old.started.is_some_and(|start| start > at - 60_000))
+            .count()
+            >= 10;
+        let pending = next.deliveries.iter_mut().find(|old| *old == item)?;
+        pending.pending = None;
+        if skip || full || !item.current(d, self.fired, at) {
+            next.skip_webhook(run.id, item.at);
+        } else {
+            pending.started = Some(at);
+            next.fired += 1;
+            next.active.push(run);
+        }
         Some(next)
     }
 
@@ -665,7 +711,7 @@ impl Log {
         if run.status.went_wrong() {
             self.latest_wrong = Some(run.clone());
         }
-        if !one_by_one {
+        if !one_by_one && !run.webhook {
             let took = run.took_ms.unwrap_or(0);
             let failed = run.status.went_wrong();
             let hour = self.hour(run.started_at.or(run.scheduled_at).unwrap_or(0));
@@ -682,7 +728,7 @@ impl Log {
         self.push(run);
     }
 
-    fn push(&mut self, run: Run) {
+    pub(crate) fn push(&mut self, run: Run) {
         self.runs.insert(0, run);
         self.runs.truncate(KEPT_RUNS);
     }

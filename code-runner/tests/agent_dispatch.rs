@@ -81,6 +81,7 @@ const FORBIDDEN: &[&str] = &[
     "cron::state::compare-and-set",
     "harness::state::get",
     "harness::state::compare-and-set",
+    "cron::webhook::receive",
     "state::claim-namespace",
     "engine::observers::dispose",
     "engine::workers::register",

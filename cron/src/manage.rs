@@ -62,7 +62,7 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
      'run_once', overlap 'queue'). It is kept in the state worker and survives restarts; each \
      scheduled time runs at most once, unless the clock is put back. durable is false when State keeps everything in memory. \
      Check the times of an expression first with cron::schedules::preview, and the one of at in \
-     the answer's next_at.";
+     the answer's next_at. webhook, on an agent schedule, lets signed requests start it too. Only the person sets it and changes a schedule that has it, in the iii app or the Console.";
 
 pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { id, revision?, …the fields of \
      cron::schedules::create } -> { schedule, durable }. max_fires: null and expires_at: null take \
@@ -70,7 +70,7 @@ pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { 
      at with an offset needs timezone, and missed and overlap stay as they are: \
      send 'run_once' and 'queue' with it for a time that must not be lost. An agent target that omits only_if keeps its check. Use only_if: null to \
      remove it. Switching to a function target also drops the check. With revision, \
-     it fails with REVISION_CONFLICT when the schedule changed since it was read. A message still waiting for a free chat is not sent. Set target.agent.each_run to fresh_session to start fresh each time in the schedule's own chat.";
+     it fails with REVISION_CONFLICT when the schedule changed since it was read. A message still waiting for a free chat is not sent. Set target.agent.each_run to fresh_session to start fresh each time in the schedule's own chat. WEBHOOK_PERSON_REQUIRED: only the person changes a schedule with a webhook, in the iii app or the Console.";
 
 pub const PAUSE_DESCRIPTION: &str = "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }. A run in \
      progress goes on, but one waiting for its model or a free chat ends.";
@@ -99,7 +99,7 @@ pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: 
      'interrupted' | 'skipped' | 'missed', with error when it did not go well, quiet: true \
      when its agent found nothing to report, nothing_to_do: true when only_if ended an ok run \
      before the agent started, \
-     skipped_by when somebody asked to skip it, and \
+     webhook: true for a webhook run, skipped_by when somebody asked to skip it, and \
      waited_for when its model could not work (count fires, until the last one): 'limit' at its \
      usage limit, 'provider_away' when its provider did not answer, 'signed_out' when nobody was \
      signed in there, 'unknown' for what only a newer worker knows; its id is its trace's. A schedule that fires more than once a minute counts its good runs in hours. \
@@ -109,9 +109,9 @@ pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: 
 
 pub const ON_RUN_DESCRIPTION: &str = "A run of a saved schedule started, ended, or was skipped or missed: { schedule_id, run: { id, \
      status, scheduled_at?, started_at?, took_ms?, quiet?, nothing_to_do?, late?, count?, until?, on_request?, \
-     waited_for? } }. nothing_to_do means the check found no work and no agent started. Read \
+     waited_for?, webhook? } }. nothing_to_do means the check found no work and no agent started. Read \
      cron::runs::list for the reason a run failed. One without \
-     scheduled_at was asked for by hand. Anybody may observe it, so it does not say the \
+     scheduled_at was asked for by hand or came from a webhook. Anybody may observe it, so it does not say the \
      schedule's name, why a run failed or the chat it went to: read those with \
      cron::schedules::get and cron::runs::list. Only the cron worker calls it.";
 
@@ -119,6 +119,9 @@ pub const ON_SCHEDULE_CHANGED_DESCRIPTION: &str = "A schedule was made, changed 
      'resumed' | 'skipped' | 'unskipped' | 'waits' | 'deleted', id, revision?, enabled?, next_at?, \
      skipped_at? }, 'waits' when it begins or stops to wait for its model, or waits otherwise, or { change: 'ready' } once the saved ones were read. Anybody may observe it, so it does not say the rest: read it with \
      cron::schedules::get. Only the cron worker calls it.";
+
+/// These change nothing, so it does not matter who calls.
+const READS: [&str; 2] = [GET_FN, RUNS_LIST_FN];
 
 const DEFAULT_RUNS: usize = 50;
 const MAX_RUNS: usize = 200;
@@ -214,6 +217,7 @@ impl CreateRequest {
                 .unwrap_or_else(|| "unknown".to_string())
         };
         let wanted = Wanted {
+            webhook: self.webhook.map(Some),
             name: Some(self.name),
             expression: self.expression,
             timezone: self.timezone,
@@ -263,6 +267,7 @@ impl UpdateRequest {
     pub fn wanted(mut self, session: Option<String>) -> Result<Wanted, Error> {
         self.timed()?;
         Ok(Wanted {
+            webhook: self.webhook,
             name: self.name,
             expression: self.expression,
             timezone: self.timezone,
@@ -317,6 +322,7 @@ fn refuse_unknown_but_authority(mut unknown: Unknown) -> Result<(), Error> {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct CreateRequest {
+    pub webhook: Option<crate::webhook::Settings>,
     /// An id for it, so that asking again after an answer that was lost does
     /// not make two: 32 hexadecimal digits in lower case, a new UUID without
     /// its hyphens. Default one made here.
@@ -377,6 +383,8 @@ pub struct CreateRequest {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct UpdateRequest {
+    #[serde(default, deserialize_with = "sent")]
+    pub webhook: Option<Option<crate::webhook::Settings>>,
     pub id: String,
     /// The revision the change was made over: refused when it is another by
     /// now.
@@ -575,6 +583,9 @@ fn without_pid(name: &str) -> &str {
 /// What the harness writes in the metadata of an agent's call whose schedule it
 /// checked. Agents cannot write it.
 const CHECKED_STAMP: &str = "__harness_schedule_checked";
+
+// Whether the call being served comes from the person's apps ([`crate::person`]).
+tokio::task_local! { pub(crate) static FROM_THE_PERSON: bool; }
 
 /// The chat of the agent whose call this is. `None` for anybody else: the
 /// apps, the CLI, another worker.
@@ -775,9 +786,18 @@ pub fn register(
             let manager = manager.clone();
             reader::serve(iii, $id, $description, move |sent: Sent<$kind>| {
                 let $manager = manager.clone();
+                let keeper = manager.keeper.clone();
                 async move {
-                    let $request = sent.read()?;
-                    $answer
+                    let person = sent.0["authority"].is_null()
+                        && !READS.contains(&$id)
+                        && keeper.is_called_by_the_person().await;
+                    FROM_THE_PERSON
+                        .scope(person, async move {
+                            crate::webhook::guard(sent.0.get("webhook").is_some(), false)?;
+                            let $request = sent.read()?;
+                            $answer
+                        })
+                        .await
                 }
             })
         }};

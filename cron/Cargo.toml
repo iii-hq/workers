@@ -23,7 +23,7 @@ iii-helpers = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
 # The native app for the iii app (src/native_ui.rs).
 iii-native-ui = { path = "../crates/native-ui" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
@@ -32,12 +32,18 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
 schemars = "0.8"
 cron = "0.12"
+ring = "0.17"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The tz database, compiled in: previews and descriptions in a timezone.
 chrono-tz = "0.10"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+# The HTTP worker's loopback listener and channel fixture.
+iii-http = { path = "../http" }
+futures = "0.3"
+tokio-tungstenite = "0.28"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 iii-function-titles = { path = "../crates/function-titles" }
 serial_test = "3"
 tokio = { version = "1", features = ["test-util"] }

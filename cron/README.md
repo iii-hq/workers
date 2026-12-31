@@ -90,6 +90,7 @@ its `input` and `output` and the observer's id as `observer_id`.
 | `cron::schedules::create`, `get`, `update`, `pause`, `resume`, `delete`, `run` | — | [Saved schedules](#saved-schedules). |
 | `cron::runs::list` | — | What a schedule did. |
 | `cron::on-run`, `cron::on-schedule-changed` | none | Private events of the above. |
+| `cron::webhook::receive` | — | Receives [signed requests](#signed-webhooks) from the HTTP worker. |
 | `cron::schedules::list` | — | Every schedule this worker runs, the next to fire first. |
 | `cron::schedules::fires` | — | When each schedule fires in a window of time. |
 | `cron::schedules::preview` | — | What an expression would do, before it exists. |
@@ -174,7 +175,8 @@ iii call cron::schedules::create --json '{
 | `missed` | `skip`, `run_once` with `at` | What to do about fires that passed while nothing could run them: `skip`, or `run_once` on return, however many there were. The history shows them either way. |
 | `overlap` | `skip`, `queue` with `at` | What to do about a fire while a run is in progress: `skip`, or `queue` (up to 100 wait their turn). With `skip` that is also as long as its agent goes on in the schedule's own chat after the run's time was up, waiting for a permission for instance: prompts do not pile up there. In a chat somebody chose, the message waits for a free chat instead. One run at a time, always. With `run_once`, a fire that comes while a late run waits for the one in progress, or for its agent, is made up for by that late run, not skipped. |
 | `timeout_ms` | 10 min, 1 h for an agent | How long a run may take, all of it, from a second to a day. It ends the wait and not the work: what the target began goes on; only a prompt no agent has started on yet [is taken back](#a-run-that-fails-before-its-agent-starts). A call that was on its way when the connection to the engine broke, and whose run is `interrupted`, may still be made when the connection is back, however long that takes: a target that must not work late looks at the clock itself. |
-| `max_fires`, `expires_at` | none | It ends after that many scheduled runs, or at that time (epoch ms, not in it). A run that was due before `expires_at` and waits its turn (`overlap: queue`) still starts. Given more of either after it ended, it starts again from then: what passed meanwhile is not made up for. |
+| `webhook` | off | [Signed requests](#signed-webhooks) can start a saved agent between its timed runs. Only the person sets it, in the iii app or the Console. |
+| `max_fires`, `expires_at` | none | It ends after that many scheduled and webhook runs, or at that time (epoch ms, not in it). A run that was due before `expires_at` and waits its turn (`overlap: queue`) still starts. Given more of either after it ended, it starts again from then: what passed meanwhile is not made up for. |
 
 | Function | Answers |
 |---|---|
@@ -198,7 +200,9 @@ iii call cron::schedules::create --json '{
 | `ALREADY_RUNNING` | `run`, while a run is in progress that does not [wait for its model](#a-model-that-cannot-work); for an agent, during any. |
 | `INVALID_SKIP` | `scheduled_at` is not the next fire, another one is skipped already, or the schedule is paused. |
 | `TOO_LATE` | The time to skip, or to run after all, has come. |
-| `INVALID_TARGET` | No function or prompt, or a target that is `cron::schedules::create`, `update`, `resume`, `run` or `harness::schedules::start_fresh`. Also a chosen chat or a slash command with `fresh_session`.  Or any function, where saved schedules [only start agents](#configuration). |
+| `INVALID_TARGET` | No function or prompt, or a target that is `cron::schedules::create`, `update`, `resume`, `run`, `harness::schedules::start_fresh` or `cron::webhook::receive`. Also a chosen chat or a slash command with `fresh_session`.  Or any function, where saved schedules [only start agents](#configuration). |
+| `INVALID_WEBHOOK` | The named webhook setting or prompt needs attention, or the new signing key is unavailable. |
+| `WEBHOOK_PERSON_REQUIRED` | Only the person changes a schedule with a webhook, in the iii app or the Console. |
 | `INVALID_SCHEDULE` | Another field is missing, unknown, of the wrong type, too large (64 KB in all) or out of range, `max_fires` or `expires_at` would end it before the only time it has left (`resume` too), or the request is not an object. The message says which. |
 | `TOO_MANY_SCHEDULES` | There are 500. |
 | `BROKEN_SCHEDULE` | What State has for it is not a schedule this worker can run. `get` and `list` say why, and it can only be deleted. |
@@ -257,12 +261,11 @@ minute ahead counts from now on when it is put right, so no schedule waits for
 a clock that is gone; less than that, the timer waits for it, and `next_at` says
 so.
 
-**One cron worker on a store.** Two on the same State take turns at the fires,
-and a pause or a deletion asked of either holds for both: each looks at the
-schedule again before it claims a fire, and at all of them when State is back
-after it was away. Nothing else is promised: one that is resumed by the other
-waits for that, and the one that starts takes the other's runs in progress for
-interrupted.
+**One cron worker on a store.** Two workers sharing State cannot both claim
+the same timed fire or the same delivery. Separate runs can overlap across
+workers. Each reads the schedule before claiming a run. A concurrent change
+on another worker can arrive after that read. A worker starting up can mark
+the other's runs in progress as interrupted.
 
 **Skipping a run.** `skip` takes the next fire of a schedule, one at a time, and
 leaves the schedule as it is, its `revision` too. It is kept with the runs: the
@@ -278,7 +281,7 @@ drops the skip; a pause keeps it. Asking for the same again changes nothing.
 |---|---|
 | This worker, or the engine | The schedules are on disk and are read at the next start. A run in progress becomes `interrupted`. |
 | State, or it starts late | Schedules in code do not notice. `store` is `starting`, then `none` after half a minute. A saved schedule's fire waits a minute for it, and is `missed` after that. One that comes back without its store gets the schedules back from this worker; what is missing from the same store was deleted. |
-| The target's worker | A run that finds it gone is `failed`; one it leaves halfway is `interrupted`. A run that makes up for missed ones waits a minute for it first: after a restart, workers come back one by one. |
+| The target's worker | A run that finds it gone is `failed`; one it leaves halfway is `interrupted`. A run that makes up for missed ones waits a minute for it first: after a restart, workers come back one by one. A webhook delivery can wait up to an hour. |
 | The harness, for a schedule an agent made | A run that finds it gone is `failed`, and nothing is called: never unchecked. One it leaves halfway is `interrupted`: the harness had perhaps made the call. |
 
 **`durable`** is `false` when State keeps everything in memory
@@ -289,7 +292,7 @@ could say so is taken for a durable one when it accepts a durable write.
 
 | Event | When | What it carries |
 |---|---|---|
-| `cron::on-run` | A run starts or ends, or a fire is skipped or missed. | `{ schedule_id, run: { id, status, scheduled_at?, started_at?, took_ms?, quiet?, nothing_to_do?, late?, count?, until?, on_request?, waited_for? } }`. One without `scheduled_at` was asked for by hand; a `skipped` one with `on_request` was skipped by [`skip`](#saved-schedules), one with `waited_for` because [its model could not work](#a-model-that-cannot-work). |
+| `cron::on-run` | A run starts or ends, or a fire is skipped or missed. | `{ schedule_id, run: { id, status, scheduled_at?, started_at?, took_ms?, quiet?, nothing_to_do?, late?, count?, until?, on_request?, waited_for?, webhook? } }`. A run from a webhook has `webhook: true`. One without that or `scheduled_at` was asked for by hand; a `skipped` one with `on_request` was skipped by [`skip`](#saved-schedules), one with `waited_for` because [its model could not work](#a-model-that-cannot-work). |
 | `cron::on-schedule-changed` | A schedule is made, changed or deleted, its next fire is `skipped` or `unskipped`, it [`waits`](#a-model-that-cannot-work) (it begins or stops to, or waits otherwise than before), an observer of `cron::on-tick` comes or goes, or the saved ones were read (`ready`). | `{ change, id?, revision?, enabled?, next_at?, skipped_at? }` |
 
 Anybody may observe them, an agent too ("tell me when the backup fails"), so
@@ -327,7 +330,7 @@ fields, changes included, which answer with the schedule:
 | Of | What stays |
 |---|---|
 | A schedule | `id`, `origin`, `name` (not a chat's, which is its title), `owner.kind`, `target.function_id` and `target.namespace`, or `target: { agent: {} }`, `expression`, `timezone`, `description`, `per_day`, `enabled`, `running`, `running_ids`, `next_at`, `skipped_at`, `since`, `ends_at`, `fires`, `fired`, `failed`, `dropped`, `filtered`, `revision`, `missed`, `overlap`, `timeout_ms`, `last`, `last_failed`, and of `waiting` its `reason` and `until`; of a `broken` one only that it is |
-| A run | `id`, `status`, `scheduled_at`, `started_at`, `took_ms`, `quiet`, `nothing_to_do`, `late`, `count`, `until`, `waited_for` |
+| A run | `id`, `status`, `webhook`, `scheduled_at`, `started_at`, `took_ms`, `quiet`, `nothing_to_do`, `late`, `count`, `until`, `waited_for` |
 | Its fires | `fires`, `band`, `known_from`, and of each mark `id`, `at`, `status`, `count`, `until`, `waited_for` |
 
 So the input or the prompt, who made it, why a run failed, the chat it went to
@@ -351,6 +354,71 @@ harness answers only the connection that serves `cron::schedules::create` there,
 by the caller the engine names (iii 0.26 does). Elsewhere an agent cannot save
 one, and a run of one saved before is `failed` with that reason. Schedules
 without an `authority` run in any namespace.
+
+### Signed webhooks
+
+In **Schedules**, open a saved agent's menu and choose **Webhook**. Turn it
+on and choose GitHub or Plain. Enter a signing key of at least 16 bytes or
+leave it blank to generate one. Save, copy the key shown once to the sender
+and enter the public HTTPS origin of the HTTP worker's webhook listener to
+copy the address. **Try with curl** gives you a command that asks for the
+key and makes a real delivery. The listener and durable State must be set up
+separately. The address can appear in logs. Use a different key per schedule.
+
+Only the person changes a schedule with a webhook, in the iii app or the
+Console. Everybody else gets `WEBHOOK_PERSON_REQUIRED`. The schedule then has
+this field:
+
+```json
+{
+  "webhook": {
+    "signature": "github",
+    "filters": [{ "path": "body.action", "op": "one_of", "values": ["opened", "reopened"] }]
+  }
+}
+```
+
+The Console writes the key directly to the vault for cron alone. The row
+checks vault metadata only. Cron needs the actual key to accept a request.
+**New key** writes a separate vault entry. Cron checks that key before it
+saves the new `generation`. If the write fails, the old key still works.
+Switching it off, replacing its key or
+deleting the schedule retires the previous key. Cron checks for unused keys
+on startup and hourly, allowing an hour for a new entry to be saved. A timed
+expression is required. Unsigned senders are left for later.
+
+POST an `application/json` object to `/webhooks/cron/<endpoint>`. Sign the
+exact bytes with HMAC-SHA256. The default `github` signature sends `sha256=`
+followed by the hex digest in `X-Hub-Signature-256`. With `plain`, send the
+hex digest alone in `X-Signature-256`. Up to 16 filters on `body` paths must
+all match. Compare scalar text with `equals`, `not_equals`
+(one value) or `one_of` (up to 32). A missing value never matches.
+`INVALID_WEBHOOK` names the field to fix.
+
+Start the prompt with a word. `!`, `/`, `&` and `#` in front of it are refused,
+because an agent can read them as a command.
+
+Use up to 32 references such as `{{body.pull_request.title}}` and
+`{{event}}` in the prompt. A body path can have up to 32 parts after `body`
+and at most 256 bytes in all. The event is the unsigned `X-GitHub-Event`
+header. Treat it as a hint. The agent gets the named
+values as a block of outside data, each at most 2,000 characters, missing
+ones empty. The agent may still follow misleading text. Choose its access
+accordingly. Selected values can appear in State and in chat.
+
+Cron accepts at most 256 KiB, 32 JSON levels, ten deliveries and ten starts per minute per schedule, five waiting.
+It reads eight requests at once per schedule for up to five seconds each. With
+more, the oldest gives way.
+A matching delivery id (`X-GitHub-Delivery` or `X-Request-ID`) or body hash
+within an hour counts as a repeat, even after restart. A 202 means accepted,
+filtered out or repeated. Cron sends an empty 404 on refusal. HTTP can
+reject requests before they reach cron. A delivery waits up to one hour
+for its target without using a fire. Pause, edits including a key change,
+expiry, overlap and the fire limit can prevent it from starting. [Only if](#check-for-work)
+is asked for these runs too. A start counts toward `max_fires` and leaves the
+next timed fire in place. Runs show `webhook: true` in history and events.
+Older workers cannot read records with the new fields. Back up State before
+upgrading and keep workers on the same version.
 
 ### An agent of another harness
 

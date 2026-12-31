@@ -269,6 +269,8 @@ pub struct AuthorityRow {
 /// What only a saved schedule has.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SavedRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<crate::webhook::Webhook>,
     /// Goes up by one at each change. Send it back to
     /// `cron::schedules::update` to change only what was read.
     pub revision: u64,
@@ -381,6 +383,7 @@ impl SavedRow {
         } = kept;
         let (skipped_at, skipped_by) = kept.skip(now).map(|skip| (skip.at, skip.by)).unzip();
         Self {
+            webhook: definition.webhook.clone(),
             revision: definition.revision,
             missed: definition.missed,
             overlap: definition.overlap,

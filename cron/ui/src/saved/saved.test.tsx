@@ -101,6 +101,12 @@ let refuse: Record<string, { code?: string; message: string }>
 const asked = vi.fn((fn: string, payload: Record<string, unknown> = {}): Promise<unknown> => {
   const no = refuse[fn]
   if (no) return Promise.reject(Object.assign(new Error(no.message), no))
+  if (fn === 'cron::schedules::update' && payload.webhook !== undefined) {
+    const webhook = payload.webhook ? { ...(payload.webhook as object), endpoint: 'a'.repeat(64) } : undefined
+    return Promise.resolve({ schedule: { id: payload.id, webhook } })
+  }
+  if (fn === 'secrets::get') return Promise.resolve(null)
+  if (fn === 'secrets::set') return Promise.resolve({ name: payload.name })
   if (fn === 'cron::schedules::list') return Promise.resolve({ store, schedules })
   if (fn === 'engine::functions::list')
     return Promise.resolve({
@@ -813,5 +819,90 @@ describe('the editor', () => {
     delete refuse['cron::schedules::get']
     await press('Try again')
     expect(field('Name').value).toBe('Schedule a')
+  })
+})
+
+describe('signed webhooks', () => {
+  const signature = 'github'
+  const webhook = { signature, filters: [], endpoint: 'a'.repeat(64), generation: 'b'.repeat(64) }
+  it('sends the key only to the vault, shows it once and signs the example interactively', async () => {
+    schedules = [row('a')]
+    await render()
+    await press('Webhook')
+    await act(async () => field('Enable webhook').click())
+    await press('Add filter')
+    await press('Save webhook')
+    const [write] = sent('secrets::set')
+    const generation = String(write?.name).slice('CRON_WEBHOOK_a_'.length)
+    expect(generation).toMatch(/^[a-f0-9]{64}$/)
+    expect(generation).not.toBe(webhook.endpoint)
+    expect(sent('cron::schedules::update')).toEqual([
+      {
+        id: 'a',
+        revision: 7,
+        webhook: { signature, generation, filters: [{ path: 'body.action', op: 'equals', values: ['opened'] }] },
+      },
+    ])
+    expect(write?.consumers).toEqual(['cron'])
+    expect(write?.value).toMatch(/^cron:v1:[a-f0-9]{64}:end$/)
+    const key = String(write?.value).slice(8, -4)
+    expect(view.textContent).toContain(key)
+    await type('Public webhook origin', 'https://hooks.example.org')
+    const lines = [...view.querySelectorAll('code')].map((el) => el.textContent)
+    expect(lines).toContain(`https://hooks.example.org/webhooks/cron/${webhook.endpoint}`)
+    const curl = lines.find((line) => line?.includes('curl -i'))
+    expect(curl).toContain('X-Hub-Signature-256: sha256=')
+    expect(curl).not.toContain(key)
+    await press('Done')
+    expect(view.textContent).not.toContain(key)
+  })
+
+  it('reports a missing key, rotates it on request and disables with null', async () => {
+    schedules = [row('a', { webhook })]
+    await render()
+    expect(view.textContent).toContain('Webhook needs a signing key')
+    await press('Webhook')
+    await press('New key')
+    await type('Signing key', 'an example signing key')
+    await type('Signature', 'plain')
+    await press('Save webhook')
+    expect(sent('secrets::set')[0]?.value).toBe('cron:v1:an example signing key:end')
+    const generation = String(sent('secrets::set')[0]?.name).slice('CRON_WEBHOOK_a_'.length)
+    expect(generation).not.toBe(webhook.generation)
+    expect(sent('cron::schedules::update')[0]?.webhook).toEqual({ signature: 'plain', generation, filters: [] })
+    await type('Public webhook origin', 'https://hooks.example.org')
+    expect(view.textContent).toContain('X-Signature-256: $sig')
+    await press('Done')
+    await press('Webhook')
+    await act(async () => field('Enable webhook').click())
+    await press('Switch off webhook')
+    expect(sent('cron::schedules::update').at(-1)?.webhook).toBeNull()
+    expect(sent('secrets::set')).toHaveLength(1)
+  })
+
+  it('leaves the old generation and settings alone if the vault refuses the new key', async () => {
+    schedules = [row('a', { webhook })]
+    refuse['secrets::set'] = { message: 'unavailable' }
+    await render()
+    await press('Webhook')
+    await press('New key')
+    await type('Signature', 'plain')
+    await press('Save webhook')
+    expect(sent('secrets::set')).toHaveLength(1)
+    expect(sent('secrets::set')[0]?.name).not.toBe(`CRON_WEBHOOK_a_${webhook.generation}`)
+    expect(sent('cron::schedules::update')).toEqual([])
+    expect(view.textContent).not.toContain('shown once')
+  })
+
+  it('shows the field cron refused and preserves the key when saving only filters', async () => {
+    schedules = [row('a', { webhook })]
+    refuse['cron::schedules::update'] = { code: 'INVALID_WEBHOOK', message: 'Check webhook.filters[0].path.' }
+    await render()
+    await press('Webhook')
+    await press('Add filter')
+    await type('Field 1', 'event')
+    await press('Save webhook')
+    expect(sent('secrets::set')).toEqual([])
+    expect(view.textContent).toContain('webhook.filters[0].path')
   })
 })

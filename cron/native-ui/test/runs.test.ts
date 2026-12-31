@@ -24,6 +24,12 @@ const raw = TENTHS.map((tenths, i) => ({
 const answer = (rows: unknown[]): Runs => readRuns({ runs: [...rows].reverse(), totals: { ok: 47, failed: 1 } })
 const bars = barsOf(answer(raw), 48, clock, NOW)
 
+it('names a webhook in history even without a scheduled time', () => {
+  const run = answer([{ id: 'delivery', status: 'ok', started_at: NOW, webhook: true }]).runs[0]
+  expect(noteOf(run, clock)).toBe('From a webhook.')
+  expect(noteOf({ ...run, status: 'failed', error: 'Stopped.' }, clock)).toBe('From a webhook. Stopped.')
+})
+
 describe('a run that found nothing', () => {
   it('says so, and one that found something does not', () => {
     const note = (more: object) => noteOf(answer([{ ...raw[0], ...more }]).runs[0], clock)
