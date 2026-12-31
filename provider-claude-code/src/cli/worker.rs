@@ -936,8 +936,9 @@ fn register(worker: &Arc<Worker>) {
             RegisterFunction::new_async(move |payload: Value| {
                 let w = w.clone();
                 async move {
+                    let since = now_ms();
                     w.wait_resumed().await;
-                    Ok::<Value, Error>(w.on_answer(payload).await)
+                    Ok::<Value, Error>(w.on_answer_since(payload, since).await)
                 }
             }),
             surface::ANSWER_ID,
