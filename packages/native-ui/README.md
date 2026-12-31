@@ -128,7 +128,8 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `endLabels`, `ticks`, `highlight` and `values`, `HeatGrid.cell` and `ink`, a
 `Sentence` that counts, `Lanes.marks` and `folded`, `Pin.size`), `catalog: 9`
 for catalogue 9 (`RemoteScreen.foot`, `mark` and `onDrag`, `Image.mark`),
-`catalog: 10` for catalogue 10 in a page (`Band`; a message says 10 by itself),
+`catalog: 10` for catalogue 10 in a page (`Band`; a message says 10 by itself,
+or its own `catalog` where the pages need a newer one),
 `catalog: 12` for catalogue 12 (`FileFace`, `Mosaic`, `Band.ground`,
 `Page.titleEnd`), and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
@@ -1515,6 +1516,9 @@ defineApp({ messages: [report], pages: { root: Root } })
 - **`useMessage()`** gives `inst`, `message` (the id), `session`, `items()` and
   `width()`. For a view that a widget has too, `useSurface()` gives `{ place,
   width(), session? }`, with `place` `'message'` or `'dashboard'`.
+- **`catalog`** is the lowest catalogue the view needs, 10 or more; without it, the one `defineApp` says. Give it when
+  the pages need a newer one than the message does: an app that can't draw the pages then still has the message. Such an
+  app may have no page to open: ask `iii.env.catalog` before `iii.nav.push`, and use `iii.openUrl` else.
 - **`Band`** is a Column in the worker's own colour, with that colour's ink on it: text, icons and buttons need nothing
   said. The colour is the bright one the worker has in the dark theme, and its ink black, in the light theme too; only
   a worker whose mark has no colour gets the theme's own ink. A `primary` Button in it is filled with the ink, its
@@ -1548,8 +1552,8 @@ defineApp({ messages: [report], pages: { root: Root } })
   ```
 
   Name only functions that change nothing, and start no work: the app takes your
-  word for it. The function of an `Image`'s `file`, a `Compare`'s two, a
-  `Markdown`'s pictures or a `Video`'s `src` is one of them, since the app calls
+  word for it. The function of an `Image`'s or a `FileFace`'s `file`, a
+  `Compare`'s two, a `Markdown`'s pictures or a `Video`'s `src` is one of them, since the app calls
   it as it draws: left out, the picture fails with `forbidden` (the test host
   reports a violation). The play button is a touch.
   - **A file is judged by its message.** The app knows which message a piece is
