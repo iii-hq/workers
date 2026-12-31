@@ -88,6 +88,8 @@ test.describe('own keyboard shortcuts', () => {
     await expect
       .poll(() => readFileSync(file, 'utf8'))
       .not.toContain('keybindings')
+    // Long after them: the default keys opened nothing here meanwhile.
+    expect(await tabs()).toBe(before + 2)
     await context.close()
   })
 })

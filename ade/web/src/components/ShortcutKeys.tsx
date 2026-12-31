@@ -79,7 +79,9 @@ export function ShortcutKeys({
       <span className="text-xs text-muted-foreground">None</span>
     )
   const wrong = note ? (
-    <span className="basis-full pb-1 text-right text-xs text-alert">{note}</span>
+    <span className="basis-full pb-1 text-right text-xs text-alert">
+      {note}
+    </span>
   ) : null
   if (!onChange)
     return (
