@@ -105,9 +105,33 @@ pub struct AgentWork {
     /// The agent profile of a new chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// The model. A new chat needs one, or a profile that names it.
+    /// The model. A new chat needs one, or a profile that names it. One in
+    /// another harness starts on that harness's default without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// What runs a new chat: an id of `harness::harnesses::list`, such as
+    /// `claude-code`. Default `iii`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+}
+
+/// The harness worker's own loop, which runs a chat that names no other.
+const III: &str = "iii";
+
+impl AgentWork {
+    /// The harness of its new chat, when that is not iii's own.
+    pub fn other_harness(&self) -> Option<&str> {
+        self.harness.as_deref().filter(|harness| *harness != III)
+    }
+}
+
+/// Whether `harness` can be a harness's id: a worker's name.
+fn is_harness_id(harness: &str) -> bool {
+    harness.len() <= 64
+        && harness.starts_with(|c: char| c.is_ascii_lowercase())
+        && harness
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// What to do about fires that passed while nothing could run them.
@@ -508,7 +532,32 @@ impl Definition {
                         "target.agent.prompt must say what the agent should do",
                     );
                 }
-                if agent.session_id.is_none() && agent.model.is_none() && agent.profile.is_none() {
+                if let Some(harness) = &agent.harness {
+                    if !is_harness_id(harness) {
+                        return refuse(
+                            codes::INVALID_TARGET,
+                            "target.agent.harness must be an id of harness::harnesses::list",
+                        );
+                    }
+                    if agent.session_id.is_some() {
+                        return refuse(
+                            codes::INVALID_TARGET,
+                            "a chat that is there has its harness: leave out target.agent.harness, \
+                             or target.agent.session_id for a new chat",
+                        );
+                    }
+                }
+                if agent.other_harness().is_some() && agent.profile.is_some() {
+                    return refuse(
+                        codes::INVALID_TARGET,
+                        "target.agent.profile is for iii's own agent: another harness has no profiles",
+                    );
+                }
+                if agent.session_id.is_none()
+                    && agent.model.is_none()
+                    && agent.profile.is_none()
+                    && agent.other_harness().is_none()
+                {
                     return refuse(
                         codes::INVALID_TARGET,
                         "a new chat needs target.agent.model, or a profile that names one",
@@ -675,6 +724,7 @@ mod tests {
                             session_id: None,
                             profile: None,
                             model: None,
+                            harness: None,
                         },
                     });
                 },
@@ -711,6 +761,47 @@ mod tests {
     }
 
     #[test]
+    fn a_new_chat_can_run_in_another_harness() {
+        let target = |agent: Value| {
+            serde_json::from_value(json!({ "agent": agent }))
+                .map(|target| {
+                    code(made(Wanted {
+                        target: Some(target),
+                        ..wanted()
+                    }))
+                })
+                .unwrap()
+        };
+        let made_with = |agent: Value| {
+            made(Wanted {
+                target: Some(serde_json::from_value(json!({ "agent": agent })).unwrap()),
+                ..wanted()
+            })
+            .is_ok()
+        };
+        // Its default model, or one of its own.
+        assert!(made_with(
+            json!({ "prompt": "Look", "harness": "claude-code" })
+        ));
+        assert!(made_with(
+            json!({ "prompt": "Look", "harness": "acp-codex", "model": "m" })
+        ));
+        // iii's own agent still needs a model.
+        assert!(made_with(
+            json!({ "prompt": "Look", "harness": "iii", "profile": "ops" })
+        ));
+        for refused in [
+            json!({ "prompt": "Look", "harness": "iii" }),
+            json!({ "prompt": "Look", "harness": "" }),
+            json!({ "prompt": "Look", "harness": "Claude Code" }),
+            json!({ "prompt": "Look", "harness": "claude-code", "profile": "ops" }),
+            json!({ "prompt": "Look", "harness": "claude-code", "session_id": "chat-7" }),
+        ] {
+            assert_eq!(target(refused.clone()), "INVALID_TARGET", "{refused}");
+        }
+    }
+
+    #[test]
     fn only_a_persons_schedule_starts_an_agent() {
         let by = |authority: Option<Authority>| {
             made(Wanted {
@@ -720,6 +811,7 @@ mod tests {
                         session_id: None,
                         profile: None,
                         model: Some("acme/small".to_string()),
+                        harness: None,
                     },
                 }),
                 authority: Some(authority),

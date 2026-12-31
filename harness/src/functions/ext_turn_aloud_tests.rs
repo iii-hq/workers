@@ -294,6 +294,30 @@ async fn nothing_said_goes_past_a_card() {
     assert_eq!(written(&stack), ["Refund it", "In euros"]);
 }
 
+// Prevents: a "yes" said a moment before the agent's own card, which the agent
+// reads after the person tapped No: the card opens, and a send ends, under the
+// session's lock, and giving the words back must not wait for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_come_back_to_whoever_holds_the_session() {
+    let stack = stack().await;
+    send(&stack, "Refund it", "k-1").await.unwrap();
+    send(&stack, "Yes, go ahead", "k-2").await.unwrap();
+    let turn_id = stack.record("s1").await.turn_id;
+    ask_open(&stack.deps, ask_open_req(&turn_id, json!({})))
+        .await
+        .unwrap();
+    assert!(queued_entries(&stack).await.is_empty());
+    end(&stack).await;
+    assert_eq!(written(&stack), ["Refund it"]);
+
+    let stack = self::stack().await;
+    send(&stack, "Refund it", "k-1").await.unwrap();
+    send(&stack, "Yes, go ahead", "k-2").await.unwrap();
+    let _held = stack.deps.locks.guard("s1").await;
+    crate::side_chat::voice::give_back(&stack.deps, "s1").await;
+    assert!(queued_entries(&stack).await.is_empty());
+}
+
 // Prevents: the answer to a message that waited told as somebody else's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_says_which_message_it_runs() {

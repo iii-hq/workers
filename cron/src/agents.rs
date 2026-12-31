@@ -123,7 +123,9 @@ fn last_of(saved: &[impl AsRef<Definition>]) -> Option<AsWhat> {
         .iter()
         .map(AsRef::as_ref)
         .filter_map(|definition| match &definition.target {
-            Work::Agent { agent } if agent.session_id.is_none() => {
+            Work::Agent { agent }
+                if agent.session_id.is_none() && agent.other_harness().is_none() =>
+            {
                 Some((definition.updated_at, agent))
             }
             _ => None,
@@ -207,6 +209,7 @@ mod tests {
                     session_id: None,
                     profile: profile.map(str::to_string),
                     model: model.map(str::to_string),
+                    harness: None,
                 },
             }),
             ..Wanted::default()

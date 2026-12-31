@@ -233,6 +233,10 @@ pub struct AgentRow {
     pub profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// What runs its chat. Absent for iii's own agent, and for a chat somebody
+    /// chose, which has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 }
 
 /// Who checks a saved schedule's runs. The grant itself is never answered.
@@ -1069,6 +1073,7 @@ fn target_row(definition: &Definition, whole: bool) -> RowTarget {
                 chat: chat_of(definition),
                 profile: agent.profile.clone(),
                 model: agent.model.clone(),
+                harness: agent.other_harness().map(str::to_string),
             },
         },
     }

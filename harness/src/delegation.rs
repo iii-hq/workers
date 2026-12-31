@@ -433,6 +433,7 @@ pub(crate) async fn spawn(
         thinking_level: options.thinking_level,
         cwd: Some(cwd),
         parent_session_id: Some(link.session_id.clone()),
+        drop_if_refused: false,
         instructions: None,
         limits,
         person: false,

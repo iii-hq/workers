@@ -394,6 +394,11 @@
   Older Chat harnesses and clients go on as before.
 - A side chat's fork and a conversation moved to another harness (`harness::switch`) drop
   `metadata.account_in_use` (P156): neither runs on the account it names.
+- **A message can be for now or not at all.** With `options.drop_if_refused:
+  true` on `harness::send`, a turn in another harness that is refused before its
+  agent got the message (its account could not be read, say) holds no later
+  message back, and neither a later send nor `harness::retry` hands that message
+  over again. Without it nothing changes.
 
 - One contract for the accounts of every harness, `harness::accounts::*` (harness-hub W1):
   `list`, `usage::read` and `pins` (public; agents may read them), `sign_in::start`, `status`,
@@ -596,6 +601,8 @@
   drain. The harness refuses edits and withdrawals for that row and reuses its entry id on
   retry so the message appears only once. A message delivered as a turn ends still starts a
   turn if cleanup fails. Repeated failures on that same row cannot keep starting turns.
+- **A send that is queued answers `entry_id`**, in iii's own loop and in another
+  harness: what `harness::unqueue` takes the message back by.
 - A Claude Code sub-agent's report never carries Claude Code's own sign-in words. Its sign-ins
   are tmux's Claude Code accounts, signed in from the iii app or the ADE, yet an agent read
   "Not logged in · Please run /login" in its child's failure and told the person to run
@@ -809,6 +816,10 @@
   the first answer was overwritten. When its storage failed, the turn ended as
   failed. The write is tried again for about a minute now. It and the write of a
   function's result are also tried again when the store went away during the call.
+- **A message is not both taken back and run.** In another harness,
+  `harness::unqueue` could answer `removed: true` for a message the end of the
+  turn before was just starting. The end of a turn now claims the message it
+  starts, as iii's own loop does, and one that is claimed is not taken back.
 - A reply cut at the model's output limit before it made a call or wrote any text (only
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less

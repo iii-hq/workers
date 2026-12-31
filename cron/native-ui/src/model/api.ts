@@ -47,6 +47,8 @@ export interface AgentTarget {
   /** The chat it sends to: the one chosen, or the one it made. Never sent back. */
   chat: string | null
   profile: string | null
+  /** What runs its chat; null for iii's own agent. */
+  harness: string | null
   model: string | null
 }
 export type Target = FunctionTarget | AgentTarget
@@ -198,6 +200,7 @@ export function readTarget(v: unknown): Target | null {
       sessionId: str(agent.session_id),
       chat: str(agent.chat) ?? str(agent.session_id),
       profile: str(agent.profile),
+      harness: str(agent.harness),
       model: str(agent.model),
     }
   }
