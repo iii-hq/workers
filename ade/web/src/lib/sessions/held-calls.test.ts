@@ -433,9 +433,9 @@ describe('the hold an answer names', () => {
       messages: applyEntryUpsert(c.messages, call('e_1'), { sessionId: CHAT }),
     }
     expect(at(c)).toEqual([9])
-    expect(
-      at(mergeHydratedConversation(c, [call('e_1')], [], page)),
-    ).toEqual([9])
+    expect(at(mergeHydratedConversation(c, [call('e_1')], [], page))).toEqual([
+      9,
+    ])
   })
 
   it('stays when the reply comes after the gate', () => {
