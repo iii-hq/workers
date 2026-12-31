@@ -24,6 +24,7 @@ use crate::names;
 use crate::permission;
 use crate::rpc::Inbound;
 use crate::runtime::{CLOSE_TIMEOUT, Conversation, Live, lock};
+use crate::spend;
 use crate::subagents::Subagents;
 use crate::transcript::{End, Mapper, StopReason};
 use crate::writer::TranscriptWriter;
@@ -361,6 +362,10 @@ pub(crate) async fn handle(
         | Inbound::State { .. }
         | Inbound::ReplayComplete { .. } => return,
     };
+    if update["sessionUpdate"] == spend::CALL {
+        live.spend.call(&update);
+        return;
+    }
     live.named.note(session.as_deref(), &update);
     if session.as_deref() != Some(live.acp_session_id.as_str()) {
         live.subagents
@@ -381,7 +386,10 @@ pub(crate) async fn handle(
         return;
     };
     match update.get("sessionUpdate").and_then(Value::as_str) {
-        Some("usage_update") => live.values.absorb_update(&update),
+        Some("usage_update") => {
+            live.values.absorb_update(&update);
+            live.spend.session_cost(&update);
+        }
         Some("config_option_update" | "current_mode_update" | "available_commands_update") => {
             let before = live.values.chat_options();
             live.values.absorb_update(&update);

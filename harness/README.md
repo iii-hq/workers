@@ -337,6 +337,9 @@ counted through their root session when its turn ends.
   `harness::metrics` reports the history it copied apart (`forked`). A fork's
   row written by an earlier release, whose baseline included that history,
   drops it once.
+- The tokens and the cost of a session another harness runs, a Codex sub-agent
+  of an iii conversation say, are not reported. Its model calls and function
+  calls count, as before the harness knew any tokens of it.
 - The usage already counted is kept per session of the tree. When a session is
   deleted from the tree, the model calls of the other sessions are still
   counted.
@@ -2519,7 +2522,7 @@ fields; its plain sentences come as `failed`.
 
 ## Usage over a window
 
-`harness::metrics::usage { from_ms?, to_ms? }` (internal, agents are denied
+`harness::metrics::usage { from_ms?, to_ms?, by_day? }` (internal, agents are denied
 it) answers the tokens and cost spent in a window, by default the 30 days
 before now, counted in whole UTC days. A window is at most 366 days; a longer
 one is refused with `invalid_request`.
@@ -2555,8 +2558,16 @@ one is refused with `invalid_request`.
   keeps those of the ledger, with `title: null`.
 - `complete` is false when the window starts before the ledger's first day
   (usage from before harness 1.15 is not in it, nor rows dropped after 400
-  days), a provider left a cost unreported (counted 0), or a ledger row could
-  not be read.
+  days), a provider or another harness left a cost or tokens unreported
+  (counted 0), or a ledger row could not be read. It says nothing of what another
+  harness's agent used after a conversation's last turn, nor of the turns other
+  harnesses ran before the harness version that counts them, nor of the two kinds
+  of summary that are not counted (below).
+- With `by_day: true` the answer also has `days`, one entry per UTC day of the
+  window from the ledger's first day to today: `{ day: "2026-12-28", complete,
+  models }`, side chats included. A `complete` day with no `models` had no usage
+  that is counted; a day before the ledger's first is not listed. Today's entry is
+  what it has so far.
 - Titles are read with one `session::list` of the newest root sessions (up to
   500); a conversation not among them, deleted or older, has `title: null`.
 
@@ -2564,13 +2575,26 @@ one is refused with `invalid_request`.
 `state` scope `harness_usage_daily`, one row per UTC day and root
 conversation (`<yyyy-mm-dd>/<root session id>`): `{ side_chat, project_id?,
 models: { "<provider>::<model>": { turns, input_tokens, output_tokens,
-cache_read_tokens, cache_write_tokens, cost_usd, cost_unreported? } },
+cache_read_tokens, cache_write_tokens, cost_usd, cost_unreported?,
+tokens_unreported?, other_harness? } },
 subagents: { sessions, count?, cost_usd } }`. A sub-agent's generation goes
 to its root's row and to `subagents`, which lists the first 50 sub-agent
 sessions (each once) and past them counts one per turn of a sub-agent not
 listed; a root turn adds one `turns` when it ends, under the model it ran on;
-a failed generation with no usage adds nothing. A row takes its root's
-side-chat mark and project when it is made. Rows older than 400 days are
+a failed generation with no usage adds nothing. A turn another harness runs is
+added when it ends, with what its worker reported, under `<harness>::<model>`;
+one with no reported cost counts in `cost_unreported`, one with no reported
+input or output tokens in `tokens_unreported`. A model name over 200
+characters or with control characters counts as `unknown`, and past 20 models of
+one harness in a row the rest as `other`. A summary of the conversation
+(`/compact`, an automatic one, or one a turn makes on its way) adds every call it
+took, under the model that answered it, also when no summary came of them or a
+Stop gave it up: context-manager names the calls (`calls`). An older
+context-manager names none: a finished summary then counts as one call with its
+cost and tokens unreported, a failed one as nothing. Not counted: a summary the
+harness stopped waiting for (its timeout), and one made on the way when the
+context did not fit even so. A row takes its root's side-chat mark and project
+when it is made. Rows older than 400 days are
 dropped: the first write of each UTC day lists the scope's keys.
 
 The ledger assumes one harness process per engine: a row is read, changed and
@@ -2772,12 +2796,16 @@ call the agent's `adopt`).
 These internal functions serve the owning worker:
 
 - `harness::turn::report { session_id, turn_id, kind, status?, reason?,
-  result_error?, error_kind?, context?, failure?, undelivered? }`: `progress`
+  result_error?, error_kind?, context?, failure?, undelivered?, usage? }`: `progress`
   keeps the context window, `completed` ends the turn once and starts the
   next queued message. A failed end's `failure { code, retryable, details? }`
   is what `harness::status` answers as the turn's `failure`; `undelivered:
   true` says the worker failed before it handed the message to its agent, so
-  `harness::retry` hands it over again.
+  `harness::retry` hands it over again. `usage { model?, input?, output?,
+  cache_read?, cache_write?, reasoning?, cost_usd? }` is what the turn used, its
+  agent's sub-agents included where the agent counts them, for the
+  [daily ledger](#usage-over-a-window): `input` without the cached part, and only
+  what the agent says.
   A turn that is not the session's running one answers
   `{ ok: false, stale: true }`; the worker then stops the agent and writes
   nothing more.

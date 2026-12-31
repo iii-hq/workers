@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::HarnessError;
+use crate::functions::harnesses;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
@@ -53,6 +54,17 @@ pub struct LoadedCustom {
     pub custom_type: String,
     #[serde(default)]
     pub data: Value,
+}
+
+/// What `harness::metrics` reads of a session ([`SessionClient::origin_and_end`]).
+#[derive(Debug, Clone, Copy)]
+pub struct OriginAndEnd {
+    /// When `session::fork` created it; `None` for one it did not create.
+    pub forked_at: Option<i64>,
+    /// Another agent worker owns its status and wrote that it ended.
+    pub agent_ended: bool,
+    /// Another harness runs it.
+    pub other_harness: bool,
 }
 
 /// The durable parent linkage stored in `SessionMeta.metadata` when the
@@ -523,22 +535,25 @@ impl SessionClient {
         }))
     }
 
-    /// What `harness::metrics` reads of a session, in one `session::get`: when
-    /// `session::fork` created it (`None` for one it did not create), and
-    /// whether another agent worker owns its status and wrote that it ended.
+    /// What `harness::metrics` reads of a session, in one `session::get`.
     /// `Ok(None)` when the session does not exist.
-    pub async fn forked_at_and_agent_ended(
+    pub async fn origin_and_end(
         &self,
         session_id: &str,
-    ) -> Result<Option<(Option<i64>, bool)>, HarnessError> {
+    ) -> Result<Option<OriginAndEnd>, HarnessError> {
         Ok(self.meta(session_id).await?.map(|meta| {
             let agent_ended = matches!(meta.status.as_deref(), Some("done" | "error"))
                 && meta
                     .metadata
                     .as_ref()
                     .is_some_and(crate::session_status::run_by_another_agent);
-            let forked_at = meta.forked_from.is_some().then_some(meta.created_at);
-            (forked_at, agent_ended)
+            let harness =
+                harnesses::session_harness(meta.harness.as_deref(), meta.metadata.as_ref());
+            OriginAndEnd {
+                forked_at: meta.forked_from.is_some().then_some(meta.created_at),
+                agent_ended,
+                other_harness: harness != harnesses::III,
+            }
         }))
     }
 

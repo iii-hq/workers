@@ -23,7 +23,7 @@ use crate::core::selection::{fit_tail, select};
 use crate::error::ContextError;
 use crate::functions::resolve_model;
 use crate::ports::{Deps, SummarizeError};
-use crate::types::{AgentMessage, Failure, ModelInput, ProviderOptions};
+use crate::types::{AgentMessage, Failure, ModelCall, ModelInput, ProviderOptions};
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct CompactOptions {
@@ -85,6 +85,10 @@ pub enum CompactResponse {
         /// Estimated tokens of summary + verbatim tail.
         tokens_after: u64,
         used_prior_summary: bool,
+        /// The calls to the model it took, as each provider reported them.
+        /// Absent from an older context-manager.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        calls: Vec<ModelCall>,
     },
     /// A compaction lease is held; the caller may retry.
     Busy,
@@ -96,6 +100,9 @@ pub enum CompactResponse {
         /// none.
         #[serde(skip_serializing_if = "Option::is_none")]
         failure: Option<Failure>,
+        /// As on `ok`: what failed can have been paid for.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        calls: Vec<ModelCall>,
     },
 }
 
@@ -185,7 +192,7 @@ async fn summarise(
     let tokens_before: u64 = sizes[..selection.head_len].iter().sum();
     // A direct compaction takes no per-request cap: the configured one.
     let max_result_tokens = deps.config().await.max_result_tokens;
-    let summary = match summarize_head(
+    let (summary, calls) = summarize_head(
         deps,
         model,
         head,
@@ -194,8 +201,8 @@ async fn summarise(
         steering,
         provider_options,
     )
-    .await
-    {
+    .await;
+    let summary = match summary {
         Ok(summary) => summary,
         Err(err) => {
             match &err {
@@ -211,6 +218,7 @@ async fn summarise(
             }
             return CompactResponse::Overflow {
                 failure: Some(err.failure()),
+                calls,
             };
         }
     };
@@ -223,5 +231,6 @@ async fn summarise(
         tokens_before,
         tokens_after,
         used_prior_summary: steering.previous_summary.is_some(),
+        calls,
     }
 }

@@ -47,8 +47,9 @@ pub fn initialize_params(wire: Wire) -> Value {
                 // ACP's sub-agents: an agent that knows it shows its own
                 // sub-agents as child sessions; one that does not ignores it.
                 "subagents": {},
-                // The agent may send its notices and compaction updates.
-                "session": {"notices": {}, "compaction": {}},
+                // The agent may send its notices, its compaction updates and
+                // the tokens of each model call.
+                "session": {"notices": {}, "compaction": {}, "tokenUsage": {}},
             },
             "clientInfo": client,
         }),
@@ -933,7 +934,7 @@ mod tests {
                     "auth": {"terminal": true},
                     "elicitation": {"form": {}},
                     "subagents": {},
-                    "session": {"notices": {}, "compaction": {}},
+                    "session": {"notices": {}, "compaction": {}, "tokenUsage": {}},
                 },
                 "clientInfo": {"name": "iii-acp-client", "version": version},
             })

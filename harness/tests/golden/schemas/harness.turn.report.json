@@ -81,6 +81,67 @@
         ],
         "type": "object"
       },
+      "ReportedUsage": {
+        "description": "What a foreign turn used, its agent's sub-agents included where the agent counts them.",
+        "properties": {
+          "cache_read": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cache_write": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cost_usd": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "input": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "model": {
+            "default": null,
+            "description": "The model the agent says it ran on, when it names one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "output": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reasoning": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "TurnFailure": {
         "description": "The failure a `failed` turn ended on.",
         "properties": {
@@ -228,6 +289,17 @@
         "default": false,
         "description": "For a `failed` end: the worker failed before it handed the turn's message to its agent, so `harness::retry` hands that message over again instead of `retry: true` (chat-harnesses H23).",
         "type": "boolean"
+      },
+      "usage": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ReportedUsage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "For `completed`: what the turn used, for the daily usage ledger. A part the agent doesn't say is left out, and a cost, input or output left out makes `harness::metrics::usage` answer `complete: false`."
       }
     },
     "required": [

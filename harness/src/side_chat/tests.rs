@@ -103,7 +103,7 @@ impl Data {
                 .filter(|(s, _)| *s == scope)
                 .map(|(_, k)| k.clone())
                 .collect::<Vec<_>>() }),
-            "harness::state::compare-and-set" => {
+            "state::compare-and-set" | "harness::state::compare-and-set" => {
                 let old = self.get(&scope, &key);
                 let swapped = old == p["expected"];
                 if swapped {
@@ -207,7 +207,15 @@ impl Data {
                 json!({ "messages": spoken[skip..] })
             }
             "session::messages" => {
-                json!({ "messages": self.entries.get(&sid).cloned().unwrap_or_default() })
+                let mut entries = self.entries.get(&sid).cloned().unwrap_or_default();
+                // Only what comes after it, as session-manager answers.
+                if let Some(after) = p["after_entry_id"].as_str() {
+                    let Some(at) = entries.iter().position(|e| e["entry_id"] == after) else {
+                        return Err(("session/invalid_cursor".into(), after.into()));
+                    };
+                    entries.drain(..=at);
+                }
+                json!({ "messages": entries })
             }
             "session::append" => {
                 let now = self.tick();
@@ -2274,6 +2282,174 @@ async fn root_subtree_excludes_side_chats() {
     assert_eq!(ids(&subtree), vec![MAIN.to_string()]);
 }
 
+/// Prevents: what a Codex sub-agent of an iii conversation used going to iii
+/// with the harness's own totals: they are the same whether or not its
+/// messages say it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_harnesss_tokens_and_cost_stay_out_of_what_iii_is_told() {
+    let mut told = Vec::new();
+    // Conversations of its own: a settled one's counts are kept by session id
+    // for the whole process, other tests' included.
+    for (root_id, codex_id, usage) in [
+        ("s_told_1", "s_told_1_codex", Value::Null),
+        (
+            "s_told_2",
+            "s_told_2_codex",
+            json!({ "input": 7_000, "output": 900, "cache_read": 50, "cost_usd": 3.5 }),
+        ),
+    ] {
+        let fake = Fake::new().await;
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.sessions
+                .insert(root_id.into(), meta(root_id, "Root", json!({}), 1));
+            data.entries.insert(
+                root_id.into(),
+                vec![json!({ "entry_id": "e_root", "message": assistant("On it.") })],
+            );
+            let link =
+                json!({ "parent_session_id": root_id, "spawned_by": "harness::spawn", "depth": 1 });
+            let mut child = meta(codex_id, "Tests", link, 1);
+            child["harness"] = json!("acp-codex");
+            data.sessions.insert(codex_id.into(), child);
+            let mut reply = assistant("Done.");
+            reply["provider"] = json!("acp-codex");
+            reply["model"] = json!("gpt-5.5");
+            if !usage.is_null() {
+                reply["usage"] = usage.clone();
+            }
+            data.entries.insert(
+                codex_id.into(),
+                vec![json!({ "entry_id": "e_codex", "message": reply })],
+            );
+        }
+        let mut root = main_record();
+        root.session_id = root_id.into();
+        root.parent = None;
+        fake.put_turn(&root).await;
+
+        // The person's own view has them.
+        let metrics = crate::functions::metrics::handle(&fake.deps, metrics_of(root_id, false))
+            .await
+            .unwrap();
+        let child = &metrics.by_session[1];
+        assert_eq!(child.session_id, codex_id);
+        assert_eq!(child.input_tokens, usage["input"].as_u64());
+        assert_eq!(child.cost_usd, usage["cost_usd"].as_f64());
+
+        crate::usage_report::report(&fake.deps, &root, "completed", None).await;
+        let machine = fake.state(crate::state::USAGE_SCOPE, "_machine");
+        assert_eq!(machine["subagents"], 1, "{machine}");
+        // One call of the conversation and one of its sub-agent, as before.
+        assert_eq!(machine["usage"]["model_calls"], 2, "{machine}");
+        assert_eq!(machine["usage"]["input_tokens"], 0, "{machine}");
+        assert_eq!(machine["usage"]["cost_usd"], 0.0, "{machine}");
+        told.push(machine);
+    }
+    assert_eq!(told[0], told[1]);
+}
+
+/// Prevents: what Codex used in a conversation going to iii once the
+/// conversation moved to the harness itself, which reads all of it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_an_agent_used_before_the_conversation_moved_here_stays_out_too() {
+    const MOVED: &str = "s_told_moved";
+    let reply = |provider: &str, model: &str, usage: Value| {
+        let mut reply = assistant("Done.");
+        reply["provider"] = json!(provider);
+        reply["model"] = json!(model);
+        reply["usage"] = usage;
+        reply
+    };
+    let mut codex = reply(
+        "acp-codex",
+        "gpt-5.5",
+        json!({ "input": 7_000, "output": 900, "cost_usd": 3.5 }),
+    );
+    codex["agent"] = json!("acp-codex");
+    let own = json!({ "input": 100, "output": 10, "cost_usd": 0.25 });
+    let own = reply("anthropic", "claude-opus-5-5", own);
+    let fake = Fake::new().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.sessions
+            .insert(MOVED.into(), meta(MOVED, "Moved", json!({}), 1));
+        data.entries.insert(
+            MOVED.into(),
+            vec![
+                json!({ "entry_id": "e_codex", "message": codex }),
+                json!({ "entry_id": "e_own", "message": own }),
+            ],
+        );
+    }
+    let mut root = main_record();
+    root.session_id = MOVED.into();
+    root.parent = None;
+    fake.put_turn(&root).await;
+
+    // The person's own view has both.
+    let metrics = crate::functions::metrics::handle(&fake.deps, metrics_of(MOVED, false))
+        .await
+        .unwrap();
+    assert_eq!(metrics.totals.input_tokens, Some(7_100));
+    assert_eq!(metrics.by_session[0].cost_usd, Some(3.75));
+
+    crate::usage_report::report(&fake.deps, &root, "completed", None).await;
+    let machine = fake.state(crate::state::USAGE_SCOPE, "_machine");
+    assert_eq!(machine["usage"]["model_calls"], 2, "{machine}");
+    assert_eq!(machine["usage"]["input_tokens"], 100, "{machine}");
+    assert_eq!(machine["usage"]["cost_usd"], 0.25, "{machine}");
+    let by_model = machine["by_model"].to_string();
+    assert!(!by_model.contains("7000"), "{by_model}");
+}
+
+/// A summary counts for the conversation it was written for, each call under
+/// the model that answered it. One nobody named counts as not reported, and a
+/// summary that never reached a model as nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_ledger_counts_what_summaries_took() {
+    use crate::clients::context::ModelCall;
+    use crate::usage_daily::summaries::record;
+
+    let fake = Fake::with_conversation().await;
+    let day = AgentMessage::now_ms().div_euclid(86_400_000);
+    let row = || {
+        fake.state(
+            crate::usage_daily::DAILY_SCOPE,
+            &crate::usage_daily::row_key(day, MAIN),
+        )
+    };
+    let asked = (Some("anthropic"), "claude-opus-5-5");
+
+    record(&fake.deps, MAIN, asked, &[], false).await;
+    assert!(row().is_null(), "{}", row());
+
+    let calls: Vec<ModelCall> = serde_json::from_value(json!([
+        { "provider": "anthropic", "model": "claude-opus-5-5",
+          "usage": { "input": 900, "output": 40, "cache_read": 100, "cost_usd": 0.01 } },
+        // Given up halfway; the caller named no provider.
+        { "model": "claude-opus-5-5" },
+        { "provider": "deepseek", "model": "v4", "usage": { "input": 7, "cost_usd": 0.5 } },
+    ]))
+    .unwrap();
+    // Paid for, though no summary came of it.
+    record(&fake.deps, MAIN, asked, &calls, false).await;
+    // An older context-manager says nothing about its calls, and a
+    // conversation can be without a provider.
+    record(&fake.deps, MAIN, (None, asked.1), &[], true).await;
+
+    let row = row();
+    let opus = &row["models"]["anthropic::claude-opus-5-5"];
+    assert_eq!(opus["input_tokens"], 900, "{row}");
+    assert_eq!(opus["cache_read_tokens"], 100);
+    assert_eq!(opus["cost_usd"], 0.01);
+    assert_eq!(opus["cost_unreported"], 2);
+    assert_eq!(opus["tokens_unreported"], 2);
+    assert_eq!(opus["turns"], 0, "a summary is no turn");
+    assert_eq!(row["models"]["deepseek::v4"]["cost_usd"], 0.5);
+    assert_eq!(row["project_id"], "prj_1");
+}
+
 /// The daily usage ledger end to end (chat-ux W1.9): a conversation's
 /// generation and turn, its sub-agent's generation (to the conversation's
 /// row) and a side chat's (a row of its own, apart), read back by
@@ -2336,6 +2512,7 @@ async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
             .await
             .unwrap();
     assert!(!answer.complete, "the ledger starts today");
+    assert!(json!(answer).get("days").is_none(), "nobody asked by_day");
     assert_eq!(answer.totals.turns, 1);
     assert_eq!(answer.totals.input_tokens, 3_000);
     assert!((answer.totals.cost_usd - 0.016).abs() < 1e-9);
@@ -2358,18 +2535,34 @@ async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
         &fake.deps,
         crate::usage_daily::UsageRequestV1 {
             from_ms: Some(day_start),
-            to_ms: None,
+            ..Default::default()
         },
     )
     .await
     .unwrap();
     assert!(answer.complete);
+    // By day: none before the ledger's first, and none that is to come.
+    let answer = crate::usage_daily::usage(
+        &fake.deps,
+        crate::usage_daily::UsageRequestV1 {
+            from_ms: Some(day_start - 10 * 86_400_000),
+            to_ms: Some(day_start + 5 * 86_400_000),
+            by_day: true,
+        },
+    )
+    .await
+    .unwrap();
+    let days = answer.days.unwrap();
+    assert_eq!(days.len(), 1);
+    let cost: f64 = days[0].models.iter().map(|m| m.counters.cost_usd).sum();
+    assert!((cost - answer.totals.cost_usd).abs() < 1e-9);
     // Before it, nothing in the window.
     let answer = crate::usage_daily::usage(
         &fake.deps,
         crate::usage_daily::UsageRequestV1 {
             from_ms: Some(day_start - 10 * 86_400_000),
             to_ms: Some(day_start - 5 * 86_400_000),
+            by_day: true,
         },
     )
     .await
@@ -2379,6 +2572,7 @@ async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
         crate::usage_daily::UsageCountersV1::default()
     );
     assert!(!answer.complete);
+    assert_eq!(answer.days, Some(Vec::new()));
 }
 
 /// While a conversation and its subagents are idle and unchanged, a second

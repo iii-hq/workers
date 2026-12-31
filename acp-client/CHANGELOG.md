@@ -32,6 +32,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **A turn says what it used.** Its completed report and its last message carry the
+  tokens and the cost the agent says: the tokens of each model call (`token_usage`,
+  which a version 1 agent is now told it may send), or the total Codex, Claude Code
+  and Gemini give at the end of a prompt, and what the session's cost grew by. A
+  harness of this release counts them in `harness::metrics::usage`.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;
@@ -191,6 +196,16 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **Why a turn ended early.** A turn the agent ended because it refused the
   request, hit the token limit or hit its limit of model requests ends with a
   notice line that says which. Before, it looked like any other end.
+- **A used-up usage limit.** A turn the agent ended because its account's
+  limit is used up fails with `llm.usage_limit` and the time the limit resets.
+  Read are ACP's "Quota exceeded" error (`-32003`), Codex's
+  `usageLimitExceeded` with the time in its sentence, and Qwen Code's field
+  for used-up subscription credits. Without a reset, as for a missing plan or
+  an empty balance, the turn fails with the agent's sentence alone.
+- **A failed turn can be tried again.** `describe` says `retry: true`. The
+  agent gets the failed turn's message again when it had written nothing
+  after it, else "continue", and nothing is added to the transcript. A chat
+  that waits for its usage limit carries on the same way.
 - **The probe deletes its session.** After it closes the empty session it
   opened to learn the agent's options, the probe deletes it when the agent
   can delete sessions, so it no longer stays in the agent's history. A

@@ -29,6 +29,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
 use crate::state::QueuedMessage;
+use crate::types::event::Usage;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{FunctionPolicy, IdemRecord, TurnFailure, TurnFailureDetails, TurnStatus};
@@ -349,6 +350,8 @@ pub struct TurnEnd {
     /// The worker never got the turn's message: the failed record keeps
     /// [`ExtTurnRecord::undelivered_entry_id`] for a retry.
     pub undelivered: bool,
+    /// What the worker says the turn used.
+    pub usage: Option<ReportedUsage>,
 }
 
 impl TurnEnd {
@@ -366,6 +369,7 @@ impl TurnEnd {
             phase: Some("pre_turn"),
             detail,
             undelivered: true,
+            usage: None,
         }
     }
 }
@@ -436,6 +440,7 @@ fn not_started(target: &ForeignTarget, error: String) -> TurnEnd {
         // Even a timeout: the message sent twice beats a retry that types
         // "continue" into a session that never got it.
         undelivered: true,
+        usage: None,
     }
 }
 
@@ -1605,6 +1610,24 @@ pub struct TurnReportRequest {
     /// `harness::status` then name it, as `source: "fallback"`.
     #[serde(default)]
     pub account: Option<RanOn>,
+    /// For `completed`: what the turn used, for the daily usage ledger. A
+    /// part the agent doesn't say is left out, and a cost, input or output
+    /// left out makes `harness::metrics::usage` answer `complete: false`.
+    #[serde(default)]
+    pub usage: Option<ReportedUsage>,
+}
+
+/// What a foreign turn used, its agent's sub-agents included where the agent
+/// counts them.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, JsonSchema)]
+pub struct ReportedUsage {
+    /// The model the agent says it ran on, when it names one.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Counted as a provider's are: `input` without what was read from or
+    /// written to the cache.
+    #[serde(flatten)]
+    pub counters: Usage,
 }
 
 /// The account a worker ran a turn on instead of the turn's.
@@ -1729,6 +1752,7 @@ pub async fn report(
                 phase: None,
                 detail: None,
                 undelivered: req.undelivered,
+                usage: req.usage,
             };
             if !finalize_locked(deps, session_id, &req.turn_id, end).await? {
                 return Ok(TurnReportResponse::stale(None));
@@ -2057,6 +2081,10 @@ async fn settle(
     // A sub-agent's end for good notifies its parent (chat-harnesses H32); a
     // failure held for its retry notifies it when the retry ends.
     crate::child_report::on_foreign_completed(deps, &done, terminal);
+    // A turn its worker never got used nothing.
+    if !end.undelivered {
+        crate::usage_daily::record_foreign_turn(deps, &done, end.usage.as_ref()).await;
+    }
     Ok(Some((done, queued)))
 }
 
@@ -2385,6 +2413,7 @@ fn arm_stop_deadline(deps: &Deps, record: &ExtTurnRecord, deadline_ms: i64) {
                 phase: None,
                 detail: None,
                 undelivered: false,
+                usage: None,
             };
             if let Err(error) = finalize_locked(&deps, &session_id, &turn_id, end).await {
                 tracing::warn!(%session_id, %turn_id, %error, "could not end the stopped foreign turn");
@@ -2489,6 +2518,7 @@ pub async fn liveness_pass(deps: &Deps, now_ms: i64, grace_ms: i64) -> LivenessP
                 phase: None,
                 detail: None,
                 undelivered: false,
+                usage: None,
             };
             match finalize_locked(deps, &record.session_id, &record.turn_id, end).await {
                 Ok(true) => pass.finalized += 1,

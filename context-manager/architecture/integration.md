@@ -162,6 +162,7 @@ is soft, so emergency reduction and the overflow error hold to `usable` alone.
     trigger: "budget" | "usable";  // the budget (within usable), or the model's limit
     status: "compacted" | "failed" | "busy" | "skipped";
     failure?: Failure;             // when failed
+    calls?: ModelCall[];           // the calls to the model it took
   };
   model_resolved: "inline" | "router" | "remembered" | "fallback";
   applied: {
@@ -198,6 +199,13 @@ type Failure = {
   error_details?: {                // llm-router's, passed through (D147)
     usage_limit: boolean; window?: "five_hour" | "week"; resets_at_ms?: number;
   };
+};
+```
+
+```typescript
+type ModelCall = {                 // what a summary took, one entry per call (retried attempts: one more)
+  provider?: string; model: string;
+  usage?: Usage;                   // absent: not reported, or given up before it answered
 };
 ```
 
@@ -277,10 +285,11 @@ this directly — `assemble` applies compaction inline.
 }
 -> // discriminated on `status`:
   | { status: "ok"; summary: string; tail_start_index: number | null;
-      tokens_before: number; tokens_after: number; used_prior_summary: boolean }
+      tokens_before: number; tokens_after: number; used_prior_summary: boolean;
+      calls?: ModelCall[] }  // the calls to the model it took
   | { status: "busy" }       // a compaction lease is held; retry later
   | { status: "empty" }      // nothing to compact: no head older than the kept tail
-  | { status: "overflow"; failure?: Failure };  // summariser unavailable (no llm-router), failed,
+  | { status: "overflow"; failure?: Failure; calls?: ModelCall[] };  // summariser unavailable (no llm-router), failed,
                              // or returned nothing; `failure` (see assemble) on every overflow from 1.3.0
 ```
 

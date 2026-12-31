@@ -65,7 +65,22 @@ pub struct AssistantMessage {
     pub streaming: bool,
     pub model: String,
     pub provider: String,
+    /// It names the agent worker that wrote it (session-manager's `agent`):
+    /// another harness ran the turn. The harness's own replies name none. Read
+    /// only: nothing this harness writes or answers has it.
+    #[serde(
+        default,
+        rename = "agent",
+        skip_serializing,
+        deserialize_with = "is_named"
+    )]
+    #[schemars(skip)]
+    pub by_agent: bool,
     pub timestamp: i64,
+}
+
+fn is_named<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    Ok(Option::<serde::de::IgnoredAny>::deserialize(from)?.is_some())
 }
 
 /// The details of a provider error that its kind does not carry
@@ -260,6 +275,7 @@ pub fn empty_assistant(provider: &str, model: &str) -> AssistantMessage {
         streaming: false,
         model: model.to_string(),
         provider: provider.to_string(),
+        by_agent: false,
         timestamp: AgentMessage::now_ms(),
     }
 }

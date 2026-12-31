@@ -4,6 +4,11 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "description": "Unknown fields are ignored: the engine adds `_caller_worker_id` to an internal function's payload.",
     "properties": {
+      "by_day": {
+        "default": false,
+        "description": "Also answer `days`.",
+        "type": "boolean"
+      },
       "from_ms": {
         "default": null,
         "description": "Window start, ms since epoch. Default: 30 days before `to_ms`.",
@@ -115,6 +120,32 @@
         "required": [
           "cost_usd",
           "count"
+        ],
+        "type": "object"
+      },
+      "DayUsageV1": {
+        "description": "One UTC day of the window.",
+        "properties": {
+          "complete": {
+            "description": "False when a provider or another harness left a cost or tokens unreported that day (counted 0), or a ledger row of it could not be read.",
+            "type": "boolean"
+          },
+          "day": {
+            "description": "`yyyy-mm-dd`.",
+            "type": "string"
+          },
+          "models": {
+            "description": "Every model used that day, highest cost first. None, on a day that is `complete`: no usage.",
+            "items": {
+              "$ref": "#/definitions/ModelUsageRowV1"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "complete",
+          "day",
+          "models"
         ],
         "type": "object"
       },
@@ -301,7 +332,7 @@
     },
     "properties": {
       "complete": {
-        "description": "False when the window starts before the ledger's first day (usage from before this harness version is not in it), a provider left a cost unreported (counted 0), or a ledger row could not be read.",
+        "description": "False when the window starts before the ledger's first day (usage from before this harness version is not in it), a provider or another harness left a cost or tokens unreported (counted 0), or a ledger row could not be read.",
         "type": "boolean"
       },
       "conversations": {
@@ -316,6 +347,16 @@
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"
+      },
+      "days": {
+        "description": "With `by_day`: every UTC day of the window from the ledger's first day to today, in order. A day before that is not listed: nobody counted.",
+        "items": {
+          "$ref": "#/definitions/DayUsageV1"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
       },
       "from_ms": {
         "format": "int64",

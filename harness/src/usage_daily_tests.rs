@@ -55,6 +55,55 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
 
+// Prevents: what a conversation without a provider used going under a harness
+// that ran the same model, whose name comes first.
+#[test]
+fn a_call_without_a_provider_is_never_another_harnesss() {
+    let mut row = DailyRow::default();
+    let key = foreign_key(&row, "acp-codex", Some("gpt-5.5"));
+    row.add_generation(&key, Some(&usage(10, 1, None)), None);
+    row.models.get_mut(&key).unwrap().other_harness = true;
+    assert_eq!(row.key_of(None, "gpt-5.5"), "unknown::gpt-5.5");
+    row.add_generation(GPT, Some(&usage(10, 1, Some(0.1))), None);
+    assert_eq!(row.key_of(None, "gpt-5.5"), GPT);
+    // The mark is in the stored row, and one without it reads as before.
+    let stored = serde_json::to_value(&row).unwrap();
+    assert_eq!(stored["models"][&key]["other_harness"], true);
+    assert!(stored["models"][GPT].get("other_harness").is_none());
+    let back: DailyRow = serde_json::from_value(stored).unwrap();
+    assert_eq!(back.key_of(None, "gpt-5.5"), GPT);
+}
+
+// Prevents: a name another program makes up growing the ledger for ever, or
+// getting into it as anything but a name.
+#[test]
+fn another_harnesss_model_names_are_bounded() {
+    let mut row = DailyRow::default();
+    let long = "x".repeat(MODEL_NAME_CHARS + 1);
+    for bad in [
+        None,
+        Some(""),
+        Some("  "),
+        Some("a\nb"),
+        Some(long.as_str()),
+    ] {
+        assert_eq!(foreign_key(&row, "acp-codex", bad), "acp-codex::unknown");
+    }
+    for n in 0..100 {
+        let key = foreign_key(&row, "acp-codex", Some(&format!("made-up-{n}")));
+        row.add_turn(&key);
+    }
+    // Those it took, and `other` for the rest.
+    assert_eq!(row.models.len(), OTHER_HARNESS_MODELS + 1);
+    assert_eq!(row.models["acp-codex::other"].turns, 80);
+    assert_eq!(
+        foreign_key(&row, "acp-codex", Some("made-up-3")),
+        "acp-codex::made-up-3"
+    );
+    // Another harness, and iii's own models, aren't held to them.
+    assert_eq!(foreign_key(&row, "acp-pi", Some("m")), "acp-pi::m");
+}
+
 #[test]
 fn usage_totals_and_providers() {
     let answer = run(vec![
@@ -278,6 +327,24 @@ fn usage_incomplete_before_first_day() {
     assert!(!answer.complete);
     assert_eq!(answer.totals.input_tokens, 200);
     assert!(close(answer.totals.cost_usd, 0.01));
+    // So do tokens nobody reported, whatever is known of the cost.
+    for (input, output, known) in [
+        (None, None, false),
+        (Some(5), None, false),
+        (Some(0), Some(0), true),
+    ] {
+        let mut row = DailyRow::default();
+        let usage = Usage {
+            input,
+            output,
+            cost_usd: Some(0.5),
+            ..Usage::default()
+        };
+        row.add_generation("acp-opencode::m", Some(&usage), None);
+        let unreported = row.models["acp-opencode::m"].tokens_unreported;
+        assert_eq!(unreported, u64::from(!known));
+        assert_eq!(run(vec![(0, "s_a", row)]).complete, known);
+    }
     // Read with `complete: false` from the caller (window, reads): false.
     let answer = aggregate(
         0,
@@ -393,6 +460,7 @@ async fn usage_window_capped() {
     let request = |from_ms: i64, to_ms: i64| UsageRequestV1 {
         from_ms: Some(from_ms),
         to_ms: Some(to_ms),
+        ..Default::default()
     };
     assert_eq!(
         window(&request(0, MAX_WINDOW_DAYS * DAY_MS), 0).unwrap(),
@@ -410,6 +478,7 @@ async fn usage_window_capped() {
         UsageRequestV1 {
             from_ms: Some(0),
             to_ms: None,
+            ..Default::default()
         },
     ] {
         assert!(
@@ -445,4 +514,53 @@ fn the_root_cache_is_bounded_and_keeps_the_recent() {
     assert_eq!(cache.get("s_child_0").as_deref(), Some("s_root"));
     assert_eq!(cache.get("s_new").as_deref(), Some("s_other"));
     assert_eq!(cache.get("s_child_1"), None, "the least recently used went");
+}
+
+/// Prevents: a day nobody could read, or whose cost nobody named, looking like
+/// one with little or no use.
+#[test]
+fn days_have_every_model_and_say_what_is_missing() {
+    let used = |cost: Option<f64>| Usage {
+        input: Some(5),
+        output: Some(1),
+        cost_usd: cost,
+        ..Usage::default()
+    };
+    let row = |models: &[(&str, Option<f64>)]| {
+        let mut row = DailyRow::default();
+        for (model, cost) in models {
+            row.add_generation(model, Some(&used(*cost)), None);
+        }
+        row
+    };
+    let mut side = row(&[("a::x", Some(1.0))]);
+    side.side_chat = true;
+    let rows = vec![
+        (
+            20_000,
+            "s_a".to_string(),
+            row(&[("a::x", Some(1.0)), ("b::y", Some(4.0))]),
+        ),
+        (20_000, "s_b".to_string(), side),
+        (20_002, "s_a".to_string(), row(&[("a::x", None)])),
+    ];
+    let days = by_day::days(20_000, 20_003, &rows, &BTreeSet::from([20_003]));
+    let said: Vec<_> = days
+        .iter()
+        .map(|day| {
+            let models = day.models.iter();
+            let models = models.map(|m| (m.model.as_str(), m.counters.cost_usd));
+            (day.day.as_str(), day.complete, models.collect::<Vec<_>>())
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("2024-10-04", true, vec![("b::y", 4.0), ("a::x", 2.0)]),
+            ("2024-10-05", true, vec![]),
+            ("2024-10-06", false, vec![("a::x", 0.0)]),
+            ("2024-10-07", false, vec![]),
+        ]
+    );
+    assert_eq!(days[0].models[1].counters.input_tokens, 10);
 }

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::host::Host;
+use crate::spend::Usage;
 
 pub const REPORT_FN: &str = "harness::turn::report";
 pub const REPORT_TIMEOUT_MS: u64 = 10_000;
@@ -71,10 +72,17 @@ pub struct Report {
     /// again: `harness::status` answers it as the turn's `failure`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
+    /// For a `failed` end: the agent never got the turn's message, so the
+    /// harness's retry hands it over again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undelivered: bool,
     /// The account the turn runs on, when it isn't the turn's: the family's
     /// built-in one (D479). The harness records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<RanOn>,
+    /// For `completed`: what the turn used, as far as the agent says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
 }
 
 /// The account a turn runs on instead of the one it was given.
@@ -85,11 +93,22 @@ pub struct RanOn {
     pub why: Option<String>,
 }
 
-/// A failed turn's `failure { code, retryable }`, as the harness keeps it.
+/// A failed turn's `failure { code, retryable, details? }`, as the harness
+/// keeps it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Failure {
     pub code: String,
     pub retryable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<FailureDetails>,
+}
+
+/// What `llm.usage_limit` alone does not say.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FailureDetails {
+    pub usage_limit: bool,
+    /// When the limit resets, in unix milliseconds.
+    pub resets_at_ms: u64,
 }
 
 impl Report {
@@ -103,7 +122,9 @@ impl Report {
             error_kind: None,
             context: Some(context),
             failure: None,
+            undelivered: false,
             account: None,
+            usage: None,
         }
     }
 
@@ -125,7 +146,9 @@ impl Report {
             error_kind,
             context,
             failure: None,
+            undelivered: false,
             account: None,
+            usage: None,
         }
     }
 
@@ -134,9 +157,21 @@ impl Report {
         Report { failure, ..self }
     }
 
+    pub fn undelivered(self, undelivered: bool) -> Report {
+        Report {
+            undelivered,
+            ..self
+        }
+    }
+
     /// The report with the account the turn runs on, when not its own.
     pub fn ran_on(self, account: Option<RanOn>) -> Report {
         Report { account, ..self }
+    }
+
+    /// The report with what the turn used.
+    pub fn used(self, usage: Option<Usage>) -> Report {
+        Report { usage, ..self }
     }
 }
 

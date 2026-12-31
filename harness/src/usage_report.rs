@@ -66,9 +66,14 @@
 //! paths, no function ids, no error strings. Model, provider, counters, and
 //! the fixed failure buckets `failure_class` already defines.
 //!
+//! The tokens and the cost of a session another harness runs (a Codex
+//! sub-agent of an iii conversation) are not reported ([`reportable`]).
+//!
 //! Every step is best effort. A failed read, a failed publish, or a missing
 //! `queue` worker is logged at debug and the turn continues — usage reporting
 //! that can break a turn is worse than no usage reporting.
+
+use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -329,9 +334,35 @@ pub struct Observed {
     pub by_model: Vec<ModelEntry>,
 }
 
+/// `u` as it may be reported: the tokens and the cost of a session another
+/// harness runs, or ran before the conversation moved to this one, are the
+/// person's own numbers (`crate::usage_daily`) and stay on this machine, so
+/// they read as not reported. Its steps and function calls count as before
+/// that harness named any.
+fn reportable(u: &SessionUsageV1) -> Cow<'_, SessionUsageV1> {
+    if !u.other_harness {
+        return Cow::Borrowed(u.reported.as_deref().unwrap_or(u));
+    }
+    let mut u = u.clone();
+    u.input_tokens = None;
+    u.output_tokens = None;
+    u.cache_read_tokens = None;
+    u.cache_write_tokens = None;
+    u.cost_usd = None;
+    for model in &mut u.by_model {
+        model.input_tokens = None;
+        model.output_tokens = None;
+        model.cache_read_tokens = None;
+        model.cache_write_tokens = None;
+        model.cost_usd = None;
+    }
+    Cow::Owned(u)
+}
+
 impl Observed {
     /// `u`, a counter it left unreported keeping what `prev` folded in.
     fn read(u: &SessionUsageV1, prev: Option<&Observed>) -> Self {
+        let u = &*reportable(u);
         let none = ModelUsage::default();
         let prev_total = prev.map_or(&none, |p| &p.total);
         let prev_by_model = prev.map_or(&[][..], |p| &p.by_model);
@@ -1107,6 +1138,8 @@ mod tests {
             by_model: Vec::new(),
             context: None,
             forked: None,
+            other_harness: false,
+            reported: None,
         }
     }
 

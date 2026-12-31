@@ -561,6 +561,12 @@ async fn a_stop_while_the_files_are_fetched_never_prompts() {
     assert_eq!(answer.unwrap(), json!({"cancelling": true}));
     let completed = s.completed("s1", "t1").await;
     assert_eq!(completed["status"], "cancelled");
+    // It used nothing, which is known: not a cost or tokens left unreported.
+    let usage = &completed["usage"];
+    assert_eq!(
+        (&usage["input"], &usage["output"], &usage["cost_usd"]),
+        (&json!(0), &json!(0), &json!(0.0))
+    );
     assert!(
         !s.methods().iter().any(|m| m == "session/prompt"),
         "{:?}",

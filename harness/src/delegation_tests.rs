@@ -181,6 +181,7 @@ async fn end(stack: &Stack, child: &ChildIds, status: ReportStatus, error: Optio
             failure: None,
             undelivered: false,
             account: None,
+            usage: None,
         },
     )
     .await

@@ -1185,6 +1185,13 @@
       "CompactionReport": {
         "description": "The inline compaction this call tried.",
         "properties": {
+          "calls": {
+            "description": "The calls to the model it took, as `context::compact`'s `calls`.",
+            "items": {
+              "$ref": "#/definitions/ModelCall"
+            },
+            "type": "array"
+          },
           "failure": {
             "anyOf": [
               {
@@ -1555,6 +1562,36 @@
             "type": "string"
           }
         ]
+      },
+      "ModelCall": {
+        "description": "One call to a model that a summary took.",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "description": "Absent when neither the caller nor the router named one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Usage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the provider reported. Absent when it reported nothing, or the call was given up before it answered: spent, but not known."
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
       },
       "ModelResolvedWire": {
         "description": "How the model limits were resolved.",

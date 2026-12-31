@@ -754,7 +754,10 @@ function WindowCard({
           <LegendRow key={row.key} row={row} usable={usable} />
         ))}
       </div>
-      <StepBars history={history} usable={usable} current={snapshot.total} />
+      {/* Another harness's message says what its whole turn used, not how full the window was. */}
+      {snapshot.estimator === 'agent' ? null : (
+        <StepBars history={history} usable={usable} current={snapshot.total} />
+      )}
       <StatTiles snapshot={snapshot} state={state} tree={tree} liveCost={liveCost} />
       {unreported && tree ? (
         <p className="harness-ui-note harness-ui-footnote">

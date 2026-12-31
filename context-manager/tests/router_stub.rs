@@ -78,6 +78,16 @@ fn spawn_engine(dir: &Path) -> Option<(Reaped, String)> {
     Some((engine, format!("ws://127.0.0.1:{port}")))
 }
 
+/// What a summary in [`Mode::Summary`] took: the attempt the router retried,
+/// and the one that answered.
+fn calls() -> Value {
+    json!([
+        { "provider": "claude-code", "model": "claude-x", "usage": { "input": 300 } },
+        { "provider": "claude-code", "model": "claude-x",
+          "usage": { "input": 900, "output": 40, "cost_usd": 0.01 } }
+    ])
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Summary,
@@ -134,7 +144,11 @@ async fn chat(stub: Stub, input: Value) -> Result<Value, Error> {
     }});
     writer.send_text(&done.to_string()).await?;
     writer.close().await?;
-    Ok(json!({ "ok": true, "provider": "claude-code", "model": "claude-x", "stop_reason": "end" }))
+    Ok(
+        json!({ "ok": true, "provider": "claude-code", "model": "claude-x", "stop_reason": "end",
+               "usage": { "input": 900, "output": 40, "cost_usd": 0.01 },
+               "retried_usage": { "input": 300 } }),
+    )
 }
 
 /// A connection with its own worker name: two connections from one process
@@ -249,6 +263,7 @@ async fn run(url: String) {
     let out = compact(&deps, json!({})).await;
     assert_eq!(out["status"], "overflow", "{out}");
     assert_eq!(out["failure"]["kind"], "unavailable", "{out}");
+    assert!(out.get("calls").is_none(), "no model was reached: {out}");
 
     let (stub_client, stub) = start_stub(&url).await;
 
@@ -256,6 +271,7 @@ async fn run(url: String) {
     let out = compact(&deps, json!({ "provider_options": account() })).await;
     assert_eq!(out["status"], "ok", "{out}");
     assert_eq!(out["summary"], SUMMARY);
+    assert_eq!(out["calls"], calls());
     let requests = stub.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["provider_options"], account());
@@ -276,11 +292,11 @@ async fn run(url: String) {
     .await;
     assert_eq!(
         out["compaction"],
-        json!({ "trigger": "budget", "status": "compacted" })
+        json!({ "trigger": "budget", "status": "compacted", "calls": calls() })
     );
     assert_eq!(out["applied"]["summary"], SUMMARY);
     let requests = stub.requests();
-    assert!(!requests.is_empty());
+    assert_eq!(requests.len(), 1);
     for request in &requests {
         assert_eq!(request["provider_options"], account());
     }
@@ -300,6 +316,7 @@ async fn run(url: String) {
             .unwrap()
             .contains("usage limit")
     );
+    assert!(out.get("calls").is_none(), "a refusal is free: {out}");
     // Never retried by the summariser: one call.
     assert_eq!(stub.requests().len(), 1);
 

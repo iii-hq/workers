@@ -32,9 +32,10 @@ use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
-    Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, TurnSender,
-    clear_turn, lock, save_row, stop_idle,
+    Conversation, LastMessage, Live, Phase, RunTimings, Saves, SessionRow, TurnEvent, TurnRequest,
+    TurnSender, clear_turn, lock, save_row, stop_idle,
 };
+use crate::spend::{self, Spend, Usage};
 use crate::subagents::Subagents;
 use crate::transcript::{
     End, Mapper, StopReason, Write, early_stop_notice, stop_reason, stopped_notice,
@@ -51,6 +52,9 @@ const REASON_CHARS: usize = 200;
 /// Questions the card could not show get a notice up to this many times a
 /// turn; later ones are only logged.
 const MAX_UNSHOWN_QUESTION_NOTICES: u32 = 3;
+/// What a retry says to an agent that had begun to answer, as
+/// provider-claude-code does.
+const RETRY_PROMPT: &str = "continue";
 
 // The note's first line and its two last sentences: `history::strip_iii` finds the note by them.
 pub const NOTE_HEAD: &str =
@@ -204,6 +208,7 @@ struct Turn {
     /// The harness ended this turn already: nothing more is written, saved
     /// or reported.
     stale: bool,
+    saves: Saves,
     /// The agent's permission requests and questions so far, card or not.
     requests: u32,
     /// Questions answered `cancel` with a notice because no card showed them.
@@ -227,6 +232,8 @@ struct Turn {
     /// `Mapper::said` as the prompt went out: what came before it was not
     /// an answer to it.
     said_before_prompt: usize,
+    /// The prompt went out, so the agent may have the message.
+    sent: bool,
     /// The account and folder the turn's agent runs on (harness-hub W8).
     placed: crate::account::Placed,
     /// Why the turn runs on the built-in account, still to be said (D479).
@@ -236,6 +243,11 @@ struct Turn {
     /// The failure the turn's report carries, when its words alone don't
     /// say it may be tried again.
     failure: Option<crate::report::Failure>,
+    /// What the agent used since the last turn's report; between turns the
+    /// process keeps it ([`Live`]).
+    spend: Spend,
+    /// The agent's answer to the prompt, which may hold the prompt's total.
+    answered: Option<Value>,
 }
 
 /// The two wordings of the "new agent session" notice.
@@ -273,7 +285,7 @@ pub(crate) async fn run(
     entry: AgentEntry,
     req: TurnRequest,
     row: SessionRow,
-    held: Arc<tokio::sync::Mutex<Option<Live>>>,
+    (held, saves): (Arc<tokio::sync::Mutex<Option<Live>>>, Saves),
     (sender, mut events): (TurnSender, UnboundedReceiver<TurnEvent>),
 ) {
     let writer = TranscriptWriter::new(
@@ -293,6 +305,7 @@ pub(crate) async fn run(
         last_progress: None,
         events: sender,
         stale: false,
+        saves,
         requests: 0,
         unshown_questions: 0,
         question: None,
@@ -301,10 +314,13 @@ pub(crate) async fn run(
         held_notice: None,
         early_stop: None,
         said_before_prompt: 0,
+        sent: false,
         placed: Default::default(),
         fallback_notice: None,
         folder_notice: None,
         failure: None,
+        spend: Spend::default(),
+        answered: None,
         manager,
         entry,
         req,
@@ -342,6 +358,9 @@ pub(crate) async fn run(
     // abort this one.
     turn.manager.settle_task(&report, turn.mapper.reply()).await;
     // Back before the report goes out, so the next turn finds it.
+    if let Some(held) = live.as_mut() {
+        held.spend = std::mem::take(&mut turn.spend);
+    }
     if live.is_some() {
         between::park(&turn.manager, &conv, &mut live, &mut turn.mapper).await;
         // Checked after the process is back: `stop_agent` runs once the
@@ -361,7 +380,12 @@ pub(crate) async fn run(
         // Delivered or stale, the turn is over for this worker either way.
         report::send_until_delivered(host, &report, &turn.timings().report_backoff).await;
     }
-    clear_turn(host, &turn.req.session_id, &turn_id).await;
+    {
+        let over = turn.saves.lock().await;
+        if !*over {
+            clear_turn(host, &turn.req.session_id, &turn_id).await;
+        }
+    }
     let mut slot = lock(&conv.turn);
     if slot.as_ref().is_some_and(|h| h.turn_id == turn_id) {
         *slot = None;
@@ -385,6 +409,15 @@ impl Turn {
         if let Some(missing) = crate::builtin::missing_adapter(builtins, &self.entry) {
             return Err(Failure::Other(missing.to_string()));
         }
+        if self.req.retry {
+            tokio::select! {
+                read = self.take_up() => read?,
+                Some(event) = next_stop(events) => {
+                    return self.stopped_before_prompt(slot, event).await;
+                }
+            }
+        }
+        // A message to try again is only known now, and is held to the same.
         if let Some(why) = self.unheld() {
             return Err(Failure::Other(why));
         }
@@ -404,6 +437,7 @@ impl Turn {
         let live = match slot {
             Some(kept) => {
                 self.sign_ins = kept.sign_ins;
+                self.spend = std::mem::take(&mut kept.spend);
                 kept
             }
             None => match self.start(&cwd, events).await? {
@@ -445,6 +479,7 @@ impl Turn {
             self.failure = Some(crate::report::Failure {
                 code: limits::NOT_HELD_CODE.to_string(),
                 retryable: true,
+                details: None,
             });
             return Err(Failure::Other(format!(
                 "Nothing would hold {} to this conversation's limits, so it didn't get the message. {why}",
@@ -465,6 +500,68 @@ impl Turn {
         self.prompt(slot, events).await
     }
 
+    /// A retry comes without a message. An agent that wrote nothing after the
+    /// failed turn's gets that one again: it may never have read it. One that
+    /// had begun has it, and is asked to go on, as Claude Code is.
+    async fn take_up(&mut self) -> Result<(), Failure> {
+        let entry_id = match &self.row.last_message {
+            Some(last) if !last.taken => last.entry_id.clone(),
+            last => {
+                if last.is_none() {
+                    // Nobody noted whether the agent has the message.
+                    self.row.context_owed = true;
+                    self.row.context_before = None;
+                }
+                let content = json!([{"type": "text", "text": RETRY_PROMPT}]);
+                self.req.message = json!({"role": "user", "content": content});
+                return Ok(());
+            }
+        };
+        let payload = json!({"session_id": self.req.session_id, "entry_id": entry_id});
+        let host = self.manager.host();
+        let answer = host.call("session::get-message", payload, WRITE_TIMEOUT_MS);
+        let answer = answer.await;
+        let mut answer = answer.map_err(|error| {
+            self.failure = Some(chat_unreadable());
+            Failure::Other(format!("Could not read the message to try again: {error}"))
+        })?;
+        let message = answer.pointer_mut("/entry/message").map(Value::take);
+        self.req.message = message.unwrap_or_default();
+        if self.req.message.is_null() {
+            return Err(Failure::Other(
+                "The message to try again is no longer in this chat: send it again.".into(),
+            ));
+        }
+        self.req.user_entry_id = entry_id;
+        Ok(())
+    }
+
+    /// The agent has the turn's message: saved once.
+    async fn message_taken(&mut self) {
+        if self
+            .row
+            .last_message
+            .as_ref()
+            .is_some_and(|last| last.taken)
+        {
+            return;
+        }
+        // A row from before retries names none: it has the whole chat now.
+        let entry_id = self.row.last_message.take().map(|last| last.entry_id);
+        self.row.last_message = Some(LastMessage {
+            entry_id: entry_id.unwrap_or_default(),
+            taken: true,
+        });
+        self.save().await;
+    }
+
+    /// Whether anything the agent wrote says that it has the message.
+    async fn note_answer(&mut self) {
+        if !self.mapper.wrote_nothing() {
+            self.message_taken().await;
+        }
+    }
+
     /// The account the turn's agent runs on, when its row runs on an
     /// account family; the words the turn fails with when it can't, and a
     /// failure that may be tried again when its owner didn't answer.
@@ -478,6 +575,7 @@ impl Turn {
                 self.failure = Some(crate::report::Failure {
                     code: crate::account::UNAVAILABLE_CODE.to_string(),
                     retryable: true,
+                    details: None,
                 });
             }
             Failure::Other(unplaced.words)
@@ -754,6 +852,7 @@ impl Turn {
                     subagents,
                     between,
                     named: Named::default(),
+                    spend: Spend::default(),
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -882,7 +981,10 @@ impl Turn {
                 );
                 None
             }
-            Some(id) => self.reopen(process, inbound, &mut values, id, cwd).await?,
+            Some(id) => {
+                self.spend = Spend::resumed(self.row.cost_total);
+                self.reopen(process, inbound, &mut values, id, cwd).await?
+            }
         };
         let mut note_in_system = false;
         let (id, new) = match reopened {
@@ -923,6 +1025,8 @@ impl Turn {
             })
             .await;
         if new.is_some() {
+            self.spend = Spend::new_session();
+            self.row.cost_total = None;
             self.row.acp_session_id = Some(id.clone());
             self.row.fingerprint = fingerprint;
             self.row.cwd = cwd.to_string();
@@ -1034,7 +1138,7 @@ impl Turn {
             tokio::select! {
                 Some(message) = inbound.recv(), if !fenced => match message {
                     Inbound::Fence(_) => fenced = true,
-                    message => if let Some(n) = replayed(&process.rpc, values, id, message) {
+                    message => if let Some(n) = replayed(&process.rpc, values, &mut self.spend, id, message) {
                         self.write_replayed(&n).await;
                     },
                 },
@@ -1047,13 +1151,16 @@ impl Turn {
                 match message {
                     Inbound::Fence(_) => break,
                     message => {
-                        if let Some(n) = replayed(&process.rpc, values, id, message) {
+                        if let Some(n) =
+                            replayed(&process.rpc, values, &mut self.spend, id, message)
+                        {
                             self.write_replayed(&n).await;
                         }
                     }
                 }
             }
         }
+        self.spend.reopened();
         Ok(answer.map_err(|_| too_late(method, limit))??)
     }
 
@@ -1365,12 +1472,12 @@ impl Turn {
     /// what the turn sets next. Only what is queued now: a busy child must
     /// not hold off the turn. An option change that is the effect of the
     /// turn's `own` doing updates the session's list, never the chat's record.
-    async fn read_queued(&self, live: &mut Live, own: bool) {
+    async fn read_queued(&mut self, live: &mut Live, own: bool) {
         self.read_until(live, own, None).await;
     }
 
     /// `read_queued`, no further than the answer with this `fence`.
-    async fn read_until(&self, live: &mut Live, own: bool, fence: Option<u64>) {
+    async fn read_until(&mut self, live: &mut Live, own: bool, fence: Option<u64>) {
         for _ in 0..live.inbound.len() {
             let Ok(message) = live.inbound.try_recv() else {
                 break;
@@ -1378,7 +1485,10 @@ impl Turn {
             if matches!(message, Inbound::Fence(id) if Some(id) == fence) {
                 break;
             }
+            // Read as between turns, but the turn holds the count already.
+            std::mem::swap(&mut self.spend, &mut live.spend);
             between::handle(&self.manager, &self.entry.key, live, message, !own).await;
+            std::mem::swap(&mut self.spend, &mut live.spend);
         }
     }
 
@@ -1401,11 +1511,15 @@ impl Turn {
         // what the agent says meanwhile is between-turns output.
         // They end before the turn that opened the agent session, which has
         // what came after.
-        let before = self
-            .row
-            .context_before
-            .as_ref()
-            .unwrap_or(&self.req.user_entry_id);
+        // Asked to go on in a new agent session, it needs the whole chat, its
+        // own unfinished answer with it: that is what the renderer gives for
+        // an id that is no entry's.
+        let goes_on = self.req.retry && self.req.user_entry_id.is_empty();
+        let own = match goes_on {
+            true => &self.req.turn_id,
+            false => &self.req.user_entry_id,
+        };
+        let before = self.row.context_before.as_ref().unwrap_or(own);
         let (handoff, raced) = if !self.row.context_owed || slash {
             (None, None)
         } else if before.is_empty() {
@@ -1420,6 +1534,19 @@ impl Turn {
                 Some(event) = next_stop(events) => (None, Some(event)),
             }
         };
+        let told = match &handoff {
+            Some(Handoff::Context(rendered)) => rendered.has_messages(),
+            Some(Handoff::Nothing | Handoff::Failed(_)) => false,
+            None => true,
+        };
+        if goes_on && !told {
+            tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, ?handoff, "no earlier messages for an agent that is to go on");
+            self.failure = matches!(handoff, Some(Handoff::Failed(_))).then(chat_unreadable);
+            return Err(Failure::Other(format!(
+                "{} does not remember this conversation and could not get it as text, so it was not asked to go on. Try again, or send a new message.",
+                self.entry.name
+            )));
+        }
         let live = slot.as_mut().expect("the turn's process is up");
         // Read before the prompt goes out, so the between-turn side's; what
         // comes after it is this turn's.
@@ -1500,6 +1627,8 @@ impl Turn {
         }
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
         self.said_before_prompt = self.mapper.said();
+        self.sent = true;
+        self.spend.prompted();
         let rpc = live.process.rpc.clone();
         // On v2 the answer only says the message was taken in: an idle state
         // ends the turn, and each answer is read at its fence, in order with
@@ -1558,6 +1687,9 @@ impl Turn {
                                     if !own && !ok {
                                         lost += 1;
                                         self.steer_lost(lost).await;
+                                    } else if !own {
+                                        // Sent alone again, the turn's message would come after this one.
+                                        self.message_taken().await;
                                     }
                                     if own && !ok {
                                         failed = Some(answer);
@@ -1754,7 +1886,7 @@ impl Turn {
                 self.stop_live(slot).await;
                 // The agent's own error says more than its silence after it.
                 if let Some(Err(error)) = failed.take() {
-                    return Err(error.into());
+                    return Err(self.prompt_failed(error));
                 }
                 let message = format!(
                     "{} said nothing for {} s, so acp-client stopped it.",
@@ -1772,6 +1904,17 @@ impl Turn {
                 return Err(Failure::Other(why));
             }
         };
+        // The reader hands over every update that came before the answer
+        // before it resolves the answer; what a busy child sends after it
+        // must not hold off the turn's end. A v2 turn read everything before
+        // its end in order: what is queued came after it, between turns.
+        let queued = if idled { 0 } else { live.inbound.len() };
+        for _ in 0..queued {
+            let Ok(message) = live.inbound.try_recv() else {
+                break;
+            };
+            self.route(live, message, kill_at.is_none()).await;
+        }
         // The agent got the prompt, also when it refused it: a block too long
         // for it must not come back on every turn. A sign-in error came
         // before the agent read anything, so the context stays owed. On v2 a
@@ -1781,6 +1924,12 @@ impl Turn {
             _ if prompts.iter().any(|p| p.own) => false,
             Err(RpcError::Remote { code: -32800, .. }) if v2 => false,
             Ok(_) => true,
+            // It may have read none of it before its limit stopped it.
+            Err(error)
+                if self.mapper.wrote_nothing() && crate::quota::exceeded(error, None).is_some() =>
+            {
+                false
+            }
             Err(error @ RpcError::Remote { .. }) => !error.is_auth_required(),
             Err(RpcError::Closed) => false,
         };
@@ -1796,24 +1945,25 @@ impl Turn {
             }
             self.save().await;
         }
-        // The reader hands over every update that came before the answer
-        // before it resolves the answer; what a busy child sends after it
-        // must not hold off the turn's end. A v2 turn read everything before
-        // its end in order: what is queued came after it, between turns.
-        let queued = if idled { 0 } else { live.inbound.len() };
-        for _ in 0..queued {
-            let Ok(message) = live.inbound.try_recv() else {
-                break;
-            };
-            self.route(live, message, kill_at.is_none()).await;
-        }
+        self.answered = answer.as_ref().ok().cloned();
         if kill_at.is_some() {
             return Ok(StopReason::Aborted);
         }
-        let answer = answer?;
+        let answer = answer.map_err(|error| self.prompt_failed(error))?;
         let acp = answer.get("stopReason").and_then(Value::as_str);
         self.early_stop = early_stop_notice(acp);
         Ok(stop_reason(acp))
+    }
+
+    /// The failure of a prompt the agent answered with `error`; a usage
+    /// limit that resets also goes to the harness with its code and that time.
+    fn prompt_failed(&mut self, error: RpcError) -> Failure {
+        let zone = self.entry.env.get("TZ").map(String::as_str);
+        let Some((words, failure)) = crate::quota::exceeded(&error, zone) else {
+            return error.into();
+        };
+        self.failure = failure;
+        Failure::Other(words)
     }
 
     /// A stop before the prompt went out: the agent never gets it. The
@@ -1925,6 +2075,11 @@ impl Turn {
             | Inbound::State { .. }
             | Inbound::ReplayComplete { .. } => return None,
         };
+        // Of the process's own session or a sub-agent's: this turn's either way.
+        if update["sessionUpdate"] == spend::CALL {
+            self.spend.call(&update);
+            return None;
+        }
         live.named.note(session.as_deref(), &update);
         let turn = Some(self.req.turn_id.as_str());
         if session.as_deref() != Some(live.acp_session_id.as_str()) {
@@ -1950,6 +2105,7 @@ impl Turn {
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("usage_update") => {
                 live.values.absorb_update(&update);
+                self.spend.session_cost(&update);
                 self.usage(&update);
             }
             Some("config_option_update" | "current_mode_update" | "available_commands_update") => {
@@ -2037,6 +2193,7 @@ impl Turn {
             self.save().await;
         }
         self.writer.apply(writes).await;
+        self.note_answer().await;
     }
 
     /// The agent asks before a tool call. A request the chat's `auto_allow`
@@ -2404,6 +2561,8 @@ impl Turn {
     /// Closes the transcript and answers the turn's completed report.
     async fn end(&mut self, result: Result<StopReason, Failure>) -> Report {
         use TurnOutcome::{Cancelled, Completed, Failed};
+        // Before the turn's own words about its failure are written.
+        self.note_answer().await;
         self.write_no_resume(false).await;
         self.write_fallback().await;
         self.write_folder().await;
@@ -2455,6 +2614,28 @@ impl Turn {
             }) => (End::Error(message), Failed, Some(reason), Some(kind)),
         };
         let writes = self.mapper.finish(end);
+        let model = Some(self.writer.model()).filter(|m| !m.is_empty());
+        let model = model.map(str::to_string);
+        let usage = match (self.sent, status) {
+            // The harness counts nothing for a turn its agent never got: what
+            // was used before it is the next turn's.
+            (false, Failed) => None,
+            // Stopped before its prompt went out, it used nothing.
+            (false, _) => Some(Usage {
+                model,
+                input: Some(0),
+                output: Some(0),
+                cost_usd: Some(0.0),
+                ..Usage::default()
+            }),
+            _ => {
+                let used = self.spend.take(self.answered.as_ref(), model);
+                self.row.cost_total = self.spend.total().or(self.row.cost_total);
+                used
+            }
+        };
+        self.writer
+            .closing_with(usage.as_ref().and_then(Usage::counters));
         self.writer.apply(writes).await;
         // Set only when the agent ended its prompt with no stop sent to it,
         // and never with `empty`: an early stop is not `StopReason::End`.
@@ -2490,7 +2671,9 @@ impl Turn {
             self.context,
         )
         .failing(failure)
+        .undelivered(status == Failed && !self.sent)
         .ran_on(self.ran_on())
+        .used(usage)
     }
 
     /// The pictures parked this turn that no write holds go, in the
@@ -2518,9 +2701,23 @@ impl Turn {
         if self.stale {
             return;
         }
+        let over = self.saves.lock().await;
+        if *over {
+            return;
+        }
         if let Err(error) = save_row(self.manager.host().as_ref(), &self.row).await {
             tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not save the session row");
         }
+    }
+}
+
+/// What a retry needs of the chat could not be read now. It may be tried again: a chat
+/// that waits for its usage limit does so by itself.
+fn chat_unreadable() -> crate::report::Failure {
+    crate::report::Failure {
+        code: "acp-client.chat_unreadable".to_string(),
+        retryable: true,
+        details: None,
     }
 }
 
@@ -2565,6 +2762,7 @@ fn is_echo(message: &Inbound, session: &str) -> bool {
 fn replayed(
     rpc: &RpcClient,
     values: &mut AgentCache,
+    spend: &mut Spend,
     session: &str,
     message: Inbound,
 ) -> Option<Value> {
@@ -2578,8 +2776,12 @@ fn replayed(
             let update = &params["update"];
             let kind = update.get("sessionUpdate").and_then(Value::as_str);
             match kind {
-                Some("config_option_update" | "current_mode_update" | "usage_update") => {
+                Some("config_option_update" | "current_mode_update") => {
                     values.absorb_update(update);
+                }
+                Some("usage_update") => {
+                    values.absorb_update(update);
+                    spend.reopening(update);
                 }
                 // v2 puts the resume answer's list here; a v1 load may replay an old one.
                 Some("available_commands_update") if rpc.wire() == Wire::V2 => {

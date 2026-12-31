@@ -23,6 +23,19 @@
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.
+- **The usage over a window also by day.** `harness::metrics::usage` with
+  `by_day: true` answers `days`: every UTC day of the window since the harness
+  counts, with the tokens and the cost of each model, and whether something of
+  that day was not reported or not read. Without it the answer is as before.
+- **Turns of other harnesses are in the usage over a window.**
+  `harness::metrics::usage` left out every conversation that runs in another
+  harness, and could still answer `complete: true`. A turn there is now added to
+  the daily ledger when it ends, with what its worker says it used (`usage` of
+  `harness::turn::report`), under `<harness>::<model>`. A turn whose worker names
+  no cost or no tokens counts as not reported, so the answer is not `complete`. So
+  does a generation in iii whose provider names no input or no output tokens. What
+  the harness reports to iii stays the same: the tokens and cost of what another
+  harness ran are left out of it, also once the conversation moved to iii.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -150,6 +163,12 @@
   that already ended can, the agent was told that observing failed, and got the
   event all the same. It now gets the observer's id. An observer that is refused
   still fails with the reason.
+- **What a summary costs is counted.** `harness::metrics::usage` left out the calls
+  that write a compaction's summary, often a conversation's largest. They now add to
+  the conversation's row of the day like an answer does, for `/compact`, an automatic
+  compaction and one made during a turn, also when it failed or was stopped. Needs
+  context-manager's `calls`; with an older one a summary counts as one call whose cost
+  is not reported, so the window is not `complete`.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

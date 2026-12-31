@@ -70,7 +70,8 @@ async fn the_first_message_streams_thinking_text_a_tool_call_and_reports_complet
     assert_eq!(
         completed,
         json!({"session_id": "s1", "turn_id": "t1", "kind": "completed", "status": "completed",
-               "context": {"used": 1200, "size": 200000}})
+               "context": {"used": 1200, "size": 200000},
+               "usage": {"model": "fake-smart"}})
     );
 
     assert_eq!(logged(&s, "initialize"), [initialize_params()]);

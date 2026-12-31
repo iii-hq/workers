@@ -293,6 +293,7 @@ pub async fn said(deps: &Deps, req: SaidRequest) -> Result<SaidResponse, Harness
                 streaming: false,
                 model: req.model.unwrap_or_else(|| "voice".into()),
                 provider: req.provider.unwrap_or_else(|| "voice".into()),
+                by_agent: false,
                 timestamp: AgentMessage::now_ms(),
             })
         }

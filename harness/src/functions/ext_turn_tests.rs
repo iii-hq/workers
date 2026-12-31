@@ -1134,6 +1134,7 @@ async fn a_finished_turn_starts_each_queued_message_until_one_runs() {
         phase: None,
         detail: None,
         undelivered: false,
+        usage: None,
     };
     let _guard = stack.deps.locks.guard("s1").await;
     assert!(
@@ -1256,6 +1257,70 @@ fn stale(live_turn_id: Option<&str>) -> TurnReportResponse {
         stale: true,
         live_turn_id: live_turn_id.map(str::to_string),
     }
+}
+
+fn usage_row(stack: &Stack, root: &str) -> Value {
+    let today = AgentMessage::now_ms().div_euclid(86_400_000);
+    let key = crate::usage_daily::row_key(today, root);
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .get(crate::usage_daily::DAILY_SCOPE, &key)
+}
+
+// Prevents: a day of work in another harness that the usage of the window
+// leaves out without saying so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_foreign_turns_usage_goes_into_the_daily_ledger_once() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    let completed = json!({
+        "session_id": "s1", "turn_id": turn, "kind": "completed",
+        "usage": { "model": "gpt-5.5", "input": 100, "output": 20, "cache_read": 300, "cost_usd": 0.5 }
+    });
+    for _ in 0..2 {
+        report(&stack.deps, report_req(completed.clone()))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        usage_row(&stack, "s1")["models"],
+        json!({ "acp-fake::gpt-5.5": {
+            "turns": 1, "input_tokens": 100, "output_tokens": 20,
+            "cache_read_tokens": 300, "cache_write_tokens": 0, "cost_usd": 0.5,
+            "other_harness": true
+        } })
+    );
+}
+
+// Prevents: `complete: true` over a turn whose cost and tokens nobody knows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_foreign_turn_that_reports_no_usage_counts_as_not_reported() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    let done = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" });
+    report(&stack.deps, report_req(done)).await.unwrap();
+
+    let models = usage_row(&stack, "s1")["models"].clone();
+    let counters = models.as_object().unwrap().values().next().unwrap();
+    assert_eq!(counters["turns"], 1);
+    assert_eq!(counters["cost_unreported"], 1);
+    assert_eq!(counters["tokens_unreported"], 1);
+    // From the ledger's first day on, only these two can make it incomplete.
+    let today = AgentMessage::now_ms().div_euclid(86_400_000) * 86_400_000;
+    let window = crate::usage_daily::UsageRequestV1 {
+        from_ms: Some(today),
+        to_ms: None,
+        ..Default::default()
+    };
+    let answer = crate::usage_daily::usage(&stack.deps, window)
+        .await
+        .unwrap();
+    assert!(!answer.complete);
+    assert_eq!(answer.totals.turns, 1);
 }
 
 // Prevents: a turn that ends twice (two completed events, two queued starts)
@@ -2527,6 +2592,7 @@ fn only_a_gone_worker_withdraws_with_hook_gone() {
         phase: None,
         detail: None,
         undelivered: false,
+        usage: None,
     };
     assert_eq!(
         withdraw_reason(&end(TurnStatus::Failed, Some("harness_worker_gone"))),

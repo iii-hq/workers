@@ -20,9 +20,14 @@
 //!   one per turn a sub-agent not listed runs.
 //! * A root turn (a conversation's or a side chat's) adds one `turns` when it
 //!   ends, under the model it ran on: `turns` count root turns.
+//! * A summary of a conversation adds each call it took, in the same way and
+//!   without a mark ([`summaries`]).
 //! * A generation whose cost the provider did not report adds 0 and is
-//!   counted in the model's `cost_unreported`; the answer is then not
+//!   counted in the model's `cost_unreported`, one whose input or output
+//!   tokens it did not report in `tokens_unreported`; the answer is then not
 //!   `complete`. A failed generation with no usage at all adds nothing.
+//! * A turn another harness runs (Codex, say) is added when it ends, with what
+//!   its worker reported, under `<harness>::<model>`.
 //! * `side_chat` and `project_id` are the root's when the row is made. The
 //!   answer prefers what the session says when it is read (a side chat kept
 //!   as a conversation, a conversation moved to another project).
@@ -48,19 +53,25 @@ use serde_json::Value;
 use crate::clients::session::SessionSummary;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::ext_turn::{ExtTurnRecord, ReportedUsage};
 use crate::types::event::Usage;
 use crate::types::message::{AgentMessage, AssistantMessage};
 use crate::types::turn::TurnRecord;
 
+mod by_day;
+pub use by_day::DayUsageV1;
+pub(crate) mod summaries;
+
 pub const USAGE_ID: &str = "harness::metrics::usage";
-pub const USAGE_DESC: &str = "Internal control-plane: tokens and cost over a window, { from_ms?, to_ms? } \
+pub const USAGE_DESC: &str = "Internal control-plane: tokens and cost over a window, { from_ms?, to_ms?, by_day? } \
      (default: the 30 days before now), counted in whole UTC days: { from_ms, to_ms, complete, totals, \
      providers: [{ provider, ..., models: [{ model: \"<provider>::<id>\", ... }] }], conversations (root \
      conversations, highest cost first, at most 50, sub-agents included and given apart as subagents { \
      count, cost_usd }), conversations_truncated, side_chats { count, cost_usd }, projects: [{ project_id \
-     (null: no project), name, conversations, cost_usd }] }. Every counter row is { turns (root turns), \
+     (null: no project), name, conversations, cost_usd }], days (with by_day: true, every day of the \
+     window from the ledger's first to today: [{ day, complete, models }]) }. Every counter row is { turns (root turns), \
      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd }. `complete` is false \
-     when the window starts before the ledger's first day or a provider left a cost unreported (counted 0). \
+     when the window starts before the ledger's first day or a provider or another harness left a cost or tokens unreported (counted 0). \
      A window over 366 days is refused (invalid_request).";
 
 /// The daily ledger's state scope.
@@ -117,6 +128,13 @@ pub struct Counters {
     /// Generations whose cost the provider did not report (counted 0).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cost_unreported: u64,
+    /// Generations, or another harness's turns, whose input or output tokens
+    /// were not reported (counted 0).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tokens_unreported: u64,
+    /// Another harness's: its `<provider>` is that harness.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_harness: bool,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -160,6 +178,8 @@ impl Counters {
         self.cache_write_tokens += other.cache_write_tokens;
         self.cost_usd += other.cost_usd;
         self.cost_unreported += other.cost_unreported;
+        self.tokens_unreported += other.tokens_unreported;
+        self.other_harness |= other.other_harness;
     }
 
     /// One generation's usage: no turn (root turns are counted apart).
@@ -173,6 +193,8 @@ impl Counters {
             cache_write_tokens: usage.cache_write.unwrap_or(0),
             cost_usd: usage.cost_usd.unwrap_or(0.0),
             cost_unreported: u64::from(usage.cost_usd.is_none()),
+            tokens_unreported: u64::from(usage.input.is_none() || usage.output.is_none()),
+            other_harness: false,
         }
     }
 
@@ -221,6 +243,22 @@ impl DailyRow {
             .entry(model.to_string())
             .or_default()
             .add(&counters);
+    }
+
+    /// Where `model`'s counters are. What was sent without a provider is put
+    /// with the harness's own generations of its model, when there are some.
+    fn key_of(&self, provider: Option<&str>, model: &str) -> String {
+        match provider {
+            Some(provider) => model_key(provider, model),
+            None => self
+                .models
+                .iter()
+                .filter(|(_, counters)| !counters.other_harness)
+                .map(|(key, _)| key)
+                .find(|key| key.split_once("::").is_some_and(|(_, m)| m == model))
+                .cloned()
+                .unwrap_or_else(|| model_key("", model)),
+        }
     }
 
     /// A root turn that ran on `model`.
@@ -351,20 +389,24 @@ fn is_root(record: &TurnRecord) -> bool {
     record.depth == 0 && record.parent.is_none() && record.display_parent_session_id.is_none()
 }
 
-async fn root_of(deps: &Deps, record: &TurnRecord) -> Result<String, HarnessError> {
-    if is_root(record) {
-        return Ok(record.session_id.clone());
+async fn root_of(deps: &Deps, session_id: &str, is_root: bool) -> Result<String, HarnessError> {
+    if is_root {
+        return Ok(session_id.to_string());
     }
+    root_of_session(deps, session_id).await
+}
+
+async fn root_of_session(deps: &Deps, session_id: &str) -> Result<String, HarnessError> {
     if let Some(root) = roots()
         .lock()
         .ok()
-        .and_then(|mut roots| roots.get(&record.session_id))
+        .and_then(|mut roots| roots.get(session_id))
     {
         return Ok(root);
     }
-    let root = crate::functions::metrics::resolve_root(deps, &record.session_id).await?;
+    let root = crate::functions::metrics::resolve_root(deps, session_id).await?;
     if let Ok(mut roots) = roots().lock() {
-        roots.insert(record.session_id.clone(), root.clone());
+        roots.insert(session_id.to_string(), root.clone());
     }
     Ok(root)
 }
@@ -460,7 +502,7 @@ pub async fn record_generation(
         return;
     }
     let written = async {
-        let root = root_of(deps, record).await?;
+        let root = root_of(deps, &record.session_id, is_root(record)).await?;
         let provider = if message.provider.is_empty() {
             record.options.provider.as_deref().unwrap_or_default()
         } else {
@@ -495,22 +537,70 @@ pub async fn record_turn(deps: &Deps, record: &TurnRecord) {
     let model = record.options.model.as_str();
     let provider = record.options.provider.clone();
     let written = update_row(deps, &record.session_id, |row| {
-        // A turn sent without a provider is put with the generations of its
-        // model, when there are some.
-        let key = match provider.as_deref() {
-            Some(provider) => model_key(provider, model),
-            None => row
-                .models
-                .keys()
-                .find(|key| key.split_once("::").is_some_and(|(_, m)| m == model))
-                .cloned()
-                .unwrap_or_else(|| model_key("", model)),
-        };
+        let key = row.key_of(provider.as_deref(), model);
         row.add_turn(&key);
     })
     .await;
     if let Err(error) = written {
         tracing::warn!(session_id = %record.session_id, %error, "daily usage turn not recorded");
+    }
+}
+
+/// The longest model name taken from another harness, in characters.
+const MODEL_NAME_CHARS: usize = 200;
+/// The models of one other harness a row names; the rest count as `other`.
+pub const OTHER_HARNESS_MODELS: usize = 20;
+
+/// The row's key for a turn of `harness`. The model's name comes from another
+/// program: one that is no name counts as `unknown`, and one more than a row
+/// takes as `other`, so an agent that makes up names can't grow it for ever.
+fn foreign_key(row: &DailyRow, harness: &str, model: Option<&str>) -> String {
+    let model = model
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && name.chars().count() <= MODEL_NAME_CHARS)
+        .filter(|name| !name.chars().any(char::is_control))
+        .unwrap_or("unknown");
+    let key = model_key(harness, model);
+    let of_harness = |key: &&String| key.split_once("::").is_some_and(|(h, _)| h == harness);
+    if row.models.contains_key(&key)
+        || row.models.keys().filter(of_harness).count() < OTHER_HARNESS_MODELS
+    {
+        key
+    } else {
+        model_key(harness, "other")
+    }
+}
+
+/// Add a turn another harness ran, ended now, to its root's row of today,
+/// under that harness and the model it ran on, as its messages name them. One
+/// whose worker reported no cost, or no input or output tokens, counts as not
+/// reported. Best effort.
+pub async fn record_foreign_turn(
+    deps: &Deps,
+    record: &ExtTurnRecord,
+    usage: Option<&ReportedUsage>,
+) {
+    let model = usage
+        .and_then(|usage| usage.model.as_deref())
+        .or(record.model.as_deref());
+    let is_root = record.parent_session_id.is_none();
+    let written = async {
+        let root = root_of(deps, &record.session_id, is_root).await?;
+        let subagent = (root != record.session_id).then_some(record.session_id.as_str());
+        update_row(deps, &root, |row| {
+            let key = foreign_key(row, &record.harness, model);
+            let counters = usage.map(|usage| &usage.counters);
+            row.add_generation_of_turn(&key, counters, subagent, true);
+            row.models.entry(key.clone()).or_default().other_harness = true;
+            if is_root {
+                row.add_turn(&key);
+            }
+        })
+        .await
+    }
+    .await;
+    if let Err(error) = written {
+        tracing::warn!(session_id = %record.session_id, %error, "daily usage of another harness's turn not recorded");
     }
 }
 
@@ -526,6 +616,9 @@ pub struct UsageRequestV1 {
     /// Window end, ms since epoch. Default: now.
     #[serde(default)]
     pub to_ms: Option<i64>,
+    /// Also answer `days`.
+    #[serde(default)]
+    pub by_day: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -533,8 +626,9 @@ pub struct UsageResponseV1 {
     pub from_ms: i64,
     pub to_ms: i64,
     /// False when the window starts before the ledger's first day (usage
-    /// from before this harness version is not in it), a provider left a
-    /// cost unreported (counted 0), or a ledger row could not be read.
+    /// from before this harness version is not in it), a provider or another
+    /// harness left a cost or tokens unreported (counted 0), or a ledger row
+    /// could not be read.
     pub complete: bool,
     pub totals: UsageCountersV1,
     /// Highest cost first.
@@ -551,6 +645,10 @@ pub struct UsageResponseV1 {
     /// first; the conversations in no project last (`project_id: null`,
     /// `name: "No project"`).
     pub projects: Vec<ProjectUsageV1>,
+    /// With `by_day`: every UTC day of the window from the ledger's first day
+    /// to today, in order. A day before that is not listed: nobody counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<Vec<DayUsageV1>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -664,18 +762,18 @@ pub async fn usage(deps: &Deps, req: UsageRequestV1) -> Result<UsageResponseV1, 
         .buffered(READ_CONCURRENCY)
         .collect()
         .await;
-    let mut unread = false;
+    let mut unread = BTreeSet::new();
     let mut rows = Vec::with_capacity(wanted.len());
     for ((day, root, key), value) in wanted.into_iter().zip(values) {
         match value.map(serde_json::from_value::<DailyRow>) {
             Ok(Ok(row)) => rows.push((day, root, row)),
             Ok(Err(error)) => {
                 tracing::warn!(%error, key, "unreadable daily usage row skipped");
-                unread = true;
+                unread.insert(day);
             }
             Err(error) => {
                 tracing::warn!(%error, key, "daily usage row not read");
-                unread = true;
+                unread.insert(day);
             }
         }
     }
@@ -706,14 +804,22 @@ pub async fn usage(deps: &Deps, req: UsageRequestV1) -> Result<UsageResponseV1, 
         })
         .unwrap_or_default();
     let started = ledger_started(first_day, from_ms);
-    Ok(aggregate(
-        from_ms,
-        to_ms,
-        rows,
-        &sessions,
-        &project_names,
-        started && !unread,
-    ))
+    let first = first_day.map(|day| day.max(first));
+    let last = last.min(AgentMessage::now_ms().div_euclid(DAY_MS));
+    let days = req
+        .by_day
+        .then(|| first.map_or_else(Vec::new, |first| by_day::days(first, last, &rows, &unread)));
+    Ok(UsageResponseV1 {
+        days,
+        ..aggregate(
+            from_ms,
+            to_ms,
+            rows,
+            &sessions,
+            &project_names,
+            started && unread.is_empty(),
+        )
+    })
 }
 
 /// Whether the ledger, whose first day is `first_day`, covers a window
@@ -747,7 +853,7 @@ impl RootUsage {
 
 /// The answer from the window's rows (`(day, root, row)`), the root
 /// sessions as they are now, and the project names. `complete` is the
-/// caller's (window and reads); an unreported cost also clears it.
+/// caller's (window and reads); a cost or tokens not reported also clear it.
 fn aggregate(
     from_ms: i64,
     to_ms: i64,
@@ -869,13 +975,14 @@ fn aggregate(
     UsageResponseV1 {
         from_ms,
         to_ms,
-        complete: complete && totals.cost_unreported == 0,
+        complete: complete && totals.cost_unreported == 0 && totals.tokens_unreported == 0,
         totals: totals.public(),
         providers,
         conversations,
         conversations_truncated,
         side_chats,
         projects,
+        days: None,
     }
 }
 

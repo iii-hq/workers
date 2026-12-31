@@ -588,7 +588,8 @@ async fn a_v2_turn_streams_and_ends_on_idle_not_on_the_prompt_answer() {
     assert_eq!(
         completed,
         json!({"session_id": "s1", "turn_id": "t1", "kind": "completed", "status": "completed",
-               "context": {"used": 1200, "size": 200000}})
+               "context": {"used": 1200, "size": 200000},
+               "usage": {"model": "fake-smart"}})
     );
     assert_eq!(logged(&s, "initialize"), [v2()]);
     assert_eq!(
@@ -618,7 +619,7 @@ async fn a_v2_turn_streams_and_ends_on_idle_not_on_the_prompt_answer() {
 }
 
 #[tokio::test]
-async fn a_turn_with_codexs_own_frames_and_idle_completes_and_keeps_its_usage_out() {
+async fn a_turn_with_codexs_own_frames_and_idle_completes_and_reports_its_usage() {
     let user = json!({"sessionUpdate": "user_message_chunk", "messageId": "client-user-1",
         "content": {"type": "text", "text": "hi"}});
     let cursor = json!({"sessionUpdate": "cursor_update", "cursorId": "cursor-1",
@@ -640,8 +641,11 @@ async fn a_turn_with_codexs_own_frames_and_idle_completes_and_keeps_its_usage_ou
     assert_eq!(ids(&s), ["e_t1_1_assistant"]);
     let reply = &entry(&s, "e_t1_1_assistant").unwrap()["message"];
     assert_eq!(reply["content"], json!([{"type": "text", "text": "Hello"}]));
+    let usage = &completed["usage"];
+    assert_eq!((&usage["input"], &usage["output"]), (&json!(6), &json!(4)));
+    assert_eq!(usage.get("cost_usd"), None, "codex-acp says no cost");
     let written = format!("{completed} {:?}", s.host.transcript("s1"));
-    for key in ["usage", "quota", "Tokens", "token_count"] {
+    for key in ["quota", "Tokens", "token_count"] {
         assert!(!written.contains(key), "{key}: {written}");
     }
 }
@@ -693,6 +697,65 @@ async fn an_error_idle_fails_the_turn_with_the_agents_message() {
     let completed = run_turn(&s, "t2", json!({})).await;
     assert_eq!(completed["status"], "failed");
     assert_eq!(completed["error_kind"], "auth_required");
+}
+
+#[tokio::test]
+async fn a_used_up_limit_fails_the_turn_with_its_code_and_reset() {
+    let data = json!({"poolId": "plan", "meterId": "primary", "resetsAt": "2026-10-06T18:00:00Z"});
+    let limit = json!({"code": -32003, "message": "You've hit your usage limit.", "data": data});
+    let failure = json!({"code": "llm.usage_limit", "retryable": false,
+        "details": {"usage_limit": true, "resets_at_ms": 1_791_309_600_000_u64}});
+    // Version 2 says it on the idle, or answers a prompt it never took in.
+    let steps = json!([
+        {"updates": [msg("Working")], "idle_error": limit},
+        {"error": limit},
+        {"idle_error": {"code": -32003, "message": "You've hit your usage limit."}},
+        {"idle_error": {"code": -32603, "message": "You've hit your usage limit."}},
+    ]);
+    let s = boot(v2_steps(steps), wants_v2(), fast_run()).await;
+    for turn in ["t1", "t2"] {
+        let completed = run_turn(&s, turn, json!({})).await;
+        assert_eq!(completed["status"], "failed", "{completed}");
+        assert_eq!(completed["reason"], "You've hit your usage limit.");
+        assert_eq!(completed["failure"], failure, "{completed}");
+    }
+    // Without a reset it may be a missing plan or an empty balance, and the
+    // words alone are not enough.
+    for turn in ["t3", "t4"] {
+        let completed = run_turn(&s, turn, json!({})).await;
+        assert_eq!(completed["status"], "failed", "{completed}");
+        assert_eq!(completed["reason"], "You've hit your usage limit.");
+        assert!(completed.get("failure").is_none(), "{completed}");
+    }
+
+    // Version 1 always answers the prompt with it.
+    let s = boot(
+        json!({"prompts": [{"error": limit}]}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    let completed = run_turn(&s, "t1", json!({})).await;
+    assert_eq!(completed["status"], "failed");
+    assert_eq!(completed["failure"], failure, "{completed}");
+
+    // And codex-acp 2.13.0, with Codex's name for it and the time in words.
+    let words = "You've hit your usage limit. Try again at Oct 6th, 2026 6:00 PM.";
+    let data = json!({"message": words, "codexErrorInfo": "usageLimitExceeded"});
+    let limit = json!({"code": -32603, "message": "Internal error", "data": data});
+    // An agent doesn't inherit `TZ`, and in another zone the words name no time.
+    let mut entry = wants_v2();
+    if let Ok(zone) = std::env::var("TZ") {
+        entry["env"] = json!({"TZ": zone});
+    }
+    let s = boot(v2_steps(json!([{"idle_error": limit}])), entry, fast_run()).await;
+    let completed = run_turn(&s, "t1", json!({})).await;
+    assert_eq!(completed["reason"], words, "{completed}");
+    // Off Unix a time in words isn't read, and without one it is no limit.
+    let resets = &completed["failure"]["details"]["resets_at_ms"];
+    assert_eq!(resets.is_u64(), cfg!(unix), "{completed}");
+    let code = cfg!(unix).then_some("llm.usage_limit");
+    assert_eq!(completed["failure"]["code"].as_str(), code);
 }
 
 #[tokio::test]
@@ -1261,6 +1324,29 @@ async fn a_steer_mid_turn_reaches_the_agent_and_splits_the_reply_around_it() {
     assert_eq!(after["content"], json!([{"type": "text", "text": "after"}]));
     assert_eq!(after["stop_reason"], "end");
     assert_eq!(completed_reports(&s), 1);
+}
+
+// Prevents: a message sent alone again, after the one that corrected it.
+#[tokio::test]
+async fn a_retry_goes_on_after_a_steer_the_agent_took() {
+    let limit =
+        json!({"code": -32003, "message": "Limit.", "data": {"resetsAt": "2026-10-06T18:00:00Z"}});
+    let steps = json!([{"steer": {}, "idle_error": limit}, {"updates": [msg("Done")]}]);
+    let s = boot(v2_steps(steps), wants_v2(), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    // Refused until the agent has the turn's own message.
+    eventually("the steer is taken", || async {
+        steer(&s, "t1", says("rather this")).await["accepted"] == true
+    })
+    .await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "failed");
+
+    let again = json!({"message": null, "user_entry_id": "", "retry": true});
+    assert_eq!(run_turn(&s, "t2", again).await["status"], "completed");
+
+    let prompts = logged(&s, "session/prompt");
+    let go_on = json!([{"type": "text", "text": "continue"}]);
+    assert_eq!((prompts.len(), &prompts[2]["prompt"]), (3, &go_on));
 }
 
 #[tokio::test]

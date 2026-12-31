@@ -10,6 +10,10 @@
   No turn begins at one of them, so the tail starts at the question, and they
   don't use up `tail_turns`. A last turn too large to keep whole is still cut
   as before. Without the option nothing changes.
+- **A summary says what it took.** `context::compact` (`ok` and `overflow`) and the
+  `compaction` of `context::assemble` list the calls to the model in `calls`, each with
+  its provider, model and usage. Nobody could count them before. A call that was
+  given up, or that the provider reported nothing for, is listed without `usage`.
 - **A model keeps its limits while the router cannot name them.** When the
   router was away, or a provider had not declared its catalog again yet, a
   model's window was taken for 8,192 tokens: a healthy conversation was cut

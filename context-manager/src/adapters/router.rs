@@ -21,7 +21,9 @@ use crate::configuration::ConfigCell;
 use crate::ports::{
     ModelBudget, ModelResolver, SummarizeError, SummarizeRequest, Summarizer, TurnKnobs,
 };
-use crate::types::{AgentFunction, AgentMessage, ErrorDetails, Failure, FailureKind, Model};
+use crate::types::{
+    AgentFunction, AgentMessage, ErrorDetails, Failure, FailureKind, Model, ModelCall, Usage,
+};
 
 const MODELS_GET_TIMEOUT_MS: u64 = 5_000;
 /// A local tokenizer answers in milliseconds; a provider's metering API is a
@@ -231,9 +233,10 @@ impl Summarizer for RouterSummarizer {
         // both since the router's framing is provider-defined.
         let text_frames: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = text_frames.clone();
+        let binary: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let binary_sink = binary.clone();
         let read_task = tokio::spawn(async move {
             use futures_util::StreamExt;
-            let mut binary = Vec::new();
             let mut frames = input.frames();
             while let Some(frame) = frames.next().await {
                 match frame? {
@@ -241,10 +244,13 @@ impl Summarizer for RouterSummarizer {
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner())
                         .push(text),
-                    ChannelItem::Binary(bytes) => binary.extend_from_slice(&bytes),
+                    ChannelItem::Binary(bytes) => binary_sink
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .extend_from_slice(&bytes),
                 }
             }
-            Ok::<Vec<u8>, Error>(binary)
+            Ok::<(), Error>(())
         });
         let _reader_guard = AbortReaderOnDrop(read_task.abort_handle());
 
@@ -253,6 +259,7 @@ impl Summarizer for RouterSummarizer {
         // Read the outer budget from the live snapshot so a
         // summarizer_timeout_ms change takes effect without a restart.
         let timeout_ms = self.config.read().await.summarizer_timeout_ms;
+        let call = req.log.began(req.provider.as_deref(), &req.model);
         let call_result = self
             .iii
             .call(CallRequest {
@@ -266,15 +273,40 @@ impl Summarizer for RouterSummarizer {
         // The terminal event precedes the call response; give the
         // socket a short drain window, then stop reading either way.
         let abort = read_task.abort_handle();
-        let binary =
+        let read =
             match tokio::time::timeout(Duration::from_millis(READER_DRAIN_MS), read_task).await {
-                Ok(Ok(Ok(bytes))) => bytes,
-                _ => {
+                Ok(Ok(Ok(()))) => Read::Whole,
+                Ok(_) => Read::Failed,
+                Err(_) => {
                     abort.abort();
-                    Vec::new()
+                    Read::Cut
                 }
             };
 
+        let mut frames: Vec<String> = text_frames
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let came_as_text = frames.len();
+        {
+            let binary = binary.lock().unwrap_or_else(|poison| poison.into_inner());
+            frames.extend(String::from_utf8_lossy(&binary).lines().map(str::to_string));
+        }
+        let taken = was_taken(&frames, read);
+        if read != Read::Whole {
+            // Half a binary stream is no summary.
+            frames.truncate(came_as_text);
+        }
+        match &call_result {
+            Ok(response) => req.log.ended(call, calls_of(&req, response, taken)),
+            Err(error) if is_unroutable(error) => req.log.ended(call, Vec::new()),
+            Err(Error::Remote { code, .. }) if !taken && is_refusal(code) => {
+                req.log.ended(call, Vec::new());
+            }
+            // Timed out or cut off: it stays as it began, the router may still
+            // be at it.
+            Err(_) => {}
+        }
         let response = match call_result {
             Ok(v) => v,
             Err(e) => return Err(call_error(&e)),
@@ -282,12 +314,6 @@ impl Summarizer for RouterSummarizer {
         if response.get("ok").and_then(Value::as_bool) == Some(false) {
             return Err(router_error(response.get("error")));
         }
-
-        let mut frames: Vec<String> = text_frames
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
-        frames.extend(String::from_utf8_lossy(&binary).lines().map(str::to_string));
 
         let summary = extract_summary(&frames)?;
         if summary.is_empty() {
@@ -324,6 +350,85 @@ fn chat_payload(req: &SummarizeRequest, writer_ref: Value) -> Value {
         payload["provider_options"] = json!(options);
     }
     payload
+}
+
+/// What `router::chat`'s answer says was spent: the final attempt, and the
+/// ones the router retried before it, which it sums. Without a usage (some
+/// providers send an empty one) only a refusal cost nothing, and only when no
+/// provider had `taken` the request before.
+fn calls_of(req: &SummarizeRequest, response: &Value, taken: bool) -> Vec<ModelCall> {
+    let reported = |field: &str| {
+        serde_json::from_value::<Usage>(response[field].clone())
+            .ok()
+            .filter(|usage| *usage != Usage::default())
+    };
+    let name = |field: &str| response[field].as_str().filter(|name| !name.is_empty());
+    let call = |usage| ModelCall {
+        provider: name("provider")
+            .or(req.provider.as_deref())
+            .map(str::to_string),
+        model: name("model").unwrap_or(&req.model).to_string(),
+        usage,
+    };
+    let retried = reported("retried_usage").map(|usage| call(Some(usage)));
+    let last = reported("usage");
+    let code = response["error"]["code"].as_str().unwrap_or_default();
+    let refused = !taken && response["ok"] == false && is_refusal(code);
+    retried
+        .into_iter()
+        .chain((last.is_some() || !refused).then(|| call(last)))
+        .collect()
+}
+
+/// Router codes after which a provider may have taken the request, and nobody
+/// knows what it cost.
+const MAY_HAVE_SPENT: [&str; 4] = [
+    "router/stream_timeout",
+    "router/stream_idle_timeout",
+    "router/stream_incomplete",
+    "router/provider_transient",
+];
+
+/// The router or the provider turned the call down. `provider/invalid_request`
+/// is a provider's own, before it sends anything; the router passes it on.
+fn is_refusal(code: &str) -> bool {
+    code == "provider/invalid_request"
+        || code.starts_with("router/") && !MAY_HAVE_SPENT.contains(&code)
+}
+
+/// How reading a call's stream ended.
+#[derive(Clone, Copy, PartialEq)]
+enum Read {
+    Whole,
+    /// Not closed within [`READER_DRAIN_MS`] of the answer.
+    Cut,
+    Failed,
+}
+
+/// Something came before the end of the stream: output, or a ping, which the
+/// router sends before it tries again too. The harness's budget reads it the
+/// same way. A stream that broke, or began and was not read up to its last
+/// frame, may have held more, so it counts as taken; one on which nothing came
+/// was never begun.
+fn was_taken(frames: &[String], read: Read) -> bool {
+    let kinds: Vec<Option<String>> = frames
+        .iter()
+        .map(|frame| {
+            let event = serde_json::from_str::<Value>(frame).ok()?;
+            Some(event["type"].as_str()?.to_string())
+        })
+        .collect();
+    let is = |kind: &Option<String>, any: &[&str]| {
+        kind.as_deref().is_some_and(|kind| any.contains(&kind))
+    };
+    let ended = kinds.iter().any(|kind| is(kind, &["done", "error"]));
+    let before = |kind: &Option<String>| kind.is_some() && !is(kind, &["stop", "done", "error"]);
+    kinds.iter().any(before)
+        || match read {
+            Read::Whole => false,
+            Read::Cut => !ended && !frames.is_empty(),
+            Read::Failed => !ended,
+        }
 }
 
 /// A failed `router::chat` call (the bus refused or timed out) as a
@@ -602,7 +707,64 @@ mod tests {
             model: "claude-x".into(),
             provider: Some("claude-code".into()),
             provider_options,
+            log: Default::default(),
         }
+    }
+
+    #[test]
+    fn what_a_failed_or_silent_call_was_spent_on() {
+        let calls = |response: Value| calls_of(&summarize_request(None), &response, false);
+        let one = |provider: &str, usage| {
+            vec![ModelCall {
+                provider: Some(provider.into()),
+                model: "claude-x".into(),
+                usage,
+            }]
+        };
+        // Answered without a word on its usage: spent, not known.
+        assert_eq!(calls(json!({ "ok": true })), one("claude-code", None));
+        // Failed after it was paid for, on the provider the router chose.
+        let failed = json!({ "ok": false, "provider": "anthropic", "usage": { "input": 7 } });
+        let usage = Usage {
+            input: Some(7),
+            ..Default::default()
+        };
+        assert_eq!(calls(failed), one("anthropic", Some(usage)));
+        let failed =
+            |code: &str| calls(json!({ "ok": false, "usage": {}, "error": { "code": code } }));
+        // The provider took the request and went silent: not known, not free.
+        for code in MAY_HAVE_SPENT {
+            assert_eq!(failed(code), one("claude-code", None), "{code}");
+        }
+        let refusals = [
+            "router/provider_rate_limited",
+            "router/provider_rejected",
+            "router/context_overflow",
+            "provider/invalid_request",
+        ];
+        for code in refusals {
+            assert_eq!(failed(code), vec![], "{code}");
+            // After an attempt that broke off, or after output: not known.
+            let refused = json!({ "ok": false, "error": { "code": code } });
+            let after = calls_of(&summarize_request(None), &refused, true);
+            assert_eq!(after, one("claude-code", None), "{code}");
+        }
+        let taken = |frames: &[&str], read| {
+            let frames: Vec<String> = frames
+                .iter()
+                .map(|kind| json!({ "type": kind }).to_string())
+                .collect();
+            was_taken(&frames, read)
+        };
+        assert!(!taken(&["stop", "error"], Read::Whole));
+        assert!(taken(&["ping", "error"], Read::Whole));
+        // Not read to its end: more may have come.
+        assert!(taken(&["stop"], Read::Cut));
+        assert!(taken(&[], Read::Failed));
+        // The router's last frame is the end too, and a stream it never began
+        // stays open.
+        assert!(!taken(&["error"], Read::Cut));
+        assert!(!taken(&[], Read::Cut));
     }
 
     #[test]

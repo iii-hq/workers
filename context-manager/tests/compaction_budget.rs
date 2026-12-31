@@ -665,7 +665,8 @@ struct Slow;
 
 #[async_trait]
 impl Summarizer for Slow {
-    async fn summarize(&self, _: SummarizeRequest) -> Result<String, SummarizeError> {
+    async fn summarize(&self, req: SummarizeRequest) -> Result<String, SummarizeError> {
+        req.log.began(req.provider.as_deref(), &req.model);
         tokio::time::sleep(Duration::from_secs(30)).await;
         Ok(SUMMARY.into())
     }
@@ -715,6 +716,10 @@ async fn a_summary_past_its_time_budget_is_a_timeout() {
     let out = compact_with(&fixture.deps_with(Arc::new(Slow)), prose(4), json!({})).await;
     assert_eq!(out["status"], "overflow");
     assert_eq!(out["failure"]["kind"], "timeout", "{out}");
+    // The call it gave up is named, without a usage: paid for, not known.
+    let calls = out["calls"].as_array().unwrap();
+    assert_eq!(calls.len(), 1, "{out}");
+    assert!(calls[0].get("usage").is_none(), "{out}");
 }
 
 #[tokio::test]
