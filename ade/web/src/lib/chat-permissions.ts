@@ -95,23 +95,27 @@ const whereSkippingIsSet = (project: string | null): PermissionNote['opens'] =>
  * running chat at its next message, and nobody should count on being asked.
  * `decidedBy`: the project whose own setting counts instead of the general one.
  * `limited`: the chat was started to ask the person. Its worker runs it in the
- * mode that asks, and no setting makes it skip.
+ * mode that asks, and no setting makes it skip. While that isn't known (`null`),
+ * a setting that skips leaves both open.
  */
 export function claudeCodePermissions(
   mode: string | null,
   skips: boolean | null,
   decidedBy: string | null = null,
-  limited = false,
+  limited: boolean | null = false,
 ): PermissionNote {
   const opens = whereSkippingIsSet(decidedBy)
-  if (mode === SKIPS || (skips === true && !limited))
+  if (mode === SKIPS || (skips === true && limited === false))
     return {
       label: 'Skips prompts',
       description: `${NOT_III} ${SKIP_SUBTITLE}`,
       asksNothing: true,
       opens,
     }
-  const known = CLAUDE_MODES[mode ?? (limited ? 'default' : '')]
+  const open = skips === true && limited === null
+  const known = open
+    ? undefined
+    : CLAUDE_MODES[mode ?? (limited ? 'default' : '')]
   return {
     label: known?.label ?? 'Claude Code decides',
     description: `${NOT_III} ${known?.description ?? DECIDES}`,

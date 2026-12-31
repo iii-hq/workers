@@ -2107,6 +2107,7 @@ export function Composer({
                 !showTray ||
                 folderInHeadline
               }
+              hidden={!showTray || folderInHeadline}
               openRequest={
                 folderRequest?.part === 'folder' ? folderRequest.seq : undefined
               }
