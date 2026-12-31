@@ -1,6 +1,6 @@
 import { type CSSProperties, useMemo, useSyncExternalStore } from 'react'
 import { Button } from '@/components/shadcn/button'
-import { usePart } from '@/hooks/use-part-choices'
+import { usePart } from '@/hooks/use-part'
 import {
   followStyleEverywhere,
   partsOnTheirOwn,

@@ -23,6 +23,7 @@ import {
   MIN_MENU_OPACITY,
   MORE_CONTRAST_QUERY,
   PANEL_MS_STEP,
+  resetAppearance,
   useAppearance,
   writeAppearance,
 } from '@/lib/appearance-prefs'
@@ -58,15 +59,12 @@ function ResetButton({
   value,
 }: {
   label: string
-  field: keyof AppearancePrefs
+  field: Parameters<typeof resetAppearance>[0]
   value: AppearancePrefs[keyof AppearancePrefs]
 }) {
   if (value === DEFAULT_APPEARANCE[field]) return null
   return (
-    <IconButton
-      label={`Reset ${label}`}
-      onClick={() => writeAppearance({ [field]: DEFAULT_APPEARANCE[field] })}
-    >
+    <IconButton label={`Reset ${label}`} onClick={() => resetAppearance(field)}>
       <RotateCcw aria-hidden />
     </IconButton>
   )
@@ -186,7 +184,8 @@ function SliderRow({
   )
 }
 
-/** Contrast, chat width, panel speed and menus: this device's, like the theme. */
+/** Contrast, panel speed and menus follow the person; the chat's width is this
+ *  device's. */
 export function AppearanceRows() {
   const [{ chatPicture, chatWidth, contrast, panelMs, menuOpacity }] =
     useAppearance()

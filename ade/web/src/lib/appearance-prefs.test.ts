@@ -9,13 +9,15 @@ import {
   LESS_TRANSPARENCY_QUERY,
   MORE_CONTRAST_QUERY,
   readAppearance,
+  resetAppearance,
   startAppearance,
   writeAppearance,
 } from './appearance-prefs'
 
 const root = document.documentElement
-/** What a stored text is read as. */
+/** What a stored text is read as, by a browser that knows nothing newer. */
 function stored(raw: string) {
+  localStorage.clear()
   localStorage.setItem(APPEARANCE_KEY, raw)
   return readAppearance()
 }
@@ -64,18 +66,33 @@ describe('what is stored', () => {
     }
   })
 
-  it('keeps the panel speed between 0 and 400 ms', () => {
-    const speed = (panelMs: number) =>
-      stored(JSON.stringify({ panelMs })).panelMs
-    expect([speed(-5), speed(0), speed(9999)]).toEqual([0, 0, 400])
+  it('takes over what was chosen before it followed the person', () => {
+    const before = { contrast: 'softer', panelMs: 0, menuOpacity: 60 }
+    expect(stored(JSON.stringify(before))).toMatchObject(before)
+    // What it can't be counts as not chosen.
+    expect(
+      stored('{"contrast":"loud","panelMs":9999,"menuOpacity":"60"}'),
+    ).toEqual(DEFAULT_APPEARANCE)
   })
 
-  it('keeps menus between 40 and 100 % solid', () => {
-    const solid = (menuOpacity: unknown) =>
-      stored(JSON.stringify({ menuOpacity })).menuOpacity
-    expect([solid(0), solid(60), solid(101), solid('60')]).toEqual([
-      40, 60, 100, 100,
-    ])
+  it("resets to nothing chosen, not to today's default", () => {
+    writeAppearance({ panelMs: 100, chatWidth: 'full' })
+    const kept = () =>
+      JSON.parse(
+        localStorage.getItem('iii-setting:console-panel-animation') ?? '{}',
+      ).choice
+    expect(kept()).toBe(100)
+    resetAppearance('panelMs')
+    resetAppearance('chatWidth')
+    expect(kept()).toBeNull()
+    expect(readAppearance()).toEqual(DEFAULT_APPEARANCE)
+  })
+
+  it('is the same object until something in it changes', () => {
+    const now = readAppearance()
+    expect(readAppearance()).toBe(now)
+    writeAppearance({ contrast: 'more' })
+    expect(readAppearance()).not.toBe(now)
   })
 
   it('keeps a choice until the reload when storage is full', () => {

@@ -1,3 +1,5 @@
+import type { ChoiceValue } from '@/lib/kept-choice'
+import { isPersonalConfiguration } from '@/lib/personal/personal-setting'
 import {
   getConfiguration,
   getConfigurationSchema,
@@ -24,7 +26,10 @@ export function isPartConfiguration(entry: { id: string; metadata?: unknown }) {
 
 async function checkEntry(id: string) {
   const entry = await getConfigurationSchema(id)
-  if (entry.id !== id || !isPartConfiguration(entry))
+  if (
+    entry.id !== id ||
+    !(isPartConfiguration(entry) || isPersonalConfiguration(entry))
+  )
     throw new Error(`The entry ${id} belongs to another worker.`)
 }
 
@@ -38,14 +43,16 @@ export function readPartChoice(value: unknown): string | null {
     : null
 }
 
-export async function loadPartChoice(id: string): Promise<string | null> {
+/** What the engine has. Whoever asked checks it: a part and a personal setting
+ *  each know what they can be. */
+export async function loadChoice(id: string): Promise<unknown> {
   await checkEntry(id)
-  return readPartChoice(await getConfiguration(id))
+  return (await getConfiguration(id)) ?? null
 }
 
-export async function storePartChoice(
+export async function storeChoice(
   id: string,
-  value: string | null,
+  value: ChoiceValue | null,
 ): Promise<void> {
   await checkEntry(id)
   await setConfiguration({ id, value })

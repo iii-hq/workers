@@ -12,6 +12,7 @@ import * as ReactDOM from 'react-dom'
 import * as ReactDOMClient from 'react-dom/client'
 import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { EngineChoices } from '@/hooks/engine-choices'
 import { ConsoleDateTime } from '@/hooks/use-console-date-time'
 import {
   normalizeLegacyControlPlaneHash,
@@ -19,8 +20,7 @@ import {
   routeFromHash,
   standaloneRouteFromHash,
 } from '@/hooks/use-hash-route'
-import { PartChoices } from '@/hooks/use-part-choices'
-import { repaintTheme } from '@/hooks/use-theme'
+import { followThemePreference, repaintTheme } from '@/hooks/use-theme'
 import { startAppearance } from '@/lib/appearance-prefs'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { startChatPicture } from '@/lib/chat-picture/chat-picture'
@@ -28,6 +28,7 @@ import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
 import { getIiiClient } from '@/lib/iii-client'
 import { partKinds } from '@/lib/parts/kinds'
+import { settingsInUse } from '@/lib/personal/personal-setting'
 import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
 import { reloadOnStaleChunk } from '@/lib/reload-on-stale-chunk'
@@ -54,6 +55,7 @@ startAppearance(() => {
   repaintTheme()
   repaintStyle()
 })
+followThemePreference()
 subscribeThemes(repaintTheme)
 subscribeColors(() => {
   keepCopies()
@@ -169,7 +171,7 @@ createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <ConsoleDateTime />
-      <PartChoices kinds={partKinds} />
+      <EngineChoices choices={[...partKinds, ...settingsInUse()]} />
       <TooltipProvider>
         <Root injectableUiRuntime={injectableUiRuntime} />
         {DevAgentation ? (

@@ -1,26 +1,26 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect } from 'react'
 import { getIiiClient } from '@/lib/iii-client'
+import type { ChoiceValue, EngineChoice } from '@/lib/kept-choice'
 import { subscribeObserved } from '@/lib/observe-events'
-import { loadPartChoice, storePartChoice } from '@/lib/part-entries'
-import type { PartKind, PartOffer, PartView } from '@/lib/parts/part-kind'
-
-export function usePart<T extends PartOffer>(kind: PartKind<T>): PartView<T> {
-  return useSyncExternalStore(kind.subscribe, kind.view, kind.view)
-}
+import { loadChoice, storeChoice } from '@/lib/part-entries'
 
 /** Keeps the choices in step with the engine. Mounted once for the page. */
-export function PartChoices({ kinds }: { kinds: readonly PartKind[] }) {
-  return kinds.map((kind) => <PartChoice key={kind.entry} kind={kind} />)
+export function EngineChoices({
+  choices,
+}: {
+  choices: readonly EngineChoice[]
+}) {
+  return choices.map((choice) => <Follow key={choice.entry} choice={choice} />)
 }
 
-function PartChoice({ kind }: { kind: PartKind }) {
-  const { entry } = kind
+function Follow({ choice }: { choice: EngineChoice }) {
+  const { entry } = choice
   const qc = useQueryClient()
   // Without the entry (an older ADE worker) each browser keeps its own.
   const { data, dataUpdatedAt } = useQuery({
     queryKey: [entry],
-    queryFn: () => loadPartChoice(entry),
+    queryFn: () => loadChoice(entry),
     staleTime: 30_000,
     retry: 1,
     refetchOnWindowFocus: true,
@@ -28,14 +28,14 @@ function PartChoice({ kind }: { kind: PartKind }) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: every answer counts, the same one too.
   useEffect(() => {
     if (data === undefined) return
-    const save = async (value: string | null) => {
-      await storePartChoice(entry, value)
+    const save = async (value: ChoiceValue | null) => {
+      await storeChoice(entry, value)
       await qc.cancelQueries({ queryKey: [entry] })
       qc.setQueryData([entry], value)
     }
-    kind.storeWith(save)
-    kind.receive(data)
-  }, [kind, entry, data, dataUpdatedAt, qc])
+    choice.storeWith(save)
+    choice.receive(data)
+  }, [choice, entry, data, dataUpdatedAt, qc])
 
   useEffect(() => {
     let cancelled = false

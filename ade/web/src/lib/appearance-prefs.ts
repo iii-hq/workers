@@ -1,14 +1,16 @@
 import { createPrefStore } from '@iii-workers/editor-prefs'
+import { useSyncExternalStore } from 'react'
 import { changeColorsAtOnce } from './at-once'
+import { personalSetting } from './personal/personal-setting'
 import { type AddedTheme, isBuiltIn, parseTheme } from './theme/library'
 import { isThemeId } from './theme/themes'
 
 /**
- * How the console looks on this device, beside light and dark
- * (`use-theme.ts`): the width of the chat, the contrast, and how fast panels
- * open. One localStorage value, like the theme, because a phone, a dark room
- * and a wide screen each want something else, and more than one person can
- * use a console.
+ * How the console looks, beside light and dark (`use-theme.ts`). The contrast,
+ * the speed of panels and how solid menus are follow the person to every
+ * browser (`FOLLOWS`). The width of the chat and the picture behind it are this
+ * device's, one localStorage value: a phone and a wide screen each want
+ * something else.
  *
  * `applyAppearance` puts the choice on `<html>`; `index.css` does the rest. A
  * choice at its default leaves nothing there, so the untouched console is
@@ -83,7 +85,24 @@ const deviceWants = (query: string): boolean =>
   window.matchMedia?.(query).matches ?? false
 
 const CHAT_WIDTHS: readonly unknown[] = ['comfortable', 'wide', 'full']
-const CONTRASTS: readonly unknown[] = ['system', 'softer', 'standard', 'more']
+
+/** What `iii-appearance` had before these followed the person. */
+const before = (field: string) => (): unknown =>
+  JSON.parse(localStorage.getItem(APPEARANCE_KEY) ?? '{}')?.[field]
+/** The person's, the same in every browser. */
+const FOLLOWS = {
+  contrast: personalSetting<Contrast>('console-contrast', before('contrast')),
+  panelMs: personalSetting<number>(
+    'console-panel-animation',
+    before('panelMs'),
+  ),
+  menuOpacity: personalSetting<number>(
+    'console-menu-opacity',
+    before('menuOpacity'),
+  ),
+}
+type Follows = keyof typeof FOLLOWS
+const FIELDS = Object.keys(FOLLOWS) as Follows[]
 
 function parseNumber(value: unknown, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
@@ -104,33 +123,24 @@ function parseAgentLook(value: unknown): AgentLook | null {
   return { id, theme, ...(typeof engine === 'string' && { engine }) }
 }
 
-function parseMenuOpacity(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return DEFAULT_APPEARANCE.menuOpacity
-  }
-  return Math.min(
-    MAX_MENU_OPACITY,
-    Math.max(MIN_MENU_OPACITY, Math.round(value)),
-  )
+/** The device's own. */
+type Local = Omit<AppearancePrefs, Follows>
+function localOf({
+  contrast: _contrast,
+  panelMs: _panelMs,
+  menuOpacity: _menuOpacity,
+  ...device
+}: AppearancePrefs): Local {
+  return device
 }
-
-const store = createPrefStore<AppearancePrefs>({
+const local = createPrefStore<Local>({
   key: APPEARANCE_KEY,
   event: 'iii:appearance',
-  defaults: DEFAULT_APPEARANCE,
+  defaults: localOf(DEFAULT_APPEARANCE),
   parse: (value) => ({
     chatWidth: CHAT_WIDTHS.includes(value.chatWidth)
       ? (value.chatWidth as ChatWidth)
       : DEFAULT_APPEARANCE.chatWidth,
-    contrast: CONTRASTS.includes(value.contrast)
-      ? (value.contrast as Contrast)
-      : DEFAULT_APPEARANCE.contrast,
-    panelMs: parseNumber(
-      value.panelMs,
-      MAX_PANEL_MS,
-      DEFAULT_APPEARANCE.panelMs,
-    ),
-    menuOpacity: parseMenuOpacity(value.menuOpacity),
     agentLook: parseAgentLook(value.agentLook),
     agentChange:
       typeof value.agentChange === 'string' ? value.agentChange : null,
@@ -144,10 +154,60 @@ const store = createPrefStore<AppearancePrefs>({
   }),
 })
 
-export const readAppearance = store.read
-export const writeAppearance = store.write
-export const useAppearance = store.use
-export const subscribeAppearance = store.subscribe
+let last = DEFAULT_APPEARANCE
+/** The same object until something in it changes. */
+export function readAppearance(): AppearancePrefs {
+  const next: AppearancePrefs = {
+    ...local.read(),
+    contrast: FOLLOWS.contrast.read(),
+    panelMs: FOLLOWS.panelMs.read(),
+    menuOpacity: FOLLOWS.menuOpacity.read(),
+  }
+  const fields = Object.keys(next) as (keyof AppearancePrefs)[]
+  if (fields.some((field) => next[field] !== last[field])) last = next
+  return last
+}
+
+export function writeAppearance({
+  contrast,
+  panelMs,
+  menuOpacity,
+  ...device
+}: Partial<AppearancePrefs>): void {
+  if (Object.keys(device).length > 0) local.write(device)
+  if (contrast !== undefined) FOLLOWS.contrast.write(contrast)
+  if (panelMs !== undefined) FOLLOWS.panelMs.write(panelMs)
+  if (menuOpacity !== undefined) FOLLOWS.menuOpacity.write(menuOpacity)
+}
+
+/** Back to iii's own value, as if nothing had been chosen. */
+export function resetAppearance(field: 'chatWidth' | Follows): void {
+  if (field === 'chatWidth')
+    local.write({ chatWidth: DEFAULT_APPEARANCE.chatWidth })
+  else FOLLOWS[field].write(null)
+}
+
+export function subscribeAppearance(listener: () => void): () => void {
+  const offs = [
+    local.subscribe(listener),
+    ...FIELDS.map((field) => FOLLOWS[field].subscribe(listener)),
+  ]
+  return () => {
+    for (const off of offs) off()
+  }
+}
+
+export const useAppearance = (): [
+  AppearancePrefs,
+  (patch: Partial<AppearancePrefs>) => void,
+] => [
+  useSyncExternalStore(
+    subscribeAppearance,
+    readAppearance,
+    () => DEFAULT_APPEARANCE,
+  ),
+  writeAppearance,
+]
 
 /** The contrast to draw: what was chosen, or what the device asks for. Over a
  *  picture it is always more, so that more of the picture can show. */
@@ -230,7 +290,7 @@ export function startAppearance(repaint?: () => void): () => void {
   }
   apply()
   const wishes = WISHES.map((query) => window.matchMedia?.(query))
-  const unsubscribe = store.subscribe(apply)
+  const unsubscribe = subscribeAppearance(apply)
   for (const wish of wishes) wish?.addEventListener('change', apply)
   return () => {
     unsubscribe()

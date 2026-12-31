@@ -4,7 +4,7 @@ import { registerPageCommands } from '@/lib/page-commands'
 import { partCommands } from '@/lib/parts/part-commands'
 import { styleKind } from '@/lib/style/style-kind'
 import { OWN_STYLE } from '@/lib/style/styles'
-import { usePart } from './use-part-choices'
+import { usePart } from './use-part'
 
 /** The style to come back to from iii's own, on this visit. */
 let last: string | null = null

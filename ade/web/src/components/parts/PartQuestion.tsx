@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
-import { usePart } from '@/hooks/use-part-choices'
+import { usePart } from '@/hooks/use-part'
 import type { PartKind, PartOffer } from '@/lib/parts/part-kind'
 
 /** It may come up under the pointer: a press this early meant something else. */

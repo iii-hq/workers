@@ -1,6 +1,6 @@
 import { type ComponentType, createContext, type ReactNode, use } from 'react'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
-import { usePart } from '@/hooks/use-part-choices'
+import { usePart } from '@/hooks/use-part'
 import type { PartKind, PartOffer } from '@/lib/parts/part-kind'
 
 /** A look whose code is part of the page: there in the frame it is asked for. */

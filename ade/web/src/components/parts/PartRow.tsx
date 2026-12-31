@@ -5,7 +5,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/shadcn/select'
-import { usePart } from '@/hooks/use-part-choices'
+import { usePart } from '@/hooks/use-part'
 import { hasPartRow, type PartKind, standsIn } from '@/lib/parts/part-kind'
 import { SettingsRow } from '@/pages/Configuration/components/primitives'
 

@@ -1014,6 +1014,21 @@ async fn the_chosen_chat_list_outlives_a_restart_of_the_worker() {
     )
     .await
     .expect("take the theme back");
+
+    // A setting that follows the person takes what the page's list has.
+    for (id, right, wrong) in [
+        ("console-contrast", json!("more"), json!("loud")),
+        ("console-menu-opacity", json!(60), json!(39)),
+    ] {
+        let value = |value: Value| json!({ "id": id, "value": value });
+        for good in [right, Value::Null] {
+            configuration(client, "set", value(good.clone()))
+                .await
+                .unwrap_or_else(|error| panic!("{id}: {good} was refused: {error}"));
+        }
+        let answer = configuration(client, "set", value(wrong.clone())).await;
+        assert!(answer.is_err(), "{id}: {wrong} was stored");
+    }
 }
 
 /// iii decision 52 against the engine: the call the console makes for one

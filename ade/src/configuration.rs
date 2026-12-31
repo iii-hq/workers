@@ -317,6 +317,8 @@ mod date_time;
 pub use date_time::register_date_time;
 mod parts;
 pub use parts::register_parts;
+mod personal;
+pub use personal::register_personal;
 
 /// Initialize atomically when supported, otherwise use the warned legacy path.
 async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {

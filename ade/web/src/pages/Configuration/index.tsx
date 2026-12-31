@@ -44,7 +44,7 @@ import {
   replaceHash,
   useWorkersConfigurationRoute,
 } from '@/hooks/use-hash-route'
-import { usePart } from '@/hooks/use-part-choices'
+import { usePart } from '@/hooks/use-part'
 import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import type { ThemePreference } from '@/hooks/use-theme'
 import { getDefaultBackend } from '@/lib/backend'

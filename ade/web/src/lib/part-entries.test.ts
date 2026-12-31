@@ -3,10 +3,10 @@ import { isOperatorConfiguration } from '@/pages/Configuration/lib/configuration
 import * as api from '@/pages/Configuration/tabs/WorkersTab/api'
 import {
   isPartConfiguration,
-  loadPartChoice,
+  loadChoice,
   partEntries,
   readPartChoice,
-  storePartChoice,
+  storeChoice,
 } from './part-entries'
 
 const id = partEntries.chatList
@@ -30,13 +30,13 @@ it("leaves another worker's entry of the same name alone", async () => {
   const schema = vi.spyOn(api, 'getConfigurationSchema')
   const set = vi.spyOn(api, 'setConfiguration')
   schema.mockResolvedValue({ id, metadata: {} } as never)
-  await expect(loadPartChoice(id)).rejects.toThrow('another worker')
-  await expect(storePartChoice(id, 'ade:t3')).rejects.toThrow('another worker')
+  await expect(loadChoice(id)).rejects.toThrow('another worker')
+  await expect(storeChoice(id, 'ade:t3')).rejects.toThrow('another worker')
   expect(set).not.toHaveBeenCalled()
   schema.mockResolvedValue(ours as never)
   set.mockResolvedValue({} as never)
   vi.spyOn(api, 'getConfiguration').mockResolvedValue(null)
-  expect(await loadPartChoice(id)).toBeNull()
-  await storePartChoice(id, 'ade:t3')
+  expect(await loadChoice(id)).toBeNull()
+  await storeChoice(id, 'ade:t3')
   expect(set).toHaveBeenCalledWith({ id, value: 'ade:t3' })
 })

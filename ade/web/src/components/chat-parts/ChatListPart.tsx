@@ -11,7 +11,7 @@ import { PartQuestion } from '@/components/parts/PartQuestion'
 import { Button } from '@/components/shadcn/button'
 import type { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
-import { usePart } from '@/hooks/use-part-choices'
+import { usePart } from '@/hooks/use-part'
 import {
   chatLists,
   chooseChatList,

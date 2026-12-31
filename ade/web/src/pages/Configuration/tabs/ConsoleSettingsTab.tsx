@@ -317,7 +317,7 @@ export function ConsoleSettingsTab({
       <SettingsSection
         id={GENERAL_ANCHOR.appearance}
         title="Appearance"
-        description="The style, the themes and the date formats count in every browser. The rest is kept on this device."
+        description="These follow you to every browser, but for the chat width and the picture: those are this device’s."
       >
         <SettingsList>
           <StyleRow />

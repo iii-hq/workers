@@ -5,6 +5,7 @@ import {
   readAppearance,
 } from '@/lib/appearance-prefs'
 import { changeColorsAtOnce } from '@/lib/at-once'
+import { personalSetting } from '@/lib/personal/personal-setting'
 import { onScreen } from '@/lib/theme/chosen'
 import {
   paintTheme as paintPalette,
@@ -46,16 +47,17 @@ export function resolveTheme(preference: ThemePreference): Theme {
   return preference === 'system' ? systemTheme() : preference
 }
 
-/** The stored preference; nothing stored means "follow the system", which
- *  is also what index.html paints before the app loads. */
-export function readThemePreference(): ThemePreference {
-  try {
+/** The person's choice, the same in every browser. `KEY` has a copy of it:
+ *  what index.html paints before the app loads, and what this browser had
+ *  before the choice followed the person. */
+const preference = personalSetting<ThemePreference>(
+  'console-interface-theme',
+  () => {
     const stored = localStorage.getItem(KEY)
-    return stored === 'dark' || stored === 'light' ? stored : 'system'
-  } catch {
-    return 'system'
-  }
-}
+    return stored === 'system' ? null : stored
+  },
+)
+export const readThemePreference = preference.read
 
 /** What the last painting depended on. */
 let painted = ''
@@ -125,15 +127,26 @@ function paintTheme(theme: Theme): void {
   applyDocumentTheme(theme)
 }
 
-/** Store a preference and paint the theme it resolves to. */
-export function applyThemePreference(preference: ThemePreference): void {
+function paintPreference(): void {
+  const wanted = readThemePreference()
   try {
-    localStorage.setItem(KEY, preference)
+    localStorage.setItem(KEY, wanted)
   } catch {
     /* best-effort */
   }
-  const theme = resolveTheme(preference)
-  paintTheme(theme)
+  paintTheme(resolveTheme(wanted))
+}
+
+/** Store a preference and paint the theme it resolves to. */
+export function applyThemePreference(next: ThemePreference): void {
+  preference.write(next)
+  paintPreference()
+}
+
+/** Paint what is chosen, now and whenever another browser or tab chooses. */
+export function followThemePreference(): () => void {
+  paintPreference()
+  return preference.subscribe(paintPreference)
 }
 
 /**
@@ -175,22 +188,16 @@ export function useThemePreference(): [
   ThemePreference,
   (next: ThemePreference) => void,
 ] {
-  const [preference, setPreferenceState] = useState<ThemePreference>(() =>
-    readThemePreference(),
-  )
+  const wanted = preference.use()
 
   useEffect(() => {
-    if (preference !== 'system' || typeof window === 'undefined') return
+    if (wanted !== 'system' || typeof window === 'undefined') return
     const media = window.matchMedia?.(DARK_QUERY)
     if (!media) return
     const follow = () => paintTheme(systemTheme())
     media.addEventListener('change', follow)
     return () => media.removeEventListener('change', follow)
-  }, [preference])
+  }, [wanted])
 
-  const setPreference = useCallback((next: ThemePreference) => {
-    applyThemePreference(next)
-    setPreferenceState(next)
-  }, [])
-  return [preference, setPreference]
+  return [wanted, applyThemePreference]
 }

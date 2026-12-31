@@ -1,4 +1,9 @@
 import type { ComponentType } from 'react'
+import {
+  createKeptChoice,
+  type EngineChoice,
+  type Kept,
+} from '@/lib/kept-choice'
 import { readPartChoice } from '@/lib/part-entries'
 
 /** A look of one part of the console: from the console itself, or a worker. */
@@ -29,6 +34,9 @@ export interface PartView<T extends PartOffer> {
   asked: string
   /** Chosen elsewhere: drawn here once the person says so. */
   question?: T
+  /** The engine didn't take the last choice made here. It counts in this
+   *  browser, and goes up with the engine's next answer. */
+  notStored?: true
 }
 
 /** What was asked for isn't what is drawn: not agreed to here, or not there. */
@@ -41,9 +49,8 @@ export const hasPartRow = (view: PartView<PartOffer>): boolean =>
   standsIn(view) ||
   !view.offers.some((offer) => offer.key === view.wanted)
 
-export interface PartKind<T extends PartOffer = PartOffer> {
-  /** Its entry in `configuration`. */
-  readonly entry: string
+export interface PartKind<T extends PartOffer = PartOffer>
+  extends EngineChoice<string> {
   /** Drawn while the wanted one can't be. */
   readonly standIn: string
   view(): PartView<T>
@@ -57,55 +64,34 @@ export interface PartKind<T extends PartOffer = PartOffer> {
   /** What the chosen style wants here; `null` for nothing. */
   followStyle(key: string | null): void
   answer(yes: boolean): void
-  /** What the engine has. A choice made here that it hasn't got goes up. */
-  receive(value: unknown): void
-  /** Where a choice is stored besides this browser. */
-  storeWith(save: ((value: string | null) => Promise<void>) | undefined): void
 }
 
-/** What this browser keeps: a copy of the choice for the first paint, and
- *  which code of a worker's look the person agreed to here. */
-interface Kept {
-  choice: string | null
-  /** The engine has it. */
-  sent: boolean
-  /** The engine has answered here before. */
-  met: boolean
+/** What this browser keeps beside the choice: which code of a worker's look
+ *  the person agreed to here. */
+interface Agreed {
   /** The worker's look drawn here now: new code of it is no question. */
   inUse: string | null
   yes: Record<string, string>
   no: string[]
 }
+type KeptPart = Kept<string> & Agreed
 
-const NOTHING: Kept = {
-  choice: null,
-  sent: true,
-  met: false,
-  inUse: null,
-  yes: {},
-  no: [],
+const agreements: {
+  none: Agreed
+  read: (raw: Record<string, unknown>) => Agreed
+} = {
+  none: { inUse: null, yes: {}, no: [] },
+  read: ({ inUse, yes, no }) => ({
+    inUse: readPartChoice(inUse),
+    yes: Object.fromEntries(
+      Object.entries(yes ?? {}).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string',
+      ),
+    ),
+    no: Array.isArray(no) ? no.filter((key) => readPartChoice(key)) : [],
+  }),
 }
 const isOwn = (key: string) => key.startsWith('ade:')
-
-function readKept(raw: string | null): Kept {
-  try {
-    const { choice, sent, met, inUse, yes, no } = JSON.parse(raw ?? '{}')
-    return {
-      choice: readPartChoice(choice),
-      sent: sent !== false,
-      met: met === true,
-      inUse: readPartChoice(inUse),
-      yes: Object.fromEntries(
-        Object.entries(yes ?? {}).filter(
-          (entry): entry is [string, string] => typeof entry[1] === 'string',
-        ),
-      ),
-      no: Array.isArray(no) ? no.filter((key) => readPartChoice(key)) : [],
-    }
-  } catch {
-    return NOTHING
-  }
-}
 
 /**
  * One kind of part: who offers a look, which one is chosen, and which one may
@@ -134,39 +120,19 @@ export function createPartKind<T extends PartOffer>({
   /** Before a choice of the person's counts, wherever it was made. */
   onChoose?: (key: string, before: string) => void
 }): PartKind<T> {
-  const storageKey = `iii-part:${entry}`
-  const listeners = new Set<() => void>()
   /** Every registration, the newest last: it wins for its name, and the one
    *  before it is back when a reload that brought it fails. */
   let registrations: readonly { token: object; part: T }[] = []
-  /** Kept for this visit alone, where the browser stores nothing. */
-  let unsaved: Kept | undefined
-  let save: ((value: string | null) => Promise<void>) | undefined
-  let saving = false
-  /** Chosen on this visit and not stored yet: no older word replaces it. */
-  let chosenNow = false
   let fromStyle: string | null = null
   let current: PartView<T>
-
-  const kept = (): Kept => {
-    if (unsaved) return unsaved
-    try {
-      const raw = localStorage.getItem(storageKey)
-      const older = raw === null ? (keptBefore?.() ?? null) : null
-      if (older !== null) return { ...NOTHING, choice: older, sent: false }
-      return readKept(raw)
-    } catch {
-      return NOTHING
-    }
-  }
-  const keep = (next: Kept) => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(next))
-      unsaved = undefined
-    } catch {
-      unsaved = next
-    }
-  }
+  const store = createKeptChoice<string, Agreed>({
+    entry,
+    storageKey: `iii-part:${entry}`,
+    read: readPartChoice,
+    more: agreements,
+    keptBefore,
+    changed: (told) => settle(told),
+  })
 
   /** Works out what is drawn. The one place that decides it. Told of another
    *  tab's word it only reads: two tabs with different code of one look would
@@ -175,11 +141,11 @@ export function createPartKind<T extends PartOffer>({
     const offers = [
       ...new Map(registrations.map(({ part }) => [part.key, part])).values(),
     ]
-    const before = kept()
+    const before = store.kept()
     const wanted = before.choice ?? fromStyle ?? standard
     // In use only as long as it is the one wanted. Coming back to it later
     // looks at its code again.
-    let now: Kept = {
+    let now: KeptPart = {
       ...before,
       inUse: before.inUse === wanted ? wanted : null,
     }
@@ -191,6 +157,7 @@ export function createPartKind<T extends PartOffer>({
       wanted,
       asked: wanted,
     }
+    if (store.isNotStored()) view.notStored = true
     if (plain || isOwn(wanted)) {
       if (!part) view = { ...view, wanted: standIn }
     } else {
@@ -211,13 +178,13 @@ export function createPartKind<T extends PartOffer>({
       }
     }
     if (writes && (now.inUse !== before.inUse || now.yes !== before.yes))
-      keep(now)
+      store.keep(now)
     current = view
-    for (const listener of [...listeners]) listener()
+    store.tell()
   }
 
   /** The person said so here: to the code as it is now. */
-  const agree = (now: Kept, key: string): Kept => ({
+  const agree = (now: KeptPart, key: string): KeptPart => ({
     ...now,
     inUse: key,
     no: now.no.filter((other) => other !== key),
@@ -230,54 +197,12 @@ export function createPartKind<T extends PartOffer>({
         },
   })
 
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== storageKey && event.key !== null) return
-    // Another tab could write: what it kept counts.
-    unsaved = undefined
-    settle({ writes: false })
-  }
-
-  /** One at a time, so the engine ends up with the choice made last. */
-  const store = () => {
-    const { choice, sent } = kept()
-    if (!save || saving || sent) return
-    saving = true
-    save(choice)
-      .then(
-        () => {
-          const now = kept()
-          if (now.choice !== choice) return
-          chosenNow = false
-          keep({ ...now, sent: true })
-        },
-        // It counts here, and goes up with the engine's next answer.
-        (error) => console.error(`[console] ${entry} wasn't stored`, error),
-      )
-      .finally(() => {
-        saving = false
-        // Another one was chosen meanwhile, here or in another tab, whose save
-        // may have come first: it goes up after this one.
-        const now = kept()
-        if (now.choice === choice || (now.choice === null && now.sent)) return
-        keep({ ...now, sent: false })
-        store()
-      })
-  }
-
   settle()
   return {
     entry,
     standIn,
     view: () => current,
-    subscribe(listener) {
-      if (listeners.size === 0) window.addEventListener('storage', onStorage)
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-        if (listeners.size === 0)
-          window.removeEventListener('storage', onStorage)
-      }
-    },
+    subscribe: store.subscribe,
     offer(part) {
       const token = {}
       registrations = [...registrations, { token, part }]
@@ -296,15 +221,11 @@ export function createPartKind<T extends PartOffer>({
     },
     choose(key) {
       if (key !== null) onChoose?.(key, current.wanted)
-      const now = kept()
-      chosenNow = true
-      keep({
+      const now = store.kept()
+      store.choose({
         ...(key === null ? now : agree(now, key)),
         choice: key,
-        sent: false,
       })
-      settle()
-      store()
     },
     followStyle(key) {
       if (key === fromStyle) return
@@ -315,29 +236,11 @@ export function createPartKind<T extends PartOffer>({
       const key = current.question?.key
       if (!key) return
       if (yes) onChoose?.(key, current.wanted)
-      const now = kept()
-      keep(yes ? agree(now, key) : { ...now, no: [...now.no, key] })
+      const now = store.kept()
+      store.keep(yes ? agree(now, key) : { ...now, no: [...now.no, key] })
       settle()
     },
-    receive(value) {
-      if (saving) return
-      const now = kept()
-      const choice = readPartChoice(value)
-      // Chosen here while the engine was away: that is the newer one. A browser
-      // that meets the engine for the first time follows what is there, unless
-      // the person chose on this very visit.
-      const newer = now.met || chosenNow || choice === null
-      if (!now.sent && choice !== now.choice && newer) {
-        if (!now.met) keep({ ...now, met: true })
-        return store()
-      }
-      if (choice === now.choice && now.sent && now.met) return
-      chosenNow = false
-      keep({ ...now, choice, sent: true, met: true })
-      settle()
-    },
-    storeWith(next) {
-      save = next
-    },
+    receive: store.receive,
+    storeWith: store.storeWith,
   }
 }
