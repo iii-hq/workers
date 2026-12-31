@@ -11,9 +11,11 @@ export const MOST_THINGS = 5
 
 interface Added {
   ask: Asking | null
+  /** What the question was made of, and what was left in the field then. */
+  from?: { text: string; left: string } | null
   things: readonly Thing[]
 }
-const NOTHING: Added = { ask: null, things: [] }
+const NOTHING: Added = { ask: null, from: null, things: [] }
 
 const [all, setAll] = createSignal<ReadonlyMap<string, Added>>(new Map())
 /** What stands in this field. It stays there when the person goes elsewhere, as their words do. */
@@ -64,7 +66,10 @@ export function takeAdded(key: string): Added & { back: () => void } {
   change(key, NOTHING)
   return {
     ...now,
-    back: () => change(key, { ask: addedIn(key).ask ?? now.ask, things: [...now.things, ...addedIn(key).things] }),
+    back: () => {
+      const since = addedIn(key)
+      change(key, { ...(since.ask ? {} : now), things: [...now.things, ...since.things] })
+    },
   }
 }
 

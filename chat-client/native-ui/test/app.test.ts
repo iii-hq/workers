@@ -204,7 +204,9 @@ describe('a conversation', () => {
     await host.type('message', '  olá, time  ')
     await host.press('send')
     await host.tick(20)
-    expect(did('message::send')).toEqual([{ conversation: 'general', thread: null, text: 'olá, time' }])
+    expect(did('message::send')).toEqual([
+      { conversation: 'general', thread: null, text: 'olá, time', id: expect.any(String) },
+    ])
     expect(host.prop('message', 'value')).toBe('')
   })
 
@@ -265,7 +267,9 @@ describe('a conversation', () => {
     await host.type('reply', 'in the thread')
     await host.press('send-reply')
     await host.tick(20)
-    expect(did('message::send')).toEqual([{ conversation: 'general', thread: 'b', text: 'in the thread' }])
+    expect(did('message::send')).toEqual([
+      { conversation: 'general', thread: 'b', text: 'in the thread', id: expect.any(String) },
+    ])
     await say({
       type: 'messages',
       conversation: 'general',
@@ -836,8 +840,8 @@ describe('what a message carries', () => {
     await host.press('send-reply')
     await host.tick(20)
     expect(did('message::send')).toEqual([
-      { conversation: 'general', thread: 'b', text: 'for all', also: true },
-      { conversation: 'general', thread: 'b', text: 'for us' },
+      { conversation: 'general', thread: 'b', text: 'for all', also: true, id: expect.any(String) },
+      { conversation: 'general', thread: 'b', text: 'for us', id: expect.any(String) },
     ])
   })
 })

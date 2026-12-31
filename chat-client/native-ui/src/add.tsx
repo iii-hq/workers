@@ -28,7 +28,7 @@ import { hasHeads, Loading } from './parts'
 import { namesOf } from './question'
 import { size, workerOf } from './rows'
 import { status } from './state'
-import { addThing, change, kinds } from './things'
+import { addedIn, addThing, change, kinds } from './things'
 
 /** A folder that was gone into. */
 type Inside = Pick<ThingItem, 'id' | 'title'>
@@ -150,7 +150,7 @@ export function Adding(props: { field: string; conversation: Conversation; onDon
   const [text, setText] = createSignal('')
   const [kind, setKind] = createSignal<ThingKind | null>(null)
   const make = () => {
-    change(props.field, { ask: asked(text().trim(), namesOf(props.conversation.people)) })
+    change(props.field, { ask: asked(text().trim(), namesOf(props.conversation.people)), from: null })
     props.onDone()
   }
   const files = () => {
@@ -193,24 +193,27 @@ export function Adding(props: { field: string; conversation: Conversation; onDon
   return (
     <Show when={!kind()} fallback={<Finding of={kind() as ThingKind} onBack={() => setKind(null)} onChoose={take} />}>
       <Column gap={4}>
-        <Card selected padding={[7, 7, 7, 12]}>
-          <Row gap={10} align="center">
-            <Icon name="wand-sparkles" size={14} />
-            <TextField
-              testTag="make-text"
-              weight={1}
-              role="body"
-              placeholder="Thursday, Friday or Monday?"
-              imeAction="done"
-              value={text()}
-              onChange={setText}
-              onSubmit={make}
-            />
-            <Button testTag="make" small kind="primary" onPress={make}>
-              Make it
-            </Button>
-          </Row>
-        </Card>
+        {/* A message has one: a second would take the place of the first. */}
+        <Show when={!addedIn(props.field).ask}>
+          <Card selected padding={[7, 7, 7, 12]}>
+            <Row gap={10} align="center">
+              <Icon name="wand-sparkles" size={14} />
+              <TextField
+                testTag="make-text"
+                weight={1}
+                role="body"
+                placeholder="Thursday, Friday or Monday?"
+                imeAction="done"
+                value={text()}
+                onChange={setText}
+                onSubmit={make}
+              />
+              <Button testTag="make" small kind="primary" onPress={make}>
+                Make it
+              </Button>
+            </Row>
+          </Card>
+        </Show>
         <Show when={canAttach()}>
           <ListRow
             testTag="add-files"

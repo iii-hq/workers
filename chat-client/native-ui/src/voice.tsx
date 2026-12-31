@@ -25,17 +25,28 @@ import { clock } from './rows'
 /** In place of the words and the buttons while the person speaks. `send`: what sends a message elsewhere. */
 export const Speaking = (props: { of: Recorder; send: JSX.Element }) => {
   const r = props.of
+  const waits = () => (r.words() ? null : r.asks())
+  const line = () => {
+    const now = waits()
+    return now ? `To write the words down, the sound goes to ${now.name}.` : r.words() || (r.why() ?? '')
+  }
   return (
     <Column gap={10} padding={[6, 0, 0, 0]}>
       <Waveform testTag="waves" source="mic" height={40} padding={[0, 6]} a11yLabel="Recording" />
-      <Text
-        testTag="said"
-        visible={r.words() !== '' || !!r.why()}
-        role={r.words() ? 'body' : 'small'}
-        tone={r.words() ? 'default' : 'muted'}
-        padding={[0, 6]}
-        text={r.words() || (r.why() ?? '')}
-      />
+      <Row visible={line() !== ''} gap={10} align="center" padding={[0, 6]}>
+        <Text
+          testTag="said"
+          weight={1}
+          role={r.words() ? 'body' : 'small'}
+          tone={r.words() ? 'default' : 'muted'}
+          text={line()}
+        />
+        <Show when={waits()}>
+          <Button testTag="let-it" small onPress={() => void r.agree()}>
+            Let it
+          </Button>
+        </Show>
+      </Row>
       <Text testTag="note" visible={!!r.note()} role="small" tone="warning" padding={[0, 6]} text={r.note() ?? ''} />
       <Row gap={8} align="center">
         <IconButton testTag="throw-away" icon="trash-2" label="Throw it away" size={40} onPress={r.drop} />
@@ -45,7 +56,7 @@ export const Speaking = (props: { of: Recorder; send: JSX.Element }) => {
         {/* Without somebody who writes the words down there is nothing to choose. */}
         <Segmented
           testTag="as"
-          visible={r.why() === null}
+          visible={r.why() === null && !r.asks()}
           compact
           options={['Voice', 'Words']}
           selected={r.as() === 'voice' ? 0 : 1}

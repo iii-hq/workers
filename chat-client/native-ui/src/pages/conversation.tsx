@@ -25,7 +25,7 @@ import { act, call } from '../api'
 import { useBookmarks } from '../bookmarks'
 import { tellOut } from '../conversation-actions'
 import { useConversationMenu } from '../conversation-menu'
-import { takeLeft } from '../half-done'
+import { type Field, useField } from '../half-done'
 import { showPerson } from '../names'
 import { dot } from '../own'
 import {
@@ -140,14 +140,6 @@ const ToLatest = (props: { talk: Talk; side: number }) => (
   </Show>
 )
 
-/** What a conversation and a thread keep of the field below them, and what stands in it. */
-function useField(key: string) {
-  const left = takeLeft(key)
-  const [editing, setEditing] = createSignal<Message | null>(left?.message ?? null)
-  const [stands, setStands] = createSignal('')
-  return { resumed: left?.text, editing, setEditing, stands, setStands }
-}
-
 /** Under the messages: the way to the last one, and the field or why there is none. */
 const Foot = (props: {
   talk: Talk
@@ -155,33 +147,34 @@ const Foot = (props: {
   thread: string | null
   side: number
   column: number
-  field: ReturnType<typeof useField>
-  onBack: () => void
+  field: Field
   onReady: (send: () => void) => void
-}) => (
-  <>
-    <ToLatest talk={props.talk} side={props.side} />
-    <Show when={props.conversation} keyed={false}>
-      {(now) => (
-        <Show when={canWrite(now())} fallback={<Closed conversation={now()} side={props.side} />}>
-          <Composer
-            conversation={now()}
-            thread={props.thread}
-            side={fieldSide(props.side)}
-            column={props.column}
-            editing={props.field.editing()}
-            resumed={props.field.resumed}
-            onEdited={() => props.field.setEditing(null)}
-            onBack={props.onBack}
-            onUnder={props.field.setStands}
-            onSent={props.talk.wrote}
-            onReady={props.onReady}
-          />
-        </Show>
-      )}
-    </Show>
-  </>
-)
+}) => {
+  createEffect(() => {
+    // Nobody is heard where nothing can be sent.
+    if (props.conversation && !canWrite(props.conversation)) props.field.recorder.drop()
+  })
+  return (
+    <>
+      <ToLatest talk={props.talk} side={props.side} />
+      <Show when={props.conversation} keyed={false}>
+        {(now) => (
+          <Show when={canWrite(now())} fallback={<Closed conversation={now()} side={props.side} />}>
+            <Composer
+              conversation={now()}
+              thread={props.thread}
+              side={fieldSide(props.side)}
+              column={props.column}
+              of={props.field}
+              onSent={props.talk.wrote}
+              onReady={props.onReady}
+            />
+          </Show>
+        )}
+      </Show>
+    </>
+  )
+}
 
 /** The message that this conversation is opened at, taken once. */
 function takeShown(id: string): string | null {
@@ -214,7 +207,11 @@ export function ConversationView(props: {
     const message = props.at ? null : takeShown(props.id)
     if (message) void talk.show(message)
   })
-  const field = useField(props.id)
+  const again = () => {
+    if (props.onAgain) props.onAgain()
+    else setOpen(props.id)
+  }
+  const field = useField(props.id, props.id, again, () => false)
   /** What sends what is written: here, and in the field that was written in last. */
   let own = () => {}
   let sends = () => {}
@@ -225,7 +222,7 @@ export function ConversationView(props: {
   createEffect(() => {
     const now = thread()
     if (!now || hasRoom()) return
-    // The window got narrower: it goes on over the conversation.
+    // The window got narrower: it goes on over the conversation, with what stands in its field.
     close()
     void iii.nav.push('thread', { conversation: props.id, ...now })
   })
@@ -239,10 +236,6 @@ export function ConversationView(props: {
     }
     return now
   }, undefined)
-  const again = () => {
-    if (props.onAgain) props.onAgain()
-    else setOpen(props.id)
-  }
   const writable = () => {
     const now = c()
     return !!now && canWrite(now)
@@ -340,7 +333,7 @@ export function ConversationView(props: {
             conversation={c()}
             writable={writable()}
             under={field.stands()}
-            onEdit={field.setEditing}
+            onEdit={field.edit}
             onThread={
               props.beside && hasRoom()
                 ? (message, at) => {
@@ -361,7 +354,6 @@ export function ConversationView(props: {
       side={side()}
       column={columnWidth(!!props.beside, !!thread())}
       field={field}
-      onBack={again}
       onReady={(send) => {
         own = sends = send
       }}
@@ -455,10 +447,10 @@ function namesIn(messages: readonly Message[]): string {
 }
 
 /** A thread, on a page of its own or in the column beside its conversation. */
-function useThread(id: string, root: string, at: string | undefined) {
+function useThread(id: string, root: string, at: string | undefined, moves = () => false) {
   const c = createMemo(() => conversation(id))
   const talk = useTalk(id, root, 0, at ?? null)
-  const field = useField(root)
+  const field = useField(root, id, () => void iii.nav.push('thread', { conversation: id, message: root }), moves)
   const writable = () => {
     const now = c()
     return !!now && canWrite(now)
@@ -480,7 +472,7 @@ function useThread(id: string, root: string, at: string | undefined) {
           conversation={c()}
           writable={writable()}
           under={field.stands()}
-          onEdit={field.setEditing}
+          onEdit={field.edit}
         />
       )}
     </Show>
@@ -493,7 +485,6 @@ function useThread(id: string, root: string, at: string | undefined) {
       side={p.side}
       column={p.column}
       field={field}
-      onBack={() => void iii.nav.push('thread', { conversation: id, message: root })}
       onReady={p.onReady}
     />
   )
@@ -507,7 +498,13 @@ function Beside(props: {
   onClose: () => void
   onReady: (send: () => void) => void
 }) {
-  const { subtitle, Said, Below } = useThread(props.conversation, props.message, props.at)
+  const { subtitle, Said, Below } = useThread(
+    props.conversation,
+    props.message,
+    props.at,
+    // Without room beside the conversation a page over it is on its way.
+    () => !hasRoom(),
+  )
   return (
     <Column testTag="beside" width={THREAD} gap={0}>
       <Head testTag="thread-title" title="Replies" subtitle={subtitle()} sides={[20, 8]}>

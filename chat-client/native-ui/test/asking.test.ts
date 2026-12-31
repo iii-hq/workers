@@ -137,7 +137,7 @@ describe('a question in the field', () => {
     await tap(host, 'send')
     expect([options(host), field(host)]).toEqual([ASKED.options, '@Bia Souza @Caio Lima'])
     await tap(host, 'ask-out')
-    expect([has(host, 'ask'), field(host)]).toEqual([false, '@Bia Souza @Caio Lima'])
+    expect([has(host, 'ask'), field(host)]).toEqual([false, SAID])
   })
 
   test('is there again after the app was closed, and nowhere on the device once it went, nor in another team', async () => {
@@ -157,6 +157,49 @@ describe('a question in the field', () => {
     expect([has(host, 'ask'), host.storage.has('added')]).toEqual([false, false])
     const other = await again({ added: { ...(kept.added as object), team: 'team:other' } })
     expect([has(other, 'ask'), other.storage.has('added')]).toEqual([false, false])
+  })
+
+  test('gives the words back that it was made of, unless others were written since', async () => {
+    const first = await general()
+    await type(first.host, 'message', SAID)
+    await tap(first.host, 'make-it')
+    await first.host.tick(3_000)
+    // Also in an app that was closed meanwhile.
+    const { host } = await open(first.w, {}, {}, Object.fromEntries(first.host.storage))
+    await host.itemPress('conversations', 'general')
+    await host.tick(20)
+    await tap(host, 'ask-out')
+    expect([has(host, 'ask'), field(host)]).toEqual([false, SAID])
+    await tap(host, 'make-it')
+    await type(host, 'message', 'Look at this')
+    await tap(host, 'ask-out')
+    expect(field(host)).toBe('Look at this')
+  })
+
+  test('that is not whole when the files are there holds the message, and is said', async () => {
+    let there = (_: unknown) => {}
+    const file = () =>
+      new Promise((done) => {
+        there = done
+      })
+    const { host, did } = await general(shop(), {
+      'thing::search': () => ({ items: [item('shop.png', 'shop.png')], more: false }),
+      'thing::file': file,
+    })
+    await type(host, 'message', SAID)
+    await tap(host, 'make-it')
+    await tap(host, 'attach')
+    await tap(host, 'kind-file')
+    await tap(host, 'item-shop.png')
+    await tap(host, 'send')
+    await type(host, 'option-text-0', '')
+    there({ id: 'f1', name: 'shop.png', mime: 'image/png', size: 12 })
+    await host.tick(50)
+    expect([did('message::send'), has(host, 'ask-needs')]).toEqual([[], true])
+    await type(host, 'option-text-0', 'Thu 15:00')
+    expect(host.prop('send', 'enabled')).toBe(true)
+    await tap(host, 'send')
+    expect(did('message::send')).toMatchObject([{ files: ['f1'], ask: ASKED }])
   })
 
   test('can not wait: only words can', async () => {
@@ -200,6 +243,10 @@ describe('"Add to the message"', () => {
     await type(host, 'make-text', 'red, blue or green')
     await tap(host, 'make')
     expect([host.prop('add', 'open'), options(host)]).toEqual([false, ['Red', 'Blue', 'Green']])
+    // A message has one: a second would take the place of the first.
+    await tap(host, 'attach')
+    expect([has(host, 'make'), has(host, 'make-text'), has(host, 'add-files')]).toEqual([false, false, true])
+    await host.emit('add', 'dismiss')
     await tap(host, 'ask-out')
     await tap(host, 'attach')
     await type(host, 'make-text', 'Do we ship today?')
@@ -270,6 +317,50 @@ describe('"Add to the message"', () => {
       'e',
     ])
     expect(has(host, 'carried-0')).toBe(false)
+  })
+
+  test('one taken out before it came goes from the worker when it is there', async () => {
+    let there = (_: unknown) => {}
+    const { host, did } = await general(shop(), {
+      'thing::search': () => ({ items: [item('shop.png', 'shop.png')], more: false }),
+      'thing::file': () =>
+        new Promise((done) => {
+          there = done
+        }),
+      'file::drop': () => ({ ok: true }),
+    })
+    await tap(host, 'attach')
+    await tap(host, 'kind-file')
+    await tap(host, 'item-shop.png')
+    await tap(host, 'take-out--1')
+    expect([has(host, 'how'), did('file::drop')]).toEqual([false, []])
+    there({ id: 'f1', name: 'shop.png', mime: 'image/png', size: 12 })
+    await host.tick(20)
+    expect([has(host, 'how'), did('file::drop')]).toEqual([false, [{ id: 'f1' }]])
+  })
+
+  test('none is dropped in silence when one more was added while the message was on its way back', async () => {
+    let fail = (_: unknown) => {}
+    const { host } = await general(shop(), {
+      'thing::search': () => ({ items: ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => item(id, id)), more: false }),
+      'thing::get': (p) => card(p.id),
+      'message::send': () =>
+        new Promise((_, no) => {
+          fail = no
+        }),
+    })
+    const add = async (id: string) => {
+      await tap(host, 'attach')
+      await tap(host, 'kind-ticket')
+      await tap(host, `item-${id}`)
+    }
+    for (const id of ['a', 'b', 'c', 'd', 'e']) await add(id)
+    await tap(host, 'send')
+    await add('f')
+    fail(new Error('OFFLINE: The team can not be reached.'))
+    await host.tick(20)
+    // The worker says that they are too many; which one goes, the person says.
+    expect([has(host, 'carried-4'), has(host, 'carried-5')]).toEqual([true, true])
   })
 
   test('goes into what holds others, and back', async () => {

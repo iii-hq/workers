@@ -2,9 +2,10 @@
  * The person speaks: the app records and sends the sound to the worker by itself, and nothing of it comes here. What is
  * known of it is how long it goes, and the words when the worker has somebody who writes them down.
  */
-import { batch, createSignal, type IiiError, iii, type MicRecording, onCleanup } from '@iii-dev/native-ui'
+import { batch, createSignal, type IiiError, iii, type MicRecording } from '@iii-dev/native-ui'
 import type { Recording, Spoken } from './api'
-import { call, hear, say } from './api'
+import { act, call, hear, say } from './api'
+import { newId } from './uuid'
 
 const MOST = 5 * 60
 /** Somebody listens to the end of it, and may write it anew. */
@@ -25,14 +26,28 @@ const OVER: Record<string, string> = {
   failed: 'Your machine could not be reached: the last of it is missing.',
 }
 
-export type As = 'voice' | 'words'
+/** So much of a second is in what the worker names and in what the app heard at most, when nothing is missing. */
+const SLACK = 1.25
+const NOBODY = 'Nobody writes down what is said.'
 
-export function useRecorder(conversation: string) {
+export type As = 'voice' | 'words'
+/** Who would write the words down, is not on this machine, and waits for a yes. */
+interface Asks {
+  service: string
+  name: string
+}
+interface Begun extends Recording {
+  ask: Asks | null
+}
+
+/** Whoever makes one drops it when its field is left. */
+export function createRecorder(conversation: string) {
   const [on, setOn] = createSignal(false)
   const [seconds, setSeconds] = createSignal(0)
   const [words, setWords] = createSignal('')
   /** Why nobody writes the words down. Null: somebody does, or it is not known yet. */
   const [why, setWhy] = createSignal<string | null>(null)
+  const [asks, setAsks] = createSignal<Asks | null>(null)
   const [as, setAs] = createSignal<As>('voice')
   const [note, setNote] = createSignal<string | null>(null)
   const [isOver, setOver] = createSignal(false)
@@ -43,10 +58,15 @@ export function useRecorder(conversation: string) {
   /** Another one for each recording: what an older one still says is not about this. */
   let turn = 0
   let ticks: ReturnType<typeof setInterval> | undefined
+  let isStarting = false
+  /** The message it becomes: sent again, because the answer was lost, it is the same one. */
+  let message = ''
+  let deaf = () => {}
 
   const close = () => {
     turn += 1
     clearInterval(ticks)
+    deaf()
     mic = null
     id = null
     setOn(false)
@@ -62,23 +82,35 @@ export function useRecorder(conversation: string) {
 
   /** In the press itself: the app starts no recording without one. */
   const begin = async () => {
-    if (on()) return
+    // A second tap while the app asks the person is one too many, and no other recording.
+    if (on() || isStarting) return
     turn += 1
     const mine = turn
+    isStarting = true
     try {
-      const now = await iii.mic.start({ seconds: MOST })
+      const now = await iii.mic.start({ seconds: MOST }).finally(() => {
+        isStarting = false
+      })
       if (mine !== turn) {
         void now.stop().catch(() => {})
         return
       }
       mic = now
       heard = 0
+      message = newId()
+      deaf = hear((event) => {
+        // The engine may bring them in another order.
+        if (event.type !== 'voice' || event.id !== id || event.seq <= heard) return
+        heard = event.seq
+        setWords(event.words)
+      })
       const from = Date.now()
       batch(() => {
         setOn(true)
         setSeconds(0)
         setWords('')
         setWhy(null)
+        setAsks(null)
         setNote(null)
         setOver(false)
         setAs('voice')
@@ -94,13 +126,15 @@ export function useRecorder(conversation: string) {
         })
       })
       // The app keeps what is said until it knows where it goes.
-      const begun = await call<Recording>('voice::begin', { conversation, words: true })
+      const begun = await call<Begun>('voice::begin', { conversation, words: true })
       if (mine !== turn) {
         void call('voice::end', { id: begun.id, as: 'drop' }).catch(() => {})
         return
       }
       id = begun.id
-      if (!begun.words) setWhy(begun.why || 'Nobody writes down what is said.')
+      if (!begun.words) setAs('voice')
+      if (begun.ask) setAsks(begun.ask)
+      else if (!begun.words) setWhy(begun.why || NOBODY)
       await now.sendTo({
         fn: 'chat-client::voice::audio',
         args: { id: begun.id, seq: '$seq', pcm16: '$pcm', last: '$last' },
@@ -112,16 +146,38 @@ export function useRecorder(conversation: string) {
     }
   }
 
-  /** Ends it as a voice message or as words. Null: it did not work, and it can be asked for again. */
+  /** The person's yes: the words come, also of what was said before. */
+  const agree = () =>
+    act(async () => {
+      const mine = turn
+      const now = await call<Omit<Recording, 'id'>>('voice::agree', { id, service: asks()?.service })
+      if (mine !== turn) return
+      setAsks(null)
+      if (!now.words) setWhy(now.why || NOBODY)
+    }, 'agree')
+
+  /**
+   * Ends it as a voice message or as words. Null: it did not work, or the end of it is missing, and it can be asked for
+   * again.
+   */
   const end = async (): Promise<{ voice?: Spoken; text?: string } | null> => {
     if (!id || busy()) return null
     const mine = turn
+    /** It stood there that some is missing, and the person sends it all the same. */
+    const knows = note() === OVER.failed
     setBusy(true)
     setNote(null)
     try {
       await mic?.stop()
+      const over = await mic?.done
+      if (mine !== turn) return null
+      if (!knows && over?.reason === 'failed') throw new Error(OVER.failed)
       const ended = await call<{ voice?: Spoken; text?: string }>('voice::end', { id, as: as() }, LAST_WORDS_MS)
-      return mine === turn ? ended : null
+      if (mine !== turn) return null
+      if (!ended.voice && !ended.text)
+        throw new Error('No words were heard. Send it as a voice message, or say it again.')
+      if (!knows && ended.voice && (over?.seconds ?? 0) - ended.voice.seconds > SLACK) throw new Error(OVER.failed)
+      return ended
     } catch (error) {
       if (mine === turn) setNote(say(error))
       return null
@@ -130,16 +186,28 @@ export function useRecorder(conversation: string) {
     }
   }
 
-  const deaf = hear((event) => {
-    // The engine may bring them in another order.
-    if (event.type !== 'voice' || event.id !== id || event.seq <= heard) return
-    heard = event.seq
-    setWords(event.words)
-  })
-  onCleanup(() => {
-    deaf()
-    drop()
-  })
-  return { on, seconds, words, why, as, setAs, note, setNote, isOver, busy, setBusy, begin, end, drop, close }
+  return {
+    ...{
+      on,
+      seconds,
+      words,
+      why,
+      asks,
+      as,
+      setAs,
+      note,
+      setNote,
+      isOver,
+      busy,
+      setBusy,
+      begin,
+      agree,
+      end,
+      drop,
+      close,
+    },
+    isBegun: () => on() || isStarting,
+    message: () => message,
+  }
 }
-export type Recorder = ReturnType<typeof useRecorder>
+export type Recorder = ReturnType<typeof createRecorder>

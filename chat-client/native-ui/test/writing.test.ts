@@ -226,7 +226,7 @@ describe('a command', () => {
     const w = world()
     w.ran.say = 'This conversation is muted.'
     const { host, did } = await said(w, '/mute')
-    expect(did('command::run')).toEqual([{ conversation: 'general', text: '/mute', ...clock }])
+    expect(did('command::run')).toEqual([{ conversation: 'general', text: '/mute', ...clock, id: expect.any(String) }])
     expect(did('message::send')).toEqual([])
     expect(field(host)).toBe('')
     expect(host.prop('over', 'text')).toBe('This conversation is muted.')

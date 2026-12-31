@@ -1,6 +1,7 @@
+import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, test } from 'vitest'
 import type { Held, ThingKind } from '../../ui/src/api'
-import { message, open, type World, world } from './fake'
+import { message, open, person, talk, type World, world } from './fake'
 
 type Host = Awaited<ReturnType<typeof open>>['host']
 
@@ -248,6 +249,50 @@ describe('what an agent wrote', () => {
       [],
       0,
     ])
+  })
+
+  test('is in the field also when the answer to the rest was lost, and once', async () => {
+    const w = able()
+    w.held = [held('h1', 'We look into it.')]
+    let answer = (_: unknown) => {}
+    const { host, did, say } = await into(
+      w,
+      'general',
+      {},
+      {
+        'held::drop': () =>
+          new Promise((_, no) => {
+            answer = no
+          }),
+      },
+    )
+    await tap(host, 'held-change')
+    await tap(host, 'held-change')
+    expect([field(host), did('held::drop').length]).toEqual(['We look into it.', 1])
+    // The worker did it, and its answer did not come.
+    w.held = []
+    answer(new HostError('timeout', "The engine didn't answer in time"))
+    await say(told)
+    expect([field(host), host.findAll('held').length]).toEqual(['We look into it.', 0])
+  })
+
+  test('is sent to many people only after the same question as what they write themselves', async () => {
+    const w = able()
+    const many = Array.from({ length: 12 }, (_, i) => ({ name: `p${i}`, display_name: `Person ${i}` }))
+    w.people = many.map((p) => person(p))
+    w.conversations = [talk('general', 'open', 'general', { people: many })]
+    w.held = [held('h1', '@channel we ship today')]
+    const says = [false, true]
+    const asked: string[] = []
+    const confirm = (q: { title: string }) => {
+      asked.push(q.title)
+      return says.shift() ?? false
+    }
+    const { host, did } = await into(w, 'general', { confirm }, calls(w))
+    await tap(host, 'held-send')
+    expect([asked.length, did('held::send'), host.findAll('held').length]).toEqual([1, [], 1])
+    await tap(host, 'held-send')
+    expect([asked.length, did('held::send'), host.findAll('held').length]).toEqual([2, [{ id: 'h1' }], 0])
   })
 
   test('for a thread stands in the thread, and not in the conversation', async () => {

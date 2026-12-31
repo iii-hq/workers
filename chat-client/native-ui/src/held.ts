@@ -29,9 +29,10 @@ export function useHeld(conversation: string, thread: string | null, onSent: (me
         without(one)
         if (message) onSent(message.id)
       }, `held ${one.id}`),
-    /** True: it is gone from here. */
-    drop: (one: Held) =>
+    /** `before`: what is done first, for the answer may be lost. True: it is gone from here. */
+    drop: (one: Held, before = () => {}) =>
       act(async () => {
+        before()
         await call('held::drop', { id: one.id })
         without(one)
       }, `held ${one.id}`),
