@@ -5,6 +5,8 @@
 [data-iii-ui="chat-client"] .tc-mention:focus-visible,
 [data-iii-ui="chat-client"] .tc-picture:focus-visible,
 [data-iii-ui="chat-client"] .tc-link:focus-visible,
+[data-iii-ui="chat-client"] .tc-mark:focus-visible,
+[data-iii-ui="chat-client"] .tc-section__fold:focus-visible,
 [data-iii-ui="chat-client"] .tc-choice:focus-visible,
 [data-iii-ui="chat-client"] .tc-emoji__one:focus-visible,
 [data-iii-ui="chat-client"] .tc-bar__title:focus-visible,

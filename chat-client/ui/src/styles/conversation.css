@@ -185,8 +185,39 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* What does not fit on the line goes under it, out of sight. */
+[data-iii-ui="chat-client"] .tc-marks__row {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: 0 2px;
+  min-width: 0;
+  height: 28px;
+  overflow: hidden;
+}
+[data-iii-ui="chat-client"] .tc-marks__one {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-marks__one[data-hidden] {
+  visibility: hidden;
+}
+/* Where the menu of a bookmark opens: under it. */
+[data-iii-ui="chat-client"] .tc-marks__from {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}
+[data-iii-ui="chat-client"] .tc-marks__more {
+  flex: none;
+}
 [data-iii-ui="chat-client"] .tc-mark:hover,
-[data-iii-ui="chat-client"] .tc-mark[data-open] {
+[data-iii-ui="chat-client"] .tc-mark[data-open],
+[data-iii-ui="chat-client"] .tc-mark[aria-expanded="true"] {
   background: var(--color-surface-hover);
   color: var(--color-ink);
 }

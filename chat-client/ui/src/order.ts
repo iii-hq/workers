@@ -1,4 +1,4 @@
-import type { ChatEvent, Conversation, Message } from './api'
+import type { ChatEvent, Message } from './api'
 
 /** Oldest first; what waits to be sent is last, in the order it was written. */
 const compare = (a: Message, b: Message) => (a.seq && b.seq ? a.seq - b.seq : a.seq ? -1 : b.seq ? 1 : a.at - b.at)
@@ -60,16 +60,3 @@ export function follows(before: Message | undefined, m: Message): boolean {
 }
 
 export const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString()
-
-/** The conversations as the list shows them. */
-export function listed(all: readonly Conversation[], selected: string | null) {
-  const channels = all.filter((c) => c.kind !== 'direct')
-  return {
-    channels: channels.filter((c) => c.member && !c.archived),
-    others: channels.filter((c) => !c.member && !c.archived),
-    archived: channels.filter((c) => c.archived),
-    directs: all
-      .filter((c) => c.kind === 'direct' && (c.last || c.id === selected || c.unread > 0))
-      .sort((a, b) => b.at - a.at),
-  }
-}

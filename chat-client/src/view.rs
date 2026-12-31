@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::core::Core;
 use crate::events::ChatEvent;
-use crate::personal::{DRAFT, LEVEL, Level, SAVED, SECTION, STAR, Saved, Section};
+use crate::personal::{DRAFT, LEVEL, Level, PREFS, Prefs, SAVED, SECTION, STAR, Saved, Section};
 use crate::sections::in_order;
 use crate::session::{file_name, newer_here};
 use crate::store::{Item, Message, Outgoing, Talk};
@@ -828,6 +828,14 @@ pub fn sections(core: &Core) -> Res<Vec<SectionView>> {
         order: sections[id].order,
     };
     Ok(in_order(&sections).into_iter().map(view).collect())
+}
+
+/// Of what this person is told where they chose nothing else.
+pub fn usual_level(core: &Core) -> Res<Level> {
+    let prefs: Option<Prefs> = core.store.personal_as(PREFS)?;
+    Ok(prefs
+        .and_then(|prefs| prefs.level)
+        .unwrap_or(Level::Mentions))
 }
 
 pub fn machines(core: &Core) -> Res<(Vec<MachineView>, Vec<AskView>)> {

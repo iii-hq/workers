@@ -17,8 +17,9 @@ import { type Conversation as ConversationInfo, inside, lockedWords, onlyLooks }
 import { Conversation } from './conversation'
 import { NewChannel, NewDirect } from './dialogs'
 import { forgetDrafts } from './drafts'
+import { listOptions } from './list-options'
+import { listed, rowsOf } from './lists'
 import { type ChatModel, useChat } from './model'
-import { listed } from './order'
 import { beside } from './panels'
 import { say } from './say'
 import { type Screen, ScreenContext, type Side, WIDE } from './screen'
@@ -213,13 +214,16 @@ export function ChatPage({
   }, [narrow])
   const step = useCallback(
     (by: 1 | -1) => {
-      const { channels, directs } = listed(conversations, currentId ?? null)
-      const all = [...channels, ...directs]
+      // As the list shows them now, in its order.
+      const options = listOptions()
+      const here = currentId ?? null
+      const parts = listed(conversations, model.state.sections, options, here)
+      const all = parts.flatMap((part) => rowsOf(part, options.folded, here))
       const at = all.findIndex((c) => c.id === currentId)
       const next = all[(at + by + all.length) % all.length]
       if (next && next.id !== currentId) openConversation(next.id)
     },
-    [conversations, currentId, openConversation],
+    [conversations, currentId, model, openConversation],
   )
 
   useEffect(
@@ -275,6 +279,7 @@ export function ChatPage({
         openPerson,
         openDirect,
         show: setSide,
+        create: openDialog,
         act,
       },
     [
@@ -292,6 +297,7 @@ export function ChatPage({
       openPerson,
       openDirect,
       setSide,
+      openDialog,
       act,
     ],
   )
@@ -420,11 +426,10 @@ export function ChatPage({
             <PageBody side={panelSide}>
               {showList ? (
                 <Sidebar
-                  onNewChannel={() => openDialog('channel')}
-                  onNewDirect={() => openDialog('direct')}
                   onSearch={search}
+                  open={side?.is ?? null}
                   searching={searching}
-                  selected={narrow ? null : (currentId ?? null)}
+                  selected={showTalk ? (currentId ?? null) : null}
                   side={panelSide}
                 />
               ) : null}

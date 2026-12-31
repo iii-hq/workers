@@ -1,14 +1,26 @@
-import { Button, EmptyState, IconButton, Skeleton, StatusPanel, useConfirm } from '@iii-dev/console-ui'
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuTrigger,
+  EmptyState,
+  IconButton,
+  Skeleton,
+  StatusPanel,
+  useConfirm,
+} from '@iii-dev/console-ui'
 import {
   Archive,
   ArrowDown,
   ArrowLeft,
   BadgeCheck,
+  Ellipsis,
   Hash,
   Laptop,
   Lock,
   MessageCircle,
+  Pin,
   ShieldAlert,
+  Star,
   Upload,
   Users,
   VolumeX,
@@ -27,8 +39,12 @@ import {
 } from 'react'
 import type { Conversation as ConversationInfo } from './api'
 import { Avatar, namesOf, Tile, useWhen } from './bits'
+import { BookmarksBar } from './bookmarks'
 import { Composer, type ComposerHandle, editMessage } from './composer'
+import { star } from './conversation-actions'
+import { ConversationMenu, useConversationMenu } from './conversation-menu'
 import { setDraft, useDraft } from './drafts'
+import { StarLine } from './icons'
 import { MessageRow } from './message'
 import type { MessageActions } from './message-actions'
 import { useChat } from './model'
@@ -191,7 +207,9 @@ export function Conversation({
   /** On a narrow screen: back to the list. */
   onBack?: () => void
 }) {
-  const { model, me, people, status, show, act, openPerson } = useScreen()
+  const screen = useScreen()
+  const { model, me, people, status, show, act, openPerson, narrow } = screen
+  const menu = useConversationMenu({ open: true })
   const when = useWhen()
   const talk = useChat(
     model,
@@ -402,6 +420,7 @@ export function Conversation({
   return (
     <section aria-label={c.kind === 'direct' ? c.title : `#${c.title}`} className="tc-talk" {...drop.handlers}>
       {dialog}
+      {menu.dialogs}
       <header className="tc-bar">
         {onBack ? (
           <IconButton label="Back to conversations" onClick={onBack} size="md">
@@ -428,18 +447,49 @@ export function Conversation({
           {c.muted ? <VolumeX aria-label="Muted" size={16} /> : null}
           {c.topic ? <span className="tc-bar__topic">{c.topic}</span> : null}
         </button>
+        {narrow || !c.member || screen.outside ? null : (
+          <IconButton
+            aria-pressed={c.starred}
+            className="tc-star"
+            label={c.starred ? 'Remove star' : 'Star'}
+            onClick={() => void star({ conversation: c, screen })}
+            size="sm"
+          >
+            {c.starred ? <Star size={16} /> : <StarLine size={16} />}
+          </IconButton>
+        )}
         {c.kind === 'direct' && c.people.length <= 2 ? null : (
           <button
             aria-label={`${c.people.length} ${c.people.length === 1 ? 'person' : 'people'}`}
             className="tc-bar__people"
-            onClick={() => show({ is: 'details' })}
+            onClick={() => show({ is: 'details', tab: 'people' })}
             title={namesOf(c.people, 12)}
             type="button"
           >
             <Users size={16} /> {c.people.length}
           </button>
         )}
+        {narrow || c.pins === 0 ? null : (
+          <button
+            aria-label={`${c.pins} pinned`}
+            className="tc-bar__people"
+            onClick={() => show({ is: 'details', tab: 'pins' })}
+            title="Pinned messages"
+            type="button"
+          >
+            <Pin size={16} /> {c.pins}
+          </button>
+        )}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <IconButton label="More about this conversation" size={narrow ? 'md' : 'sm'}>
+              <Ellipsis size={16} />
+            </IconButton>
+          </DropdownMenuTrigger>
+          <ConversationMenu align="end" on={menu.on(c)} />
+        </DropdownMenu>
       </header>
+      <BookmarksBar conversation={c} />
       <div className="tc-list" onScroll={onScroll} ref={list} role="log" {...rows.handlers}>
         <div className="tc-list__inner" ref={inner}>
           {body}

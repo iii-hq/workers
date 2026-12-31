@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use iii_chat_client::browse::{ChannelView, channels};
 use iii_chat_client::now_ms;
-use iii_chat_client::personal::{SECTION, Section};
+use iii_chat_client::personal::{Level, PREFS, SECTION, Section};
 use iii_chat_client::sections::{Change, MAX_SECTIONS};
 use iii_chat_client::view::{self, ConversationView};
 use iii_chat_protocol::conversation::Op;
@@ -416,4 +416,15 @@ async fn who_made_a_channel_is_told() {
     let shown = seen(&bia, &design);
     assert_eq!(shown.created_by.name, "ana");
     assert!(shown.created_at > 0 && !shown.member);
+}
+
+#[tokio::test]
+async fn the_list_says_what_a_conversation_without_a_level_does() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let usual = || view::usual_level(&ana.session.core()).unwrap();
+    assert_eq!(usual(), Level::Mentions);
+    let all = serde_json::json!({ "level": "all" });
+    ana.session.personal().set(PREFS, Some(all)).unwrap();
+    assert_eq!(usual(), Level::All);
 }

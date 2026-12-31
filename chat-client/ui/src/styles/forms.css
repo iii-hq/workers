@@ -303,3 +303,20 @@
 [data-iii-ui="chat-client"] .tc-panel__faint[data-wrong] {
   color: var(--color-alert-strong);
 }
+/* A name that somebody chose does not make a menu wider than a phone. */
+[data-iii-ui="chat-client"] .tc-menu__name {
+  overflow: hidden;
+  max-width: 220px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-title {
+  position: relative;
+  display: block;
+}
+[data-iii-ui="chat-client"] .tc-title__busy {
+  position: absolute;
+  top: calc(50% - 8px);
+  right: 10px;
+  color: var(--color-ink-faint);
+}

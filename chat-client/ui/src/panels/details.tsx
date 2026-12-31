@@ -1,124 +1,212 @@
-import { Button, IconButton, Input, useConfirm } from '@iii-dev/console-ui'
+import { Button, IconButton, Input, Select, SettingsField, SettingsList, Switch, useConfirm } from '@iii-dev/console-ui'
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { PenLine, UserPlus, X } from '@iii-workers/icons'
 import { type FormEvent, useState } from 'react'
 import type { Conversation } from '../api'
-import { ActButton, SwitchRow } from '../bits'
-import { conversationMenu, type OnConversation } from '../conversation-actions'
+import { ActButton } from '../bits'
+import { BookmarksGroup } from '../bookmarks'
+import { conversationButtons } from '../conversation-actions'
+import { levels, mute, setLevel, useConversationMenu } from '../conversation-menu'
 import { AddPeople, channelName, isName } from '../dialogs'
 import { Field } from '../form'
 import { Group } from '../invites'
-import { useScreen } from '../screen'
-import { Panel } from './panel'
+import { useChat } from '../model'
+import { type DetailsTab, type Screen, useScreen } from '../screen'
+import { Files } from './files'
+import { Panel, PanelTabs } from './panel'
 import { GONE, PersonRow } from './people'
+import { Pins } from './pins'
 
-export function Details({ conversation: c, onClose }: { conversation: Conversation; onClose: () => void }) {
-  const screen = useScreen()
-  const { model, people, me, act, openPerson, status, outside } = screen
-  const { confirm, dialog } = useConfirm()
-  const [adding, setAdding] = useState(false)
-  const [editing, setEditing] = useState(false)
+/** What a conversation is, who is in it, and what everyone here finds again. */
+export function Details({
+  conversation: c,
+  tab: wanted,
+  onClose,
+}: {
+  conversation: Conversation
+  tab?: DetailsTab
+  onClose: () => void
+}) {
+  const { show, status } = useScreen()
   const channel = c.kind !== 'direct'
-  const can = c.member && !c.archived && status.online && !outside
-  const change = (payload: Record<string, unknown>) =>
-    act(() => model.call('conversation::update', { conversation: c.id, ...payload }))
-  const on: OnConversation = { conversation: c, screen, confirm, left: onClose }
-  const actions = conversationMenu(on).flat()
+  const tabs: { id: DetailsTab; label: string; count?: number }[] = [
+    { id: 'about', label: 'About' },
+    ...(channel || c.people.length > 2 ? [{ id: 'people' as const, label: 'People' }] : []),
+    ...(status.can.pins || c.pins > 0 ? [{ id: 'pins' as const, label: 'Pins', count: c.pins }] : []),
+    { id: 'files', label: 'Files' },
+  ]
+  const tab = tabs.find((t) => t.id === wanted)?.id ?? 'about'
   return (
-    <Panel onClose={onClose} title={channel ? `#${c.title}` : c.title}>
-      {dialog}
-      {channel ? (
-        editing ? (
-          <EditChannel conversation={c} onDone={() => setEditing(false)} onSave={change} />
-        ) : (
-          <Group
-            action={
-              can && !c.main ? (
-                <Button onClick={() => setEditing(true)} size="sm" variant="secondary">
-                  <PenLine size={16} /> Edit
-                </Button>
-              ) : null
-            }
-            title="About"
-          >
-            <p className="tc-panel__text">{c.topic || 'Nobody has said what this channel is for yet.'}</p>
-            <p className="tc-panel__faint">
-              {c.kind === 'private'
-                ? 'Private: only the people below can see it, and it is encrypted on your machines.'
-                : 'Open: everyone on the team can find, read and join it, and whoever runs the team’s server could read it, too.'}
-            </p>
-          </Group>
-        )
+    <Panel
+      onClose={onClose}
+      tabs={<PanelTabs onChange={(next) => show({ is: 'details', tab: next })} tabs={tabs} value={tab} />}
+      title={channel ? `#${c.title}` : c.title}
+    >
+      {tab === 'people' ? (
+        <People conversation={c} />
+      ) : tab === 'pins' ? (
+        <Pins conversation={c} />
+      ) : tab === 'files' ? (
+        <Files conversation={c} />
       ) : (
+        <About conversation={c} onClose={onClose} />
+      )}
+    </Panel>
+  )
+}
+
+/** Whether what a conversation is can be changed from here. */
+const canChange = ({ status, outside }: Screen, c: Conversation) => c.member && !c.archived && status.online && !outside
+
+function About({ conversation: c, onClose }: { conversation: Conversation; onClose: () => void }) {
+  const screen = useScreen()
+  const { model, act, outside } = screen
+  const [editing, setEditing] = useState(false)
+  const { on, dialogs } = useConversationMenu({ left: onClose })
+  const usual = useChat(model, (s) => s.level)
+  const format = useDateTimeFormat()
+  const made = formatDateTime(c.created_at, { date: { dateStyle: 'long' }, time: false }, format)
+  const buttons = conversationButtons(on(c))
+  return (
+    <>
+      {dialogs}
+      {c.kind === 'direct' ? (
         <Group title="About">
           <p className="tc-panel__faint">
             Encrypted on your machines. The server keeps what it cannot read, and knows who writes to whom and when.
           </p>
         </Group>
+      ) : editing ? (
+        <EditChannel
+          conversation={c}
+          onDone={() => setEditing(false)}
+          onSave={(payload) => act(() => model.call('conversation::update', { conversation: c.id, ...payload }))}
+        />
+      ) : (
+        <Group
+          action={
+            canChange(screen, c) && !c.main ? (
+              <Button onClick={() => setEditing(true)} size="sm" variant="secondary">
+                <PenLine size={16} /> Edit
+              </Button>
+            ) : null
+          }
+          title="Topic"
+        >
+          <p className="tc-panel__text">{c.topic || 'Nobody has said what this channel is for yet.'}</p>
+          <p className="tc-panel__faint">
+            {c.main ? null : `Created by ${c.created_by.display_name} on ${made}. `}
+            {c.kind === 'private'
+              ? 'Private: only the people in it can see it, and it is encrypted on your machines.'
+              : 'Open: everyone on the team can find, read and join it, and whoever runs the team’s server could read it, too.'}
+          </p>
+        </Group>
       )}
       {c.member && !outside ? (
-        <SwitchRow
-          checked={c.muted}
-          description="No notices and no count, unless somebody names you."
-          label="Mute"
-          onChange={(muted) => void act(() => model.call('conversation::mute', { conversation: c.id, muted }))}
-        />
+        <Group title="Notifications">
+          <SettingsList className="tc-switch">
+            <SettingsField
+              controlSize="fit"
+              label="Notify me about"
+              layout="inline"
+              renderControl={(control) => (
+                <Select
+                  {...control}
+                  className="tc-level"
+                  onChange={(level) => void setLevel(screen, c, level)}
+                  options={levels(usual)}
+                  value={c.level ?? 'default'}
+                />
+              )}
+            />
+            <SettingsField
+              controlSize="fit"
+              description="No notices and no count, unless somebody names you."
+              label="Mute"
+              layout="inline"
+              renderControl={(control) => (
+                <Switch {...control} checked={c.muted} onChange={(e) => void mute(screen, c, e.target.checked)} />
+              )}
+            />
+          </SettingsList>
+        </Group>
       ) : null}
-      <Group
-        action={
-          channel && can ? (
-            <Button onClick={() => setAdding(true)} size="sm" variant="secondary">
-              <UserPlus size={16} /> Add
-            </Button>
-          ) : null
-        }
-        title={`${c.people.length} ${c.people.length === 1 ? 'person' : 'people'}`}
-      >
-        <ul className="tc-people">
-          {c.people.map((ref) => {
-            const p = people.find((x) => x.name === ref.name)
-            return (
-              <li key={ref.name}>
-                <PersonRow onOpen={() => openPerson(ref.name)} person={p ?? { ...GONE, ...ref }} />
-                {channel && can && !c.main && ref.name !== me?.name ? (
-                  <IconButton
-                    label={`Remove ${ref.display_name} from this channel`}
-                    onClick={async () => {
-                      const yes = await confirm({
-                        title: `Remove ${ref.display_name} from #${c.title}?`,
-                        description:
-                          c.kind === 'private'
-                            ? 'They keep what they already read, and cannot read what is said from now on.'
-                            : 'They can still read it, and join again.',
-                        confirmLabel: 'Remove',
-                        tone: 'danger',
-                      })
-                      if (yes)
-                        await act(() => model.call('conversation::remove', { conversation: c.id, person: ref.name }))
-                    }}
-                    size="sm"
-                  >
-                    <X size={16} />
-                  </IconButton>
-                ) : null}
-              </li>
-            )
-          })}
-        </ul>
-      </Group>
-      {actions.length > 0 ? (
+      <BookmarksGroup conversation={c} />
+      {buttons.length > 0 ? (
         <div className="tc-panel__actions">
-          {actions.map((a) => {
-            const Icon = a.icon(on)
+          {buttons.map((a) => {
+            const Icon = a.icon(on(c))
             return (
-              <ActButton disabled={a.waits?.(on)} key={a.id} onAct={() => a.run(on)} size="sm" variant="secondary">
-                <Icon size={16} /> {a.label(on)}
+              <ActButton
+                disabled={a.waits?.(on(c))}
+                key={a.id}
+                onAct={() => a.run?.(on(c))}
+                size="sm"
+                variant="secondary"
+              >
+                <Icon size={16} /> {a.button?.(on(c))}
               </ActButton>
             )
           })}
         </div>
       ) : null}
+    </>
+  )
+}
+
+function People({ conversation: c }: { conversation: Conversation }) {
+  const screen = useScreen()
+  const { model, people, me, act, openPerson } = screen
+  const { confirm, dialog } = useConfirm()
+  const [adding, setAdding] = useState(false)
+  const channel = c.kind !== 'direct'
+  const can = channel && canChange(screen, c)
+  return (
+    <Group
+      action={
+        can ? (
+          <Button onClick={() => setAdding(true)} size="sm" variant="secondary">
+            <UserPlus size={16} /> Add
+          </Button>
+        ) : null
+      }
+      title={`${c.people.length} ${c.people.length === 1 ? 'person' : 'people'}`}
+    >
+      {dialog}
+      <ul className="tc-people">
+        {c.people.map((ref) => {
+          const p = people.find((x) => x.name === ref.name)
+          return (
+            <li key={ref.name}>
+              <PersonRow onOpen={() => openPerson(ref.name)} person={p ?? { ...GONE, ...ref }} />
+              {can && !c.main && ref.name !== me?.name ? (
+                <IconButton
+                  label={`Remove ${ref.display_name} from this channel`}
+                  onClick={async () => {
+                    const yes = await confirm({
+                      title: `Remove ${ref.display_name} from #${c.title}?`,
+                      description:
+                        c.kind === 'private'
+                          ? 'They keep what they already read, and cannot read what is said from now on.'
+                          : 'They can still read it, and join again.',
+                      confirmLabel: 'Remove',
+                      tone: 'danger',
+                    })
+                    if (yes)
+                      await act(() => model.call('conversation::remove', { conversation: c.id, person: ref.name }))
+                  }}
+                  size="sm"
+                >
+                  <X size={16} />
+                </IconButton>
+              ) : null}
+            </li>
+          )
+        })}
+      </ul>
       {adding ? <AddPeople conversation={c} onClose={() => setAdding(false)} /> : null}
-    </Panel>
+    </Group>
   )
 }
 

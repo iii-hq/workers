@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import type { Conversation } from '../api'
 import { Thread } from '../conversation'
 import type { Side } from '../screen'
+import { Browse } from './browse'
 import { Details } from './details'
 import { Machines } from './machines'
 import { PersonPanel } from './person'
@@ -23,8 +24,9 @@ type Panels = { [Is in Side['is']]: (side: Extract<Side, { is: Is }>, place: Pla
 const PANELS: Panels = {
   thread: ({ id }, { onClose, visible }) => <Thread id={id} key={id} onClose={onClose} visible={visible} />,
   threads: (_, { onClose }) => <Threads onClose={onClose} />,
-  details: (_, { conversation, onClose }) =>
-    conversation ? <Details conversation={conversation} onClose={onClose} /> : null,
+  details: ({ tab }, { conversation, onClose }) =>
+    conversation ? <Details conversation={conversation} onClose={onClose} tab={tab} /> : null,
+  browse: (_, { onClose }) => <Browse onClose={onClose} />,
   team: (_, { onClose }) => <Team onClose={onClose} />,
   machines: (_, { onClose }) => <Machines onClose={onClose} />,
   person: ({ name }, { onClose }) => <PersonPanel key={name} name={name} onClose={onClose} />,

@@ -3,17 +3,21 @@ import { createContext, useContext } from 'react'
 import type { Conversation, Person, Status } from './api'
 import type { ChatModel } from './model'
 
+/** The parts of a conversation's details. */
+export type DetailsTab = 'about' | 'people' | 'pins' | 'files'
+
 /** What is beside, or on a narrow screen in place of, the conversation. */
 export type Side =
   | { is: 'thread'; id: string }
   | { is: 'threads' }
-  | { is: 'details' }
+  | { is: 'details'; tab?: DetailsTab }
+  | { is: 'browse' }
   | { is: 'team' }
   | { is: 'machines' }
   | { is: 'person'; name: string }
 
 /** What takes the conversation's place, and not only stands beside it: it is as wide as one. */
-export const WIDE: ReadonlySet<Side['is']> = new Set([])
+export const WIDE: ReadonlySet<Side['is']> = new Set(['browse'])
 
 /** What every part of the page can read and do. */
 export interface Screen {
@@ -33,6 +37,8 @@ export interface Screen {
   openPerson(name: string): void
   openDirect(name: string): Promise<void>
   show(side: Side | null): void
+  /** Asks what a new channel, or a message to somebody, is to be. */
+  create(what: 'channel' | 'direct'): void
   /** Runs what a button does; what goes wrong is said on the page. */
   act(what: () => Promise<unknown>): Promise<boolean>
 }

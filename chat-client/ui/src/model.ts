@@ -11,6 +11,7 @@ import type {
   ChatEvent,
   Conversation,
   FileInfo,
+  Level,
   Machine,
   Message,
   MessagePage,
@@ -67,6 +68,8 @@ export interface State {
   conversations: readonly Conversation[] | null
   /** The parts that the person made of their list. */
   sections: readonly Section[]
+  /** Of what the person is told where they chose nothing else. */
+  level: Level
   people: readonly Person[]
   machines: readonly Machine[]
   waiting: readonly Ask[]
@@ -119,6 +122,7 @@ export class ChatModel {
     connected: true,
     conversations: null,
     sections: [],
+    level: 'mentions',
     people: [],
     machines: [],
     waiting: [],
@@ -347,7 +351,7 @@ export class ChatModel {
 
   /** Conversations, people and machines, once for any number of changes in a row. */
   #conversations = lastWins(() =>
-    this.call<{ conversations: Conversation[]; sections: Section[] }>('conversation::list'),
+    this.call<{ conversations: Conversation[]; sections: Section[]; level: Level }>('conversation::list'),
   )
 
   #readLists = oneAtATime(() =>

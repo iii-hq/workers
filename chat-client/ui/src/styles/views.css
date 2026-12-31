@@ -286,3 +286,29 @@
   color: var(--color-ink-faint);
   font-size: var(--text-xs);
 }
+/* It has the width of a conversation, and its rows take it. */
+[data-iii-ui="chat-client"] .tc-side .tc-panel.tc-browse > * {
+  max-width: none;
+}
+[data-iii-ui="chat-client"] .tc-side .tc-panel.tc-browse > :first-child {
+  max-width: 420px;
+}
+[data-iii-ui="chat-client"] .tc-browse__loading {
+  display: grid;
+  gap: 20px;
+  padding: 10px 0;
+}
+[data-iii-ui="chat-client"] .tc-browse__loading > * {
+  height: 14px;
+}
+/* On a phone how many there are and when goes under what it is for. */
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-channel {
+  flex-wrap: wrap;
+  align-content: center;
+  row-gap: 0;
+  padding-block: 6px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-channel > :last-child {
+  flex-basis: 100%;
+  padding-left: 42px;
+}

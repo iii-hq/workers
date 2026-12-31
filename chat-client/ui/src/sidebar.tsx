@@ -2,6 +2,14 @@ import {
   Badge,
   Button,
   Card,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   IconButton,
   ListItem,
   PageSidebar,
@@ -11,96 +19,183 @@ import {
 } from '@iii-dev/console-ui'
 import { useDebounce } from '@iii-dev/console-ui/hooks'
 import {
+  ArrowDown,
+  ArrowUp,
   BellRing,
   ChevronDown,
   ChevronRight,
+  Ellipsis,
   Hash,
   KeyRound,
   Laptop,
+  List,
+  ListFilter,
   Lock,
+  Moon,
   PenLine,
   Plus,
   Search,
   ShieldAlert,
+  Trash2,
   UserPlus,
-  Users,
   VolumeX,
   X,
 } from '@iii-workers/icons'
-import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useState } from 'react'
+import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useMemo, useState } from 'react'
 import { type Conversation, type Hit, lockedWords, type Person } from './api'
 import { Avatar, useWhen } from './bits'
+import { KindGlyph } from './conversation'
+import { ConversationMenu, SectionName, useConversationMenu } from './conversation-menu'
 import { hasDraft, useDrafts } from './drafts'
+import { fold, setListOptions, useListOptions } from './list-options'
+import { calls, isNew, type ListOptions, type ListPart, listed, rowsOf, type Stays, staying } from './lists'
 import { useChat } from './model'
 import { askToNotify, canAskToNotify, dismissNotifyHint, useNotifyState } from './notices'
-import { listed } from './order'
 import { plain } from './plain'
+import { useMenuPress } from './press'
 import { say } from './say'
-import { useScreen } from './screen'
+import { type Side, useScreen } from './screen'
 import { VIEWS, type View } from './views'
 
 /** With more teammates than this, only the people already talked to are listed. */
 const SHOW_EVERYBODY = 12
 
-function Row({
+export function Row({
   selected,
   glyph,
   label,
   strong,
   badge,
+  count,
   dim,
   draft,
+  after,
   trailing,
+  said = [],
+  menu,
   onOpen,
 }: {
   selected: boolean
   glyph: ReactNode
   label: string
   strong?: boolean
+  /** How often it calls the person. */
   badge?: number
+  /** How many there are, which is no news. */
+  count?: number
   dim?: boolean
   draft?: boolean
+  /** Right after the name: what somebody does. */
+  after?: ReactNode
   trailing?: ReactNode
+  /** What the eye sees beside the name, in words. */
+  said?: readonly (string | false | null | undefined)[]
+  /** The content of its menu. */
+  menu?: ReactNode
   onOpen: () => void
 }) {
-  const said = [label, badge ? `${badge} unread` : strong ? 'unread' : '', draft ? 'draft' : ''].filter(Boolean)
-  return (
-    <button
-      aria-current={selected ? 'true' : undefined}
-      aria-label={said.length > 1 ? said.join(', ') : undefined}
-      className={`${uiClasses.treeItem} tc-row`}
-      data-dim={dim ? '' : undefined}
-      data-strong={strong ? '' : undefined}
-      onClick={onOpen}
-      type="button"
-    >
+  const [open, setOpen] = useState(false)
+  const press = useMenuPress(() => setOpen(true))
+  const words = [
+    label,
+    ...said,
+    badge ? `${badge} unread` : strong ? 'unread' : '',
+    count ? `${count}` : '',
+    draft ? 'draft' : '',
+  ].filter(Boolean)
+  const row = {
+    'aria-current': selected ? ('true' as const) : undefined,
+    'aria-label': words.length > 1 || menu ? words.join(', ') : undefined,
+    className: `${uiClasses.treeItem} tc-row`,
+    'data-dim': dim ? '' : undefined,
+    'data-strong': strong ? '' : undefined,
+    title: label.length > 24 ? label : undefined,
+  }
+  const inside = (
+    <>
       <span className={uiClasses.treeItemIcon}>{glyph}</span>
       <span className={uiClasses.treeItemLabel}>{label}</span>
-      {draft || trailing || badge ? (
+      {after ? <span className="tc-row__after">{after}</span> : null}
+      {draft || trailing || badge || count || menu ? (
         <span className={uiClasses.treeItemTrailing}>
           {draft ? <PenLine aria-hidden size={16} /> : null}
           {trailing}
           {badge ? <Badge variant="accent">{badge > 99 ? '99+' : badge}</Badge> : null}
+          {count ? <Badge>{count > 99 ? '99+' : count}</Badge> : null}
+          {menu ? (
+            <span className={uiClasses.treeItemActions} data-row-menu="">
+              <DropdownMenu onOpenChange={setOpen} open={open}>
+                <DropdownMenuTrigger aria-label={`${label}: more`} className={uiClasses.treeItemAction}>
+                  <Ellipsis size={16} />
+                </DropdownMenuTrigger>
+                {open ? menu : null}
+              </DropdownMenu>
+            </span>
+          ) : null}
         </span>
       ) : null}
-    </button>
+    </>
+  )
+  if (!menu) {
+    return (
+      <button {...row} onClick={onOpen} type="button">
+        {inside}
+      </button>
+    )
+  }
+  /** What is pressed in its menu, which stands in the row for the page, does not open the row. */
+  const isRow = (e: MouseEvent | KeyboardEvent) =>
+    e.currentTarget.contains(e.target as Node) && !(e.target as Element).closest('[data-row-menu]')
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a button cannot hold the button of its menu
+    <div
+      {...row}
+      {...press}
+      data-highlighted={open ? 'true' : undefined}
+      onClick={(e) => isRow(e) && onOpen()}
+      onKeyDown={(e) => {
+        if (isRow(e) && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault()
+          onOpen()
+        } else press.onKeyDown(e)
+      }}
+      role="button"
+      tabIndex={0}
+    >
+      {inside}
+    </div>
   )
 }
 
-function Section({
+export function Section({
   title,
   action,
+  fold,
+  menu,
   children,
 }: {
   title: string
   action?: { label: string; onClick: () => void }
+  /** Its title folds it. */
+  fold?: { folded: boolean; toggle: () => void }
+  menu?: ReactNode
   children: ReactNode
 }) {
   const { narrow } = useScreen()
   return (
-    <section className={`${uiClasses.tree} tc-section`} data-narrow={narrow ? '' : undefined}>
+    <section aria-label={title} className={`${uiClasses.tree} tc-section`} data-narrow={narrow ? '' : undefined}>
       <header className="tc-section__head">
-        <h3>{title}</h3>
+        <h3>
+          {fold ? (
+            <button aria-expanded={!fold.folded} className="tc-section__fold" onClick={fold.toggle} type="button">
+              <span>{title}</span>
+              {fold.folded ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+            </button>
+          ) : (
+            title
+          )}
+        </h3>
+        {menu}
         {action ? (
           <IconButton label={action.label} onClick={action.onClick} size="xs">
             <Plus size={16} />
@@ -113,7 +208,7 @@ function Section({
 }
 
 /** What there is across the conversations, above them. */
-function Views() {
+function Views({ open }: { open: Side['is'] | null }) {
   const { model, narrow } = useScreen()
   const shown = useChat(model, (s) =>
     VIEWS.filter((view) => view.when(s))
@@ -124,13 +219,13 @@ function Views() {
   return views.length > 0 ? (
     <div className={`${uiClasses.tree} tc-section`} data-narrow={narrow ? '' : undefined}>
       {views.map((view) => (
-        <ViewRow key={view.id} view={view} />
+        <ViewRow key={view.id} selected={view.side.is === open} view={view} />
       ))}
     </div>
   ) : null
 }
 
-function ViewRow({ view: { label, icon: Icon, side, count } }: { view: View }) {
+function ViewRow({ view: { label, icon: Icon, side, count }, selected }: { view: View; selected: boolean }) {
   const { model, show } = useScreen()
   const news = useChat(model, count)
   return (
@@ -139,7 +234,7 @@ function ViewRow({ view: { label, icon: Icon, side, count } }: { view: View }) {
       glyph={<Icon size={16} />}
       label={label}
       onOpen={() => show(side)}
-      selected={false}
+      selected={selected}
       strong={news > 0}
     />
   )
@@ -158,68 +253,177 @@ function Ask({ icon, children, onOpen }: { icon: ReactNode; children: ReactNode;
   )
 }
 
+/** Which conversations are listed and in which order, kept in this browser. */
+function Options() {
+  const { narrow } = useScreen()
+  const { show, sort } = useListOptions()
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton aria-pressed={show === 'unread'} label="List options" size={narrow ? 'md' : 'sm'}>
+          <ListFilter size={16} />
+        </IconButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="tc-menu">
+        <DropdownMenuRadioGroup
+          onValueChange={(next) => setListOptions({ show: next as ListOptions['show'] })}
+          value={show}
+        >
+          <DropdownMenuLabel>Show</DropdownMenuLabel>
+          <DropdownMenuRadioItem closeOnClick value="all">
+            All
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem closeOnClick value="unread">
+            Unread only
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuRadioGroup
+          onValueChange={(next) => setListOptions({ sort: next as ListOptions['sort'] })}
+          value={sort}
+        >
+          <DropdownMenuLabel>Sort</DropdownMenuLabel>
+          <DropdownMenuRadioItem closeOnClick value="recent">
+            Recent
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem closeOnClick value="name">
+            By name
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/** What can be done with a section of one's own. */
+function SectionMenu({ section, onRename }: { section: ListPart; onRename: () => void }) {
+  const { model, act } = useScreen()
+  const sections = useChat(model, (s) => s.sections)
+  const at = sections.findIndex((s) => s.id === section.id)
+  const move = (place: number) => void act(() => model.call('section::set', { id: section.id, place }))
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton className="tc-section__menu" label={`${section.title}: more`} size="xs">
+          <Ellipsis size={16} />
+        </IconButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="tc-menu">
+        <DropdownMenuItem onSelect={onRename}>
+          <PenLine size={16} /> Rename
+        </DropdownMenuItem>
+        {at > 0 ? (
+          <DropdownMenuItem onSelect={() => move(at - 1)}>
+            <ArrowUp size={16} /> Move up
+          </DropdownMenuItem>
+        ) : null}
+        {at < sections.length - 1 ? (
+          <DropdownMenuItem onSelect={() => move(at + 1)}>
+            <ArrowDown size={16} /> Move down
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem onSelect={() => void act(() => model.call('section::remove', { id: section.id }))}>
+          <Trash2 size={16} /> Delete
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/** The row of a conversation: what it is, who is there, and what waits in it. */
+function TalkRow({
+  conversation: c,
+  selected,
+  menu,
+}: {
+  conversation: Conversation
+  selected: boolean
+  menu?: ReactNode
+}) {
+  const { people, me, openConversation, status } = useScreen()
+  const other = c.kind === 'direct' && c.people.length <= 2 ? (c.people.find((p) => p.name !== me?.name) ?? null) : null
+  const alone = c.kind === 'direct' && c.people.length <= 1
+  const person = other && people.find((p) => p.name === other.name)
+  const here = person?.active && status.can.people ? (person.active_now ? 'active' : 'away') : null
+  return (
+    <Row
+      after={person?.status?.emoji}
+      badge={calls(c) || undefined}
+      dim={c.muted || !c.member}
+      draft={!selected && (c.draft || hasDraft(c.id))}
+      glyph={
+        other || alone ? (
+          <span className="tc-face" data-size="sm">
+            <Avatar person={other ?? c.people[0]} size="sm" />
+            {here ? <span className="tc-presence" data-is={here} /> : null}
+          </span>
+        ) : (
+          <KindGlyph conversation={c} />
+        )
+      }
+      label={c.title}
+      menu={menu}
+      onOpen={() => openConversation(c.id)}
+      said={[here, person?.status?.text, c.muted && 'muted', person?.paused && 'notifications paused']}
+      selected={selected}
+      strong={isNew(c)}
+      trailing={
+        <>
+          {c.muted ? <VolumeX aria-hidden size={16} /> : null}
+          {person?.paused ? <Moon aria-hidden size={16} /> : null}
+          {c.archived ? <span className={uiClasses.treeItemMeta}>archived</span> : null}
+        </>
+      }
+    />
+  )
+}
+
 export function Sidebar({
   selected,
+  open,
   side,
   searching,
   onSearch,
-  onNewChannel,
-  onNewDirect,
 }: {
+  /** The conversation on screen. */
   selected: string | null
+  /** What stands beside it, or in its place. */
+  open: Side['is'] | null
   side: 'left' | 'right'
   /** Another number asks for the search field, also of a list that was put away. */
   searching: number
   onSearch: () => void
-  onNewChannel: () => void
-  onNewDirect: () => void
 }) {
-  const { model, status, people, conversations, openConversation, openDirect, show, act, me, narrow, outside, letIn } =
+  const { model, status, people, conversations, openDirect, show, create, act, me, narrow, outside, letIn } =
     useScreen()
   const loading = useChat(model, (s) => s.conversations === null)
+  const sections = useChat(model, (s) => s.sections)
   const waiting = useChat(model, (s) => s.waiting)
   const machines = useChat(model, (s) => s.machines)
   useDrafts(conversations.map((c) => c.id))
   // Only a machine that is in can take another one out.
   const cameIn = outside ? [] : machines.filter((m) => m.new)
   const [query, setQuery] = useState('')
-  const [browsing, setBrowsing] = useState(false)
-  const { channels, others, archived, directs } = listed(conversations, selected)
-  const talkedTo = new Set(directs.filter((c) => c.people.length === 2).flatMap((c) => c.people.map((p) => p.name)))
+  const [renaming, setRenaming] = useState<ListPart | null>(null)
+  const { on, dialogs } = useConversationMenu()
+  const options = useListOptions()
+  const [stays, setStays] = useState<Stays>({ at: null, ids: new Set() })
+  const stay = staying(stays, selected, conversations)
+  if (stay !== stays) setStays(stay)
+  const parts = listed(conversations, sections, options, selected, stay.ids)
+  const only = options.show === 'unread'
+  const talkedTo = new Set(
+    conversations
+      .filter((c) => c.kind === 'direct' && c.people.length === 2 && c.last)
+      .flatMap((c) => c.people.map((p) => p.name)),
+  )
   const rest = people.filter((p) => !p.me && p.active && !talkedTo.has(p.name))
-  const shown = people.filter((p) => p.active).length <= SHOW_EVERYBODY ? rest : []
-
-  const row = (c: Conversation) => {
-    const other =
-      c.kind === 'direct' && c.people.length <= 2 ? (c.people.find((p) => p.name !== me?.name) ?? c.people[0]) : null
-    return (
-      <Row
-        badge={c.muted && c.kind === 'direct' ? undefined : c.mentions || undefined}
-        dim={c.muted}
-        draft={c.id !== selected && hasDraft(c.id)}
-        glyph={
-          other ? (
-            <Avatar person={other} size="sm" />
-          ) : c.kind === 'direct' ? (
-            <Users size={16} />
-          ) : c.kind === 'private' ? (
-            <Lock size={16} />
-          ) : (
-            <Hash size={16} />
-          )
-        }
-        key={c.id}
-        label={c.title}
-        onOpen={() => openConversation(c.id)}
-        selected={c.id === selected}
-        strong={c.unread > 0 && !c.muted}
-        trailing={c.muted ? <VolumeX aria-label="Muted" size={16} /> : null}
-      />
-    )
-  }
+  const others = !only && people.filter((p) => p.active).length <= SHOW_EVERYBODY ? rest : []
 
   /** From the search to what it found, and up and down the list. */
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    // The menus are drawn elsewhere and have keys of their own.
+    if (e.defaultPrevented || !e.currentTarget.contains(e.target as Node)) return
     const inSearch = (e.target as Element).closest('[data-chat-search], .tc-nav__search') !== null
     if (e.altKey || e.metaKey || e.ctrlKey || (e.key === 'Enter' && !inSearch)) return
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return
@@ -230,9 +434,80 @@ export function Sidebar({
       rows[0].click()
       return
     }
-    const at = rows.indexOf(document.activeElement as HTMLElement) + (e.key === 'ArrowDown' ? 1 : -1)
+    const now = (document.activeElement as Element | null)?.closest('.tc-row, .tc-hit') as HTMLElement
+    const at = rows.indexOf(now) + (e.key === 'ArrowDown' ? 1 : -1)
     if (at < 0) e.currentTarget.querySelector<HTMLElement>('[data-chat-search]')?.focus()
     else rows[Math.min(at, rows.length - 1)].focus()
+  }
+
+  const drawn = (part: ListPart) => {
+    const folded = options.folded.includes(part.id)
+    const head = {
+      title: part.title,
+      fold: { folded, toggle: () => fold(part.id) },
+      menu: part.own ? <SectionMenu onRename={() => setRenaming(part)} section={part} /> : undefined,
+    }
+    const rows = rowsOf(part, options.folded, selected).map((c) => (
+      <TalkRow
+        conversation={c}
+        key={c.id}
+        menu={c.member && !outside ? <ConversationMenu on={on(c)} /> : undefined}
+        selected={c.id === selected}
+      />
+    ))
+    if (part.id === 'channels') {
+      return (
+        <Section
+          {...head}
+          action={outside ? undefined : { label: 'New channel', onClick: () => create('channel') }}
+          key={part.id}
+        >
+          {rows}
+          {folded ? null : (
+            <Row
+              glyph={<List size={16} />}
+              label="Browse channels"
+              onOpen={() => show({ is: 'browse' })}
+              selected={open === 'browse'}
+            />
+          )}
+        </Section>
+      )
+    }
+    if (part.id !== 'directs') {
+      return (
+        <Section {...head} key={part.id}>
+          {rows}
+        </Section>
+      )
+    }
+    if (outside) return null
+    return (
+      <Section {...head} action={{ label: 'New message', onClick: () => create('direct') }} key={part.id}>
+        {rows}
+        {folded
+          ? null
+          : others.map((p) => (
+              <Row
+                dim={!p.in_chat}
+                glyph={<Avatar person={p} size="sm" />}
+                key={p.name}
+                label={p.display_name}
+                onOpen={() => (p.in_chat ? void act(() => openDirect(p.name)) : show({ is: 'person', name: p.name }))}
+                selected={false}
+                trailing={p.in_chat ? null : <span className={uiClasses.treeItemMeta}>not here yet</span>}
+              />
+            ))}
+        {!folded && people.filter((p) => p.active).length === 1 ? (
+          <Row
+            glyph={<UserPlus size={16} />}
+            label="Invite your team"
+            onOpen={() => show({ is: 'team' })}
+            selected={false}
+          />
+        ) : null}
+      </Section>
+    )
   }
 
   return (
@@ -254,7 +529,7 @@ export function Sidebar({
       defaultWidth={264}
       expandRequest={searching}
       header={
-        <div className="tc-nav__search">
+        <div className="tc-nav__search tc-nav__top">
           <SearchField
             aria-label="Search messages, channels and people"
             data-chat-search=""
@@ -268,6 +543,7 @@ export function Sidebar({
             placeholder="Search"
             value={query}
           />
+          {query.trim() ? null : <Options />}
         </div>
       }
       label="Conversations"
@@ -279,6 +555,16 @@ export function Sidebar({
       side={side}
       storageKey="chat-client:conversations"
     >
+      {dialogs}
+      {renaming ? (
+        <SectionName
+          label="Save"
+          name={renaming.title}
+          onClose={() => setRenaming(null)}
+          onSave={(name) => model.call('section::set', { id: renaming.id, name })}
+          title="Rename section"
+        />
+      ) : null}
       {waiting.length > 0 ? (
         <Ask icon={<Laptop size={16} />} onOpen={() => show({ is: 'machines' })}>
           <strong>{waiting.length === 1 ? waiting[0].name : `${waiting.length} machines`}</strong>{' '}
@@ -307,73 +593,17 @@ export function Sidebar({
           </div>
         ) : (
           <>
-            <Views />
-            <Section action={outside ? undefined : { label: 'New channel', onClick: onNewChannel }} title="Channels">
-              {channels.map(row)}
-              {others.length + archived.length > 0 ? (
-                <>
-                  <button
-                    aria-expanded={browsing}
-                    className={`${uiClasses.treeItem} tc-row`}
-                    onClick={() => setBrowsing(!browsing)}
-                    type="button"
-                  >
-                    <span className={uiClasses.treeItemIcon}>
-                      {browsing ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                    </span>
-                    <span className={uiClasses.treeItemLabel}>
-                      {[
-                        others.length > 0 ? `${others.length} more` : '',
-                        archived.length > 0 ? `${archived.length} archived` : '',
-                      ]
-                        .filter(Boolean)
-                        .join(', ')}
-                    </span>
-                  </button>
-                  {browsing
-                    ? [...others, ...archived].map((c) => (
-                        <Row
-                          dim
-                          glyph={c.kind === 'private' ? <Lock size={16} /> : <Hash size={16} />}
-                          key={c.id}
-                          label={c.title}
-                          onOpen={() => openConversation(c.id)}
-                          selected={c.id === selected}
-                          trailing={
-                            <span className={uiClasses.treeItemMeta}>{c.archived ? 'archived' : 'not joined'}</span>
-                          }
-                        />
-                      ))
-                    : null}
-                </>
-              ) : null}
-            </Section>
-            {!outside ? (
-              <Section action={{ label: 'New message', onClick: onNewDirect }} title="Direct messages">
-                {directs.map(row)}
-                {shown.map((p) => (
-                  <Row
-                    dim={!p.in_chat}
-                    glyph={<Avatar person={p} size="sm" />}
-                    key={p.name}
-                    label={p.display_name}
-                    onOpen={() =>
-                      p.in_chat ? void act(() => openDirect(p.name)) : show({ is: 'person', name: p.name })
-                    }
-                    selected={false}
-                    trailing={p.in_chat ? null : <span className={uiClasses.treeItemMeta}>not here yet</span>}
-                  />
-                ))}
-                {directs.length + shown.length === 0 ? (
-                  <Row
-                    glyph={<UserPlus size={16} />}
-                    label="Invite your team"
-                    onOpen={() => show({ is: 'team' })}
-                    selected={false}
-                  />
-                ) : null}
-              </Section>
-            ) : status.locked ? (
+            {only ? (
+              <p className="tc-only">
+                <span>Unread only</span>
+                <button className="tc-link" onClick={() => setListOptions({ show: 'all' })} type="button">
+                  Show all
+                </button>
+              </p>
+            ) : null}
+            <Views open={open} />
+            {parts.map(drawn)}
+            {outside && status.locked ? (
               <Section title="Not open here yet">
                 <Row glyph={<Lock size={16} />} label={lockedWords(status)} onOpen={letIn} selected={false} />
               </Section>

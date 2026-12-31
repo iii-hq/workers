@@ -1,41 +1,127 @@
-/** What can be done with a conversation as a whole. One entry for each, drawn as buttons in its details. */
+/** What can be done with a conversation as a whole: its menu, and the buttons in its details. One entry for each. */
 
 import type { ConfirmOptions } from '@iii-dev/console-ui'
-import { Archive, ArchiveRestore, LogOut } from '@iii-workers/icons'
+import { copyText } from '@iii-dev/console-ui/format'
+import {
+  Archive,
+  ArchiveRestore,
+  Bell,
+  FolderInput,
+  Link,
+  List,
+  LogOut,
+  MailCheck,
+  Pin,
+  Star,
+} from '@iii-workers/icons'
 import type { ComponentType } from 'react'
 import type { Conversation } from './api'
+import { StarLine } from './icons'
 import type { Screen } from './screen'
+
+/** Turn it on once the worker answers `message::link` for a conversation, too. */
+const HAS_LINKS: boolean = false
 
 /** The conversation, and what an entry can use. */
 export interface OnConversation {
   conversation: Conversation
   screen: Screen
   confirm(options: ConfirmOptions): Promise<boolean>
+  /** Asks for the name of a section that is made around the conversation. */
+  newSection(): void
   /** The person is not in it any more. */
   left(): void
+  /** The menu of the conversation on screen, and not of its row in the list. */
+  open?: boolean
 }
 
-/** In the order they are listed. */
-const GROUPS = ['end'] as const
+/** In the order they are listed, with a line between them. */
+const GROUPS = ['about', 'own', 'end'] as const
 
 export interface ConversationAction {
   id: string
   label(on: OnConversation): string
+  /** Its words as a button in the details. Without them it is not there. */
+  button?(on: OnConversation): string
   icon(on: OnConversation): ComponentType<{ size?: number }>
-  group: (typeof GROUPS)[number]
+  /** Where it stands in the menu. Without one it is only a button. */
+  group?: (typeof GROUPS)[number]
+  /** Opens a menu of its own, which ./conversation-menu.tsx draws. */
+  sub?: 'sections' | 'notifications'
   when(on: OnConversation): boolean
   /** Shown, and not to be pressed now. */
   waits?(on: OnConversation): boolean
-  run(on: OnConversation): unknown
+  run?(on: OnConversation): unknown
 }
 
-const ownChannel = ({ conversation: c, screen }: OnConversation) =>
-  c.kind !== 'direct' && !c.main && !screen.outside && c.member
+/** One of the person's own list. */
+const theirs = ({ conversation: c, screen }: OnConversation) => c.member && !screen.outside
+
+const ownChannel = (on: OnConversation) => theirs(on) && on.conversation.kind !== 'direct' && !on.conversation.main
 
 export const CONVERSATION_ACTIONS: readonly ConversationAction[] = [
   {
+    id: 'details',
+    label: () => 'Details',
+    icon: () => List,
+    group: 'about',
+    when: (on) => !!on.open,
+    run: ({ screen }) => screen.show({ is: 'details' }),
+  },
+  {
+    id: 'pins',
+    label: ({ conversation: c }) => `Pins ${c.pins}`,
+    icon: () => Pin,
+    group: 'about',
+    // Elsewhere they stand in the header.
+    when: (on) => !!on.open && on.screen.narrow && on.conversation.pins > 0,
+    run: ({ screen }) => screen.show({ is: 'details', tab: 'pins' }),
+  },
+  {
+    id: 'read',
+    label: () => 'Mark as read',
+    icon: () => MailCheck,
+    group: 'own',
+    when: (on) => theirs(on) && on.conversation.unread > 0,
+    run: ({ conversation: c, screen }) => screen.model.read(c.id),
+  },
+  {
+    id: 'star',
+    label: ({ conversation: c }) => (c.starred ? 'Remove star' : 'Star'),
+    icon: ({ conversation: c }) => (c.starred ? StarLine : Star),
+    group: 'own',
+    when: theirs,
+    run: star,
+  },
+  {
+    id: 'section',
+    label: () => 'Move to section',
+    icon: () => FolderInput,
+    group: 'own',
+    sub: 'sections',
+    when: theirs,
+  },
+  {
+    id: 'notifications',
+    label: () => 'Notifications',
+    icon: () => Bell,
+    group: 'own',
+    sub: 'notifications',
+    when: theirs,
+  },
+  {
+    id: 'link',
+    label: () => 'Copy link',
+    icon: () => Link,
+    group: 'own',
+    when: () => HAS_LINKS,
+    run: ({ conversation: c, screen: { act, model } }) =>
+      act(async () => copyText((await model.call<{ link: string }>('message::link', { conversation: c.id })).link)),
+  },
+  {
     id: 'leave',
-    label: () => 'Leave channel',
+    label: () => 'Leave',
+    button: () => 'Leave channel',
     icon: () => LogOut,
     group: 'end',
     when: (on) => ownChannel(on) && !on.conversation.archived,
@@ -57,9 +143,9 @@ export const CONVERSATION_ACTIONS: readonly ConversationAction[] = [
   },
   {
     id: 'archive',
-    label: ({ conversation: c }) => (c.archived ? 'Restore channel' : 'Archive channel'),
+    label: archiving,
+    button: archiving,
     icon: ({ conversation: c }) => (c.archived ? ArchiveRestore : Archive),
-    group: 'end',
     when: ownChannel,
     waits: (on) => !on.screen.status.online,
     run: async ({ conversation: c, screen: { act, model }, confirm }) => {
@@ -75,6 +161,18 @@ export const CONVERSATION_ACTIONS: readonly ConversationAction[] = [
   },
 ]
 
+function archiving({ conversation: c }: OnConversation): string {
+  return c.archived ? 'Restore channel' : 'Archive channel'
+}
+
+export function star({ conversation: c, screen: { act, model } }: Pick<OnConversation, 'conversation' | 'screen'>) {
+  return act(() => model.call('conversation::star', { conversation: c.id, starred: !c.starred }))
+}
+
 /** What can be done with this conversation now, by group. */
 export const conversationMenu = (on: OnConversation): ConversationAction[][] =>
   GROUPS.map((group) => CONVERSATION_ACTIONS.filter((a) => a.group === group && a.when(on))).filter((g) => g.length > 0)
+
+/** What its details offer at their end. */
+export const conversationButtons = (on: OnConversation): ConversationAction[] =>
+  CONVERSATION_ACTIONS.filter((a) => a.button && a.when(on))

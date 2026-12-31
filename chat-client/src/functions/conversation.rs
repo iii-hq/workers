@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{DONE, Empty, add, conversation, person, persons, shown, yes};
 use crate::browse::{self, ChannelView};
 use crate::chat::{self, Chat};
+use crate::personal::Level;
 use crate::view::{self, ConversationView, SectionView};
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -17,6 +18,8 @@ struct Conversations {
     conversations: Vec<ConversationView>,
     /// The sections this person made for their list. A conversation says in which it is.
     sections: Vec<SectionView>,
+    /// Of what this person is told where they chose nothing else: what a conversation without a `level` does.
+    level: Level,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -138,6 +141,7 @@ pub(super) fn register(chat: &Arc<Chat>) {
             Ok(Conversations {
                 conversations: view::conversations(&core)?,
                 sections: view::sections(&core)?,
+                level: view::usual_level(&core)?,
             })
         },
     );

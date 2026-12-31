@@ -268,3 +268,42 @@
 [data-iii-ui="chat-client"] .tc-only > span {
   flex: 1;
 }
+[data-iii-ui="chat-client"] .tc-section__fold > span {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* While its menu is open a row looks as it did under the pointer. */
+[data-iii-ui="chat-client"] .tc-row[data-highlighted="true"] .iii-ui-tree-item__actions {
+  position: static;
+  transform: none;
+}
+[data-iii-ui="chat-client"]
+  .tc-row[data-highlighted="true"]
+  .iii-ui-tree-item__trailing
+  > :not(.iii-ui-tree-item__actions) {
+  position: absolute;
+  opacity: 0;
+}
+/* A finger rests on the row instead: there it has the room for what waits in it. */
+@media (hover: none) {
+  [data-iii-ui="chat-client"] .tc-row .iii-ui-tree-item__actions {
+    position: absolute;
+    right: 0;
+    width: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+  [data-iii-ui="chat-client"] .tc-row {
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+  [data-iii-ui="chat-client"] .tc-row[data-highlighted="true"] .iii-ui-tree-item__trailing > :not(.iii-ui-tree-item__actions) {
+    position: static;
+    opacity: 1;
+  }
+  [data-iii-ui="chat-client"] :is(.tc-section__menu, .tc-section__fold svg) {
+    opacity: 1;
+  }
+}

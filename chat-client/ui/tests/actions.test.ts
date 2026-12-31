@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation, Message } from '../src/api'
-import { conversationMenu, type OnConversation } from '../src/conversation-actions'
+import { conversationButtons, conversationMenu, type OnConversation } from '../src/conversation-actions'
 import { barOf, type MessageActions, menuOf, type OnMessage } from '../src/message-actions'
 import type { State } from '../src/model'
 import type { Screen } from '../src/screen'
@@ -24,17 +24,35 @@ describe('the menu of a message', () => {
   })
 })
 
-it('a channel of one’s own can be left and archived, an archived one only restored', () => {
-  const screen = { outside: false, status: { online: true } } as Screen
-  const on = (c: Partial<Conversation>) =>
-    ({ conversation: { kind: 'open', member: true, ...c }, screen }) as OnConversation
-  expect(ids(conversationMenu(on({})))).toEqual(['leave archive'])
-  const archived = conversationMenu(on({ archived: true })).flat()
-  expect(archived.map((a) => a.label(on({ archived: true })))).toEqual(['Restore channel'])
-  for (const c of [{ main: true }, { member: false }, { kind: 'direct' as const }]) {
-    expect(conversationMenu(on(c))).toEqual([])
-  }
-  expect(conversationMenu({ ...on({}), screen: { ...screen, outside: true } })).toEqual([])
+describe('the menu of a conversation', () => {
+  const screen = { outside: false, narrow: false, status: { online: true } } as Screen
+  const on = (c: Partial<Conversation>, more: Partial<OnConversation> = {}) =>
+    ({ conversation: { kind: 'open', member: true, unread: 0, pins: 0, ...c }, screen, ...more }) as OnConversation
+  const buttons = (o: OnConversation) => conversationButtons(o).map((a) => a.button?.(o))
+
+  it('of a channel, of the one everyone is in, and of a direct message', () => {
+    expect(ids(conversationMenu(on({})))).toEqual(['star section notifications', 'leave'])
+    expect(ids(conversationMenu(on({ unread: 2 })))).toEqual(['read star section notifications', 'leave'])
+    for (const c of [{ main: true }, { kind: 'direct' as const }]) {
+      expect(ids(conversationMenu(on(c)))).toEqual(['star section notifications'])
+      expect(buttons(on(c))).toEqual([])
+    }
+  })
+  it('in the header it leads to the details, and on a phone to the pins', () => {
+    expect(ids(conversationMenu(on({ pins: 2 }, { open: true })))[0]).toBe('details')
+    const phone = { open: true, screen: { ...screen, narrow: true } }
+    expect(ids(conversationMenu(on({ pins: 2 }, phone)))[0]).toBe('details pins')
+    expect(ids(conversationMenu(on({}, phone)))[0]).toBe('details')
+  })
+  it('nothing of one’s own where one is not in, or this machine is not', () => {
+    expect(conversationMenu(on({ member: false }))).toEqual([])
+    expect(conversationMenu(on({}, { screen: { ...screen, outside: true } }))).toEqual([])
+    expect(buttons(on({ member: false }))).toEqual([])
+  })
+  it('a channel can be left and archived from its details, an archived one only restored', () => {
+    expect(buttons(on({}))).toEqual(['Leave channel', 'Archive channel'])
+    expect(buttons(on({ archived: true }))).toEqual(['Restore channel'])
+  })
 })
 
 it('threads are listed once there is one, with what is new in them', () => {

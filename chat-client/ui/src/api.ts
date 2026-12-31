@@ -149,6 +149,8 @@ export interface Conversation {
   pins: number
   /** Something was begun here, or in a thread of it, and not sent. */
   draft: boolean
+  created_by: PersonRef
+  created_at: number
 }
 
 /** A part of the person's list, with a name they gave it. The lowest `order` stands first. */
@@ -156,6 +158,19 @@ export interface Section {
   id: string
   name: string
   order: number
+}
+
+/** A channel of the team, for who looks for one. */
+export interface Channel {
+  id: string
+  name: string
+  kind: 'open' | 'private'
+  topic: string
+  people: number
+  /** When somebody last wrote in it, or when it was made. */
+  at: number
+  joined: boolean
+  archived: boolean
 }
 
 export interface TeamRef {
@@ -325,7 +340,7 @@ export const touches = (keys: readonly string[], ...prefixes: string[]) =>
   keys.length === 0 || keys.some((key) => prefixes.some((prefix) => key.startsWith(prefix)))
 
 /** What changes how the list of conversations looks. */
-export const inTheList = (keys: readonly string[]) => touches(keys, 'star:', 'section:', 'level:', 'draft:')
+export const inTheList = (keys: readonly string[]) => touches(keys, 'star:', 'section:', 'level:', 'draft:', 'prefs')
 
 /** The id `chat-client::status` gives a team whose chat is on this very engine. */
 export const THIS_ENGINE = 'this-engine'
