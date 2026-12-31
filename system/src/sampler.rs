@@ -262,7 +262,27 @@ impl State {
         SampleEvent {
             at: self.at,
             values,
+            volumes: self.volumes_now(),
         }
+    }
+
+    /// The volumes of the latest sample that could be read, `/` first.
+    fn volumes_now(&self) -> Vec<Volume> {
+        self.devices
+            .volumes
+            .iter()
+            .zip(&self.cur.volumes)
+            .filter_map(|(v, space)| {
+                let space = (*space)?;
+                Some(Volume {
+                    mount: v.mount.clone(),
+                    fs: v.fs.clone(),
+                    total: space.total,
+                    used: space.used,
+                    available: space.avail,
+                })
+            })
+            .collect()
     }
 
     pub fn history(&self, request: &HistoryRequest) -> HistoryResponse {
@@ -441,22 +461,7 @@ impl State {
                     }
                 })
                 .collect(),
-            volumes: self
-                .devices
-                .volumes
-                .iter()
-                .zip(&r.volumes)
-                .filter_map(|(v, space)| {
-                    let space = (*space)?;
-                    Some(Volume {
-                        mount: v.mount.clone(),
-                        fs: v.fs.clone(),
-                        total: space.total,
-                        used: space.used,
-                        available: space.avail,
-                    })
-                })
-                .collect(),
+            volumes: self.volumes_now(),
             net: self
                 .devices
                 .nets

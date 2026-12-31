@@ -4,7 +4,7 @@
 //! |---|---|---|
 //! | `system::snapshot` | `{}` | everything now, and what does not change |
 //! | `system::history` | `{series, window}` | `{window, step_s, end_at, series}` |
-//! | `system::on-sample` | observable, private | each sample: `{at, values}` |
+//! | `system::on-sample` | observable, private | each sample: `{at, values, volumes}` |
 //! | `system::volumes` | `{}` | `{options: [{value, label, detail}]}` |
 //! | `system::gpus`, `system::interfaces`, `system::disks`, `system::sensors` | `{}` | `{options: [{value, label, detail?}]}` |
 //! | `system::on-processes` | observable, private | every 3 s while observed: `{at, processes}` |
@@ -53,7 +53,8 @@ pub const HISTORY_DESCRIPTION: &str = "History of the machine's series for a win
      Empty series: all. Gaps are null; memory only, a restart starts empty.";
 
 pub const ON_SAMPLE_DESCRIPTION: &str = "One call per sample of the machine: { at, values: { <key>: \
-     number } } with the keys of system::history. Observed, the worker samples every second and \
+     number }, volumes } with the keys of system::history and the volumes of system::snapshot in \
+     bytes. Observed, the worker samples every second and \
      each new observer gets the current sample at once; unobserved, every 10 seconds. Takes no \
      args. Only the system worker calls it.";
 

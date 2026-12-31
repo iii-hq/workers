@@ -58,9 +58,9 @@ async function render({ active = true, panels = 1 } = {}) {
   await settle()
 }
 const text = () => view.textContent ?? ''
-const sample = (values: Record<string, number>) =>
+const sample = (values: Record<string, number>, volumes?: typeof engine.volumes) =>
   act(async () => {
-    for (const target of engine.targets) engine.handlers.get(target)?.({ at: 1, values })
+    for (const target of engine.targets) engine.handlers.get(target)?.({ at: 1, values, volumes })
   })
 const setTab = (state: 'visible' | 'hidden') =>
   act(async () => {
@@ -121,28 +121,61 @@ describe('Machine in the side panel', () => {
     expect(summary).toEqual({ brief: '/data · 1.0 GB left', tone: 'alert' })
   })
 
-  it('reads again by itself: what came or went, and after a failed read', async () => {
+  it('has the disks from the samples, and reads the worker once', async () => {
+    vi.useFakeTimers()
+    const later = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms))
+    await render()
+    expect(text()).toContain('Disk200 GB left')
+    for (let i = 0; i < 20; i += 1) {
+      await later(5_000)
+      await sample({ cpu: 34 }, [{ mount: '/', used: 899.1e9, available: 0.9e9 }])
+    }
+    expect(text()).toContain('Disk900 MB left')
+    expect(text()).not.toContain('Show 1 more')
+    expect(engine.calls).toEqual(['system::snapshot'])
+  })
+
+  it('asks again with a sample after a read that failed', async () => {
     vi.useFakeTimers()
     const later = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms))
     engine.fail = true
     await render()
-    await later(0)
     expect(text()).toBe('No figures right now')
     engine.fail = false
-    await later(6_000)
+    await sample({ cpu: 34 })
+    expect(engine.calls).toHaveLength(1)
+    await later(3_000)
+    await sample({ cpu: 34 })
+    await settle()
+    expect(engine.calls).toHaveLength(2)
     expect(text()).toContain('Disk200 GB left')
-    engine.volumes = [{ mount: '/', used: 899.1e9, available: 0.9e9 }]
-    await later(30_000)
-    expect(text()).toContain('Disk900 MB left')
-    // The worker hangs or the engine is gone: no old figures.
-    engine.fail = true
-    await later(30_000)
+  })
+
+  it('shows no old figures once the samples stop, and asks nobody', async () => {
+    vi.useFakeTimers()
+    const later = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms))
+    await render()
+    await later(29_000)
+    expect(text()).toContain('Processor34%')
+    await later(2_000)
     expect(text()).toBe('No figures right now')
     expect(summary).toEqual({})
-    await render({ active: false })
-    const calls = engine.calls.length
-    await later(60_000)
-    expect(engine.calls).toHaveLength(calls)
+    expect(engine.calls).toHaveLength(1)
+    await sample({ cpu: 34 })
+    await settle()
+    expect(text()).toContain('Processor34%')
+  })
+
+  it('keeps its figures between samples that are a minute apart', async () => {
+    vi.useFakeTimers()
+    await render()
+    for (let i = 0; i < 2; i += 1) {
+      await act(async () => vi.advanceTimersByTimeAsync(60_000))
+      await sample({ cpu: 34 })
+      await settle()
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(60_000))
+    expect(text()).toContain('Processor34%')
   })
 
   it('takes a sample every few seconds, not every one', async () => {

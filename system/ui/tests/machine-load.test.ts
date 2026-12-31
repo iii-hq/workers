@@ -38,11 +38,14 @@ describe('machine load', () => {
     const next = withSample(load, {
       at: 1,
       values: { cpu: 90, ram: 50, 'space:/': 99.9 },
+      volumes: [
+        { mount: '/', fs: 'ext4', total: 1e12, used: 899e9, available: 1e9 },
+      ],
     })
     expect(next.cpu).toBe(90)
     expect(next.memory).toEqual({ used: 32e9, total: 64e9 })
-    // 99.9 % could be 0.5 GB left or 1.4: only a snapshot knows.
-    expect(next.volumes).toEqual(load.volumes)
+    expect(next.volumes).toEqual([{ mount: '/', used: 899e9, available: 1e9 }])
+    expect(withSample(load, { at: 1, values: {} })).toEqual(load)
     expect(withSample(load, null)).toEqual(load)
   })
 

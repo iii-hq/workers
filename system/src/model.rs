@@ -87,6 +87,10 @@ pub struct SampleEvent {
     /// `fan:gpu:card1` in RPM, `power.gpu:card1`). A series with no value
     /// this time is absent.
     pub values: BTreeMap<String, f64>,
+    /// The volumes as in a snapshot, in bytes: `space` is a share, and on a
+    /// large disk its last digit is more than the little that is left.
+    #[serde(default)]
+    pub volumes: Vec<Volume>,
 }
 
 /// A device list for a picker: the `param.from` contract.

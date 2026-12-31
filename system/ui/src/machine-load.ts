@@ -35,22 +35,21 @@ export function loadOf(snapshot: unknown): MachineLoad | null {
     cpu: number(snapshot.cpu.usage),
     threads: number(snapshot.cpu.threads) ?? 0,
     memory: used !== null && total > 0 ? { used, total } : null,
-    volumes: (Array.isArray(snapshot.volumes) ? snapshot.volumes : [])
-      .filter(isObject)
-      .flatMap(({ mount, used, available }) => {
-        const [taken, left] = [number(used), number(available)]
-        return typeof mount === 'string' && taken !== null && left !== null
-          ? [{ mount, used: taken, available: left }]
-          : []
-      }),
+    volumes: volumesOf(snapshot.volumes) ?? [],
   }
 }
 
-/**
- * `load` with a sample's figures; what the sample leaves out stays. Not the
- * volumes: a sample has their share in tenths of a percent, which on a large
- * disk is more than the little that is left.
- */
+function volumesOf(value: unknown): MachineVolume[] | null {
+  if (!Array.isArray(value)) return null
+  return value.filter(isObject).flatMap(({ mount, used, available }) => {
+    const [taken, left] = [number(used), number(available)]
+    return typeof mount === 'string' && taken !== null && left !== null
+      ? [{ mount, used: taken, available: left }]
+      : []
+  })
+}
+
+/** `load` with a sample's figures; what the sample leaves out stays. */
 export function withSample(load: MachineLoad, event: unknown): MachineLoad {
   const values = isObject(event) && isObject(event.values) ? event.values : {}
   const ram = number(values.ram)
@@ -61,6 +60,7 @@ export function withSample(load: MachineLoad, event: unknown): MachineLoad {
       load.memory && ram !== null
         ? { ...load.memory, used: (load.memory.total * ram) / 100 }
         : load.memory,
+    volumes: (isObject(event) && volumesOf(event.volumes)) || load.volumes,
   }
 }
 
