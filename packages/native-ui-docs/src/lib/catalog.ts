@@ -227,7 +227,10 @@ export const SINCE: Readonly<Record<string, number>> = {
   'RemoteScreen.mark': 9,
   'RemoteScreen.onDrag': 9,
   Band: 10,
+  Crew: 10,
+  Head: 10,
   Message: 10,
+  Places: 10,
 }
 
 export function sinceOf(key: string): number {
@@ -294,7 +297,7 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     version: 10,
     title: 'Messages of the Chat',
     added:
-      "defineMessage: what the iii app draws in a conversation where one of the worker's functions ran, whoever ran it, in place of the row of the call. One message for each answer, live while it is on screen, its words where it can't be drawn. Band, a Column in the worker's own colour with its ink, and iii.openUrl for an address of the worker's own (iii://<ns>/…), without a question.",
+      "defineMessage: what the iii app draws in a conversation where one of the worker's functions ran, whoever ran it, in place of the row of the call. One message for each answer, live while it is on screen, its words where it can't be drawn. Band, a Column in the worker's own colour with its ink, and iii.openUrl for an address of the worker's own (iii://<ns>/…), without a question. Head, a message's first line; Places, one thing in the place it is in, out of a few; Crew, an i for each thing that is done, going on or to come.",
   },
 ]
 
@@ -304,11 +307,14 @@ export const WEB_CATALOG = 8
 /** The types it has no drawing of: each has its source and its reference here, and no live preview. */
 export const WEB_MISSING = [
   'Band',
+  'Crew',
   'DataGrid',
   'Dial',
   'Diff',
   'Flow',
+  'Head',
   'Message',
+  'Places',
   'TimePicker',
   'Treemap',
   'ValueView',
@@ -369,7 +375,7 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
   { id: 'values', title: 'Values', types: ['ValueView', 'Diff'] },
   { id: 'chrome', title: 'Pages and overlays', types: ['Page', 'ListDetail', 'Sheet', 'RemoteScreen'] },
   { id: 'widgets', title: 'Home widgets', types: ['Widget'] },
-  { id: 'messages', title: 'Messages of the Chat', types: ['Message', 'Band'] },
+  { id: 'messages', title: 'Messages of the Chat', types: ['Message', 'Head', 'Band', 'Places', 'Crew'] },
 ]
 
 export function groupOf(type: string): { id: string; title: string } {
@@ -428,6 +434,10 @@ export const SUMMARY: Record<string, string> = {
   RemoteScreen:
     "A remote browser's screen streamed from the engine, with taps and keys going back. The web preview draws a placeholder.",
   Band: "A Column in the worker's own colour, with the ink that goes on it: the foot of a message, where its name and its buttons are.",
+  Head: "A message's first line: the worker's glyph, a title, what the thing is called there, as a link, and one small control.",
+  Places:
+    "One thing in the place it is in, out of a few, as a ticket in its column: what stands there is on a sheet of the worker's colour, and it goes when its place changes.",
+  Crew: 'An i for each thing, done, going on or to come: the checks of a pull request with their names, or the runs of a day over its hours.',
   Message:
     "The root of what a worker draws in the Chat where one of its functions ran. defineMessage makes it around the view; an app doesn't write it.",
   Widget:

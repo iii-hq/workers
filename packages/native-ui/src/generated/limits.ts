@@ -85,6 +85,7 @@ export const maxContextHeight = 420
 export const maxContextLineChars = 120
 export const maxContextBytes = 32768
 export const maxPipSquares = 12
+export const maxCrew = 48
 export const maxMessageTextChars = 500
 export const maxMessageValueChars = 8192
 export const maxCoverBytes = 6291456

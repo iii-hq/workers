@@ -228,6 +228,9 @@ const DATA_SELECT = {
     Number.isInteger(i) && i >= 0 && i < Math.min((prop('values') ?? []).length, catalog.limits.maxMeterSegments)
       ? null
       : 'is not a segment',
+  // The one it is in is no button.
+  Places: ([i], prop) =>
+    Number.isInteger(i) && i >= 0 && i < (prop('titles') ?? []).length && i !== prop('at') ? null : 'is no other place',
   Sentence: ([id], prop) => (typeof id === 'string' && ids(prop('parts')).includes(id) ? null : 'is not a slot'),
   DataGrid: ([key], _, node) => (node.items.some((row) => row.key === key) ? null : 'is not the key of a row'),
   Timeline: ([track, mark, ...item], prop) => {

@@ -197,7 +197,7 @@ defineApp({ pages: { root: Root }, messages: [report] })
 
 - **One answer, one message**, where the first of its calls was. \`params\` runs in the worker's VM on each call that is over (\`when: 'started'\`: from its first moment) and \`items()\` has what it made of them, equal ones once; null leaves a call out. That one, and a call that failed, keep their rows.
 - **\`text\`** is the message in words: found, copied, read aloud, and shown where the view can't be. With nothing of either, the rows of the calls are there as ever.
-- **The host draws the frame**: rounded corners that cut the body, 300 to 660 dp wide, as tall as its body up to ${catalog.limits.maxMessageHeight} dp, where it is cut. The padding is the view's. Nothing scrolls, and another height comes at most once a second, never under a finger.
+- **The host draws the frame**: rounded corners that cut the body, 300 to 660 dp wide, as tall as its body up to ${catalog.limits.maxMessageHeight} dp, where it is cut. The padding is the view's. Nothing scrolls, and another height comes at once with other calls, else at most once a second, never under a finger.
 - **\`useMessage()\`** gives \`items()\`, \`width()\` and \`session\`; \`useSurface()\` says where a view that a [Widget](/widget) also uses is drawn.
 - **By itself it changes nothing**: it starts because somebody reads a conversation. Until a touch on it, within the last 5 s, \`iii.call\` reaches only the functions that the declaration names in \`reads\`, which only read; any other is \`forbidden\`.
 - **It asks nothing**, as a widget, but for a link: within 5 s of a touch \`iii.openUrl\` asks and opens the web, and opens an address of the worker's own (\`iii://<ns>/…\`) where the app shows it, without a question.
@@ -208,6 +208,22 @@ defineApp({ pages: { root: Root }, messages: [report] })
 - The colour and the ink are the worker's tile's, in the light and in the dark theme: text, icons and buttons in it need no tone. The tones that mean something (danger, success) are the ink too, so say it in words.
 - A \`primary\` Button in it is filled with the ink, its words white on black or black on white, never the worker's colour; the others are a wash of the ink.
 - A Band in a Band is a shade deeper. One, at the foot of a [message](/message), is enough.
+`,
+  Head: `
+- For a [message](/message) that is about a thing with a name. The glyph and the name are the worker's when nothing is given.
+- It brings its own height and padding: put it first in a \`Column\` with no gap, and the rest under it.
+- \`onPress\` makes a link of the code alone, the way to the thing's own page: \`iii.openUrl('iii://<ns>/…')\`.
+- One small control fits at its end: a \`small\` Button, or an IconButton.
+`,
+  Places: `
+- \`onSelect(index)\` turns each other place into a button. Ask the worker to move the thing there, and set \`at\` when it answered: the sheet goes to it by itself.
+- Name the places as people do, in the order things go through them, and only the few that say where the thing stands: before, now and after.
+- The children are its title at the top and one line at the foot, who has it or what comes next.
+`,
+  Crew: `
+- An i that is there is done, the outline of one is to come, a cross in the place of its head failed. \`active\` nods: use it for what runs now, and only that.
+- The figures don't say how many there are: say it in words beside them (4 of 5 checks passed), and in \`label\`.
+- With \`axis\` they stand on a line with its hours under it, and their own labels aren't drawn.
 `,
   Widget: `
 A widget is a small view of a worker on the iii app's Home, next to its pages. Declare it with \`defineWidget\` and list it in \`defineApp({ widgets })\`; its view renders one \`Widget\`, the way a page renders one \`Page\`:
@@ -351,7 +367,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`marks\` are the moments worth going to, ticks on the bar: \`{ at, label?, tone? }\`, in seconds.
 - \`at\` goes to a moment, loading the recording if it never played. Give it the mark somebody picked, **never what \`onTime\` says**: the bar would be pulled back while the person watches. For the same mark twice, listen to \`onTime\` and keep it in a \`createSignal(null, { equals: false })\`.
 - One Video plays at a time, and none in the background. In a widget it is its poster. Not for a List template.
-- **In a [message](/message)** it plays too, and one without a \`poster\` shows its first frame, which the app reads from the start of the file (at most ${catalog.limits.maxCoverBytes / 1024 / 1024} MiB of it) once the message has been on screen for a moment. When no frame comes there is a dark box with the file's type.
+- **In a [message](/message)** it plays too, and one without a \`poster\` shows its key frame nearest to 1 s, for which the app reads the start of the file (at most ${catalog.limits.maxCoverBytes / 1024 / 1024} MiB of it) once the message has been on screen for a moment. When no frame comes there is a dark box with the file's type.
 `,
   HtmlView: `
 - **Sealed**: the page's own script and style run, and nothing else: no connection to anywhere, no cookies or storage, no camera, no files, no navigation, and no way to the iii app or its engine. What a page needs has to be in it (a data URI, an inline script).

@@ -228,7 +228,7 @@ const ADDED = {
     'Sentence.onChange',
   ],
   9: ['Image.mark', 'RemoteScreen.foot', 'RemoteScreen.mark', 'RemoteScreen.onDrag'],
-  10: ['Band', 'Message', 'Blocks.columns', 'Widget.text'],
+  10: ['Band', 'Crew', 'Head', 'Message', 'Places', 'Blocks.columns', 'Widget.text'],
 }
 
 /** Props an SDK component owns itself instead of passing straight through. */

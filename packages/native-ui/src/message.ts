@@ -251,6 +251,8 @@ function draw(inst: number, def: MessageDefinition<any>, given: unknown, surface
   let last = new Map<string, JsonObject>()
   // The others are left to the host, which keeps their rows.
   const [left, setLeft] = createSignal<number[] | null>(null, { equals: (a, b) => String(a) === String(b) })
+  // Told also of a call that changes nothing of what is drawn: the host waits for it with the call's row.
+  const [counted, setCounted] = createSignal(0)
   const items = createMemo(
     () => {
       const seen = new Map<string, JsonObject>()
@@ -274,6 +276,7 @@ function draw(inst: number, def: MessageDefinition<any>, given: unknown, surface
       })
       last = seen
       setLeft(out.length ? out : null)
+      setCounted(calls().length)
       return [...seen.values()]
     },
     [] as JsonObject[],
@@ -322,6 +325,9 @@ function draw(inst: number, def: MessageDefinition<any>, given: unknown, surface
     },
     get left() {
       return left()
+    },
+    get calls() {
+      return counted()
     },
     get children() {
       return body()

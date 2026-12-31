@@ -22,6 +22,7 @@ import type {
   ChipProps,
   CodeViewProps,
   ColumnProps,
+  CrewProps,
   CompareProps,
   CountdownProps,
   DialProps,
@@ -30,6 +31,7 @@ import type {
   EmptyStateProps,
   FlowProps,
   GaugeProps,
+  HeadProps,
   HeatGridProps,
   HtmlViewProps,
   IconButtonProps,
@@ -43,6 +45,7 @@ import type {
   MeterProps,
   PageProps,
   PinProps,
+  PlacesProps,
   ProgressProps,
   RemoteScreenProps,
   RingProps,
@@ -327,6 +330,20 @@ export const Box = /* @__PURE__ */ make<BoxProps>('Box')
  * shade deeper.
  */
 export const Band = /* @__PURE__ */ make<BandProps>('Band')
+
+/**
+ * The first line of a message (catalogue 10): the worker's glyph, a title,
+ * what the thing is called there and one small control. In a Band it is in
+ * its ink.
+ */
+export const Head = /* @__PURE__ */ make<HeadProps>('Head')
+
+/**
+ * One thing in the place it is in, out of a few (catalogue 10): the
+ * children are the thing, on a sheet of the worker's colour in the place
+ * `at`. Move `at` when `onSelect` says that another was pressed.
+ */
+export const Places = /* @__PURE__ */ make<PlacesProps>('Places')
 export const Scroll = /* @__PURE__ */ make<ScrollProps>('Scroll')
 export const Spacer = /* @__PURE__ */ make<SpacerProps>('Spacer')
 export const Divider = /* @__PURE__ */ make<DividerProps>('Divider')
@@ -678,6 +695,9 @@ export const Ring = /* @__PURE__ */ make<RingProps>('Ring')
 
 /** Where something is between its start, the day it is due and the day it will land (catalogue 8). */
 export const Road = /* @__PURE__ */ make<RoadProps>('Road')
+
+/** An i for each thing, done, going on or to come, on one line (catalogue 10): checks, or the runs of a day. */
+export const Crew = /* @__PURE__ */ make<CrewProps>('Crew')
 
 /**
  * A board of tiles that arranges itself by its width (catalogue 8): the

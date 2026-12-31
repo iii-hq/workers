@@ -27,6 +27,7 @@ packages:
   - computer/ui
   - computer/native-ui
   - database/ui
+  - database/native-ui
   - eval/ui
   - harness/ui
   - memory/ui

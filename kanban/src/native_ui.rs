@@ -11,9 +11,10 @@
 //! page on a phone, side by side on a wide screen) and the list, the questions
 //! agents ask answered in place, a ticket with its conversation, new tickets
 //! and projects, filters, and the releases to read; six widgets for Home; and
-//! the project of a conversation, for its Context.
+//! the project of a conversation, for its Context; and what the Chat shows where
+//! a ticket was made or moved.
 //!
-//! The bundle and the widgets' declarations are compiled from `native-ui/` by
+//! The bundle and its declarations are compiled from `native-ui/` by
 //! `buildNativeUi` (TSX over the `@iii-dev/native-ui` SDK) and embedded at
 //! compile time, like the console UI in `ui.rs`. The registration machinery (descriptor, content handler,
 //! `III_KANBAN_NATIVE_UI_WATCH` hot reload) lives in the shared
@@ -43,6 +44,12 @@ const WIDGETS: &str = include_str!(concat!(
     "/native-ui/dist/native.widgets.json"
 ));
 
+/// The message's declaration, from the same build.
+const MESSAGES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/native-ui/dist/native.messages.json"
+));
+
 pub fn native_ui() -> NativeUi {
     NativeUi::new("kanban")
         .app(
@@ -53,6 +60,7 @@ pub fn native_ui() -> NativeUi {
         .bundle(BUNDLE_PATH, BUNDLE)
         .catalog(CATALOG)
         .widgets(WIDGETS)
+        .messages(MESSAGES)
 }
 
 /// Register the kanban worker's native app. Call once, after the `kanban::*`
@@ -112,6 +120,30 @@ mod tests {
         assert_eq!(d["bundle"]["size"], BUNDLE.len());
         assert_eq!(d["catalog"], 8);
         assert_eq!(d["dev"], false);
+    }
+
+    /// The pages keep to catalogue 8: an older iii app shows them, and the
+    /// rows of the calls where the message would be.
+    #[test]
+    fn descriptor_carries_the_message_of_a_ticket_made_or_moved() {
+        let meta = native_ui().metadata();
+        let [message] = meta["native_ui"]["messages"].as_array().unwrap().as_slice() else {
+            panic!("one message");
+        };
+        assert_eq!(message["id"], "ticket");
+        assert_eq!(message["catalog"], 10);
+        let functions = include_str!("functions.rs");
+        for list in ["of", "reads"] {
+            for id in message[list].as_array().unwrap() {
+                let id = id.as_str().unwrap();
+                let own = id.strip_prefix("kanban::").unwrap();
+                assert!(
+                    functions.contains(&format!("\"{id}\""))
+                        || functions.contains(&format!("\"{own}\"")),
+                    "{id} isn't registered"
+                );
+            }
+        }
     }
 
     #[test]

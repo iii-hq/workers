@@ -1507,20 +1507,34 @@ defineApp({ messages: [report], pages: { root: Root } })
   the padding is yours. A message is 300 to 660 dp wide and as tall as its
   body, up to `limits.maxMessageHeight` (480), where it is cut: end a longer
   one in a button that opens the rest. Nothing in it scrolls. It takes another
-  height at most once a second, and never under a finger, so animate nothing
-  that moves the conversation.
+  height at once when it is given other calls, else at most once a second, and
+  never under a finger, so animate nothing that moves the conversation.
 - **`useMessage()`** gives `inst`, `message` (the id), `session`, `items()` and
   `width()`. For a view that a widget has too, `useSurface()` gives `{ place,
   width(), session? }`, with `place` `'message'`, `'context'` or `'dashboard'`.
-- **`Band`** is a Column in the worker's own colour, its tile's, with that colour's ink on it: text, icons and buttons
-  need nothing said. A `primary` Button in it is filled with the ink, its words white on black or black on white, never
-  the worker's colour; the others are a wash of the ink. One in another is a shade deeper. Give the reader one, at the
-  foot.
-- **A `Video` plays in a message**, and one without a `poster` shows its first frame: once the message has been on
-  screen for a moment, the app reads the start of the file and its index, `limits.maxCoverBytes` (6 MiB) at most, and
-  keeps the frame. When none comes there is a dark box with the file's type, `MP4`. Give `seconds` and `poster` when the
+- **`Band`** is a Column in the worker's own colour, with that colour's ink on it: text, icons and buttons need nothing
+  said. The colour is the bright one the worker has in the dark theme, and its ink black, in the light theme too; only
+  a worker whose mark has no colour gets the theme's own ink. A `primary` Button in it is filled with the ink, its
+  words white on black, never the worker's colour; the others are a wash of the ink. `tone="muted"` is read on every
+  colour, `faint` isn't: keep it for signs. One Band in another is a shade deeper. Give the reader one, at the foot.
+- **`Head`** is the first line of a message that is about a thing with a name: the worker's glyph on its tile, a title
+  (the worker's name without one), the `code` the thing has there (`ACME-23`), a link with `onPress`, and room for one
+  small control. It brings its own height and padding.
+- **`Places`** is one thing in the place it is in, out of a few, as a ticket in its column: `titles`, `at`, and as
+  children what stands there, on a sheet of the worker's colour. `onSelect(index)` makes the other places buttons;
+  move `at` when the worker's answer came, and the sheet goes there.
+- **`Crew`** is an i for each thing, done, going on or to come: the checks of a pull request with their names
+  (`items`), or the runs of a day over a line with its hours (`axis`).
+- **A `Video` plays in a message**, and one without a `poster` shows its key frame nearest to 1 s: once the message
+  has been on screen for a moment, the app reads the file up to there and its index, `limits.maxCoverBytes` (6 MiB) at
+  most, and keeps the frame. When none comes there is a dark box with the file's type, `MP4`. Give `seconds` and `poster` when the
   worker has them: then nothing is read before the play button. A file larger than `limits.maxFileBytes` (100 MiB) can't
   play here: show its name and a way to open it.
+- **It shows what the call said, and nothing more.** A conversation may be read by more people than the worker's own
+  page, so what a message draws, says and copies comes from the input and the output that `params` was given. `reads`
+  is for that same object as it is now (the checks of the pull request that was made), not for more about it, its
+  neighbours or its owner. What a call was told to keep out of a conversation isn't in its answer either: never go and
+  fetch it.
 - **By itself it changes nothing.** A message starts because somebody reads a
   conversation, maybe an old one, so nobody has pressed anything. Until a touch
   on it, within the last 5 s, `iii.call` of a function that the message doesn't
@@ -1544,11 +1558,19 @@ defineApp({ messages: [report], pages: { root: Root } })
 - **It lives while it is seen.** At most four are live in a conversation; the
   others are their last picture, and the VM stops 30 s after the last one left
   the screen. Keep nothing in it that isn't in the calls or in `iii.storage`.
+  The picture stays in the conversation: a text that a person asked to see for a
+  moment, an e-mail address behind a button, has other words for it there,
+  `<Text text={address} still="Hidden" />`.
 - **The declarations** go in `ready.messages`, and the build writes them next
   to the bundle (`dist/native.messages.json`) for the worker's descriptor
   (`NativeUi::messages`). A worker may have messages and no page anybody opens:
   leave `.app(…)` out there. An iii app of an older catalogue shows the rows of
   the calls as ever.
+- **A worker whose UI takes the place of something built in** (Storage's, one
+  day) says so in its descriptor: `v: 2` and `replaces: 'storage'`. An iii app
+  that can't draw that UI yet has its messages and keeps what it has built in,
+  without a second Storage beside it; one from before catalogue 10 refuses
+  `v: 2` whole and stays as it was.
 
 ### Home widgets (catalogue 4)
 

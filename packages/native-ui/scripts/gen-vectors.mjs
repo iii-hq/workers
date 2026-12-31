@@ -185,14 +185,23 @@
  *     all of them, or as near as 120 dp to each, on each side by itself;
  *     runs: when the view starts and stops, the last step staying as it is.
  * message.json, `message` and `context`:
+ *   descriptors: [{name, builtIn, draws, descriptor: {v, replaces, catalog,
+ *     app, messages}, has}], message.descriptor: what a host with these keys
+ *     built in, whose pages are drawn by catalogue draws, has of a worker's
+ *     native_ui: 'all', its 'messages' alone or 'nothing'. app: there is
+ *     one; messages: how many.
  *   folds: [{name, declarations, calls: [{fn, state}], messages: [{id, at,
  *     calls}]}], message.fold: the messages of one answer. at, the place in
  *     the answer's calls where it is drawn; calls, the places of its calls.
  *     A call in none keeps its row.
- *   heights: [{name, height, since, wants, most, held, now, is: {height,
+ *   crews: [{name, count, width, size, words, is: {u, height, all: [[x,
+ *     h]]}}], Crew: how wide each i is, its start and how tall its body is,
+ *     and the height of the tallest there may be, to a thousandth of a dp.
+ *   heights: [{name, height, since, wants, most, held, told, now, is: {height,
  *     again}}], message.height: what a message has (null before the first)
  *     and since when, what its body wants, the most it may have, whether it
- *     is pressed; is, what it has now, and when to ask once more.
+ *     is pressed, whether it was given other calls since; is, what it has now,
+ *     and when to ask once more.
  *   pips: [{name, done, all, most, is: {squares, full} | null}],
  *     context.pip: the squares of a conversation's header, null for none.
  */

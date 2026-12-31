@@ -28,19 +28,52 @@ export function foldMessages(declarations, calls, most = 200) {
   return messages
 }
 
+/**
+ * `message.descriptor`: what a host has of a worker's `native_ui`: `'all'` of it, its `'messages'` alone, or `'nothing'`.
+ * `builtIn`: the keys of what the host has built in. `draws`: the newest catalogue its pages are drawn by.
+ */
+export function descriptorHas({ v = 1, replaces, catalog = 1, app = true, messages = 0 }, { builtIn, draws }) {
+  const known = v === 1 || (v === 2 && (replaces === undefined || (typeof replaces === 'string' && replaces !== '')))
+  if (!known) return 'nothing'
+  const stays = v === 2 && catalog > draws && builtIn.includes(replaces)
+  if (app && !stays) return 'all'
+  return messages ? 'messages' : 'nothing'
+}
+
+/** How tall the body of each i of a Crew is, in widths of it, over and over. */
+const CREW_TALL = [1.1, 1.65, 2.1, 1.35, 1.8]
+const CREW_MAX = 48
+
+/**
+ * Crew: where each i of `count` stands in `width` dp, `size` wide at the most. `words`: its items have labels, so each
+ * begins where its share does. `u`: how wide an i is; `x`: its start; `h`: how tall its body is, on which there are half
+ * a `u` of nothing and a head of one. `height`: from their feet to the top of the tallest there may be.
+ */
+export function crewOf({ count, width, size = 28, words = false }) {
+  const n = Math.min(Math.max(0, count), CREW_MAX)
+  const share = n ? width / n : 0
+  const u = Math.max(4, Math.min(size, 40, share * 0.8))
+  const all = Array.from({ length: n }, (_, i) => ({
+    x: i * share + (words ? 0 : (share - u) / 2),
+    h: CREW_TALL[i % CREW_TALL.length] * u,
+  }))
+  return { u, all, height: (Math.max(...CREW_TALL) + 1.5) * u }
+}
+
 /** `message.height`: ms between two heights of a message. */
 export const HEIGHT_EVERY_MS = 1000
 
 /**
  * `message.height`: how tall a message is at `now`, when its body wants `wants` (dp) and may have `most`. `height` is
  * what it has (null before the first), `since` when it took it, `held` whether a finger or a button of the mouse is
- * down on it. `again`: when to ask once more, null when it has what it wants, or waits to be let go.
+ * down on it, `told` whether it was given other calls since. `again`: when to ask once more, null when it has what it
+ * wants, or waits to be let go.
  */
-export function messageHeight({ height, since, wants, most, held, now }) {
+export function messageHeight({ height, since, wants, most, held, told, now }) {
   const next = Math.min(Math.max(0, wants), most)
   if (height === null) return { height: next, again: null }
   if (next === height || held) return { height, again: null }
-  const due = since + HEIGHT_EVERY_MS
+  const due = told ? now : since + HEIGHT_EVERY_MS
   return now >= due ? { height: next, again: null } : { height, again: due }
 }
 
