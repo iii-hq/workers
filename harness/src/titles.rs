@@ -388,7 +388,7 @@ fn request(summary: &SessionSummary, text: &str) -> Value {
     request
 }
 
-/// Where `writing` looks for settings of the conversation's own project.
+/// Where the router looks for settings of the conversation's own project.
 fn scope(summary: &SessionSummary) -> Option<Value> {
     summary
         .meta_str(crate::projects::METADATA_KEY)
