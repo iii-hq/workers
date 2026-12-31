@@ -117,7 +117,7 @@ impl Deps {
 pub fn gate_metadata() -> serde_json::Value {
     serde_json::json!({
         "call_namespace": true,
-        "marks": ["needs_human", "needs_human:each_time"],
+        "marks": ["needs_human", "needs_human:each_time", crate::describe::APPROVAL_DESCRIBE],
     })
 }
 

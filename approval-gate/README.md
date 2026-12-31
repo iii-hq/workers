@@ -70,8 +70,8 @@ parsed or validated) is skipped with a warning when an entry is already
 stored, as on a restart, and boot goes on with that entry. On a first boot,
 with nothing stored, boot fails instead: registering would seed the
 built-in defaults, not what the file was for. On a restart the stored entry
-wins over a seed that loads, too; when the seed's `never`, `always_ask`,
-`needs_no_human` or `policy` differ from it, the gate logs that they were not applied. Change a
+wins over a seed that loads, too; when the seed's `never`, `always_ask`, `always_judge`,
+`needs_no_human`, `ask_unmarked_in_full` or `policy` differ from it, the gate logs that they were not applied. Change a
 running gate's floor with `configuration::set`, not with its seed.
 
 Hold → decide → release, from any client:
@@ -85,6 +85,12 @@ iii call approval::resolve session_id=s_1 function_call_id=c_1 decision=allow
 iii call approval::resolve session_id=s_1 function_call_id=c_1 decision=deny reason="not on prod"
 ```
 
+A call can be held again under the same ids, for example for a folder. Send the
+`pending_at` of the record the person was shown and the answer settles that hold
+only: when the call is held at another time by then, it changes nothing and
+returns `resolved: false`. It returns that too when the harness no longer waits
+on the call. Without `pending_at` it settles the hold there is.
+
 ## Permission model
 
 Per-session mode plus two allow-lists, under a deployment floor no mode
@@ -95,7 +101,7 @@ implementation):
    `full` — self-escalation defense). `configuration::*` is not human-only:
    see step 2 and [Agent exposure](#agent-exposure)
 2. **`never`** match → **deny**, in every mode; no grant lifts it. While
-   `never`, `always_ask` or `needs_no_human` lists anything, a configuration
+   `never`, `always_ask`, `always_judge` or `needs_no_human` lists anything, a configuration
    write → **deny** too, in every mode (`floor_protects_itself`, below)
 3. **`always_ask`** match → **hold**, in every mode, unless the first
    inline rule to match the call is a `deny`, or no inline rule matches and
@@ -103,7 +109,10 @@ implementation):
    the floor only ever makes the gate stricter), or an `approved_always`
    grant covers that exact function (see below for who can make one) and
    the `rules` list is valid as a whole;
-   `always_allow`, `allow` rules and a policy `allow` do not lift it
+   `always_allow`, `allow` rules and a policy `allow` do not lift it.
+   Before this step, an **`always_judge`** match asks the `policy`, in every
+   mode; its `deny` denies, its `allow` goes on here, anything else holds
+   ([below](#functions-the-policy-judges-in-every-mode))
 4. mode `full` → allow
 5. `approved_always` hit → allow (**every** mode — remembered human decisions)
 6. mode `auto` **and** `always_allow` hit → allow (dormant under `manual`)
@@ -117,15 +126,19 @@ implementation):
 9. a write to the gate's own configuration entry that all of this allows →
    **hold**, in every mode
 10. a call that is still allowed, of a function its own worker marks as
-    needing a person (`metadata.needs_human`) → **hold** in `manual` and `auto`. An
+    needing a person (`metadata.needs_human`) → **hold** in `manual` and `auto`,
+    and in `full` with `ask_unmarked_in_full`. An
     `approved_always` grant lifts the mark unless it is `"each_time"` or cannot
     be read; `needs_no_human` lifts it always (below)
+11. with `ask_unmarked_in_full`, a call that only mode `full` allows, of a
+    function without a mark → **hold** (below)
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
-Inline `rules` are the operator's explicit lines and always win; the policy
-decides the rest, so it can judge what a glob cannot (a call's arguments,
-which functions write). `approval::*` targets never reach it.
+Inline `rules` are the operator's explicit lines and win, but an `allow` does not lift a hold or
+deny of a function `always_judge` lists; the policy decides the rest, so it can judge what a glob cannot (a call's arguments,
+which functions write). It is also asked about a function that would say what a
+held call does (`approval_describe`, below), with `args: { arguments, within_ms }`. `approval::*` targets never reach it.
 The gate calls the policy function in its own namespace with
 
 ```jsonc
@@ -187,8 +200,10 @@ gets the same deadline and runs as a task of its own, so it still ends there
 and drops its waiting reply after the gate has stopped waiting. `approval::evaluate` asks the
 policy the same way, so keep a policy free of side effects; for a probe, a
 policy `allow` counts as `needs_approval`, since a probe's arguments (a
-placeholder, an observer's binding) are not those of the call that will run,
-and a policy may judge arguments. With a policy configured, a redelivered
+placeholder, an observer's binding) are not those of the call that will run
+(unless the caller says so with `exact: true`),
+and a policy may judge arguments. With a policy that may be asked about the
+call (one with `judged_only` is asked only about `always_judge`), a redelivered
 step for a call that is already held finds its pending record and holds
 again without asking the policy a second time; two copies of the same step
 running at once may both ask it. A stored value that does not parse as a
@@ -230,7 +245,7 @@ rejects them before they are stored.
 
 The floor protects itself. The human-only check covers only `approval::*`,
 so without more an agent in mode `full` could call `configuration::set` on
-the gate's own entry and drop `never` and `always_ask`. While either list is
+the gate's own entry and drop `never`, `always_ask`, `always_judge` and `needs_no_human`. While one of them is
 non-empty, the gate denies `configuration::set`, `configuration::ensure`,
 `configuration::register` and `configuration::migrate` in every mode and
 every namespace, whatever the grants, `rules` or `policy` (rule
@@ -243,9 +258,9 @@ with `configuration::set`, whose
 calls do not pass through the gate, or in the console: Settings, General,
 Permissions has `always_ask` and `needs_no_human`, and shows `never`. The
 console's form for this entry has fields for `default_mode`,
-`grant_reask_limit` and `rules`, not for the three lists or `policy`.
+`grant_reask_limit` and `rules`, not for the lists or `policy`, and saving it keeps those as they are.
 
-With both lists and `needs_no_human` empty, those functions go through the ladder
+With `never`, `always_ask`, `always_judge` and `needs_no_human` empty, those functions go through the ladder
 as usual, but a write to the gate's own entry that everything else allows waits
 for a person, in every mode and past every grant. Otherwise an agent could list a
 function in `needs_no_human` with it and so lift its worker's mark. Other entries
@@ -264,8 +279,9 @@ valid as a whole (below) lifts nothing: the call holds, grant or not. Grants are
 (human-only), but any caller outside the agent's turn that can reach it, and
 anything that can write the `approval_settings` state scope, can make a
 grant; keep `state::*` writes away from agents (or in `never`) on a
-deployment that relies on `always_ask`. A pending record does not say why a
-call was held, so a console cannot tell an `always_ask` hold from any other.
+deployment that relies on `always_ask`. A pending record says why a call was
+held only when the `policy` gave a reason (`policy_reason`), so a console
+cannot tell an `always_ask` hold from any other.
 To make a function ask every time again in a session that has a grant for
 it, clear the session's settings (`approval::clear-settings`).
 
@@ -295,7 +311,9 @@ there as before. Human-only, as the rest of `approval::*`.
 In `manual` and `auto`, unless `needs_no_human` lists it, a function its worker
 marks (`needs_human`) holds wherever this table says allow, except in the columns
 with `approved_always`. There only `"each_time"` and a mark that cannot be read
-hold it. `full` doesn't read the mark.
+hold it. `full` doesn't read the mark, unless `ask_unmarked_in_full` is on. Then
+it does the same, and its last two columns also hold a function nobody marked,
+unless a `rules` line allows the call.
 
 ¹ Unless the `policy` denies it, or the `rules` list is not valid as a whole
 (below), which holds the call. An `approval::evaluate` probe of such a call
@@ -317,9 +335,15 @@ runs with the person's own permissions in that harness (their Claude Code
 rules), so the person approves each one; the harness starts it only on the
 release of this hold. `approval::evaluate` answers `needs_approval` for it
 (or `deny`).
-Without approval-gate on the engine, delegation follows the engine's trust
+In a project without approval-gate, delegation follows the engine's trust
 like every other agent call: the harness starts it with no approval, and
 its permission questions still come to the person as cards.
+
+Stopping this worker does not turn approvals off. While the gate of a project
+is stopped, crashed or updating, agents' calls wait for it, about 10 seconds,
+and are then refused until it is back. To go on without approvals, remove the
+worker from the project (`compose::remove`). A gate started by hand, which the
+project's compose file does not declare, is expected until the harness restarts.
 
 ### Functions that need a person
 
@@ -331,7 +355,8 @@ A worker says so itself when it registers the function:
 
 The gate then holds each call in `manual` and `auto`, past allow rules, trust
 entries and the policy's allow. In `full` it runs like any other: that mode is
-for people who don't want to be asked. An "approve always" grant for the
+for people who don't want to be asked (`ask_unmarked_in_full`, below, changes
+that). An "approve always" grant for the
 function in this session lifts it. The gate reads the mark from the
 engine right before it would let a call run, for the namespace the call runs
 in; when it cannot read it, the call holds. `approval::evaluate` answers with
@@ -342,6 +367,27 @@ an error then (`approval/mark_unavailable`), not with a verdict.
   a surface offers no "always" for it, and `summary`: the first paragraph of the
   function's description as one line of at most 300 characters, for the person
   to read. For what can't be undone.
+- **What this very call would do:** a function can name another one in its
+  metadata, `approval_describe: "pay::describe"`. When the gate holds a call, for
+  whatever reason, it asks that function once, with
+  `{ arguments, within_ms }`: the call's arguments and how long the answer still
+  counts. A credential, as the `policy` function's request knows them, arrives as
+  the string `"<redacted>"` whatever its type was, so read `arguments` loosely.
+  When the gate can't follow the function's own schema, any value may be one, and
+  it doesn't ask. The answer's
+  `summary` ("Send 10 € to Ada") goes on the pending record in place of the
+  description, as one line of at most 300 characters. The
+  gate asks before anybody said yes, so only a function the same worker connection
+  registered, marked `read_only: true` and not `private`, that no `needs_human`,
+  `never`, `always_ask` or `deny` rule covers. Where a `policy` function is
+  configured and no `allow` rule covers the second function, the gate asks it
+  about that one too, and only its `allow` counts; with `judged_only` it doesn't.
+  Where `always_judge` lists the second function, the policy has to allow it in
+  any case. That time is part of the two seconds. The harness's rules and other `on-pre-call` hooks aren't asked. To keep
+  the gate from asking, use `never` or a `deny` rule. Otherwise, and without
+  an answer within two seconds, the call waits without the sentence.
+  It is the worker's word: the gate doesn't check it, and it can contain what
+  else stands in the arguments.
 - **`needs_human: false` changes nothing.** A worker can ask for a person, but
   cannot free its own functions from a question this deployment asks. The
   console's menu for a lasting answer offers "Doesn't need me" only for such a
@@ -351,8 +397,16 @@ an error then (`approval/mark_unavailable`), not with a verdict.
 - **You have the last word.** `always_ask` makes a function ask whatever its
   worker says, and `needs_no_human` ignores the mark. That allows nothing by
   itself: mode, grants, `rules` and `policy` still decide.
+- **Mode `full` can ask, about functions nobody marked too:** set
+  `ask_unmarked_in_full` (default `false`). A marked function then waits as in
+  the other modes, and a call that nothing but the mode allows also waits when
+  its function has no mark or `false`. An `allow` line in
+  `rules`, an "always" given in the chat and `needs_no_human` are your own word
+  about a function, so those calls run. `manual` and `auto` ask about unmarked
+  functions either way.
 - **A worker can see whether this gate heeds its mark:** the metadata of
-  `approval::gate` lists `marks`: `needs_human` and `needs_human:each_time`. An
+  `approval::gate` lists `marks`: `needs_human`, `needs_human:each_time` and
+  `approval_describe`. An
   older gate lists none.
 - **A mark is the worker's own word, read at that moment.** For a function
   that must ask in any case, in `full` too, use `always_ask`.
@@ -364,6 +418,33 @@ When the configuration entry omits `rules`, the gate denies only this
 worker's own `approval::*` surface; every other call **holds**. On startup the
 worker seeds/backfills the stored entry so `rules` are editable in the console.
 
+An `allow` rule with `"modes": ["auto"]` and no `args` seeds the auto-mode trust
+list: in auto mode its function runs whatever the arguments, before `rules` are
+read. One with `args` stays a rule, checked on every call, so in auto mode:
+
+- a `deny` line above it in `rules` wins over it;
+- a call its `args` do not cover goes on to the lines below it, then to the
+  `policy` function, which may allow or deny it; without one it holds (or the
+  chat's own limits judge it, where the person said they do the asking);
+- a caller of `approval::evaluate` that cannot show a card (an observer or its
+  condition, a restricted read in `mcp-server`) refuses such a call.
+
+The rule decides in chats that stored trust in its function from an earlier
+configuration too. An `always_allow` entry marked `seed` does not count while
+`rules` has an `allow` with `args` for exactly that pattern that applies in auto
+mode (`"modes": ["auto"]`, or no `modes`), or an entry for it the gate cannot
+read, and no `allow` with `"modes": ["auto"]` and no `args`; the next change to
+that chat's settings removes it. Until then it counts again once that rule is
+deleted or becomes a `deny`: to end the trust itself, use
+`approval::remove-always-allow` or `approval::clear-settings` for the chat, or
+put the function in `never`.
+
+An entry marked `user_click` (from `approval::add-always-allow`) counts as
+before. The ADE reads these rules too: update it before the gate, or with it. An
+earlier ADE could add such an entry for a rule with `args`, or save the rule
+without them, so after the update check `rules` and the `always_allow` lists of
+existing chats for a function you meant to limit.
+
 Rule patterns may name an engine namespace: prefix `<namespace>/` to match
 one namespace (`laptop/shell::*`); a bare pattern matches every namespace.
 The qualifier must be a plain, non-empty namespace: `*/shell::exec` or
@@ -374,9 +455,10 @@ lines (each that compiles), so a typo in one line never loosens another's
 deny; the list itself allows nothing (a call a deny line matches is denied,
 even one an earlier `allow` shadowed; any other holds), a
 grant does not lift `always_ask`, and nothing is seeded into auto mode; mode
-`full`, grants and auto-mode trust already stored still apply as they do
-before any list, while a session first stored during that time starts with
-no auto-mode trust and keeps none after the list is fixed. The gate logs which entry broke it by its place in the
+`full`, grants and auto-mode trust already stored (but for the `seed` entries
+above) still apply as they do before any list, while a session first stored
+during that time starts with no auto-mode trust and keeps none after the list is
+fixed. The gate logs which entry broke it by its place in the
 list, never its content. The
 `policy` function is not asked about an unmatched call then (it would decide
 calls the broken lines meant to deny); on the `always_ask` path, where it
@@ -404,6 +486,53 @@ belongs in an `allow` rule or an auto-mode `add-always-allow` entry, both
 written by an operator. A grant stored before namespaces existed
 covers only the namespace a call without `namespace` runs in. Modes are
 unchanged.
+
+### Functions the policy judges in every mode
+
+Some functions need a person only for some arguments: an edit of a document
+strangers can read, a web address the model made up. Listing such a function
+in `always_ask` asks every time; leaving it to mode `full` never asks. A
+function in `always_judge` goes to the `policy` first, in every mode, with the
+call's arguments, its session and `judged: true`:
+
+- `needs_approval` holds the call, `deny` denies it. No mode, trust list,
+  allow rule or "approve always" grant skips the question or lifts the answer:
+  it was given for these arguments, so a person releases one call at a time.
+- `allow` lets the gate go on as if the function were not listed, so the list
+  never lets a call run that would not have run anyway: in mode `manual` it
+  still holds where it would have, and `always_ask` still holds it. A policy
+  that is also asked about other calls is asked a second time there, without
+  `judged`, in what is left of `timeout_ms`. No answer to that second question
+  denies the call, as it does for an unlisted one, so `timeout_ms` has to fit
+  both answers.
+- **Doubt about the judged question holds.** With no `policy`, one that fails
+  or runs late on it, or an answer that cannot be read, the call waits for the
+  person, where an unmatched call would be denied: a person can then let it
+  run. (Near the largest `timeout_ms` too little of the hook's 5 s
+  may be left to write the record; then the call is denied.)
+- The first inline rule to match still denies if it is a `deny`, and so does
+  `never`, before the policy is asked.
+
+With `policy.judged_only: true` the policy is asked about these functions and
+nothing else: every other call is decided as with no policy.
+
+The policy's `reason` for a hold is kept on the pending record as
+`policy_reason`, on one line and clipped, so whoever decides reads why it
+asks; when the policy saw no argument values it is the gate's own sentence.
+This goes for every hold a policy asks for, judged or not, except where
+`always_ask` or a sub-agent in another harness holds the call anyway. The reason is
+the policy's own text and is not redacted, so only `approval::get-pending`, the
+read of this one call, returns it: `approval::on-pending-created` and
+`approval::list-pending` leave it out.
+
+`approval::evaluate` answers `needs_approval` where the policy says `allow`,
+since a probe's arguments need not be the call's. A caller that runs exactly
+the `arguments`, `namespace` and `implicit_namespace` it sends says so with
+`exact: true` and is answered as the hook would answer the call.
+
+A gate from before this list refuses a configuration that holds it, as any
+unknown field: upgrade every gate that reads the entry first, and remove
+`always_judge` and `judged_only` before going back.
 
 ## Event functions
 
@@ -472,6 +601,11 @@ prompt) whenever:
   (`approval_filesystem_access_denied/<session_id>`);
 - the call has already been re-asked `grant_reask_limit` times (default `3`,
   configurable — see below);
+- the call's own card still waits for an answer: only an allowed call asks for a
+  folder;
+- the call was already released for this dir: it carries the dir and is refused
+  all the same, or it cannot carry it (a session with no folder of its own: the
+  harness stamps no scope there);
 - the harness doesn't implement the workspace-grant control plane at all
   (`harness::filesystem::grants` fails) — the watch stands down entirely
   rather than looping.
@@ -482,10 +616,11 @@ Resolving a `filesystem_access` record's `allow` decision takes an additional
 | Scope | Effect |
 |---|---|
 | `once` | The release carries `extra_roots: [dir]` — trusted for just this one call. |
-| `session` | `harness::filesystem::grant` first (durable for the rest of the session), THEN release with no `extra_roots` — the harness stamps the grant on every subsequent call itself. Falls back to `once`-style `extra_roots` if the grant call fails, so the user's click still works. |
+| `session` | Released like `once`, THEN `harness::filesystem::grant` (durable for the rest of the session) once the harness took the answer — the harness stamps the grant on every subsequent call itself. If the grant call fails, the folder was open for this one call and the next one asks again. |
 | `always` | Same as `session`, PLUS a best-effort append of `dir` to the `shell` deployment configuration's `fs.host_roots` (`configuration::get`/`configuration::set {id: "shell"}`). A persist failure is logged and never blocks the release. |
 
 For a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots.
+When the harness did not take the answer (the call already runs, or is over), they grant nothing.
 
 `deny` records the dir in `approval_filesystem_access_denied/<session_id>` (so the same
 session won't be re-asked about it again) before delivering a denial whose
@@ -523,11 +658,14 @@ stored values are never overwritten except to add a missing `rules` field.
   "grant_reask_limit": 3,          // approval::filesystem-access-watch re-asks per held call before standing down
   "policy": {                      // optional; absent or null → a call no rule matched holds
     "function_id": "policy::check_permissions",
-    "timeout_ms": 2000             // default 2000, at most 3999; a slower answer denies the call
+    "timeout_ms": 2000,            // for all questions about one call; default 2000, at most 3999; no answer in time denies (holds, on the judged question)
+    "judged_only": false           // true: asked only about the functions in always_judge
   },
   "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [])
   "always_ask": ["shell::*"],      // held in every mode unless "approve always" (default [])
-  "needs_no_human": ["mail::draft"] // ignore these functions' own needs_human mark (default [])
+  "always_judge": ["web::fetch"],  // the policy is asked first in every mode; no answer holds (default [])
+  "needs_no_human": ["mail::draft"], // ignore these functions' own needs_human mark (default [])
+  "ask_unmarked_in_full": false    // true: mode full asks about marked functions and those nobody marked (default false)
 }
 ```
 
@@ -558,13 +696,14 @@ Deny **all** `approval::*` and `configuration::*` functions to in-run agents:
 are self-escalation, and a configuration write can rewrite the gate's own
 entry. The gate backs up only part of this: its `human_only_function` rule
 denies every `approval::*` call, in every mode, and while `never`,
-`always_ask` or `needs_no_human` lists anything it denies the `configuration::*` writes
+`always_ask`, `always_judge` or `needs_no_human` lists anything it denies the `configuration::*` writes
 (`set`, `ensure`, `register`, `migrate`) in every mode as well. Without a
 floor, a `configuration::*` call goes through the ladder like any other
 function, and only a write to the gate's own entry waits for a person on top.
 Mode `full`, a grant, an `allow` rule or the policy can let any other through:
 keeping it off agent allow-lists is then the only defense.
-`list_pending` / `get_pending` are read-only and redacted, but they
+`list_pending` / `get_pending` are read-only and redacted (but for the
+`policy_reason` that `get_pending` returns), but they
 enumerate held calls **across sessions** — keep them off agent allow-lists
 too.
 

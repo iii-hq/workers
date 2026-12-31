@@ -23,6 +23,7 @@ pub mod configuration;
 pub mod credentials;
 pub mod decision;
 pub mod denial;
+pub mod describe;
 pub mod error;
 pub mod events;
 pub mod filesystem_access;

@@ -13,13 +13,13 @@ operational contract).
 | Function | Caller | Purpose |
 |---|---|---|
 | `approval::gate` | harness only (the target of this worker's observer of `harness::hook::on-pre-call`) | The hook: `HookInput` → `{ decision: "continue" \| "deny" \| "hold" }`. Never call directly. |
-| `approval::filesystem-access-watch` | harness only (the target of this worker's observer of `harness::hook::on-post-call`) | The post-call hook: `HookInput` with the function result → `continue` or a `filesystem_access` hold. Never call directly. |
-| `approval::resolve` | console / inbox UI (human-only) | Apply a decision to a held call: `{ session_id, function_call_id, decision: "allow" \| "deny", reason?, namespace? }` → `{ resolved, turn_resumed? }`. `namespace` echoes the held call's namespace (the pending record's `namespace`); an `allow` without the echo is refused for a call held in another namespace (`namespace` set and different from `implicit_namespace`). `deny` never needs it. On a `filesystem_access` record, `allow` also takes `access_duration` (`once` \| `session` \| `always`); for a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots. |
+| `approval::filesystem-access-watch` | harness only (the target of this worker's observer of `harness::hook::on-post-call`) | The post-call hook: `HookInput` with the function result → `continue` or a `filesystem_access` hold. A call whose own card waits for an answer keeps that card. Never call directly. |
+| `approval::resolve` | console / inbox UI (human-only) | Apply a decision to a held call: `{ session_id, function_call_id, decision: "allow" \| "deny", reason?, namespace?, pending_at? }` → `{ resolved, turn_resumed? }`. It answers once the released call is over, so give an `allow` time. `pending_at` names the request the answer is for: that of the record the person was shown. Send it whenever a person decides; when the call is held at another time by then, the answer changes nothing. `namespace` echoes the held call's namespace (the pending record's `namespace`); an `allow` without the echo is refused for a call held in another namespace (`namespace` set and different from `implicit_namespace`). `deny` never needs it. On a `filesystem_access` record, `allow` also takes `access_duration` (`once` \| `session` \| `always`); for a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots. |
 | `approval::list-pending` | console / notification workers | The inbox: filters `session_id?`, `metadata?` (subset-equality tenancy match), `limit?` (default 50), opaque `cursor?`; ordered by `pending_at` asc. |
 | `approval::get-pending` | console | One record or `null`. |
 | `approval::set-mode` | console (human-only) | `manual` / `auto` / `full`. |
 | `approval::add-always-allow` / `remove-always-allow` | console (human-only) | Curate the auto-mode trust list (idempotent add / no-op remove). `namespace?` is the namespace the entry covers (absent = the implicit namespace); add and remove match the exact `(namespace, function_id)` pair, so a remove without it leaves a namespaced entry in place. |
-| `approval::approve-always` | console (human-only) | Per-session grant honoured in **every** mode; call it right before `resolve { decision: "allow" }` for an "Approve always" button. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
+| `approval::approve-always` | console (human-only) | Per-session grant honoured in **every** mode; for an "Approve always" button, call it after a `resolve { decision: "allow" }` that returned `resolved: true`, so a late answer leaves no grant. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
 | `approval::let-through` | console, apps (human-only) | Say that the session's own limits (the harness's `functions.ask`) do the asking in it: `{ session_id, limits }`. It answers only the hold of a call that `never`, `always_ask`, the mode, the `rules` and the `policy` left undecided, while the harness says that the session has limits. |
 | `approval::get-settings` | console | Effective settings + `source: "stored" \| "defaults"`. Never writes. |
 | `approval::clear-settings` | console | Drop the stored record; revert to deployment defaults. |
@@ -30,7 +30,9 @@ Errors use `code: message` with codes `approval/invalid_payload`,
 `approval/mark_unavailable` (`approval::evaluate` only: whether a person must
 allow the function could not be read, so there is no verdict). An unknown
 `{ session_id, function_call_id }` on `resolve` is **not** an error — it
-returns `{ resolved: false }` (duplicate decisions race benignly).
+returns `{ resolved: false }` (duplicate decisions race benignly), and so does
+a `pending_at` that is not the held record's, or one whose call the harness no
+longer waits on.
 `session_id` / `function_call_id` must not contain `/`.
 
 ## Event functions
@@ -59,13 +61,18 @@ and, for a `filesystem_access` hold, `access_request`. For a function marked `ne
 `each_time` is `true` and `summary` is the first paragraph of the function's own
 description. Both are missing on a `filesystem_access` hold, when
 `needs_no_human` lists the function and when the mark could not be read in time;
-`summary` also when the function has no description. `each_time` is `true` as well
-for a write to the gate's own configuration entry. The optional
+`summary` also when the function has no description. A function that names an
+`approval_describe` has that function's answer about this very call as `summary`
+instead, marked or not. `each_time` is `true` as well
+for a write to the gate's own configuration entry. A `policy_reason` is
+not in it: read it with `approval::get-pending` where the call is shown. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.
 Self-sufficient for notification copy — no follow-up reads needed, and safe
-to forward to push/Slack payloads (arguments are redacted and clipped).
+to forward to push/Slack payloads (arguments are redacted and clipped), but for
+`summary`: leave it out where a worker's own words should not go. A worker's
+sentence can repeat an argument unmasked.
 
 ### `approval::on-pending-resolved`
 
@@ -135,7 +142,12 @@ by the test suites when the harness binary is not available:
   `{ session_id, turn_id, function_call_id, action: "execute" }` (release a
   held call) and `{ ..., action: "deliver", is_error, content, details }`
   (settle with a result), idempotent on the deterministic entry id,
-  returning `{ resolved, turn_resumed }`.
+  returning `{ resolved, turn_resumed }`. The harness takes either for a
+  call this worker holds only from the connection that registered
+  `approval::gate`, in its own namespace; any other caller gets
+  `function.resolve_not_holder`. This worker sends `fs_scope` with every `allow`
+  of a folder request and with nothing else: an `execute` that carries it
+  leaves a call `approval::gate` holds waiting (`resolved: false`).
 - **`harness::on-turn-completed`** with at least `turn_id` in the event
   (terminal-turn purge).
 
@@ -158,19 +170,21 @@ the gate hold/deny.
   read-merge-write to edit one field. When `rules` is omitted, the built-in
   shipped defaults apply. Every field hot-reloads via snapshot swap.
 - **Policy function (optional)**: set `policy.function_id` to have the gate
-  ask a function of your own about a call no inline rule matched. It is
+  ask a function of your own about a call no inline rule matched, and about a
+  function that would say what a held call does (`approval_describe`). It is
   called in the gate's namespace with
-  `{ function_id, namespace?, session_id, args, args_withheld? }` (args
+  `{ function_id, namespace?, session_id, args, args_withheld?, judged? }` (args
   whole, credentials replaced: values under credential-named keys, values
   the called function's registered request schema marks `writeOnly`, and
   every value when that schema cannot be read or walked through, in which
   case `args_withheld: true` says so and an `allow` holds the call instead
   of letting it run) and must answer
   `{ decision: "allow" | "deny" | "needs_approval", reason?, rule_id?, matched_constraint? }`
-  within `policy.timeout_ms` (default 2000, below 4000 so a hold still fits in
-  the hook's 5000 ms). An answer without a valid `decision` holds the call; no
-  answer denies it (`gate_unavailable`). `approval::evaluate` asks it too, so
-  the policy must not change anything when asked; an `approval::*` function
+  within `policy.timeout_ms` (for all questions about one call; default 2000,
+  below 4000 so a hold still fits in the hook's 5000 ms). An answer without a valid `decision` holds the call; no
+  answer denies it (`gate_unavailable`), or holds it when the question was the
+  judged one (`always_judge`). `approval::evaluate` asks it too, so the policy
+  must not change anything when asked; an `approval::*` function
   is refused as the policy.
 - **Floor (optional)**: `never` lists function patterns agents may not call
   in any mode (denied even under `full`, whatever the grants); `always_ask`
@@ -178,7 +192,9 @@ the gate hold/deny.
   `auto`; only an `approved_always` grant for the exact function lets a call
   through, and a call whose first matching inline rule is a `deny`, or that
   no inline rule matches and the policy denies or cannot answer for, stays
-  denied). A held call a person allowed is the exception: on its resume, a
+  denied); `always_judge` lists patterns whose arguments the policy judges
+  first, in every mode, with `judged: true`: its deny denies, its allow goes
+  on as if unlisted, anything else holds, and no grant lifts either. A held call a person allowed is the exception: on its resume, a
   later binding of the gate does not ask the policy again, so a policy that
   would now deny it does not stop it; `never`, the configuration-write
   guard and a matching inline deny still do. Patterns use
@@ -186,7 +202,7 @@ the gate hold/deny.
   boot fails on a stored value with one (a `--config` seed with one fails to
   load, which stops a first boot), a reload keeps the last good
   configuration (a `null` entry included), and the schema refuses the common mistakes at the form.
-  While either list or `needs_no_human` is non-empty, the gate denies `configuration::set`,
+  While one of the lists is non-empty, the gate denies `configuration::set`,
   `ensure`, `register` and `migrate` to agents in every mode, so no agent
   rewrites the entry that holds the floor through them. Anything else that
   can change the stored entry (its files, through a shell) is the
@@ -196,8 +212,8 @@ the gate hold/deny.
   Grants come from `approval::approve-always`: the console's "approve always"
   on a prompt, or any other caller outside an agent's turn that can reach it
   (and anything that can write the `approval_settings` state scope). A pending
-  record does not say why a call was held, so a console cannot single out an
-  `always_ask` prompt. `approval::clear-settings` drops a session's grants.
+  record says why a call was held only through `policy_reason`, the policy's
+  own words, so a console cannot single out an `always_ask` prompt. `approval::clear-settings` drops a session's grants.
 
 ## What not to do
 
@@ -206,11 +222,12 @@ the gate hold/deny.
   self-escalates to `full`; with `configuration::set` it rewrites the gate's
   entry. The gate's backstop is partial: `human_only_function` denies
   `approval::*` in every mode, and the floor guard denies the
-  `configuration::*` writes only while `never`, `always_ask` or
+  `configuration::*` writes only while `never`, `always_ask`, `always_judge` or
   `needs_no_human` lists anything; without them only a write to the gate's own
   entry waits for a person. Keep both off agent allow-lists.
 - **Don't give agents `list_pending` / `get_pending` either**: read-only and
-  redacted, but they enumerate held calls **across sessions** (same
+  redacted (but for the `policy_reason` that `get_pending` returns), but they
+  enumerate held calls **across sessions** (same
   multi-tenant leak caveat as `session::list`).
 - **Don't execute a held function yourself** after an allow — always go
   through `approval::resolve` so the harness runs the call through its
