@@ -111,18 +111,21 @@ interface MessageProps {
     functionCallId: string,
     decision: 'allow' | 'deny',
     namespace?: string,
+    pendingAt?: number,
   ) => Promise<void>
   onAlwaysAllow?: (
     sessionId: string,
     functionCallId: string,
     functionId: string,
     namespace?: string,
+    pendingAt?: number,
   ) => Promise<void>
   onResolveFilesystemAccess?: (
     sessionId: string,
     functionCallId: string,
     action: FilesystemAccessAction,
     namespace?: string,
+    pendingAt?: number,
   ) => Promise<void>
   onManageFilesystemAccess?: () => void
   workingDir?: string | null
@@ -255,6 +258,7 @@ function MessageBody({
             functionCallId,
             'allow',
             message.namespace,
+            message.pendingAt,
           )
         onDeny = () =>
           onResolveApproval(
@@ -262,6 +266,7 @@ function MessageBody({
             functionCallId,
             'deny',
             message.namespace,
+            message.pendingAt,
           )
       }
       if (onAlwaysAllow && sessionId && functionCallId) {
@@ -271,6 +276,7 @@ function MessageBody({
             functionCallId,
             message.functionId,
             message.namespace,
+            message.pendingAt,
           )
       }
       if (onResolveFilesystemAccess && sessionId && functionCallId) {
@@ -280,6 +286,7 @@ function MessageBody({
             functionCallId,
             action,
             message.namespace,
+            message.pendingAt,
           )
       }
       return (

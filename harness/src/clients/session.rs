@@ -33,6 +33,15 @@ pub struct LoadedEntry {
     pub origin: Option<Value>,
 }
 
+impl LoadedEntry {
+    /// An observer's notification or a child report, sent in the user role.
+    pub fn is_notification(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_some_and(|origin| origin["notification"] == Value::Bool(true))
+    }
+}
+
 /// A stored message with what its entry says of where it came from.
 #[derive(Debug, Clone)]
 pub struct SentMessage {

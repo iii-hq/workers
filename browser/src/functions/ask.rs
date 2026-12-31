@@ -114,7 +114,7 @@ impl Answer {
     }
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct AskAnswerOutput {
     /// False when that question is not open any more: somebody else answered,
     /// or the page is gone.
