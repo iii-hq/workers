@@ -12,6 +12,8 @@ export interface SavedSecret {
   readonly name: string
   /** Where it is kept, in words. */
   readonly from: string
+  /** Whether the card can hand it out, or its value has to be typed there. */
+  readonly offered: boolean
 }
 
 /** The names a message can refer to; none when there is no list, whatever the reason. */
@@ -30,13 +32,16 @@ export async function savedSecrets(): Promise<SavedSecret[]> {
 
 function namesOnly(answer: unknown): SavedSecret[] {
   const found = new Map<string, SavedSecret>()
+  const once = (answer as { once_from?: unknown } | null)?.once_from === true
   for (const row of rowsOf(answer)) {
-    const { name, store, backend, created_by: worker } = row
+    const { name, store, backend, location, created_by: worker } = row
     // One a worker made for itself is not the person's to give.
     if (typeof name !== 'string' || worker || !canRefer(name)) continue
     // In both places it is still one reference, and the vault is asked first.
     if (found.has(name) && store === 'env') continue
-    found.set(name, { name, from: placeOf(store, backend) })
+    // As the card decides it: a variable that isn't set has no place.
+    const offered = once && (store !== 'env' || typeof location === 'string')
+    found.set(name, { name, from: placeOf(store, backend), offered })
   }
   return [...found.values()]
 }

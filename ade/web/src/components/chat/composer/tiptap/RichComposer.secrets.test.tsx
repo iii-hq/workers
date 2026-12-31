@@ -237,6 +237,18 @@ const GIVEN_AWAY =
   /made-up…hint|made-up-fingerprint|made-up\/path|made-up-worker/
 const listed = () => call.mock.calls.filter(([fn]) => fn === 'secrets::list')
 
+it('says that a saved secret needs a yes where the card can offer it', async () => {
+  savesSecrets(async () => ({
+    once_from: true,
+    secrets: [saved('ACME_TOKEN')],
+  }))
+  await render()
+  await type('$')
+  const menu = document.querySelector('[data-composer-menu]')?.textContent
+  expect(menu).toContain('You approve it · Encrypted in iii')
+  expect(menu).not.toContain('You type it in')
+})
+
 it('lists the saved secrets by name and place, asked for only at the $', async () => {
   savesSecrets(async () => ({
     secrets: [saved('ACME_TOKEN'), saved('NPM_TOKEN'), saved('acme.key')],

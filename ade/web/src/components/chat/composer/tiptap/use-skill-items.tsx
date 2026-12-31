@@ -1,4 +1,5 @@
 import { useEffect, useMemo } from 'react'
+import type { SavedSecret } from '@/lib/saved-secrets'
 import {
   fuzzyFilterSlash,
   SKILL_PREFIX,
@@ -96,14 +97,14 @@ export function useSkillItems({
     namesIt(typed, first)
   const skillFits = named(found[0], query)
   if (kind === 'skill' && secrets) {
-    const places = new Map<string, string | null>()
-    for (const name of secrets.names) places.set(name, null)
-    for (const { name, from } of saved) {
-      if (!places.has(name)) places.set(name, from)
+    const known = new Map<string, SavedSecret | null>()
+    for (const name of secrets.names) known.set(name, null)
+    for (const secret of saved) {
+      if (!known.has(secret.name)) known.set(secret.name, secret)
     }
     const matches = searchSlash(
       trigger.query,
-      [...places.keys()].map((name) => ({
+      [...known.keys()].map((name) => ({
         command: `/${name}`,
         description: '',
       })),
@@ -113,7 +114,7 @@ export function useSkillItems({
     const skillRows = items.map((item) => ({ ...item, section: SKILLS }))
     const secretRows = matches.map(({ command }) => {
       const name = command.slice(1)
-      return secretItem(name, places.get(name) ?? null, secrets, run)
+      return secretItem(name, known.get(name) ?? null, secrets, run)
     })
     // What was typed comes first: Enter takes the first row.
     const rows =
@@ -151,18 +152,18 @@ export function useSkillItems({
 
 function secretItem(
   name: string,
-  /** Where a saved one is kept; `null` for one this chat keeps. */
-  from: string | null,
+  /** `null` for one this chat keeps. */
+  saved: SavedSecret | null,
   secrets: SecretChoices,
   run: (act: () => void) => void,
 ): MenuItem {
   const text = {
     name,
     detail:
-      from === null
+      saved === null
         ? 'Kept for this chat. The agent reads only this name.'
         : // First what to do: a phone has no room for more.
-          `You type it in · ${from}`,
+          `${saved.offered ? 'You approve it' : 'You type it in'} · ${saved.from}`,
   }
   return {
     key: `secret:${name}`,

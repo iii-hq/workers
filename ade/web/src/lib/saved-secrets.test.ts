@@ -33,10 +33,28 @@ it('takes the name and the place out of the list, and nothing else', async () =>
     ],
   })
   expect(await savedSecrets()).toEqual([
-    { name: 'ACME_TOKEN', from: 'Encrypted in iii' },
-    { name: 'IN_ONE_PASSWORD', from: '1Password' },
-    { name: 'ELSEWHERE', from: 'Kept by another worker' },
-    { name: 'FROM_ENV', from: 'Environment variable' },
+    { name: 'ACME_TOKEN', from: 'Encrypted in iii', offered: false },
+    { name: 'IN_ONE_PASSWORD', from: '1Password', offered: false },
+    { name: 'ELSEWHERE', from: 'Kept by another worker', offered: false },
+    { name: 'FROM_ENV', from: 'Environment variable', offered: false },
+  ])
+})
+
+// Prevents: "You approve it" for one that has to be typed after all.
+it('says which ones the card can hand out', async () => {
+  call.mockResolvedValue({
+    once_from: true,
+    secrets: [
+      row('ACME_TOKEN'),
+      row('FROM_ENV', { store: 'env' }),
+      row('NOT_SET', { store: 'env', location: null }),
+    ],
+  })
+  const offered = (await savedSecrets()).map((it) => [it.name, it.offered])
+  expect(offered).toEqual([
+    ['ACME_TOKEN', true],
+    ['FROM_ENV', true],
+    ['NOT_SET', false],
   ])
 })
 
@@ -66,7 +84,7 @@ it.each([
     secrets: stores.map((store) => row('ACME_TOKEN', { store })),
   })
   expect(await savedSecrets()).toEqual([
-    { name: 'ACME_TOKEN', from: 'Encrypted in iii' },
+    { name: 'ACME_TOKEN', from: 'Encrypted in iii', offered: false },
   ])
 })
 
