@@ -98,7 +98,7 @@ pub async fn write(
     let read = |answer: &str| title_prompt::read_title(answer, max_chars);
     let written = ask::write(router, &rules, small_models, &ask, read, now_ms).await?;
     Ok(TitleResponse {
-        title: written.text,
+        title: written.answer,
         model: written.model,
         usage: written.usage,
     })

@@ -50,9 +50,10 @@ rules:
   - '!router::talk'
   - '!router::abort'
   - '!router::route'
-  # Both spend like router::complete. Workers ask for a text when the person
-  # wants it; an agent writes its texts itself.
+  # They spend like router::complete. Workers ask for a text when the person
+  # wants it; an agent writes its texts itself and does not judge its own work.
   - '!router::draft'
+  - '!router::goal-check'
   - '!router::title'
   - '!router::on_config_changed'
   # Internal: re-reads a rotated or revoked secret:// key and nudges its providers.

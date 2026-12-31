@@ -12,6 +12,11 @@
   the model, the style and the rules, per kind and per scope. When a model
   fails, the next one of `small_models` writes. New codes: `router/no_model`,
   `router/bad_answer` and `router/unknown_kind`.
+- **`router::goal-check` says whether an agent's last turn shows that a goal is
+  met.** A small model reads the goal and the end of the turn and answers `met`
+  (`true`, `false`, or `null` when the text doesn't tell), `asks` when the agent
+  waits for the person, and a reason of one sentence. A claim such as "all tests
+  pass" is not enough. An error is never a yes. Agents can't call it.
 - **The model `small` in `router::complete`.** Without a `provider` it is the
   first usable model of the new setting `small_models` (with `local_only`, the
   first on this machine), or `router/no_model`. Without the setting a built-in

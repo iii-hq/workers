@@ -1,5 +1,5 @@
 use super::*;
-use crate::writing::prompt::CUT;
+use crate::writing::prompt::{CUT, EARLIER_CUT};
 
 fn prompt(kind: &str, rules: Rules, previous: Option<&str>) -> String {
     title_prompt(kind, &rules, MAX_TITLE_CHARS, previous)

@@ -1,4 +1,4 @@
-//! What the prompts of titles and drafts share.
+//! What the prompts of titles, drafts and goal checks share.
 //!
 //! Adapted from T3 Code (`textGenerationPrompts.ts`,
 //! `textGenerationUtils.ts`), Copyright (c) 2026 T3 Tools Inc., MIT License;
@@ -7,6 +7,7 @@
 /// The longest style, instructions or template that is passed on.
 const MAX_RULES_CHARS: usize = 8_000;
 pub const CUT: &str = "\n[Content truncated]\n";
+pub const EARLIER_CUT: &str = "[Earlier content truncated]\n";
 
 /// Add a part with its own heading, when there is something to say.
 pub fn section(prompt: &mut String, heading: &str, text: Option<&str>) {
@@ -34,6 +35,16 @@ pub fn without_middle(text: &str, max_chars: usize) -> String {
     let head: String = text.chars().take(half).collect();
     let tail: String = text.chars().skip(count - half).collect();
     format!("{head}{CUT}{tail}")
+}
+
+/// The text without its start when it is too long: for one that counts by how
+/// it ends.
+pub fn without_start(text: &str, max_chars: usize) -> String {
+    let text = text.trim();
+    let over = text.chars().count().saturating_sub(max_chars);
+    let mark = if over > 0 { EARLIER_CUT } else { "" };
+    let kept: String = text.chars().skip(over).collect();
+    format!("{mark}{kept}")
 }
 
 /// At most `max_chars` characters, cut between words.
