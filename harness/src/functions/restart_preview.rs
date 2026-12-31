@@ -46,7 +46,8 @@ const TERMINALS_ID: &str = "shell::pty::sessions";
 const READ_TIMEOUT: Duration = Duration::from_millis(1_000);
 
 /// What every step of iii's own loop calls. A step repeats such a call for
-/// about five seconds (`functions::turn`), then its turn fails.
+/// about five seconds (`functions::turn`), and saves a finished answer for about a
+/// minute (`save_reply`), then its turn fails.
 const EVERY_STEP: [&str; 5] = [
     "session-manager",
     "context-manager",
