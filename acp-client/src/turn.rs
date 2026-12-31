@@ -1920,10 +1920,8 @@ impl Turn {
         if let Err(failure) = self.asks_enough(fits, own.as_deref()) {
             if self.begun.is_none() {
                 // What it starts in by itself is another than the list says.
-                let values = &live.values;
-                let learned = self
-                    .manager
-                    .record_outcome(&self.origin(), |c| c.renew_mode(values));
+                let (from, values) = (self.origin(), &live.values);
+                let learned = self.manager.record_outcome(&from, |c| c.renew_mode(values));
                 learned.await;
             }
             return Err(failure);
