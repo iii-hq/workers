@@ -7,7 +7,8 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 RUNS = 3  # A model answers differently each time.
-PASS_PERCENT = 80
+NEEDED = 2  # Of these, for every case: a change of device that is never understood isn't hidden by the others.
+MOST_WITHOUT = 33  # Percent. Without the line no more may be right, or the cases don't notice it.
 ASK = """
 
 # This conversation
@@ -35,7 +36,7 @@ def ask(body):
     """The whole text of the answer. Raises when the model gave none."""
     url = os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com") + "/v1/messages"
     headers = {"content-type": "application/json", "anthropic-version": "2023-06-01",
-               "x-api-key": os.environ["ANTHROPIC_API_KEY"]}
+               "x-api-key": os.environ["ANTHROPIC_API_KEY"].strip()}
     for wait in (5, 20, None):
         try:
             sent = urllib.request.Request(url, json.dumps(body).encode(), headers)
@@ -56,7 +57,7 @@ def ask(body):
 
 def where(answer):
     """What the last `Where:` line names, in lower case; None without one."""
-    lines = re.findall(r"^\W*where:\W*(.*?)\W*$", answer, re.I | re.M)
+    lines = re.findall(r"^\W*where\W*:\W*(.*?)\W*$", answer, re.I | re.M)
     return lines[-1].lower() if lines else None
 
 
@@ -68,12 +69,14 @@ def passes(case, answer):
 
 
 def run(cases, model, told):
-    """How many answers passed, and what to say about the others. None: not every one came."""
+    """How many answers passed (None: not every one came), what to say about the others, and
+    whether every case passed often enough."""
     def one(case):
         try:
             return ask(request(case, model, told))
         except Exception as error:  # Whatever it was, nothing is known about the line.
-            return error
+            # Never its text: an error about a header has the key in it.
+            return RuntimeError(f"{type(error).__name__} {getattr(error, 'code', '')}".strip())
     jobs = [case for case in cases for _ in range(RUNS)]
     with ThreadPoolExecutor(5) as pool:
         answers = list(pool.map(one, jobs))
@@ -81,12 +84,14 @@ def run(cases, model, told):
     failed = lost or [f"{case['id']}: {where(a) or 'no `Where:` line'}"
                       for case, a in zip(jobs, answers) if not passes(case, a)]
     notes = [f"- {note}, {times} of {RUNS}" for note, times in Counter(failed).items()]
-    return None if lost else len(jobs) - len(failed), notes
+    wrong = Counter(note.split(":")[0] for note in failed)
+    return None if lost else len(jobs) - len(failed), notes, all(RUNS - n >= NEEDED for n in wrong.values())
 
 
 def self_test():
     phone = {"where": ["blue phone"]}
     assert passes(phone, "On your phone.\n\n**Where:** Blue Phone.")
+    assert passes(phone, "**Where**: Blue Phone")
     assert passes(phone, "Where: unknown\nNo:\n`Where: the Blue Phone`")
     for answer in ("On Blue Phone.", "Where: unknown", "Where: Studio Mac", "Where: Blue Phone or Studio Mac", "Where:"):
         assert not passes(phone, answer), answer
@@ -110,16 +115,15 @@ def main():
     total, ok, report = len(cases) * RUNS, True, [f"## \"Here\" is the device a message was written on ({args.model})"]
     for told in (True, False):
         name = "With the line" if told else "Without it"
-        passed, notes = run(cases, args.model, told)
+        passed, notes, every_case = run(cases, args.model, told)
         if passed is None:
             ok = False
             report += ["", f"{name}: says nothing, not every answer came.", *notes]
             continue
-        # Without the line it has to fail, or the cases don't notice the line.
-        good = (passed * 100 >= total * PASS_PERCENT) == told
+        good = every_case if told else passed * 100 <= total * MOST_WITHOUT
         ok = ok and good
-        report += ["", f"{name}: {passed} of {total} right, {'at least' if told else 'fewer than'} "
-                       f"{PASS_PERCENT} % expected: {'ok' if good else 'NOT OK'}", *notes]
+        rule = f"at least {NEEDED} of {RUNS} in every case" if told else f"at most {MOST_WITHOUT} %"
+        report += ["", f"{name}: {passed} of {total} right, {rule} expected: {'ok' if good else 'NOT OK'}", *notes]
     text = "\n".join(report) + "\n"
     print(text)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):

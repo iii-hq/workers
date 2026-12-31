@@ -6,6 +6,7 @@ import {
   mayDismiss,
   readAskEntry,
   recommendedSelection,
+  answerPayload,
   structuredAnswers,
   type AskQuestionView,
   type AskView,
@@ -708,6 +709,21 @@ describe('durable asks', () => {
       { header: 'Approach', skipped: true },
     ])
     expect(structuredAnswers(viewOf(APPROACH), [{ picked: [] }])).toBeNull()
+  })
+
+  it('says the device with an answer and a dismissal, where the console tells it', () => {
+    const from = { device: { name: 'Blue Phone' }, app: 'iii in Chrome' }
+    const view = viewOf(APPROACH)
+    const skipped = [{ picked: [], skipped: true }]
+    const sent = { session_id: view.sessionId, question_id: view.questionId, by: { channel: 'chat' } }
+    const answers = [{ header: 'Approach', skipped: true }]
+    expect(answerPayload({ sentFrom: () => from }, view, 'answered', skipped)).toEqual({ ...sent, answers, from })
+    expect(answerPayload({ sentFrom: () => from }, view, 'dismissed', skipped)).toEqual({
+      ...sent,
+      dismissed: true,
+      from,
+    })
+    expect(answerPayload({}, view, 'answered', skipped)).toStrictEqual({ ...sent, answers })
   })
 
   it('offers dismissal only for scope, routine and run health', () => {
