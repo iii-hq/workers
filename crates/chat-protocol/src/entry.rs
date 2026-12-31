@@ -174,7 +174,7 @@ pub enum Content {
 }
 
 /// A line that is shown where nothing says who chose its words: no line breaks, and nothing that writes backwards.
-fn is_line(text: &str, most: usize) -> bool {
+pub(crate) fn is_line(text: &str, most: usize) -> bool {
     text.chars().count() <= most && !text.chars().any(hides)
 }
 
@@ -195,7 +195,7 @@ pub fn line(text: &str, most: usize) -> String {
     line.trim_end().to_owned()
 }
 
-fn is_emoji(text: &str) -> bool {
+pub(crate) fn is_emoji(text: &str) -> bool {
     !text.is_empty() && text.chars().count() <= 16 && !text.contains(char::is_whitespace)
 }
 
@@ -208,7 +208,7 @@ pub fn is_emoji_name(name: &str) -> bool {
 }
 
 /// `:name:`, in a reaction.
-fn is_named_emoji(text: &str) -> bool {
+pub(crate) fn is_named_emoji(text: &str) -> bool {
     let name = text.strip_prefix(':').and_then(|t| t.strip_suffix(':'));
     name.is_some_and(is_emoji_name)
 }

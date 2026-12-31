@@ -9,6 +9,7 @@
 //!   its name) and the key of a private one, sealed to each member.
 //! - [`entry`]: what a conversation is made of, one signed line after another.
 //! - [`api`]: the server's door, its requests and its answers.
+//! - [`people`]: what a person says of themselves, and who is active.
 //! - [`codes`]: the codes people read to each other.
 //!
 //! What a machine signs travels as the exact string it signed, next to the
@@ -20,6 +21,7 @@ pub mod codes;
 pub mod conversation;
 pub mod entry;
 pub mod keys;
+pub mod people;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

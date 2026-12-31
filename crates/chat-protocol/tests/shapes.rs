@@ -1,13 +1,14 @@
 //! What is written stays readable: the texts of the first release by this one, this one's by the first release, and
 //! what a later one writes by both.
 
-use iii_chat_protocol::api::{Event, Hello, UNKNOWN, Welcome};
+use iii_chat_protocol::api::{Event, Hello, PEOPLE, UNKNOWN, Welcome};
 use iii_chat_protocol::conversation::{Conversation, Kind, Op, direct_id};
 use iii_chat_protocol::entry::{
     App, Author, Body, Bookmark, Content, ENTRY_DOMAIN, Entry, FileRef, Forward, MAX_EMOJI_IMAGE,
     MAX_PERSONAL, MAX_PREVIEW_IMAGE, Preview, Text, line,
 };
 use iii_chat_protocol::keys::{DataKey, MachineKeys, MachineKind};
+use iii_chat_protocol::people::{About, Doing, ProfileSet};
 use iii_chat_protocol::{PROTOCOL, Res, Signed};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -392,7 +393,7 @@ fn both_sides_say_what_they_do_and_need_not() {
         serde_json::from_value(json!({ "token": "t", "protocol": 1, "client": ID })).unwrap();
     assert!(old.features.is_empty());
     let new = Hello::new("t".into(), ID.into(), None, None);
-    assert_eq!(new.features, [UNKNOWN]);
+    assert_eq!(new.features, [UNKNOWN, PEOPLE]);
     let old: Welcome =
         serde_json::from_value(json!({ "name": "ana", "protocol": 1, "version": "0.1.0",
         "boot": "b", "now": 1, "machine": null, "max_file_bytes": 1 }))
@@ -408,4 +409,48 @@ fn words_from_elsewhere_become_one_line() {
     );
     assert_eq!(line("abc def", 4), "abc");
     assert_eq!(line("👩‍💻", 10), "👩‍💻");
+}
+
+#[test]
+fn what_a_person_says_of_themselves_has_bounds() {
+    let doing = |emoji: &str, text: &str| Doing {
+        emoji: emoji.into(),
+        text: text.into(),
+        until: None,
+    };
+    for emoji in ["📅", "1️⃣", "🇧🇷", "👩‍💻", ":party_parrot-2:"] {
+        doing(emoji, &"x".repeat(100)).check().unwrap();
+    }
+    for emoji in ["", "hello", "📅 📅", "📅\u{202e}", ":Party:"] {
+        assert!(doing(emoji, "").check().is_err(), "{emoji}");
+    }
+    assert!(doing("📅", &"x".repeat(101)).check().is_err());
+    assert!(doing("📅", "two\nlines").check().is_err());
+
+    let profile = |title: &str, zone: &str| {
+        let (title, zone) = (Some(title.to_owned()), Some(zone.to_owned()));
+        ProfileSet {
+            title,
+            zone,
+            paused_until: None,
+        }
+        .check()
+    };
+    profile("Designer", "America/Argentina/ComodRivadavia").unwrap();
+    profile("", "").unwrap();
+    assert!(profile(&"x".repeat(101), "UTC").is_err());
+    assert!(profile("two\nlines", "UTC").is_err());
+    assert!(profile("", "../etc/passwd").is_err());
+    assert!(profile("", &"x".repeat(65)).is_err());
+
+    // Who reads holds to the same, whatever the server sends.
+    let about = About {
+        status: Some(doing("📅", "two\nlines")),
+        title: "gpj.\u{202e}exe".into(),
+        zone: "a zone".into(),
+        paused_until: Some(5),
+    };
+    let nothing = About::default();
+    assert_eq!(about.at(5), nothing);
+    assert_eq!(about.at(4).paused_until, Some(5));
 }
