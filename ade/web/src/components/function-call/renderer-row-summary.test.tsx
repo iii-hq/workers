@@ -263,3 +263,104 @@ describe('rowSummary', () => {
     expect(rowSummary).not.toHaveBeenCalled()
   })
 })
+
+describe('a credential in a collapsed row', () => {
+  it.each<
+    [
+      where: string,
+      extra: Partial<FunctionCallMessage>,
+      summary: { title: string; subtitle?: string } | null,
+      shown: string,
+    ]
+  >([
+    [
+      "the arguments' line, also where its cut falls inside the value",
+      { input: { command: `make release API_KEY='${'hunter2'.repeat(9)}'` } },
+      null,
+      'command: &quot;make release API_KEY=•••&quot;',
+    ],
+    [
+      "the arguments' line, where the argument's own name says what it is",
+      { input: { password: 'hunter2', passcode: 1234, auth: 'none', n: 5 } },
+      null,
+      'password: &quot;•••&quot;, passcode: •••, auth: &quot;none&quot;, n: 5',
+    ],
+    [
+      "a renderer's title",
+      {},
+      { title: 'API_KEY=hunter2 make' },
+      'title="API_KEY=••• make">API_KEY=••• make</span>',
+    ],
+    [
+      "a renderer's title that puts two lines in one",
+      {},
+      { title: 'grep -q ready log\ndeploy --token hunter2' },
+      '>grep -q ready log deploy --token •••</span>',
+    ],
+    [
+      "a renderer's line under a description",
+      { description: 'Build it' },
+      { title: 'make', subtitle: 'curl -u me:hunter2 x.dev' },
+      'title="curl -u me:••• x.dev">curl -u me:••• x.dev</span>',
+    ],
+    [
+      "the call's own description",
+      { description: 'Running API_KEY=hunter2 make' },
+      null,
+      'Running API_KEY=••• make',
+    ],
+    [
+      'the reason of a failure',
+      { output: { error: { message: 'no answer from /?token=hunter2' } } },
+      null,
+      'title="no answer from /?token=•••">no answer from /?token=•••</span>',
+    ],
+    [
+      'the reason of a denial',
+      {
+        output: {
+          error: {
+            kind: 'denied',
+            details: {
+              status: 'denied',
+              denied_by: 'policy',
+              reason: 'no API_KEY=hunter2 make here',
+            },
+          },
+        },
+      },
+      null,
+      '>Denied by policy · no API_KEY=••• make here</span>',
+    ],
+  ])('is left out of %s', (_where, extra, summary, shown) => {
+    if (summary) register({ rowSummary: () => summary })
+    const html = collapsedHtml(extra)
+    expect(html).toContain(shown)
+    expect(html).not.toContain('hunter2')
+  })
+
+  it('is whole while the call waits for approval', () => {
+    register({ rowSummary: () => ({ title: 'API_KEY=hunter2 make' }) })
+    const waiting = { pendingApproval: true, output: undefined }
+    expect(titleOf(collapsedHtml(waiting))).toBe('API_KEY=hunter2 make')
+    const description = 'Running API_KEY=hunter2 make'
+    expect(titleOf(collapsedHtml({ ...waiting, description }))).toBe(
+      `Agent says: ${description}`,
+    )
+  })
+
+  it('is whole in the opened call', () => {
+    const html = renderToStaticMarkup(
+      <FunctionCallCard
+        message={message({
+          input: { command: 'API_KEY=hunter2 make' },
+          description: 'Running TOKEN=hunter3 make',
+        })}
+        defaultOpen
+      />,
+    )
+    expect(html).toContain('chat-tool-row__body')
+    expect(html).toContain('API_KEY=hunter2 make')
+    expect(html).toContain('Running TOKEN=hunter3 make')
+  })
+})
