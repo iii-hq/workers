@@ -8,6 +8,7 @@ import {
   fetchTranscriptTail,
   getSession,
   listSessions,
+  loadMoreSessions,
 } from '@/lib/sessions/api'
 import {
   type SessionTranscriptHandlers,
@@ -20,6 +21,7 @@ vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
   ...(await original<typeof import('@/lib/sessions/api')>()),
   listSessions: vi.fn(),
+  loadMoreSessions: vi.fn(),
   getSession: vi.fn(),
   fetchTranscriptTail: vi.fn(),
 }))
@@ -104,6 +106,51 @@ describe('conversation loading feedback', () => {
     )
     expect(api.conversations.some((item) => item.id === draft)).toBe(true)
     expect(host.textContent).toBe('')
+  })
+
+  it('adds a page of older chats after the listed ones, read once for every list on screen', async () => {
+    vi.mocked(loadMoreSessions).mockResolvedValue([
+      { ...meta, session_id: 'older-chat', updated_at: 1 },
+    ])
+    await mount()
+    await act(async () => {
+      await Promise.all([
+        api.loadMoreConversations(),
+        api.loadMoreConversations(),
+      ])
+    })
+    expect(loadMoreSessions).toHaveBeenCalledTimes(1)
+    expect(api.conversations.filter((c) => !c.draft).map((c) => c.id)).toEqual([
+      'saved-chat',
+      'older-chat',
+    ])
+  })
+
+  it('does not bring back a chat found missing while its page was read', async () => {
+    const older = { ...meta, session_id: 'older-chat', updated_at: 1 }
+    let answer!: (page: SessionMeta[]) => void
+    vi.mocked(loadMoreSessions).mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    await mount()
+    let loading!: Promise<void>
+    await act(async () => {
+      loading = api.loadMoreConversations()
+    })
+    vi.mocked(getSession).mockResolvedValue(null)
+    await act(async () => {
+      api.watchConversation('older-chat')
+    })
+    await vi.waitFor(() =>
+      expect(api.missingConversationIds.has('older-chat')).toBe(true),
+    )
+    await act(async () => {
+      answer([older])
+      await loading
+    })
+    expect(api.conversations.some((c) => c.id === 'older-chat')).toBe(false)
   })
 
   it('distinguishes a pending read from a successfully empty directory', async () => {

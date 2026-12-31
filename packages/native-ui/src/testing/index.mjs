@@ -13,6 +13,7 @@ import { nearest, placed, placedLabels, pressAt, resizeTo } from '../surface.mjs
 import { readWholeFile } from './files.mjs'
 import { HostTree } from './host-tree.mjs'
 import { Microphone, RATE, tone } from './microphone.mjs'
+import { badAccept, PersonFiles } from './person-files.mjs'
 import { PRELUDE } from './prelude.mjs'
 import {
   catalog,
@@ -128,10 +129,21 @@ const FILE_MS = 60_000
 const OVER_THE_PAGE = new Set(['actionMenu', 'confirm', 'prompt'])
 
 /** The requests that ask the person something, which no widget may: some host asks before each. */
-const QUESTIONS = new Set([...OVER_THE_PAGE, 'openUrl', 'share', 'saveFile'])
+const QUESTIONS = new Set([...OVER_THE_PAGE, 'openUrl', 'share', 'saveFile', 'filesPick'])
+
+/** What is wrong with a text for the Chat's field, or null. Control characters and U+FFFC go: one of nothing else is an empty one. */
+function badChatText(value) {
+  const text = typeof value === 'string' ? value : ''
+  const most = catalog.limits.maxChatTextChars
+  if (/[^\p{Cc}\uFFFC]|[\t\n\r]/u.test(text) && text.length <= most) return null
+  return `text is a string of 1 to ${most} characters`
+}
 
 /** The first request method of catalogue 6: an app of an older one knows none from here to the storage's. */
 const CATALOG_6_METHODS = new Set(['chatStart', 'chatOpen', 'micStart', 'micSend', 'micStop', 'micDone'])
+
+/** Those of catalogue 11. */
+const CATALOG_11_METHODS = new Set(['filesPick', 'filesSend', 'filesDrop'])
 
 /** The requests that take a file of the worker from catalogue 7 on. */
 const TAKE_FILES = new Set(['clipboardWrite', 'share', 'saveFile'])
@@ -172,6 +184,8 @@ function templateSlot(list, item) {
 const UNTOUCHED = 'nobody pressed, held or chose something on a widget of this app in the last 5 seconds'
 const NOTHING_TO_RECORD_FROM =
   'nobody pressed, held or chose something on this page in the last 5 seconds, or a recording started from it already'
+const NOTHING_TO_CHOOSE_FROM =
+  'nobody pressed, held or chose something on this page in the last 5 seconds, or something else came of it already'
 
 const UNTOUCHED_PAGE = 'nobody pressed, held or chose something on a page of this app in the last 60 seconds'
 
@@ -389,6 +403,8 @@ class TestHost {
     this.microphone = new Microphone(this)
     /** The person is being asked for the microphone, and said yes: it is remembered (media.mic). */
     this.askingForMic = false
+    /** The person's own files (`iii.files`): what a pick chooses, and what the app keeps. */
+    this.files = new PersonFiles(this)
     this.micAllowed = o.micAllowed ?? false
     this.nextInst = 1
     this.deadline = Number.POSITIVE_INFINITY
@@ -814,7 +830,8 @@ class TestHost {
     this.pending.set(reqId, { method: name ?? method, args })
     const ns = this.ns
     const ui = this.uiAnswers
-    if (this.catalog < 6 && CATALOG_6_METHODS.has(name)) {
+    const since = CATALOG_6_METHODS.has(name) ? 6 : CATALOG_11_METHODS.has(name) ? 11 : 1
+    if (this.catalog < since) {
       return this._error(reqId, 'unsupported', `unknown request method ${method}`)
     }
     // An older host reads no file, and an app that declares less than 7 would meet one: the SDK refuses both before this.
@@ -939,19 +956,18 @@ class TestHost {
         return this._respond(reqId, true, saved)
       }
       case 'chatStart': {
-        const text = typeof args.text === 'string' ? args.text : ''
-        const most = catalog.limits.maxChatTextChars
-        // Control characters and U+FFFC go: a text of nothing else is an empty one.
-        if (!/[^\p{Cc}\uFFFC]|[\t\n\r]/u.test(text) || text.length > most) {
-          return this._error(reqId, 'invalid', `text is a string of 1 to ${most} characters`)
-        }
-        return this._openChat(reqId, args)
+        const why = badChatText(args.text)
+        return why ? this._error(reqId, 'invalid', why) : this._openChat(reqId, args)
       }
-      case 'chatOpen':
+      case 'chatOpen': {
         if (typeof args.session !== 'string' || !args.session) {
           return this._error(reqId, 'invalid', 'session is the id of a conversation')
         }
-        return this._openChat(reqId, args)
+        // An app of an older catalogue doesn't know the text: it opens the conversation without it.
+        if (this.catalog < 9) return this._openChat(reqId, { session: args.session })
+        const why = args.text === undefined || args.text === null ? null : badChatText(args.text)
+        return why ? this._error(reqId, 'invalid', why) : this._openChat(reqId, args)
+      }
       case 'micStart':
         return this._startMic(reqId, args)
       case 'micSend': {
@@ -969,6 +985,12 @@ class TestHost {
           if (ended) this._respond(reqId, true, ended)
           else this._error(reqId, 'invalid', `there is no recording ${args.id}`)
         })
+      case 'filesPick':
+        return this._pickFiles(reqId, args)
+      case 'filesSend':
+        return this.files._send(reqId, args)
+      case 'filesDrop':
+        return this.files._drop(reqId, args.id)
       case 'storageGet':
         return this._respond(reqId, true, { value: this.storage.has(args.key) ? this.storage.get(args.key) : null })
       case 'storageSet': {
@@ -1070,6 +1092,7 @@ class TestHost {
   /** Another page is on top, or none: nothing is shared any more; with none the app is closed. */
   _otherPage() {
     this._giveUp('share', 'the page was left')
+    this.files._left()
     if (this.deck.length) return
     this._giveUp('clipboardWrite', 'the app was closed')
     this._giveUp('saveFile', 'the app was closed')
@@ -1108,6 +1131,20 @@ class TestHost {
         this.askingForMic = false
       }
     })
+  }
+
+  /** `filesPick`: who may ask for files, then what the test says the person chose (`files.next`). */
+  _pickFiles(reqId, args) {
+    const why = badAccept(args.accept)
+    if (why) return this._error(reqId, 'invalid', why)
+    // One on a widget doesn't count, with a page of the app behind it either.
+    const onPage = this._lately(this.touch) && this.deck.some((c) => c.inst === this.touch.inst)
+    if (!onPage) return this._error(reqId, 'forbidden', NOTHING_TO_CHOOSE_FROM)
+    if (this.files.open) return this._error(reqId, 'busy', 'the person is choosing files already')
+    // What opens uses the touch up, whatever comes of it: only `busy` leaves it.
+    this._forgetTouch()
+    this._endHolds()
+    this.files._pick(reqId, args)
   }
 
   _popTop(result) {
@@ -1159,6 +1196,7 @@ class TestHost {
     const inst = this.nextInst++
     this._forgetTouch()
     this.deck.push({ inst, name, params, reqId: null })
+    this._otherPage()
     this._enqueue([6, inst, name, params])
     await this.settle()
     return inst
@@ -1248,14 +1286,17 @@ class TestHost {
         ...this.callDeadlines.values(),
         this._nextCountdown(),
         this.microphone.next(),
+        this.files._nextAlarm(),
       )
       if (next > target) break
       this.clock = Math.max(this.clock, next)
       this.microphone.hear()
+      this.files._ring()
       this._expireCalls()
     }
     this.clock = target
     this.microphone.hear()
+    this.files._ring()
     this._expireCalls()
     await this.settle()
   }
@@ -1939,6 +1980,17 @@ class TestHost {
     await this.emit(node.id, 'region', region.slice())
   }
 
+  /** One finger scrolls the page of a RemoteScreen (catalogue 9), `up` or `down`: once per gesture, and at each turn in it. */
+  async drag(target, way) {
+    const { id, type, props } = this.find(target)
+    if (type !== 'RemoteScreen') throw new Error(`drag: node ${id} is a ${type}`)
+    if (!catalog.enums.dragWay.includes(way)) throw new Error(`drag: ${JSON.stringify(way)} is not up or down`)
+    if (props?.mode === 'view')
+      throw new Error(`drag: RemoteScreen ${id} is only shown (mode view): no finger scrolls it`)
+    this._touchable('drag', id)
+    await this.emit(id, 'drag', [way])
+  }
+
   /** Throws when the person could not bring `region` of the picture of `node` (of a `row`) in view. */
   _movable(node, region, row) {
     const { id, type, props } = node
@@ -2390,6 +2442,7 @@ class TestHost {
   }
 
   dispose() {
+    this.files._end()
     try {
       this.runTimersFn?.dispose()
       this.nextTimerFn?.dispose()

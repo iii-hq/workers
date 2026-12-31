@@ -1,52 +1,60 @@
 /**
- * The root page (design §8.1-§8.4): "Browser" over a ListDetail of the tab
- * list and the open tab. The host arranges it (a detail card on compact,
- * columns on wide); the script only says which tab is open.
+ * The root page (design §8.1-§8.4, screens.md §5 and §7): the tabs, and the
+ * open one or the screen of a new one over them (compact) or beside them
+ * (wide). An iii app from before the grid gets the list of tabs instead, in
+ * the arrangement of its own ListDetail.
  */
 
 import {
-  Badge,
   Button,
+  Column,
   createEffect,
   createMemo,
   createSignal,
+  Divider,
   EmptyState,
   IconButton,
   iii,
-  List,
   ListDetail,
-  ListRow,
   type NodeRef,
   on,
   onCleanup,
   Page,
   Row,
   Show,
-  Spinner,
-  StatusPanel,
   Text,
 } from '@iii-dev/native-ui'
-import { LIFECYCLE, listen, type Navigated, type SessionStopped, type SessionUpdated } from '../api'
-import { readable } from '../format'
 import {
-  closeTab,
+  LIFECYCLE,
+  listen,
+  type Navigated,
+  type SessionStarted,
+  type SessionStopped,
+  type SessionUpdated,
+} from '../api'
+import { filmOf, followRecordings, readRecordings } from '../recordings'
+import {
+  closeNow,
+  desk,
+  draft,
   lifecycle,
-  listError,
-  loaded,
-  newTab,
+  openNew,
   refresh,
   refreshSoon,
   rowsOf,
   select,
   selected,
-  sessionOf,
   sessions,
-  starting,
-  type TabRow,
+  setDraft,
+  since,
   tabs,
 } from '../state'
 import { ChromiumSetup, useChromium } from './chromium'
+import { NewTab } from './new'
 import { TabPage } from './tab'
+import { Foot, Grid, ListError, Middle, NewTabButton, newTabMenu, RecordingsButton, TabList } from './tabs'
+
+const PANEL = 'tabs-panel'
 
 export function RootPage() {
   const chromium = useChromium(() => void refresh())
@@ -54,18 +62,36 @@ export function RootPage() {
     const s = chromium.state()
     return s === 'ok' || s === 'unknown'
   })
+  /** The grid is there, and the script arranges the window itself. */
+  const grid = since(8)
+  const wide = () => iii.env.windowClass === 'wide'
+  const beside = () => grid && wide()
   const online = () => iii.env.online
-  let plus: NodeRef | undefined
+  const open = () => selected() !== null || draft() !== null
+  /** Whether the person wants the tabs beside a page; null until the device said. */
+  const [wanted, setWanted] = createSignal<boolean | null>(null)
+  let more: NodeRef | undefined
 
-  // The rows follow the tabs and the selection.
-  createEffect(() => tabs.set(rowsOf(sessions(), selected())))
+  if (grid) {
+    iii.storage.get<boolean>(PANEL).then(
+      (kept) => setWanted((now) => now ?? kept !== false),
+      () => setWanted((now) => now ?? true),
+    )
+  }
+  const panel = (show: boolean) => {
+    setWanted(show)
+    iii.storage.set(PANEL, show).catch(() => {})
+  }
+
+  // The rows follow the tabs and the selection, where a list draws them.
+  if (!grid) createEffect(() => tabs.set(rowsOf(sessions(), selected(), (id) => filmOf(id) !== undefined)))
 
   // Live only while some page of the app is on screen: the four lifecycle
   // functions, unfiltered, then one read; visible again observes and reads again.
   createEffect(() => {
     if (!iii.env.visible || !ready()) return
     const offs = LIFECYCLE.map((fn) =>
-      listen<SessionStopped | SessionUpdated | Navigated>(fn, {}, (p) => lifecycle(fn, p)),
+      listen<SessionStarted | SessionStopped | SessionUpdated | Navigated>(fn, {}, (p) => lifecycle(fn, p)),
     )
     let bound = true
     onCleanup(() => {
@@ -77,65 +103,106 @@ export function RootPage() {
     })
   })
 
+  // What is being recorded, by whomever, while somebody looks.
+  createEffect(() => {
+    if (iii.env.visible && ready()) onCleanup(followRecordings())
+  })
+
+  // Nobody looks any more: a tab that was closed doesn't wait for its Undo.
+  createEffect(() => {
+    if (!iii.env.visible) closeNow()
+  })
+
   // Back online: what the bus said meanwhile is lost, read again.
   createEffect(
     on(
       () => iii.env.online,
       (now, before) => {
-        if (now && before === false && iii.env.visible) refreshSoon(0)
+        if (!now || before !== false || !iii.env.visible) return
+        refreshSoon(0)
+        void readRecordings()
       },
     ),
   )
 
-  const newTabMenu = async () => {
-    const choice = await iii.ui.actionMenu(plus ?? null, {
-      actions: [
-        { label: 'New tab', icon: 'plus' },
-        { label: 'New incognito tab', icon: 'eye-off' },
-      ],
-    })
-    if (choice >= 0) await newTab(choice === 1)
+  const back = () => {
+    if (draft()) setDraft(null)
+    else select(null)
   }
+  const toTabs = () => (beside() ? panel(!wanted()) : select(null))
+
+  // Made once: it goes from over the tabs to beside them, and back, as the window does.
+  const screen = (
+    <Show when={!draft()} fallback={<NewTab />}>
+      <Show
+        when={selected()}
+        keyed
+        fallback={
+          <Show when={beside()}>
+            <Nothing />
+          </Show>
+        }
+      >
+        {(id: string) => <TabPage id={id} tabsHidden={() => beside() && wanted() === false} onTabs={toTabs} />}
+      </Show>
+    </Show>
+  )
+
+  const Panel = () => (
+    <Column testTag="tabs-panel" width={desk() ? 248 : 300}>
+      <Row height={52} gap={4} padding={[0, 8, 0, 16]}>
+        <Text role="heading" weight={1} text="Browser" />
+        <RecordingsButton />
+        <NewTabButton />
+        <Show when={open()}>
+          <IconButton
+            testTag="hide-tabs"
+            icon={desk() ? 'panel-left-close' : 'panel-right-close'}
+            label="Hide the tabs"
+            onPress={() => panel(false)}
+          />
+        </Show>
+      </Row>
+      <Divider />
+      <Grid panel cell={desk() ? 190 : 120} picture={desk() ? 104 : 136} />
+    </Column>
+  )
+  // With nothing open there is nothing to make room for.
+  const panelShown = () => wanted() !== null && (wanted() === true || !open())
 
   return (
     <Page
       testTag="browser"
       title="Browser"
+      topBar={!(beside() && ready())}
       actions={
         <Show when={ready()}>
-          <IconButton
-            testTag="new-tab"
-            ref={(node) => {
-              plus = node
-            }}
-            icon="plus"
-            label="New tab"
-            enabled={online() && !starting()}
-            onPress={() => void newTab()}
-            onLongPress={() => void newTabMenu()}
-          />
+          <Show when={!grid}>
+            <NewTabButton />
+          </Show>
+          <Show when={!beside()}>
+            <RecordingsButton />
+          </Show>
           <IconButton
             testTag="browser-menu"
+            ref={(node) => {
+              more = node
+            }}
             icon="ellipsis-vertical"
             label="More"
             enabled={online()}
-            onPress={() => void newTabMenu()}
+            onPress={() => void newTabMenu(more)}
           />
         </Show>
       }
       top={
-        <Show when={ready() && listError()}>
-          <StatusPanel
-            testTag="list-error"
-            variant="alert"
-            headline="Couldn't read the tabs"
-            detail={listError()}
-            action={
-              <Button testTag="list-retry" small enabled={online()} onPress={() => void refresh()}>
-                Retry
-              </Button>
-            }
-          />
+        <Show when={ready() && !grid}>
+          <ListError />
+        </Show>
+      }
+      bottom={
+        <Show when={ready() && grid && !wide()}>
+          <Foot />
         </Show>
       }
     >
@@ -144,129 +211,54 @@ export function RootPage() {
           testTag="tabs-split"
           listTitle="Tabs"
           detailFullHeight
-          showDetail={selected() !== null}
-          onDismiss={() => select(null)}
-          list={<TabList />}
-          detail={
-            <Show when={selected()} keyed>
-              {(id: string) => <TabPage id={id} />}
+          {...(grid ? { listFill: true } : {})}
+          showDetail={open() && !beside()}
+          onDismiss={back}
+          list={
+            <Show when={grid} fallback={<TabList />}>
+              <Show when={wide()} fallback={<Grid cell={150} picture={196} />}>
+                <Row testTag="beside" weight={1} align="stretch">
+                  <Show when={desk() && panelShown()}>
+                    <Panel />
+                    <Divider vertical />
+                  </Show>
+                  <Column weight={1}>{beside() ? screen : null}</Column>
+                  <Show when={!desk() && panelShown()}>
+                    <Divider vertical />
+                    <Panel />
+                  </Show>
+                </Row>
+              </Show>
             </Show>
           }
-          emptyDetail={
-            <EmptyState
-              testTag="no-tab-open"
-              icon="globe"
-              title="No tab open"
-              description="Pick a tab from the list, or open a new one."
-            />
+          detail={
+            <Show when={grid} fallback={screen}>
+              <Page testTag="over" topBar={false}>
+                {beside() ? null : screen}
+              </Page>
+            </Show>
           }
+          emptyDetail=<Nothing />
         />
       </Show>
     </Page>
   )
 }
 
-function TabList() {
-  const online = () => iii.env.online
-  const [pulling, setPulling] = createSignal(false)
-  const pull = async () => {
-    setPulling(true)
-    await refresh()
-    setPulling(false)
-  }
-  const close = (item: TabRow) => void closeTab(item.key)
-  const menu = (item: TabRow) => void tabMenu(item)
+function Nothing() {
   return (
-    <List
-      testTag="tabs"
-      weight={1}
-      source={tabs}
-      refreshing={pulling()}
-      onRefresh={() => void pull()}
-      templates={[
-        (row) => (
-          <ListRow
-            title={row.title}
-            subtitle={row.subtitle}
-            subtitleMono
-            icon={row.icon}
-            selected={row.selected}
-            onPress={(item: TabRow) => select(item.key)}
-            onLongPress={menu}
-            trailing={<IconButton testTag="tab-close" icon="x" label="Close tab" enabled={online()} onPress={close} />}
-          />
-        ),
-        (row) => <Text role="micro" tone="muted" padding={[16, 16, 4, 16]} text={row.title} />,
-        (row) => (
-          <ListRow
-            title={row.title}
-            subtitle={row.subtitle}
-            subtitleMono
-            icon={row.icon}
-            tone="faint"
-            selected={row.selected}
-            onPress={(item: TabRow) => select(item.key)}
-            onLongPress={menu}
-            trailing={
-              <Row gap={4}>
-                <Badge text="Asleep" />
-                <IconButton testTag="tab-close" icon="x" label="Close tab" enabled={online()} onPress={close} />
-              </Row>
-            }
-          />
-        ),
-      ]}
-      empty={
-        <Show when={loaded()} fallback={<Spinner testTag="tabs-loading" padding={24} />}>
-          <EmptyState
-            testTag="no-tabs"
-            icon="globe"
-            title="No tabs"
-            description="Open a page in the engine's browser."
-            actions={[
-              <Button
-                testTag="empty-new-tab"
-                kind="primary"
-                icon="plus"
-                enabled={online()}
-                onPress={() => void newTab()}
-              >
-                New tab
-              </Button>,
-              <Button testTag="empty-new-incognito" icon="eye-off" enabled={online()} onPress={() => void newTab(true)}>
-                New incognito tab
-              </Button>,
-            ]}
-          />
-        </Show>
-      }
-    />
+    <Middle>
+      <EmptyState
+        testTag="no-tab-open"
+        icon="globe"
+        title="No tab open"
+        description="Pick a tab, or open a new one."
+        actions={
+          <Button testTag="open-new" icon="plus" enabled={iii.env.online} onPress={() => openNew()}>
+            New tab
+          </Button>
+        }
+      />
+    </Middle>
   )
-}
-
-/** The long press on a tab row. */
-async function tabMenu(item: TabRow): Promise<void> {
-  const url = sessionOf(item.key)?.url ?? ''
-  const choice = await iii.ui.actionMenu(null, {
-    title: item.title,
-    subtitle: item.subtitle,
-    actions: [
-      { label: 'Open', icon: 'globe' },
-      { label: 'Copy URL', icon: 'copy' },
-      { label: 'Share URL', icon: 'share-2' },
-      { label: 'Close tab', icon: 'x' },
-    ],
-  })
-  // The tab may have stopped while the menu was open: nothing goes to a dead session.
-  if (choice < 0 || !sessionOf(item.key)) return
-  try {
-    if (choice === 0) select(item.key)
-    else if (choice === 1) {
-      await iii.clipboard.writeText(url)
-      iii.ui.toast('Copied the address')
-    } else if (choice === 2) await iii.share({ text: url, title: item.title })
-    else if (choice === 3) await closeTab(item.key)
-  } catch (err) {
-    iii.ui.toast(readable(err), 'error')
-  }
 }

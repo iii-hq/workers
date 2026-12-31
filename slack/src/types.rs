@@ -139,6 +139,9 @@ pub struct ApprovalCallback {
     pub message_ts: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// The hold the card is for; `None` on a card of before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
     /// The card's question and arguments, to write its outcome under them.
     #[serde(default)]
     pub head: String,
@@ -253,6 +256,9 @@ pub struct PendingApprovalRecord {
     /// Set when the call waits for access to a folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_request: Option<AccessRequest>,
+    /// When the call was held: what tells one hold of a call from another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
