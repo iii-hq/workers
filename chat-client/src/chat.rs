@@ -32,6 +32,8 @@ const SYNC_EVERY: Duration = Duration::from_secs(45);
 const RETRY_EVERY: Duration = Duration::from_secs(4);
 /// How often it is looked who came and went, and whether a status is over.
 const PEOPLE_EVERY: Duration = Duration::from_secs(1);
+/// How often it is looked for files that were never sent, besides at each connection.
+const SWEEP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a connection that was cut may take to be back before anybody is told.
 const QUIET: Duration = Duration::from_secs(2);
 /// More new messages than this at once are read by the page, not sent to it.
@@ -640,6 +642,7 @@ impl Chat {
         watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let (mut hello, mut sync) = (Instant::now(), Instant::now());
         let mut again = true;
+        let mut swept: Option<Instant> = None;
         // When what the person keeps may go out: after an error, not at once again.
         let mut own = Instant::now();
         loop {
@@ -678,6 +681,17 @@ impl Chat {
                         again = session.read_again().await.unwrap_or_else(|error| {
                             tracing::warn!(%error, "a conversation is read again later");
                             false
+                        });
+                    }
+                    if session.stage() == Stage::Ready
+                        && swept.is_none_or(|at| at.elapsed() >= SWEEP_EVERY)
+                    {
+                        swept = Some(Instant::now());
+                        let session = session.clone();
+                        tokio::spawn(async move {
+                            if let Err(error) = session.sweep().await {
+                                tracing::debug!(%error, "what was not sent goes later");
+                            }
                         });
                     }
                     let due = session.clone();

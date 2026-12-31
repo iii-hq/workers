@@ -1273,6 +1273,31 @@ impl Store {
         )
     }
 
+    /// The conversation a file was put into that is not sent yet.
+    pub fn upload_to(&self, id: &str) -> Res<Option<String>> {
+        self.row(
+            "SELECT conversation FROM uploads WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn uploads_before(&self, at: i64) -> Res<Vec<String>> {
+        self.rows("SELECT id FROM uploads WHERE at < ?1", [at], |r| r.get(0))
+    }
+
+    /// Whether a message has this file, also one that waits to go out.
+    pub fn is_sent(&self, file: &str) -> Res<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE files <> '[]' AND instr(files, ?1))
+                     OR EXISTS (SELECT 1 FROM outbox WHERE instr(item, ?1))",
+                [file],
+                |r| r.get(0),
+            )
+            .map_err(broken)
+    }
+
     pub fn drop_upload(&self, id: &str) -> Res<()> {
         self.run("DELETE FROM uploads WHERE id = ?1", [id])
             .map(drop)

@@ -595,6 +595,66 @@ fn a_file_stays_in_its_conversation_and_under_the_limit() {
 }
 
 #[test]
+fn a_file_that_no_message_has_is_taken_away_by_who_put_it() {
+    let world = World::new();
+    let open = id_of("ana", "general", Kind::Open, &["ana", "bia"]);
+    world
+        .channel("ana", "general", Kind::Open, &["ana", "bia"], vec![], &open)
+        .unwrap();
+    let (sealed, _) = world.direct();
+    for chat in [&open, &sealed] {
+        let file = id();
+        let put =
+            json!({ "conversation": chat, "id": file, "index": 0, "total": 1, "data": "aGk" });
+        world.call("ana", api::FILE_PUT, put).unwrap();
+        let drop = |name: &str, chat: &str| {
+            let drop = json!({ "conversation": chat, "id": file });
+            world.call(name, api::FILE_DROP, drop).map(|(done, _)| done)
+        };
+        assert_eq!(drop("bia", chat).unwrap_err(), "NOT_ALLOWED");
+        assert_eq!(drop("ana", "elsewhere").unwrap_err(), "NOT_ALLOWED");
+        assert_eq!(world.service.counts().unwrap().3, 1);
+        // Again, as when the answer was lost.
+        for _ in 0..2 {
+            assert_eq!(drop("ana", chat).unwrap(), json!({ "ok": true }));
+        }
+        assert_eq!(world.service.counts().unwrap().3, 0);
+        let get = json!({ "conversation": chat, "id": file, "index": 0 });
+        assert_eq!(
+            world.call("ana", api::FILE_GET, get).unwrap_err(),
+            "FILE_GONE"
+        );
+    }
+
+    // What a message has stays, where the server can read it.
+    let file = id();
+    let put = json!({ "conversation": open, "id": file, "index": 0, "total": 1, "data": "aGk" });
+    world.call("ana", api::FILE_PUT, put).unwrap();
+    let content = Content::Text(Text {
+        files: vec![FileRef {
+            id: file.clone(),
+            name: "a.txt".into(),
+            mime: "text/plain".into(),
+            size: 2,
+            sha256: String::new(),
+            key: None,
+            width: None,
+            height: None,
+        }],
+        ..Text::default()
+    });
+    let message = id();
+    let entry = world.author("ana", &open, &message);
+    let entry = entry.content(Kind::Open, None, &content).unwrap();
+    world.append("ana", entry, vec![]).unwrap();
+    let drop = json!({ "conversation": open, "id": file });
+    assert_eq!(
+        world.call("ana", api::FILE_DROP, drop).unwrap_err(),
+        "FILE_IN_USE"
+    );
+}
+
+#[test]
 fn a_new_machine_asks_is_let_in_and_can_be_removed() {
     let mut world = World::new();
     let phone = MachineKeys::generate();

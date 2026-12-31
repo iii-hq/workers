@@ -90,7 +90,7 @@ fn add<I, O, Fut>(
     );
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Empty {}
 
 #[derive(Debug, Serialize, JsonSchema)]
