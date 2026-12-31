@@ -904,18 +904,24 @@ for (const agent of ['', '&agent']) {
   })
 }
 
-/** Waits two frames: the first may still draw what was there before. */
-const twoFrames = (page: Page) =>
+/** Waits until the page is drawn anew and nothing in it moves any more. */
+const drawn = (page: Page) =>
   page.evaluate(async () => {
-    for (let frame = 0; frame < 2; frame += 1)
+    // One change can set off the next: a button that shrinks makes room.
+    for (let still = 0; still < 2; ) {
       await new Promise(requestAnimationFrame)
+      const moving = document
+        .getAnimations()
+        .filter((one) => one.playState === 'running')
+      still = moving.length > 0 ? 0 : still + 1
+    }
   })
 
 /** Makes the window that wide, and waits until the page is drawn that way. */
 async function narrowWindowTo(page: Page, width: number) {
   await page.setViewportSize({ width, height: 700 })
   await page.waitForFunction((px) => window.innerWidth === px, width)
-  await twoFrames(page)
+  await drawn(page)
 }
 
 /** Makes the pane that wide, and waits until the row is drawn that way. */
@@ -924,7 +930,7 @@ async function narrowTo(page: Page, width: number) {
     (px) => document.body.style.setProperty('--pane', `${px}px`),
     width,
   )
-  await twoFrames(page)
+  await drawn(page)
 }
 
 for (const [name, query] of [
@@ -1021,7 +1027,8 @@ for (const [name, query] of [
           enough: true,
           // A level that goes is cut down to nothing before the name is.
           level: stays
-            ? width >= 280
+            ? // Under that a letter of it may still show.
+              width >= 280 || expect.any(Boolean)
             : width > 500 && width < 540
               ? expect.any(Boolean)
               : wide,

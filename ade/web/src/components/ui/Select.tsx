@@ -275,7 +275,11 @@ export function Select<T extends string>({
         className={triggerClassName}
       >
         {leading ? (
-          <span aria-hidden className="flex shrink-0 items-center">
+          <span
+            aria-hidden
+            data-slot="select-leading"
+            className="flex shrink-0 items-center"
+          >
             {leading}
           </span>
         ) : null}
