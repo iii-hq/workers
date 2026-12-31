@@ -7987,6 +7987,7 @@ mod certificate_tests {
             false,
             true,
             std::path::Path::new("profile"),
+            false,
             None,
             None,
             None,
