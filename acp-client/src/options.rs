@@ -167,6 +167,7 @@ fn view(
             let start = row.and_then(|row| row.start_mode.clone());
             let start = start
                 .map(OptionValue::Text)
+                .or_else(|| kept_strict(record, &option.id))
                 .or_else(|| option.current.clone());
             let chat = setting_mode(chat, setting, set_before).filter(|_| theirs);
             let by_chat = chat.and_then(|chat| chat.agents(&option, start.as_ref()));
@@ -202,6 +203,13 @@ fn view(
         "auto_allow": now != AutoAllow::Off,
         "auto_allow_level": setting.to_json(),
     })
+}
+
+/// The strictest of Codex's modes where the chat's option `id` has it: of a
+/// session from before its start mode was kept, that is the one it stays in.
+pub(crate) fn kept_strict(record: &ChatRecord, id: &str) -> Option<OptionValue> {
+    let strict = OptionValue::Text("read-only".into());
+    record.values.get(id).filter(|now| **now == strict).cloned()
 }
 
 /// A chat's permission mode, as approval-gate has it.
@@ -644,15 +652,18 @@ impl Manager {
     }
 
     /// Drops the chat's value of the option `id`, unless a person picked it.
-    pub(crate) async fn forget_unpicked(&self, session_id: &str, key: &str, id: &str) {
+    /// False when that could not be stored: the value is still there.
+    pub(crate) async fn forget_unpicked(&self, session_id: &str, key: &str, id: &str) -> bool {
         let written = self.write_options(key, session_id, |record| {
             if !record.picks.contains(id) {
                 record.values.remove(id);
             }
         });
-        if let Err(error) = written.await {
+        let written = written.await;
+        if let Err(error) = &written {
             tracing::warn!(%session_id, %error, "could not drop an option value nobody picked");
         }
+        written.is_ok()
     }
 
     /// Applies `f` to the chat's record, a new one when it has none or
@@ -750,7 +761,8 @@ impl Manager {
 
     /// The view of `record` with the settings' level and what that is now in
     /// its chat. Read again when the setting changed meanwhile, so an older
-    /// view never follows the one that tells the change.
+    /// view never follows the one that tells the change. The chat's mode is
+    /// read last for the same reason: nothing is waited for after it.
     async fn view_now(
         &self,
         entry: &AgentEntry,
@@ -758,13 +770,13 @@ impl Manager {
         record: &ChatRecord,
     ) -> Value {
         loop {
-            let setting = self.auto_allow();
-            let chat = self.deciding_mode(&record.session_id).await;
             let row = match record.session_id.as_str() {
                 "" => None,
                 id => load_row(self.host().as_ref(), id).await.ok().flatten(),
             };
             let row = row.filter(|row| row.agent == entry.key);
+            let setting = self.auto_allow();
+            let chat = self.deciding_mode(&record.session_id).await;
             if self.auto_allow() == setting {
                 return view(entry, cache, record, setting, chat, row.as_ref());
             }
