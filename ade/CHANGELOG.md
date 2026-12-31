@@ -240,10 +240,6 @@
   shows, so an answer that comes late, when the call was answered elsewhere or waits for something
   else by then, changes nothing. The card says so, and "approve always" then stores no rule. An open
   confirmation closes when another request takes its place.
-- **An open hint no longer uses up the Escape.** With the mouse on a button whose tooltip showed, the
-  first Escape only closed the tooltip, and the agent went on until the second. It now closes the
-  tooltip and does what Escape does there. So do a picture's previews, in the message box and in a
-  reply.
 - The approve, deny and always commands answer the row of the chat you last clicked or focused, also
   when it is in a group of calls. While that row waits for no answer, because it is a message, a
   group's header or an answered call, they are off: click or focus the waiting call first. When you
@@ -307,6 +303,10 @@
   movement was cut off right at the start.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
+- **An open hint no longer uses up the Escape.** With the mouse on a button whose tooltip showed, the
+  first Escape only closed the tooltip, and the agent went on until the second. It now closes the
+  tooltip and does what Escape does there. So do a picture's previews, in the message box and in a
+  reply.
 - **No empty space above a reply that was fed no memory.** The memory worker notes the bank also when
   it recalled nothing, and the reply got a header line with nothing in it.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
