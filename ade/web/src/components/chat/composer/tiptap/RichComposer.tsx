@@ -15,6 +15,7 @@ import {
   formatMegabytes,
   MAX_ATTACHMENT_BYTES,
 } from '@/lib/attachments/from-files'
+import { requestsRule } from '@/lib/backend/acp-options'
 import { markComposerUsed } from '@/lib/composer-insert'
 import { ALL_HARNESS_CAPABILITIES, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { useSendKey } from '@/lib/send-key'
@@ -98,6 +99,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
 
   // The running turn keeps the options it started with.
   const locked = send.streaming || chat.blocked
+  const permissionModeDecides =
+    options.permissions.shown &&
+    !(options.agent && requestsRule(options.agent.view))
   useModelChords(shellRef, models, {
     enabled: !(locked || models.locked || models.fixed),
     effort: capabilities.model && capabilities.effort,
@@ -315,10 +319,16 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                       options={options.agent}
                       running={send.streaming}
                       disabled={chat.blocked}
+                      permissionMode={
+                        options.permissions.shown &&
+                        !options.permissions.loading
+                          ? (options.permissions.mode ?? null)
+                          : null
+                      }
                     />
                   </Fold>
                 ) : null}
-                {!phone && options.permissions.shown ? (
+                {!phone && permissionModeDecides ? (
                   <Fold name="permissions">
                     <PermissionModePicker
                       value={options.permissions.mode}
@@ -365,7 +375,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           catalogLoading={models.loading}
           permissionMode={options.permissions.mode}
           permissionModeLoading={options.permissions.loading}
-          showPermissionMode={options.permissions.shown}
+          showPermissionMode={permissionModeDecides}
           thinkingLevel={models.thinkingLevel}
           speed={models.speed}
           onSpeedChange={models.onSpeedChange}

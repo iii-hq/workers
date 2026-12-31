@@ -9,7 +9,7 @@ import { batch, createSignal, type Setter } from 'solid-js'
 import { declaredPages, type PageRef } from './app'
 import { ENUMS, IN, METHOD, type MicEnd } from './generated/catalog'
 import * as LIMITS from './generated/limits'
-import { appCatalog, checkSince, declares, sameValue } from './runtime/tree'
+import { appCatalog, checkSince, declares, hostCatalog, sameValue } from './runtime/tree'
 import { IiiError, notify, observe, onEntry, reportError, request, run } from './runtime/wire'
 import type { HostFile, JsonObject, JsonValue, NodeRef, Unsubscribe } from './types'
 
@@ -59,6 +59,14 @@ export interface Env {
    * app does not send it, and it stays null.
    */
   hinge: Readonly<Hinge> | null
+  /**
+   * The catalogue the iii app draws: what an app that goes on declaring an
+   * older one asks before it uses a newer piece (`iii.env.catalog >= 9`), to
+   * have another way where the app can't draw it. It never changes while the
+   * script runs. Every iii app has always sent it, with `init`: while the
+   * bundle loads it is still 1, so read it in a component or a handler.
+   */
+  catalog: number
 }
 
 export interface CallOptions {
@@ -223,8 +231,16 @@ export interface Chat {
    * other error of the engine, when it hasn't answered within 10 s, or when
    * the person left the page before it did: then nothing moves later either.
    * Over a Sheet, from a widget, and by a page that isn't on screen: as `start`.
+   *
+   * With `text` (catalogue 9) it is in the conversation's field, for the person
+   * to read, change and send, as `start`'s: never sent, and after what they
+   * have there already, a blank line between; when it ends with this very text
+   * nothing is added. False, and nothing moves, for a conversation nobody can
+   * write in here (a sub-agent's, an archived one). In an iii app that draws an
+   * older catalogue it rejects with `unsupported`, as it would open the
+   * conversation without the text: offer something else there, as "Copy".
    */
-  open(session: string): Promise<boolean>
+  open(session: string, opts?: { text?: string | null }): Promise<boolean>
 }
 
 /** Where a recording goes: a function of the app's own namespace, called with `args` for each piece of sound. */
@@ -387,6 +403,7 @@ const ENV_DEFAULTS: Env = {
   width: 0,
   height: 0,
   hinge: null,
+  catalog: 1,
 }
 type EnvKey = keyof Env
 const envSetters = {} as Record<EnvKey, Setter<unknown>>
@@ -394,7 +411,13 @@ const env = {} as Env
 for (const key of Object.keys(ENV_DEFAULTS) as EnvKey[]) {
   const [get, set] = createSignal<unknown>(ENV_DEFAULTS[key])
   envSetters[key] = set
-  Object.defineProperty(env, key, { get, enumerable: true })
+  Object.defineProperty(env, key, {
+    get() {
+      if (key === 'catalog') hostCatalog.asked = true
+      return get()
+    },
+    enumerable: true,
+  })
 }
 Object.freeze(env)
 const envHandlers = new Set<(env: Readonly<Env>, changed: ReadonlyArray<EnvKey>) => void>()
@@ -422,6 +445,12 @@ onEntry(IN.init, ([, info]) => {
     }
     app.ns = given.ns
     app.key = typeof given.key === 'string' ? given.key : `worker:${given.ns}`
+  }
+  const draws = hostInfo.catalog
+  if (typeof draws === 'number') {
+    hostCatalog.version = draws
+    // Before the rest, and no change of the env that onEnv tells of: it was so all along.
+    envSetters.catalog(() => draws)
   }
   applyEnv(hostInfo.env)
 })
@@ -580,23 +609,34 @@ const storage: KvStorage = {
   },
 }
 
+const isChatText = (text: unknown): text is string =>
+  typeof text === 'string' && text.trim() !== '' && text.length <= LIMITS.maxChatTextChars
+const badChatText = (asked: 'start' | 'open') =>
+  new IiiError('invalid', `iii.chat.${asked} needs a text of 1 to ${LIMITS.maxChatTextChars} characters`)
+
 const chat: Chat = {
   start(text) {
     checkSince('iii.chat', 6)
-    const said = typeof text === 'string' ? text : ''
-    if (!said.trim() || said.length > LIMITS.maxChatTextChars) {
-      return Promise.reject(
-        new IiiError('invalid', `iii.chat.start needs a text of 1 to ${LIMITS.maxChatTextChars} characters`),
-      )
-    }
-    return request(METHOD.chatStart, { text: said }).then((v) => field<boolean>('opened', false)(v) === true)
+    if (!isChatText(text)) return Promise.reject(badChatText('start'))
+    return request(METHOD.chatStart, { text }).then((v) => field<boolean>('opened', false)(v) === true)
   },
-  open(session) {
+  open(session, opts) {
     checkSince('iii.chat', 6)
     if (typeof session !== 'string' || !session) {
       return Promise.reject(new IiiError('invalid', 'iii.chat.open needs a session id'))
     }
-    return request(METHOD.chatOpen, { session }).then((v) => field<boolean>('opened', false)(v) === true)
+    const text = opts?.text ?? undefined
+    if (text !== undefined) {
+      if (!isChatText(text)) return Promise.reject(badChatText('open'))
+      // An older app would open it without the text and say that it did. No warning: it fails here by itself.
+      const draws = hostInfo?.catalog
+      if (!(Number(draws) >= 9)) {
+        return Promise.reject(
+          new IiiError('unsupported', `iii.chat.open: a text is catalogue 9, this iii app draws ${draws}`),
+        )
+      }
+    }
+    return request(METHOD.chatOpen, args({ session, text })).then((v) => field<boolean>('opened', false)(v) === true)
   },
 }
 

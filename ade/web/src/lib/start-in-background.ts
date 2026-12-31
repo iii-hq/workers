@@ -58,7 +58,6 @@ import {
 import type { CreatedWorktree } from '@/lib/chat-worktree'
 import { refillComposers } from '@/lib/composer-refills'
 import { errText } from '@/lib/errors'
-import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
 import {
   type HasMessage,
   heldArrived,
@@ -270,7 +269,7 @@ async function startOne(
 
     const options: ChatStreamOptions = {
       ...choicesForSend(draft, model),
-      ...(await orStop(readMessage(message, id, folder, model, notices))),
+      ...(await orStop(readMessage(message, id, model, notices))),
       ...(harness ? { harness } : {}),
       sessionId: id,
       messageId,
@@ -442,25 +441,17 @@ function choicesForSend(
 }
 
 /** What the message carries beside its words. A part that can't be read is a
-    notice, never a stopped send, as in an open chat. */
+    notice, never a stopped send, as in an open chat. A file named in the words
+    stays there, for the agent to read. */
 async function readMessage(
   message: ComposerSubmitPayload,
   sessionId: string,
-  folder: string | null,
   model: ModelOption,
   notices: string[],
 ): Promise<
   Pick<ChatStreamOptions, 'attachedBlocks' | 'attachedImages' | 'attachedFiles'>
 > {
   const blocks: string[] = []
-  const mentions = folder ? parseFileMentions(message.text) : []
-  if (folder && mentions.length > 0) {
-    const read = await expandFileMentions(folder, mentions)
-    blocks.push(...read.blocks)
-    for (const { path, reason } of read.failures)
-      notices.push(`could not attach ${path}: ${reason}`)
-  }
-
   const files: Pick<ChatStreamOptions, 'attachedImages' | 'attachedFiles'> = {}
   if (hasStorableAttachments(message.attachments)) {
     // Each chat stores its own copy: a file belongs to one session.

@@ -171,6 +171,8 @@ export function ChatPanel({
     conversationsError,
     conversationLoadErrors,
     retryConversations,
+    conversationsHasMore,
+    loadMoreConversations,
     missingConversationIds,
     restoreDraft,
     addDraft,
@@ -861,6 +863,9 @@ export function ChatPanel({
               onCreateInProject={handleProjectAdded}
               onImport={() => setImportOpen(true)}
               onSelect={handleSelect}
+              onLoadMore={
+                conversationsHasMore ? loadMoreConversations : undefined
+              }
               onRename={rename}
               onRemove={requestRemoval}
               chatProjects={
