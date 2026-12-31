@@ -180,6 +180,9 @@
   begin an exchange. A last exchange too large to keep whole is cut as before. A forced
   `/compact` of a conversation with one exchange answers that there is nothing to compact,
   notices or not. An older context-manager ignores the list and cuts as before.
+- **What you asked for last goes along when a chat moves to another agent.** A long chat is
+  shortened for the new agent, to your first message and the newest items. Several long
+  results after your last message pushed that message out. It is kept now, before what is newest.
 - **`compose::validate` no longer answers about another file than the one
   named.** Every `compose::*` call of a turn is pinned to the project's compose
   file, so a `compose::validate` that named a file the agent had written got the
@@ -856,6 +859,9 @@
   the first answer was overwritten. When its storage failed, the turn ended as
   failed. The write is tried again for about a minute now. It and the write of a
   function's result are also tried again when the store went away during the call.
+- **A local model's path no longer goes into the anonymous usage reports.** A
+  model named by a path or a model file is reported as `local`. A relative folder
+  with no file ending looks like any other model id and stays.
 - A reply cut at the model's output limit before it made a call or wrote any text (only
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less

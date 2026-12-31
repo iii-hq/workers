@@ -23,6 +23,7 @@ import { type GitCommitDetails, type GitLogCommit, gitCommitDetails, gitLog, rev
 import { FileList, type Load } from './StashView'
 import { TextDialog } from './TextDialog'
 import { useSpin } from './use-spin'
+import { refuseUnderAgents } from './working-chats'
 import { writeBranchForCommit } from './written-texts'
 
 interface HistoryViewProps {
@@ -299,6 +300,7 @@ export function HistoryView({
           setRevertFor(null)
           if (!commit) return
           void perform('revert', async () => {
+            await refuseUnderAgents(host, root ?? '')
             await gitRevert(host, root ?? '', commit.sha)
             return `reverted ${commit.short}`
           })

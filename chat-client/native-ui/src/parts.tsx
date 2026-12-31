@@ -18,8 +18,8 @@ export const Section = (props: { children: string }): JSX.Element => (
 /** A column to read in does not grow with a tablet. An older app does not say how wide it is: there it fills. */
 export const reading = () => (iii.env.width > 0 ? Math.min(480, iii.env.width) : -1)
 
-/** What a conversation is read and written in, as wide as in the app's own Chat, and how wide a card in it gets. */
-const COLUMN = 720
+/** How wide a conversation is read and written in, as in the ADE, and how wide a card in it gets. */
+const COLUMN = 760
 const CARD = 440
 /** The list beside an open conversation, with its line: 360 on a tablet, a little less on a computer. */
 const LIST = 361

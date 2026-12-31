@@ -14,16 +14,14 @@ export interface OnMessage {
   writable: boolean
   /** It is shown in its thread. */
   thread: boolean
-  /** Opens the emoji to choose from. */
-  react(): void
   reply(): void
   edit(): void
   /** Opens the usual moments to choose from. */
   remind(): void
 }
 
-/** In the order they are listed. What stands in `more` is behind "More…". */
-const GROUPS = ['waiting', 'first', 'more'] as const
+/** In the order they are listed, with a line between them, as in the ADE. */
+const GROUPS = ['waiting', 'answer', 'keep', 'change'] as const
 
 export interface MessageAction {
   id: string
@@ -72,34 +70,26 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     run: ({ message: m }) => act(() => call('message::discard', { id: m.outbox_id })),
   },
   {
-    id: 'react',
-    label: 'React',
-    icon: 'heart',
-    group: 'first',
-    when: (on) => on.writable,
-    run: (on) => on.react(),
-  },
-  {
     id: 'reply',
     label: 'Reply in a thread',
     icon: 'message-square',
-    group: 'first',
+    group: 'answer',
     when: (on) => !on.thread,
     run: (on) => on.reply(),
   },
   {
-    id: 'save',
-    label: (m) => (m.saved ? 'Remove from Later' : 'Save for later'),
-    icon: 'flag',
-    group: 'first',
-    when: () => !outside(),
-    run: ({ message: m }) => act(() => call('saved::set', { message: m.id, on: !m.saved })),
+    id: 'quote',
+    label: 'Quote',
+    icon: 'message-square-more',
+    group: 'answer',
+    when: (on) => on.writable,
+    run: ({ message: m, thread }) => quoteIn(thread ? (m.thread ?? m.id) : m.conversation, m.id),
   },
   {
     id: 'forward',
     label: 'Forward…',
     icon: 'arrow-right',
-    group: 'first',
+    group: 'answer',
     when: () => !outside(),
     run: ({ message: m }) => forwardMessage(m),
   },
@@ -107,23 +97,15 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     id: 'link',
     label: 'Copy link',
     icon: 'link',
-    group: 'first',
+    group: 'answer',
     when: () => true,
     run: ({ message: m }) => copyLink(m.id),
-  },
-  {
-    id: 'quote',
-    label: 'Quote',
-    icon: 'message-square-more',
-    group: 'more',
-    when: (on) => on.writable,
-    run: ({ message: m, thread }) => quoteIn(thread ? (m.thread ?? m.id) : m.conversation, m.id),
   },
   {
     id: 'copy',
     label: 'Copy text',
     icon: 'copy',
-    group: 'more',
+    group: 'answer',
     when: (on) => wordsOf(on.message) !== '',
     run: ({ message: m }) => act(() => iii.clipboard.writeText(wordsOf(m))),
   },
@@ -131,23 +113,23 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     id: 'files',
     label: (m) => (m.files.length === 1 ? 'Open file' : 'Open files'),
     icon: 'paperclip',
-    group: 'more',
+    group: 'answer',
     when: (on) => on.message.files.length > 0,
     run: (on) => pickFile(on.message),
   },
   {
-    id: 'pin',
-    label: (m) => (m.pinned ? 'Unpin' : 'Pin to channel'),
-    icon: (m) => (m.pinned ? 'pin-off' : 'pin'),
-    group: 'more',
-    when: (on) => on.writable && !!status()?.can.pins,
-    run: ({ message: m }) => pin(m.id, !m.pinned),
+    id: 'save',
+    label: (m) => (m.saved ? 'Remove from Later' : 'Save for later'),
+    icon: 'flag',
+    group: 'keep',
+    when: () => !outside(),
+    run: ({ message: m }) => act(() => call('saved::set', { message: m.id, on: !m.saved })),
   },
   {
     id: 'remind',
     label: (m) => (m.reminder === null ? 'Remind me…' : 'Remove the reminder'),
     icon: 'timer',
-    group: 'more',
+    group: 'keep',
     when: () => !outside(),
     run: (on) =>
       on.message.reminder === null
@@ -155,10 +137,18 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
         : act(() => call('reminder::done', { id: on.message.id, remove: true })),
   },
   {
+    id: 'pin',
+    label: (m) => (m.pinned ? 'Unpin' : 'Pin to channel'),
+    icon: (m) => (m.pinned ? 'pin-off' : 'pin'),
+    group: 'keep',
+    when: (on) => on.writable && !!status()?.can.pins,
+    run: ({ message: m }) => pin(m.id, !m.pinned),
+  },
+  {
     id: 'unread',
     label: 'Mark unread from here',
     icon: 'eye-off',
-    group: 'more',
+    group: 'keep',
     when: (on) => !on.message.mine,
     run: ({ message: m }) =>
       act(async () => {
@@ -170,7 +160,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     id: 'edit',
     label: 'Edit',
     icon: 'pencil',
-    group: 'more',
+    group: 'change',
     when: (on) => on.message.mine && on.writable && (on.message.text !== '' || !!on.message.forward),
     run: (on) => on.edit(),
   },
@@ -178,7 +168,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     id: 'delete',
     label: 'Delete',
     icon: 'trash-2',
-    group: 'more',
+    group: 'change',
     destructive: true,
     asks: true,
     when: (on) => on.message.mine && on.writable,
@@ -206,11 +196,11 @@ const drawn = (a: MessageAction, on: OnMessage) => ({
 })
 export type Entry = ReturnType<typeof drawn>
 
-const of = (group: MessageAction['group'], on: OnMessage) =>
-  MESSAGE_ACTIONS.filter((a) => a.group === group && a.when(on)).map((a) => drawn(a, on))
+/** The menu of a message, by group. One that was not sent has nothing but to send it, or not. */
+export const menuOf = (on: OnMessage): Entry[][] =>
+  GROUPS.filter((group) => (group === 'waiting') !== sent(on))
+    .map((group) => MESSAGE_ACTIONS.filter((a) => a.group === group && a.when(on)).map((a) => drawn(a, on)))
+    .filter((entries) => entries.length > 0)
 
-/** The menu of a message, as the app draws it. One that was not sent has nothing but to send it, or not. */
-export const menuOf = (on: OnMessage): Entry[] => of(sent(on) ? 'first' : 'waiting', on)
-
-/** What is behind "More…". */
-export const moreOf = (on: OnMessage): Entry[] => (sent(on) ? of('more', on) : [])
+/** Whether it can be reacted to. */
+export const takesReactions = (on: OnMessage) => sent(on) && on.writable
