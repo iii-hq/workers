@@ -29,7 +29,7 @@ pub struct UploadInput {
     pub files: Vec<UploadFile>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct UploadOutput {
     pub ok: bool,
     pub attached: usize,

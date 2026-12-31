@@ -1,4 +1,4 @@
-//! The WebRTC live view (`live_view: webrtc`).
+//! The WebRTC live view (`live_video`).
 //!
 //! The screencast live view asks Chromium for a JPEG per frame
 //! (`Page.startScreencast`), base64s it into an iii call, and the console
@@ -16,7 +16,8 @@
 //!   which renders it in a `<video>`.
 //! - **Input** comes back on the same peer connection's data channels and
 //!   the extension dispatches it with `chrome.debugger` (CDP `Input.*`),
-//!   coalescing moves and wheel ticks while one is in flight.
+//!   coalescing moves and wheel ticks while one is in flight. Fingers go in
+//!   as fingers, with the time they moved, and Chromium does the scrolling.
 //!
 //! The worker's part is signaling, over iii: `browser::stream::start`
 //! returns the extension's offer, `browser::stream::answer` hands it the
@@ -28,13 +29,18 @@
 //! stay on the screencast.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use chromiumoxide::Page;
+use chromiumoxide::cdp::browser_protocol::{system_info, target};
 use chromiumoxide::cdp::js_protocol::runtime;
+use chromiumoxide::{Browser, Page};
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::Value;
+
+use crate::holder::Deed;
 
 /// The extension's id: Chromium derives it from the public `key` in
 /// `live-view/manifest.json` (see the test below), so it is the same in
@@ -48,12 +54,37 @@ const HOST_JS: &str = include_str!("../live-view/host.js");
 /// The CDP binding the host reports stream events through.
 pub const EVENT_BINDING: &str = "__iiiLiveEvent";
 
-/// How long one host call may take. Opening a stream waits for its ICE
-/// candidates (at most 1.5 s in the host).
-const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one host call may take. Opening a stream waits for Chromium to
+/// capture the tab (at most 3 s in the host, `TAB_JOB_MS`) and for its ICE
+/// candidates (at most 1.5 s).
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// A call that takes longer than this asks the host whether it is there.
+const PATIENCE: Duration = Duration::from_millis(500);
+/// How long the host may take to say so. Its script has nothing long to do,
+/// but a loaded machine can leave it, or this worker, without a turn for as
+/// long: it hangs when it says nothing twice.
+const ALIVE_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub fn host_url() -> String {
-    format!("chrome-extension://{EXTENSION_ID}/host.html")
+/// The host's page. In a browser that composites in software (`software`) it
+/// corrects the name Chromium gives the captured colours there (`MISNAMED` in
+/// host.js).
+pub fn host_url(software: bool) -> String {
+    let colours = if software { "?bt601" } else { "" };
+    format!("chrome-extension://{EXTENSION_ID}/host.html{colours}")
+}
+
+/// Whether a browser composites its pages without a GPU; None when it does not
+/// say so in time.
+pub async fn composites_in_software(browser: &Browser) -> Option<bool> {
+    let info = browser.execute(system_info::GetInfoParams::default());
+    let info = tokio::time::timeout(ALIVE_TIMEOUT, info).await.ok()?.ok()?;
+    Some(software_compositing(info.gpu.feature_status.as_ref()))
+}
+
+fn software_compositing(features: Option<&Value>) -> bool {
+    features
+        .and_then(|features| features.get("gpu_compositing")?.as_str())
+        .is_some_and(|status| !status.starts_with("enabled"))
 }
 
 /// Chromium flags the live view needs: extensions may be loaded over CDP
@@ -142,6 +173,33 @@ pub enum HostEvent {
     Closed { stream_id: String, reason: String },
     /// The peer connection's state moved.
     State { stream_id: String, state: String },
+    /// A tab's frames did not have the shape of its page for a moment: its
+    /// size was asked for again, or (`anew`) its capture made again. `over`:
+    /// nothing helped, and it stays as it is until the page's size changes.
+    Reshaped {
+        target_id: String,
+        anew: bool,
+        #[serde(default)]
+        over: bool,
+    },
+    /// The viewer of a stream touched the page or pressed something, which
+    /// goes to it right after this.
+    Pressed {
+        stream_id: String,
+        #[serde(default)]
+        what: Pressed,
+    },
+    /// What the viewer wrote in a field (`crate::field`).
+    Edit {
+        stream_id: String,
+        /// Says which edits are done, once they are.
+        batch: u64,
+        field: String,
+        edits: Value,
+    },
+    /// Frames of a page may wait for the host to let them in (`holdFrames` in
+    /// host.js), or none does any more.
+    Holds { on: bool },
     /// The encoder warm-up finished.
     Warm {
         ms: i64,
@@ -150,10 +208,60 @@ pub enum HostEvent {
     },
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pressed {
+    /// A finger, or a button of the mouse.
+    Touch,
+    Key,
+    /// A wheel, now and then while it turns.
+    Wheel,
+    /// The end of one of them.
+    #[default]
+    Up,
+}
+
+impl Pressed {
+    pub fn deed(self) -> Deed {
+        match self {
+            Self::Touch => Deed::Touched,
+            Self::Key => Deed::Typed,
+            Self::Wheel => Deed::Scrolled,
+            Self::Up => Deed::Other,
+        }
+    }
+}
+
+/// Why a host call brought nothing.
+#[derive(Debug)]
+pub enum CallError {
+    /// The host is not there: its page closed, or hangs. Another one may do.
+    Gone(String),
+    /// The browser holds the tab for a capture that is gone, and refuses
+    /// every other (`HELD` in host.js), until the extension loads again.
+    Held(String),
+    /// The host is there, and could not.
+    Failed(String),
+}
+
+/// How host.js begins that error.
+const HELD: &str = "the tab is held: ";
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Gone(reason) | Self::Held(reason) | Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// The extension's host page in the worker's browser, driven over CDP.
 pub struct LiveHost {
     page: Page,
     events: tokio::task::JoinHandle<()>,
+    closed: AtomicBool,
+    /// The last [`HostEvent::Holds`].
+    holds: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 impl Drop for LiveHost {
@@ -192,20 +300,31 @@ impl LiveHost {
         page.execute(runtime::AddBindingParams::new(EVENT_BINDING))
             .await
             .map_err(|e| format!("live-view host binding: {e}"))?;
+        let holds = Arc::new(tokio::sync::watch::Sender::new(false));
+        let held = holds.clone();
         let events = tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 if event.name != EVENT_BINDING {
                     continue;
                 }
                 match serde_json::from_str::<HostEvent>(&event.payload) {
-                    Ok(event) => on_event(event),
-                    Err(error) => {
-                        tracing::debug!(%error, payload = %event.payload, "unknown live-view host event");
+                    Ok(event) => {
+                        if let HostEvent::Holds { on } = event {
+                            held.send_replace(on);
+                        }
+                        on_event(event);
                     }
+                    // Not what it was: it can hold what somebody wrote.
+                    Err(_) => tracing::debug!("unknown live-view host event"),
                 }
             }
         });
-        let host = Self { page, events };
+        let host = Self {
+            page,
+            events,
+            closed: AtomicBool::new(false),
+            holds,
+        };
         // The host script defines `iiiLive` as it loads; a page that is
         // not the host (an extension that failed to load shows an error
         // page) is refused here instead of on the first stream.
@@ -216,8 +335,49 @@ impl LiveHost {
         Ok(host)
     }
 
-    /// `iiiLive.<method>(<args>)` on the host, awaited, by value.
-    pub async fn call(&self, method: &str, args: Value) -> Result<Value, String> {
+    /// `iiiLive.<method>(<args>)` on the host, awaited, by value. A host that
+    /// hangs is found out long before the call's own time is up.
+    pub async fn call(&self, method: &str, args: Value) -> Result<Value, CallError> {
+        tokio::select! {
+            biased;
+            answer = tokio::time::timeout(CALL_TIMEOUT, self.evaluate(method, args)) => {
+                answer.unwrap_or_else(|_| {
+                    Err(CallError::Failed(format!("live-view host call {method} timed out")))
+                })
+            }
+            () = self.hangs() => Err(CallError::Gone(format!(
+                "the live-view host stopped answering during {method}"
+            ))),
+        }
+    }
+
+    /// Ends when the host no longer answers.
+    async fn hangs(&self) {
+        loop {
+            tokio::time::sleep(PATIENCE).await;
+            if !self.answers().await && !self.answers().await {
+                return;
+            }
+        }
+    }
+
+    /// Whether the host went, or hangs, while frames may wait for it: nobody
+    /// else lets them in. False as soon as none does.
+    pub async fn left_frames_waiting(&self) -> bool {
+        let mut holds = self.holds.subscribe();
+        tokio::select! {
+            _ = holds.wait_for(|on| !on) => false,
+            () = self.hangs() => true,
+        }
+    }
+
+    /// Whether the host says that it is there.
+    pub async fn answers(&self) -> bool {
+        let answer = self.evaluate("list", Value::Null);
+        matches!(tokio::time::timeout(ALIVE_TIMEOUT, answer).await, Ok(Ok(_)))
+    }
+
+    async fn evaluate(&self, method: &str, args: Value) -> Result<Value, CallError> {
         let expression = format!(
             "globalThis.iiiLive.{method}({})",
             serde_json::to_string(&args).unwrap_or_else(|_| "null".to_string())
@@ -227,24 +387,62 @@ impl LiveHost {
             .await_promise(true)
             .return_by_value(true)
             .build()
-            .map_err(|e| e.to_string())?;
-        let evaluated = tokio::time::timeout(CALL_TIMEOUT, self.page.execute(params))
+            .map_err(CallError::Failed)?;
+        let evaluated = self
+            .page
+            .execute(params)
             .await
-            .map_err(|_| format!("live-view host call {method} timed out"))?
-            .map_err(|e| format!("live-view host call {method}: {e}"))?;
+            .map_err(|e| CallError::Gone(format!("live-view host call {method}: {e}")))?;
         if let Some(exception) = &evaluated.result.exception_details {
             let message = exception
                 .exception
                 .as_ref()
                 .and_then(|e| e.description.clone())
                 .unwrap_or_else(|| exception.text.clone());
-            return Err(first_line(&message).to_string());
+            let message = first_line(&message).to_string();
+            return Err(if message.contains(HELD) {
+                CallError::Held(message)
+            } else {
+                CallError::Failed(message)
+            });
         }
         Ok(evaluated.result.result.value.clone().unwrap_or(Value::Null))
     }
 
-    pub async fn close(&self) {
-        let _ = self.page.clone().close().await;
+    /// End a host that no longer answers, and its streams with it. Back once
+    /// its page is gone. (`browser` is locked for one command at a time: tabs
+    /// open and wake through it.)
+    pub async fn close(&self, browser: &tokio::sync::Mutex<Browser>) {
+        self.closed.store(true, Ordering::Relaxed);
+        // The one command a script that never ends lets through. An extension
+        // has one process: the next host would hang behind it as well.
+        let stop = self
+            .page
+            .execute(runtime::TerminateExecutionParams::default());
+        let _ = tokio::time::timeout(PATIENCE, stop).await;
+        let id = self.page.target_id();
+        let gone = async {
+            let close = target::CloseTargetParams::new(id.clone());
+            let _ = browser.lock().await.execute(close).await;
+            loop {
+                let open = target::GetTargetsParams::default();
+                let open = browser.lock().await.execute(open).await;
+                if !open.is_ok_and(|open| {
+                    let mut open = open.target_infos.iter();
+                    open.any(|open| open.target_id == *id)
+                }) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        };
+        if tokio::time::timeout(ALIVE_TIMEOUT, gone).await.is_err() {
+            tracing::warn!("a live-view host that hangs did not close");
+        }
+    }
+
+    pub fn closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 }
 
@@ -298,11 +496,31 @@ mod tests {
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
+    #[test]
+    fn a_browser_without_a_gpu_is_known_by_its_compositing() {
+        let with = |status: &str| serde_json::json!({ "gpu_compositing": status });
+        for (status, software) in [
+            ("disabled_software", true),
+            ("unavailable_software", true),
+            ("disabled_off", true),
+            ("enabled", false),
+            ("enabled_force", false),
+        ] {
+            assert_eq!(
+                software_compositing(Some(&with(status))),
+                software,
+                "{status}"
+            );
+        }
+        assert!(!software_compositing(None));
+    }
+
     /// Without the zero playout delay a viewer's jitter buffer holds every
     /// frame 30-40 ms (measured at density 2).
     #[test]
     fn the_sender_stamps_a_zero_playout_delay() {
         if std::env::var_os("III_BROWSER_FIELD_TRIALS").is_some() {
+            eprintln!("skipping: III_BROWSER_FIELD_TRIALS takes the place of the worker's own");
             return;
         }
         let flags = chromium_flags();

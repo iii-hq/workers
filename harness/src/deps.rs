@@ -78,6 +78,9 @@ pub struct Deps {
     pub ext_turns: crate::functions::ext_turn::ExtTurns,
     /// What waits on a person, across sessions; see [`crate::needs_you`].
     pub needs_you: crate::needs_you::NeedsYou,
+    /// The jobs `shell::exec_bg` left running, by conversation; see
+    /// [`crate::background`].
+    pub background: crate::background::Background,
     /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
     /// the accounts made for them, and the event's coalescing.
     pub accounts_facade: crate::accounts_facade::Hub,
@@ -99,6 +102,7 @@ impl Deps {
         hooks: HookRegistry,
     ) -> Self {
         let deletion_events = crate::deletion_events::DeletionEvents::new(&iii);
+        let cancels = hooks.cancels.clone();
         Self {
             topology: Arc::new(tokio::sync::Mutex::new(())),
             takeovers: Arc::new(tokio::sync::Mutex::new(())),
@@ -114,7 +118,7 @@ impl Deps {
             events,
             hooks,
             locks: SessionLocks::new(),
-            cancels: TurnCancels::new(),
+            cancels,
             expected_held: Default::default(),
             inflight: crate::inflight::InflightSteps::new(),
             deliveries: crate::inflight::InflightSteps::new(),
@@ -130,6 +134,7 @@ impl Deps {
             routes: crate::functions::harnesses::Routes::default(),
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
+            background: crate::background::Background::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
             consults: crate::side_chat::consult::Consults::default(),
             settled: crate::side_chat::consult::talk::Settled::default(),
@@ -154,7 +159,7 @@ impl Deps {
         }
         crate::filesystem_scope::effective_boundary(
             self.cfg().await.filesystem_boundary,
-            self.hooks.filesystem_boundary(function_id),
+            self.hooks.filesystem_boundary(function_id).await,
         )
     }
 

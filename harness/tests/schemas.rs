@@ -83,6 +83,10 @@ fn ask_relay_needs_you_and_accounts_event_schemas_match_goldens() {
             harness::surface::schema_value::<harness::functions::harnesses::HarnessesChangedEvent>(
             ),
         ),
+        (
+            harness::background::ON_CHANGED_ID,
+            harness::surface::schema_value::<harness::background::Notice>(),
+        ),
     ] {
         let actual = serde_json::json!({
             "function_id": function_id,
@@ -113,7 +117,13 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::ask::list",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "iii::background::list",
+            "iii::background::read",
+            "iii::background::stop",
             "harness::link-card",
+            "harness::chat-key::register",
+            "harness::chat-key::revoke",
+            "harness::chat-key::check",
             "harness::observe",
             "harness::unobserve",
             "harness::turn",
