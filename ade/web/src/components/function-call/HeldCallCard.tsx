@@ -17,10 +17,6 @@ export function readable(text: string): string {
   })
 }
 
-/** Every character in the order it is written: right-to-left letters would
- *  otherwise turn the signs beside them round. */
-const IN_ORDER = { direction: 'ltr', unicodeBidi: 'bidi-override' } as const
-
 /** Whether the element `ref` is on holds more than it shows. */
 function useOverflows() {
   const ref = useRef<HTMLElement>(null)
@@ -90,16 +86,10 @@ export function HeldCallCard({ messageId, call, onAnswer }: HeldCallCardProps) {
       data-function-status="pending"
     >
       <div className="flex flex-col gap-1 px-3 pt-3">
-        <p
-          className="break-words font-inter text-body text-ink"
-          style={IN_ORDER}
-        >
+        <p className="written-order break-words font-inter text-body text-ink">
           {readable(call.what)}
         </p>
-        <p
-          className="break-all font-mono text-xs text-ink-faint"
-          style={IN_ORDER}
-        >
+        <p className="written-order break-all font-mono text-xs text-ink-faint">
           {name}
         </p>
       </div>
@@ -110,7 +100,7 @@ export function HeldCallCard({ messageId, call, onAnswer }: HeldCallCardProps) {
         tabIndex={0}
         className="code-theme-editor mx-3 my-2.5 max-h-72 overflow-auto rounded-lg border border-edge bg-(--code-surface) px-4 py-3"
       >
-        <pre className="whitespace-pre-wrap break-words" style={IN_ORDER}>
+        <pre className="written-order whitespace-pre-wrap break-words">
           {readable(call.input)}
         </pre>
       </section>
