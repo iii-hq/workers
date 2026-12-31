@@ -110,6 +110,18 @@
 
 ### Fixed
 
+- **A sign-in's link and code go to the app that asked.** `harness::accounts::sign_in::start`,
+  `status`, `input` and `cancel` can no longer be observed (`NOT_OBSERVABLE`), and their input,
+  answer and error text are not kept in the harness's traces.
+- **An agent queues only what it may call itself.** `engine::queue::enqueue` is refused, in
+  every conversation of iii's own agent, when a call that it would have made is one that the
+  conversation's policy refuses or that approval-gate denies, and so is an observer or a
+  validator that queues one. A policy with an allow list has to name what may be queued too,
+  not only the queue. `harness::*`, `workflow::start` and `workflow-result::submit` are
+  refused to a queue whatever the policy says, as they are to an observer: they go by the
+  conversation that calls them, so the agent calls them from its own turn. So is a call
+  whose function can't be read: a schedule that starts an agent, or a message that takes the
+  function's name from another step's result. Its other data may come from one.
 - **An agent's validator and the conditions of its observers say whose conversation they
   are for.** The harness called both without the mark every other call of a conversation
   carries, so a worker that keeps conversations apart couldn't tell whose they were.

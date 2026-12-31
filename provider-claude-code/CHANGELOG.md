@@ -4,6 +4,12 @@
 
 ### Added
 
+- **An `iii call` from Claude Code says whose conversation it is for.** Some functions take
+  the caller's own conversation and say so in their metadata (`caller_session_field`), such
+  as `kanban`'s writes: Claude Code no longer has to remember to give it. The worker puts it
+  in `III_CALL_DEFAULTS`, which `iii call` reads since iii 0.27, with the defaults you set
+  yourself. A call that says another conversation still says that one. A sub-agent's
+  conversation and one with limits get it without your defaults.
 - **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
   that Claude Code doesn't open is saved as the picture the app made of it, when the
   message has one, with that picture's extension.

@@ -4,6 +4,16 @@
 
 ### Fixed
 
+- **A queued call keeps who asked for it.** What an agent of the harness
+  queues with `engine::queue::enqueue` reaches the function with the
+  conversation of that agent in the call's metadata, as a direct call does: at
+  each try, and after a redrive or a restart too. It is read only from the
+  metadata of the call that queues: `baggage` and `traceparent` that an agent
+  writes in the request are ignored for those of its call. A message changed
+  with `queue::replace` for a conversation is that conversation's from then on.
+  What a person or a worker queues, and what an earlier version stored, is
+  delivered as before. A topic's subscribers get the publisher's conversation
+  in the baggage.
 - **No password of a broker in the log.** The warning for an ignored
   `--config` adapter and the errors of a failed connect name the broker by host
   and port only. An error for a configuration that does not fit the schema can
