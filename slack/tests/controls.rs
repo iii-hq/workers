@@ -41,6 +41,8 @@ struct Faults {
     held_again: bool,
     /// The gate no longer holds the call.
     gone: bool,
+    /// What it holds is a later hold of the same call.
+    later: bool,
 }
 
 async fn world(fails: &'static str) -> World {
@@ -60,6 +62,7 @@ async fn world_where(faults: Faults) -> World {
         fails_late,
         gone,
         held_again,
+        later,
     } = faults;
     let slack = standin::start(|r| {
         Response::json(match r.path.as_str() {
@@ -101,9 +104,10 @@ async fn world_where(faults: Faults) -> World {
             }
             "harness::stop" => json!({ "stopping": true }),
             "approval::get-pending" if gone => json!({ "pending": null }),
-            "approval::get-pending" => {
-                json!({ "pending": { "approved": !busy.is_empty() || taken.is_some() } })
-            }
+            "approval::get-pending" => json!({ "pending": {
+                "approved": !busy.is_empty() || taken.is_some(),
+                "pending_at": if later { 2 } else { 1 } } }),
+            "approval::resolve" if later => json!({ "resolved": false }),
             _ => Value::Null,
         };
         if !function.starts_with("state::") && !function.starts_with("engine::") {
@@ -181,7 +185,7 @@ impl World {
 
     async fn hold(&self, session: &str) {
         let rec = json!({ "session_id": session, "function_call_id": "c1",
-            "function_id": "shell::exec",
+            "function_id": "shell::exec", "pending_at": 1,
             "arguments_excerpt": { "command": "echo `hi` <!channel>" } });
         approvals::ask(&self.deps, &serde_json::from_value(rec).unwrap())
             .await
@@ -274,6 +278,7 @@ async fn the_card_shows_what_will_run_and_then_who_let_it() {
         let asked = world.asked();
         assert_eq!(asked[0].0, "approval::resolve");
         assert_eq!(asked[0].1["decision"], decision);
+        assert_eq!(asked[0].1["pending_at"], 1, "the hold on the card");
         assert_eq!(asked.len(), 1);
         let update = &world.said()[1];
         assert_eq!(
@@ -416,6 +421,32 @@ async fn a_late_click_on_an_old_card_decides_nothing() {
     );
     world.click("slack_approve").await;
     assert_eq!(world.times("approval::resolve"), 1);
+}
+
+/// The gate answers that the click counted for nothing, or not in time.
+#[tokio::test]
+async fn a_click_for_an_earlier_hold_allows_nothing_for_later() {
+    for busy in ["approval::resolve", ""] {
+        let world = world_where(Faults {
+            busy,
+            later: true,
+            ..Faults::default()
+        })
+        .await;
+        world.hold("s1").await;
+        let click = world.click("slack_approve_always");
+        let _ = tokio::time::timeout(Duration::from_secs(2), click).await;
+        assert_eq!(world.times("approval::resolve"), 1);
+        assert_eq!(world.times("approval::approve-always"), 0);
+        let said: Vec<_> = world.said().into_iter().skip(1).collect();
+        match &said[..] {
+            [] => assert_eq!(busy, "approval::resolve", "nothing to say yet"),
+            [(method, card)] if method == "chat.update" => {
+                assert_eq!(foot(card)["elements"][0]["text"], "No longer waiting");
+            }
+            other => panic!("{busy}: {other:?}"),
+        }
+    }
 }
 
 /// A call can be held again, for a folder, under the same id.
