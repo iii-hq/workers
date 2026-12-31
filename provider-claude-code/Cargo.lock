@@ -1035,6 +1035,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-caller-session"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "iii-filter"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1549,6 +1557,7 @@ dependencies = [
  "hyper-util",
  "iii-attachment-download",
  "iii-attachment-names",
+ "iii-caller-session",
  "iii-sdk",
  "libc",
  "llm-router",
