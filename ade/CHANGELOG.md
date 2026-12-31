@@ -157,7 +157,8 @@
   Both are in the command palette too.
 - **A new chat says which pull requests wait for you.** With the `github` worker: one whose checks
   failed, one with changes asked for, a question to you, a review asked of you. One row for each
-  reason, only of the chosen project and the one it was forked from. It opens the chat it is linked to, else its page.
+  reason, only of the chosen project, and of the one it was forked from once the `ide` worker names
+  that too (`remotes` of `shell::scm::repository`). It opens the chat it is linked to, else its page.
 - **A new chat says what waits for you.** Under the message box: chats that need an approval or an
   answer, runs and chats that failed, and answers not read yet; then where you left off, the
   project's changed files and chats written but not sent. Four rows at most, each opens with one

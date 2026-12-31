@@ -155,40 +155,28 @@ export function readPulls(
   }
 }
 
-/** `owner/name` from a GitHub remote URL (https, scp-style or ssh://). */
-function parseGithubRemote(remote: string): string | null {
-  const match =
-    /^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@|git@)github\.com(?::\d+)?[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(
-      remote.trim(),
-    )
-  return match ? `${match[1]}/${match[2]}`.toLowerCase() : null
+interface Remote {
+  repository?: string | null
+  host?: string | null
 }
 
 /** Where a folder's pull requests are: its own repository, and the one it was
- *  forked from. From `git config --get-regexp`. */
-export function reposOf(config: string): string[] {
-  const repos = config.split('\n').flatMap((line) => {
-    const url = /^remote\.(?:origin|upstream)\.url (.+)$/.exec(line)?.[1]
-    return (url && parseGithubRemote(url)) || []
-  })
-  return [...new Set(repos)].sort()
-}
-
-/** Asks git for them, once for a folder. */
+ *  forked from. The `ide` worker says which; one that doesn't list the remotes
+ *  names only the folder's own. */
 export async function readRepos(
   client: Pick<IiiClient, 'call'>,
   folder: string,
 ): Promise<string[]> {
-  const out = await client.call<{ exit_code: number | null; stdout: string }>(
-    'shell::exec',
-    {
-      command: 'git',
-      args: ['config', '--get-regexp', '^remote\\.(origin|upstream)\\.url$'],
-      cwd: folder,
-      timeout_ms: 15_000,
-    },
+  const answer = await client.call<
+    Remote & { remotes?: (Remote & { name: string })[] }
+  >('shell::scm::repository', { path: folder }, { timeoutMs: 5_000 })
+  const remotes = Array.isArray(answer.remotes)
+    ? answer.remotes.filter(({ name }) => /^(origin|upstream)$/.test(name))
+    : [answer]
+  const repos = remotes.flatMap(({ repository, host }) =>
+    host === HOST && repository ? repository.toLowerCase() : [],
   )
-  return out.exit_code === 0 ? reposOf(out.stdout) : []
+  return [...new Set(repos)].sort()
 }
 
 /** Tests: as after a reload. */
