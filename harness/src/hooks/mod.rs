@@ -404,6 +404,14 @@ impl HookBinding {
         let args: HookArgs =
             serde_json::from_value(raw).map_err(|e| format!("invalid hook args: {e}"))?;
         let fail_closed = match args.on_error.as_deref() {
+            // It holds nothing back: a hook set like that would seem to.
+            Some("fail_closed") if point == HookPoint::PrePrompt => {
+                return Err(format!(
+                    "{} stops no message, so it takes no `on_error: \"fail_closed\"`; leave it out, \
+                     or say `fail_open`",
+                    point.function_id()
+                ));
+            }
             Some("fail_closed") => true,
             Some("fail_open") => false,
             Some(other) => return Err(format!("invalid on_error `{other}`")),

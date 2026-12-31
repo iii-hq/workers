@@ -3233,7 +3233,7 @@ sessions (omit for every session), `harnesses` globs the harnesses
 harness's), `payload` + `result_into` call a plain
 composition function as an `on-post-turn` validator, `timeout_ms` bounds each
 call (default 5000), and `on_error` is `fail_closed` (default for the `pre`
-points and `on-post-turn`) or `fail_open`; `on-pre-prompt` always goes on. A call that fails, times out, or is
+points and `on-post-turn`) or `fail_open`; `on-pre-prompt` always goes on, and refuses `fail_closed`. A call that fails, times out, or is
 refused (`OVERFLOW`, `OBSERVER_NOT_ACTIVE`) follows `on_error`. `input` lists the
 input fields the target reads as dotted paths, `[]` mapping over a list
 (`generate.tools[].name` sends each tool as `{ name }`); the target gets those

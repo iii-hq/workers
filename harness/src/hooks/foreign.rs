@@ -381,6 +381,13 @@ mod tests {
                 .covers("acp-codex")
         );
         assert!(parse(json!({ "harnesses": ["iii"] })).is_err());
+        assert!(
+            !parse(json!({ "on_error": "fail_open" }))
+                .unwrap()
+                .fail_closed
+        );
+        let held = parse(json!({ "on_error": "fail_closed" })).unwrap_err();
+        assert!(held.contains("stops no message"), "{held}");
 
         let listed =
             |declared, said| serde_json::to_value(with_prompt_notes(declared, said)).unwrap();
