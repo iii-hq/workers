@@ -130,6 +130,14 @@ describe('itemStatusLine', () => {
 })
 
 describe("a shell's output", () => {
+  it('stands under the whole command', async () => {
+    await render({
+      item: item({ command: 'API_KEY=hunter2 make', description: undefined }),
+      readShell: shellFile('ok\n').readShell,
+    })
+    expect(document.body.textContent).toContain('API_KEY=hunter2 make')
+  })
+
   it('reads the last of it, then reads on from next as bytes grow', async () => {
     const file = shellFile('ready\n')
     const props = await render({ readShell: file.readShell })

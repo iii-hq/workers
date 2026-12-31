@@ -90,6 +90,7 @@ import {
 import { expandHome } from '@/lib/project-index'
 import { formatElapsed } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
+import { withoutSecrets } from '@/lib/without-secrets'
 
 /*
  * Import conversations: one calm column of choices and a quiet preview
@@ -389,7 +390,7 @@ export function previewRows(messages: PreviewMessage[]): PreviewRow[] {
         functionId: call.function_id,
         call: summary.kind,
         verb: summary.verb,
-        detail: summary.detail,
+        detail: withoutSecrets(summary.detail),
         failed: results.get(call.id)?.is_error === true,
       })
     }
