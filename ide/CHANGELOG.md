@@ -20,6 +20,9 @@
   with ⌘D and ⇧⌘D (Alt+Shift+= and Alt+Shift+- off a Mac), a new one with Ctrl+Shift+`, close with
   Ctrl+Shift+W (Alt+Shift+X), and Ctrl+Alt+] and [ to switch.
 - The line between the editor and the panel docked at it, the terminal or Git, is easier to see.
+- **A page that a command in the terminal opens shows up in the chat's browser.** On a Linux
+  machine without a screen, `gh auth login --web` opened nothing. A chat's shell has a `BROWSER`
+  there now that opens http and https addresses as a tab of this chat. One you have set stays.
 - **Terminals belong to their chat.** A terminal remembers the chat it was
   opened from: the one the harness made the call for, else `conversation_id` on
   `shell::pty::open` (a page's own chat, `$III_SESSION_ID` in an agent's

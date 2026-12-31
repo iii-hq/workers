@@ -391,6 +391,19 @@ of its own: its terminal can be cleared, and the job runs on. With none to
 clear, the refusal says how many there are in this chat, in other chats and
 outside any chat.
 
+#### Pages that a command opens
+
+On a Linux machine without a screen, `gh auth login --web` or a development
+server's `--open` has no browser to start. So a shell that you open from a chat
+has a `BROWSER` there: a small script that opens the address as a tab of this
+chat's browser, as yours, not an agent's. It takes http and https addresses, at
+most five in a minute.
+
+A `BROWSER` that is set already stays, whether in the worker's environment, by
+the page that opens the terminal or in your shell's own files. There is none
+without the `browser` worker, or where `DISPLAY` or `WAYLAND_DISPLAY` is set, and
+commands that an agent runs with `shell::exec` never get one.
+
 ## Commit messages (`shell::scm::*`)
 
 The Commit panel's **Generate** button writes a commit message for the ticked
