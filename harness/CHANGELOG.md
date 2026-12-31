@@ -64,6 +64,11 @@
 - **Agents link the chats they name.** The default prompt says to write
   `@session(id="…")` for a chat, never a bare id, also without the `judge`
   worker, whose `<mention_providers>` block was the only thing that named it.
+- **The Auto-compact size reaches Claude Code conversations.** A `claude-code` turn
+  carries `auto_compact`: the size of the conversation, its project or the global
+  setting, as iii's own conversations follow it. Where none applies,
+  `claude_code.auto_compact` of the Chat settings decides: `"default"`, Claude Code's
+  own 400,000 tokens on models with a 1M window, or `"model_limit"`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
@@ -165,6 +170,9 @@
   begin an exchange. A last exchange too large to keep whole is cut as before. A forced
   `/compact` of a conversation with one exchange answers that there is nothing to compact,
   notices or not. An older context-manager ignores the list and cuts as before.
+- **What you asked for last goes along when a chat moves to another agent.** A long chat is
+  shortened for the new agent, to your first message and the newest items. Several long
+  results after your last message pushed that message out. It is kept now, before what is newest.
 - **`compose::validate` no longer answers about another file than the one
   named.** Every `compose::*` call of a turn is pinned to the project's compose
   file, so a `compose::validate` that named a file the agent had written got the
@@ -189,6 +197,8 @@
   that already ended can, the agent was told that observing failed, and got the
   event all the same. It now gets the observer's id. An observer that is refused
   still fails with the reason.
+- **A skipped question is dimmed once.** Its boxes were fainter than the words beside them, and so was
+  the field of a question that has nothing but a field.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
@@ -841,6 +851,9 @@
   the first answer was overwritten. When its storage failed, the turn ended as
   failed. The write is tried again for about a minute now. It and the write of a
   function's result are also tried again when the store went away during the call.
+- **A local model's path no longer goes into the anonymous usage reports.** A
+  model named by a path or a model file is reported as `local`. A relative folder
+  with no file ending looks like any other model id and stays.
 - A reply cut at the model's output limit before it made a call or wrote any text (only
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less

@@ -1,19 +1,12 @@
 /** What the person comes back to: messages they saved, and reminders. Only they see it. */
 
-import {
-  Badge,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-  EmptyState,
-  IconButton,
-} from '@iii-dev/console-ui'
-import { Bookmark, Check, Clock, Ellipsis, Trash2, Undo2 } from '@iii-workers/icons'
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger, EmptyState, IconButton } from '@iii-dev/console-ui'
+import { Check, Clock, Ellipsis, Flag, Trash2, Undo2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { type Later as Answer, type LaterItem, touches } from '../api'
 import { Avatar, Tile } from '../bits'
 import { Hit, Hits, Undone } from '../hit'
+import { Menu } from '../menu'
 import { Loading, NotRead, NotReadAgain, ShowMore, usePages } from '../pages'
 import { type About, RemindMenu } from '../remind'
 import { useScreen } from '../screen'
@@ -127,9 +120,9 @@ export function Later({ onClose }: { onClose: () => void }) {
             description={
               tab === 'done'
                 ? 'What you mark as done stands here.'
-                : 'Save a message with the bookmark beside it, or let it remind you. Only you see this.'
+                : 'Save a message for later from its menu, or let it remind you. Only you see this.'
             }
-            icon={Bookmark}
+            icon={Flag}
             title={tab === 'done' ? 'Nothing done yet' : 'Nothing to do'}
           />
         ) : (
@@ -162,9 +155,9 @@ export function Later({ onClose }: { onClose: () => void }) {
                   }
                   foot={
                     it.done || it.reminder === null ? null : it.due ? (
-                      <Badge variant="accent">
+                      <span className="tc-due">
                         <Clock size={16} /> {it.says}
-                      </Badge>
+                      </span>
                     ) : (
                       <>
                         <Clock size={16} /> {it.says}
@@ -175,7 +168,7 @@ export function Later({ onClose }: { onClose: () => void }) {
                     it.person ? (
                       <Avatar person={it.person} />
                     ) : (
-                      <Tile>{it.gone ? <Bookmark size={16} /> : <Clock size={16} />}</Tile>
+                      <Tile>{it.gone ? <Flag size={16} /> : <Clock size={16} />}</Tile>
                     )
                   }
                   key={it.id}
@@ -208,12 +201,12 @@ function More({ item: it, onRemove }: { item: LaterItem; onRemove: () => void })
       <DropdownMenuTrigger aria-label="More" className="tc-tool">
         <Ellipsis size={16} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="tc-menu">
+      <Menu align="end">
         {it.gone || it.done ? null : <RemindMenu about={about(it)} at={it.reminder} />}
         <DropdownMenuItem onClick={onRemove}>
           <Trash2 size={16} /> Remove
         </DropdownMenuItem>
-      </DropdownMenuContent>
+      </Menu>
     </DropdownMenu>
   )
 }

@@ -4,6 +4,18 @@
 
 ### Added
 
+- **A Claude Code session from a terminal goes on in the Chat.** The new
+  `claude-code::harness::adopt` (internal, called by the ADE's import) opens a
+  conversation with the session's earlier messages, drawn as the Chat's own, and
+  its next message resumes the session with the Chat's settings. One that is
+  still open in a terminal is followed as it goes: `/bg` there hands the same
+  session over, and a message from the Chat before that goes on in a copy. One
+  session continues in one conversation. Needs the ADE that offers it.
+- **The ADE can ask about a Claude Code session as it starts in a terminal.**
+  `claude-code::terminals::list` (internal, with `::set` and `::on-changed`)
+  finds the sessions open in a terminal that no conversation continues, and keeps
+  what the person answered about each. Claude Code's records are looked at only
+  while an ADE is open.
 - **An `iii call` from Claude Code says whose conversation it is for.** Some functions take
   the caller's own conversation and say so in their metadata (`caller_session_field`), such
   as `kanban`'s writes: Claude Code no longer has to remember to give it. The worker puts it
@@ -45,6 +57,10 @@
   read is refused to every command that would show it. `runs` in the answer is
   the command with what a file could make it run turned off: that one runs. The
   harness's description declares `side_chats`.
+- **Claude Code compacts where iii says** (`auto_compact` of a turn): at the size
+  chosen in iii, at the model's limit, or at 400,000 tokens when nobody chose one and
+  the person's Claude Code settings name none. It goes into the settings file each
+  conversation has; the person's files stay as they are, and the meter shows the size.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
@@ -246,6 +262,10 @@
   it opens once no other card waits). So does the card of a held message. A
   dialog whose hook failed also gets its card while the others wait, when it is
   surely about none of them.
+- **A file in a linked folder gets one card.** Claude Code writes where such a
+  file really is under its path, inside or outside its working folder, or that it
+  can't tell, and the worker read both lines as one path: the
+  dialog counted as another call's, and a second card could open for it.
 - **An answer Claude Code took is not said refused.** "Claude Code didn't take
   your answer" came when another call's dialog was on the screen right after
   the answer. The dialogs of Claude Code's own tools (a command, a file, a

@@ -3,6 +3,7 @@ import { createSignal, iii } from '@iii-dev/native-ui'
 import { type LinkTo, readLink } from '../../ui/src/links'
 import { call, type Linked, say } from './api'
 import { personIn, showPerson } from './names'
+import { joined } from './parts'
 import { setOpen, setShown } from './state'
 import { place } from './when'
 
@@ -50,7 +51,7 @@ export function askLinks(texts: readonly string[]): void {
       if (!to || asked.has(idOf(to))) continue
       asked.add(idOf(to))
       void ask(to)
-        .then((l) => [l.title, l.person?.display_name, l.when].filter(Boolean).join(', '))
+        .then((l) => joined(', ', l.title, l.person?.display_name, l.when))
         .catch((error) => {
           // It may be on its way here still.
           asked.delete(idOf(to))

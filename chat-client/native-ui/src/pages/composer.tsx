@@ -1,5 +1,6 @@
 /** The field to write in, of a conversation and of a thread, and what stands over it. */
 import {
+  Box,
   Button,
   Card,
   Checkbox,
@@ -11,7 +12,6 @@ import {
   For,
   Icon,
   IconButton,
-  Image,
   Index,
   iii,
   type NodeRef,
@@ -22,77 +22,55 @@ import {
   Show,
   Spacer,
   Text,
-  TextField,
 } from '@iii-dev/native-ui'
-import { beginsCommand, commandLine, readCommand } from '../../../ui/src/commands'
-import { asksBefore, type Choice, choicesFor, peopleWords, wordAt } from '../../../ui/src/complete'
+import { type Asking, ready as canAsk, choicesIn } from '../../../ui/src/ask'
+import { beginsCommand, commandLine, readCommand, saidIn } from '../../../ui/src/commands'
+import { asksBefore, type Choice, choicesFor, wordAt } from '../../../ui/src/complete'
 import { withEmoji } from '../../../ui/src/emoji'
 import type { Mark } from '../../../ui/src/format'
 import { goesOut, NEEDS_A_MACHINE, waitsIn } from '../../../ui/src/later'
 import { plain } from '../../../ui/src/plain'
+import { Adding } from '../add'
 import type { Command, Conversation, Message, Ran } from '../api'
 import { act, call, say, silent } from '../api'
-import { type Attached, allThere, attach, canAttach, filesIn, takeFiles, takeOut } from '../attached'
+import { allThere, filesIn, takeFiles, takeOut } from '../attached'
 import { leave } from '../conversation-actions'
 import { askEmoji, known } from '../emoji'
 import { EmojiSheet } from '../emoji-sheet'
-import { askLeft, discards } from '../half-done'
+import { AskCard, fileWidth, Going, GoingThing, HeldTray, MakeIt, Offer, Tray, UnderTray, Words } from '../field'
+import { discards, type Field } from '../half-done'
+import { useHeld } from '../held'
 import { closed, goesOn, isOn, lastWord, MARKS, withLink, withMark } from '../marks'
 import { used } from '../own'
+import { hasHeads, joined } from '../parts'
 import { Paused } from '../paused'
+import { namesOf, withoutQuestion } from '../question'
 import { quoted, setQuoted } from '../quote'
-import { fileIcon, size } from '../rows'
-import { conversation, conversations, people, setOpen, status } from '../state'
+import { conversations, me, people, setOpen, status } from '../state'
+import { addedIn, change as changeAdded, dropThing, readKinds, takeAdded } from '../things'
+import { newId } from '../uuid'
+import { Speaking } from '../voice'
 import { pickTime, place, WhenChips } from '../when'
 import { commandsOf, drafts, emoji, scheduled, textIn, write } from '../writing'
 
 /** The buttons under the words: five and the one that sends fit a small phone, each wide enough for a thumb. */
 const TOOL = 42
+/** What stands in a box of its own: what adds to a message, and what sends it. */
+const BOX = 40
 
-/** What a chip says: the field is narrow, so only what tells one from another. */
-const chip = (c: Choice) => {
-  if (c.person) return `@${c.label}`
-  if (c.tells !== undefined) return `${c.label}, ${peopleWords(c.tells)}`
-  if (c.emoji) return `${c.emoji} ${c.label.replace(/:/g, '')}`
-  return c.command ? c.label.split(' ')[0] : c.label
-}
+/** A message has up to so many letters; the worker refuses more. */
+const MAX_TEXT = 12_000
 
-/** A file on its way into the message. */
-function Waiting(props: { of: Attached; onOut: () => void }) {
-  const how = () => {
-    const { error, file, part, size: bytes } = props.of
-    return error ?? (file ? size(bytes) : `${Math.round(part * 100)}%`)
-  }
-  return (
-    <Card testTag={`attached-${props.of.id}`} padding={[6, 4, 6, 8]} width={220}>
-      <Row gap={8} align="center">
-        <Show
-          when={props.of.preview}
-          fallback={
-            <Icon
-              name={props.of.error ? 'circle-alert' : fileIcon(props.of)}
-              size={18}
-              tone={props.of.error ? 'danger' : 'muted'}
-            />
-          }
-        >
-          <Image src={props.of.preview ?? ''} width={36} height={36} radius={6} fit="cover" a11yLabel="Picture" />
-        </Show>
-        <Column gap={0} weight={1}>
-          <Text role="smallStrong" maxLines={1} overflow="middle" text={props.of.name} />
-          <Text testTag="how" role="small" tone={props.of.error ? 'danger' : 'faint'} maxLines={2} text={how()} />
-        </Column>
-        <IconButton
-          testTag={`take-out-${props.of.id}`}
-          icon="x"
-          label={`Take ${props.of.name} out`}
-          size={32}
-          tone="faint"
-          onPress={props.onOut}
-        />
-      </Row>
-    </Card>
-  )
+/**
+ * What did not go, by its field. The same once more is the same message: it may have gone, and only the answer to it was
+ * lost.
+ */
+const tried = new Map<string, { what: string; id: string }>()
+function idOf(key: string, what: string): string {
+  const before = tried.get(key)
+  const now = before?.what === what ? before : { what, id: newId() }
+  tried.set(key, now)
+  return now.id
 }
 
 export function Composer(props: {
@@ -100,53 +78,40 @@ export function Composer(props: {
   thread: string | null
   /** The room at each side: the page's own. */
   side: number
-  editing: Message | null
-  /** What an edit goes on with that somebody left. */
-  resumed?: string
-  onEdited: () => void
-  /** Opens the page again, when they went from an edit that they want to go on with. */
-  onBack: () => void
-  /** Told when something comes or goes over the field, or the field grows. */
-  onUnder: (what: string) => void
+  /** How wide the column is that it stands in. */
+  column: number
+  /** What stands in it besides its words. */
+  of: Field
   onSent: (message: string) => void
+  /** Given what sends it, for the page's own keys, and again as it is written in: two may be on one page. */
+  onReady: (send: () => void) => void
 }) {
   const key = props.thread ?? props.conversation.id
   const at = () => ({ conversation: props.conversation.id, ...(props.thread ? { thread: props.thread } : {}) })
-  const [edited, setEdited] = createSignal('')
+  const { editing, edited, setEdited, also, setAlso, recorder } = props.of
   const [busy, setBusy] = createSignal(false)
-  /** In a thread: the answer goes to the conversation, too. Off again after each. */
-  const [also, setAlso] = createSignal(false)
   /** What came of a command, or why it was not done: it stands there until something is written. */
   const [answer, setAnswer] = createSignal<{ words: string; wrong: boolean } | null>(null)
   const [formatting, setFormatting] = createSignal(false)
-  const [sheet, setSheet] = createSignal<'emoji' | 'later' | null>(null)
-  const text = () => (props.editing ? edited() : textIn(key))
+  const [sheet, setSheet] = createSignal<'emoji' | 'later' | 'add' | null>(null)
+  const text = () => (editing() ? edited() : textIn(key))
+  /** How wide it is inside, without its edge and the room beside that. */
+  const room = () => props.column - 2 * props.side - 22
+  /** Five of them between the first button and the last, which the smallest phones have less room for. */
+  const tool = () => Math.min(TOOL, Math.floor((room() - 2 * BOX) / 5))
   let told = 0
   drafts.place(key, props.conversation.id, props.thread)
-  // Of what was passed on only the note is one's own.
-  const ownWords = (m: Message) => (m.forward ? m.forward.note : m.text)
-  let resumed = props.resumed
-  createEffect((was: Message | null) => {
-    const now = props.editing
-    if (now && now !== was) setEdited(resumed ?? ownWords(now))
-    resumed = undefined
-    return now
-  }, null)
-  const isChanged = () => !!props.editing && edited().trim() !== ownWords(props.editing).trim()
   const cancel = async () => {
-    if (!isChanged() || (await discards())) props.onEdited()
+    if (!props.of.isChanged() || (await discards())) props.of.edit(null)
   }
-  onCleanup(() => {
-    void drafts.save(key)
-    const { editing: message } = props
-    if (!message || !isChanged() || !conversation(props.conversation.id)?.member) return
-    void askLeft({ key, message, text: edited() }, props.onBack)
-  })
+  onCleanup(() => void drafts.save(key))
 
   const change = (value: string) => {
+    tried.delete(key)
     setAnswer(null)
     used()
-    if (props.editing) {
+    props.onReady(go)
+    if (editing()) {
       setEdited(value)
       return
     }
@@ -167,7 +132,7 @@ export function Composer(props: {
 
   /* commands */
 
-  const mayBeCommand = () => !props.editing && beginsCommand(text())
+  const mayBeCommand = () => !editing() && beginsCommand(text())
   const [commands, setCommands] = createSignal<Command[] | null>(null)
   createEffect((asked: boolean) => {
     if (asked || !mayBeCommand()) return asked
@@ -190,7 +155,7 @@ export function Composer(props: {
 
   /* what completes the last word: the field does not say where its caret is */
 
-  const word = () => (props.editing && text().startsWith('/') ? null : wordAt(text(), text().length))
+  const word = () => (editing() && text().startsWith('/') ? null : wordAt(text(), text().length))
   createEffect(() => {
     if (word()?.mark === ':' && word()?.query) void askEmoji()
   })
@@ -214,16 +179,65 @@ export function Composer(props: {
     const from = word()?.start
     if (from !== undefined) change(text().slice(0, from) + choice.insert)
   }
+  /* what goes with the words */
+
+  const added = () => (editing() ? { ask: null, things: [] } : addedIn(key))
+  createEffect(() => {
+    // Whether there is anything to choose from is asked before somebody looks for it.
+    if (status()?.can.things) void readKinds()
+  })
+  /** What there is to choose in the words, when they ask for it. */
+  const offered = createMemo(() =>
+    editing() || added().ask || mayBeCommand() ? null : choicesIn(text(), namesOf(props.conversation.people)),
+  )
+  const makeIt = () => {
+    const ask = offered()
+    if (!ask) return
+    const rest = withoutQuestion(text(), ask, props.conversation.people)
+    changeAdded(key, { ask, from: { text: text(), left: rest } })
+    // Behind a name there is room for the next word: nobody else is offered.
+    change(rest && `${rest} `)
+  }
+  /** The words it was made of come back, unless others were written since. */
+  const dropAsk = () => {
+    const { from } = added()
+    changeAdded(key, { ask: null, from: null })
+    if (from && text().trim() === from.left) change(from.text)
+  }
+  const isAdding = () => sheet() === 'add'
+  const Add = () => <Adding field={key} conversation={props.conversation} onDone={() => setSheet(null)} />
+  const held = useHeld(props.conversation.id, props.thread, props.onSent)
+  const first = () => (editing() ? undefined : held.held()[0])
+  const sendHeld = async () => {
+    const one = first()
+    if (one && (await mayTell(one.text))) await held.send(one)
+  }
+  /** Into the field, where the person goes on with it. */
+  const changeHeld = async () => {
+    const one = first()
+    if (!one) return
+    const isGone = await held.drop(one, () => {
+      const begun = text().trimEnd()
+      if (!begun.endsWith(one.text.trimEnd())) change(begun ? `${begun}\n\n${one.text}` : one.text)
+    })
+    if (isGone && field) iii.ui.focus(field)
+  }
+
   const over = () => {
     const now = answer()
     if (now) return now.words
-    const [first] = choices()
-    return unknown() ?? (first?.command ? `${first.label}  ${first.hint}` : '')
+    return unknown()
   }
 
   /** The marks that were begun with a button: what is left open is closed when it goes. */
   const begun = new Set<Mark>()
   const finished = () => closed(text(), begun).trim()
+  /** Of what goes out, as the worker counts it: an emoji is one letter, not two. */
+  const left = () => {
+    const goes = text().length > MAX_TEXT / 2 ? finished() : text()
+    const said = mayBeCommand() ? saidIn(goes) : goes
+    return MAX_TEXT - (said.length > MAX_TEXT / 2 ? [...said].length : said.length)
+  }
   const mark = async (which: Mark) => {
     if (which !== 'link') {
       change(withMark(text(), which))
@@ -246,16 +260,24 @@ export function Composer(props: {
 
   /* sending */
 
-  /** Whoever tells many people at once is asked before. */
+  let asking = false
+  /** Whoever tells many people at once is asked before. A second press while the question stands asks nothing more. */
   const mayTell = async (words: string) => {
+    if (asking) return false
     const asks = asksBefore(words, props.conversation, people(), !!status()?.can.people)
-    return !asks || iii.ui.confirm({ title: asks.title, message: asks.words, confirm: 'Send' })
+    if (!asks) return true
+    asking = true
+    const may = await iii.ui.confirm({ title: asks.title, message: asks.words, confirm: 'Send' })
+    asking = false
+    return may
   }
 
   const run = async (words: string) => {
     setBusy(true)
     try {
-      const ran = await call<Ran>('command::run', { ...at(), text: withEmoji(words, emoji()), ...place() })
+      const line = { ...at(), text: withEmoji(words, emoji()), ...place() }
+      const ran = await call<Ran>('command::run', { ...line, id: idOf(key, words) })
+      tried.delete(key)
       if (textIn(key).trim() === words) write(key, '')
       if (ran.message) props.onSent(ran.message)
       if (ran.say) setAnswer({ words: ran.say, wrong: false })
@@ -272,65 +294,101 @@ export function Composer(props: {
     }
   }
 
-  let asking = false
+  const isSealed = () => props.conversation.kind !== 'open' && !editing()
+  const go = () => void (recorder.on() ? sendSpoken() : send())
   const send = async (asText = false) => {
-    if (!ready() && !(asText && text().trim() && !busy())) return
-    const editing = props.editing
-    if (!editing && files().length > 0) {
+    const may = () => ready() || (asText && text().trim() !== '' && !busy() && left() >= 0)
+    if (!may()) return
+    const edits = editing()
+    if (!edits && files().length > 0) {
       // It goes by itself once they are there, with what is written by then.
       setBusy(true)
       const there = await allThere(key)
       setBusy(false)
-      if (!there) return
+      // What was written meanwhile may be too long, and a question not whole any more: that stands there.
+      if (!there || !may()) return
     }
     const words = finished()
     const both = !!props.thread && also()
-    if (!editing) {
-      // A second press while the question stands asks nothing more.
-      if (asking) return
-      asking = true
-      const may = await mayTell(words)
-      asking = false
-      if (!may) return
+    if (!edits) {
+      if (!(await mayTell(words))) return
       if (mayBeCommand() && !asText && readCommand(words)) {
         await run(words)
         return
       }
     }
-    const took = editing ? null : takeFiles(key)
-    if (took && !words && took.files.length === 0) return
+    const took = edits ? null : takeFiles(key)
+    const { ask, things } = added()
+    if (took && !words && took.files.length === 0 && !ask && things.length === 0) return
+    const carried = edits ? null : takeAdded(key)
+    const goes = {
+      conversation: props.conversation.id,
+      thread: props.thread,
+      text: words,
+      ...(took?.files.length ? { files: took.files } : {}),
+      ...(ask ? { ask: { ...ask, question: ask.question.trim(), options: ask.options.map((o) => o.trim()) } } : {}),
+      ...(things.length > 0 ? { things } : {}),
+      ...(both ? { also: true } : {}),
+    }
     setBusy(true)
     begun.clear()
-    if (!editing) {
+    if (!edits) {
       write(key, '')
       setAlso(false)
     }
     try {
-      if (editing) {
-        await call('message::edit', { message: editing.id, text: words })
-        props.onEdited()
+      if (edits) {
+        await call('message::edit', { message: edits.id, text: words })
+        props.of.edit(null)
       } else {
         const { message } = await call<{ message: Message }>('message::send', {
-          conversation: props.conversation.id,
-          thread: props.thread,
-          text: words,
-          ...(took?.files.length ? { files: took.files } : {}),
-          ...(both ? { also: true } : {}),
+          ...goes,
+          id: idOf(key, JSON.stringify(goes)),
         })
+        tried.delete(key)
         props.onSent(message.id)
       }
     } catch (error) {
       iii.ui.toast(silent() ? `${silent()} Your words stay here.` : say(error), 'error')
       // What the person wrote is not lost, and does not run over what they wrote since.
-      if (!editing) {
+      if (!edits) {
         took?.back()
-        change(text() ? `${words}\n${text()}` : words)
+        carried?.back()
+        write(key, text() ? `${words}\n${text()}` : words)
         setAlso(both)
       }
     } finally {
       setBusy(false)
       // The others take a sign that comes right after the message for one about it: the next one goes in 2 s.
       told = Date.now() - 2000
+    }
+  }
+
+  /** A voice message goes by itself: what stands in the field stays there. Words go into the field. */
+  const sendSpoken = async () => {
+    const ended = await recorder.end()
+    if (!ended) return
+    if (!ended.voice) {
+      recorder.close()
+      change(joined(' ', text().trimEnd(), ended.text ?? ''))
+      return
+    }
+    recorder.setBusy(true)
+    try {
+      const { message } = await call<{ message: Message }>('message::send', {
+        conversation: props.conversation.id,
+        thread: props.thread,
+        text: '',
+        id: recorder.message(),
+        voice: ended.voice,
+        ...(props.thread && also() ? { also: true } : {}),
+      })
+      recorder.close()
+      setAlso(false)
+      props.onSent(message.id)
+    } catch (error) {
+      recorder.setBusy(false)
+      recorder.setNote(say(error))
     }
   }
 
@@ -364,35 +422,53 @@ export function Composer(props: {
     change(`${text()}${/\S$/.test(text()) ? ' ' : ''}@`)
     if (field) iii.ui.focus(field)
   }
+  const hasMore = () => files().length > 0 || !!added().ask || added().things.length > 0
   /** Only words can wait: a file would be gone from here by then. */
-  const mayWait = () => text().trim() !== '' && !mayBeCommand() && files().length === 0
+  const mayWait = () => text().trim() !== '' && !mayBeCommand() && !hasMore()
 
   const waits = () => goesOut(waitsIn(scheduled(), props.conversation.id, props.thread))
-  const files = () => (props.editing ? [] : filesIn(key))
+  const files = () => (editing() ? [] : filesIn(key))
   /** What makes the page's foot tall. The field grows with its words, nobody says when: every few letters may do it. */
   const stands = createMemo(() => {
-    const parts = [!!(props.editing || waits()), !!over(), formatting() || choices().length > 0, files().length > 0]
+    const { ask, things } = added()
+    const parts = [
+      !!editing(),
+      !!waits(),
+      !!over(),
+      formatting(),
+      files().length + things.length > 0,
+      !!offered(),
+      ask && canAsk(ask),
+      ask,
+      recorder.on(),
+      recorder.words().length > 0,
+      sheet() === 'add',
+    ].map((is) => Number(!!is))
+    const some = `${choices().length} ${first()?.id ?? ''}`
     const [letters, lines] = [text().length, text().split('\n').length]
     const isTall = letters > 50 || lines > 2
-    if (!isTall && !parts.some(Boolean)) return ''
-    return [...parts.map(Number), isTall ? `${lines} ${Math.ceil(letters / 8)}` : ''].join('')
+    if (!isTall && some === '0 ' && !parts.some(Boolean)) return ''
+    return [...parts, some, isTall ? `${lines} ${Math.ceil(letters / 8)}` : ''].join('')
   })
   createEffect(() => {
     const what = stands()
-    props.onUnder(what)
+    props.of.setStands(what)
     // Once more when it has been drawn: only then is the field as tall as its words.
-    const drawn = setTimeout(() => what && props.onUnder(`${what} drawn`), 80)
+    const drawn = setTimeout(() => what && props.of.setStands(`${what} drawn`), 80)
     onCleanup(() => clearTimeout(drawn))
   })
   const ready = () =>
     !busy() &&
-    (text().trim() !== '' || !!props.editing?.forward || files().length > 0) &&
+    (text().trim() !== '' || !!editing()?.forward || hasMore()) &&
     !files().some((f) => f.error) &&
+    (!added().ask || canAsk(added().ask as Asking)) &&
+    left() >= 0 &&
     isWhole()
+  props.onReady(go)
   return (
     <Column gap={8} padding={[8, props.side]}>
       <Paused conversation={props.conversation} />
-      <Show when={!props.editing && waits()}>
+      <Show when={!editing() && waits()}>
         <Row gap={8} align="center">
           <Icon name="clock" size={14} tone="muted" />
           <Text
@@ -406,20 +482,15 @@ export function Composer(props: {
           <Icon name="chevron-right" size={14} tone="faint" />
         </Row>
       </Show>
-      <Show when={props.editing}>
-        <Row gap={8} align="center">
-          <Icon name="pencil" size={14} tone="muted" />
-          <Text role="small" tone="secondary" weight={1}>
-            Editing your message
-          </Text>
-          <Button testTag="cancel-edit" small kind="ghost" onPress={() => void cancel()}>
-            Cancel
-          </Button>
-        </Row>
-      </Show>
       <Show when={over()}>
         <Row gap={8} align="center">
-          <Text testTag="over" role="small" tone={answer()?.wrong ? 'warning' : 'muted'} weight={1} text={over()} />
+          <Text
+            testTag="over"
+            role="small"
+            tone={answer()?.wrong ? 'warning' : 'muted'}
+            weight={1}
+            text={over() ?? ''}
+          />
           <Show when={!answer() && unknown()}>
             <Button testTag="as-message" small onPress={() => void send(true)}>
               Send as a message
@@ -427,92 +498,195 @@ export function Composer(props: {
           </Show>
         </Row>
       </Show>
-      <Show when={formatting() && choices().length === 0}>
-        <Scroll testTag="formatting" axis="horizontal" gap={8}>
-          <For each={MARKS}>
-            {({ mark: which, label }) => (
-              <Chip
-                testTag={`mark-${which}`}
-                text={label}
-                selected={isOn(text(), which)}
-                onPress={() => void mark(which)}
-              />
-            )}
-          </For>
-        </Scroll>
-      </Show>
       <Show when={choices().length > 0}>
-        <Scroll testTag="choices" axis="horizontal" gap={8}>
-          <For each={choices()}>
-            {(c) => <Chip testTag={`choice-${c.key}`} text={chip(c)} onPress={() => choose(c)} />}
-          </For>
-        </Scroll>
+        <Offer mark={word()?.mark ?? ''} choices={choices()} onChoose={choose} />
       </Show>
-      <Card padding={[8, 10]} gap={6}>
-        <Show when={files().length > 0}>
-          <Scroll testTag="attached" axis="horizontal" gap={8}>
-            <Index each={files()}>{(f) => <Waiting of={f()} onOut={() => takeOut(key, f().id)} />}</Index>
-          </Scroll>
-        </Show>
-        <TextField
-          testTag={props.thread ? 'reply' : 'message'}
-          ref={(node) => {
-            field = node
-          }}
-          role="body"
-          lines={2}
-          placeholder={
-            props.thread
-              ? 'Reply…'
-              : `Message ${props.conversation.kind === 'direct' ? '' : '#'}${props.conversation.title}`
-          }
-          value={text()}
-          onChange={(typed) => change(goesOn(text(), typed))}
-        />
-        <Row align="center">
-          <Show when={!props.editing}>
-            <IconButton
-              testTag="attach"
-              visible={canAttach()}
-              icon="plus"
-              label="Photos and files"
-              size={TOOL}
-              onPress={() => void attach(key, props.conversation.id)}
-            />
-            <IconButton testTag="mention" icon="at-sign" label="Mention somebody" size={TOOL} onPress={mention} />
-            <IconButton testTag="add-emoji" icon="heart" label="Emoji" size={TOOL} onPress={() => setSheet('emoji')} />
-            <IconButton
-              testTag="format"
-              icon="type"
-              label="Formatting"
-              size={TOOL}
-              active={formatting()}
-              onPress={() => setFormatting((on) => !on)}
-            />
-            <IconButton
-              testTag="wait"
-              icon="calendar-clock"
-              label="Send later"
-              size={TOOL}
-              enabled={mayWait()}
-              onPress={() => setSheet('later')}
-            />
-          </Show>
-          <Spacer weight={1} />
-          <Button
-            testTag={props.thread ? 'send-reply' : 'send'}
-            small
-            width={44}
-            height={36}
-            a11yLabel={props.editing ? 'Save' : 'Send'}
-            icon={props.editing ? 'check' : 'arrow-up'}
-            kind={ready() ? 'primary' : 'outline'}
-            enabled={ready()}
-            onPress={() => void send()}
+      <Show when={first()}>
+        {(one) => (
+          <HeldTray
+            of={one()}
+            more={held.held().length - 1}
+            onSend={() => void sendHeld()}
+            onChange={() => void changeHeld()}
+            onDrop={() => void held.drop(one())}
           />
-        </Row>
-      </Card>
-      <Show when={props.thread && !props.editing}>
+        )}
+      </Show>
+      {/* On a computer it stands over the button; the app has nothing that floats. On a phone it comes from below. */}
+      <Show when={isAdding() && hasHeads()}>
+        <Card testTag="adding" width={394} padding={7} alignSelf="start">
+          <Add />
+        </Card>
+      </Show>
+      <Box>
+        <Show when={isSealed() && me()}>{(who) => <Tray who={who()} icon="lock" rule="Encrypted end to end" />}</Show>
+        <Column gap={0} width={-1}>
+          <Show when={isSealed()}>
+            <UnderTray />
+          </Show>
+          <Card padding={[10, 10, 8, 10]} gap={6}>
+            <Show when={editing()}>
+              <Row gap={8} align="center">
+                <Icon name="pencil" size={14} tone="muted" />
+                <Text role="small" tone="secondary" weight={1}>
+                  Editing your message
+                </Text>
+                <Button testTag="cancel-edit" small kind="ghost" onPress={() => void cancel()}>
+                  Cancel
+                </Button>
+              </Row>
+            </Show>
+            <Show
+              when={!recorder.on()}
+              fallback={
+                <Speaking
+                  of={recorder}
+                  send={
+                    <Button
+                      testTag="send-spoken"
+                      small
+                      width={BOX}
+                      height={BOX}
+                      a11yLabel={recorder.as() === 'voice' ? 'Send' : 'Put the words into the message'}
+                      icon="arrow-up"
+                      kind="primary"
+                      loading={recorder.busy()}
+                      onPress={() => void sendSpoken()}
+                    />
+                  }
+                />
+              }
+            >
+              <Show when={added().ask}>
+                {(ask) => (
+                  <AskCard
+                    of={ask()}
+                    room={room()}
+                    onChange={(next) => changeAdded(key, { ask: next })}
+                    onOut={dropAsk}
+                  />
+                )}
+              </Show>
+              <Words
+                testTag={props.thread ? 'reply' : 'message'}
+                ref={(node) => {
+                  field = node
+                }}
+                placeholder={
+                  props.thread
+                    ? 'Reply in the thread'
+                    : `Message ${props.conversation.kind === 'direct' ? '' : '#'}${props.conversation.title}`
+                }
+                value={text()}
+                onChange={(typed) => change(goesOn(text(), typed))}
+              />
+              <Show when={offered()}>
+                {(ask) => <MakeIt options={room() > 500 ? ask().options : []} onPress={makeIt} />}
+              </Show>
+              <Show when={files().length + added().things.length > 0}>
+                <Scroll testTag="attached" axis="horizontal" gap={8}>
+                  <Index each={files()}>
+                    {(f) => <Going of={f()} width={fileWidth(room())} onOut={() => takeOut(key, f().id)} />}
+                  </Index>
+                  <For each={added().things}>
+                    {(thing, at) => (
+                      <GoingThing of={thing} at={at()} width={fileWidth(room())} onOut={() => dropThing(key, thing)} />
+                    )}
+                  </For>
+                </Scroll>
+              </Show>
+              <Show when={formatting() && choices().length === 0}>
+                <Scroll testTag="formatting" axis="horizontal" gap={8}>
+                  <For each={MARKS}>
+                    {({ mark: which, label }) => (
+                      <Chip
+                        testTag={`mark-${which}`}
+                        text={label}
+                        selected={isOn(text(), which)}
+                        onPress={() => void mark(which)}
+                      />
+                    )}
+                  </For>
+                </Scroll>
+              </Show>
+              <Row align="center">
+                <Show when={!editing()}>
+                  <Button
+                    testTag="attach"
+                    small
+                    kind={isAdding() ? 'primary' : 'outline'}
+                    icon={isAdding() ? 'x' : 'plus'}
+                    a11yLabel="Add to the message"
+                    width={BOX}
+                    height={BOX}
+                    onPress={() => {
+                      if (!isAdding()) void readKinds()
+                      setSheet(isAdding() ? null : 'add')
+                    }}
+                  />
+                </Show>
+                <IconButton
+                  testTag="format"
+                  icon="case-sensitive"
+                  label="Formatting"
+                  size={tool()}
+                  active={formatting()}
+                  onPress={() => setFormatting((on) => !on)}
+                />
+                <IconButton
+                  testTag="add-emoji"
+                  icon="heart"
+                  label="Emoji"
+                  size={tool()}
+                  onPress={() => setSheet('emoji')}
+                />
+                <IconButton testTag="mention" icon="at-sign" label="Mention somebody" size={tool()} onPress={mention} />
+                <Show when={!editing() && status()?.can.voice}>
+                  <IconButton
+                    testTag="speak"
+                    icon="mic"
+                    label="Record a voice message"
+                    size={tool()}
+                    onPress={() => void recorder.begin()}
+                  />
+                </Show>
+                <Text
+                  testTag="left"
+                  visible={left() < MAX_TEXT / 5}
+                  role="small"
+                  tone={left() < 0 ? 'danger' : 'muted'}
+                  weight={1}
+                  maxLines={1}
+                  text={`${left()} left`}
+                />
+                <Spacer visible={left() >= MAX_TEXT / 5} weight={1} />
+                <Show when={!editing()}>
+                  <IconButton
+                    testTag="wait"
+                    icon="chevron-up"
+                    label="Send later"
+                    size={tool()}
+                    enabled={mayWait()}
+                    onPress={() => setSheet('later')}
+                  />
+                </Show>
+                <Button
+                  testTag={props.thread ? 'send-reply' : 'send'}
+                  small
+                  width={BOX}
+                  height={BOX}
+                  a11yLabel={editing() ? 'Save' : 'Send'}
+                  icon={editing() ? 'check' : 'arrow-up'}
+                  kind={ready() ? 'primary' : 'outline'}
+                  enabled={ready()}
+                  onPress={() => void send()}
+                />
+              </Row>
+            </Show>
+          </Card>
+        </Column>
+      </Box>
+      <Show when={props.thread && !editing()}>
         <Checkbox
           testTag="also"
           text={
@@ -535,6 +709,11 @@ export function Composer(props: {
         }}
         onDismiss={() => setSheet(null)}
       />
+      <Sheet testTag="add" open={isAdding() && !hasHeads()} title="Add to the message" onDismiss={() => setSheet(null)}>
+        <Show when={isAdding() && !hasHeads()}>
+          <Add />
+        </Show>
+      </Sheet>
       <Sheet testTag="send-later" open={sheet() === 'later'} title="Send later" onDismiss={() => setSheet(null)}>
         <Show when={sheet() === 'later'}>
           <Column gap={12}>

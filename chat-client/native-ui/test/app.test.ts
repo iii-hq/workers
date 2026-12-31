@@ -16,7 +16,7 @@ describe('the list', () => {
   test('shows channels, where to find more, and direct messages, with what is unread', async () => {
     const { host } = await open(world())
     expect(host.keys('conversations')).toEqual(['part channels', 'general', 'secret', 'browse', 'part directs', 'dm'])
-    expect(host.items('conversations')[1]).toMatchObject({ title: 'general', count: '1', hasCount: true })
+    expect(host.items('conversations')[1]).toMatchObject({ title: 'general', counted: '1 for you', hasCount: true })
     expect(host.items('conversations')[3]).toMatchObject({ subtitle: '1 more to join' })
   })
 
@@ -93,7 +93,7 @@ describe('the list', () => {
     w.messages.push(message('b1', 4, 'an answer', { thread: 'b' }))
     w.threadSeen = 3
     const { host, did } = await open(w)
-    expect(host.prop('view-threads', 'text')).toBe('Threads 2')
+    expect(host.prop('view-threads', 'a11yLabel')).toBe('Threads, 2 new')
     await host.press('view-threads')
     await host.tick(20)
     expect(host.keys('threads')).toEqual(['b', 'a'])
@@ -142,7 +142,7 @@ describe('the list', () => {
     const { host } = await open(w)
     expect(host.find('no-worker')).toBeTruthy()
     w.failing = {}
-    await host.press('retry')
+    await host.press('again')
     await host.tick(20)
     expect(host.keys('conversations')).toContain('general')
   })
@@ -204,7 +204,9 @@ describe('a conversation', () => {
     await host.type('message', '  olá, time  ')
     await host.press('send')
     await host.tick(20)
-    expect(did('message::send')).toEqual([{ conversation: 'general', thread: null, text: 'olá, time' }])
+    expect(did('message::send')).toEqual([
+      { conversation: 'general', thread: null, text: 'olá, time', id: expect.any(String) },
+    ])
     expect(host.prop('message', 'value')).toBe('')
   })
 
@@ -236,8 +238,7 @@ describe('a conversation', () => {
 
   test('one can answer in a thread, react, edit and delete', async () => {
     const w = world()
-    const menus = pick('React', 'More…', 'More…', 'Reply in a thread')
-    const { host, did, say } = await open(w, { actionMenu: menus, confirm: () => true })
+    const { host, did, say } = await open(w, { confirm: () => true })
     await host.itemPress('conversations', 'general')
     await host.tick(20)
     const menu = async (key: string) => {
@@ -245,26 +246,30 @@ describe('a conversation', () => {
       await host.tick(20)
     }
     await menu('b')
-    await host.press('react-🎉')
-    expect(host.prop('reactions', 'open')).toBe(false)
+    await host.press('quick-🎉')
+    expect(host.prop('menu-sheet', 'open')).toBe(false)
     expect(did('message::react')).toEqual([{ message: 'b', emoji: '🎉', on: true }])
     await menu('c')
-    await host.press('more-edit')
-    expect(host.prop('more', 'open')).toBe(false)
+    await host.press('menu-edit')
+    expect(host.prop('menu-sheet', 'open')).toBe(false)
     expect(host.prop('message', 'value')).toBe('mine')
     await host.type('message', 'mine, better')
     await host.press('send')
     await host.tick(20)
     expect(did('message::edit')).toEqual([{ message: 'c', text: 'mine, better' }])
     await menu('c')
-    await host.press('more-delete')
+    await host.press('menu-delete')
     await host.tick(20)
     expect(did('message::delete')).toEqual([{ message: 'c' }])
     await menu('b')
+    await host.press('menu-reply')
+    await host.tick(20)
     await host.type('reply', 'in the thread')
     await host.press('send-reply')
     await host.tick(20)
-    expect(did('message::send')).toEqual([{ conversation: 'general', thread: 'b', text: 'in the thread' }])
+    expect(did('message::send')).toEqual([
+      { conversation: 'general', thread: 'b', text: 'in the thread', id: expect.any(String) },
+    ])
     await say({
       type: 'messages',
       conversation: 'general',
@@ -321,13 +326,13 @@ describe('a conversation', () => {
     ])
   })
 
-  test('what an agent wrote for a person is marked, under the name and the picture of that person', async () => {
+  test('what an agent wrote for a person is marked, under the name of that person and with a face of its own', async () => {
     const w = world()
     w.messages = [message('a', 1, 'a summary', { agent: true })]
     const { host } = await open(w)
     await host.itemPress('conversations', 'general')
     await host.tick(20)
-    expect(host.items('messages')[0]).toMatchObject({ name: 'Bia', agent: true })
+    expect(host.items('messages')[0]).toMatchObject({ name: 'Bia', tag: 'agent', isBot: true, isPerson: false })
   })
 
   test('what did not go out can be sent again without looking for a menu', async () => {
@@ -459,8 +464,8 @@ describe('what a message carries', () => {
     ]
     const { host } = await general(w)
     const [a, b, c, d, e] = host.items('messages') as Record<string, unknown>[]
-    expect(a).toMatchObject({ kind: 0, pinned: 'Pinned by you', saved: true, hasRemind: true, status: '🌴' })
-    expect(b).toMatchObject({ name: 'Release notes', app: '🚀', isPerson: false, forWho: 'for you', agent: false })
+    expect(a).toMatchObject({ kind: 0, tag: 'Pinned by you', saved: true, hasRemind: true, status: '🌴' })
+    expect(b).toMatchObject({ name: 'Release notes', status: '🚀', isBot: true, tag: 'app, for you' })
     expect(c).toMatchObject({ kind: 2, me: true, text: '_Bia heads *out*_', hasMenu: true })
     expect(d).toMatchObject({ kind: 0, also: 'answered in a thread: Which build?' })
     expect(e.also).toBe('answered in a thread: a message that was deleted')
@@ -479,8 +484,14 @@ describe('what a message carries', () => {
     w.links = { far: { conversation: 'dm', message: 'far' } }
     const { host } = await general(w)
     const rows = host.items('messages') as Record<string, any>[]
-    expect(rows[0]).toMatchObject({ text: 'This answers it:  ', passed: { from: 'from #general', name: 'Caio Lima' } })
-    expect(rows.find((r) => r.key === 'b')?.passed.from).toBe('from a private conversation')
+    expect(rows[0]).toMatchObject({
+      text: 'This answers it:  ',
+      passed: { by: 'Caio Lima, in #general', brief: 'We keep the price.', isBrief: true },
+    })
+    expect(rows.find((r) => r.key === 'b')?.passed).toMatchObject({
+      by: 'Caio Lima, in a private conversation',
+      isLong: true,
+    })
     expect(rows.find((r) => r.key === 'c')?.passed.text).toContain('deleted')
     await host.itemPress('messages', 'b', { testTag: 'passed' })
     await host.itemPress('messages', 'c', { testTag: 'passed' })
@@ -557,7 +568,7 @@ describe('what a message carries', () => {
   const atOld = async () => {
     const w = world()
     w.messages = Array.from({ length: 300 }, (_, i) => message(`m${i + 1}`, i + 1, `n ${i + 1}`))
-    w.messages[299].text = linkOf('m20')
+    w.messages[299] = message('m300', 300, linkOf('m20'))
     w.links = { m20: { message: 'm20' } }
     w.scrolled = true
     const opened = await general(w)
@@ -778,15 +789,17 @@ describe('what a message carries', () => {
   test('it is pinned and taken down, linked, and quoted into the field', async () => {
     const w = world()
     w.links = { b: { message: 'b' } }
-    const { host, did, menu } = await general(w, { actionMenu: pick('More…', 'Copy link', 'More…') })
+    const { host, did, menu } = await general(w)
     await menu('b')
-    await host.press('more-pin')
+    await host.press('menu-pin')
     expect(did('message::pin')).toEqual([{ message: 'b', on: true }])
     await menu('b')
+    await host.press('menu-link')
+    await host.tick(20)
     expect(host.clipboard).toEqual([linkOf('b')])
     await host.type('message', 'I think')
     await menu('b')
-    await host.press('more-quote')
+    await host.press('menu-quote')
     await host.tick(20)
     expect(host.prop('message', 'value')).toBe(`I think\n\n> b\n${linkOf('b')}\n\n`)
   })
@@ -794,18 +807,18 @@ describe('what a message carries', () => {
   test('a team whose server is older has no pins', async () => {
     const w = world()
     w.status = { ...w.status, can: { ...w.status.can, pins: false } }
-    const { host, menu } = await general(w, { actionMenu: pick('More…') })
+    const { host, menu } = await general(w)
     await menu('b')
-    expect(host.find('more-quote')).toBeTruthy()
-    expect(host.findAll('more-pin')).toHaveLength(0)
+    expect(host.find('menu-quote')).toBeTruthy()
+    expect(host.findAll('menu-pin')).toHaveLength(0)
   })
 
   test('of a message that was passed on only the note is edited, and it can be left empty', async () => {
     const w = world()
     w.messages = [message('a', 1, passed.note, { person: ana, forward: passed })]
-    const { host, did, menu } = await general(w, { actionMenu: pick('More…') })
+    const { host, did, menu } = await general(w)
     await menu('a')
-    await host.press('more-edit')
+    await host.press('menu-edit')
     expect(host.prop('message', 'value')).toBe('This answers it:')
     await host.type('message', '')
     await host.press('send')
@@ -814,8 +827,10 @@ describe('what a message carries', () => {
   })
 
   test('an answer goes to the channel, too, when asked, and only that one', async () => {
-    const { host, did, menu } = await general(world(), { actionMenu: pick('Reply in a thread') })
+    const { host, did, menu } = await general(world())
     await menu('b')
+    await host.press('menu-reply')
+    await host.tick(20)
     expect(host.prop('also', 'text')).toBe('Also send to #general')
     await host.type('reply', 'for all')
     await host.toggle('also')
@@ -825,18 +840,20 @@ describe('what a message carries', () => {
     await host.press('send-reply')
     await host.tick(20)
     expect(did('message::send')).toEqual([
-      { conversation: 'general', thread: 'b', text: 'for all', also: true },
-      { conversation: 'general', thread: 'b', text: 'for us' },
+      { conversation: 'general', thread: 'b', text: 'for all', also: true, id: expect.any(String) },
+      { conversation: 'general', thread: 'b', text: 'for us', id: expect.any(String) },
     ])
   })
 })
 
 describe('passing a message on', () => {
   const forward = async (w: ReturnType<typeof world>, from: string) => {
-    const app = await open(w, { actionMenu: pick('Forward…') })
+    const app = await open(w)
     await app.host.itemPress('conversations', from)
     await app.host.tick(20)
     await app.host.itemPress('messages', w.messages[0].id, { testTag: 'menu' })
+    await app.host.tick(20)
+    await app.host.press('menu-forward')
     await app.host.tick(20)
     return app
   }
@@ -866,7 +883,7 @@ describe('passing a message on', () => {
     const w = world()
     w.messages = [message('s', 1, 'between us', { conversation: 'secret' })]
     const { host, did } = await forward(w, 'secret')
-    expect(host.prop('forward-from', 'text')).toBe('from #secret, private')
+    expect(host.prop('forward-from', 'text')).toBe('in #secret, private')
     await host.press('to-dm')
     expect(host.findAll('everyone-reads')).toHaveLength(0)
     await host.press('to-general')
@@ -1164,12 +1181,20 @@ describe('a machine that waits to be let in', () => {
   }
 
   test('shows the open channels, the code, and what waits', async () => {
-    const { host } = await open(waits())
+    const offered: string[][] = []
+    const actionMenu = (menu: { actions: { label: string }[] }) => {
+      offered.push(menu.actions.map((a) => a.label))
+      return -1
+    }
+    const { host } = await open(waits(), { actionMenu })
     expect(host.keys('conversations')).toEqual(['part channels', 'general', 'browse', 'part locked', 'locked'])
     expect(host.items('conversations')[4]).toMatchObject({ title: '2 private conversations' })
     expect(host.prop('outside', 'headline')).toContain('AB12-CD34')
     expect(host.prop('new', 'visible')).toBe(false)
-    expect(host.prop('me', 'visible')).toBe(false)
+    // Nothing of the person is set from here, only how the list is.
+    await host.press('me')
+    await host.tick(20)
+    expect(offered).toEqual([['Unread only', 'Recent first', 'By name']])
     await host.itemPress('conversations', 'general')
     await host.tick(20)
     expect(host.keys('messages')).toContain('b')
@@ -1181,23 +1206,18 @@ describe('a machine that waits to be let in', () => {
   test('offers nothing that only a machine that is in can do', async () => {
     const w = waits()
     w.machines = w.machines.map((m) => ({ ...m, new: true }))
-    const offered: string[][] = []
-    const actionMenu = (menu: { actions: { label: string }[] }) => {
-      offered.push(menu.actions.map((a) => a.label))
-      return menu.actions.length - 1
-    }
-    const { host, did } = await open(w, { actionMenu })
+    const { host, did } = await open(w)
     expect(host.findAll('came-in')).toHaveLength(0)
     await host.itemPress('conversations', 'general')
     await host.tick(20)
     for (const key of ['b', 'c']) {
       await host.itemPress('messages', key, { testTag: 'menu' })
       await host.tick(20)
-      for (const id of ['edit', 'delete', 'pin', 'quote']) expect(host.findAll(`more-${id}`)).toHaveLength(0)
-      expect(host.find('more-copy')).toBeTruthy()
+      for (const id of ['edit', 'delete', 'pin', 'quote', 'forward', 'save'])
+        expect(host.findAll(`menu-${id}`)).toHaveLength(0)
+      expect(host.findAll('quick-👍')).toHaveLength(0)
+      expect(host.find('menu-copy')).toBeTruthy()
     }
-    expect(offered).toHaveLength(2)
-    for (const label of ['React', 'Forward…']) expect(offered.flat()).not.toContain(label)
     expect(did('message::react')).toHaveLength(0)
   })
 
@@ -1229,25 +1249,25 @@ describe('a machine that waits to be let in', () => {
   })
 })
 
-test('a conversation is as wide as in the Chat, in the middle, and its cards are no wider than they need', async () => {
+test('a conversation is as wide as in the ADE, in the middle, and its cards are no wider than they need', async () => {
   const w = world()
   const page = { url: 'https://example.com/1', site: 'example.com', title: 'One', text: '', image: null }
   w.messages = [message('a', 1, 'look', { previews: [page] })]
   const { host } = await open(w)
   await host.env({ windowClass: 'wide' })
-  await host.itemPress('conversations', 'general')
+  await host.itemPress('conversations', 'general', { testTag: 'conversation-row' })
   await host.tick(20)
   const drawn = () => {
     const [card] = host.findAll('page-0', { templates: true })
     return [host.prop('messages', 'contentPadding'), card?.props?.width ?? null]
   }
-  // An older app does not say how wide it is.
-  expect(drawn()).toEqual([[8, 12], null])
+  // An older app does not say how wide it is: then as for a small window.
+  expect(drawn()).toEqual([[14, 30], 395])
   await host.env({ width: 390, windowClass: 'compact' })
-  expect(drawn()).toEqual([[8, 12], null])
-  await host.env({ width: 700, windowClass: 'wide' })
-  expect(drawn()).toEqual([[8, 12], 259])
-  // 360 of the list and its line, and 720 in the middle of the rest.
+  expect(drawn()).toEqual([[14, 14], null])
+  await host.env({ width: 720, windowClass: 'wide' })
+  expect(drawn()).toEqual([[14, 30], 215])
+  // 360 of the list and its line, and 760 in the middle of the rest.
   await host.env({ width: 1481 })
-  expect(drawn()).toEqual([[8, 200], 440])
+  expect(drawn()).toEqual([[14, 180], 400])
 })

@@ -8,7 +8,6 @@ import {
   gitFileAtRef,
   gitIgnore,
   gitLocalPatch,
-  gitPush,
   gitRestoreFrom,
   gitStashApply,
   gitStashClear,
@@ -24,6 +23,7 @@ import {
   withIgnored,
 } from '../git-actions'
 import { logArgs } from '../git-log-window'
+import { gitPush } from '../push'
 
 function reply(
   overrides: Partial<{ exit_code: number | null; stdout: string; stderr: string; stdout_truncated: boolean }> = {},
@@ -128,13 +128,13 @@ describe('gitDiscard', () => {
       { path: 'nope.ts', error: 'error: pathspec nope' },
     ])
     expect(calls.map((call) => (call as { args: string[] }).args.slice(5))).toEqual([
-      ['a.ts', 'nope.ts'],
-      ['a.ts'],
-      ['nope.ts'],
+      [':(literal)a.ts', ':(literal)nope.ts'],
+      [':(literal)a.ts'],
+      [':(literal)nope.ts'],
     ])
     expect(calls[1]).toMatchObject({
       command: 'git',
-      args: ['restore', '--source=HEAD', '--staged', '--worktree', '--', 'a.ts'],
+      args: ['restore', '--source=HEAD', '--staged', '--worktree', '--', ':(literal)a.ts'],
       cwd: '/r',
     })
   })
@@ -150,8 +150,14 @@ describe('gitDiscard', () => {
       { path: 'b.ts', status: 'renamed', staged: true, from: 'a.ts' },
     ])
     expect(calls).toHaveLength(3)
-    expect((calls[0] as { args: string[] }).args.slice(4)).toEqual(['--', 'm.ts', 'a.ts'])
-    expect((calls[1] as { args: string[] }).args).toEqual(['restore', '--staged', '--', 'add.ts', 'b.ts'])
+    expect((calls[0] as { args: string[] }).args.slice(4)).toEqual(['--', ':(literal)m.ts', ':(literal)a.ts'])
+    expect((calls[1] as { args: string[] }).args).toEqual([
+      'restore',
+      '--staged',
+      '--',
+      ':(literal)add.ts',
+      ':(literal)b.ts',
+    ])
     expect(calls[2]).toEqual({ paths: ['/r/new.ts', '/r/add.ts', '/r/b.ts'], recursive: false })
     expect(results).toEqual([
       { path: 'm.ts', error: null },
@@ -181,7 +187,7 @@ describe('gitUnstage', () => {
   it('falls back to rm --cached when restore --staged fails (unborn HEAD)', async () => {
     const { host, calls } = hostWith(reply({ exit_code: 128, stderr: 'fatal: could not resolve HEAD' }), reply())
     await gitUnstage(host, '/r', ['a.ts'])
-    expect((calls[1] as { args: string[] }).args).toEqual(['rm', '-q', '--cached', '-r', '--', 'a.ts'])
+    expect((calls[1] as { args: string[] }).args).toEqual(['rm', '-q', '--cached', '-r', '--', ':(literal)a.ts'])
   })
 })
 
@@ -228,8 +234,8 @@ describe('commitCommands', () => {
 
   it('adds the ticked paths, then commits exactly those paths', () => {
     expect(commitCommands(base)).toEqual([
-      ['add', '-A', '--', 'a.ts', 'new.md'],
-      ['commit', '-q', '-m', 'fix: a', '--', 'a.ts', 'new.md'],
+      ['add', '-A', '--', ':(literal)a.ts', ':(literal)new.md'],
+      ['commit', '-q', '-m', 'fix: a', '--', ':(literal)a.ts', ':(literal)new.md'],
     ])
   })
 
@@ -245,8 +251,8 @@ describe('commitCommands', () => {
       '-m',
       'fix: a',
       '--',
-      'a.ts',
-      'new.md',
+      ':(literal)a.ts',
+      ':(literal)new.md',
     ])
   })
 
@@ -264,26 +270,7 @@ describe('gitDiscard keepAdded', () => {
     const { host, calls } = hostWith(reply())
     const results = await gitDiscard(host, '/r', [{ path: 'n.ts', status: 'added', staged: true }], { keepAdded: true })
     expect(results).toEqual([{ path: 'n.ts', error: null }])
-    expect(calls).toEqual([expect.objectContaining({ args: ['restore', '--staged', '--', 'n.ts'] })])
-  })
-})
-
-describe('gitPush', () => {
-  it('sets an upstream on origin when the branch has none', async () => {
-    const { host, calls } = hostWith(
-      reply({ exit_code: 128, stderr: 'fatal: The current branch feat has no upstream branch.' }),
-      reply(),
-    )
-    await gitPush(host, '/r')
-    expect(calls.map((call) => (call as { args: string[] }).args)).toEqual([
-      ['push'],
-      ['push', '--set-upstream', 'origin', 'HEAD'],
-    ])
-  })
-
-  it('reports any other push failure', async () => {
-    const { host } = hostWith(reply({ exit_code: 1, stderr: 'rejected: non-fast-forward' }))
-    await expect(gitPush(host, '/r')).rejects.toThrow('non-fast-forward')
+    expect(calls).toEqual([expect.objectContaining({ args: ['restore', '--staged', '--', ':(literal)n.ts'] })])
   })
 })
 
@@ -297,11 +284,25 @@ describe('stashPushArgs', () => {
       '-m',
       'wip',
       '--',
-      'a.ts',
-      'new.md',
+      ':(literal)a.ts',
+      ':(literal)new.md',
     ])
   })
 })
+
+/** What a commit of `a.ts` reads first: nothing unmerged, no merge,
+    cherry-pick or revert under way, git knows the file, and it is not in the
+    index yet. */
+const noConflict = () => [
+  reply(),
+  reply({ exit_code: 1 }),
+  reply({ exit_code: 1 }),
+  reply({ exit_code: 1 }),
+  reply({ stdout: 'a.ts\0' }),
+  reply({ stdout: '\n' }),
+  reply(),
+  reply({ stdout: 'abc1234\n' }),
+]
 
 describe('index lock failures', () => {
   it("names a held index lock instead of git's bare error", async () => {
@@ -320,11 +321,18 @@ describe('retrying a held index lock', () => {
 
   it('waits and runs the command again until the lock is free', async () => {
     vi.useFakeTimers()
-    const { host, calls } = hostWith(locked(), locked(), reply(), reply(), reply({ stdout: 'abc1234\n' }))
+    const { host, calls } = hostWith(
+      ...noConflict(),
+      locked(),
+      locked(),
+      reply(),
+      reply(),
+      reply({ stdout: 'abc1234\n' }),
+    )
     const done = gitCommitChanges(host, '/r', commit)
     await vi.runAllTimersAsync()
     await expect(done).resolves.toBe('abc1234')
-    expect(calls.map((call) => (call as { args: string[] }).args[0])).toEqual([
+    expect(calls.slice(noConflict().length).map((call) => (call as { args: string[] }).args[0])).toEqual([
       'add',
       'add',
       'add',
@@ -335,12 +343,47 @@ describe('retrying a held index lock', () => {
 
   it('gives up after the last wait, saying the repository stayed locked', async () => {
     vi.useFakeTimers()
-    const { host, calls } = hostWith(...Array.from({ length: LOCK_RETRY_DELAYS_MS.length + 1 }, locked))
+    const { host, calls } = hostWith(
+      ...noConflict(),
+      ...Array.from({ length: LOCK_RETRY_DELAYS_MS.length + 1 }, locked),
+      reply({ stdout: 'abc1234\n' }), // HEAD has not moved
+      reply(), // and nothing was staged: there is nothing to put back
+    )
     const done = gitCommitChanges(host, '/r', commit)
     const outcome = expect(done).rejects.toThrow('kept this repository locked')
     await vi.runAllTimersAsync()
     await outcome
-    expect(calls).toHaveLength(LOCK_RETRY_DELAYS_MS.length + 1)
+    expect(calls).toHaveLength(noConflict().length + LOCK_RETRY_DELAYS_MS.length + 3)
+  })
+
+  it('says that files may still be staged when there were too many to note', async () => {
+    const tooMany = noConflict().map((answer, at) => (at === 6 ? reply({ stdout_truncated: true }) : answer))
+    const { host, calls } = hostWith(
+      ...tooMany,
+      reply(), // git add
+      reply({ exit_code: 1, stderr: 'nobody goes by that name' }),
+      reply({ stdout: 'abc1234\n' }), // HEAD has not moved
+    )
+    await expect(gitCommitChanges(host, '/r', commit)).rejects.toThrow(
+      'nobody goes by that name (and the ticked files may still be staged: too many files are ticked to put them back)',
+    )
+    expect(calls).toHaveLength(tooMany.length + 3)
+  })
+
+  it('says so too when a file that became a folder could be among more than git listed', async () => {
+    const { host } = hostWith(
+      ...noConflict().slice(0, 4),
+      reply({ stdout: 'd/a.ts\0' }), // git knows the file
+      reply({ stdout: 'd/b.ts\0', stdout_truncated: true }), // changed files in `d`, or `d` itself
+      reply({ stdout: '\n' }),
+      reply({ stdout: 'abc1234\n' }),
+      reply(), // git add
+      reply({ exit_code: 1, stderr: 'nobody goes by that name' }),
+      reply({ stdout: 'abc1234\n' }), // HEAD has not moved
+    )
+    await expect(gitCommitChanges(host, '/r', { ...commit, paths: ['d/a.ts'] })).rejects.toThrow(
+      'nobody goes by that name (and the ticked files may still be staged: too many files are ticked to put them back)',
+    )
   })
 
   it('stashes again only while no new stash entry exists', async () => {

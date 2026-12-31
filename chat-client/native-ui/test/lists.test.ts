@@ -66,9 +66,9 @@ describe('the list as the person arranged it', () => {
       return menu.actions.findIndex((a) => a.label === 'Unread only')
     }
     const { host, say } = await open(w, { actionMenu })
-    await host.press('list-options')
+    await host.press('me')
     await host.tick(20)
-    expect(menus[0].actions.filter((a) => a.checked).map((a) => a.label)).toEqual(['All conversations', 'Recent first'])
+    expect(menus[0].actions.filter((a) => a.checked).map((a) => a.label)).toEqual(['Recent first'])
     expect(host.keys('conversations')).toEqual(['part s1', 'qa'])
     await host.itemPress('conversations', 'qa')
     await host.tick(20)
@@ -306,6 +306,36 @@ describe('bookmarks', () => {
     expect(host.prop('conversation', 'title')).toBe('#zebra')
     // Without any, they take no room.
     expect(host.findAll('bookmarks')).toHaveLength(0)
+  })
+
+  test('a change that was not taken says why, with the link that was typed, until it is put away', async () => {
+    const { host, did, w, say } = await marked({}, [])
+    expect(host.findAll('bookmarks-refused')).toHaveLength(0)
+    const reason = 'This channel is archived.'
+    w.conversations[2] = { ...w.conversations[2], archived: true, bookmarks_refused: { reason, links: [three[0]] } }
+    await say({ type: 'lists' })
+    await host.tick(20)
+    expect(host.prop('bookmarks-why', 'text')).toBe(`${reason}\n${three[0].title}`)
+    // Many of them leave the buttons in sight.
+    const links = Array.from({ length: 20 }, (_, i) => ({
+      url: `https://e.com/${i}`,
+      title: `${i} ${'long '.repeat(20)}`,
+    }))
+    w.conversations[2] = { ...w.conversations[2], bookmarks_refused: { reason, links } }
+    await say({ type: 'lists' })
+    await host.tick(20)
+    const lines = String(host.prop('bookmarks-why', 'text')).split('\n')
+    expect([lines.length, lines[4]]).toEqual([5, 'And 17 more'])
+    expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(48)
+    w.conversations[2] = { ...w.conversations[2], bookmarks_refused: { reason, links: [three[0]] } }
+    await say({ type: 'lists' })
+    await host.tick(20)
+    await host.press('copy-refused')
+    await host.tick(20)
+    expect(host.clipboard).toEqual([three[0].url])
+    await host.press('put-away')
+    await host.tick(20)
+    expect(did('conversation::bookmarks')).toEqual([{ conversation: 'qa', bookmarks: [], before: [] }])
   })
 
   test('a new one takes the title of its page, unless one writes another', async () => {
