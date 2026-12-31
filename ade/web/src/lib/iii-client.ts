@@ -418,10 +418,14 @@ export function wrapSdk(
       // Every handler registered here is a browser-local console plumbing fn
       // (traces, sessions, worktree events, ...) — none are meant for other
       // workers (e.g. harness) to discover, so default them out of
-      // `engine::functions::list`. Callers can still override via `options`.
+      // `engine::functions::list`. Callers can still override via `options`,
+      // except that nobody observes one: what arrives here, such as a
+      // terminal's output, goes to the page alone. The ADE's proxy stamps the
+      // same, but a page on a saved engine may connect without it.
       const ref = sdk.registerFunction(id, wrapped, {
         metadata: { internal: true },
         ...options,
+        observable: false,
       })
       entry = {
         listeners,
