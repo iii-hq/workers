@@ -993,6 +993,7 @@ async fn log(
         level: None,
         search: None,
         deployment_id: serving.map(|v| v.deployment_id.clone()),
+        unasked: None,
     };
     let crashes = Crashed::UpToNow;
     let read = || said_apart(ctx, request.clone(), READ_LOG_FOR, true, crashes, look);

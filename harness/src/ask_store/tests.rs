@@ -950,6 +950,7 @@ async fn an_agent_cannot_forge_the_withdrawal_session() {
         allow: vec!["*".into()],
         deny: vec![],
         expose: Default::default(),
+        ..Default::default()
     }));
     let result = crate::functions::observe::invoke(
         &deps,
@@ -2168,9 +2169,14 @@ async fn a_failed_relay_names_the_agent_when_known() {
         retry: false,
         compact: false,
         steer: false,
+        said: false,
         effort: false,
         permissions: false,
         delegation: false,
+        side_chats: false,
+        instructions: false,
+        limits: false,
+        limits_detail: None,
     };
     deps.routes.remember(
         &deps.functions().await,
@@ -2751,6 +2757,15 @@ async fn held_calls_need_you_until_the_gate_resolves_them() {
     // Resolved before created: the late created event sets nothing.
     on_event(&deps, RESOLVED_FN, &resolved("fc2")).await;
     on_event(&deps, CREATED_FN, &record("fc2")).await;
+    assert!(ids(&deps).is_empty());
+    // Another call with its id, held after the gate resolved the first, is shown.
+    let mut again = record("fc2");
+    again["pending_at"] = json!(30);
+    on_event(&deps, CREATED_FN, &again).await;
+    assert_eq!(ids(&deps), ["ny_a_1_s.fc2"]);
+    let mut resolved_again = resolved("fc2");
+    resolved_again["resolved_at"] = json!(40);
+    on_event(&deps, RESOLVED_FN, &resolved_again).await;
     assert!(ids(&deps).is_empty());
 
     // The gate's list: a call the events missed appears, one allowed and
@@ -4156,4 +4171,17 @@ async fn a_failing_legacy_settle_stops_after_its_attempts() {
     assert!(!deps.ask_timers.is_armed("ask-legacy:s/q"));
     assert_eq!(state_of(&db, "s", "q"), "open");
     server.abort();
+}
+
+#[test]
+fn an_answer_in_words_names_its_files() {
+    let entry = serde_json::from_value(json!({ "entry_id": "e_1", "message": { "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "read @attachment(id=\"a_1\") first" },
+                { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 }
+            ] } }))
+    .unwrap();
+    assert_eq!(
+        message_after(&entry, 0),
+        Some(("read plan.md first".to_string(), 1))
+    );
 }

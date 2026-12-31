@@ -32,6 +32,7 @@ const TABLE: &[Builtin] = &[Builtin {
     protocol: 1,
     moves_sessions: false,
     account_family: None,
+    asks_in: &[],
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -471,7 +472,7 @@ async fn codex_and_npx_give_codex_through_npx() {
     let args = std::fs::read_to_string(&args_file).unwrap();
     assert_eq!(
         args,
-        format!("{prefix}\n-y\n@agentclientprotocol/codex-acp@2.13.0\n")
+        format!("{prefix}\n-y\n@agentclientprotocol/codex-acp@2.18.0\n")
     );
     let command = format!("{} {prefix} -y {CODEX_ACP}", npx.display());
     assert_eq!(row["command"], command);

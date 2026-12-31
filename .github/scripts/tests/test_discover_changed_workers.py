@@ -101,19 +101,23 @@ def test_shared_test_support_runs_the_workers_that_compile_it(
 
 
 @pytest.mark.parametrize(
-    "path",
-    ["memory/tests/fixtures/automatic-model-cases.json", "memory/tests/fixtures/ticket-key-cases.json"],
+    ("path", "reader"),
+    [
+        ("memory/tests/fixtures/automatic-model-cases.json", "memory-consolidate"),
+        ("memory/tests/fixtures/ticket-key-cases.json", "memory-consolidate"),
+        ("llm-router/tests/writing_prompts/kinds/ide.json", "ide"),
+    ],
 )
-def test_the_shared_case_tables_run_memory_consolidate(
-    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_shared_case_table_runs_the_worker_that_reads_it(
+    path: str, reader: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(SCRIPTS.parents[1])
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
     assert discover.main(["--base", "main"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert {"memory", "memory-consolidate"} <= set(payload["changed_workers"])
-    assert "memory-consolidate" not in payload["source_changed"]
+    assert {path.split("/")[0], reader} <= set(payload["changed_workers"])
+    assert reader not in payload["source_changed"]
 
 
 @pytest.mark.parametrize(
@@ -168,12 +172,21 @@ def test_native_ui_job_runs_for_the_sdk_the_apps_the_crate_and_the_workspace() -
         "packages/native-ui/src/list.ts",
         "browser/native-ui/src/app.tsx",
         "crates/native-ui/src/lib.rs",
+        "home/src/widgets.json",
+        "home/src/catalog.rs",
+        "home/tests/say.mjs",
         "pnpm-lock.yaml",
         "pnpm-workspace.yaml",
         ".github/workflows/ci.yml",
     ):
         assert discover.native_ui_changed([path]) is True, path
-    for path in ("browser/src/main.rs", "browser/ui/page.tsx", "packages/console-ui/index.d.ts", "README.md"):
+    for path in (
+        "browser/src/main.rs",
+        "browser/ui/page.tsx",
+        "home/README.md",
+        "packages/console-ui/index.d.ts",
+        "README.md",
+    ):
         assert discover.native_ui_changed([path]) is False, path
 
 
@@ -292,6 +305,9 @@ def test_a_native_ui_web_change_runs_only_the_docs_job(
         "packages/native-ui-web/src/render/view.tsx",
         "packages/native-ui-docs/examples/chart.tsx",
         "packages/native-ui-docs/src/app/layout.tsx",
+        "queue/native-ui/src/app.tsx",
+        "kanban/native-ui/test/fake.ts",
+        "kanban/tests/fixtures/board.json",
         "packages/native-ui/catalog.json",
         "packages/native-ui/src/build.ts",
         "biome.json",
@@ -317,6 +333,11 @@ def test_native_ui_docs_runs_for_its_inputs(path: str) -> None:
 )
 def test_native_ui_docs_skips_other_changes(path: str) -> None:
     assert discover.native_ui_docs_changed([path]) is False, path
+
+
+def test_native_ui_docs_runs_for_every_worker_the_site_shows() -> None:
+    shown = Path(__file__).resolve().parents[3] / "packages/native-ui-docs/showcase/workers"
+    assert sorted(f.stem for f in shown.glob("*.ts")) == sorted(discover.NATIVE_UI_DOCS_WORKERS)
 
 
 @pytest.mark.parametrize(
@@ -394,3 +415,26 @@ def test_sdk_docs_alone_rebuild_no_worker(
     assert discover.main(["--base", "main"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["changed_workers"] == []
+
+
+def test_a_draft_selects_no_heavy_job(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    # ci.yml turns every suite on; a worker and a crate fill the matrices.
+    files = [".github/workflows/ci.yml", "harness/src/main.rs", "crates/llama-native/src/lib.rs"]
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: files)
+
+    def outputs(*args: str) -> dict[str, object]:
+        path = tmp_path / f"output{len(args)}"
+        monkeypatch.setenv("GITHUB_OUTPUT", str(path))
+        assert discover.main(["--base", "main", *args]) == 0
+        capsys.readouterr()
+        return {k: json.loads(v) for k, v in (line.split("=", 1) for line in path.read_text().splitlines())}
+
+    ready, draft = outputs(), outputs("--draft")
+    light = {"changed_workers", "source_changed"}
+    assert "harness" in draft["changed_workers"]
+    assert {key: draft[key] for key in light} == {key: ready[key] for key in light}
+    assert ready["rust"] and ready["crates"] and ready["integration_changed"]
+    assert not any(value for key, value in draft.items() if key not in light | {"any"})

@@ -27,6 +27,7 @@ import {
   grows,
   isLying,
   largest,
+  letters,
   linesIn,
   linesTall,
   noSide,
@@ -106,7 +107,6 @@ function HoldButton(props: { desk: Desk; round: Round; beside?: boolean }) {
     if (!before) return say(sideRoom(), ['As it was before', 'As it was'])
     return say(sideRoom(), [`As after ${before.title}`, `As after round ${before.round}`, `Round ${before.round}`])
   }
-  const watch = () => (props.beside ? undefined : roomyIcon('rotate-ccw'))
   const side = () => (props.beside ? undefined : 'stretch')
   return (
     <Show
@@ -114,13 +114,13 @@ function HoldButton(props: { desk: Desk; round: Round; beside?: boolean }) {
       fallback={
         <Button
           testTag="watch-here"
-          icon={watch()}
+          icon={roomyIcon('rotate-ccw')}
           a11yLabel="Watch it again"
-          alignSelf={side()}
+          alignSelf="stretch"
           enabled={!desk.watching()}
           onPress={desk.watch}
         >
-          {props.beside ? 'Watch it again' : say(sideRoom(), ['Watch it again', 'Watch again'], { icon: !!watch() })}
+          {say(sideRoom(), ['Watch it again', 'Watch again'], { icon: !!roomyIcon('rotate-ccw') })}
         </Button>
       }
     >
@@ -174,7 +174,7 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
   const low = createMemo(
     on(
       () => desk.writing()?.begun,
-      () => typing() && hasRoomLow(desk),
+      () => typing() && hasRoomLow(),
     ),
   )
   return (
@@ -227,7 +227,7 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
           </Choose>
           <Show when={desk.stage() !== 'past'}>
             {/* One for all the stages: what is typed goes on when the notes are sent, or a round is done. */}
-            <Show when={!low()}>
+            <Show when={!typing()}>
               <AddNote desk={desk} />
             </Show>
             <Waits of={desk} boards={desk.boards()} />
@@ -249,7 +249,17 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
           </>
         }
       >
-        <Show when={low()}>
+        <Show
+          when={low()}
+          fallback={
+            <>
+              <Divider />
+              <Column padding={[6, MARGIN, 8, MARGIN]}>
+                <WriteNote desk={desk} line />
+              </Column>
+            </>
+          }
+        >
           <WriteLow desk={desk} />
         </Show>
       </Show>
@@ -265,13 +275,18 @@ const LOW: readonly Low[] = [
   { lines: 2, begins: true },
   { lines: 2, begins: false },
 ]
+/** The field gives way before what is asked and the buttons do: a host leaves it a line, and the rest scrolls in it. */
+const LEAST: Low = { lines: 1, begins: false }
 const lowTall =
   (low: Low): Tall =>
   (times) =>
     1 + 10 + 8 + fieldTall(low, isTight())(times) + 14 + (noSide() ? 2 * MARGIN : 0)
-/** Whether what one writes with has its place at the end of the panel. A low window has none: there it scrolls. */
-const hasRoomLow = (desk: Desk): boolean =>
-  overKeys(lowTall(LOW[LOW.length - 1])) >= Math.min(askedTall(desk, sideRoom())(largest()), 2 * 20 * largest())
+/**
+ * Whether the buttons have their place at the end of all that one writes with, over the keyboard, with a line of what is
+ * asked and one of the field, however large the letters are. More than that only says what else is there. In a lower
+ * window the buttons are beside the field, which says what is asked.
+ */
+const hasRoomLow = (): boolean => overKeys(lowTall(LEAST), letters()) >= 20 * letters()
 
 /**
  * What one writes with on a touch screen, beside a canvas: over the keyboard, in the place of the agent and of what
@@ -281,7 +296,13 @@ function WriteLow(props: { desk: Desk; over?: boolean }) {
   const { desk } = props
   const asked = createMemo(() => askedTall(desk, sideRoom()))
   const low = createMemo(() => LOW.find((one) => overKeys(lowTall(one)) >= asked()(largest())) ?? LOW[LOW.length - 1])
-  const place = createMemo(() => placeOf(asked(), lowTall(low()), { typing: true, alone: true }))
+  const place = createMemo(() => {
+    const [all, rest] = [asked(), lowTall(low())]
+    return overKeys(rest) >= Math.min(all(largest()), 2 * 20 * largest())
+      ? placeOf(all, rest, { typing: true, alone: true })
+      : // Two lines of it, where the field can give that much.
+        placeOf(all, lowTall(LEAST), { typing: true, alone: true, cap: 2 * 20 * letters(), times: letters() })
+  })
   return (
     <>
       <Divider visible={!noSide()} />
@@ -365,13 +386,10 @@ export function Over(props: { desk: Desk }) {
 /** As wide as the panel, and all that is said in it fits here as it does there. */
 function WriteOver(props: { desk: Desk }) {
   const { desk } = props
-  const low = createMemo(
-    on(
-      () => desk.writing()?.begun,
-      () => hasRoomLow(desk),
-    ),
-  )
-  const isTall = () => low() || isLying()
+  const low = createMemo(on(() => desk.writing()?.begun, hasRoomLow))
+  /** On a phone that lies down, and in a window that is as low: the buttons are beside the field. */
+  const isLine = () => isLying() || (grows() && !low())
+  const isTall = () => low() || isLine()
   return (
     <Column
       testTag="over"
@@ -381,7 +399,7 @@ function WriteOver(props: { desk: Desk }) {
     >
       <Card padding={[1, 0]} gap={0} height={isTall() ? undefined : -1}>
         <Show
-          when={!isLying()}
+          when={!isLine()}
           fallback={
             <Upto height={undefined} padding={[5, 6, 5, 6]} over={overWidth()}>
               <WriteNote desk={desk} line />
@@ -1082,7 +1100,16 @@ function PhoneDone(props: { desk: Desk }) {
           place={place()}
           of={desk.current()?.id}
         >
-          <Pair first={<HoldButton desk={desk} round={r()} beside />}>
+          <Pair
+            first={
+              // Nothing was there before the first drawing: what one does with it is say what should change.
+              <Show when={desk.canWatch()} fallback={<HoldButton desk={desk} round={r()} beside />}>
+                <Button testTag="add-note" icon={roomyIcon('plus')} onPress={desk.startNote}>
+                  Add a note
+                </Button>
+              </Show>
+            }
+          >
             <Show
               when={isLast()}
               fallback={

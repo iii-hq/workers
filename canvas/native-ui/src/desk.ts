@@ -63,6 +63,8 @@ const [BAR, ROUNDS] = [56, 85]
 const OVER = 2 * 12 + 16
 /** A surface says where it is once it is still for so long: what it says sooner after it was asked, it said before. */
 const LATE = 150
+/** A surface is narrower only while its window is laid out anew: what is looked at isn't worked out for that. */
+const NARROWEST = 300
 /** A step takes no longer, with that. */
 const STEPPED = 600
 /** No keyboard comes that isn't there by then. */
@@ -324,8 +326,12 @@ export function useDesk(id: string, params: JsonObject) {
   let goesOn: number | null = null
   /** When the surface was asked to go somewhere, and hasn't said yet that it is there. */
   let askedAt: number | null = null
+  /** Where it was asked to go before that, and may still say that it is: it hears of the last one later. */
+  let left: CanvasView[] = []
   /** The person moved it since. */
   let isMoved = false
+  /** Another surface is there, and didn't say where yet. */
+  let isNew = false
   /** The steps it was asked for, and didn't say yet that it took. */
   let steps = { by: 1, at: 0 }
   const send = (to: CanvasView) => {
@@ -334,6 +340,7 @@ export function useDesk(id: string, params: JsonObject) {
     else steps = { by: 1, at }
     // What is there already says nothing more.
     askedAt = 'by' in to || restsAt(to, region(), boards()) ? null : at
+    left.push(view() ?? { all: true })
     isMoved = false
     goesOn = null
     ask(to)
@@ -345,15 +352,17 @@ export function useDesk(id: string, params: JsonObject) {
   }
   /** Goes to what `to` says for the surface's size, also when that turns out to be another. */
   const fit = (to: (box: Size) => CanvasView, box = room()) => {
-    fitted = { to, box, view: to(box), bare: isBare() }
+    fitted = { to, box, view: to({ ...box, w: Math.max(box.w, NARROWEST) }), bare: isBare() }
     send(fitted.view)
   }
   /**
    * Whether the surface is where it was asked to be. What it says comes late, and in any order with the window's size:
    * where it was before it heard, or how what it holds is seen in a window that isn't laid out anew yet. Only once it
-   * was there, or had the time to be, does another place say that the person moved it.
+   * was there, or had the time to be, does another place say that the person moved it; and never one that it was asked
+   * for before, however late: a slow phone says where it begins when it is on its way to what is new.
    */
   const hears = (was: Region, now: Region) => {
+    isNew = false
     if (Math.abs(now.zoom / was.zoom - 1) > 0.001) steps = { by: 1, at: 0 }
     const to = view()
     if (!to || 'by' in to) return
@@ -361,7 +370,9 @@ export function useDesk(id: string, params: JsonObject) {
       // A larger surface may have in sight again what the person moved away from.
       if (askedAt !== null || isSame(sizeOf(was), sizeOf(now))) isMoved = false
       askedAt = null
-    } else if (askedAt === null || Date.now() - askedAt > LATE) isMoved = true
+      left = []
+    } else if (left.some((from) => restsAt(from, now, boards()))) return
+    else if (askedAt === null || Date.now() - askedAt > LATE) isMoved = true
   }
   /**
    * Another surface takes the place of the one there was, as when a fold is closed. It knows nothing of that one: it
@@ -370,19 +381,29 @@ export function useDesk(id: string, params: JsonObject) {
    */
   const carryOn = () => {
     const [to, { x, y, w, h, zoom }] = [view(), region()]
+    isNew = true
     if (!w) return
     const isThere = to && !('by' in to) && !isMoved
-    if (isThere && !isLineOf(to)) {
-      if (fitted) fit(fitted.to, newRoom())
-      else send(to)
-      return
-    }
+    if (isThere && !isLineOf(to)) return fitted ? fitNew() : send(to)
     // A line that it didn't reach yet is where it was going.
     const on = isThere && 'w' in to ? to : { x, y, w, h }
     const large = isThere ? (goesOn ?? (w * zoom) / on.w) : zoom * stepsLeft()
     setView(lineAt(on.x + on.w / 2, on.y + on.h / 2, newRoom().w / large))
     goesOn = large
   }
+  const fitNew = () => {
+    if (fitted) fit(fitted.to, newRoom())
+  }
+  // The window's size comes a moment after its class: the surface may be another one by then, for the size there was.
+  createEffect(
+    on(
+      () => [iii.env.width, iii.env.height],
+      () => {
+        if (isNew) fitNew()
+      },
+      { defer: true },
+    ),
+  )
   /**
    * Once a line of the world is there, no view holds it: a surface that gets wider would make it larger, and what one
    * sees is as large as it was.

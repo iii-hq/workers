@@ -5,7 +5,9 @@
   "description": "The github worker's native UI for the iii app (what waits for you by repository, one at a time, a repository, a pull request with its artifacts, checks and files, an issue, and the widgets), built with @iii-dev/native-ui and embedded by src/native_ui.rs.",
   "type": "module",
   "nativeUi": {
-    "failBytes": 270336
+    "failBytes": 270336,
+    "shortChildren": true,
+    "dropUnusedTypes": true
   },
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",

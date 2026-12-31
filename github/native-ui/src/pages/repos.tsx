@@ -10,19 +10,15 @@ import {
   Card,
   Column,
   createEffect,
-  createList,
   createMemo,
   createSignal,
-  Divider,
-  EmptyState,
   For,
-  type Hue,
   Icon,
   IconButton,
   iii,
-  List,
+  type JSX,
   ListRow,
-  lastPerKey,
+  type NodeRef,
   Page,
   Row,
   Sheet,
@@ -32,16 +28,16 @@ import {
   Text,
   TextField,
   Timestamp,
-  type Tone,
 } from '@iii-dev/native-ui'
-import { cardMenu, menu, open, openRepo, runAgain } from '../actions'
-import { type Card as GitHubCard, type Item, keyOf, type Pending, type Person, type Ref } from '../model/api'
-import { count, endsOf, kindIcon, listed, nameOf, notRead, same, shortRepo, unread, why } from '../model/say'
+import { type MenuItem, menu, open, runAgain } from '../actions'
+import { type Card as GitHubCard, type Item, keyOf, type Pending, type Ref } from '../model/api'
+import { count, endsOf, listed, same, shortRepo, unread } from '../model/say'
 import { stillIn } from '../seen'
 import {
   forgetRerun,
   itemSlot,
   keepSettings,
+  type Paged,
   type Reading,
   type Rerun,
   ready,
@@ -53,130 +49,15 @@ import {
   usePages,
   useSlot,
 } from '../store'
-import { Act, hueFor, iconFor, isWide, KeptBack, LateLine, LoadMore, nothingWaits, Waiting } from '../ui'
+import { Act, isWide, KeptBack, keptSaid, LateLine, LoadMore, nothingWaits, Waiting } from '../ui'
 import { DeskPage } from './desk'
 import { Peek, quick } from './peek'
-
-interface PlaceRow {
-  key: string
-  /** 0 a repository, 1 something that waits in it. */
-  kind: 0 | 1
-  title: string
-  detail: string
-  /** How many wait. */
-  many: string
-  first: boolean
-  who: string
-  icon: string | null
-  hue: Hue
-  mark: string
-  tone: Tone
-  at: number | null
-}
-
-export const matches = (c: GitHubCard, query: string, me: Person): boolean => {
-  const q = query.trim().toLowerCase()
-  if (!q) return true
-  const words =
-    `${c.title} ${c.repo}#${c.number} ${nameOf(c.author)} ${c.author.login} ${why(c, me).text}`.toLowerCase()
-  return q.split(/\s+/).every((w) => words.includes(w))
-}
-
-const made = new WeakMap<GitHubCard, { me: string; row: PlaceRow }>()
-export const itemRow = (c: GitHubCard, me: Person): PlaceRow => {
-  const known = made.get(c)
-  if (known?.me === me.login) return known.row
-  const said = why(c, me)
-  const row: PlaceRow = {
-    key: keyOf(c),
-    kind: 1,
-    title: c.title,
-    detail: said.text,
-    many: '',
-    first: false,
-    who: nameOf(c.author),
-    icon: iconFor(c.author) ?? null,
-    hue: hueFor(c.author),
-    mark: kindIcon(c.kind),
-    tone: said.tone === 'muted' ? 'default' : said.tone,
-    // What the list is ordered by.
-    at: c.updated,
-  }
-  made.set(c, { me: me.login, row })
-  return row
-}
+import { Find, type Looking, Sections, Steps, useSections } from './sections'
 
 export function ReposPage() {
   const pending = usePages()
-  const [finding, setFinding] = createSignal(false)
-  const [query, setQuery] = createSignal('')
+  const by = useSections(pending)
   const [choosing, setChoosing] = createSignal(false)
-  const [peeked, setPeeked] = createSignal<GitHubCard | null>(null)
-  const all = createMemo(() => (pending.value()?.repos ?? []).flatMap((r) => r.items))
-  createEffect(() => {
-    if (!pending.value()) setPeeked(null)
-  })
-
-  const owners = () => [...new Set((pending.value()?.repos ?? []).map((r) => r.repo.split('/')[0]))]
-  const under = () => {
-    const n = pending.value()?.repos.length
-    if (n === undefined) return undefined
-    return `${owners().length === 1 ? `${owners()[0]} · ` : ''}${count(n, 'repository', 'repositories')}`
-  }
-  const find = () => {
-    setQuery('')
-    setFinding(!finding())
-  }
-  let more: import('@iii-dev/native-ui').NodeRef | undefined
-  const openMenu = (anchor = more ?? null) =>
-    menu(anchor, 'GitHub', '', [
-      ['Choose repositories', 'folder-git-2', () => setChoosing(true)],
-      [
-        settings().quiet ? 'Show quiet ones too' : 'Hide quiet ones',
-        'list-filter',
-        () => keepSettings({ quiet: !settings().quiet }),
-      ],
-      ['Read GitHub again', 'refresh-cw', () => pending.load(true)],
-    ])
-
-  const rows = createList<PlaceRow>({ key: 'key', kind: 'kind' })
-  createEffect(() => {
-    const p = pending.value()
-    const out: PlaceRow[] = []
-    for (const r of p?.repos ?? []) {
-      const items = r.items.filter((c) => matches(c, query(), p?.viewer as Person))
-      if (!items.length && !r.problem && (settings().quiet || query().trim())) continue
-      out.push({
-        key: r.repo,
-        kind: 0,
-        title: r.repo,
-        detail: r.problem ? notRead(r.problem) : `${count(r.prs, 'pull request')} · ${count(r.issues, 'issue')}`,
-        many: items.length ? String(items.length) : '',
-        first: !out.length,
-        who: shortRepo(r.repo),
-        icon: null,
-        hue: 'none',
-        mark: 'dot',
-        tone: r.problem ? 'warning' : 'default',
-        at: null,
-      })
-      for (const c of items) out.push(itemRow(c, p?.viewer as Person))
-    }
-    rows.set(lastPerKey(out, 'key'))
-  })
-  const [pulling, setPulling] = createSignal(false)
-  const refresh = () => {
-    setPulling(true)
-    void pending.load(true).finally(() => setPulling(false))
-  }
-  const card = (row: PlaceRow) => all().find((c) => keyOf(c) === row.key)
-  const press = (row: PlaceRow) => {
-    const c = card(row)
-    if (!c) return
-    if (quick(c)) setPeeked(c)
-    else open(c)
-  }
-
   const choose = () => (
     <Choose
       open={choosing()}
@@ -184,129 +65,101 @@ export function ReposPage() {
       onClose={() => setChoosing(false)}
     />
   )
-  const Wide = () => <DeskPage onSettings={(anchor) => void openMenu(anchor)}>{choose()}</DeskPage>
-  const Phone = () => (
-    <Page
-      title="GitHub"
-      subtitle={under()}
-      actions={
-        <>
-          <IconButton
-            testTag="find"
-            icon={finding() ? 'x' : 'search'}
-            label={finding() ? 'Stop searching' : 'Search'}
-            onPress={find}
-          />
-          <IconButton testTag="more" ref={more} icon="ellipsis-vertical" label="More" onPress={() => void openMenu()} />
-        </>
-      }
-      top={
-        <Show when={finding()}>
-          <Column padding={[12, 16]}>
-            <TextField
-              testTag="query"
-              leadingIcon="search"
-              placeholder="A title, a number, a person"
-              value={query()}
-              clearable
-              autofocus
-              imeAction="search"
-              autocorrect={false}
-              onChange={setQuery}
-            />
-          </Column>
-        </Show>
+  let more: NodeRef | undefined
+  /** `own`: what the page that shows has besides. */
+  const actions = (own: () => MenuItem[] = () => []) => (
+    <>
+      <IconButton
+        testTag="find"
+        icon={by.finding() ? 'x' : 'search'}
+        label={by.finding() ? 'Stop searching' : 'Search'}
+        onPress={by.find}
+      />
+      <IconButton
+        testTag="more"
+        ref={more}
+        icon="ellipsis-vertical"
+        label="More"
+        onPress={() =>
+          void menu(more ?? null, 'GitHub', '', [
+            ...own(),
+            ['Choose repositories', 'folder-git-2', () => setChoosing(true)],
+            [
+              settings().quiet ? 'Show quiet ones too' : 'Hide quiet ones',
+              'list-filter',
+              () => keepSettings({ quiet: !settings().quiet }),
+            ],
+            ['Read GitHub again', 'refresh-cw', () => pending.load(true)],
+          ])
+        }
+      />
+    </>
+  )
+  return (
+    <Show
+      when={isWide()}
+      fallback={
+        <Phone of={pending} by={by} actions={actions()}>
+          {choose()}
+        </Phone>
       }
     >
-      <Show when={ready() && pending.value()} fallback={<Waiting of={pending} />}>
+      <DeskPage of={pending} by={by} actions={actions}>
+        {choose()}
+      </DeskPage>
+    </Show>
+  )
+}
+
+function Phone(props: { of: Paged; by: Looking; actions: JSX.Element; children?: JSX.Element }) {
+  const [peeked, setPeeked] = createSignal<GitHubCard | null>(null)
+  const all = createMemo(() => (props.of.value()?.repos ?? []).flatMap((r) => r.items))
+  createEffect(() => {
+    if (!props.of.value()) setPeeked(null)
+  })
+  return (
+    <Page title="GitHub" actions={props.actions}>
+      <Show when={props.by.finding()}>
+        <Find by={props.by} />
+      </Show>
+      <Show when={ready() && props.of.value()} fallback={<Waiting of={props.of} />}>
         {(p: Accessor<Pending>) => (
-          <List
-            testTag="repos"
-            weight={1}
-            source={rows}
-            refreshing={pulling()}
-            onRefresh={refresh}
-            header={
-              <Column>
-                <LateLine of={pending} />
-                <KeptBack problems={p().problems} />
-                <Show when={!query().trim()}>
-                  <Column gap={14} padding={[14, 16]}>
-                    <Failing items={all()} order={p().order} />
-                    <Hero of={pending} pending={p()} items={all()} />
-                  </Column>
-                </Show>
-              </Column>
-            }
-            templates={[
-              (row) => (
+          <>
+            <Show when={!props.by.finding()}>
+              <Hero of={props.of} pending={p()} items={all()} />
+            </Show>
+            <Steps by={props.by} />
+            <Sections
+              testTag="repos"
+              of={props.of}
+              by={props.by}
+              groups={props.by.groups()}
+              onPress={(c) => (quick(c) ? setPeeked(c) : open(c))}
+              header={
                 <Column>
-                  <Divider />
-                  <ListRow
-                    title={row.title}
-                    subtitle={row.detail}
-                    subtitleTone={row.tone}
-                    chevron
-                    padding={[8, 12, 8, 16]}
-                    leading={<Avatar name={row.who} shape="rounded" size={36} />}
-                    trailing={<Text role="heading" text={row.many} />}
-                    onPress={(item: PlaceRow) => openRepo(item.key)}
-                  />
+                  <LateLine of={props.of} />
+                  <KeptBack problems={p().problems} />
+                  <Show when={!props.by.some()}>
+                    <Column padding={[4, 16]}>
+                      <Failing items={all()} kept={p().kept} />
+                    </Column>
+                  </Show>
                 </Column>
-              ),
-              (row) => (
-                <ListRow
-                  title={row.title}
-                  subtitle={row.detail}
-                  subtitleTone={row.tone}
-                  depth={1}
-                  leading={<Avatar name={row.who} hue={row.hue} icon={row.icon} size={28} />}
-                  trailing={
-                    <>
-                      <Icon name={row.mark} size={14} tone="faint" />
-                      <Timestamp at={row.at} style="short" role="codeSmall" tone="muted" />
-                    </>
-                  }
-                  onPress={press}
-                  onLongPress={(item: PlaceRow) => {
-                    const c = card(item)
-                    if (c) void cardMenu(c)
-                  }}
-                />
-              ),
-            ]}
-            footer={<LoadMore of={pending} />}
-            empty={
-              <EmptyState
-                testTag="empty"
-                icon="inbox"
-                title={query().trim() ? 'Nothing with that' : 'No repository here'}
-                description={
-                  query().trim()
-                    ? 'It looks in titles, numbers and people.'
-                    : settings().quiet
-                      ? 'The quiet ones are hidden: the menu brings them back.'
-                      : 'Choose some in the menu.'
-                }
-              />
-            }
-          />
+              }
+              footer={<LoadMore of={props.of} />}
+            />
+          </>
         )}
       </Show>
       <Peek
         card={peeked()}
-        me={pending.value()?.viewer ?? null}
-        list={pending}
-        now={(c) => stillIn(pending.value(), c)}
+        me={props.of.value()?.viewer ?? null}
+        list={props.of}
+        now={(c) => stillIn(props.of.value(), c)}
         onClose={() => setPeeked(null)}
       />
-      {choose()}
+      {props.children}
     </Page>
-  )
-  return (
-    <Show when={isWide()} fallback={<Phone />}>
-      <Wide />
-    </Show>
   )
 }
 
@@ -316,15 +169,16 @@ function Hero(props: { of: Reading<Pending>; pending: Pending; items: GitHubCard
   const n = () => props.items.length
   const places = () => props.pending.repos.filter((r) => r.items.length).length
   return (
-    <Row gap={12} align="end">
+    <Row gap={12} align="center" padding={[4, 16, 12, 16]}>
       <Column weight={1}>
         <Text testTag="hero" role="display" maxLines={2}>
           {n() ? `${n()} ${n() === 1 ? 'waits' : 'wait'} for you` : none().title}
         </Text>
         <Text testTag="hero-under" tone="muted">
-          {n()
-            ? `in ${count(places(), 'repository', 'repositories')}${props.pending.leftOut ? `. ${unread(props.pending)}` : ''}`
-            : none().detail}
+          {keptSaid(props.of) ||
+            (n()
+              ? `in ${count(places(), 'repository', 'repositories')}${props.pending.leftOut ? `. ${unread(props.pending)}` : ''}`
+              : none().detail)}
         </Text>
       </Column>
       <Button testTag="go-through" kind="primary" visible={n() > 0} onPress={() => void iii.nav.push('next')}>
@@ -335,7 +189,7 @@ function Hero(props: { of: Reading<Pending>; pending: Pending; items: GitHubCard
 }
 
 /** The first of the person's own that a check stops: run it again from here, and see how it ends. */
-function Failing(props: { items: GitHubCard[]; order: readonly Ref[] }) {
+function Failing(props: { items: GitHubCard[]; kept: boolean }) {
   const broken = createMemo(() => props.items.find((c) => c.waits?.reason === 'checks' && c.pr?.checks.broken.length))
   // Whether it goes well is only known here while somebody looks.
   const asked = createMemo<Rerun | undefined>((before) => {
@@ -363,6 +217,7 @@ function Failing(props: { items: GitHubCard[]; order: readonly Ref[] }) {
                     kind="outline"
                     small
                     visible={!!check()?.run}
+                    enabled={!props.kept}
                     onPress={() => void runAgain(c(), check()?.run as number, check()?.name ?? 'the check')}
                   >
                     Run again
