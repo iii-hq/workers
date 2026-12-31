@@ -26,4 +26,4 @@ const Root = () => (
   </Page>
 )
 
-defineApp({ catalog: 11, pages: { root: Root } })
+defineApp({ catalog: 12, pages: { root: Root } })

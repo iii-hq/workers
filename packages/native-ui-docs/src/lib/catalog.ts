@@ -303,8 +303,9 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     added:
       "defineMessage: what the iii app draws in a conversation where one of the worker's functions ran, whoever ran it, in place of the row of the call. One message for each answer, live while it is on screen, its words where it can't be drawn. Band, a Column in the worker's own colour with its ink, and iii.openUrl for an address of the worker's own (iii://<ns>/…), without a question. Head, a message's first line; Places, one thing in the place it is in, out of a few; Crew, an i for each thing that is done, going on or to come.",
   },
+  // 11 is photos and files on a phone (iii-hq/workers#3748): its row comes with it, before 12 is out.
   {
-    version: 11,
+    version: 12,
     title: 'What files look like, and a wall of them',
     added:
       'FileFace, what a file looks like, small: its picture, its first page, the bars of a table, a palette, the wave of a sound, its first words. The app reads it and draws it. Mosaic, pieces of different sizes that touch, placed by the app from a rule: one item more is one item sent, and new ones wait while the person is further down. Band.ground, black in both themes, for words over a picture. Page.titleEnd, a place right after the title.',
