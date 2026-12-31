@@ -43,6 +43,7 @@ import {
   isNameOnly,
   keepUnsentFiles,
   loadUnsentFiles,
+  markKept,
   sweepUnsentFiles,
   withBytes,
 } from '@/lib/unsent-files'
@@ -401,24 +402,42 @@ export function useUnsentChats({
         else replaceLiveDraft(id, now)
         if (now.trim() || files.length > 0) await handToSession(id, now, files)
         // Letting go takes every file of the chat along. One that another tab
-        // attached meanwhile goes to the session first.
-        const known = new Set([...named, ...files].map((a) => a.id))
+        // attached meanwhile goes to the session first. What the record named
+        // before is not new: it may be gone here by the person's own hand.
+        const known = new Set(
+          [...(record?.files ?? []), ...named, ...files].map((a) => a.id),
+        )
+        const shown = () => {
+          const chat = conversationsRef.current.find((c) => c.id === id)
+          return {
+            words: draftTextsRef.current.get(id) ?? chat?.draftText ?? now,
+            chips:
+              draftAttachmentsRef.current.get(id) ??
+              chat?.draftAttachments ??
+              files,
+          }
+        }
         for (;;) {
-          for (const a of draftAttachmentsRef.current.get(id) ?? [])
-            known.add(a.id)
-          const added = (loadUnsentChat(id)?.files ?? []).filter(
-            (a) => !known.has(a.id),
+          // Heard, so that the words here count if it has to be tried again.
+          const theirs = hearUnsentChat(id)?.files ?? []
+          const { chips } = shown()
+          const added = theirs.filter(
+            (a) => !known.has(a.id) && !chips.some((b) => isSureCopy(b, a)),
           )
           if (added.length === 0) break
           for (const a of added) known.add(a.id)
+          markKept(added)
+          // By name at first: another try reads them once more.
+          draftAttachmentsRef.current.set(id, [...chips, ...added])
           const more = await withBytes(id, added)
           if (more.unread) throw new Error('the files could not be read')
-          const found = more.attachments.filter((a) => !isNameOnly(a))
-          if (found.length === 0) continue
-          const all = [...(draftAttachmentsRef.current.get(id) ?? []), ...found]
+          const read = new Map(more.attachments.map((a) => [a.id, a]))
+          const { words, chips: live } = shown()
+          const all = live
+            .map((a) => (isNameOnly(a) ? (read.get(a.id) ?? a) : a))
+            .filter((a) => !isNameOnly(a))
           draftAttachmentsRef.current.set(id, all)
           patchFiles(id, () => all)
-          const words = draftTextsRef.current.get(id) ?? ''
           replaceLiveDraft(id, words)
           await handToSession(id, words, all)
         }

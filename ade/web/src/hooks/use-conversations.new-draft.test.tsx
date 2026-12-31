@@ -950,40 +950,80 @@ describe('unsent chats', () => {
     expect(files.get(id)?.size).toBe(1)
   })
 
-  it('hands over what another tab attaches while the files go to the session too', async () => {
+  /** One file is on its way to the session when another tab attaches a second;
+   *  that tab's news has yet to come. The first is stored with `stored`. */
+  const attachedElsewhere = async () => {
     const [first, second] = ['first', 'second'].map(chipOf)
     const named = [first, second].map(({ file: _file, ...chip }) => chip)
     files.set('console-listed', new Map([['first', first.file]]))
-    let stored = () => {}
+    let resolve = (_: never) => {}
     vi.mocked(putAttachment).mockImplementationOnce(
-      ({ name }) =>
-        new Promise((resolve) => {
-          stored = () =>
-            resolve({ block: { attachment_id: 'at-1', name } } as never)
+      () =>
+        new Promise((done) => {
+          resolve = done as typeof resolve
         }),
     )
     const id = await listed({ files: named.slice(0, 1) })
     await settle()
     expect(putAttachment).toHaveBeenCalledTimes(1)
-    // The other tab has written it; its news has yet to come.
     files.get(id)?.set('second', second.file)
     localStorage.setItem(
       KEY + id,
       JSON.stringify({ id, text: 'my words', createdAt: 5, files: named }),
     )
-    await act(async () => stored())
+    const block = { attachment_id: 'at-1', name: first.name }
+    return { id, stored: () => act(async () => resolve({ block } as never)) }
+  }
+  const both = [
+    { id: 'first', attachmentId: 'at-1' },
+    { id: 'second', attachmentId: 'at-second.txt' },
+  ]
+
+  it('hands over what another tab attaches while the files go to the session too', async () => {
+    const { id, stored } = await attachedElsewhere()
+    await stored()
     await wait(100)
     expect(vi.mocked(setSessionDraft).mock.lastCall?.[2]).toEqual([
       'at-1',
       'at-second.txt',
     ])
-    expect(api.getDraftAttachments(id)).toMatchObject([
-      { id: 'first', attachmentId: 'at-1' },
-      { id: 'second', attachmentId: 'at-second.txt' },
-    ])
+    expect(api.getDraftAttachments(id)).toMatchObject(both)
     expect(api.getDraftText(id)).toBe('my words')
     expect(record(id)).toBeNull()
     expect(files.has(id)).toBe(false)
+  })
+
+  it('keeps the words written here when that file is stored only later', async () => {
+    const { id, stored } = await attachedElsewhere()
+    vi.mocked(putAttachment).mockRejectedValueOnce(new Error('offline'))
+    await stored()
+    await wait(100)
+    expect(files.get(id)?.has('second')).toBe(true)
+    await act(async () => api.setDraftText(id, 'my newer words'))
+    // Tried again, with whatever changes next.
+    await wait(31_000)
+    await act(async () => api.rename(id, 'y'))
+    await wait(2_000)
+    expect(api.getDraftText(id)).toBe('my newer words')
+    expect(api.getDraftAttachments(id)).toMatchObject(both)
+    expect(vi.mocked(setSessionDraft).mock.lastCall).toEqual([
+      id,
+      'my newer words',
+      ['at-1', 'at-second.txt'],
+    ])
+    expect(record(id)).toBeNull()
+  })
+
+  it('does not bring back a file removed here before the hand-over', async () => {
+    const [gone] = [chipOf('gone')]
+    const { file, ...named } = gone
+    files.set('console-listed', new Map([['gone', file]]))
+    const id = await listed({ files: [named] })
+    await act(async () => api.setDraftAttachments(id, [], { reason: 'remove' }))
+    await settle()
+    expect(putAttachment).not.toHaveBeenCalled()
+    expect(api.getDraftAttachments(id) ?? []).toEqual([])
+    expect(record(id)).toBeNull()
   })
 
   it('keeps record and files while the browser cannot read them', async () => {
