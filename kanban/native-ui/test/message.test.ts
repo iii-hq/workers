@@ -123,7 +123,8 @@ describe('a ticket', () => {
     // The board's own columns came after the usual ones, in another order.
     await h.tick(700)
     expect(h.prop('places', 'titles')).toEqual(['To do', 'In progress', 'In review', 'Done'])
-    const moves = () => asked.filter(([fn]) => fn === 'kanban::ticket::move').map(([, a]) => (a as { status: string }).status)
+    const moves = () =>
+      asked.filter(([fn]) => fn === 'kanban::ticket::move').map(([, a]) => (a as { status: string }).status)
     await h.select('places', 1)
     await h.settle()
     await h.tick(150)
