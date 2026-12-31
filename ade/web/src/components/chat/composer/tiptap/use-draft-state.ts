@@ -189,6 +189,8 @@ export function useDraftState(
       if (holdsSendRef.current()) {
         // The person sends again once it is decided, never the draft by itself.
         setWaiting(null)
+        // It said that the send goes once its files are here.
+        if (waitsForFiles.current !== null) setNotice(null)
         waitsForFiles.current = null
         return
       }

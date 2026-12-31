@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { deriveTitle } from '@/hooks/use-conversations'
+import { attachToComposer } from '@/lib/composer-insert'
 import { Markdown } from '@/lib/markdown'
 import {
   forgetKept,
@@ -27,6 +28,12 @@ const call = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/iii-client', async (original) => ({
   ...(await original<object>()),
   getIiiClient: async () => ({ call }),
+}))
+
+const readFiles = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/attachments/from-files', async (original) => ({
+  ...(await original<object>()),
+  attachmentsFromFiles: readFiles,
 }))
 
 /** jsdom has neither. */
@@ -414,6 +421,23 @@ it('holds a send that goes later by itself, and does not send it after', async (
   expect(onSubmit).not.toHaveBeenCalled()
   await press('Enter')
   expect(onSubmit.mock.lastCall?.[0].text).toBe('publish it')
+})
+
+// Prevents: "This goes out as soon as its files are here", for one that doesn't.
+it('takes back what it said of a send that waited for a file', async () => {
+  let arrive = (_found: null[]) => {}
+  readFiles.mockReturnValueOnce(new Promise((resolve) => (arrive = resolve)))
+  await render()
+  await type('publish it')
+  await act(async () => attachToComposer([new File(['a'], 'a.txt')]))
+  await press('Enter')
+  expect(document.body.textContent).toContain('as soon as its files are here')
+  await paste(NPM)
+  await press('Enter')
+  expect(document.body.textContent).not.toContain('as soon as its files')
+  await act(async () => arrive([null]))
+  expect(onSubmit).not.toHaveBeenCalled()
+  await removeKey()
 })
 
 // Prevents: a chip that says more than its sentence does.
