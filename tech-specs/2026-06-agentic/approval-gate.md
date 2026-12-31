@@ -266,7 +266,7 @@ respect the hook's `timeout_ms` budget.
 ## Decision flow (`approval::resolve`)
 
 The human decision arrives at `approval::resolve { session_id, function_call_id, decision, reason? }`
-(console / inbox UI; human-only). The gate looks up the pending record (it carries the `turn_id`
+(only a caller `deciders` names). The gate looks up the pending record (it carries the `turn_id`
 the harness needs), then:
 
 - **`decision: "allow"`** → `harness::function::resolve` with **`action: "execute"`** — the harness
