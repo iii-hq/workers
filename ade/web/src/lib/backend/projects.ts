@@ -25,6 +25,12 @@ import {
   type ProjectSkipPermissions,
   SKIP_REJECTED,
 } from '@/lib/skip-permissions'
+import {
+  TOOL_KINDS,
+  TOOLS_REJECTED,
+  type ToolKind,
+  type ToolsPatch,
+} from '@/lib/tool-switches'
 
 export { patchSessionMeta } from '@/lib/sessions/api'
 
@@ -128,11 +134,15 @@ export interface ChatProject {
    * `parseProjectSkipPermissions`; absent is `inherit`, malformed is `off`).
    */
   skip_permissions?: unknown
+  /** Its skills and MCP servers on or off, as the engine sent them (read them with `parseToolSwitches`). */
+  tools?: unknown
 }
 
 export interface ProjectList {
   revision: number
   projects: ChatProject[]
+  /** What this harness can switch on and off; empty on an older one, which drops `tools` without a word. */
+  toolSwitches: ToolKind[]
 }
 
 export interface ProjectChange {
@@ -212,18 +222,30 @@ export function parseProject(raw: unknown): ChatProject | null {
   if ('autocompact' in record) project.autocompact = record.autocompact
   if ('skip_permissions' in record)
     project.skip_permissions = record.skip_permissions
+  if ('tools' in record) project.tools = record.tools
   return project
 }
 
 export function parseProjectList(raw: unknown): ProjectList {
-  const record = (raw ?? {}) as { revision?: unknown; projects?: unknown }
+  const record = (raw ?? {}) as {
+    revision?: unknown
+    projects?: unknown
+    tool_switches?: unknown
+  }
   const projects = Array.isArray(record.projects)
     ? record.projects.flatMap((p) => {
         const parsed = parseProject(p)
         return parsed ? [parsed] : []
       })
     : []
-  return { revision: num(record.revision), projects }
+  const switches = record.tool_switches
+  return {
+    revision: num(record.revision),
+    projects,
+    toolSwitches: Array.isArray(switches)
+      ? TOOL_KINDS.filter((kind) => switches.includes(kind))
+      : [],
+  }
 }
 
 async function client(provided?: IiiClient): Promise<IiiClient> {
@@ -260,6 +282,7 @@ export async function createProject(input: {
   autocompact?: AutocompactSetting
   /** claude-code-skip-permissions §2; the harness stores `inherit` without it. */
   skip_permissions?: ProjectSkipPermissions
+  tools?: ToolsPatch
 }): Promise<ProjectWrite> {
   const c = await client()
   return parseWrite(await c.call(PROJECTS_CREATE_FUNCTION_ID, { ...input }))
@@ -275,6 +298,8 @@ export async function updateProject(input: {
   account?: ProjectAccount
   autocompact?: AutocompactSetting
   skip_permissions?: ProjectSkipPermissions
+  /** Only the names that change. */
+  tools?: ToolsPatch
 }): Promise<ProjectWrite> {
   const c = await client()
   const payload: Record<string, unknown> = { id: input.id }
@@ -287,6 +312,7 @@ export async function updateProject(input: {
   if (input.autocompact !== undefined) payload.autocompact = input.autocompact
   if (input.skip_permissions !== undefined)
     payload.skip_permissions = input.skip_permissions
+  if (input.tools !== undefined) payload.tools = input.tools
   return parseWrite(await c.call(PROJECTS_UPDATE_FUNCTION_ID, payload))
 }
 
@@ -343,7 +369,7 @@ export interface ProjectError {
   folder?: string
   /**
    * The setting a `bad_setting` is about (`autocompact`,
-   * `skip_permissions`), when the engine names it.
+   * `skip_permissions`, `tools`), when the engine names it.
    */
   field?: string
 }
@@ -436,6 +462,7 @@ export interface ProjectErrorDisplay {
     | 'account'
     | 'autocompact'
     | 'skipPermissions'
+    | 'tools'
     | 'form'
   message: string
 }
@@ -515,6 +542,9 @@ export function describeProjectError(
       }
       if (parsed.field?.startsWith('skip_permissions')) {
         return { field: 'skipPermissions', message: said ?? SKIP_REJECTED }
+      }
+      if (parsed.field?.startsWith('tools')) {
+        return { field: 'tools', message: said ?? TOOLS_REJECTED }
       }
       return { field: 'form', message: said ?? errText(err) }
     case 'bad_tokens':

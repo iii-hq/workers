@@ -311,6 +311,11 @@ pub struct HarnessCapabilities {
     /// runs there, and only the agent's own rules hold it.
     #[serde(default)]
     pub limits: bool,
+    /// Its agent goes by a turn's `tools_off`: the skills and MCP servers a
+    /// person switched off for the conversation's project. Without it they
+    /// stay on there, and a client says so.
+    #[serde(default)]
+    pub tools_off: bool,
 }
 
 /// One harness in the catalogue.
@@ -425,6 +430,7 @@ pub fn iii_entry() -> HarnessEntry {
             side_chats: true,
             instructions: true,
             limits: true,
+            tools_off: true,
         },
     }
 }

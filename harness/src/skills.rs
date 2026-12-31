@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -29,6 +30,9 @@ pub(crate) struct Skill {
 #[derive(Debug)]
 pub struct SkillsSnapshot {
     pub(crate) skills: Vec<Skill>,
+    /// The name agents call each skill by, by id: also of those the list
+    /// leaves out.
+    names: BTreeMap<String, String>,
     pub(crate) generation: u64,
     fingerprint: Option<String>,
 }
@@ -36,6 +40,15 @@ pub struct SkillsSnapshot {
 impl SkillsSnapshot {
     pub fn available(&self) -> bool {
         self.fingerprint.is_some()
+    }
+
+    /// The name of the skill `id`, however the id is written: the
+    /// directory's, else the id's last part (an older directory sends none).
+    pub(crate) fn name_of<'a>(&'a self, id: &'a str) -> &'a str {
+        let id = id.trim_start_matches("iii://").trim_end_matches(".md");
+        let bare = id.strip_suffix("/index").unwrap_or(id);
+        let named = self.names.get(id).or_else(|| self.names.get(bare));
+        named.map_or_else(|| bare.rsplit('/').next().unwrap_or(bare), String::as_str)
     }
 }
 
@@ -221,6 +234,8 @@ struct ListOutput {
 #[derive(Deserialize)]
 struct ListRow {
     id: String,
+    #[serde(default)]
+    name: Option<String>,
     title: String,
     description: String,
     #[serde(default)]
@@ -231,6 +246,7 @@ pub fn new_cell() -> SkillsCell {
     SkillsCell(Arc::new(SkillsState {
         snapshot: RwLock::new(Arc::new(SkillsSnapshot {
             skills: Vec::new(),
+            names: BTreeMap::new(),
             generation: 0,
             fingerprint: None,
         })),
@@ -279,6 +295,15 @@ pub(crate) fn refresh_filter(local: &mut Option<SkillContext>, durable: Option<&
     if let (Some(local), Some(durable)) = (local.as_mut(), durable) {
         local.filter = durable.filter.clone();
     }
+}
+
+/// The skill names a `directory::skills::list` answer holds, by id.
+fn names_in(value: &Value) -> BTreeMap<String, String> {
+    let rows = serde_json::from_value::<ListOutput>(value.clone());
+    let rows = rows.map(|output| output.skills).unwrap_or_default();
+    rows.into_iter()
+        .filter_map(|row| Some((row.id, row.name.filter(|name| !name.trim().is_empty())?)))
+        .collect()
 }
 
 fn parse_observation(value: &Value) -> Result<Vec<Skill>, String> {
@@ -356,6 +381,7 @@ fn snapshot(skills: Vec<Skill>, generation: u64) -> SkillsSnapshot {
     let fingerprint = Some(render(&skills, None).fingerprint);
     SkillsSnapshot {
         skills,
+        names: BTreeMap::new(),
         generation,
         fingerprint,
     }
@@ -379,7 +405,17 @@ pub(crate) fn effective_view(
     if !snapshot.available() {
         return EffectiveView::Unavailable;
     }
-    let mut rendered = render(&snapshot.skills, filter);
+    let on: Cow<[Skill]> = match policy.switched_off() {
+        None => Cow::Borrowed(&snapshot.skills),
+        Some(off) => {
+            let skills = snapshot.skills.iter();
+            skills
+                .filter(|skill| !off.name_is_off(snapshot.name_of(&skill.id)))
+                .cloned()
+                .collect()
+        }
+    };
+    let mut rendered = render(&on, filter);
     rendered.generation = snapshot.generation;
     for id in &rendered.unknown {
         tracing::warn!(skill_id = %id, "requested skill id is not currently available; omitting it from the model index");
@@ -396,14 +432,16 @@ pub(crate) fn effective_view(
 
 async fn admit(cell: &SkillsCell, value: Value) -> Result<usize, String> {
     let skills = parse_observation(&value)?;
+    let names = names_in(&value);
     let fingerprint = render(&skills, None).fingerprint;
     let count = skills.len();
     let mut guard = cell.write().await;
-    if guard.fingerprint.as_deref() == Some(&fingerprint) {
+    if guard.fingerprint.as_deref() == Some(&fingerprint) && guard.names == names {
         return Ok(count);
     }
     *guard = Arc::new(SkillsSnapshot {
         skills,
+        names,
         generation: guard.generation + 1,
         fingerprint: Some(fingerprint),
     });
@@ -746,6 +784,100 @@ mod tests {
         let snapshot = cell.read().await.clone();
         assert_eq!(snapshot.generation, 1);
         assert_eq!(snapshot.skills[0].id, "one");
+    }
+
+    /// Prevents: a skill known by a name of its own switched by its folder's,
+    /// one the list leaves out that has no name, an older directory's rows
+    /// without any, and a renamed skill that keeps its old name here.
+    #[tokio::test]
+    async fn a_skill_is_known_by_the_name_the_directory_sends_or_its_ids_last_part() {
+        let row = |id: &str, name: Value, hidden: bool| {
+            json!({"id": id, "name": name, "title": id, "description": "Does it",
+                "disable_model_invocation": hidden})
+        };
+        let cell = new_cell();
+        let rows = json!({"skills": [row("kits/a", json!("review"), false),
+            row("kits/b", json!("hidden-one"), true), row("kits/old", Value::Null, false)]});
+        admit(&cell, rows).await.unwrap();
+        let named = cell.read().await.clone();
+        for (id, name) in [
+            ("kits/a", "review"),
+            ("iii://kits/a/index.md", "review"),
+            ("kits/b", "hidden-one"),
+            ("kits/old", "old"),
+            ("not/listed", "listed"),
+        ] {
+            assert_eq!(named.name_of(id), name, "{id}");
+        }
+        let rows = json!({"skills": [row("kits/a", json!("audit"), false),
+            row("kits/old", Value::Null, false)]});
+        admit(&cell, rows).await.unwrap();
+        assert_eq!(cell.read().await.name_of("kits/a"), "audit");
+    }
+
+    /// Prevents: the skill list naming a skill that is off, in the first
+    /// prompt or after a switch, and one switched on again left out.
+    #[tokio::test]
+    async fn the_view_leaves_out_what_is_off_and_says_what_changed() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let rows = json!({"skills": [
+            {"id": "kits/review", "title": "Review", "description": "Reviews"},
+            {"id": "release", "title": "Release", "description": "Releases"}]});
+        admit(&deps.skills, rows).await.unwrap();
+        let catalog = deps.skills().await;
+        let allow = FunctionPolicy {
+            allow: vec![SKILLS_GET_ID.into()],
+            ..Default::default()
+        };
+        let view = async |off: Value| {
+            let off = serde_json::from_value(json!({ "skills": off })).unwrap();
+            let policy = crate::tool_switches::policy_with(&deps, Some(&allow), Some(&off)).await;
+            effective_view(&catalog, None, &policy, &functions(&[SKILLS_GET_ID]))
+        };
+        let all = view(json!([])).await;
+        let one = view(json!([{ "name": "Review", "by": "project" }])).await;
+        let EffectiveView::Available(shown) = &one else {
+            panic!("one is left: {one:?}");
+        };
+        assert_eq!(
+            listed_ids(&shown.body),
+            Some(Box::new(vec!["release".into()]))
+        );
+
+        let change = |from: &EffectiveView, to: &EffectiveView| match plan_sync(
+            view_ack(from).as_ref(),
+            true,
+            to,
+        ) {
+            SyncPlan::Append { message, .. } => message,
+            plan => panic!("the agent is told: {plan:?}"),
+        };
+        assert!(change(&all, &one).contains("removed kits/review."));
+        assert!(change(&one, &all).contains("added kits/review."));
+
+        let both = json!([{ "name": "review", "by": "project" },
+            { "name": "release", "by": "global" }]);
+        assert!(matches!(view(both).await, EffectiveView::Removed { .. }));
+
+        // The directory was read again since the policy was made: a skill goes
+        // by the name it has in the list that is shown.
+        let off =
+            serde_json::from_value(json!({ "skills": [{ "name": "audit", "by": "project" }] }));
+        let off = off.unwrap();
+        let policy = crate::tool_switches::policy_with(&deps, Some(&allow), Some(&off)).await;
+        let renamed = json!({"skills": [
+            {"id": "kits/review", "name": "audit", "title": "Audit", "description": "Audits"},
+            {"id": "release", "title": "Release", "description": "Releases"}]});
+        admit(&deps.skills, renamed).await.unwrap();
+        let catalog = deps.skills().await;
+        let view = effective_view(&catalog, None, &policy, &functions(&[SKILLS_GET_ID]));
+        let EffectiveView::Available(shown) = &view else {
+            panic!("one is left: {view:?}");
+        };
+        assert_eq!(
+            listed_ids(&shown.body),
+            Some(Box::new(vec!["release".into()]))
+        );
     }
 
     #[test]

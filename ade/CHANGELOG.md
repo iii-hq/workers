@@ -78,6 +78,15 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **Skills and MCP servers, on or off.** Settings › Chat has "Skills and servers": one row per
+  name with its description, where it comes from and a switch, "On in every project", and a search
+  over both. Two skills under one name share a row that names both places. A switched name that is
+  no longer installed stays listed until its switch is removed. A server turned off on the MCP
+  client page is shown off, with a link there. The row is absent on a harness that doesn't know the
+  switches. The page names the installed agents that don't go by them yet.
+  The project dialog (new and edit) has the same table with a choice per name: as everywhere (it
+  says whether that is on or off), on here, off here, or only in this project, which also switches
+  the name off in general.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.

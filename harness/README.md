@@ -282,6 +282,9 @@ folder_preload:                  # contracts a conversation in a folder starts w
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
+tools:                           # skills and MCP servers that are off where a project does not switch them on (harness::chat-settings::set changes them); absent: none
+  skills: { review: false }
+  servers: { linear: false }
 ```
 
 ## Anonymous usage reporting
@@ -519,7 +522,7 @@ invalid request with the directory's D415 text. The profile's `skills` are
 PRELOADED: each id's body is fetched once from `directory::skills::get` and
 frozen into a `<preloaded_skills>` block of `<skill id="…">` sections
 appended to the prompt (ids the directory cannot serve are named as
-unavailable), so the skill is in context on the first step; the session's
+unavailable, and switched-off ones as switched off), so the skill is in context on the first step; the session's
 skills index is never narrowed by a profile — only an explicit
 `options.skills` does that. A profile with `skills_index: false` (inherited
 through `extends`) starts its sessions, and children running as it, with no
@@ -1436,7 +1439,7 @@ deprecation is logged once per connection), `harness::projects::upsert
 
 **Projects** (`harness::projects::*`) group folders and the conversations
 started in them: `{ id: "prj_<ULID>", name, color, folders, account,
-autocompact, skip_permissions, created_at_ms, updated_at_ms }`. A name has 1-40 characters and
+autocompact, skip_permissions, tools?, created_at_ms, updated_at_ms }`. A name has 1-40 characters and
 is unique without regard to case; the colour is one of `blue`, `purple`,
 `teal`, `green`, `amber`, `rose`; a project has 1-20 absolute folders (`~` is
 expanded) and a folder sits in one project only (a folder nested in another
@@ -1448,9 +1451,9 @@ it does not know.
 
 | Function | Request | Response |
 |---|---|---|
-| `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects }` |
-| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
-| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects, tool_switches }` |
+| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, tools?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, tools?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
 
@@ -1522,6 +1525,65 @@ reads as `inherit`. A stored value this harness cannot read (written by hand,
 or by a later harness) is kept as written until an update sets it, but counts
 as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
+Its `tools` are the skills and MCP servers it switches on or off (see below);
+`tool_switches: ["skills", "servers"]` in the answer of `list` says that this
+harness knows them. Absent: an older harness, which takes `tools` and drops it
+without a word, so show no switches.
+
+**Skills and MCP servers, on or off.** A project's `tools` and the Chat
+settings' `tools` have the same shape, `{ skills: { "<name>": true | false },
+servers: { "<name>": true | false } }`, and hold only the names that differ. The
+project's switch counts first, then the general one, else a name is on: `false`
+in the settings and `true` on a project is "only in this project", and a skill
+added later is on. A skill is known by the name agents call it by (`name` in
+`directory::skills::list`; with an iii-directory that sends none, the last part
+of its id), so one switch counts for every copy of it; a server by its name in
+mcp-client. Capitals make no difference. `harness::projects::update { id,
+tools }` changes only the names it holds, so two clients that switch different
+names both count, and `null` takes a name's switch away; in the settings `true`
+does that too. Any other shape is `bad_setting` with `field: "tools"`. A stored
+value that is not `true` or `false` counts as off. Only a person changes the
+switches: every write an agent makes to a project or the Chat settings is
+refused, also as a call that another one makes (below), and an observer's.
+
+What is off is worked out at the start of each turn from the root
+conversation's project, for sub-agents and side chats too, as for
+[Claude Code's permission prompts](#claude-code-accounts), and holds until the
+turn ends. When that project cannot be told, what was off in the conversation
+stays off, beside what is off in general, and the turn runs. For iii's own agent:
+
+- A skill that is off is not in the list a conversation starts with.
+  `directory::skills::list`, `::index` and `directory::search_functions` leave
+  it out, and `directory::skills::get` answers `skill_switched_off`. While any
+  skill is off, it is refused as a call that another one makes: nobody looks
+  through that one's answer. An agent
+  profile that
+  names it says that it is switched off in place of its text. When a turn
+  starts, the agent is told what joined and left the list, and not to follow a
+  skill this conversation has loaded and that is off now (its text stays in the
+  conversation), or that it may again. The list in the prompt stays as the
+  conversation began, so after a compaction it can still name a skill switched
+  off since; loading it is refused.
+- Every function of a server that is off, `mcp::<server>::*`, is denied by the
+  turn's dispatch policy with a sentence that names the switch, and left out of
+  the offered functions, the function lists and the search. An observer's target
+  or condition on it is refused when it fires. So is a call that names one of
+  them in its payload, as a step of `fp::pipe` or `fp::batch`, a schedule's
+  target, a queued message's function or an `iii call` in a shell command. What a
+  program, a saved schedule or a workflow calls is not in the payload, and a step
+  that can't be read doesn't stop the call; calls more than four deep inside one
+  another do. The server itself goes on running for
+  the other projects.
+
+This is no lock on a skill's file: an agent that may read files can read it.
+Nor on the work itself: a task for a session that is there already goes by that
+session's project, which may have on what this one has off.
+Another harness's worker gets the names with each turn (`<namespace>::harness::turn`,
+`tools_off: { skills: [...], servers: [...] }`, also when both are empty; no
+key: an older harness) and has to apply them itself. One that does declares
+`capabilities.tools_off`, which `harness::harnesses::list` passes on. The verbose
+`harness::status` shows them for the last turn with who switched each,
+`tools_off: { skills: [{ name, by: "project" | "global" }], servers: [...] }`.
 
 **Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached
@@ -1588,12 +1650,12 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions }, tools: { skills, servers } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `descriptions` and `autocompact` into the
-`harness` entry and `default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
+`harness` entry and `default_model`, `claude_code` and `tools` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
@@ -1610,6 +1672,11 @@ which is not stored. A `claude_code` that is not an object, another key in it,
 or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
 naming it (`claude_code`, `claude_code.<key>` or
 `claude_code.skip_permissions`).
+
+`tools` holds the skills and MCP servers that are off in every project that does
+not switch them on, by name (see
+[Chat projects](#chat-projects-saved-folders-and-descriptions)). The key is always in the
+answer, with both maps, and only names that are off are stored.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from

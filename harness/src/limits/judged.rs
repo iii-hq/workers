@@ -171,10 +171,57 @@ fn at_depth(
     }
 }
 
-/// [`persons_own`], of `call` and of what [`inside`] and [`among`] read of it,
-/// and what no agent calls among that. What can't be read is for the policy
-/// ([`judged`]), or for approval-gate. `in_folder`: the call carries the
-/// conversation's folder, without which none writes files.
+/// Calls inside one another, deeper than anybody looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TooDeep;
+
+/// The first thing `look` finds in what `call` runs on this engine, as far as
+/// its payload says: the call itself, then each one it makes. What can't be read
+/// is left out.
+pub(super) fn find<T>(
+    call: Called,
+    look: &mut dyn FnMut(Called) -> Option<T>,
+) -> Result<Option<T>, TooDeep> {
+    find_at_depth(call, 0, look)
+}
+
+fn find_at_depth<T>(
+    call: Called,
+    depth: usize,
+    look: &mut dyn FnMut(Called) -> Option<T>,
+) -> Result<Option<T>, TooDeep> {
+    if let Some(found) = look(call) {
+        return Ok(Some(found));
+    }
+    // On the machine an old mesh writes before it, its calls run there.
+    let machine = call.function_id.strip_suffix(bare(call.function_id));
+    if !matches!(machine, Some("" | "engine::")) {
+        return Ok(None);
+    }
+    for inner in made(call) {
+        if inner.elsewhere {
+            continue;
+        }
+        if depth == DEEPEST {
+            return Err(TooDeep);
+        }
+        let call = Called {
+            function_id: &inner.function_id,
+            namespace: &inner.namespace,
+            payload: &inner.payload,
+        };
+        let found = find_at_depth(call, depth + 1, look)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
+/// [`persons_own`], of `call` and of the calls it [`made`], and what no agent
+/// calls among those. What can't be read is for the policy ([`judged`]), or for
+/// approval-gate. `in_folder`: the call carries the conversation's folder,
+/// without which none writes files.
 pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Option<String> {
     let function_id = call.function_id;
     if let Some(reason) = persons_own(function_id, call.payload) {
@@ -187,11 +234,7 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
         ));
     }
     let in_folder = in_folder && matches!(bare(function_id), "fp::pipe" | "fp::batch");
-    let made = inside(call).into_iter().flat_map(|inner| match inner {
-        Inside::Call(inner) => vec![inner],
-        Inside::Unread(_) | Inside::Refused(_) => among(call),
-    });
-    made.into_iter().find_map(|inner| {
+    made(call).into_iter().find_map(|inner| {
         if depth == DEEPEST {
             return Some(TOO_DEEP.into());
         }
@@ -290,17 +333,15 @@ fn inside(call: Called) -> Vec<Inside> {
     match bare(function_id) {
         "fp::pipe" => {
             let list = &payload["through"];
-            let mut inner = steps(list);
-            let into = list
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|step| &step["into"]);
-            // The first step gets no other's result.
-            for (step, into) in inner.iter_mut().zip(into).skip(1) {
-                step.landing = Some(into.as_str().unwrap_or("/value").to_string());
-            }
-            all(list, inner)
+            let steps = list.as_array().into_iter().flatten().enumerate();
+            let steps = steps.filter_map(|(at, step)| {
+                let mut inner = named(step, "function", "payload")?;
+                // The first step gets no other's result.
+                let into = step["into"].as_str().unwrap_or("/value");
+                inner.landing = (at > 0).then(|| into.to_string());
+                Some(inner)
+            });
+            all(list, steps.collect())
         }
         "fp::batch" => all(&payload["calls"], steps(&payload["calls"])),
         "cron::schedules::create" | "cron::schedules::update" => match &payload["target"] {
@@ -336,6 +377,15 @@ fn inside(call: Called) -> Vec<Inside> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The calls `call` makes, as far as they can be read: [`inside`] and [`among`].
+fn made(call: Called) -> Vec<Inner> {
+    let read = |inner| match inner {
+        Inside::Call(inner) => vec![inner],
+        Inside::Unread(_) | Inside::Refused(_) => among(call),
+    };
+    inside(call).into_iter().flat_map(read).collect()
 }
 
 /// The calls of a shell command that is not plainly one, as far as they can be

@@ -29,6 +29,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
 use crate::state::QueuedMessage;
+use crate::tool_switches::ToolsOff;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{FunctionPolicy, IdemRecord, TurnFailure, TurnFailureDetails, TurnStatus};
@@ -222,6 +223,10 @@ pub struct ExtTurnRecord {
     /// the `claude-code` harness that reached its worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_permissions: Option<crate::skip_permissions::TurnSkipPermissions>,
+    /// The skills and MCP servers switched off when the turn started, and
+    /// which level did it.
+    #[serde(default, skip_serializing_if = "ToolsOff::is_empty")]
+    pub tools_off: ToolsOff,
     /// Why a failed turn failed, when the harness decided it (an account it
     /// could not use) or the worker reported it: what `harness::status`
     /// answers as `failure`.
@@ -1355,7 +1360,8 @@ async fn append_user(
 /// and hand it to the worker: with the user message and its entry id, or
 /// none for a retry (`retry: true`). A harness that declares `accounts`
 /// gets the turn's Claude Code account; the `claude-code` harness gets
-/// `skip_permissions {on, source}` (claude-code-skip-permissions §3). A turn
+/// `skip_permissions {on, source}` (claude-code-skip-permissions §3). Every
+/// harness gets `tools_off {skills, servers}`, what is switched off. A turn
 /// the worker did not take, or that has no account it can run on, comes
 /// back with how it ends.
 async fn launch(
@@ -1388,6 +1394,14 @@ async fn launch(
     } else {
         None
     };
+    let tools_off = crate::tool_switches::resolve(
+        deps,
+        session_id,
+        opts.parent_session_id.as_deref(),
+        previous.as_ref().map(|previous| &previous.tools_off),
+    )
+    .await;
+    let names_off = tools_off.names();
     let record = ExtTurnRecord {
         session_id: session_id.to_string(),
         turn_id: turn_id.clone(),
@@ -1417,6 +1431,7 @@ async fn launch(
         said: target.said,
         account: account.clone(),
         skip_permissions,
+        tools_off,
         failure: None,
         // Until the worker takes the turn; its end decides whether it stays.
         undelivered_entry_id: message.map(|(_, entry_id)| entry_id.to_string()),
@@ -1499,6 +1514,9 @@ async fn launch(
     if let Some(skip_permissions) = &skip_permissions {
         payload["skip_permissions"] = json!(skip_permissions);
     }
+    // Always there, with nothing off too: the worker tells that from an older
+    // harness (no key).
+    payload["tools_off"] = names_off;
     let function_id = format!("{}{TURN_SUFFIX}", target.namespace);
     let failed = call_turn(deps, &function_id, payload)
         .await
@@ -2615,6 +2633,7 @@ pub async fn status(
             })
             .flatten(),
         skip_permissions: record.skip_permissions.filter(|_| req.verbose),
+        tools_off: req.verbose.then(|| record.tools_off.clone()),
         children: Vec::new(),
         observing: false,
         expects_wake: false,

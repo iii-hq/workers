@@ -33,7 +33,7 @@ use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::consult::judge as consulted;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
-use judged::{Asks, Called, Judged, judged};
+use judged::{Asks, Called, Judged, TooDeep, judged};
 
 pub mod check;
 mod judged;
@@ -373,6 +373,22 @@ pub async fn by_now(deps: &Deps, binding: &Binding) -> Result<Option<FunctionPol
     }
 }
 
+/// The first thing `look` finds in the calls a call to `function_id` runs on
+/// this engine: itself, then those its `payload` names.
+pub(crate) fn find_call<T>(
+    function_id: &str,
+    namespace: &str,
+    payload: &Value,
+    mut look: impl FnMut(&str) -> Option<T>,
+) -> Result<Option<T>, TooDeep> {
+    let call = Called {
+        function_id,
+        namespace,
+        payload,
+    };
+    judged::find(call, &mut |call| look(call.function_id))
+}
+
 /// Whether something the conversation set up earlier (an observer's call, its
 /// condition) may still call `function_id` with nobody there: under `now`,
 /// the policy the conversation has by the time it fires.
@@ -515,7 +531,7 @@ async fn judge(
     if !policy.is_some_and(|policy| policy.asks()) {
         return hooked;
     }
-    let policy = CompiledPolicy::from(policy);
+    let policy = crate::tool_switches::policy(deps, record).await;
     // A tool of the turn, which reaches nothing but it.
     if [crate::todo::TODO_ID, crate::description::SET_DESCRIPTION_ID].contains(&function_id)
         && call_card::is_here(function_id, namespace)

@@ -453,6 +453,12 @@ pub async fn invoke(
     {
         return call::invocation_error_result(Some("agent_send_unsupported".into()), refusal);
     }
+    let runs_in = namespace.unwrap_or(&implicit);
+    // Checked before the hooks too; here as the call was left by them, or by
+    // the hold it was released from.
+    if let Some(off) = policy.switch_refusal(runs_in, function_id, arguments) {
+        return call::denied_result_with_hint(function_id, Some(&off), false, None, &[]);
+    }
     if function_id == OBSERVE_ID {
         return intercept_observe(deps, arguments, session_id, caller, policy).await;
     }

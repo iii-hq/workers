@@ -261,3 +261,27 @@ describe('the Skip permission prompts row', () => {
     )
   })
 })
+
+// Settings › Chat › Skills and servers is searchable where the row renders (a
+// harness that says it can switch them).
+describe('the Skills and servers row', () => {
+  const labels = (tools: boolean, query: string) =>
+    searchSettings(
+      buildSettingsSearchIndex([
+        {
+          id: 'general',
+          name: 'General',
+          aliases: [],
+          description: 'ADE appearance.',
+          fields: generalSearchFields(true, { tools }),
+        },
+      ]),
+      query,
+    ).flatMap((r) => r.fields.map((hit) => hit.field.label))
+
+  it('is found when it renders, and absent without it', () => {
+    expect(labels(true, 'skills')).toContain('Skills and servers')
+    expect(labels(true, 'mcp')).toContain('Skills and servers')
+    expect(labels(false, 'skills')).not.toContain('Skills and servers')
+  })
+})

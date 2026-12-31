@@ -18,12 +18,15 @@ import {
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
+import type { ToolKind } from '@/lib/tool-switches'
 
 export interface ChatProjectsState {
   /** The first list has answered. */
   loaded: boolean
   revision: number
   projects: readonly ChatProject[]
+  /** What the harness can switch on and off; empty on an older one. */
+  toolSwitches: readonly ToolKind[]
   error: string | null
 }
 
@@ -31,6 +34,7 @@ const EMPTY: ChatProjectsState = {
   loaded: false,
   revision: -1,
   projects: [],
+  toolSwitches: [],
   error: null,
 }
 
@@ -55,6 +59,7 @@ export function applyProjectList(list: ProjectList): void {
     loaded: true,
     revision: list.revision,
     projects: list.projects,
+    toolSwitches: list.toolSwitches,
     error: null,
   }
   emit()
@@ -164,6 +169,7 @@ export function useChatProjects(enabled = true): ChatProjectsState & {
 export function seedChatProjectsForTests(
   projects: readonly ChatProject[] | null,
   revision = 1,
+  toolSwitches: readonly ToolKind[] = [],
 ): void {
   if (projects === null) {
     stop()
@@ -171,6 +177,6 @@ export function seedChatProjectsForTests(
     emit()
     return
   }
-  state = { loaded: true, revision, projects, error: null }
+  state = { loaded: true, revision, projects, toolSwitches, error: null }
   emit()
 }

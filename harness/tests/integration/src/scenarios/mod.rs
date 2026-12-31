@@ -58,6 +58,7 @@ mod stop_held_call;
 mod stop_parent_waiting_on_child;
 mod stop_parked;
 mod streamed_text;
+mod switched_off;
 mod timer_observer;
 mod todo_after_compaction;
 mod todo_deny_removes_tool;
@@ -141,6 +142,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         todo_deny_removes_tool::scenario(),
         attachment_names::scenario(),
         compaction_keeps_question::scenario(),
+        switched_off::scenario(),
         todo_ends_turn::scenario(),
         todo_write_update_status::scenario(),
     ];
@@ -155,7 +157,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 66);
+        assert_eq!(fixtures.len(), 67);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

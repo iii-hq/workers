@@ -69,7 +69,7 @@ pub async fn register_all(iii: &Arc<IIIClient>) -> Result<Arc<Shared>> {
             .join("global-agent-profiles-empty")
             .to_string_lossy()
             .into_owned(),
-        // Pin BOTH agent-skills roots inside the tempdir: their defaults
+        // Pin the agent-skills roots inside the tempdir: their defaults
         // resolve to the developer's REAL project/.agents/skills and
         // ~/.agents/skills, which would leak machine-dependent skills into
         // list/index assertions.
@@ -78,6 +78,7 @@ pub async fn register_all(iii: &Arc<IIIClient>) -> Result<Arc<Shared>> {
             .join("global-agents-empty")
             .to_string_lossy()
             .into_owned(),
+        global_claude_skills_folder: None,
         // The kits' coding agent targets default to the developer's REAL
         // ~/.claude/skills and ~/.agents/skills: pin them inside the tempdir
         // too.

@@ -52,6 +52,11 @@ pub struct StatusReport {
     /// claude-code-skip-permissions §3). Verbose only.
     #[serde(default)]
     pub skip_permissions: Option<crate::skip_permissions::TurnSkipPermissions>,
+    /// The skills and MCP servers switched off for the turn, each with who
+    /// switched it: `project` or `global` (the Chat settings). A switch
+    /// changed since counts from the next turn. Verbose only.
+    #[serde(default)]
+    pub tools_off: Option<crate::tool_switches::ToolsOff>,
     pub children: Vec<ChildRef>,
     /// The session is observing: it owns an active observer that notifies it
     /// (a one-shot observer without a target, fired or not, until its
@@ -166,6 +171,7 @@ impl Serialize for StatusReport {
             )?;
             serialize_optional(&mut report, "account", &self.account)?;
             serialize_optional(&mut report, "skip_permissions", &self.skip_permissions)?;
+            serialize_optional(&mut report, "tools_off", &self.tools_off)?;
         }
 
         report.serialize_entry("children", &self.children)?;
@@ -394,6 +400,9 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
             .flatten(),
         // iii's own loop never runs the claude-code harness.
         skip_permissions: None,
+        tools_off: req
+            .verbose
+            .then(|| record.tools_off.as_deref().cloned().unwrap_or_default()),
         children,
         queued,
         result: record.result.clone(),

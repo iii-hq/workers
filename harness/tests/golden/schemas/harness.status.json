@@ -839,6 +839,23 @@
         ],
         "type": "object"
       },
+      "OffName": {
+        "description": "One skill or server that is off, and why.",
+        "properties": {
+          "by": {
+            "$ref": "#/definitions/SwitchedOffBy"
+          },
+          "name": {
+            "description": "The name as it was switched.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "by",
+          "name"
+        ],
+        "type": "object"
+      },
       "PrefixDivergenceV1": {
         "description": "One generation that rewrote a row an earlier request of the session had already sent: a prefix-matching provider cache (DeepSeek) stops reusing at that row.",
         "properties": {
@@ -1393,6 +1410,18 @@
             "default": null,
             "description": "The agent's own execution list, when the session has one. Lean and verbose, so a parent watching a child sees it."
           },
+          "tools_off": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ToolsOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The skills and MCP servers switched off for the turn, each with who switched it: `project` or `global` (the Chat settings). A switch changed since counts from the next turn. Verbose only."
+          },
           "transient_resumes": {
             "description": "Transient resumes the turn spent in all. Verbose only.",
             "format": "uint32",
@@ -1440,6 +1469,25 @@
           "error"
         ],
         "type": "string"
+      },
+      "SwitchedOffBy": {
+        "description": "Which level switched a name off.",
+        "oneOf": [
+          {
+            "description": "The conversation's project.",
+            "enum": [
+              "project"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The general switch, in the Chat settings.",
+            "enum": [
+              "global"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "ThinkingLevel": {
         "oneOf": [
@@ -1530,6 +1578,26 @@
           "completed"
         ],
         "type": "string"
+      },
+      "ToolsOff": {
+        "description": "What is off for a turn.",
+        "properties": {
+          "servers": {
+            "default": [],
+            "items": {
+              "$ref": "#/definitions/OffName"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "default": [],
+            "items": {
+              "$ref": "#/definitions/OffName"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
       },
       "TurnFailure": {
         "description": "The failure a `failed` turn ended on.",

@@ -162,6 +162,15 @@ pub fn latest_notice_text<'a>(
     window: &Window,
     kind: &str,
 ) -> Option<&'a str> {
+    latest_notice(entries, window, kind).map(|(_, text)| text)
+}
+
+/// [`latest_notice_text`] with where it stands in the window.
+pub fn latest_notice<'a>(
+    entries: &'a [LoadedEntry],
+    window: &Window,
+    kind: &str,
+) -> Option<(usize, &'a str)> {
     entries
         .iter()
         .rev()
@@ -170,8 +179,13 @@ pub fn latest_notice_text<'a>(
             c.custom_type == MODEL_NOTICE
                 && c.data.get("kind").and_then(Value::as_str) == Some(kind)
         })
-        .find(|(id, _)| window.candidate.iter().any(|(shown, _)| shown == id))
-        .and_then(|(_, c)| c.data.get("text").and_then(Value::as_str))
+        .find_map(|(id, c)| {
+            Some((
+                window.candidate.iter().position(|(shown, _)| shown == id)?,
+                c,
+            ))
+        })
+        .and_then(|(at, c)| Some((at, c.data.get("text")?.as_str()?)))
 }
 
 /// A non-error FunctionResult for `function_id` in the window whose assistant
