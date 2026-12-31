@@ -675,6 +675,13 @@ impl SessionService {
             // reading freed back to the OS instead of keeping it.
             crate::memory::release_free_memory();
         }
+        // A newer one may have begun since the last chat was read.
+        if !turn.is_newest() {
+            return Ok(SearchResponse {
+                results: Vec::new(),
+                superseded: true,
+            });
+        }
         hits.sort_by(|(a_tier, a), (b_tier, b)| {
             a_tier
                 .cmp(b_tier)
@@ -5416,6 +5423,34 @@ mod tests {
             let answer = search(Some("box")).await.expect("search");
             assert_eq!(answer.results.len(), 2);
         }
+    }
+
+    /// Prevents: a search that had read every chat answering as the newest one,
+    /// after a newer one had begun.
+    #[tokio::test]
+    async fn a_search_is_ended_until_it_answers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, service) = walrus_chats(&dir, &["one"]).await;
+        let held = store.hold_entries().await;
+        let before = store.reads().1;
+        let (older, _newer) = tokio::join!(service.search(searched_by(Some("box"))), async {
+            while store.reads().1 == before {
+                tokio::task::yield_now().await;
+            }
+            // Its next look at the settings is its last wait: it has every
+            // chat then.
+            let config = service.config.write().await;
+            drop(held);
+            while service.search_docs.lock().unwrap().docs.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            let newer = Searching::begin(&service.searchers, Some("box".into()));
+            drop(config);
+            newer
+        });
+
+        let older = older.expect("search");
+        assert_eq!((older.results.len(), older.superseded), (0, true));
     }
 
     /// Prevents: a search that ends while it reads several chats throwing away

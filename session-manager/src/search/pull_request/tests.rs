@@ -93,6 +93,29 @@ fn a_link_with_words_of_its_own_is_found_by_its_pull_request() {
             assert_eq!(snippet.ranges.len(), marked, "{text}");
         }
     }
+    // A long message shows the words of the link, also from its second part on.
+    let (long, path) = ("intro ".repeat(100), "x".repeat(300));
+    for text in [
+        format!("{long}[the fix]({LINK})"),
+        format!(
+            "{long}[a](https://x.y/{path}) [the fix](http://www.GitHub.com/acme/shop/pull/2616)"
+        ),
+        format!("ö [b](/c) {long}[the fix]({LINK}) {long}"),
+    ] {
+        let mut chat = said(1, "assistant", "Hello [there](https://x.y/1)");
+        let SessionEntry::Message { message, .. } = &mut chat else {
+            panic!("a message")
+        };
+        let AgentMessage::Assistant { content, .. } = message.as_mut() else {
+            panic!("an answer")
+        };
+        content.push(ContentBlock::Text { text: text.clone() });
+        for chat in [chat, said(1, "assistant", &text)] {
+            let found = find("#2616", &[chat]).expect("found");
+            let shown = found.snippet.expect("snippet").text;
+            assert!(shown.contains("the fix"), "{shown}");
+        }
+    }
     // However the address is written, and with nothing else to read.
     for text in [
         "[the fix](http://github.com/acme/shop/pull/2616)",

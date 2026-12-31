@@ -37,6 +37,7 @@
 //! message that answers it.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -204,7 +205,7 @@ fn plain(lower: &str) -> String {
     let mut out = String::with_capacity(lower.len());
     let mut letter = ' ';
     for ch in lower.nfd() {
-        if is_accent(ch) {
+        if is_combining_mark(ch) {
             if letter >= '\u{400}' {
                 out.push(ch);
             }
@@ -223,11 +224,6 @@ fn plain(lower: &str) -> String {
     }
     // Letters of other scripts were taken apart too.
     out.nfc().collect()
-}
-
-/// An accent as a character of its own.
-fn is_accent(ch: char) -> bool {
-    ('\u{300}'..='\u{36f}').contains(&ch)
 }
 
 /// A word of a query or a title.
@@ -358,9 +354,9 @@ pub struct SearchDocBuilder {
     /// The messages' texts, one after the other.
     texts: String,
     pull_requests: ChatPullRequests,
-    /// The pull requests each message links, by its entry: `texts` lacks the addresses
-    /// behind a link's words.
-    linked: HashMap<Box<str>, Vec<PullRequest>>,
+    /// The pull requests each message links, by its entry, each with its place in the
+    /// message's text: `texts` lacks the addresses behind a link's words.
+    linked: HashMap<Box<str>, Vec<(PullRequest, usize)>>,
     /// The calls of `github::pr::create` by the entry that makes them.
     create_calls: HashMap<String, Vec<String>>,
 }
@@ -441,24 +437,26 @@ impl SearchDocBuilder {
                 return;
             }
         };
-        let text = content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(without_addresses(text)),
-                _ => None,
-            })
-            .filter(|text| !text.trim().is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let linked: Vec<PullRequest> = content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(linked_in(text)),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        if text.trim().is_empty() && linked.is_empty() {
+        let mut text = String::new();
+        let mut linked: Vec<(PullRequest, usize)> = Vec::new();
+        for block in content {
+            let ContentBlock::Text { text: written } = block else {
+                continue;
+            };
+            let hidden = addresses_in(written);
+            let shown = without(written, &hidden);
+            let is_empty = shown.trim().is_empty();
+            if !is_empty && !text.is_empty() {
+                text.push('\n');
+            }
+            let begins = text.len();
+            let links = linked_in(written, &hidden).into_iter();
+            linked.extend(links.map(|(pr, at)| (pr, begins + if is_empty { 0 } else { at })));
+            if !is_empty {
+                text.push_str(&shown);
+            }
+        }
+        if text.is_empty() && linked.is_empty() {
             return;
         }
         if !linked.is_empty() {
@@ -538,14 +536,14 @@ impl SearchDocBuilder {
     }
 }
 
-/// `text` with each Markdown link as its words alone: `see [the
-/// plan](https://x.y/1)` reads `see the plan`. A chat shows no more of it, and
-/// a search for `github` would find every chat with a link. Nor does it show a
+/// What a chat doesn't show of `text`, in order. Of each Markdown link its words
+/// alone are left: `see [the plan](https://x.y/1)` reads `see the plan`, and a
+/// search for `github` would find every chat with a link. Nor does a chat show a
 /// line that only names an address for later, `[1]: https://x.y`. A picture keeps
 /// its file name, code its brackets, and an address that stands there itself stays.
-fn without_addresses(text: &str) -> Cow<'_, str> {
+fn addresses_in(text: &str) -> Vec<Range<usize>> {
     if !text.contains("](") && !text.contains("]:") {
-        return Cow::Borrowed(text);
+        return Vec::new();
     }
     let mut hidden: Vec<Range<usize>> = Vec::new();
     // The mark and length of the code block a line is in.
@@ -607,6 +605,14 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
     }
     hide_addresses(&text[paragraph..], paragraph, &mut hidden);
     hidden.sort_unstable_by_key(|range| (range.start, range.end));
+    hidden
+}
+
+/// `text` without what is `hidden` of it (see [`addresses_in`]).
+fn without<'a>(text: &'a str, hidden: &[Range<usize>]) -> Cow<'a, str> {
+    if hidden.is_empty() {
+        return Cow::Borrowed(text);
+    }
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     for range in hidden {
@@ -807,11 +813,10 @@ const MAX_ADDRESS: usize = 4096;
 fn address_len(rest: &str) -> Option<usize> {
     let inner = rest.strip_prefix('(')?.trim_start();
     let end = if inner.starts_with('<') {
-        inner
-            .bytes()
-            .take(MAX_ADDRESS)
-            .position(|byte| byte == b'>')?
-            + 1
+        // It stands on one line.
+        let mut bytes = inner.bytes().take(MAX_ADDRESS);
+        let end = bytes.position(|byte| matches!(byte, b'>' | b'\n' | b'\r'))?;
+        inner[end..].starts_with('>').then_some(end + 1)?
     } else if inner.starts_with("data:") {
         // A whole picture can stand in there: longer than any other address. No
         // bracket does, so what isn't one is read once.
@@ -954,9 +959,23 @@ impl Query {
         }))
     }
 
-    /// The parts of a matched word to mark: all of it, or each place of what
-    /// was asked for in a run of text without spaces.
+    /// The parts of a matched word to mark: its places, as one where they lie
+    /// over each other.
     fn parts(&self, word: &str) -> Vec<Range<usize>> {
+        let mut parts: Vec<Range<usize>> = Vec::new();
+        for place in self.places(word) {
+            match parts.last_mut() {
+                Some(last) if place.start < last.end => last.end = last.end.max(place.end),
+                _ => parts.push(place),
+            }
+        }
+        parts
+    }
+
+    /// Where a matched word holds what was asked for, in order, of those that
+    /// begin together the longest first: all of it, or each place in a run of
+    /// text without spaces.
+    fn places(&self, word: &str) -> Vec<Range<usize>> {
         // As the words are compared, with the letter that each piece is of.
         let mut folded = String::new();
         let mut letters: Vec<(usize, usize)> = Vec::new();
@@ -992,15 +1011,8 @@ impl Query {
             let whole = 0..word.len();
             return vec![whole];
         }
-        found.sort_unstable_by_key(|part| (part.start, part.end));
-        let mut parts: Vec<Range<usize>> = Vec::new();
-        for part in found {
-            match parts.last_mut() {
-                Some(last) if part.start < last.end => last.end = last.end.max(part.end),
-                _ => parts.push(part),
-            }
-        }
-        parts
+        found.sort_unstable_by_key(|place| (place.start, Reverse(place.end)));
+        found
     }
 }
 
@@ -1151,8 +1163,8 @@ fn match_messages<'a>(
         let anchor = spans
             .get(densest(&per_word, query.terms.len()))
             .map_or(0..0, |&(s, e)| {
-                let part = query.parts(&text[s..e]).swap_remove(0);
-                s + part.start..s + part.end
+                let place = query.places(&text[s..e]).swap_remove(0);
+                s + place.start..s + place.end
             });
         message.snippet(text, anchor, |word| {
             if lookup(word).iter().any(Option::is_some) {
@@ -1404,8 +1416,8 @@ const SNIPPET_BEFORE: usize = 40;
 /// Total characters a snippet aims for.
 const SNIPPET_LENGTH: usize = 160;
 
-/// A window of `text` opening a little before `match_at` (a word, or a part of a
-/// run without spaces), whitespace collapsed to single spaces, with what `hit`
+/// A window of `text` opening a little before `match_at` (a word, or one place in
+/// a run without spaces), whitespace collapsed to single spaces, with what `hit`
 /// names of its words marked.
 fn snippet_of(
     text: &str,
@@ -1449,11 +1461,8 @@ fn snippet_of(
     }
     // The match the window opens on is always inside it, even when that
     // word alone runs past SNIPPET_LENGTH (a long path or identifier); the
-    // reader truncates the row, never the reason it matched. In a run without
-    // spaces it can be longer only as places that lie over each other.
-    if !text[first..].starts_with(is_unspaced) {
-        end = end.max(match_at.end);
-    }
+    // reader truncates the row, never the reason it matched.
+    end = end.max(match_at.end);
 
     let marked: Vec<(usize, usize)> = spans
         .iter()
@@ -1577,6 +1586,10 @@ fn markdown_syntax(text: &str) -> HashSet<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn without_addresses(text: &str) -> Cow<'_, str> {
+        without(text, &addresses_in(text))
+    }
 
     /// An `origin` shared by an assistant message and the user messages
     /// it covers is one allocation, counted once; a distinct map counts
@@ -1782,6 +1795,28 @@ mod tests {
                 "{length}"
             );
             assert_eq!(snippet.ranges.len(), 1, "{asked}");
+        }
+        // What was asked for is there to its end, however long it is.
+        let asked = format!("{}索", "搜".repeat(129));
+        let text = format!("{}{asked}{}", "请".repeat(200), "果".repeat(200));
+        let entries = transcript(&[("v1", None, "assistant", None, text.as_str())]);
+        let found = match_doc(&query(&asked), "Misc", &SearchDoc::from_entries(&entries));
+        let snippet = found.unwrap().snippet.unwrap();
+        let [[from, to]] = snippet.ranges[..] else {
+            panic!("{:?}", snippet.ranges)
+        };
+        let shown: String = snippet.text.chars().skip(from).take(to - from).collect();
+        assert_eq!(shown, asked);
+    }
+
+    // Prevents: an accent of a rarer kind that makes a word another one.
+    #[test]
+    fn every_accent_of_a_latin_letter_is_left_out() {
+        for accent in ['\u{301}', '\u{1ab0}', '\u{1dc4}', '\u{20d7}', '\u{fe20}'] {
+            assert_eq!(plain(&format!("a{accent}b")), "ab", "{accent:?}");
+        }
+        for word in ["й", "が", "ไม่", "नि"] {
+            assert_eq!(plain(word), word);
         }
     }
 
@@ -2277,6 +2312,8 @@ mod tests {
             "\\[a](b)",
             "[1](see below)",
             "[a](b",
+            "[plan](<https://x.y/walrus\naddress>)",
+            "[plan](<https://x.y/walrus\r\naddress>)",
             "a](b)",
             "[a]\n(b)",
             "[a\n\nb](c)",
