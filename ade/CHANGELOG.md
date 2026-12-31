@@ -35,6 +35,15 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **A new chat asks which project it is for.** With several projects, New chat opens a list with the
+  one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
+  folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
+  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
+  "No project" is always in the list and no longer decides the chats after it. With one project or
+  none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
+  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
+  every browser. New chat in the command palette now opens what the New chat button does. The quick
+  dialog keeps what you wrote when New chat is pressed again or the list of models changes.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -90,6 +99,7 @@
   project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
   every browser. New chat in the command palette now opens what the New chat button does. The quick
   dialog keeps what you wrote when New chat is pressed again or the list of models changes.
+  worker's `shell::repository::clone`, and a service's row the `github` or `gitlab` worker too.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
