@@ -146,12 +146,14 @@ function putChip(tr: Transaction, at: number, id: string): void {
 
 /**
  * A press on a chip selects it, and what goes in next would take its place: a
- * file gone without a word. It goes behind the chip.
+ * file gone without a word. It goes behind the chip. False: none is selected.
  */
-export function leaveChip(view: EditorView): void {
+export function leaveChip(view: EditorView): boolean {
   const { doc, selection, tr } = view.state
-  if (!(selection instanceof NodeSelection) || !selection.node.isInline) return
+  if (!(selection instanceof NodeSelection) || !selection.node.isInline)
+    return false
   view.dispatch(tr.setSelection(TextSelection.create(doc, selection.to)))
+  return true
 }
 
 /** Put chips into the draft: at the caret, or in its first or last line. */
