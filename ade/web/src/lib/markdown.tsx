@@ -81,12 +81,12 @@ import {
   type StorageLink,
   storageLinkLabel,
 } from '@/lib/storage-link'
-import { useFileOpening } from '@/lib/use-file-opening'
 import {
   type BlockRange,
   createStreamingMarkdown,
   type ParsedMarkdown,
 } from '@/lib/streaming-markdown'
+import { useFileOpening } from '@/lib/use-file-opening'
 import { cn } from '@/lib/utils'
 
 interface MarkdownProps {
