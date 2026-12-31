@@ -48,6 +48,7 @@ function Row({
   label,
   strong,
   badge,
+  total,
   dim,
   draft,
   trailing,
@@ -58,6 +59,8 @@ function Row({
   label: string
   strong?: boolean
   badge?: number
+  /** A number that asks for nothing. */
+  total?: number
   dim?: boolean
   draft?: boolean
   trailing?: ReactNode
@@ -76,11 +79,12 @@ function Row({
     >
       <span className={uiClasses.treeItemIcon}>{glyph}</span>
       <span className={uiClasses.treeItemLabel}>{label}</span>
-      {draft || trailing || badge ? (
+      {draft || trailing || badge || total ? (
         <span className={uiClasses.treeItemTrailing}>
           {draft ? <PenLine aria-hidden size={16} /> : null}
           {trailing}
           {badge ? <Badge variant="accent">{badge > 99 ? '99+' : badge}</Badge> : null}
+          {total ? <Badge>{total}</Badge> : null}
         </span>
       ) : null}
     </button>
@@ -130,9 +134,12 @@ function Views() {
   ) : null
 }
 
-function ViewRow({ view: { label, icon: Icon, side, count } }: { view: View }) {
+const none = () => 0
+
+function ViewRow({ view: { label, icon: Icon, side, count, total } }: { view: View }) {
   const { model, show } = useScreen()
   const news = useChat(model, count)
+  const all = useChat(model, total ?? none)
   return (
     <Row
       badge={news || undefined}
@@ -141,6 +148,7 @@ function ViewRow({ view: { label, icon: Icon, side, count } }: { view: View }) {
       onOpen={() => show(side)}
       selected={false}
       strong={news > 0}
+      total={all || undefined}
     />
   )
 }
@@ -196,7 +204,7 @@ export function Sidebar({
       <Row
         badge={c.muted && c.kind === 'direct' ? undefined : c.mentions || undefined}
         dim={c.muted}
-        draft={c.id !== selected && hasDraft(c.id)}
+        draft={c.id !== selected && (hasDraft(c.id) || c.draft)}
         glyph={
           other ? (
             <Avatar person={other} size="sm" />

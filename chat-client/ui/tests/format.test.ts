@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { format, type Mark, marksAt, markOfKey, newLine, type Written } from '../src/format'
+import { format, type Mark, markOfKey, marksAt, newLine, type Written } from '../src/format'
 import { parse } from '../src/parse'
 
 /** `‹` and `›` stand where the selection begins and ends, `|` for a caret. */
@@ -69,7 +69,8 @@ describe('a mark', () => {
 
   it('is read by the page as what it is', () => {
     const names = { people: new Set<string>(), channels: new Set<string>(), emoji: new Set<string>() }
-    const kinds = (text: string) => parse(text, names).map((b) => (b.is === 'text' ? b.children.map((c) => c.is) : b.is))
+    const kinds = (text: string) =>
+      parse(text, names).map((b) => (b.is === 'text' ? b.children.map((c) => c.is) : b.is))
     for (const [mark, is] of [
       ['bold', ['strong']],
       ['italic', ['em']],

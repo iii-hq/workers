@@ -1,27 +1,28 @@
-import { Button, IconButton } from '@iii-dev/console-ui'
+import { Button, IconButton, useConfirm } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { ArrowUp, Check, CircleAlert, LoaderCircle, Lock, Paperclip, X } from '@iii-workers/icons'
-import { type Ref, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { Conversation, Message } from './api'
+import { ArrowUp, CaseSensitive, Check, CircleAlert, LoaderCircle, Lock, Paperclip, X } from '@iii-workers/icons'
+import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { Conversation, Message, Ran } from './api'
 import { Avatar } from './bits'
-import { addFile, type Draft, getDraft, sendDraft, setDraft, useDraft } from './drafts'
-import { emojiNamed, findEmoji } from './emoji'
+import { commandLine, readCommand, useCommands } from './commands'
+import { type Choice, choicesFor, MANY, tells, wordAt } from './complete'
+import { CONVERSATION_ACTIONS } from './conversation-actions'
+import { Custom, useTeamEmoji } from './custom'
+import { addFile, type Draft, getDraft, placeDraft, saveDraft, sendDraft, setDraft, useDraft } from './drafts'
+import { emojiNamed, withEmoji } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { FileGlyph } from './files'
+import { format, type Mark, markOfKey, marksAt, newLine, type Written } from './format'
+import { FormatRow, useFormatting } from './format-row'
 import { Smile } from './icons'
+import { say } from './say'
 import { useScreen } from './screen'
+import { GoesOut, SendLater } from './send-later'
+import { uuid } from './uuid'
 
 export interface ComposerHandle {
   focus(): void
   addFiles(files: readonly File[]): void
-}
-
-interface Choice {
-  key: string
-  insert: string
-  label: string
-  hint: string
-  person?: { name: string; display_name: string }
 }
 
 /** Opens a message for change in the composer of its conversation or thread. */
@@ -30,8 +31,6 @@ export const editMessage = (key: string, message: Message | null) =>
 
 /** Inside a block of code that was begun and not ended, Enter is a new line. */
 const inCode = (before: string) => (before.match(/^\s*(?:```|~~~)/gm)?.length ?? 0) % 2 === 1
-
-const WRAPS: Record<string, string> = { b: '**', i: '_', e: '`' }
 
 export function Composer({
   conversation,
@@ -47,12 +46,20 @@ export function Composer({
   onSent?: () => void
   ref?: Ref<ComposerHandle>
 }) {
-  const { model, status, people, conversations, act, narrow } = useScreen()
+  const screen = useScreen()
+  const { model, status, people, conversations, act, narrow } = screen
+  const emoji = useTeamEmoji()
+  const { confirm, dialog } = useConfirm()
   const key = thread ?? conversation.id
   const draft = useDraft(key)
   const { editing } = draft
   const text = editing ? editing.text : draft.text
-  const [caret, setCaret] = useState(text.length)
+  const [selected, setSelected] = useState({ from: text.length, to: text.length })
+  const caret = Math.min(selected.from, text.length)
+  const setCaret = (from: number, to = from) => setSelected({ from, to })
+  /** What came of a command, or why it was not done: it stands over the field until something is written. */
+  const [answer, setAnswer] = useState<{ words: string; wrong: boolean } | null>(null)
+  const [formatting, toggleFormatting] = useFormatting()
   const [goTo, setGoTo] = useState<{ at: number; end?: number } | null>(null)
   const [chosen, setChosen] = useState(0)
   const [hidden, setHidden] = useState<string | null>(null)
@@ -61,8 +68,10 @@ export function Composer({
   const picker = useRef<HTMLInputElement>(null)
 
   const update = (change: (draft: Draft) => Draft) => setDraft(key, change)
-  const setText = (next: string) =>
+  const setText = (next: string) => {
+    setAnswer(null)
     update((d) => (d.editing ? { ...d, editing: { ...d.editing, text: next } } : { ...d, text: next }))
+  }
   const edit = (message: Message | null) => editMessage(key, message)
 
   const place = (next: string, at: number, end?: number) => {
@@ -76,6 +85,12 @@ export function Composer({
     field.current?.focus()
     field.current?.setSelectionRange(goTo.at, goTo.end ?? goTo.at)
   }, [goTo])
+
+  // What was begun goes to the person's other machines when they pause, or leave.
+  useLayoutEffect(() => {
+    placeDraft(key, conversation.id, thread)
+    return () => void saveDraft(key)
+  }, [key, conversation.id, thread])
 
   // Whoever comes back to a draft, or opens a message for change, goes on at its end.
   const editingId = editing?.message.id
@@ -112,12 +127,64 @@ export function Composer({
   useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), addFiles }))
 
   const broken = !editing && draft.files.some((f) => f.error)
+  const mayBeCommand = !editing && /^\s*\/[a-z-]*(?:\s|$)/i.test(text)
+  const commands = useCommands(model, conversation.id, mayBeCommand)
+  // Before the list is here, the worker says what a line is.
+  const line = mayBeCommand && commands ? commandLine(text, commands) : null
+  const whole = !line || (line.is === 'known' && line.complete)
   const ready = editing
     ? editing.text.trim() !== '' && !saving
-    : (text.trim() !== '' || draft.files.length > 0) && !broken && !draft.sending
+    : (text.trim() !== '' || draft.files.length > 0) && !broken && !draft.sending && !saving && whole
 
-  const send = async () => {
-    if (!ready) return
+  /** Whoever tells many people at once is asked before. */
+  const mayTell = async () => {
+    const all = tells(text, conversation, people, status.can.people)
+    if (!all || all.count < MANY) return true
+    const who = all.here ? 'everyone who is active now in' : 'everyone in'
+    return confirm({
+      title: `Tell ${all.count} people?`,
+      description: `${all.word} sends a notice to ${who} ${where}.`,
+      confirmLabel: 'Send',
+    })
+  }
+
+  const run = async () => {
+    setSaving(true)
+    setAnswer(null)
+    try {
+      const ran = await model.call<Ran>('command::run', {
+        conversation: conversation.id,
+        ...(thread ? { thread } : {}),
+        // Typed, it is an emoji already; pasted it is still its name.
+        text: withEmoji(text.trim(), emoji),
+        ...model.clock,
+        id: uuid(),
+      })
+      if (ran.leave) {
+        const on = { conversation, screen, confirm, left: () => screen.show(null) }
+        await CONVERSATION_ACTIONS.find((a) => a.id === 'leave')?.run(on)
+      }
+      // What was written since stays.
+      if (getDraft(key).text === text) place('', 0)
+      if (ran.say) setAnswer({ words: ran.say, wrong: false })
+      if (ran.open) screen.openConversation(ran.open)
+      else if (ran.message) onSent?.()
+    } catch (error) {
+      setAnswer({ words: say(error), wrong: true })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const sendLater = async (at: number) => {
+    if (!(await mayTell())) return
+    const waits = { conversation: conversation.id, ...(thread ? { thread } : {}), text: text.trim(), at }
+    await model.call('schedule::add', { ...waits, ...model.clock })
+    if (getDraft(key).text === text) place('', 0)
+  }
+
+  const send = async (asText = false) => {
+    if (!ready && !asText) return
     if (editing) {
       const { message, text } = editing
       if (text.trim() !== message.text.trim()) {
@@ -130,54 +197,61 @@ export function Composer({
       if (getDraft(key).editing?.message.id === message.id) edit(null)
       return
     }
+    if (mayBeCommand && !asText && readCommand(text)) {
+      if (await mayTell()) await run()
+      return
+    }
+    if (!(await mayTell())) return
     setCaret(0)
     if (sendDraft(model, key, conversation.id, thread)) onSent?.()
   }
 
-  /* people, channels and emoji while they are written */
+  /* people, channels, emoji and commands while they are written */
 
-  const word = /(?:^|[\s(])([@#:])([\p{L}\p{N}_.+-]*)$/u.exec(text.slice(0, caret))
-  const typed = word ? word[1] + word[2] : ''
-  const start = caret - typed.length
-  const choices = useMemo((): Choice[] => {
-    if (!word) return []
-    const query = word[2].toLowerCase()
-    if (word[1] === '@') {
-      const inside = new Set(conversation.people.map((p) => p.name))
-      const everyone =
-        ['channel', 'here', 'everyone', 'all'].some((w) => w.startsWith(query)) && conversation.people.length > 2
-      const found = people
-        .filter((p) => p.active && !p.me && (conversation.kind !== 'direct' || inside.has(p.name)))
-        .filter((p) =>
-          [p.name, ...p.display_name.split(/\s+/), p.display_name].some((w) => w.toLowerCase().startsWith(query)),
-        )
-        .sort((a, b) => Number(inside.has(b.name)) - Number(inside.has(a.name)))
-        .slice(0, 7)
-        .map((p) => ({
-          key: p.name,
-          insert: `@${p.name} `,
-          label: p.display_name,
-          hint: inside.has(p.name) ? `@${p.name}` : `@${p.name}, not in this channel`,
-          person: p,
-        }))
-      return everyone ? [...found, { key: '*', insert: '@channel ', label: 'Everyone here', hint: '@channel' }] : found
-    }
-    if (word[1] === '#') {
-      return conversations
-        .filter((c) => c.kind !== 'direct' && !c.archived && c.title.toLowerCase().startsWith(query))
-        .slice(0, 7)
-        .map((c) => ({ key: c.id, insert: `#${c.title} `, label: `#${c.title}`, hint: c.topic }))
-    }
-    if (query.length < 2) return []
-    return findEmoji(query)
-      .slice(0, 7)
-      .map((e) => ({ key: e.emoji, insert: `${e.emoji} `, label: `${e.emoji}  ${e.words}`, hint: '' }))
-  }, [word?.[1], word?.[2], people, conversations, conversation])
-  const open = choices.length > 0 && hidden !== `${start}${typed[0]}`
+  const word = editing && text.startsWith('/') ? null : wordAt(text, caret)
+  const choices = useMemo(
+    () =>
+      choicesFor(
+        { conversation, people, conversations, emoji, commands, presence: status.can.people },
+        word ? text : '',
+        caret,
+      ),
+    [conversation, people, conversations, emoji, commands, status.can.people, word === null, text, caret],
+  )
+  const open = !!word && choices.length > 0 && hidden !== `${word.start}${word.mark}`
   const at = Math.min(chosen, choices.length - 1)
   const choose = (choice: Choice) => {
-    place(text.slice(0, start) + choice.insert + text.slice(caret), start + choice.insert.length)
+    if (!word) return
+    place(text.slice(0, word.start) + choice.insert + text.slice(caret), word.start + choice.insert.length)
     setChosen(0)
+  }
+
+  /* marks around what is written */
+
+  const marks = useMemo(
+    () => (formatting ? marksAt({ text, from: caret, to: Math.min(selected.to, text.length) }) : new Set<Mark>()),
+    [formatting, text, caret, selected.to],
+  )
+  /** Changes the field as if it was typed, so that the browser's Undo takes it back. */
+  const write = (next: Written) => {
+    const element = field.current
+    if (!element) return
+    let from = 0
+    while (from < text.length && from < next.text.length && text[from] === next.text[from]) from++
+    let end = 0
+    const most = Math.min(text.length, next.text.length) - from
+    while (end < most && text[text.length - 1 - end] === next.text[next.text.length - 1 - end]) end++
+    const put = next.text.slice(from, next.text.length - end)
+    element.focus()
+    element.setSelectionRange(from, text.length - end)
+    const typed = put ? document.execCommand('insertText', false, put) : document.execCommand('delete')
+    if (!typed || element.value !== next.text) setText(next.text)
+    setCaret(next.from, next.to)
+    setGoTo({ at: next.from, end: next.to })
+  }
+  const mark = (which: Mark) => {
+    const { selectionStart: from, selectionEnd: to } = field.current ?? { selectionStart: caret, selectionEnd: caret }
+    write(format({ text, from, to }, which))
   }
 
   const secret = conversation.kind !== 'open'
@@ -191,216 +265,255 @@ export function Composer({
   const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 
   return (
-    <div className="tc-composer">
-      {open ? (
-        <div className="tc-choices" id={`choices-${key}`} role="listbox">
-          {choices.map((choice, i) => (
-            <button
-              aria-selected={i === at}
-              className="tc-choice"
-              id={`choice-${key}-${i}`}
-              key={choice.key}
-              onClick={() => choose(choice)}
-              onMouseDown={(e) => e.preventDefault()}
-              onMouseEnter={() => setChosen(i)}
-              role="option"
-              type="button"
-            >
-              {choice.person ? <Avatar person={choice.person} size="sm" /> : null}
-              <span className="tc-choice__label">{choice.label}</span>
-              <span className="tc-choice__hint">{choice.hint}</span>
+    <>
+      {dialog}
+      {editing ? null : <GoesOut conversation={conversation.id} thread={thread} />}
+      {answer || line?.is === 'none' ? (
+        <p className="tc-line" role="status">
+          {answer && !answer.wrong ? <Check size={16} /> : <CircleAlert size={16} />}
+          <span>{answer?.words ?? (line?.is === 'none' ? line.why : '')}</span>
+          {!answer || line?.is === 'none' ? (
+            <button className="tc-link" onClick={() => void send(true)} type="button">
+              Send as a message
             </button>
-          ))}
-        </div>
+          ) : null}
+        </p>
       ) : null}
-      <form
-        className="tc-composer__box"
-        data-editing={editing ? '' : undefined}
-        onSubmit={(e) => {
-          e.preventDefault()
-          void send()
-        }}
-      >
-        {editing ? (
-          <div className="tc-composer__mode">
-            <span>Editing your message</span>
-            <Button onClick={() => edit(null)} size="sm" type="button" variant="secondary">
-              Cancel
-            </Button>
+      <div className="tc-composer">
+        {open ? (
+          <div className="tc-choices" id={`choices-${key}`} role="listbox">
+            {choices.map((choice, i) => (
+              <button
+                aria-selected={i === at}
+                className="tc-choice"
+                data-wide={choice.command ? '' : undefined}
+                id={`choice-${key}-${i}`}
+                key={choice.key}
+                onClick={() => choose(choice)}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setChosen(i)}
+                role="option"
+                type="button"
+              >
+                {choice.person ? <Avatar person={choice.person} size="sm" /> : null}
+                {choice.team ? <Custom emoji={choice.team} /> : null}
+                {choice.emoji ? <span className="tc-choice__glyph">{choice.emoji}</span> : null}
+                <span className="tc-choice__label">{choice.label}</span>
+                <span className="tc-choice__hint">{choice.hint}</span>
+              </button>
+            ))}
           </div>
         ) : null}
-        {!editing && draft.files.length > 0 ? (
-          <ul className="tc-uploads">
-            {draft.files.map((f) => (
-              <li className="tc-upload" data-error={f.error ? '' : undefined} key={f.key}>
-                {f.error ? (
-                  <CircleAlert size={16} />
-                ) : f.preview ? (
-                  <img alt="" className="tc-upload__picture" src={f.preview} />
-                ) : f.added ? (
-                  <FileGlyph file={f} />
-                ) : (
-                  <LoaderCircle className="iii-ui-spin" size={16} />
-                )}
-                <span className="tc-upload__name" title={f.name}>
-                  {f.name}
-                </span>
-                <span className="tc-upload__state">
-                  {f.error ?? (f.added ? formatBytes(f.size) : `${Math.round(f.progress * 100)}%`)}
-                </span>
-                <IconButton
-                  label={`Take ${f.name} out`}
-                  onClick={() => {
-                    update((d) => ({ ...d, files: d.files.filter((x) => x.key !== f.key), sending: false }))
-                    field.current?.focus()
-                  }}
-                  size="xs"
-                  type="button"
-                >
-                  <X size={16} />
-                </IconButton>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        {broken ? (
-          <p className="tc-composer__why" role="status">
-            {draft.files.length > 1 || text.trim()
-              ? 'Take out what is marked, and the rest can go.'
-              : 'This cannot go.'}
-          </p>
-        ) : null}
-        <textarea
-          aria-activedescendant={open ? `choice-${key}-${at}` : undefined}
-          aria-autocomplete="list"
-          aria-controls={open ? `choices-${key}` : undefined}
-          aria-label={placeholder}
-          dir="auto"
-          enterKeyHint={touch ? 'enter' : 'send'}
-          onChange={(e) => {
-            const { value, selectionStart: at } = e.target
-            const name = /(?:^|[\s(]):([\p{L}\p{N}_+-]{2,}):$/u.exec(value.slice(0, at))?.[1]
-            const emoji = name && value.length > text.length ? emojiNamed(name) : undefined
-            if (name && emoji) {
-              const from = at - name.length - 2
-              place(`${value.slice(0, from)}${emoji}${value.slice(at)}`, from + emoji.length)
-              return
-            }
-            setText(value)
-            setCaret(at)
-            setChosen(0)
-            setHidden(null)
-            if (!editing && e.target.value.trim()) model.typing(conversation.id, thread)
+        <form
+          className="tc-composer__box"
+          data-editing={editing ? '' : undefined}
+          onSubmit={(e) => {
+            e.preventDefault()
+            void send()
           }}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return
-            if (open) {
-              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                e.preventDefault()
-                setChosen((at + (e.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length)
+        >
+          {editing ? (
+            <div className="tc-composer__mode">
+              <span>Editing your message</span>
+              <Button onClick={() => edit(null)} size="sm" type="button" variant="secondary">
+                Cancel
+              </Button>
+            </div>
+          ) : null}
+          {!editing && draft.files.length > 0 ? (
+            <ul className="tc-uploads">
+              {draft.files.map((f) => (
+                <li className="tc-upload" data-error={f.error ? '' : undefined} key={f.key}>
+                  {f.error ? (
+                    <CircleAlert size={16} />
+                  ) : f.preview ? (
+                    <img alt="" className="tc-upload__picture" src={f.preview} />
+                  ) : f.added ? (
+                    <FileGlyph file={f} />
+                  ) : (
+                    <LoaderCircle className="iii-ui-spin" size={16} />
+                  )}
+                  <span className="tc-upload__name" title={f.name}>
+                    {f.name}
+                  </span>
+                  <span className="tc-upload__state">
+                    {f.error ?? (f.added ? formatBytes(f.size) : `${Math.round(f.progress * 100)}%`)}
+                  </span>
+                  <IconButton
+                    label={`Take ${f.name} out`}
+                    onClick={() => {
+                      update((d) => ({ ...d, files: d.files.filter((x) => x.key !== f.key), sending: false }))
+                      field.current?.focus()
+                    }}
+                    size="xs"
+                    type="button"
+                  >
+                    <X size={16} />
+                  </IconButton>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {broken ? (
+            <p className="tc-composer__why" role="status">
+              {draft.files.length > 1 || text.trim()
+                ? 'Take out what is marked, and the rest can go.'
+                : 'This cannot go.'}
+            </p>
+          ) : null}
+          {formatting ? <FormatRow on={marks} onPress={mark} /> : null}
+          <textarea
+            aria-activedescendant={open ? `choice-${key}-${at}` : undefined}
+            aria-autocomplete="list"
+            aria-controls={open ? `choices-${key}` : undefined}
+            aria-label={placeholder}
+            dir="auto"
+            enterKeyHint={touch ? 'enter' : 'send'}
+            onChange={(e) => {
+              const { value, selectionStart: at } = e.target
+              const name = /(?:^|[\s(]):([\p{L}\p{N}_+-]{2,}):$/u.exec(value.slice(0, at))?.[1]
+              const ours = emoji.some((e) => e.name === name)
+              const letter = name && !ours && value.length > text.length ? emojiNamed(name) : undefined
+              if (name && letter) {
+                const from = at - name.length - 2
+                place(`${value.slice(0, from)}${letter}${value.slice(at)}`, from + letter.length)
                 return
               }
-              if (e.key === 'Enter' || e.key === 'Tab') {
-                e.preventDefault()
-                choose(choices[at])
-                return
+              setText(value)
+              setCaret(at)
+              setChosen(0)
+              setHidden(null)
+              if (!editing && e.target.value.trim()) model.typing(conversation.id, thread)
+            }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
+              if (open) {
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  setChosen((at + (e.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length)
+                  return
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault()
+                  choose(choices[at])
+                  return
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setHidden(word && `${word.start}${word.mark}`)
+                  return
+                }
               }
-              if (e.key === 'Escape') {
+              const mod = e.metaKey || e.ctrlKey
+              const { selectionStart: from, selectionEnd: to } = e.currentTarget
+              if (e.key === 'Enter' && !e.shiftKey && !e.altKey && (mod || (!touch && !inCode(text.slice(0, from))))) {
+                e.preventDefault()
+                void send()
+              } else if (e.key === 'Escape' && editing) {
                 e.preventDefault()
                 e.stopPropagation()
-                setHidden(`${start}${typed[0]}`)
-                return
-              }
-            }
-            const mod = e.metaKey || e.ctrlKey
-            const { selectionStart: from, selectionEnd: to } = e.currentTarget
-            if (e.key === 'Enter' && !e.shiftKey && !e.altKey && (mod || (!touch && !inCode(text.slice(0, from))))) {
-              e.preventDefault()
-              void send()
-            } else if (e.key === 'Escape' && editing) {
-              e.preventDefault()
-              e.stopPropagation()
-              edit(null)
-            } else if (e.key === 'ArrowUp' && !e.altKey && !text && !editing) {
-              const own = lastOwn()
-              if (own) {
+                edit(null)
+              } else if (e.key === 'ArrowUp' && !e.altKey && !text && !editing) {
+                const own = lastOwn()
+                if (own) {
+                  e.preventDefault()
+                  edit(own)
+                }
+              } else if (e.key === 'Enter' && !mod && !e.altKey) {
+                const next = newLine({ text, from, to })
+                if (!next) return
                 e.preventDefault()
-                edit(own)
+                write(next)
+              } else if (mod && !e.altKey) {
+                const which = markOfKey(e)
+                if (!which) return
+                e.preventDefault()
+                e.stopPropagation()
+                mark(which)
               }
-            } else if (mod && !e.shiftKey && !e.altKey && Object.hasOwn(WRAPS, e.key.toLowerCase())) {
+            }}
+            onPaste={(e) => {
+              const files = [...e.clipboardData.files]
+              // An office document puts a picture of its text beside the text.
+              if (files.length === 0 || editing || e.clipboardData.getData('text/plain')) return
               e.preventDefault()
-              e.stopPropagation()
-              const mark = WRAPS[e.key.toLowerCase()]
-              const next = `${text.slice(0, from)}${mark}${text.slice(from, to)}${mark}${text.slice(to)}`
-              place(next, from + mark.length, to + mark.length)
-            }
-          }}
-          onPaste={(e) => {
-            const files = [...e.clipboardData.files]
-            // An office document puts a picture of its text beside the text.
-            if (files.length === 0 || editing || e.clipboardData.getData('text/plain')) return
-            e.preventDefault()
-            addFiles(files)
-          }}
-          onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
-          placeholder={placeholder}
-          ref={field}
-          rows={1}
-          value={text}
-        />
-        <div className="tc-composer__bar">
-          {editing ? null : (
-            <>
-              <input
-                hidden
-                multiple
-                onChange={(e) => {
-                  addFiles([...(e.target.files ?? [])])
-                  e.target.value = ''
-                }}
-                ref={picker}
-                type="file"
-              />
-              <IconButton label="Attach files" onClick={() => picker.current?.click()} size="sm" type="button">
-                <Paperclip size={16} />
-              </IconButton>
-            </>
-          )}
-          <EmojiPicker
-            align="start"
-            onPick={(emoji) => place(text.slice(0, caret) + emoji + text.slice(caret), caret + emoji.length)}
-            trigger={
-              <button aria-label="Emoji" className="tc-tool" title="Emoji" type="button">
-                <Smile size={16} />
-              </button>
-            }
+              addFiles(files)
+            }}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart, e.currentTarget.selectionEnd)}
+            placeholder={placeholder}
+            ref={field}
+            rows={1}
+            value={text}
           />
-          <span className="tc-composer__hint">
-            {secret ? (
-              <span title="Only the people in this conversation can read it. The server keeps it encrypted.">
-                <Lock size={16} /> Encrypted
-              </span>
-            ) : null}
-            {draft.sending ? (
-              <span role="status">Goes out when the files are there</span>
-            ) : !touch && !narrow && text.trim() ? (
-              <span>
-                {inCode(text.slice(0, caret)) ? 'Enter for a new line, the button sends' : 'Shift+Enter for a new line'}
-              </span>
-            ) : null}
-          </span>
-          <Button
-            aria-label={editing ? 'Save' : 'Send'}
-            disabled={!ready}
-            size="icon"
-            title={editing ? 'Save' : 'Send'}
-            type="submit"
-            variant={ready ? 'primary' : 'secondary'}
-          >
-            {editing ? <Check size={16} /> : <ArrowUp size={16} />}
-          </Button>
-        </div>
-      </form>
-    </div>
+          <div className="tc-composer__bar">
+            {editing ? null : (
+              <>
+                <input
+                  hidden
+                  multiple
+                  onChange={(e) => {
+                    addFiles([...(e.target.files ?? [])])
+                    e.target.value = ''
+                  }}
+                  ref={picker}
+                  type="file"
+                />
+                <IconButton label="Attach files" onClick={() => picker.current?.click()} size="sm" type="button">
+                  <Paperclip size={16} />
+                </IconButton>
+              </>
+            )}
+            <EmojiPicker
+              align="start"
+              onPick={(emoji) => place(text.slice(0, caret) + emoji + text.slice(caret), caret + emoji.length)}
+              trigger={
+                <button aria-label="Emoji" className="tc-tool" title="Emoji" type="button">
+                  <Smile size={16} />
+                </button>
+              }
+            />
+            <button
+              aria-label="Formatting"
+              aria-pressed={formatting}
+              className="tc-tool"
+              onClick={toggleFormatting}
+              onMouseDown={(e) => e.preventDefault()}
+              title="Formatting"
+              type="button"
+            >
+              <CaseSensitive size={16} />
+            </button>
+            <span className="tc-composer__hint">
+              {secret ? (
+                <span title="Only the people in this conversation can read it. The server keeps it encrypted.">
+                  <Lock size={16} /> Encrypted
+                </span>
+              ) : null}
+              {draft.sending ? (
+                <span role="status">Goes out when the files are there</span>
+              ) : !touch && !narrow && text.trim() ? (
+                <span>
+                  {inCode(text.slice(0, caret))
+                    ? 'Enter for a new line, the button sends'
+                    : 'Shift+Enter for a new line'}
+                </span>
+              ) : null}
+            </span>
+            {!editing && ready && !mayBeCommand && draft.files.length === 0 ? <SendLater onChoose={sendLater} /> : null}
+            <Button
+              aria-label={editing ? 'Save' : 'Send'}
+              disabled={!ready}
+              size="icon"
+              title={editing ? 'Save' : 'Send'}
+              type="submit"
+              variant={ready ? 'primary' : 'secondary'}
+            >
+              {editing ? <Check size={16} /> : <ArrowUp size={16} />}
+            </Button>
+          </div>
+        </form>
+      </div>
+    </>
   )
 }

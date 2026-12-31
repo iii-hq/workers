@@ -166,7 +166,10 @@ function block(written: Written): Written {
   const fence = fenceAt(text, from)
   if (fence) {
     const { open, close } = fence
-    const inner = text.slice(Math.min(open.to + 1, text.length), close ? Math.max(open.to, close.from - 1) : text.length)
+    const inner = text.slice(
+      Math.min(open.to + 1, text.length),
+      close ? Math.max(open.to, close.from - 1) : text.length,
+    )
     const end = close?.to ?? text.length
     return { text: cut(text, open.from, end, inner), from: open.from, to: open.from + inner.length }
   }
@@ -223,7 +226,8 @@ export function newLine({ text, from, to }: Written): Written | null {
 /** The keys with ⌘ or Ctrl, by where they are on the keyboard: with Shift, a 7 is another letter on each. */
 export function markOfKey(e: { code: string; key: string; shiftKey: boolean }): Mark | null {
   const key = e.key.toLowerCase()
-  if (!e.shiftKey) return key === 'b' ? 'bold' : key === 'i' ? 'italic' : null
+  // Code had this one alone before.
+  if (!e.shiftKey) return key === 'b' ? 'bold' : key === 'i' ? 'italic' : key === 'e' ? 'code' : null
   if (key === 'x') return 'strike'
   if (key === 'c') return 'code'
   return e.code === 'Digit9' ? 'quote' : e.code === 'Digit8' ? 'list' : e.code === 'Digit7' ? 'numbers' : null

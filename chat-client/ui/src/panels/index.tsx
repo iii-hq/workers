@@ -5,6 +5,7 @@ import type { Conversation } from '../api'
 import { Thread } from '../conversation'
 import type { Side } from '../screen'
 import { Details } from './details'
+import { DraftsPanel } from './drafts'
 import { Machines } from './machines'
 import { PersonPanel } from './person'
 import { Team } from './team'
@@ -23,6 +24,7 @@ type Panels = { [Is in Side['is']]: (side: Extract<Side, { is: Is }>, place: Pla
 const PANELS: Panels = {
   thread: ({ id }, { onClose, visible }) => <Thread id={id} key={id} onClose={onClose} visible={visible} />,
   threads: (_, { onClose }) => <Threads onClose={onClose} />,
+  drafts: ({ tab }, { onClose }) => <DraftsPanel onClose={onClose} tab={tab} />,
   details: (_, { conversation, onClose }) =>
     conversation ? <Details conversation={conversation} onClose={onClose} /> : null,
   team: (_, { onClose }) => <Team onClose={onClose} />,

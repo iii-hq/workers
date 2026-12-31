@@ -1,0 +1,133 @@
+/** People, channels, emoji and commands while their names are written: what is offered over the field. */
+
+import type { Command, Conversation, Person, TeamEmoji } from './api'
+import { begin, commandsFor } from './commands'
+import { findEmoji, findTeamEmoji } from './emoji'
+
+export interface Choice {
+  key: string
+  /** Takes the place of the word that was begun. */
+  insert: string
+  label: string
+  hint: string
+  person?: Person
+  team?: TeamEmoji
+  emoji?: string
+  command?: boolean
+}
+
+const MOST = 8
+
+export interface Around {
+  conversation: Conversation
+  people: readonly Person[]
+  conversations: readonly Conversation[]
+  emoji: readonly TeamEmoji[]
+  commands: readonly Command[] | null
+  /** The team's server knows who is active. */
+  presence: boolean
+}
+
+/** The word at the caret, when it is one that can be completed. */
+export function wordAt(text: string, caret: number): { start: number; mark: string; query: string } | null {
+  const before = text.slice(0, caret)
+  if (/^\/[a-z-]*$/i.test(before) && caret === text.length) return { start: 0, mark: '/', query: before.slice(1) }
+  const found = /(?:^|[\s(])([@#:])([\p{L}\p{N}_.+-]*)$/u.exec(before)
+  return found && { start: caret - found[1].length - found[2].length, mark: found[1], query: found[2].toLowerCase() }
+}
+
+/** Without accents: `joao` finds João. */
+const bare = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+
+/** Who else is in a conversation and gets a notice of `@channel`, or of `@here`. */
+export function told(conversation: Conversation, people: readonly Person[], here: boolean): number {
+  const inside = new Set(conversation.people.map((p) => p.name))
+  return people.filter((p) => inside.has(p.name) && !p.me && p.active && (!here || p.active_now)).length
+}
+
+const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`
+
+function persons({ conversation, people: all, presence }: Around, query: string): Choice[] {
+  const inside = new Set(conversation.people.map((p) => p.name))
+  const wanted = bare(query)
+  const found = all
+    .filter((p) => p.active && !p.me && (conversation.kind !== 'direct' || inside.has(p.name)))
+    .filter((p) =>
+      [p.name, ...p.display_name.split(/\s+/), p.display_name].some((word) => bare(word).startsWith(wanted)),
+    )
+    .sort((a, b) => Number(inside.has(b.name)) - Number(inside.has(a.name)))
+    .map((p) => ({
+      key: p.name,
+      insert: `@${p.name} `,
+      label: p.display_name,
+      hint: inside.has(p.name) ? `@${p.name}` : `@${p.name}, not in this channel`,
+      person: p,
+    }))
+  if (conversation.people.length <= 2) return found.slice(0, MOST)
+  const groups: Choice[] = []
+  if (['channel', 'everyone', 'all'].some((word) => word.startsWith(query))) {
+    const hint = `Everyone here, ${people(told(conversation, all, false))}`
+    groups.push({ key: '*', insert: '@channel ', label: '@channel', hint })
+  }
+  if (presence && 'here'.startsWith(query)) {
+    const hint = `Who is active now, ${people(told(conversation, all, true))}`
+    groups.push({ key: 'here', insert: '@here ', label: '@here', hint })
+  }
+  return [...found.slice(0, MOST - groups.length), ...groups]
+}
+
+export function choicesFor(around: Around, text: string, caret: number): Choice[] {
+  const word = wordAt(text, caret)
+  if (!word) return []
+  const { mark, query } = word
+  if (mark === '/') {
+    return commandsFor(text, around.commands ?? []).map((c) => ({
+      key: c.name,
+      insert: begin(c),
+      label: c.shown,
+      hint: c.about,
+      command: true,
+    }))
+  }
+  if (mark === '@') return persons(around, query)
+  if (mark === '#') {
+    return around.conversations
+      .filter((c) => c.kind !== 'direct' && !c.archived && bare(c.title).startsWith(bare(query)))
+      .slice(0, MOST)
+      .map((c) => ({ key: c.id, insert: `#${c.title} `, label: `#${c.title}`, hint: c.topic }))
+  }
+  // Every `:` in a sentence would open it.
+  if (query.length < 2) return []
+  const team = findTeamEmoji(around.emoji, query).map((e) => ({
+    key: `:${e.name}:`,
+    insert: `:${e.name}: `,
+    label: `:${e.name}:`,
+    hint: 'Team',
+    team: e,
+  }))
+  const others = findEmoji(query).map(({ emoji, words }) => {
+    const [name, ...rest] = words.split(' ')
+    return { key: emoji, insert: `${emoji} `, label: `:${name}:`, hint: rest.slice(0, 3).join(', '), emoji }
+  })
+  return [...team, ...others].slice(0, MOST)
+}
+
+/** From so many on, the person is asked before they are all told. */
+export const MANY = 10
+
+const EVERYONE = /(?<![\p{L}\p{N}])@(channel|everyone|all|here)(?![\p{L}\p{N}_-])/giu
+
+/** Whom a text tells with one word, when it does: everyone who is there, or who is active now. */
+export function tells(
+  text: string,
+  conversation: Conversation,
+  all: readonly Person[],
+  presence: boolean,
+): { word: string; here: boolean; count: number } | null {
+  const words = [...text.matchAll(EVERYONE)].map((found) => found[1].toLowerCase())
+  if (words.length === 0) return null
+  const word = words.find((w) => w !== 'here') ?? 'here'
+  // A server that does not know who is active tells everyone.
+  const here = word === 'here' && presence
+  return { word: `@${word}`, here, count: told(conversation, all, here) }
+}

@@ -7,6 +7,7 @@ import type { ChatModel } from './model'
 export type Side =
   | { is: 'thread'; id: string }
   | { is: 'threads' }
+  | { is: 'drafts'; tab?: 'drafts' | 'scheduled' | 'sent' }
   | { is: 'details' }
   | { is: 'team' }
   | { is: 'machines' }
