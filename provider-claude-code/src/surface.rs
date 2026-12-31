@@ -8,6 +8,7 @@
 //! handler's request/response types) so a catalog snapshot pins exactly what
 //! registration emits.
 
+use crate::install::{InstallRequest, InstallStatus};
 use llm_router::types::router::{
     ProviderAbortRequest, ProviderAbortResponse, ProviderReadyAck, ProviderStreamInput,
     ProviderStreamOutput, RefreshModelsRequest, RefreshModelsResponse, RouterReadyEvent,
@@ -36,6 +37,26 @@ pub const COUNT_TOKENS_ID: &str = "provider::claude-code::count_tokens";
 pub const COUNT_TOKENS_DESC: &str = "Count prompt tokens for {model, system_prompt?, tools?, thinking_level?, messages} via \
      the upstream count_tokens metering endpoint with the Claude Code subscription OAuth \
      token; never runs the model and costs nothing.";
+
+pub const INSTALL_ID: &str = "provider::claude-code::install";
+pub const INSTALL_DESC: &str = "Install the Claude Code CLI on this computer, in the background, and answer at once: \
+     Anthropic's own installer (https://claude.ai/install.sh), which puts it at \
+     ~/.local/bin/claude with no sudo and no Node.js. A claude that is already there is the \
+     answer, and nothing is downloaded. Starting during a run joins it. Observe \
+     provider::claude-code::install::on-changed to follow it to its end.";
+
+pub const INSTALL_STATUS_ID: &str = "provider::claude-code::install::status";
+pub const INSTALL_STATUS_DESC: &str = "Where provider::claude-code::install is: idle (nothing ran since the worker started), \
+     running with when it began, succeeded with the path and version, or failed with one \
+     sentence and the installer's last lines. For one read: to follow an install, observe \
+     provider::claude-code::install::on-changed.";
+
+pub const INSTALL_ON_CHANGED_ID: &str = "provider::claude-code::install::on-changed";
+pub const INSTALL_ON_CHANGED_DESC: &str = "The status of provider::claude-code::install, each time it changes: running when an \
+     install starts, then succeeded or failed when it ends (a run that ends at once may give only \
+     its end). Observe it to follow an install: a new observer is also sent the current status. \
+     Calls arrive in no sure order, so confirm an end with provider::claude-code::install::status. \
+     Only this worker calls it. Takes no args.";
 
 /// One function's complete agent-facing wire surface: id, registration
 /// description, and the schemars-derived request/response schemas.
@@ -66,7 +87,8 @@ where
 }
 
 /// The full wire-surface catalog, in registration order. Golden-tested in
-/// `tests/schemas.rs`; keep in lockstep with `register::register_provider`.
+/// `tests/schemas.rs`; keep in lockstep with `register::register_provider`,
+/// then `register::register_install`.
 pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<ProviderStreamInput, ProviderStreamOutput>(STREAM_ID, STREAM_DESC),
@@ -81,5 +103,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
             AUTH_STATUS_ID,
             AUTH_STATUS_DESC,
         ),
+        spec::<InstallRequest, InstallStatus>(INSTALL_ID, INSTALL_DESC),
+        spec::<InstallRequest, InstallStatus>(INSTALL_STATUS_ID, INSTALL_STATUS_DESC),
+        spec::<InstallStatus, InstallStatus>(INSTALL_ON_CHANGED_ID, INSTALL_ON_CHANGED_DESC),
     ]
 }
