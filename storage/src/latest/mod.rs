@@ -355,9 +355,9 @@ impl Latest {
         let mut visit = |objects| self.found(bucket, id, objects);
         // A provider's client that panics must not leave the bucket "being
         // read" for good.
-        let scan = std::panic::AssertUnwindSafe(backend.scan(&mut visit)).catch_unwind();
+        let scan = std::panic::AssertUnwindSafe(backend.scan(None, &mut visit)).catch_unwind();
         let outcome = match tokio::time::timeout(LONGEST_READING, scan).await {
-            Ok(Ok(Ok(()))) => Ok(true),
+            Ok(Ok(Ok(_))) => Ok(true),
             Ok(Ok(Err(error))) => Err(error),
             Ok(Err(_)) => Err(BackendError::Provider {
                 inner_code: None,

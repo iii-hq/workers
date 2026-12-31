@@ -73,13 +73,16 @@ pub trait Backend: Send + Sync {
     async fn list(&self, req: ListReq) -> Result<ListResp, BackendError>;
 
     /// Show `visit` every object of the bucket once, in any order and a batch
-    /// at a time, until it answers `Break`. By default the pages of
-    /// [`Backend::list`], each with [`SCAN_PAGE_TIMEOUT`] to come.
+    /// at a time, until it answers `Break`: then, where to go on from, which may
+    /// turn out to be the end. `from`: where an earlier scan stopped. By
+    /// default the pages of [`Backend::list`], each with
+    /// [`SCAN_PAGE_TIMEOUT`] to come.
     async fn scan(
         &self,
+        from: Option<String>,
         visit: &mut (dyn FnMut(Vec<ObjectSummary>) -> ControlFlow<()> + Send),
-    ) -> Result<(), BackendError> {
-        let mut cursor = None;
+    ) -> Result<Option<String>, BackendError> {
+        let mut cursor = from;
         loop {
             let page = self.list(ListReq {
                 prefix: String::new(),
@@ -97,11 +100,11 @@ pub trait Backend: Send + Sync {
                     ),
                 })??;
             if visit(page.objects).is_break() {
-                return Ok(());
+                return Ok(page.next_cursor);
             }
             match page.next_cursor {
                 Some(next) => cursor = Some(next),
-                None => return Ok(()),
+                None => return Ok(None),
             }
         }
     }
@@ -494,7 +497,7 @@ pub enum SourceKept {
     Failed(BackendError),
 }
 
-/// The most objects `Backend::scan` shows at a time.
+/// About how many objects `Backend::scan` shows at a time.
 pub const SCAN_BATCH: usize = 1_000;
 
 /// How long one page of the listing may take in `Backend::scan`.

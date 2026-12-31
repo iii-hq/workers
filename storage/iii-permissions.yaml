@@ -25,6 +25,7 @@ rules:
   - storage::listBuckets
   - storage::listObjects
   - storage::latestObjects
+  - storage::findObjects
   - storage::multipartCapabilities
   - storage::headObject
   - storage::getObject
