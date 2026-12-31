@@ -81,8 +81,7 @@ impl Asks {
 
 /// The table's word on the agent that `entry` runs: the row it was made from,
 /// or the one whose command it names. One installed from the public list that
-/// isn't told by its program counts as unchecked: started through `node`, say,
-/// it gets nothing of what makes the same agent ask elsewhere. `None` for a
+/// isn't known by its program's name counts as unchecked. `None` for a
 /// program the table doesn't know, which the person set up themselves, and for
 /// an agent of iii's own, which runs only where everything is allowed.
 pub(crate) fn asks(table: &[Builtin], entry: &AgentEntry) -> Option<Asks> {
