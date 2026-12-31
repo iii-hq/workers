@@ -432,7 +432,9 @@ export const CASES: TestCase[] = [
   {
     name: 'observer-registration-hook-denies',
     async run({ down, expectError }) {
-      const handle = down.observe({ function_id: 'api::echo', args: { deny: true } }, 'api::sink')
+      // A target of the session's own: any other is refused with FORBIDDEN too.
+      down.registerFunction('on-denied', async () => null)
+      const handle = down.observe({ function_id: 'api::echo', args: { deny: true } }, 'on-denied')
       await expectError(() => handle.ready(), 'FORBIDDEN')
     },
   },
