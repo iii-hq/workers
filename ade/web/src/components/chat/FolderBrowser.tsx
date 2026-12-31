@@ -11,7 +11,7 @@ import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
-import { KeyCombo } from '@/components/ui/KeyCombo'
+import { KeyHint } from '@/components/ui/KeyHint'
 import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { Pressable } from '@/components/ui/Pressable'
 import { tildePath } from '@/lib/backend/projects'
@@ -85,10 +85,6 @@ async function listDirs(dir: string): Promise<DirEntry[]> {
     .map(({ name, path }) => ({ name, path }))
     .sort((a, b) => a.name.localeCompare(b.name))
 }
-
-/** The footer's key caps: hairline boxes, no fill, so they read as labels. */
-const CAP =
-  'h-5 min-w-5 rounded-sm border border-border bg-transparent px-1 font-inter text-meta font-medium text-muted-foreground shadow-none'
 
 export function FolderBrowser({
   wide,
@@ -588,17 +584,17 @@ export function FolderBrowser({
           <span className="flex min-w-0 items-center gap-3 text-xs text-muted-foreground">
             <span className="flex items-center gap-1.5">
               <span className="flex items-center gap-0.5">
-                <KeyCombo binding="ArrowUp" capClassName={CAP} />
-                <KeyCombo binding="ArrowDown" capClassName={CAP} />
+                <KeyHint binding="ArrowUp" />
+                <KeyHint binding="ArrowDown" />
               </span>
               Move
             </span>
             <span className="flex items-center gap-1.5">
-              <KeyCombo binding="Enter" capClassName={CAP} />
+              <KeyHint binding="Enter" />
               Open
             </span>
             <span className="flex items-center gap-1.5">
-              <KeyCombo binding="ArrowLeft" capClassName={CAP} />
+              <KeyHint binding="ArrowLeft" />
               Up
             </span>
           </span>
@@ -625,11 +621,7 @@ export function FolderBrowser({
               {target ? `Use ${basename(target)}` : 'Use folder'}
             </span>
             {keyboard && target ? (
-              <KeyCombo
-                binding="Mod+Enter"
-                className="gap-0.5"
-                capClassName="h-5 min-w-5 rounded-sm bg-primary-foreground/15 px-1 font-inter text-meta font-medium text-primary-foreground shadow-none"
-              />
+              <KeyHint binding="Mod+Enter" tone="on-primary" />
             ) : null}
           </Button>
         </span>
