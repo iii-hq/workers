@@ -226,7 +226,7 @@ describe('listSessions', () => {
     expect(metas[0].session_id).toBe('new-200')
   })
 
-  it('skips nothing new when the list is read again during Load more', async () => {
+  it('drops its page when the list is read again during Load more, and skips nothing', async () => {
     const call = store(chats(900))
     await listSessions()
     const release = holdBack(call, (req) => 'cursor' in req)
@@ -235,7 +235,7 @@ describe('listSessions', () => {
     store([...newer, ...chats(900)])
     await listSessions()
     release()
-    await older
+    expect(await older).toEqual([])
     expect((await loadMoreSessions())[0].session_id).toBe('new-200')
   })
 
