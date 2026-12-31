@@ -117,6 +117,28 @@ describe('a ticket', () => {
     expect(h.prop('places', 'at')).toBe(2)
   })
 
+  it('pressed twice quickly goes to the column that was pressed, though the others moved', async () => {
+    const { h, asked } = await chat(ticket(23, 'in_review'))
+    await h.mountMessage('ticket', [call('create', ticket(23, 'in_review'))])
+    // The board's own columns came after the usual ones, in another order.
+    await h.tick(700)
+    expect(h.prop('places', 'titles')).toEqual(['To do', 'In progress', 'In review', 'Done'])
+    const moves = () => asked.filter(([fn]) => fn === 'kanban::ticket::move').map(([, a]) => (a as { status: string }).status)
+    await h.select('places', 1)
+    await h.settle()
+    await h.tick(150)
+    // Three columns share the width now: the pointer that was on the second of four is on the first.
+    expect(h.prop('places', 'titles')).toEqual(['To do', 'In progress', 'Done'])
+    await h.select('places', 0).catch(() => {})
+    await h.settle()
+    expect(moves()).toEqual(['in_progress'])
+    expect(h.prop('places', 'at')).toBe(1)
+    await h.tick(700)
+    await h.select('places', 0)
+    await h.settle()
+    expect(moves()).toEqual(['in_progress', 'todo'])
+  })
+
   it('has a box for each thing that has to be true, which the person ticks', async () => {
     const made = ticket(23, 'todo', { criteria: CRITERIA })
     const { h, asked } = await chat(made)

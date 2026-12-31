@@ -87,10 +87,29 @@ describe('one schedule', () => {
     expect(called(host, 'cron::schedules::pause')).toEqual([{ id: 'stock' }])
     expect([read(host, 'stands'), host.prop('flip', 'text')]).toEqual([['Paused'], 'Resume'])
     expect(host.findAll('runs')).toEqual([])
+    await host.tick(700)
     await host.press('flip')
     await host.settle()
     expect(called(host, 'cron::schedules::resume')).toEqual([{ id: 'stock' }])
     expect(states()).toHaveLength(12)
+  })
+
+  it('pressed twice quickly is paused, not paused and resumed', async () => {
+    await chat(world(), [call(STOCK.row)])
+    await host.press('flip')
+    // The answer is there before the second click.
+    await host.tick(150)
+    expect([host.prop('flip', 'text'), host.prop('flip', 'loading')]).toEqual(['Resume', true])
+    await host.press('flip').catch(() => {})
+    await host.settle()
+    expect(called(host, 'cron::schedules::resume')).toEqual([])
+    expect(read(host, 'stands')).toEqual(['Paused'])
+    // Then it is a button again.
+    await host.tick(700)
+    expect([host.prop('flip', 'text'), host.prop('flip', 'loading')]).toEqual(['Resume', false])
+    await host.press('flip')
+    await host.settle()
+    expect(called(host, 'cron::schedules::resume')).toEqual([{ id: 'stock' }])
   })
 
   it('that could not be paused says why, and stays', async () => {
