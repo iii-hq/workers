@@ -31,8 +31,8 @@ is the only way back to your private messages.
 Only computers of the iii cloud teams you accepted to be in are asked. Each says
 itself whether you are on its chat, and one that says so opens without a question.
 
-To bring others, press **+** and **Invite people** in the iii app, which hands
-over how to come in, or copy the **team link** under **Team** in the ADE. It is
+To bring others, press the pencil and **Invite people** in the iii app, which
+hands over how to come in, or copy the **team link** under **Team** in the ADE. It is
 one for everybody, with the team's address and no secret, on a team that takes
 accounts (see
 [`identity`](https://github.com/iii-hq/workers/tree/main/identity)). It opens the
@@ -134,10 +134,12 @@ You arrange the list for yourself, on all your machines:
   moving it takes the star off. Take a section away and its conversations are
   back under Channels. An empty one is not shown, though it is still there to
   move to; to delete it, put something in it first. There can be 50.
-- **List options**, beside Search, show what is unread only, and sort by name.
-  That and what you fold stay in this browser, or on this device in the iii app.
+- **List options**, beside Search, show what is unread only, and sort by name. In
+  the iii app they are behind the chat's own tile, before its title. That and what
+  you fold stay in this browser, or on this device in the iii app.
 - Right-click a conversation, or hold it in the iii app, for its menu. It is also
-  behind **…** over the conversation.
+  behind **…** over the conversation, and on a computer in the iii app behind its
+  title.
 
 **Browse channels** finds the channels you are not in, with or without the
 accents. Archived ones stand at its end. A private channel is there only for who
@@ -291,8 +293,8 @@ with yourself, so the server sees that and when it changed, not what it is.
 
 ### Who is there, and what you are told of
 
-Press your own name, under the list in the ADE or your picture in the iii app,
-to set a status, to pause notices, to look away, and for your preferences. Press
+Press your own name, under the list in the ADE, or the tile before "Team chat" in
+the iii app, to set a status, to pause notices, to look away, and for your preferences. Press
 somebody's name for theirs: what they do on the team, what time it is where they
 are, their status, and the channels you are both in.
 
