@@ -97,6 +97,9 @@ describe('how it is drawn', () => {
     expect(texts(h)).toContain('Mug 7')
     expect(texts(h)).not.toContain('Mug 8')
     expect(h.prop('rest', 'text')).toBe('And 12 more rows, 1 more column')
+    // A share of the row each, whatever is in it: so the columns stand under their names.
+    const cells = h.findAll({ type: 'Text' }).slice(0, 4 + 8 * 4)
+    expect(new Set(cells.map((n) => h.prop(n.id, 'weight')))).toEqual(new Set([1]))
     h.dispose()
     const narrow = await chat([call(rows, { truncated: true })], 300)
     expect(texts(narrow).slice(0, 4)).toEqual(['Order id', 'Item', '0', 'Mug 0'])

@@ -173,7 +173,7 @@ export interface DividerProps extends CommonProps {
   zone?: Prop<string>
 }
 
-/** Band (7). Catalogue 10: a Column filled with the worker's own colour, the one of its tile, on a dark and on a light look alike: the strip under a picture, or the whole of a message. What is in it is drawn in the ink of that colour (message.band), so words, icons and buttons are read on it without a colour of their own. A Band in a Band is a shade deeper. It adds no padding and no corners of its own. */
+/** Band (7). Catalogue 10: a Column filled with the worker's own colour, the bright one it has on a dark ground, in a light app too: the strip under a picture, or the whole of a message. What is in it is drawn in the ink of that colour (message.band), so words, icons and buttons are read on it without a colour of their own. A Band in a Band is a shade deeper. It adds no padding and no corners of its own. */
 export interface BandProps extends CommonProps {
   gap?: Prop<number>
   /** As Column.align. */
@@ -1098,6 +1098,8 @@ export interface MessageProps extends CommonProps {
   text?: Prop<string>
   /** [index, …]: the calls of params.calls that the message says nothing of, which keep their rows (message.rows). null: none. */
   left?: Prop<JsonValue>
+  /** How many of params.calls all of this is of: a host that gave it more keeps the rows of those until they are counted here (message.rows). null: every one it was given. */
+  calls?: Prop<number>
   body?: JSX.Element
   /** Slot 0 (`body`). */
   children?: JSX.Element

@@ -77,7 +77,7 @@ function Value(props: { cell: Cell; veiled: boolean; personal: boolean; lines?: 
   const veiled = () => props.cell === 0 || (props.veiled && props.cell !== null)
   return (
     <Text
-      width={-1}
+      weight={1}
       maxLines={props.lines ?? 1}
       align={props.end ? 'end' : 'start'}
       tone={veiled() || props.cell === null ? 'faint' : 'default'}
@@ -151,7 +151,7 @@ function One(props: { answer: Answer; wide: boolean; children?: JSX.Element }) {
                         <Divider />
                         <Row gap={14} padding={[8, 0]}>
                           <For each={seen()}>
-                            {(i) => <Column weight={1}>{cell(row, i, { end: a().columns[i].number })}</Column>}
+                            {(i) => cell(row, i, { end: a().columns[i].number })}
                           </For>
                         </Row>
                       </Column>
@@ -167,7 +167,7 @@ function One(props: { answer: Answer; wide: boolean; children?: JSX.Element }) {
                       <Text width={props.wide ? 150 : 104} tone="muted" maxLines={1}>
                         {a().columns[i].title}
                       </Text>
-                      <Column weight={1}>{cell(a().rows[0], i, { lines: 2 })}</Column>
+                      {cell(a().rows[0], i, { lines: 2 })}
                     </Row>
                   )}
                 </For>
