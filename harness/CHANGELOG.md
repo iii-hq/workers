@@ -133,6 +133,10 @@
   the agent calls it itself: it starts the worker it writes. Where the conversation may not call
   `compose::add`, the pipe or the batch is refused, and the refusal says to write `start: false`
   in the step, which has it write the files only.
+- **An observer whose pipe, batch or command calls what the person would be asked about is refused
+  when the agent makes it**, as a validator is: it could never run. One that is there already
+  doesn't call it either after the conversation's policy allows it: like its target, what it
+  calls goes by the policy it was set up with.
 - **What a policy denies by name is denied to a plain `iii call` too.** A command of
   `shell::exec` or `shell::exec_bg` that is one `iii call` of a function that `deny` names is
   refused, and the refusal says which. An allow list alone changes nothing there. The rule reads

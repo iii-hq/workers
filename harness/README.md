@@ -1773,8 +1773,9 @@ nor a new conversation has it. `deny` is read again when the answer comes. What 
 ever call (`harness::ask::answer`, these functions, `approval::*`, another harness's controls) is refused with
 no card, whatever the lists say. Where nobody can
 be asked (`harness::function::call`, an observer that calls a function, its conditions),
-what would ask is refused; an observer set up earlier calls only what runs by itself in the
-policy the conversation has when it fires. If its turn can't be read then, an observer set up
+what would ask is refused, an observer when the agent makes it. One set up earlier calls only
+what runs by itself both in the policy it was set up with and in the one the conversation has
+when it fires, a step of its pipe too. If its turn can't be read then, an observer set up
 under such a policy calls nothing, and any other goes on as it always has. The harness's own tools about the turn
 (`harness::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
 answered inside it and ask nothing: `deny` takes them away.

@@ -808,9 +808,15 @@ async fn call_target(
     if let Some(reason) = crate::limits::persons_only(target, &payload) {
         return (payload, Err(reason));
     }
-    // What it queues, and its steps, are held to that policy too.
+    // What it queues, and its steps, are held to that policy too, and like the
+    // target itself to what it runs with nobody asked.
     let set_up_with = CompiledPolicy::from(binding.capability.as_ref());
     if let Some(reason) = crate::limits::inner_calls_refused(&set_up_with, target, &payload) {
+        return (payload, Err(reason));
+    }
+    if let Err(reason) = crate::limits::runs_unattended(&set_up_with, target, &payload) {
+        let why = reason.trim_end_matches('.');
+        let reason = format!("{why}, under the policy this binding was created with");
         return (payload, Err(reason));
     }
     let cfg = deps.cfg().await;
@@ -1388,6 +1394,8 @@ mod tests {
         let all = json!({ "allow": ["*"] });
         let refunds_not = json!({ "allow": ["*"], "deny": ["shop::refund"] });
         let refund = "shop::refund";
+        let asked = json!({ "allow": [PIPE, SHELL], "ask": ["*"] });
+        let runs_it = json!({ "allow": [PIPE, SHELL, refund], "ask": ["*"] });
         let adds_not = json!({ "allow": ["*"], "deny": ["compose::*"] });
         let scaffold = crate::clients::engine::SCAFFOLD_WORKER;
         for (target, step, set_up_with, now, runs) in [
@@ -1401,6 +1409,11 @@ mod tests {
             (SHELL, refund, &all, &all, true),
             (SHELL, refund, &refunds_not, &all, false),
             (SHELL, refund, &all, &refunds_not, false),
+            // Asked about when it was set up, whatever runs by now.
+            (PIPE, refund, &asked, &all, false),
+            (SHELL, refund, &asked, &all, false),
+            (PIPE, refund, &runs_it, &all, true),
+            (SHELL, refund, &runs_it, &all, true),
         ] {
             let mut record = main_record();
             record.options.functions = serde_json::from_value(now.clone()).unwrap();

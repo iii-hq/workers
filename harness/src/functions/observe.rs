@@ -1667,6 +1667,9 @@ async fn resolve_target(
             )
             .await
             .map_err(HarnessError::InvalidRequest)?;
+            // Said now, not by an observer that is there and never calls.
+            crate::limits::runs_unattended(policy, &target.function_id, &arguments)
+                .map_err(|reason| told(&reason, OBSERVER_ADVICE))?;
             let limited = policy.asks();
             approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
@@ -1902,10 +1905,8 @@ async fn observe_post_turn(
     crate::limits::inner_calls(deps, session_id, Some(policy), &validator, None, &template)
         .await
         .map_err(HarnessError::InvalidRequest)?;
-    crate::limits::still_runs(functions, &validator, &template).map_err(|e| {
-        let why = e.trim_end_matches('.');
-        HarnessError::InvalidRequest(format!("{why}. {VALIDATOR_ADVICE}"))
-    })?;
+    crate::limits::still_runs(functions, &validator, &template)
+        .map_err(|reason| told(&reason, VALIDATOR_ADVICE))?;
     let limited = policy.asks();
     approval_allows(
         deps,
@@ -2099,6 +2100,12 @@ pub(crate) async fn approval_allows_unattended(
         OBSERVER_ADVICE,
     )
     .await
+}
+
+/// Why what the agent asks for is not made, and what it can do instead.
+fn told(reason: &str, advice: &str) -> HarnessError {
+    let why = reason.trim_end_matches('.');
+    HarnessError::InvalidRequest(format!("{why}. {advice}"))
 }
 
 /// What the agent reads when the gate withholds what an observer would call.
@@ -3910,6 +3917,46 @@ pub(crate) mod tests {
                 _ => String::new(),
             };
             assert_eq!(reason.contains("only a person"), refused, "{id}: {reason}");
+        }
+    }
+
+    /// What is only asked about never runs from an observer, so the agent reads that when
+    /// it makes one, and not never.
+    #[tokio::test]
+    async fn a_target_that_would_be_asked_about_is_refused_when_it_is_made() {
+        let deps = disconnected_deps();
+        let policy =
+            |lists: Value| CompiledPolicy::from(Some(&serde_json::from_value(lists).unwrap()));
+        let pipe = json!({ "through": [{ "function": "shop::refund", "payload": {} }] });
+        let shell = json!({ "command": "iii call shop::refund" });
+        for (target, payload) in [("fp::pipe", &pipe), ("shell::exec", &shell)] {
+            for (lists, refused) in [
+                (json!({ "allow": [target], "ask": ["*"] }), true),
+                (
+                    json!({ "allow": [target, "shop::refund"], "ask": ["*"] }),
+                    false,
+                ),
+                (json!({ "allow": ["*"] }), false),
+            ] {
+                let r = req(json!({
+                    "function_id": STATE_ON_CHANGED_FN,
+                    "target": { "function_id": target, "payload": payload }
+                }));
+                let policy = policy(lists.clone());
+                // What is not refused waits for the approval-gate's answer.
+                let result = tokio::time::timeout(
+                    std::time::Duration::from_millis(100),
+                    resolve_target(&deps, &r, "owner", &policy),
+                )
+                .await;
+                let reason = match result {
+                    Ok(Err(HarnessError::InvalidRequest(reason))) => reason,
+                    _ => String::new(),
+                };
+                let said = reason.contains("`shop::refund` does not run by itself")
+                    && reason.contains("Call it yourself on a turn");
+                assert_eq!(said, refused, "{target} {lists}: {reason}");
+            }
         }
     }
 

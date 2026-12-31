@@ -478,13 +478,31 @@ pub fn still_runs(
     let Some(limits) = now.filter(|policy| policy.asks()) else {
         return Ok(());
     };
+    unattended(&CompiledPolicy::from(Some(limits)), function_id, payload)
+}
+
+/// Whether `policy` runs `function_id`, and what it calls, with nobody asked:
+/// what it only asks about never runs where nobody can be. A policy without
+/// `ask` lists says so of each call itself ([`inner_calls`]).
+pub(crate) fn runs_unattended(
+    policy: &CompiledPolicy,
+    function_id: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    match policy.asks() {
+        true => unattended(policy, function_id, payload),
+        false => Ok(()),
+    }
+}
+
+fn unattended(policy: &CompiledPolicy, function_id: &str, payload: &Value) -> Result<(), String> {
     let namespace = crate::clients::engine::resolve_namespace(function_id, None);
     let call = Called {
         function_id,
         namespace: &namespace,
         payload,
     };
-    match judged(&CompiledPolicy::from(Some(limits)), call, &[], true) {
+    match judged(policy, call, &[], true) {
         Judged::Runs => Ok(()),
         Judged::Refused(reason) => Err(reason),
         Judged::Asks(asks) => {
