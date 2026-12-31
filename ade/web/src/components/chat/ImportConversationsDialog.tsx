@@ -70,6 +70,7 @@ import {
   importConversation,
   listAgentSessions,
   listedHarnesses,
+  openElsewhereNote,
   type PreviewMessage,
   previewAgentSession,
   previewConversation,
@@ -90,6 +91,7 @@ import {
 import { expandHome } from '@/lib/project-index'
 import { formatElapsed } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
+import { withoutSecrets } from '@/lib/without-secrets'
 
 /*
  * Import conversations: one calm column of choices and a quiet preview
@@ -313,10 +315,9 @@ export function callSummary(
   if (mcp) {
     return { kind: 'mcp', verb: mcp[2], detail: mcp[1] }
   }
-  const detail = Object.values(args).find(
-    (value): value is string => typeof value === 'string' && !!value.trim(),
-  )
-  return { kind: 'other', verb: functionId, detail: detail?.trim() ?? '' }
+  const name = Object.keys(args).find((key) => firstString(args, [key])) ?? ''
+  const detail = withoutSecrets(firstString(args, [name]), name)
+  return { kind: 'other', verb: functionId, detail }
 }
 
 const CALL_ICON: Record<CallKind, LucideIcon> = {
@@ -389,7 +390,7 @@ export function previewRows(messages: PreviewMessage[]): PreviewRow[] {
         functionId: call.function_id,
         call: summary.kind,
         verb: summary.verb,
-        detail: summary.detail,
+        detail: withoutSecrets(summary.detail),
         failed: results.get(call.id)?.is_error === true,
       })
     }
@@ -1149,6 +1150,8 @@ export function ImportFooter({
   /** The agent the source's sessions can continue in; null when they cannot. */
   continueIn: {
     name: string
+    /** What to do about a session still open elsewhere. */
+    openElsewhere: string
     checked: boolean
     onChange: (checked: boolean) => void
   } | null
@@ -1243,7 +1246,7 @@ export function ImportFooter({
           {listedIn
             ? `Each chat opens with the session's earlier messages when ${listedIn} can replay them, and ${listedIn} picks the session up with everything it remembers. Close the session where it is open first.`
             : continueIn?.checked
-              ? `${continueIn.name} picks each session up with everything it remembers. Close the session where it is open first.`
+              ? `${continueIn.name} picks each session up with everything it remembers. ${continueIn.openElsewhere}`
               : LEFT_BEHIND}
         </p>
       </div>
@@ -2202,6 +2205,7 @@ export function ImportConversationsDialog({
               !listedAgent && agent
                 ? {
                     name: agent.name,
+                    openElsewhere: openElsewhereNote(agent.id),
                     checked: continueInAgent,
                     onChange: setContinueInAgent,
                   }

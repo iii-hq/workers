@@ -1,0 +1,51 @@
+/* reactions and replies */
+
+[data-iii-ui="chat-client"] .tc-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0 2px;
+}
+[data-iii-ui="chat-client"] .tc-reaction {
+  gap: 5px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-full);
+  box-shadow: none;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui="chat-client"] .tc-reaction[aria-pressed="true"] {
+  border-color: var(--color-control-edge);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-reaction {
+  height: 32px;
+}
+[data-iii-ui="chat-client"] .tc-replies {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  margin: 2px 0 2px -6px;
+  padding: 2px 8px 2px 6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-replies:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui="chat-client"] .tc-replies strong {
+  color: var(--color-ink);
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui="chat-client"] .tc-replies__people {
+  display: flex;
+  gap: 2px;
+}

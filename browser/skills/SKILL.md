@@ -81,7 +81,8 @@ on navigation; re-snapshot before acting after any page change.
   Add `proxy` (`socks5://host:port` etc.) to send only that private tab's
   traffic through a proxy the operator listed in `allowed_proxies`. From a
   shell, pass `conversation_id=$III_SESSION_ID`: the person who watches then
-  sees whose page it is.
+  sees whose page it is, and that conversation hears once they are done with a
+  page you wait for.
 - `browser::sessions::list` — every tab, live or asleep (`active`), with its
   current URL, whether it is incognito, and who has its page now (`holder`).
 - `browser::sessions::stop` — close a tab for good; idempotent. An attached
@@ -166,7 +167,9 @@ on navigation; re-snapshot before acting after any page change.
   one button (`confirm_label`, by default `Continue`). Without, it waits until a
   page that a person took for themselves is yours again. It returns
   `via: "timeout"` after 25 s and the request stays on their screen: call again
-  with its `handoff_id`, or say in the chat what you wait for and end your turn.
+  with its `handoff_id`, or say in the chat what you wait for and end your turn:
+  your conversation gets a message once they are done, if the call or its tab
+  names it.
   Verify the expected page state after it returns.
 - `browser::handoff::confirm` — say that what was asked for is done (by
   handoff_id, or the oldest request of a session_id), only when the person told
@@ -382,14 +385,16 @@ Observe the worker's event functions when something should react to browser
 activity as it happens instead of polling the read functions. Each returns
 the event it is called with: `browser::on-session-started`,
 `browser::on-session-stopped`, `browser::on-session-updated`,
-`browser::on-navigated`, `browser::on-console-event` (one captured entry per
-call; high volume), `browser::on-network-event`, `browser::on-picked` (a
-human picked an element in the console UI; the event carries a ref that
-`browser::act` accepts directly), `browser::on-handoff-requested` (an agent
+`browser::on-step` (what an agent does in a tab, in words for the person who
+watches), `browser::on-navigated`, `browser::on-console-event` (one captured
+entry per call; high volume), `browser::on-network-event`,
+`browser::on-handoff-requested` (an agent
 asked a human for a step; the console surfaces it beside the live viewport),
 `browser::on-handoff-resolved`, `browser::on-download-changed` and
 `browser::on-recording-changed`. These take no args: narrow to one tab with a
 filter on `input.session_id`, or leave filters out to hear every tab.
+What a person picks in the page (`browser::on-picked`) is not among them: it
+reaches you when they send it, with a ref that `browser::act` accepts directly.
 Two functions are not tied to a tab. `browser::on-crawl-item` is called once
 per crawled page of a `browser::crawl` and once when it ends, with args
 `{ crawl_id? }`: with a `crawl_id` the observer receives that crawl, without

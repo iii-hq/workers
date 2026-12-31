@@ -223,6 +223,8 @@ impl Worker {
             s.due = saved.due;
             s.away = saved.away;
             s.copies = saved.copies;
+            s.moved_to = saved.moved_to;
+            s.outside = saved.outside;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -238,6 +240,7 @@ impl Worker {
             if let Some(end) = self.transcript_end(&id) {
                 self.messages_while_away(&id, end);
                 self.peers_while_away(&id, end);
+                self.moved_while_away(&id, end);
                 for item in self.bg_catch_up(&id, end) {
                     changed.push((id.clone(), item));
                 }
@@ -438,6 +441,8 @@ impl Worker {
                 due: s.due.clone(),
                 away: s.away.clone(),
                 copies: s.copies.clone(),
+                moved_to: s.moved_to.clone(),
+                outside: s.outside,
             });
         }
         SavedState {
@@ -805,10 +810,15 @@ impl Worker {
                     config.engine_url.as_deref(),
                 );
                 let _ = self.settings.set(settings.clone());
+                // A session on this file is of no conversation it could name
+                // either, whatever its daemon's environment says.
+                let own = crate::cli::settings::own_defaults(&config, None);
+                settings["env"][iii_caller_session::ENV] = json!(own.unwrap_or_default());
                 hooks::write_settings(&config.settings_file(), &settings)?;
                 // An agent's sub-agents never skip permission questions
                 // (`delegated.rs`).
                 crate::cli::delegated::restrict(&mut settings);
+                settings["env"][iii_caller_session::ENV] = json!("");
                 hooks::write_settings(&config.delegated_settings_file(), &settings)
             });
         self.refresh_conversation_settings();
@@ -936,8 +946,9 @@ fn register(worker: &Arc<Worker>) {
             RegisterFunction::new_async(move |payload: Value| {
                 let w = w.clone();
                 async move {
+                    let since = now_ms();
                     w.wait_resumed().await;
-                    Ok::<Value, Error>(w.on_answer(payload).await)
+                    Ok::<Value, Error>(w.on_answer_since(payload, since).await)
                 }
             }),
             surface::ANSWER_ID,
@@ -957,6 +968,26 @@ fn register(worker: &Arc<Worker>) {
                 async move { Ok::<Value, Error>(w.on_steer(payload).await) }
             }),
             surface::STEER_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
+        surface::ADOPT_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::AdoptRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not an adopt request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.adopt(request)
+                        .await
+                        .map_err(|e| Error::Handler(format!("{e:#}")))
+                }
+            }),
+            surface::ADOPT_ID,
         )
         .metadata(internal()),
     );

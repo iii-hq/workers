@@ -120,6 +120,119 @@ fn a_call_written_in_any_other_way_is_not_read_as_one() {
     }
 }
 
+// No test says where this harness's engine is, so it is where the SDK looks for one.
+#[test]
+fn a_call_that_names_this_engine_is_read_like_a_plain_one() {
+    let mut commands: Vec<String> = [
+        "III_URL=ws://localhost:49134 iii call home::look a=b",
+        "III_URL='ws://127.0.0.1:49134' iii trigger home::look a=b",
+        // The last one holds, and `--engine` over both.
+        "III_URL=ws://x:1 III_URL=ws://127.0.0.1:49134 iii call home::look a=b",
+        "III_URL=ws://x:1 iii call home::look a=b --engine ws://127.0.0.1:49134",
+        "iii call --engine=ws://127.0.0.1:49134 home::look a=b",
+        "iii call home::look a=b --port 49134",
+        "iii call home::look a=b --address localhost --port=49134",
+        // Its port is the engine's where none is said, not the scheme's.
+        "iii call home::look a=b --engine ws://localhost",
+        "III_URL='ws://[::1]/' iii call home::look a=b",
+        "iii call home::look a=b --address localhost",
+        // Set to nothing, it is as not set.
+        "III_URL= iii call home::look a=b",
+        "III_URL=ws://x:1 III_URL=' ' iii call home::look a=b",
+        // The older options win, each over its own half.
+        "iii call home::look a=b --engine ws://127.0.0.1:49134 --port 49134",
+        "iii call home::look a=b --engine ws://127.0.0.1:49200 --port 49134",
+        "iii call home::look a=b --engine ws://x:49134 --address 127.0.0.1",
+        "III_URL=ws://x:1 iii call home::look a=b --address localhost --port 49134",
+        "iii call home::look a=b --address 'localhost:49134/' --port 1",
+    ]
+    .map(String::from)
+    .into();
+    for host in [
+        "127.0.0.1",
+        "127.1",
+        "127.0.0.2",
+        "0x7f000001",
+        "2130706433",
+        "0.0.0.0",
+        "[::1]",
+        "[::]",
+        "[::ffff:127.0.0.1]",
+        "localhost",
+        "LOCALHOST.",
+        "x.localhost",
+        "%6cocalhost",
+    ] {
+        for scheme in ["ws", "WS"] {
+            commands.push(format!(
+                "iii call home::look a=b --engine '{scheme}://{host}:49134'"
+            ));
+        }
+    }
+    for command in commands {
+        let call = call_of(&command);
+        assert_eq!(call.function_id, "home::look", "{command}");
+        assert_eq!(call.pairs, ["a=b"], "{command}");
+    }
+    for url in ["ws://127.0.0.1:49134", ""] {
+        let run = json!({ "command": "iii", "args": ["call", "home::look"],
+            "env": { "III_URL": url } });
+        call_of(&written(&run).unwrap());
+    }
+    for command in [
+        "iii call home::look --engine ws://127.0.0.1:49200",
+        "iii call home::look --engine ws://build.acme.test:49134",
+        "iii call home::look --engine ws://10.0.0.7:49134",
+        "iii call home::look --engine ws://127.0.0.1:80",
+        "iii call home::look --engine 127.0.0.1:49134",
+        "iii call home::look --engine ''",
+        "iii call home::look --engine not-an-address --address localhost --port 49134",
+        "III_URL=ws://127.0.0.1:49200 iii call home::look",
+        "III_URL=ws://127.0.0.1:49134 iii call home::look --engine ws://127.0.0.1:49200",
+        "iii call home::look --address build.acme.test --port 49134",
+        "iii call home::look --address build.acme.test",
+        "iii call home::look --port 49134.0",
+        "iii call home::look --engine ws://127.0.0.1:49134 --port 49200",
+        "iii call home::look --engine ws://127.0.0.1:49134 --address build.acme.test",
+    ] {
+        assert_eq!(read(command), Reading::Other, "{command}");
+    }
+}
+
+#[test]
+fn an_engine_on_another_host_is_known_by_its_name() {
+    let is = |engine, address, port, here| {
+        let to = To {
+            engine,
+            address,
+            port,
+        };
+        to.is(here)
+    };
+    let engine = "ws://engine:49134";
+    assert!(is(Some("ws://ENGINE"), None, None, engine));
+    assert!(!is(Some("ws://localhost:49134"), None, None, engine));
+    // What is said is one half, and the other is this engine's.
+    assert!(is(None, Some("engine"), None, engine));
+    assert!(is(None, None, Some("49134"), engine));
+    assert!(!is(None, Some("localhost"), None, engine));
+    // The command line's own port is one, and another engine's.
+    assert!(!is(
+        Some("ws://localhost"),
+        None,
+        None,
+        "ws://localhost:49200"
+    ));
+    assert!(is(None, Some("localhost"), None, "ws://localhost:49200"));
+    // The harness speaks to the scheme's port where its own address says none.
+    assert!(is(Some("ws://engine:80"), None, None, "ws://engine"));
+    assert!(!is(Some("ws://engine"), None, None, "ws://engine"));
+    // `main` says it before the first call can be judged.
+    let main = include_str!("../../main.rs");
+    let at = |call: &str| main.find(call).unwrap_or_else(|| panic!("no {call}"));
+    assert!(at("shell::speaks_to(iii.address())") < at("functions::register_all(&iii, &deps)"));
+}
+
 #[test]
 fn iii_in_another_way_is_for_the_person() {
     for command in [
@@ -142,7 +255,7 @@ fn iii_in_another_way_is_for_the_person() {
         "iii --engine ws://127.0.0.1:1 call home::look",
         "iii call home::look --engine ws://127.0.0.1:1",
         "iii call home::look --engine=ws://127.0.0.1:1",
-        "iii call home::look --address 127.0.0.1",
+        "iii call home::look --address 10.0.0.7",
         "iii call home::look --port 1",
         "iii call home::look --new-option",
         "iii call home::look -nlaptop",
@@ -520,6 +633,58 @@ fn every_function_a_line_names_is_found() {
         ["approval::resolve", "b::c"]
     );
     assert!(named("ls ws://x:1 a:b").is_empty());
+}
+
+#[test]
+fn the_calls_of_a_line_are_read_wherever_they_stand() {
+    let made = |command: &str| -> Vec<(String, serde_json::Value)> {
+        let calls = calls(command).into_iter();
+        calls
+            .map(|call| (call.function_id.clone(), call.payload()))
+            .collect()
+    };
+    let given = |payload: serde_json::Value| vec![("a::b".to_string(), payload)];
+    for (command, payload) in [
+        ("cd /tmp && iii call a::b x=1", json!({ "x": 1 })),
+        ("iii call a::b x=1 | cat > out", json!({ "x": 1 })),
+        ("sudo -u me env X=y iii t a::b 'x=1'", json!({ "x": 1 })),
+        ("sh -c \"cd /; iii call a::b x=1\"", json!({ "x": 1 })),
+        ("iii call a::b --engine ws://h:1 x=1", json!({ "x": 1 })),
+        (
+            "iii call --port 1 a::b --json '{\"x\":\"y=1\"}'",
+            json!({ "x": "y=1" }),
+        ),
+        ("iii call --port 1 --json={} a::b x=1", json!({ "x": 1 })),
+        ("iii t --port 1 a::b x=1", json!({ "x": 1 })),
+        ("iii call a::b $REST", json!({})),
+    ] {
+        assert_eq!(made(command), given(payload), "{command}");
+    }
+    let two = made("iii call a::b; iii call c::d");
+    assert_eq!(
+        two.iter().map(|call| call.0.as_str()).collect::<Vec<_>>(),
+        ["a::b", "c::d"]
+    );
+    // A function that calls another may have a name with no `::`.
+    let bridged = made("iii call --port 1 bridge.invoke function_id=a::b");
+    let given = json!({ "function_id": "a::b" });
+    assert_eq!(bridged, [("bridge.invoke".to_string(), given.clone())]);
+    let bridged = made("iii t --port 1 bridge.invoke function_id=a::b; true");
+    assert_eq!(bridged, [("bridge.invoke".to_string(), given)]);
+    // `::1` is an address, and any of its forms may stand before the function.
+    assert!(
+        made("iii call --address 0::1 a::b")
+            .iter()
+            .any(|call| call.0 == "a::b")
+    );
+    for command in [
+        "echo 'iii call a::b'; iii compose ps",
+        "rg a::b src && iii compose ps",
+        "iii call a::b --help | head",
+        "iii call $WHICH x=1",
+    ] {
+        assert_eq!(made(command), [], "{command}");
+    }
 }
 
 // Prevents: iii run by a shell inside another program, which puts the name in.

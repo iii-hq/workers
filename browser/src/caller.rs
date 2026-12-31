@@ -30,7 +30,7 @@ const FRESH: Duration = Duration::from_secs(60);
 /// A list waits this long for a name it never had.
 const PATIENCE: Duration = Duration::from_secs(1);
 /// How far up the conversation is looked for that a person has on their screen.
-const MAX_PARENTS: usize = 8;
+pub const MAX_PARENTS: usize = 8;
 /// Conversations whose names are remembered.
 const MAX_KNOWN: usize = 500;
 
@@ -194,6 +194,24 @@ impl Names {
             }
         }
         let _ = tokio::time::timeout(PATIENCE, futures::future::join_all(first)).await;
+    }
+}
+
+#[cfg(test)]
+impl Names {
+    /// As if `session::get` had told.
+    pub fn is_seen_as(&self, id: &str, seen: Conversation) {
+        let known = Known {
+            seen: Some(seen),
+            said: None,
+            asked: None,
+        };
+        self.lock().insert(id.to_string(), known);
+    }
+
+    pub fn is_asked_for(&self, id: &str) -> bool {
+        let known = self.lock();
+        known.get(id).is_some_and(|known| known.asked.is_some())
     }
 }
 

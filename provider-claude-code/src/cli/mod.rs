@@ -6,6 +6,7 @@
 //! (`accounts.rs`), signed in as it (`folder.rs`).
 
 pub mod accounts;
+pub mod adopt;
 pub mod ask;
 pub mod attachments;
 pub mod background;
@@ -22,6 +23,7 @@ pub mod edit;
 pub mod ended;
 pub mod folder;
 pub mod held;
+pub mod history;
 pub mod hooks;
 pub mod in_use;
 pub mod inbox;
