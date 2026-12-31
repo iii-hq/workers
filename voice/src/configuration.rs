@@ -174,14 +174,40 @@ pub async fn stored(iii: &IIIClient) -> Result<Value, String> {
         .map_err(|_| "the settings of voice could not be read".to_string())
 }
 
-/// Keep `value`, which has the `dictionary` that was read. The engine replaces
-/// the whole record, so one that somebody turned off or changed since then would
-/// be back. The engine says what it replaced: theirs is put in again. The errors
-/// do not repeat `value`: an old setting may hold a key in clear.
+/// What sends a person's own words away, or lets them change a text: the
+/// `dictionary`, and whether their names are listened for.
+fn own_words(record: &Value) -> [Option<Value>; 2] {
+    let names = record.pointer("/stt/listen_for_names");
+    [record.get("dictionary").cloned(), names.cloned()]
+}
+
+/// Those two as somebody left them, and nothing else: a choice changes other
+/// fields of `stt`.
+fn put_back(record: &mut Value, [dictionary, names]: [Option<Value>; 2]) {
+    let put = |record: Option<&mut Value>, field: &str, value: Option<Value>| {
+        let Some(record) = record.and_then(Value::as_object_mut) else {
+            return;
+        };
+        match value {
+            Some(value) => record.insert(field.into(), value),
+            None => record.remove(field),
+        };
+    };
+    if names.is_some() && record["stt"].is_null() {
+        record["stt"] = json!({});
+    }
+    put(record.get_mut("stt"), "listen_for_names", names);
+    put(Some(record), "dictionary", dictionary);
+}
+
+/// Keep `value`, which has [`own_words`] as they were read. The engine replaces
+/// the whole record, so what somebody turned off or changed since then would be
+/// back. The engine says what it replaced: theirs is put in again. The errors do
+/// not repeat `value`: an old setting may hold a key in clear.
 pub async fn store(iii: &IIIClient, mut value: Value) -> Result<(), String> {
-    const UNSURE: &str = "the settings of voice may be saved, with the dictionary as it was \
-                          before: look at both in the settings";
-    let mut before = value.get("dictionary").cloned();
+    const UNSURE: &str = "the settings of voice may be saved, with the dictionary and the names \
+                          to listen for as they were before: look at them in the settings";
+    let mut before = own_words(&value);
     for at in 0..STORE_TRIES {
         let reply = match set(iii, &value).await {
             Ok(reply) => reply,
@@ -190,17 +216,13 @@ pub async fn store(iii: &IIIClient, mut value: Value) -> Result<(), String> {
             }
             Err(_) => return Err(UNSURE.to_string()),
         };
-        let Some(replaced) = reply["old_value"].as_object() else {
+        let replaced = &reply["old_value"];
+        let theirs = own_words(replaced);
+        if !replaced.is_object() || !value.is_object() || theirs == before {
             return Ok(());
-        };
-        let theirs = replaced.get("dictionary").cloned();
-        let Some(record) = value.as_object_mut().filter(|_| theirs != before) else {
-            return Ok(());
-        };
-        before = match theirs {
-            Some(theirs) => record.insert("dictionary".into(), theirs),
-            None => record.remove("dictionary"),
-        };
+        }
+        before = own_words(&value);
+        put_back(&mut value, theirs);
     }
     Err(UNSURE.to_string())
 }
@@ -476,6 +498,24 @@ mod tests {
         assert!(!is_not_found(
             "remote error (OTHER): remote error (NOT_FOUND): nested"
         ));
+    }
+
+    #[test]
+    fn what_somebody_left_is_put_back_and_nothing_else() {
+        let ours = json!({ "stt": { "backend": "router", "listen_for_names": true }, "dictionary": { "worker": "words" } });
+        let mut value = ours.clone();
+        put_back(
+            &mut value,
+            own_words(&json!({ "stt": { "backend": "local" } })),
+        );
+        assert_eq!(value, json!({ "stt": { "backend": "router" } }));
+        put_back(&mut value, own_words(&ours));
+        assert_eq!(value, ours);
+        let mut bare = json!({ "tts": {} });
+        put_back(&mut bare, own_words(&json!({})));
+        assert_eq!(bare, json!({ "tts": {} }));
+        put_back(&mut bare, own_words(&ours));
+        assert_eq!(own_words(&bare), own_words(&ours));
     }
 
     #[tokio::test]

@@ -626,13 +626,40 @@ async fn a_dictionary_that_changes_while_a_choice_is_saved_stays_as_it_was_left(
     *world.bus.then_loses_the_schema.lock().unwrap() = true;
     let why = refused(5).await;
     assert!(
-        why.contains("with the dictionary as it was before"),
+        why.contains("the dictionary and the names to listen for as they were before"),
         "{why}"
     );
     // Nothing is stored of one that the engine refuses each time.
     let (kept, why) = (world.kept(), refused(6).await);
     assert!(why.contains("could not be saved"), "{why}");
     assert_eq!(world.kept(), kept);
+}
+
+/// The same for the names: turned off while a choice is on its way, they stay
+/// off, and the choice's own fields of `stt` are kept.
+#[tokio::test]
+async fn names_turned_off_while_a_choice_is_saved_stay_off() {
+    let world = World::new(json!({ "stt": { "listen_for_names": true } })).await;
+    for (minutes, theirs) in [(7, None), (8, Some(json!(false))), (9, Some(json!(true)))] {
+        let mut left = world.kept();
+        left["stt"]["listen_for_names"] = json!(true);
+        *world.bus.configuration.lock().unwrap() = left.clone();
+        match &theirs {
+            Some(theirs) => left["stt"]["listen_for_names"] = theirs.clone(),
+            None => {
+                let stt = left["stt"].as_object_mut().unwrap();
+                stt.remove("listen_for_names");
+            }
+        }
+        *world.bus.stored_first.lock().unwrap() = Some(left);
+        let request = serde_json::from_value(json!({ "unload_after_minutes": minutes })).unwrap();
+        choices::set(&world.state, request).await.unwrap();
+        let kept = world.kept();
+        assert_eq!(kept["stt"].get("listen_for_names"), theirs.as_ref());
+        assert_eq!(kept["unload_after_minutes"], minutes, "and the choice");
+        let on = world.state.cfg.read().await.stt.listen_for_names;
+        assert_eq!(on, theirs == Some(json!(true)));
+    }
 }
 
 #[tokio::test]
