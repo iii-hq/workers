@@ -2013,7 +2013,8 @@ in a tab. Nobody passes them: they are made from the act itself.
   or a button in an editor, and all that has a field in its label, as the
   checkbox of "Other: ____": what is typed there would be in its name. The same
   goes for a label that is itself in an editor, out of sight or not, and for a
-  button that opens a list and shows what was chosen in it.
+  button that opens a list and shows what was chosen in it. A single letter or
+  digit is no name either: on a keypad of the page's own it is part of a PIN.
 - **When:** a name that the worker doesn't have from a snapshot or from
   `browser::elements` is asked for once the act is done. The answer to the act
   waits for it, for a few milliseconds and 150 at most, or 400 where it waits for

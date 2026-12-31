@@ -181,7 +181,7 @@ impl Element {
         let name = is_name.then(|| shown(name));
         Self {
             sort,
-            name: name.filter(|name| !name.is_empty()),
+            name: name.filter(|name| !name.is_empty() && !is_a_key(name)),
         }
     }
 
@@ -218,6 +218,13 @@ impl Element {
             None => self.sort.said().to_string(),
         }
     }
+}
+
+/// A single letter or digit. On a keypad that a page draws each is a part of what is
+/// typed, such as a PIN.
+fn is_a_key(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(char::is_alphanumeric) && chars.next().is_none()
 }
 
 /// Text of a page, as part of a sentence of the worker's.
@@ -696,6 +703,24 @@ mod tests {
             assert_eq!(steps.ends(act, false, 9)[0].text, failed);
             assert!(steps.ends(act, true, 9).is_empty(), "it is over");
         }
+    }
+
+    // Prevents: a PIN that an agent types on a keypad of the page's own is told key by
+    // key.
+    #[test]
+    fn a_single_letter_or_digit_is_no_name() {
+        let button = |name| Element::of("button", name).name;
+        for key in ["4", " 7 ", "\u{200b}0\n", "a", "Ü", "七", "٣"] {
+            assert_eq!(button(key), None, "{key:?}");
+        }
+        for name in ["×", "+", "OK", "10", "4 items"] {
+            assert_eq!(button(name).as_deref(), Some(name));
+        }
+        let mut steps = Steps::default();
+        for key in ["4", "7"] {
+            done(&mut steps, Doing::Click(Element::of("button", key)), 1);
+        }
+        assert_eq!(texts(&steps), ["Pressed a button"; 2]);
     }
 
     #[test]
