@@ -1,4 +1,5 @@
 import type { Message } from '@/types/chat'
+import { isLetter, textBesides } from './text-besides'
 
 /** What waits in a chat's composer, or went out of it: words and stored files. */
 export interface DraftContent {
@@ -14,20 +15,12 @@ export const isSameDraft = (a: DraftContent, b: DraftContent) =>
   a.files.length === b.files.length &&
   a.files.every((id) => b.files.includes(id))
 
-const isLetter = (char: string | undefined) =>
-  char !== undefined && /[\p{L}\p{N}]/u.test(char)
-
 const endsWithWords = (text: string, words: string) =>
   text.endsWith(words) && !isLetter(text.at(-words.length - 1))
 
 /** `text` is `words`, or they begin or end it: written on, or under a quote. */
-function hasWords(text: string, words: string): boolean {
-  return (
-    words === '' ||
-    (text.startsWith(words) && !isLetter(text[words.length])) ||
-    endsWithWords(text, words)
-  )
-}
+const hasWords = (text: string, words: string) =>
+  words === '' || textBesides(text, words) !== null
 
 /** Written by a person, not by an agent, an observer or a reaction. */
 export const isFromPerson = (message: Message) =>

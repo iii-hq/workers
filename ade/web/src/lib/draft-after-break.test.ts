@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Message } from '@/types/chat'
+import { readMarks, writeMarks } from './attachments/marks'
 import {
   asksIfSent,
   type DraftFacts,
@@ -110,6 +111,27 @@ describe('whether a draft was sent', () => {
     expect(isDraftSent(beds, [said('water the beds')])).toBe(true)
     expect(isDraftSent(beds, [said('water the beds, please')])).toBe(true)
     expect(isDraftSent(beds, [said('water the bedsheets')])).toBe(false)
+  })
+
+  it('knows it again with a file in its words', () => {
+    // As it is sent and read back: the file stands right behind a letter.
+    const { prompt } = writeMarks('see this now', [
+      { attachment_id: 'plan', offset: 8 } as Parameters<
+        typeof writeMarks
+      >[1][number],
+    ])
+    const plan = {
+      id: 'a',
+      attachmentId: 'plan',
+      name: 'plan.png',
+      type: 'image/png',
+      size: 1,
+    }
+    const { text } = readMarks(prompt, [plan])
+    expect(text).not.toBe('see this now')
+    const sent = said(text, { attachments: [plan] })
+    expect(isDraftSent(words('see this now', 'plan'), [sent])).toBe(true)
+    expect(isDraftSent(words('see this now!', 'plan'), [sent])).toBe(false)
   })
 
   it('wants its files, too', () => {
