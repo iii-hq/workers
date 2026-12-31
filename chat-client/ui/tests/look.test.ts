@@ -51,6 +51,24 @@ describe('the words in the field', () => {
       'link:https://iii.dev',
     ])
     expect(drawn('```\n**a**\n```\nb')).toEqual(['mark:```', 'code:**a**', 'mark:```'])
+    // A block of code that is quoted is code, and ends where the quote does.
+    expect(drawn('> ```\n> **a**\n> ```\n**b**')).toEqual([
+      'mark:> ```',
+      'mark:> ',
+      'quote+code:**a**',
+      'mark:> ```',
+      'mark:**',
+      'strong:b',
+      'mark:**',
+    ])
+    expect(drawn('> ```\n> **a**\n_b_')).toEqual([
+      'mark:> ```',
+      'mark:> ',
+      'quote+code:**a**',
+      'mark:_',
+      'em:b',
+      'mark:_',
+    ])
   })
 
   it('is nothing for words as any', () => {
@@ -68,6 +86,8 @@ describe('the words in the field', () => {
       '[a](b) [c](https://d.e/f_(g)) <x@y.zz>',
       '👍 **👩‍👩‍👧** :ship_day::ship_day:',
       '\t**a**\r\n**b',
+      '> ```\n>  x\n>y\n\n>',
+      `${'>'.repeat(40)} **a**`,
     ]
     for (const text of texts) expect((lookOf(text, names) ?? [{ text }]).map((l) => l.text).join('')).toBe(text)
   })

@@ -5,7 +5,7 @@ import { type Ref, useImperativeHandle, useLayoutEffect, useMemo, useRef, useSta
 import { AlsoToChannel } from './also'
 import type { Conversation, Message, Ran } from './api'
 import { useGoes } from './bits'
-import { beginsCommand, commandLine, readCommand } from './commands'
+import { beginsCommand, commandLine, readCommand, saidIn } from './commands'
 import { asksBefore, type Choice, choicesFor, wordAt } from './complete'
 import { Choices, Tray, Uploads, Words } from './composer-parts'
 import { leave } from './conversation-actions'
@@ -154,10 +154,10 @@ export function Composer({
   useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), addFiles }))
 
   const broken = !editing && draft.files.some((f) => f.error)
-  const length = lengthOf(text)
+  const mayBeCommand = !editing && beginsCommand(text)
+  const length = lengthOf(mayBeCommand ? saidIn(text) : text)
   const tooLong = length > MAX_TEXT
   const left = MAX_TEXT - length
-  const mayBeCommand = !editing && beginsCommand(text)
   const commands = useCommands(model, conversation.id, mayBeCommand)
   // Before the list is here, the worker says what a line is.
   const line = mayBeCommand && commands ? commandLine(text, commands) : null

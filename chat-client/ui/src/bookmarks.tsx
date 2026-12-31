@@ -216,6 +216,11 @@ export function BookmarksRefused({ conversation: c }: { conversation: Conversati
   const refused = c.bookmarks_refused
   if (!refused) return null
   const { reason, links } = refused
+  const copy = async () => {
+    if (!(await copyText(links.map((b) => b.url).join('\n'))))
+      throw new Error('This browser did not let them be copied.')
+    setCopied(true)
+  }
   return (
     <div className="tc-refused" role="status">
       <p>
@@ -227,11 +232,7 @@ export function BookmarksRefused({ conversation: c }: { conversation: Conversati
         ))}
       </p>
       {links.length > 0 ? (
-        <Button
-          onClick={() => void copyText(links.map((b) => b.url).join('\n')).then(() => setCopied(true))}
-          size="sm"
-          variant="secondary"
-        >
+        <Button onClick={() => void screen.act(copy)} size="sm" variant="secondary">
           {copied ? 'Copied' : links.length > 1 ? 'Copy links' : 'Copy link'}
         </Button>
       ) : null}

@@ -534,7 +534,7 @@ describe('what stands around the field', () => {
   })
 
   test('how much room is left, when it is little, and nothing goes that is too long', async () => {
-    const { host } = await open(world())
+    const { host, did } = await open(world())
     await into(host)
     await type(host, 'a'.repeat(9000))
     expect(host.prop('left', 'visible')).toBe(false)
@@ -545,5 +545,14 @@ describe('what stands around the field', () => {
     expect([host.prop('left', 'text'), host.prop('send', 'enabled')]).toEqual(['0 left', true])
     await type(host, 'a'.repeat(12_001))
     expect([host.prop('left', 'text'), host.prop('send', 'enabled')]).toEqual(['-1 left', false])
+    // Of a command, what others will read of it.
+    await type(host, `/me ${'a'.repeat(12_000)}`)
+    expect([host.prop('left', 'text'), host.prop('send', 'enabled')]).toEqual(['0 left', true])
+    // What is no command goes as a message, but not when it is too long for one.
+    const sent = did('message::send').length
+    await type(host, `/nothing ${'a'.repeat(12_001)}`)
+    await host.press('as-message')
+    await host.tick(20)
+    expect(did('message::send')).toHaveLength(sent)
   })
 })

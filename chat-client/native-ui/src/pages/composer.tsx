@@ -23,7 +23,7 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
-import { beginsCommand, commandLine, readCommand } from '../../../ui/src/commands'
+import { beginsCommand, commandLine, readCommand, saidIn } from '../../../ui/src/commands'
 import { asksBefore, type Choice, choicesFor, wordAt } from '../../../ui/src/complete'
 import { withEmoji } from '../../../ui/src/emoji'
 import type { Mark } from '../../../ui/src/format'
@@ -181,6 +181,12 @@ export function Composer(props: {
   /** The marks that were begun with a button: what is left open is closed when it goes. */
   const begun = new Set<Mark>()
   const finished = () => closed(text(), begun).trim()
+  /** Of what goes out, as the worker counts it: an emoji is one letter, not two. */
+  const left = () => {
+    const goes = text().length > MAX_TEXT / 2 ? finished() : text()
+    const said = mayBeCommand() ? saidIn(goes) : goes
+    return MAX_TEXT - (said.length > MAX_TEXT / 2 ? [...said].length : said.length)
+  }
   const mark = async (which: Mark) => {
     if (which !== 'link') {
       change(withMark(text(), which))
@@ -231,14 +237,15 @@ export function Composer(props: {
 
   let asking = false
   const send = async (asText = false) => {
-    if (!ready() && !(asText && text().trim() && !busy())) return
+    if (!ready() && !(asText && text().trim() && !busy() && left() >= 0)) return
     const editing = props.editing
     if (!editing && files().length > 0) {
       // It goes by itself once they are there, with what is written by then.
       setBusy(true)
       const there = await allThere(key)
       setBusy(false)
-      if (!there) return
+      // What was written meanwhile may be too long.
+      if (!there || left() < 0) return
     }
     const words = finished()
     const both = !!props.thread && also()
@@ -323,9 +330,6 @@ export function Composer(props: {
   }
   /** Only words can wait: a file would be gone from here by then. */
   const mayWait = () => text().trim() !== '' && !mayBeCommand() && files().length === 0
-
-  /** As the worker counts them: an emoji is one letter, not two. */
-  const left = () => MAX_TEXT - (text().length > MAX_TEXT / 2 ? [...text().trim()].length : text().length)
 
   const waits = () => goesOut(waitsIn(scheduled(), props.conversation.id, props.thread))
   const files = () => (props.editing ? [] : filesIn(key))

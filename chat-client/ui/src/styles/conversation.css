@@ -239,6 +239,9 @@
 [data-iii-ui="chat-client"] .tc-refused p {
   flex: 1;
   min-width: 0;
+  /* Many links roll here: the conversation keeps its room. */
+  max-height: min(132px, 25vh);
+  overflow-y: auto;
   margin: 0;
   font-size: var(--text-body);
   line-height: 1.4;

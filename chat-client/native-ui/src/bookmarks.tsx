@@ -44,10 +44,21 @@ function open(url: string): unknown {
   return /^https?:/i.test(url) ? openLink(url) : copy(url, 'Link copied. It opens in the ADE.')
 }
 
-/** As much of a title as a chip has room for. */
-function cut(title: string): string {
+/** As much of a title as there is room for: in a chip, 24 letters. */
+function cut(title: string, most = 24): string {
   const letters = [...title]
-  return letters.length > 24 ? `${letters.slice(0, 23).join('').trimEnd()}…` : title
+  return letters.length > most
+    ? `${letters
+        .slice(0, most - 1)
+        .join('')
+        .trimEnd()}…`
+    : title
+}
+
+/** The first of them by name, each in a line: what can be done about them stays in sight under it. */
+function someOf(links: readonly Bookmark[]): string[] {
+  const more = links.length - 3
+  return [...links.slice(0, 3).map((b) => cut(b.title, 48)), ...(more > 0 ? [`And ${more} more`] : [])]
 }
 
 /** A change that went out later and was not taken: why, and the links that were typed, until the person puts it away. */
@@ -63,7 +74,7 @@ const Refused = (props: { conversation: Conversation }) => {
             testTag="bookmarks-why"
             role="small"
             tone="secondary"
-            text={[c().bookmarks_refused?.reason, ...links().map((b) => b.title)].join('\n')}
+            text={[c().bookmarks_refused?.reason, ...someOf(links())].join('\n')}
           />
           <Row gap={8}>
             <Button

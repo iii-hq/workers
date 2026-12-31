@@ -53,9 +53,12 @@ export const INLINE = new RegExp(
 
 /** `https://example.com/a).` without the marks that end the sentence, not the address. */
 export function trimUrl(url: string): string {
-  let end = url.replace(/[.,;:!?'"*_~]+$/u, '')
-  while (end.endsWith(')') && end.split(')').length > end.split('(').length) end = end.slice(0, -1)
-  return end
+  let end = url.length
+  while (end > 0 && `.,;:!?'"*_~`.includes(url[end - 1])) end--
+  let unopened = 0
+  for (let i = 0; i < end; i++) unopened += url[i] === ')' ? 1 : url[i] === '(' ? -1 : 0
+  for (; unopened > 0 && url[end - 1] === ')'; unopened--) end--
+  return url.slice(0, end)
 }
 
 /** Whom the `@` before `from` names, and where that name ends: the person, everyone, or nobody. */
@@ -128,7 +131,7 @@ export function closeOf(lines: readonly string[], from: number, fence: string): 
 const ITEM = /^(\s*)(?:([-*•])|(\d{1,9})[.)])\s+(.*)$/
 
 /** Quotes inside quotes: deeper ones are read as words, or a line of a thousand `>` would end the page. */
-const DEEPEST = 6
+export const DEEPEST = 6
 
 export function parse(source: string, names: Names, depth = 0): Block[] {
   const lines = source.replace(/\r\n?/g, '\n').split('\n')

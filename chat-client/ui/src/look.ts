@@ -3,7 +3,7 @@
  * there. Every letter stays where it is, so what comes out, put together, is the text.
  */
 
-import { closeOf, FENCE, INLINE, type Names, trimUrl, whoAt } from './parse'
+import { closeOf, DEEPEST, FENCE, INLINE, type Names, trimUrl, whoAt } from './parse'
 
 /** `mark`: what is not said, only put around it. */
 export type As = 'mark' | 'strong' | 'em' | 'del' | 'code' | 'link' | 'name' | 'quote'
@@ -13,6 +13,7 @@ export interface Look {
   as: readonly As[]
 }
 
+const QUOTE = /^\s*> ?/
 const BEGINS = /^(\s*(?:[-*•]|\d{1,9}[.)])\s+|#{1,6}\s+)/
 
 function words(source: string, names: Names, as: readonly As[], out: Look[]): void {
@@ -52,27 +53,45 @@ function words(source: string, names: Names, as: readonly As[], out: Look[]): vo
   put(source.slice(at))
 }
 
-/** Null: nothing in it looks other than it is typed. */
-export function lookOf(text: string, names: Names): Look[] | null {
-  const lines = text.split('\n')
-  const out: Look[] = []
+/** One line of the field each. */
+function drawn(lines: readonly string[], names: Names, around: readonly As[], depth: number): Look[][] {
+  const out: Look[][] = []
   for (let i = 0; i < lines.length; i++) {
-    if (i > 0) out.push({ text: '\n', as: [] })
     const line = lines[i]
     const fence = FENCE.exec(line)
     if (fence) {
       const end = closeOf(lines, i, fence[1])
-      out.push({ text: line, as: ['mark'] })
-      for (const code of lines.slice(i + 1, end)) out.push({ text: '\n', as: [] }, { text: code, as: ['code'] })
-      if (end < lines.length) out.push({ text: '\n', as: [] }, { text: lines[end], as: ['mark'] })
+      out.push([{ text: line, as: ['mark'] }])
+      for (const code of lines.slice(i + 1, end)) out.push([{ text: code, as: [...around, 'code'] }])
+      if (end < lines.length) out.push([{ text: lines[end], as: ['mark'] }])
       i = end
       continue
     }
-    const quote = /^(?:\s*>)+ ?/.exec(line)?.[0] ?? ''
-    const begins = BEGINS.exec(line.slice(quote.length))?.[0] ?? ''
-    const as: As[] = [...(quote ? (['quote'] as const) : []), ...(begins.startsWith('#') ? (['strong'] as const) : [])]
-    if (quote + begins) out.push({ text: quote + begins, as: ['mark'] })
-    words(line.slice(quote.length + begins.length), names, as, out)
+    if (depth < DEEPEST && QUOTE.test(line)) {
+      // What is quoted is read on its own, as in the conversation: a block of code in it is code.
+      let end = i
+      while (end < lines.length && QUOTE.test(lines[end])) end++
+      const marks = lines.slice(i, end).map((l) => (QUOTE.exec(l) as RegExpExecArray)[0])
+      const inner = marks.map((mark, j) => lines[i + j].slice(mark.length))
+      drawn(inner, names, depth ? around : [...around, 'quote'], depth + 1).forEach((words, j) => {
+        const isMark = words[0]?.as.length === 1 && words[0].as[0] === 'mark'
+        if (isMark) out.push([{ text: marks[j] + words[0].text, as: ['mark'] }, ...words.slice(1)])
+        else out.push([{ text: marks[j], as: ['mark'] }, ...words])
+      })
+      i = end - 1
+      continue
+    }
+    const begins = BEGINS.exec(line)?.[0] ?? ''
+    const here: Look[] = begins ? [{ text: begins, as: ['mark'] }] : []
+    words(line.slice(begins.length), names, begins.startsWith('#') ? [...around, 'strong'] : around, here)
+    out.push(here)
   }
+  return out
+}
+
+/** Null: nothing in it looks other than it is typed. */
+export function lookOf(text: string, names: Names): Look[] | null {
+  const lines = drawn(text.split('\n'), names, [], 0)
+  const out = lines.flatMap((line, i) => (i > 0 ? [{ text: '\n', as: [] }, ...line] : line))
   return out.some((o) => o.as.length > 0) ? out : null
 }

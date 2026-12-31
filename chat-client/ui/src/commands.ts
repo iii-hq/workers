@@ -8,6 +8,9 @@ export function readCommand(text: string): { name: string; rest: string; ended: 
   return found && { name: found[1].toLowerCase(), rest: (found[3] ?? '').trim(), ended: found[2] !== undefined }
 }
 
+/** What others will read of a line: `/me ` and `/msg @ana ` are not said. */
+export const saidIn = (text: string) => text.replace(/^\s*\/(?:me|msg\s+\S+)\s+/i, '')
+
 /** It may become a command: others are not told that somebody writes, nor is it said how to send it. */
 export const beginsCommand = (text: string) => /^\s*\/[a-z-]*(?:\s|$)/i.test(text)
 

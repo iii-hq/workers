@@ -316,6 +316,20 @@ describe('bookmarks', () => {
     await say({ type: 'lists' })
     await host.tick(20)
     expect(host.prop('bookmarks-why', 'text')).toBe(`${reason}\n${three[0].title}`)
+    // Many of them leave the buttons in sight.
+    const links = Array.from({ length: 20 }, (_, i) => ({
+      url: `https://e.com/${i}`,
+      title: `${i} ${'long '.repeat(20)}`,
+    }))
+    w.conversations[2] = { ...w.conversations[2], bookmarks_refused: { reason, links } }
+    await say({ type: 'lists' })
+    await host.tick(20)
+    const lines = String(host.prop('bookmarks-why', 'text')).split('\n')
+    expect([lines.length, lines[4]]).toEqual([5, 'And 17 more'])
+    expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(48)
+    w.conversations[2] = { ...w.conversations[2], bookmarks_refused: { reason, links: [three[0]] } }
+    await say({ type: 'lists' })
+    await host.tick(20)
     await host.press('copy-refused')
     await host.tick(20)
     expect(host.clipboard).toEqual([three[0].url])

@@ -58,24 +58,26 @@ export const peopleWords = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}
 function persons({ conversation, people: all, presence }: Around, query: string): Choice[] {
   const inside = new Set(conversation.people.map((p) => p.name))
   const wanted = bare(query)
-  const found = all
+  const matching = all
     .filter((p) => p.active && !p.me && (conversation.kind !== 'direct' || inside.has(p.name)))
     .filter((p) =>
       [p.name, ...p.display_name.split(/\s+/), p.display_name].some((word) => bare(word).startsWith(wanted)),
     )
     .sort((a, b) => Number(inside.has(b.name)) - Number(inside.has(a.name)))
-    .map((p, _, shown) => {
-      const where = inside.has(p.name) ? 'In this conversation' : 'Not in this channel'
-      // Two of the same name are told apart by what is written.
-      const twins = shown.some((other) => other !== p && other.display_name === p.display_name)
-      return {
-        key: p.name,
-        insert: `@${p.name} `,
-        label: p.display_name,
-        hint: twins ? `@${p.name}, ${where[0].toLowerCase()}${where.slice(1)}` : where,
-        person: p,
-      }
-    })
+  const called = new Map<string, number>()
+  for (const p of matching) called.set(p.display_name, (called.get(p.display_name) ?? 0) + 1)
+  const found = matching.slice(0, MOST).map((p) => {
+    const where = inside.has(p.name) ? 'In this conversation' : 'Not in this channel'
+    // Two of the same name are told apart by what is written.
+    const twins = (called.get(p.display_name) ?? 0) > 1
+    return {
+      key: p.name,
+      insert: `@${p.name} `,
+      label: p.display_name,
+      hint: twins ? `@${p.name}, ${where[0].toLowerCase()}${where.slice(1)}` : where,
+      person: p,
+    }
+  })
   if (conversation.people.length <= 2) return found.slice(0, MOST)
   const groups: Choice[] = []
   if (['channel', 'everyone', 'all'].some((word) => word.startsWith(query))) {
