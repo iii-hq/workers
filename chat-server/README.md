@@ -1,0 +1,108 @@
+# chat-server
+
+`chat-server` keeps a team's chat on one engine: channels, direct messages,
+threads, reactions and files, with nothing at a third party. People use it from
+their own machines with
+[`chat-client`](https://github.com/iii-hq/workers/tree/main/chat-client), which
+has the screens. Private channels and direct messages arrive here encrypted and
+stay so: whoever runs this engine cannot read them.
+
+## Install
+
+```bash
+iii call compose::add worker=chat-server
+```
+
+Install it on the one computer that is always on, such as a computer of iii
+cloud. Compose starts it with
+[`identity`](https://github.com/iii-hq/workers/tree/main/identity), which knows
+who is on the team.
+
+## Quickstart
+
+Name the team's computer and say where the others reach it, then invite
+somebody:
+
+```bash
+iii call identity::team::setup name=team-server url=wss://team.example.com
+iii call identity::member::invite name=ana admin=true
+```
+
+The name is the computer's, not yours: you get an invite like everybody else.
+Every invite carries the address. If it was wrong, or changed, run
+`identity::team::setup` again with the same name and the right one, or press
+**Change** in Team chat on this computer, and make the open invites again.
+Send each invite as you would a password, since it works once. The person pastes it
+into **Team chat** on their own machine, and lands in `#general`.
+
+```bash
+iii call chat-server::status
+```
+
+```json
+{ "members": 4, "people": 3, "connected_machines": 5, "conversations": 6,
+  "messages": 412, "files": 9 }
+```
+
+### The door
+
+An engine answers whoever reaches its port. Put an
+[`rbac-proxy`](https://github.com/iii-hq/workers/tree/main/rbac-proxy) in front
+of it, behind TLS, and give the others the proxy's address:
+
+```yaml
+rbac:
+  auth_function_id: identity::authenticate
+  session_max_age_ms: 3600000   # ask again who is there every hour
+```
+
+A member's machine then reaches two functions of this worker,
+`chat-server::team::hello` and `chat-server::team::call`, and nothing else on
+the engine. Somebody removed with `identity::member::remove` is out at once, on
+all their machines.
+
+### On a computer of iii cloud
+
+iii cloud is the door there, and it knows people by their account: no proxy, no
+invites. Set `provider: iii-cloud` in the settings of `identity`, use
+`wss://<address>.iii.cloud/_iii/ws` in `identity::team::setup`, and share the
+computer with the team there. Whoever opens Team chat signed in to iii cloud finds
+it and presses **Join**. More in
+[`iii-cloud`](https://github.com/iii-hq/workers/tree/main/iii-cloud).
+
+## Configuration
+
+```yaml
+data_path: data/chat-server   # messages, sealed keys and files, in the Compose project
+max_file_mb: 25               # the largest file a person can send, 1 to 200
+host_can_chat: false          # let who works at this machine chat from this same engine, without a token
+```
+
+- **Back `data_path` up.** It is the only complete copy. A person's machines
+  keep what they have read, not everybody's messages.
+- Leave `host_can_chat` off on a computer several people reach directly: any
+  of them could be the host. It takes effect at once; the other two are read when
+  the worker starts.
+
+## What the server can and cannot see
+
+| | Open channels | Private channels and direct messages |
+|---|---|---|
+| Text, file names and contents | Yes | No |
+| Who talks to whom, when, how much, and what each has read | Yes | Yes |
+| Changing a message without being noticed | No, each is signed | No |
+| Holding a message back, or not delivering it | Yes | Yes |
+
+- Whoever comes in as somebody on the team, with an invite or their account,
+  reads the open channels at once, on a new machine too, and learns how many
+  private conversations the person has. Their private messages, and writing as
+  them, need one of their own machines or their recovery code.
+- Keys are made on people's machines and are never sent here unsealed. Each
+  person's machines are a chain of signatures that others check, so this worker
+  cannot add a machine to somebody.
+- When a person or a machine leaves a private conversation, the next message
+  uses a new key that they do not get. What they had read before, they may
+  have kept.
+- There is no forward secrecy: who takes a machine's keys can read what that
+  machine could.
+- A deleted message is erased from the disk, with its files.

@@ -5,7 +5,7 @@
  */
 
 import { createTestHost, type Env, HostError, type TestHost, type TestHostOptions } from '@iii-dev/native-ui/testing'
-import { inject } from 'vitest'
+import { beforeEach, describe, inject } from 'vitest'
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 type Payload = Record<string, any>
@@ -17,7 +17,12 @@ export interface FakeTab {
   active?: boolean
   incognito?: boolean
   read_only?: boolean
+  opener?: string
   handoffs?: Payload[]
+  holder?: Payload | null
+  asks?: number
+  conversation?: Payload
+  last_used_ms?: number
 }
 
 export interface Held {
@@ -33,6 +38,8 @@ export class FakeBrowser {
   consoleLog: Payload[] = []
   network: Payload[] = []
   visits: Payload[] = []
+  /** What agents did, by tab, the newest first. */
+  steps: Record<string, Payload[]> = {}
   zoom = 100
   /** Answers by function id that win over the fake's own. */
   overrides: Record<string, (payload: Payload) => unknown> = {}
@@ -76,6 +83,9 @@ export class FakeBrowser {
       'clear-data',
       'act',
       'handoff::confirm',
+      'sessions::take',
+      'sessions::give_back',
+      'steps::read',
       'chromium::status',
       'chromium::install',
     ]
@@ -164,6 +174,15 @@ export class FakeBrowser {
         return { ok: true, detail: '' }
       case 'browser::handoff::confirm':
         return { ok: true, handoff_id: p.handoff_id }
+      case 'browser::sessions::take':
+        if (!p.viewer_id) throw new HostError('invalid_input', 'missing viewer_id')
+        if (tab) tab.holder = { ...tab.holder, kind: 'person', since: 5, viewer_id: p.viewer_id }
+        return { ok: true, holder: tab?.holder ?? null }
+      case 'browser::sessions::give_back':
+        if (tab) tab.holder = null
+        return { ok: true, holder: null }
+      case 'browser::steps::read':
+        return { steps: this.steps[p.session_id] ?? [] }
       case 'browser::chromium::status':
         return {
           found: this.chromium.found,
@@ -192,6 +211,22 @@ export class FakeBrowser {
   }
 }
 
+/** The iii app the tests run in, unless one says another: today's. */
+const running = { catalog: 9 }
+
+/**
+ * The same tests in an iii app from before the grid of tabs (the list, a title
+ * bar over the page) and in one of today's: what a person can do is the same.
+ */
+export function eachApp(name: string, tests: (app: { grid: boolean }) => void): void {
+  describe.each([1, 9])(`${name}, in an iii app of catalogue %i`, (catalog) => {
+    beforeEach(() => {
+      running.catalog = catalog
+    })
+    tests({ grid: catalog >= 8 })
+  })
+}
+
 export interface Started {
   host: TestHost
   fake: FakeBrowser
@@ -205,6 +240,11 @@ export async function start(
     env?: Partial<Env>
     ui?: TestHostOptions['ui']
     mount?: boolean
+    /** The newest catalogue the iii app draws; the present one unless said. */
+    catalog?: number
+    storage?: TestHostOptions['storage']
+    now?: number
+    log?: TestHostOptions['log']
   } = {},
 ): Promise<Started> {
   const fake = options.fake ?? new FakeBrowser(options.tabs)
@@ -214,16 +254,24 @@ export async function start(
     calls: fake.calls(),
     env: options.env,
     ui: options.ui,
+    catalog: options.catalog ?? running.catalog,
+    ...(options.storage ? { storage: options.storage } : {}),
+    ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.log ? { log: options.log } : {}),
   })
   if (options.mount !== false) await host.mount('root')
   return { host, fake }
 }
 
-/** The payloads of every `call` of `fn`, in order. */
+/** The payloads of every `call` of `fn`, in order, less that a person makes it: each says so. */
 export function callsOf(host: TestHost, fn: string): Payload[] {
   return host.requests
     .filter((r) => r.method === 'call' && r.args.fn === fn)
-    .map((r) => (r.args.payload ?? {}) as Payload)
+    .map((r) => {
+      const { by, ...payload } = (r.args.payload ?? {}) as Payload
+      if (by !== 'person') throw new Error(`${fn} was called without saying that a person does`)
+      return payload
+    })
 }
 
 /** The live observers of `fn` the app holds: their args and filters. */
@@ -244,6 +292,69 @@ export function tabObserver(session: string): Payload {
 /** The tab list's items as the host holds them. */
 export function rows(host: TestHost): Payload[] {
   return (host.find('tabs').items ?? []) as Payload[]
+}
+
+/** Whether the tabs are a grid, not a list. */
+const isGrid = (host: TestHost) => host.findAll('tabs')[0]?.type !== 'List'
+
+/** Opens tab `id` from the tabs. */
+export async function openTab(host: TestHost, id: string): Promise<void> {
+  if (isGrid(host)) await host.press(`open:${id}`)
+  else await host.itemPress('tabs', id)
+}
+
+/** Closes tab `id` by its cross, among the tabs. */
+export async function crossTab(host: TestHost, id: string): Promise<void> {
+  if (isGrid(host)) await host.press(`close:${id}`)
+  else await host.itemPress('tabs', id, 'tab-close')
+}
+
+/** Holds tab `id` down, among the tabs. */
+export async function holdTab(host: TestHost, id: string): Promise<void> {
+  if (isGrid(host)) await host.longPress(`open:${id}`)
+  else await host.itemLongPress('tabs', id)
+}
+
+/** The ids of the tabs, as they are shown. */
+export function ids(host: TestHost): string[] {
+  if (!isGrid(host))
+    return rows(host)
+      .map((r) => String(r.key))
+      .filter((key) => !key.startsWith('header:'))
+  const tags = host.findAll({ type: 'Text' }).concat(host.findAll({ type: 'Button' }))
+  const open = new Set(tags.map((n) => String(n.props?.testTag ?? '')).filter((tag) => tag.startsWith('open:')))
+  // In the order of the tree: a card that waits, then the cells.
+  const all: string[] = []
+  const walk = (n: any) => {
+    const tag = String(n?.props?.testTag ?? '')
+    if (open.has(tag)) all.push(tag.slice('open:'.length))
+    for (const list of Object.values(n?.slots ?? {}) as any[][]) for (const child of list ?? []) walk(child)
+  }
+  walk(host.find('tabs'))
+  return all
+}
+
+/** Answers the action menus in order, each with the words of the choice; null: none. */
+export function choose(...labels: (string | null)[]) {
+  return {
+    actionMenu: (args: unknown) => {
+      const label = labels.shift()
+      if (!label) return -1
+      const at = (args as { actions: { label: string }[] }).actions.findIndex((a) => a.label === label)
+      if (at < 0) throw new Error(`no "${label}" in the menu`)
+      return at
+    },
+  }
+}
+
+/** Answers each action menu with one choice, which may change. */
+export function always(label: string | (() => string)) {
+  return {
+    actionMenu: (args: unknown) => {
+      const wanted = typeof label === 'string' ? label : label()
+      return (args as { actions: { label: string }[] }).actions.findIndex((a) => a.label === wanted)
+    },
+  }
 }
 
 export function exists(host: TestHost, testTag: string): boolean {
