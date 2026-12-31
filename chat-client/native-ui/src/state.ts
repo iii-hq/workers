@@ -1,6 +1,6 @@
 import { batch, createEffect, createRoot, createSignal, iii, on } from '@iii-dev/native-ui'
 import type { Ask, ChatEvent, Conversation, Machine, Person, Status, ThreadItem } from './api'
-import { act, call, hear, heard, say } from './api'
+import { act, call, hear, heard, inside, onlyLooks, say } from './api'
 
 export const [status, setStatus] = createSignal<Status | null>(null)
 export const [problem, setProblem] = createSignal<string | null>(null)
@@ -22,25 +22,54 @@ export const unreadThreads = () =>
   threads().reduce((sum, t) => sum + (t.muted ? 0 : (t.message.replies?.unread ?? 0)), 0)
 export const online = () => !!status()?.online
 export const me = () => status()?.me
+/** This machine was not let in yet: it shows the open channels, and nothing is written from it. */
+export const outside = () => onlyLooks(status())
 
 let reading = false
 let again = false
+/** Another number for each team: what was asked of the one before is not shown on the next. */
+let turn = 0
+
+/** Where the worker stands now. Of another team, or once this machine was turned away, nothing of before stays. */
+function stand(next: Status) {
+  const before = status()
+  // A worker that starts again finds out in a moment where it stood: nobody is taken away from what they write.
+  if (before && inside(before) && ['starting', 'connecting'].includes(next.stage)) {
+    setStatus({ ...before, online: false })
+    return
+  }
+  batch(() => {
+    if (before?.team && (before.team.id !== next.team?.id || next.stage === 'refused')) {
+      turn += 1
+      setOpen(null)
+      setConversations([])
+      setPeople([])
+      setMachines([])
+      setWaiting([])
+      setThreads([])
+    }
+    setStatus(next)
+    setProblem(null)
+  })
+}
 
 /** Reads the lists, once more when something changed meanwhile. */
 export async function readLists(): Promise<void> {
-  if (status()?.stage !== 'ready') return
+  if (!inside(status())) return
   again = true
   if (reading) return
   reading = true
-  try {
-    while (again) {
-      again = false
+  while (again) {
+    again = false
+    const asked = turn
+    try {
       const [c, p, m, t] = await Promise.all([
         call<{ conversations: unknown }>('conversation::list'),
         call<{ people: unknown }>('person::list'),
         call<{ machines: unknown; waiting: unknown }>('machine::list'),
         call<{ threads: unknown }>('thread::list'),
       ])
+      if (asked !== turn) continue
       batch(() => {
         setConversations(list<Conversation>(c.conversations))
         setPeople(list<Person>(p.people))
@@ -49,12 +78,11 @@ export async function readLists(): Promise<void> {
         setThreads(list<ThreadItem>(t.threads))
         setProblem(null)
       })
+    } catch (error) {
+      if (asked === turn) setProblem(say(error))
     }
-  } catch (error) {
-    setProblem(say(error))
-  } finally {
-    reading = false
   }
+  reading = false
 }
 
 let postponed = false
@@ -84,11 +112,7 @@ export const keptRecovery = () =>
 
 export async function refresh(): Promise<void> {
   try {
-    const now = await call<Status>('status')
-    batch(() => {
-      setStatus(now)
-      setProblem(null)
-    })
+    stand(await call<Status>('status'))
     await Promise.all([readLists(), askCode()])
   } catch (error) {
     setProblem(say(error))
@@ -98,13 +122,10 @@ export async function refresh(): Promise<void> {
 const onEvent = (event: ChatEvent) => {
   if (event.type === 'status') {
     const before = status()
-    // A worker that starts again finds out in a moment where it stood: nobody is taken away from what they write.
-    if (before?.stage === 'ready' && ['starting', 'connecting'].includes(event.status.stage)) {
-      setStatus({ ...before, online: false })
-      return
-    }
-    setStatus(event.status)
-    if (before?.stage !== event.status.stage) void readLists()
+    stand(event.status)
+    const now = status()
+    const other = before?.team?.id !== now?.team?.id || before?.stage !== now?.stage
+    if (other || before?.locked !== now?.locked) void readLists()
   } else if (event.type === 'lists') void readLists()
 }
 
@@ -136,4 +157,23 @@ export const openWith = (names: string[]) =>
     const made = await call<Conversation>('conversation::open-direct', { people: names })
     await readLists()
     setOpen(made.id)
+  })
+
+const HOW = [
+  'Join our team chat:',
+  '1. Sign in to iii cloud in the iii app, or in the ADE.',
+  '2. Install Team chat there (the chat-client worker) and open it.',
+  '3. Choose our team and tap Join.',
+]
+
+/** Hands over how to come onto the team. Whoever has an account that it lets in needs no invite. */
+export const invitePeople = () =>
+  act(async () => {
+    const { link } = await call<{ link: string | null }>('team::link')
+    if (!link) iii.ui.toast('This team takes invites only. An admin makes them in Team chat, in the ADE.')
+    else
+      await iii.share({
+        title: 'Team chat',
+        text: [...HOW, '', `On a computer with the ADE this link opens it, too: ${link}`].join('\n'),
+      })
   })
