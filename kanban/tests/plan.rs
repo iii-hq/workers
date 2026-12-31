@@ -43,6 +43,7 @@ fn moment() -> Moment {
     Moment {
         calendar,
         workers: Vec::new(),
+        person: Default::default(),
     }
 }
 
@@ -131,7 +132,7 @@ impl Env {
     }
 
     fn view(&self, key: &str) -> TicketView {
-        ticket_view(&self.board, &self.get(key), "done", None)
+        ticket_view(&self.board, &self.get(key), &context())
     }
 
     fn project(&mut self, name: &str) -> plan::ProjectView {
@@ -205,6 +206,7 @@ impl Env {
             &mut self.board,
             release,
             move_open_to.map(|target| target.map(String::from)),
+            None,
             &context(),
             &at,
         )
@@ -292,6 +294,7 @@ fn convert_input(label: &str, into: ConvertInto, name: Option<&str>) -> ConvertI
         replace: false,
         remove_label: false,
         mark_released_if_done: false,
+        actor: None,
     }
 }
 
@@ -440,9 +443,20 @@ async fn a_board_from_a_newer_worker_is_refused_and_never_overwritten() {
         })
         .await
         .unwrap_err();
+    let written = written.0.to_string();
     assert!(written.contains("version 5"), "{written}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+/// What a folder holds, sorted.
+fn names_in(folder: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
 }
 
 #[tokio::test]
@@ -459,7 +473,7 @@ async fn the_first_write_over_a_v1_board_keeps_a_copy_and_never_replaces_it() {
 
     // A mutation that fails writes nothing, so it keeps nothing either.
     store
-        .update(|_, _| Err::<(), _>("refused".to_string()))
+        .update(|_, _| Err::<(), _>("refused".to_string().into()))
         .await
         .unwrap_err();
     assert!(!copy.exists());
@@ -480,8 +494,8 @@ async fn the_first_write_over_a_v1_board_keeps_a_copy_and_never_replaces_it() {
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(raw["version"], 4);
     assert_eq!(
-        std::fs::read_dir(dir.path()).unwrap().count(),
-        2,
+        names_in(dir.path()),
+        ["backups", "board.json", "board.v1.json"],
         "no temp file is left behind"
     );
 
@@ -504,14 +518,10 @@ async fn a_new_or_current_board_keeps_no_copy() {
     };
     let store = BoardStore::new(Arc::new(RwLock::new(config)));
     for _ in 0..2 {
-        // The first write creates the file, the second rewrites a v3 one.
+        // The first write creates the file, the second finds nothing to write.
         store.update(|_, _| Ok(())).await.unwrap();
     }
-    assert_eq!(
-        std::fs::read_dir(dir.path()).unwrap().count(),
-        1,
-        "only board.json"
-    );
+    assert_eq!(names_in(dir.path()), ["board.json"]);
 }
 
 /* ── subtasks ─────────────────────────────────────────────────────────── */
@@ -802,7 +812,11 @@ fn the_view_carries_the_parent_the_live_children_by_number_and_the_progress() {
     assert_eq!((child.progress.done, child.progress.total), (0, 0));
     assert!(child.children.is_empty());
 
-    let strict = ticket_view(&env.board, &env.get("KAN-1"), "review", None);
+    let context = BoardContext {
+        done_status: "review".into(),
+        ..context()
+    };
+    let strict = ticket_view(&env.board, &env.get("KAN-1"), &context);
     assert_eq!(
         (strict.progress.done, strict.progress.total),
         (1, 3),
@@ -2478,11 +2492,12 @@ fn event_of(board: &Board, key: &str) -> ChangeEvent {
         event: "ticket.updated".into(),
         ticket_id: ticket.id.clone(),
         ticket_key: ticket.key.clone(),
-        ticket: ticket_view(board, ticket, "done", None).into(),
+        ticket: ticket_view(board, ticket, &context()).into(),
         comment: None,
         activity: ticket.activity.last().cloned(),
         at: ticket.updated_at.clone(),
         releases: event_releases(board, ticket, &ticket.updated_at),
+        board: None,
         projects: event_projects(board, ticket, &ticket.updated_at),
         parent_key: None,
     }
@@ -2506,10 +2521,11 @@ fn comment_event_of(env: &mut Env, key: &str, author: &str) -> CommentEvent {
         event: "comment.created".into(),
         ticket_id: result.ticket.id.clone(),
         ticket_key: result.ticket.key.clone(),
-        ticket: ticket_view(&env.board, &result.ticket, "done", None).into(),
+        ticket: ticket_view(&env.board, &result.ticket, &context()).into(),
         comment: result.comment,
         author: author.into(),
         at,
+        board: None,
     }
 }
 
@@ -2733,6 +2749,7 @@ fn every_ticket_serializes_as_a_view_with_the_contract_field_names() {
             "children",
             "progress",
             "open_questions",
+            "after",
         ])
     );
     assert_eq!(parent["progress"], json!({ "done": 0, "total": 1 }));
@@ -3466,12 +3483,7 @@ fn canceled_tickets_leave_progress_project_and_release_totals_and_never_hold_a_r
         .unwrap();
     }
 
-    let view = ticket_view(
-        &board,
-        find_ticket(&board, &parent.key).unwrap(),
-        "done",
-        Some("canceled"),
-    );
+    let view = ticket_view(&board, find_ticket(&board, &parent.key).unwrap(), &context);
     assert_eq!((view.progress.done, view.progress.total), (1, 2));
     assert_eq!(view.children.len(), 3, "a canceled child is still listed");
 
@@ -3481,13 +3493,13 @@ fn canceled_tickets_leave_progress_project_and_release_totals_and_never_hold_a_r
     let release = plan::release_views(&board, &context).remove(0);
     assert_eq!((release.done, release.total), (1, 2));
 
-    let error = plan::ship_release(&mut board, "R", None, &context, &clock(2)).unwrap_err();
+    let error = plan::ship_release(&mut board, "R", None, None, &context, &clock(2)).unwrap_err();
     assert_eq!(
         error, "1 tickets are not done; choose where they go (move_open_to)",
         "only the todo ticket is open"
     );
     let (shipped, moved) =
-        plan::ship_release(&mut board, "R", Some(None), &context, &clock(3)).unwrap();
+        plan::ship_release(&mut board, "R", Some(None), None, &context, &clock(3)).unwrap();
     assert_eq!(moved.len(), 1, "the canceled ticket stays in the release");
     assert_eq!(shipped.status, ReleaseStatus::Released);
     assert_eq!((shipped.done, shipped.total), (1, 1));

@@ -109,7 +109,10 @@ describe('a card that waits', () => {
   it('the codes of the workers a refusal came through are not words for a person', async () => {
     const { fake } = asked()
     fake.overrides['question::answer'] = () => {
-      throw new HostError('invocation_failed', 'invocation_failed: harness/invalid_request: Not this one: it is over')
+      throw new HostError(
+        'invocation_failed',
+        'remote error (invocation_failed): handler error: harness/invalid_request: Not this one: it is over',
+      )
     }
     const { host } = await start({ fake })
     await touch(host, 0)
@@ -127,6 +130,24 @@ describe('a card that waits', () => {
     await fake.told()
     expect(host.toasts.at(-1)?.text).toContain('It was already answered in the Chat')
     expect(card(host)).toMatchObject({ kind: 0 })
+  })
+
+  it('one that had ended before the answer came is not said to be answered with it', async () => {
+    for (const [outcome, how] of [
+      ['withdrawn', 'The question was taken back'],
+      ['expired_default', 'Nobody answered in time, so it went on by itself'],
+    ]) {
+      const { fake, question } = asked()
+      fake.overrides['question::answer'] = () => {
+        fake.settleAsk(question, outcome, '')
+        return { outcome }
+      }
+      const { host } = await start({ fake })
+      await touch(host, 1)
+      await fake.told()
+      expect(host.toasts).toEqual([{ text: `KAN-1: ${how}`, kind: 'info' }])
+      expect(card(host)).toMatchObject({ kind: 0 })
+    }
   })
 
   it('an answer given somewhere else, or a question taken back, closes the card by itself', async () => {
@@ -219,7 +240,7 @@ describe('for you', () => {
     expect(keysOf(host, '@you')).toEqual(['KAN-4'])
     await host.itemPress('lane:@you', 't4', { type: 'Button', testTag: 'answer-0' })
     await host.settle()
-    expect(laneOrder(host)[0]).toBe('todo')
+    expect(laneOrder(host)).not.toContain('@you')
     expect(host.failed).toBeNull()
   })
 
@@ -235,7 +256,7 @@ describe('for you', () => {
   it('on a wide screen a line says how many, and goes through them', async () => {
     const { fake } = asked()
     const { host } = await start({ fake, env: WIDE })
-    expect(laneOrder(host)[0]).toBe('todo')
+    expect(laneOrder(host)).not.toContain('@you')
     expect(host.findAll({ type: 'Text', text: '1 for you' })).toHaveLength(1)
     await host.press('go-through')
     expect(topCard(host)).toMatchObject({ params: { key: 'KAN-1' } })
@@ -360,6 +381,17 @@ describe('the question on its ticket', () => {
     await openCard(host, 'in_progress', 't1')
     expect(host.findAll('question-over')).toHaveLength(0)
     expect(talkOf(host).some((r) => r.text === 'The question was taken back')).toBe(true)
+  })
+
+  it('an end this app has no word for is over, and nobody is said to have answered it', async () => {
+    const { fake, question } = asked()
+    const { host } = await start({ fake })
+    await openCard(host, 'in_progress', 't1')
+    fake.settleAsk(question, 'handed_over', 'Overlap: 7 days')
+    await fake.told()
+    expect(host.findAll('option-0-0')).toHaveLength(0)
+    expect(host.findAll({ type: 'Text', text: 'The question is closed: 7 days' }).length).toBeGreaterThan(0)
+    expect(talkOf(host).some((r) => r.text === 'The question is closed: 7 days')).toBe(true)
   })
 
   it('a refusal stays on the card with what was chosen, and the ticket is read again', async () => {

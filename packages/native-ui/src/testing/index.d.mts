@@ -346,6 +346,11 @@ export interface TestHost {
    */
   region(target: Target, region: [x: number, y: number, w: number, h: number, zoom: number]): Promise<void>
   /**
+   * Catalogue 9. One finger scrolls the page of a RemoteScreen: `drag [way]`, once for each gesture and again at each
+   * turn in it. Throws with `mode="view"`, where no finger does.
+   */
+  drag(target: Target, way: 'up' | 'down'): Promise<void>
+  /**
    * Catalogue 7. An arrow key on a Canvas with the focus: `select` with the board nearest that way from the selected
    * one. Resolves with its id, or with null when none is that way: nothing is sent then. Throws with nothing selected.
    */

@@ -18,6 +18,7 @@ use crate::board::{
     self, BoardContext, TicketBrief, change, clean_day, find_project, key_number, live_children,
     name_line, project_name, record, same_name, trimmed,
 };
+use crate::config::KanbanConfig;
 use crate::days::{self, Calendar, Offset};
 use crate::functions::{Ctx, Outcome, apply as write, double_option, refused, views};
 use crate::plan::natural_cmp;
@@ -1015,7 +1016,7 @@ pub struct DatedMilestone {
 /// due and lands.
 pub fn dated(
     board: &Board,
-    stages: &Stages,
+    config: &KanbanConfig,
     calendar: &Calendar,
     project: Option<&str>,
     include_completed: bool,
@@ -1026,13 +1027,15 @@ pub fn dated(
             live.entry(project).or_default().push(ticket);
         }
     }
+    let stages = &config.stages();
     let wanted = list(board, project, include_completed);
     let mut rows = Vec::new();
     for steps in wanted.chunk_by(|a, b| a.project_id == b.project_id) {
         let project_id = &steps[0].project_id;
         let tickets = live.get(project_id.as_str()).map_or(&[][..], Vec::as_slice);
         // The ones left out of the answer still come before the others.
-        let plan = schedule(board, project_id, tickets, stages, calendar, 1.0);
+        let rules = &config.dispatch;
+        let plan = schedule(board, project_id, tickets, stages, calendar, rules, None);
         for entry in &plan.entries {
             if steps.iter().any(|step| step.id == entry.milestone.id) {
                 rows.push(DatedMilestone {
@@ -1102,15 +1105,15 @@ fn calendar(zone: Option<&str>) -> Result<Calendar, Error> {
 }
 
 pub async fn milestone_list(ctx: Arc<Ctx>, input: ListInput) -> Result<MilestoneList, Error> {
-    let context = BoardContext::from(&config_snapshot(&ctx.config));
+    let config = config_snapshot(&ctx.config);
     let board = ctx.store.read().await.map_err(Error::Handler)?;
     let calendar = calendar(input.zone.as_deref())?;
-    list_view(&board, &context, &input, &calendar)
+    list_view(&board, &config, &input, &calendar)
 }
 
 pub fn list_view(
     board: &Board,
-    context: &BoardContext,
+    config: &KanbanConfig,
     input: &ListInput,
     calendar: &Calendar,
 ) -> Result<MilestoneList, Error> {
@@ -1125,7 +1128,7 @@ pub fn list_view(
     };
     let milestones = dated(
         board,
-        &context.stages(),
+        config,
         calendar,
         project.as_deref(),
         input.include_completed,
@@ -1138,15 +1141,15 @@ pub fn list_view(
 }
 
 pub async fn milestone_get(ctx: Arc<Ctx>, input: GetInput) -> Result<MilestoneGet, Error> {
-    let context = BoardContext::from(&config_snapshot(&ctx.config));
+    let config = config_snapshot(&ctx.config);
     let board = ctx.store.read().await.map_err(Error::Handler)?;
     let calendar = calendar(input.zone.as_deref())?;
-    get_view(&board, &context, &input, &calendar)
+    get_view(&board, &config, &input, &calendar)
 }
 
 pub fn get_view(
     board: &Board,
-    context: &BoardContext,
+    config: &KanbanConfig,
     input: &GetInput,
     calendar: &Calendar,
 ) -> Result<MilestoneGet, Error> {
@@ -1154,9 +1157,9 @@ pub fn get_view(
         .map_err(refused)?
         .id
         .clone();
-    let stages = context.stages();
+    let stages = config.stages();
     let project_id = board.milestones[&id].project_id.as_str();
-    let milestone = dated(board, &stages, calendar, Some(project_id), true)
+    let milestone = dated(board, config, calendar, Some(project_id), true)
         .into_iter()
         .find(|dated| dated.milestone.milestone.id == id)
         .ok_or_else(|| Error::Handler(format!("milestone not found: {}", input.milestone)))?;
@@ -1223,7 +1226,7 @@ pub async fn milestone_complete(ctx: Arc<Ctx>, input: CompleteInput) -> Result<C
             &input.milestone,
             input.project.as_deref(),
             input.move_open_to.clone(),
-            &crate::store::default_actor(),
+            &crate::members::me(),
             context,
             at,
         )?;
@@ -1257,7 +1260,7 @@ pub async fn milestone_delete(ctx: Arc<Ctx>, input: RefInput) -> Result<Mileston
             board,
             &input.milestone,
             input.project.as_deref(),
-            &crate::store::default_actor(),
+            &crate::members::me(),
             at,
         )?;
         Ok(Outcome {
