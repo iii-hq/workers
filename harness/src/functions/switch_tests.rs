@@ -923,6 +923,22 @@ async fn a_switch_that_dies_after_forget_leaves_the_chat_on_the_old_harness() {
     assert_eq!(stack.record("s1").await.harness, "acp-fake");
 }
 
+// Prevents: the line of the move before a failed one left at "handing over".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_that_fails_gives_the_one_before_it_back() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let before = stored_move(&stack);
+    stack.data.lock().unwrap().fail_set_harness = true;
+    handle(&stack.deps, req("acp-fake")).await.unwrap_err();
+    assert_eq!(stored_move(&stack), before);
+    let turn = start(&stack, "go on").await;
+    render(&stack).await;
+    tell(&stack, &turn, json!({"earlier":"taken"})).await;
+    assert_eq!(moved_line(&stack)["state"], "done");
+}
+
 // Prevents: a chat that moved told as one that did not, and its old agent named
 // as the one that has it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1340,6 +1356,8 @@ async fn a_move_that_never_happened_keeps_the_one_before_it() {
     crate::handover::open(&stack.deps, "s1", planned)
         .await
         .unwrap();
+    let name = crate::handover::name_of(&stack.deps, "s1", "acp-two").await;
+    assert_eq!(name.as_deref(), Some("Two"));
     let turn = start(&stack, "go on").await;
     render(&stack).await;
     tell(&stack, &turn, json!({"earlier":"taken"})).await;

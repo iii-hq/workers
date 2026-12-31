@@ -614,10 +614,10 @@ fn one_line(reason: &str) -> String {
     }
 }
 
-/// The name of `harness` in the chat's last move, when that brought it there.
+/// The name of `harness` in the move that brought the chat there.
 pub(crate) async fn name_of(deps: &Deps, session_id: &str, harness: &str) -> Option<String> {
-    let details = load(deps, session_id).await?.details;
-    (details.to == harness).then_some(details.new_agent.name)
+    let row = load(deps, session_id).await?.that_led_to(harness)?;
+    Some(row.details.new_agent.name)
 }
 
 async fn read(deps: &Deps, session_id: &str) -> Result<Value, HarnessError> {
