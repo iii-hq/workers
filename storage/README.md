@@ -700,6 +700,7 @@ iii call storage::findObjects bucket=renders text="kyoto map"
       "uri": "iii://storage/renders/postcards/kyoto-map.png" }
   ],
   "folders": ["trips/kyoto-map/"],
+  "deeper": false,
   "looked": 12000,
   "next_cursor": "…"
 }
@@ -711,11 +712,20 @@ iii call storage::findObjects bucket=renders text="kyoto map"
   inside a file isn't looked at.
 - **How.** No provider searches, so the bucket's list is gone through from its
   beginning, and nothing is kept between two calls. A call works for about a second,
-  or until it found 200 files, and answers what it found, newest first within the
-  answer; `folders` may name one again that an earlier answer named.
+  or until it found 200 files and folders, and answers what it found, the files
+  newest first within the answer; `folders` may name one again that an earlier
+  answer named.
+- **What an answer leaves out.** Nothing silently. An answer never has much more than
+  1,000 files and folders: it ends there, or when its time is up, and `next_cursor`
+  goes on after the last file it looked at, so what it didn't get to comes with the
+  next. Only folders more than 64 folders deep are never in `folders`, as each is
+  answered with all of its path: `deeper: true` says that at least one of them has the
+  words. A file is found however deep it is.
 - **When it is over.** `next_cursor` is `null` only at the end of the bucket. An
   answer with nothing and a `next_cursor` found nothing *yet*: say "nothing" only
-  after the last one. `looked` is how many files that call went through.
+  after the last one, and "no folder" only when no answer said `deeper`. `looked` is
+  how many files that call went through. A `cursor` that no answer gave for the bucket
+  is refused.
 - **What it costs.** A cloud bucket answers about a thousand files to a request, so
   100,000 files are about 100 of its list requests, each time. Nothing goes on when
   nobody asks for the next part.

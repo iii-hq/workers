@@ -43,6 +43,21 @@ describe('files of the person’s', () => {
     expect(h.findAll({ type: 'Page' })[0].props?.filesTo ?? null).toBeNull()
   })
 
+  it('go nowhere in a folder that no address leads to', async () => {
+    const odd = ['a//', 'a/../', './', '/', 'a/%2E%2e/b/', 'a\u0007/']
+    const { h } = await shop(
+      { buckets, files: [...odd, '..a/...b/ c/'].map((p, i) => file('acme-media', `${p}f.jpg`, i)) },
+      COMPUTER,
+    )
+    for (const prefix of odd) {
+      await h.mount('folder', { bucket: 'acme-media', prefix })
+      expect(h.findAll({ testTag: 'bring' }), prefix).toEqual([])
+      expect(h.findAll({ type: 'Page' }).at(-1)?.props?.filesTo ?? null, prefix).toBeNull()
+    }
+    await h.mount('folder', { bucket: 'acme-media', prefix: '..a/...b/ c/' })
+    expect(h.findAll({ testTag: 'bring' })).toHaveLength(1)
+  })
+
   it('are asked for by the app, which sends them', async () => {
     const { h, s } = await shop(
       { buckets, files: [file('acme-media', 'q 4/a.jpg', 1)] },

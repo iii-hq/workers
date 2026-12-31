@@ -11,8 +11,9 @@
   that draws catalogue 10; an older one shows the calls as before.
 - **Finding a file.** `storage::findObjects` `{ bucket, text, cursor? }` answers the files and folders
   of a bucket whose name has the words, newest first within an answer. No provider searches, so it goes
-  through the bucket's list, about a second a call, and `next_cursor` says where to go on. Agents may call
-  it without asking.
+  through the bucket's list, about a second a call and at most about 1,000 files and folders an answer, and
+  `next_cursor` says where to go on. Folders more than 64 deep aren't named: `deeper` says there are some.
+  Agents may call it without asking.
 
 ## 0.4.0
 

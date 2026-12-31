@@ -19,10 +19,19 @@ use tokio::time::Instant;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
-/// How long a call goes through the list; the batch it is in is finished.
+/// How long a call goes through the list.
 const WORK: Duration = Duration::from_secs(1);
-/// A call that found this many files answers with them.
+/// And a batch that came late: it is looked at to its end unless looking itself
+/// takes this long, or a slow service's page would be asked for again and again.
+const BATCH: Duration = Duration::from_millis(500);
+/// A call that found this many files and folders answers with them once it
+/// looked at the batch it is in.
 const ENOUGH: usize = 200;
+/// And at once with this many.
+const MOST: usize = 1_000;
+/// A folder is found by its name down to this many folders deep: a key may have
+/// one for every two bytes, and each is answered with all of its path.
+const DEEPEST: usize = 64;
 const MAX_TEXT: usize = 200;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -45,6 +54,9 @@ pub struct FindObjectsResp {
     /// The folders it found, each ending in `/`, for `storage::listObjects`. The
     /// next call may name one of them again.
     pub folders: Vec<String>,
+    /// Whether a folder more than 64 folders deep has the words: those are not in
+    /// `folders`.
+    pub deeper: bool,
     /// How many files it looked at.
     pub looked: u64,
     /// Pass it as `cursor` to go on; null when the whole bucket was looked at.
@@ -63,24 +75,63 @@ fn plain(text: &str) -> String {
 
 struct Words(Vec<String>);
 
+/// How far a path has the words: which of its folders is found by its own name,
+/// and whether the whole of it is.
+#[derive(Debug, Default, PartialEq)]
+struct Match {
+    /// The first [`DEEPEST`] of them, counted from the bucket's root.
+    folders: Vec<usize>,
+    deeper: bool,
+    file: bool,
+}
+
 impl Words {
     fn of(text: &str) -> Self {
-        Self(plain(text).split_whitespace().map(str::to_string).collect())
+        let mut words: Vec<String> = plain(text).split_whitespace().map(str::to_string).collect();
+        words.sort_unstable();
+        words.dedup();
+        Self(words)
     }
 
-    /// Every word is in `path`, and one reaches into its last part: a folder's
-    /// name does not find all that is in it.
-    fn find(&self, path: &str) -> bool {
+    /// A name is found when every word is in its path and one reaches into the
+    /// name: a folder's does not find all that is in it. The path is gone through
+    /// once for a word, however many folders there are on it.
+    fn find(&self, path: &str) -> Match {
         let path = plain(path);
-        let name = path.rfind('/').map_or(0, |slash| slash + 1);
-        let mut reached = false;
-        let all = self.0.iter().all(|word| {
-            path.rfind(word).is_some_and(|at| {
-                reached |= at + word.len() > name;
-                true
-            })
-        });
-        all && reached
+        // Where the last word to be there is there; none when one is not.
+        let mut all = 0;
+        for word in &self.0 {
+            let Some(at) = path.find(word.as_str()) else {
+                return Match::default();
+            };
+            all = all.max(at + word.len());
+        }
+        let ends: Vec<usize> = path.match_indices('/').map(|(at, _)| at).collect();
+        let mut reached = vec![false; ends.len() + 1];
+        for word in &self.0 {
+            let mut from = 0;
+            while let Some(at) = path[from..].find(word.as_str()) {
+                let end = from + at + word.len();
+                let name = ends.partition_point(|slash| *slash < end);
+                // One that ends with the slash is of the folder before.
+                reached[name] |= name == 0 || end > ends[name - 1] + 1;
+                let first = path[from + at..].chars().next().map_or(1, char::len_utf8);
+                from += at + first;
+            }
+        }
+        let mut found = Match {
+            file: reached[ends.len()],
+            ..Match::default()
+        };
+        for (depth, end) in ends.iter().enumerate() {
+            if reached[depth] && all <= *end {
+                match depth < DEEPEST {
+                    true => found.folders.push(depth),
+                    false => found.deeper = true,
+                }
+            }
+        }
+        found
     }
 }
 
@@ -89,33 +140,71 @@ struct Search {
     words: Words,
     objects: Vec<Listed>,
     folders: Vec<String>,
-    /// The folders already looked at.
-    seen: HashSet<String>,
+    named: HashSet<String>,
+    deeper: bool,
     looked: u64,
 }
 
 impl Search {
-    fn look(&mut self, object: Listed) {
+    fn of(words: Words) -> Self {
+        Self {
+            words,
+            objects: Vec::new(),
+            folders: Vec::new(),
+            named: HashSet::new(),
+            deeper: false,
+            looked: 0,
+        }
+    }
+
+    fn look(&mut self, object: &Listed) {
         if object.key.is_empty() || is_reserved_key(&object.key) {
             return;
         }
-        let mut end = object.key.rfind('/').map_or(0, |slash| slash + 1);
-        // The folder it is in and those around it, up to one that was seen.
-        while end > 0 && !self.seen.contains(&object.key[..end]) {
-            let folder = &object.key[..end];
-            self.seen.insert(folder.to_string());
-            if self.words.find(&folder[..end - 1]) {
-                self.folders.push(folder.to_string());
+        let found = self.words.find(&object.key);
+        self.deeper |= found.deeper;
+        if let Some(last) = found.folders.last() {
+            let slashes = object.key.match_indices('/').take(last + 1);
+            for (depth, (slash, _)) in slashes.enumerate() {
+                let folder = &object.key[..=slash];
+                if found.folders.binary_search(&depth).is_ok() && !self.named.contains(folder) {
+                    self.named.insert(folder.to_string());
+                    self.folders.push(folder.to_string());
+                }
             }
-            end = folder[..end - 1].rfind('/').map_or(0, |slash| slash + 1);
         }
         // A folder's marker is no file.
         if object.key.ends_with('/') {
             return;
         }
         self.looked += 1;
-        if self.words.find(&object.key) {
-            self.objects.push(object);
+        if found.file {
+            self.objects.push(object.clone());
+        }
+    }
+
+    fn found(&self) -> usize {
+        self.objects.len() + self.folders.len()
+    }
+
+    /// A batch of the list; `Break` when the call has done its part.
+    fn batch(
+        &mut self,
+        batch: &[Listed],
+        until: Instant,
+        now: impl Fn() -> Instant,
+    ) -> ControlFlow<Option<String>> {
+        let late = until.max(now() + BATCH);
+        for (n, object) in batch.iter().enumerate() {
+            self.look(object);
+            let more = n + 1 < batch.len();
+            if more && (self.found() >= MOST || now() >= late) {
+                return ControlFlow::Break(Some(object.key.clone()));
+            }
+        }
+        match self.found() >= ENOUGH || now() >= until {
+            true => ControlFlow::Break(None),
+            false => ControlFlow::Continue(()),
         }
     }
 }
@@ -129,20 +218,8 @@ pub async fn handle(state: &AppState, req: FindObjectsReq) -> Result<FindObjects
     }
     let backend = state.backend(&req.bucket).await.map_err(err_to_str)?;
     let until = Instant::now() + WORK;
-    let mut search = Search {
-        words,
-        objects: Vec::new(),
-        folders: Vec::new(),
-        seen: HashSet::new(),
-        looked: 0,
-    };
-    let mut visit = |batch: Vec<Listed>| {
-        batch.into_iter().for_each(|object| search.look(object));
-        if search.objects.len() >= ENOUGH || Instant::now() >= until {
-            return ControlFlow::Break(());
-        }
-        ControlFlow::Continue(())
-    };
+    let mut search = Search::of(words);
+    let mut visit = |batch: Vec<Listed>| search.batch(&batch, until, Instant::now);
     let next_cursor = backend
         .scan(req.cursor, &mut visit)
         .await
@@ -169,6 +246,7 @@ pub async fn handle(state: &AppState, req: FindObjectsReq) -> Result<FindObjects
             })
             .collect(),
         folders: search.folders,
+        deeper: search.deeper,
         looked: search.looked,
         next_cursor,
     })
@@ -288,6 +366,142 @@ mod tests {
             }
         }
         assert_eq!(found.len(), 2_500);
+    }
+
+    /// Every answer of a search, one after the other.
+    async fn all_of(state: &AppState, text: &str) -> Vec<Value> {
+        let mut answers = vec![ask(state, text, &Value::Null).await];
+        while !answers.last().unwrap()["next_cursor"].is_null() {
+            let cursor = answers.last().unwrap()["next_cursor"].clone();
+            answers.push(ask(state, text, &cursor).await);
+        }
+        answers
+    }
+
+    fn folders(answer: &Value) -> Vec<&str> {
+        let folders = answer["folders"].as_array().unwrap();
+        folders.iter().map(|f| f.as_str().unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn folders_end_an_answer_as_files_do_and_none_is_lost() {
+        // One a page of the list, and three a file.
+        for (n, key) in [(6_000, "scan-{}/page.txt"), (1_500, "scan-{}/scan/scan/f")] {
+            let files = (0..n).map(|n| (key.replace("{}", &format!("{n:05}")), n as i64));
+            let state = state(&MemoryBackend::with(files));
+            let answers = all_of(&state, "scan").await;
+            let named: Vec<&str> = answers.iter().flat_map(folders).collect();
+            assert!(answers.iter().all(|a| folders(a).len() <= MOST + DEEPEST));
+            let found: HashSet<&str> = named.iter().copied().collect();
+            assert_eq!(found.len(), n * (key.matches("scan").count()));
+            let looked = answers.iter().map(|a| a["looked"].as_u64().unwrap());
+            assert_eq!(looked.sum::<u64>(), n as u64);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_of_many_folders_is_answered_in_part_and_says_so() {
+        // 1,010 bytes, of the 1,024 that a provider takes.
+        let files = (0..1_000).map(|n| (format!("{n:05}/{}f", "a/".repeat(501)), n as i64));
+        let deep = state(&MemoryBackend::with(files));
+        let answer = ask(&deep, "a", &Value::Null).await;
+        assert!(folders(&answer).len() <= MOST + DEEPEST);
+        assert!(
+            folders(&answer)
+                .iter()
+                .all(|f| f.matches('/').count() <= DEEPEST)
+        );
+        assert_eq!(answer["deeper"], true);
+        // A file is found in any of them, and nothing is said of folders that lack the words.
+        let answer = ask(&deep, "00042 f", &Value::Null).await;
+        assert_eq!(
+            (keys(&answer).len(), &answer["deeper"]),
+            (1, &Value::Bool(false))
+        );
+        let last = format!("{}zebra/f", "a/".repeat(DEEPEST - 1));
+        let below = format!("{}zebra/f", "a/".repeat(DEEPEST));
+        for (key, named) in [(last, 1), (below, 0)] {
+            let answer = ask(
+                &state(&MemoryBackend::with([(key, 1)])),
+                "zebra",
+                &Value::Null,
+            )
+            .await;
+            assert_eq!(
+                (folders(&answer).len(), &answer["deeper"]),
+                (named, &Value::Bool(named == 0))
+            );
+        }
+    }
+
+    /// Looking itself takes long: a tenth of a second each here.
+    #[test]
+    fn the_time_ends_a_batch_too() {
+        let listed: Vec<Listed> = (0..100)
+            .map(|n| Listed {
+                key: format!("{n:03}.txt"),
+                etag: String::new(),
+                size: 1,
+                last_modified: MemoryBackend::at(n),
+                content_type: None,
+            })
+            .collect();
+        let start = Instant::now();
+        let looks = std::cell::Cell::new(0);
+        let clock = || {
+            looks.set(looks.get() + 1);
+            start + Duration::from_millis(100) * (looks.get() - 1)
+        };
+        let mut search = Search::of(Words::of("zebra"));
+        let stopped = search.batch(&listed, start + WORK, clock);
+        assert_eq!(stopped, ControlFlow::Break(Some("009.txt".into())));
+        assert_eq!(search.looked, 10);
+        // One that came after the second is up has half a second of its own.
+        looks.set(0);
+        let mut search = Search::of(Words::of("zebra"));
+        let stopped = search.batch(&listed, start, clock);
+        assert_eq!(stopped, ControlFlow::Break(Some("004.txt".into())));
+    }
+
+    /// What `find` says of a path, by the plain words of its rule.
+    fn as_said(words: &[&str], path: &str) -> Match {
+        let has = |path: &str| {
+            let name = path.rfind('/').map_or(0, |slash| slash + 1);
+            words.iter().all(|w| path.contains(w))
+                && words
+                    .iter()
+                    .any(|w| path.rfind(w).is_some_and(|at| at + w.len() > name))
+        };
+        let slashes = path.match_indices('/').enumerate();
+        Match {
+            folders: slashes
+                .filter(|(_, (at, _))| has(&path[..*at]))
+                .map(|(depth, _)| depth)
+                .collect(),
+            deeper: false,
+            file: has(path),
+        }
+    }
+
+    #[test]
+    fn a_path_is_found_by_the_rule_however_it_is_gone_through() {
+        let mut seed = 7_u64;
+        let mut some = |of: &[u8], most: usize| {
+            let mut next = || {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (seed >> 33) as usize
+            };
+            let n = next() % most + 1;
+            let bytes = (0..n).map(|_| of[next() % of.len()]).collect();
+            String::from_utf8(bytes).unwrap()
+        };
+        for _ in 0..200_000 {
+            let path = some(b"aab/", 14);
+            let words = [some(b"aab/", 3), some(b"ab", 2)];
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            let found = Words::of(&words.join(" ")).find(&path);
+            assert_eq!(found, as_said(&words, &path), "{words:?} in {path}");
+        }
     }
 
     #[tokio::test]

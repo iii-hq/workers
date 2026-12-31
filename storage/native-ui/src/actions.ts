@@ -91,6 +91,23 @@ async function rename(f: Stored, taken: (name: string) => boolean): Promise<bool
   })
 }
 
+/** So many names are tried for a copy that the page thought free. */
+const TRIES = 50
+
+/** A copy beside it. A page may not know all that its folder holds: a name the worker finds taken gives the next one. */
+async function duplicate(f: Stored, taken: (name: string) => boolean): Promise<void> {
+  const known = new Set<string>()
+  for (;;) {
+    const name = copyName(nameOf(f.key), (n) => known.has(n) || taken(n))
+    try {
+      await storage.copy(f.bucket, f.key, folderOf(f.key) + name)
+      return
+    } catch (why) {
+      if (failureOf(why).code !== 'OBJECT_EXISTS' || known.add(name).size >= TRIES) throw why
+    }
+  }
+}
+
 async function remove(f: Stored): Promise<boolean> {
   const name = nameOf(f.key)
   const yes = await iii.ui.confirm({
@@ -131,7 +148,7 @@ export function fileMenu(anchor: NodeRef | null, f: Stored, around: Around): Pro
       icon: 'files',
       run: () =>
         then(
-          attempt(() => storage.copy(f.bucket, f.key, folderOf(f.key) + copyName(nameOf(f.key), around.taken))),
+          attempt(() => duplicate(f, around.taken)),
           around,
         ),
     },

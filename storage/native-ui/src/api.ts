@@ -61,6 +61,8 @@ export interface Listed {
 export interface Found {
   objects: Omit<Stored, 'bucket'>[]
   folders: string[]
+  /** A folder more than 64 folders deep has the words: the worker names none of those. */
+  deeper?: boolean
   looked: number
   next_cursor: string | null
 }

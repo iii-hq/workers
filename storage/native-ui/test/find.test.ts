@@ -104,6 +104,19 @@ describe('Find a file', () => {
     expect(says(h)).toBe('Looked at all 52,000 files of acme-media')
   })
 
+  it('says that folders deeper than the worker names are called so too', async () => {
+    const deep = `${'a/'.repeat(64)}zebra/f.txt`
+    const { h } = await shop({ buckets: [bucket('acme-media')], files: [file('acme-media', deep, 1)] })
+    await h.mount('find', {})
+    await type(h, 'zebra')
+    expect(found(h)).toEqual([])
+    expect(h.prop('deeper', 'text')).toBe('Folders more than 64 deep are named “zebra” too, and aren’t listed.')
+    expect(h.prop('find-none', 'title')).toBe('Nothing named “zebra” to list')
+    await type(h, 'f.txt')
+    expect(found(h)).toEqual([`acme-media/${deep}`])
+    expect(h.findAll({ testTag: 'deeper' })).toEqual([])
+  })
+
   it('lists many a page at a time, and goes on where the person is', async () => {
     const many = Array.from({ length: 2500 }, (_, i) => file('acme-media', `in/${i}.txt`, i))
     const { h } = await shop({ buckets: [bucket('acme-media')], files: many })

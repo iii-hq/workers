@@ -12,11 +12,23 @@ import { isWide } from './ui'
 
 const takes = (b: Bucket | undefined) => !!b && !b.read_only && !b.error
 
+/**
+ * A folder that somebody's own tool made may have a part with no name, "." or "..", or a control character: no address
+ * leads there (the app refuses it, and the worker writes no such key), so nothing offers to bring a file to it.
+ */
+const isPlace = (prefix: string) =>
+  !prefix ||
+  prefix
+    .slice(0, -1)
+    .split('/')
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: those are the characters it refuses.
+    .every((part) => !/^(\.|%2e){0,2}$/i.test(part) && !/[\u0000-\u001f\u007f-\u009f]/.test(part))
+
 /** Where files go that are brought to `prefix` of `bucket`; with no bucket, the app asks which. */
 export function filesTo(bucket?: string, prefix = ''): string | undefined {
   if (!iii.env.sendsFiles) return undefined
   if (bucket === undefined) return buckets()?.some(takes) ? 'iii://storage/' : undefined
-  return takes(bucketOf(bucket)) ? uriOf(bucket, prefix) : undefined
+  return takes(bucketOf(bucket)) && isPlace(prefix) ? uriOf(bucket, prefix) : undefined
 }
 
 /** What a page's header has for finding and bringing files, in words where there is room. */

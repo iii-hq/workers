@@ -20,6 +20,8 @@ export interface Look {
   next: string | null
   /** How far it goes before it asks. */
   until: number
+  /** Folders that have the words lie deeper than the worker names. */
+  deeper: boolean
   failure?: Failure
 }
 
@@ -125,6 +127,7 @@ export function useFind(only: () => string | undefined) {
         }
         put(l.bucket, {
           looked,
+          deeper: l.deeper || !!f.deeper,
           next: f.next_cursor,
           state: !f.next_cursor ? 'done' : looked >= l.until ? 'rest' : 'looking',
         })
@@ -176,7 +179,9 @@ export function useFind(only: () => string | undefined) {
       setWanted(PAGE)
       setLooks(
         words
-          ? names.map((bucket) => ({ bucket, state: 'looking', looked: 0, next: null, until: farOf(bucket) }) as Look)
+          ? names.map((bucket): Look => {
+              return { bucket, state: 'looking', looked: 0, next: null, until: farOf(bucket), deeper: false }
+            })
           : [],
       )
       if (!words || !names.length) show([])

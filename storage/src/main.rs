@@ -357,7 +357,7 @@ async fn run() -> Result<()> {
             })
             .request_format(schema_of::<find_objects::FindObjectsReq>())
             .description(
-                "Find files and folders of one bucket by name. Every word of `text` is somewhere in the path, one of them in the name itself; capitals and accents do not count, and what is inside a file is not looked at. No provider searches, so the bucket's list is gone through: a call works for about a second and answers what it found, and `next_cursor` is null only at the end of the bucket. An empty answer with a `next_cursor` found nothing yet, not nothing: go on with `cursor` = `next_cursor`. Ask once for each bucket. Show the person each object's `uri`.",
+                "Find files and folders of one bucket by name. Every word of `text` is somewhere in the path, one of them in the name itself; capitals and accents do not count, and what is inside a file is not looked at. No provider searches, so the bucket's list is gone through: a call works for about a second and answers what it found, and `next_cursor` is null only at the end of the bucket. An empty answer with a `next_cursor` found nothing yet, not nothing: go on with `cursor` = `next_cursor`. `deeper` says that folders more than 64 deep have the words too; those are not named. Ask once for each bucket. Show the person each object's `uri`.",
             ),
         );
     }

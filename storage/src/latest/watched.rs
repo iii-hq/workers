@@ -239,7 +239,7 @@ impl Backend for Watched {
     async fn scan(
         &self,
         from: Option<String>,
-        visit: &mut (dyn FnMut(Vec<ObjectSummary>) -> ControlFlow<()> + Send),
+        visit: &mut (dyn FnMut(Vec<ObjectSummary>) -> ControlFlow<Option<String>> + Send),
     ) -> Result<Option<String>, BackendError> {
         self.inner.scan(from, visit).await
     }

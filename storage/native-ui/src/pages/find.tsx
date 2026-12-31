@@ -65,6 +65,7 @@ export function FindPage(props: { page: PageRef }) {
   }
   const stopped = createMemo(() => find.looks().filter((l) => l.state === 'rest' || l.state === 'failed'))
   const failed = () => find.looks().filter((l) => l.state === 'failed')
+  const deeper = createMemo(() => find.looks().some((l) => l.deeper))
   const end = (row: Bound<Hit>) => (
     <Row gap={16} align="center" visible={isWide()}>
       <Text role="small" tone="muted" text={row.big} width={72} align="end" />
@@ -143,6 +144,9 @@ export function FindPage(props: { page: PageRef }) {
             />
           )}
         </For>
+        <Show when={deeper()}>
+          <Notice tag="deeper" text={`Folders more than 64 deep are named “${find.asked()}” too, and aren’t listed.`} />
+        </Show>
         <Show
           when={!find.failure()}
           fallback={
@@ -178,7 +182,7 @@ export function FindPage(props: { page: PageRef }) {
                   <EmptyState
                     testTag="find-none"
                     icon="search"
-                    title={`Nothing named “${find.asked()}”${stopped().length ? ' so far' : ''}`}
+                    title={`Nothing named “${find.asked()}”${stopped().length ? ' so far' : deeper() ? ' to list' : ''}`}
                     description={failed().length === find.looks().length ? 'No bucket could be read.' : undefined}
                   />
                 </Show>

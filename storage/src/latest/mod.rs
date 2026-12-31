@@ -370,21 +370,26 @@ impl Latest {
 
     /// A batch of the listing. `Break` when the reading is over: the bucket
     /// changed, or enough files were seen.
-    fn found(&self, bucket: &str, id: u64, objects: Vec<ObjectSummary>) -> ControlFlow<()> {
+    fn found(
+        &self,
+        bucket: &str,
+        id: u64,
+        objects: Vec<ObjectSummary>,
+    ) -> ControlFlow<Option<String>> {
         let mut table = self.table();
         let max_files = table.max_files;
         let Some(entry) = table.buckets.get_mut(bucket) else {
-            return ControlFlow::Break(());
+            return ControlFlow::Break(None);
         };
         let first = entry.known.is_none();
         let Some(reading) = entry.reading.as_mut().filter(|reading| reading.id == id) else {
-            return ControlFlow::Break(());
+            return ControlFlow::Break(None);
         };
         let mut flow = ControlFlow::Continue(());
         for object in objects {
             if reading.visited >= max_files {
                 reading.index.set_partial();
-                flow = ControlFlow::Break(());
+                flow = ControlFlow::Break(None);
                 break;
             }
             reading.visited += 1;

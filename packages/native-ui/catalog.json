@@ -1465,6 +1465,7 @@
         "ink": "#0A0A0A"
       }
     },
+    "secret": "Of a file whose name says that it may hold keys or passwords nothing is read, and nothing kept, whatever its kind: it is its title face. The names are the host's own list, the one its upload asks about (.env, *.pem, *.key, id_rsa*, credentials.json and such, whatever case). The name is the name prop's, and what file's or a picture's payload calls key, path or name, its last part.",
     "ink": "The colours are the same in both themes, and every word of a face is read on its own ground at 4.5 to 1 or more, the small and the muted ones too: nothing on a face takes a colour of the theme's.",
     "reads": {
       "picture": 8388608,

@@ -198,6 +198,24 @@ describe('a file', () => {
     type: null,
   })
 
+  it('is duplicated as often as one likes, each copy with the next name', async () => {
+    const menu = { ui: { actionMenu: (m: any) => m.actions.findIndex((a: any) => a.label === 'Duplicate') } }
+    const { h, s } = await shop(
+      { files: [file('reports', 'x/week.md', 1), file('reports', 'x/week-copy.md', 2)] },
+      menu,
+    )
+    await h.mount('file', page('x/week.md'))
+    for (const _ of [1, 2, 3]) await h.press('more')
+    expect(s.files.map((f) => f.key).slice(2)).toEqual(['x/week-copy-2.md', 'x/week-copy-3.md', 'x/week-copy-4.md'])
+    expect(h.toasts).toEqual([])
+    // Another failure is said, once.
+    s.fails.copyObject = { code: 'BUCKET_READ_ONLY', message: 'no' }
+    s.asked.length = 0
+    await h.press('more')
+    expect(s.asked.filter((a) => a.fn === 'copyObject')).toHaveLength(1)
+    expect(h.toasts).toHaveLength(1)
+  })
+
   it('that is a picture is that picture, whole, and can be enlarged', async () => {
     const { h } = await shop()
     await h.mount('file', page('kyoto.png'))

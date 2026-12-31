@@ -134,7 +134,8 @@ export async function shop(given: Partial<Shop> = {}, options: Partial<TestHostO
       const folders = [...new Set(part.map((f) => f.key.split('/').slice(0, -1).join('/')).filter((p) => p && has(p)))]
       return {
         objects: part.filter((f) => has(f.key)).map(({ bucket: _, ...o }) => o),
-        folders: folders.map((p) => `${p}/`),
+        folders: folders.map((p) => `${p}/`).filter((p) => p.split('/').length <= 65),
+        deeper: folders.some((p) => p.split('/').length > 64),
         looked: part.length,
         next_cursor: at + 1000 < all.length ? String(at + 1000) : null,
       }
@@ -158,7 +159,16 @@ export async function shop(given: Partial<Shop> = {}, options: Partial<TestHostO
     saveBucket: ({ name }: any) => ({ name, saved: true }),
     testBucket: () => ({ ok: true, provider: 'local', latency_ms: 12 }),
   }
-  for (const fn of 'putObject copyObject deleteObject deleteBucket'.split(' ')) answers[fn] = () => ({})
+  answers.copyObject = ({ source_key, bucket, key }: any) => {
+    const has = (k: string) => s.files.find((f) => f.bucket === bucket && f.key === k)
+    if (has(key)) {
+      throw new HostError('invocation_failed', 'handler error: {"code":"OBJECT_EXISTS","message":"it is there"}')
+    }
+    const from = has(source_key)
+    if (from) s.files.push({ ...from, key })
+    return {}
+  }
+  for (const fn of 'putObject deleteObject deleteBucket'.split(' ')) answers[fn] = () => ({})
   const host = await createTestHost({
     bundle: inject('screens'),
     ns: 'storage',
