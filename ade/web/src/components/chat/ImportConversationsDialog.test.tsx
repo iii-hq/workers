@@ -294,6 +294,7 @@ describe('previewRows', () => {
       'https://x.dev/?token=•••',
     ],
     ['deploy', { how: 'deploy --token hunter2' }, 'deploy --token •••'],
+    ['sign_in', { password: 'hunter2' }, '•••'],
   ])(
     'leaves a credential out of the row of a call: %s %j',
     (id, args, detail) => {

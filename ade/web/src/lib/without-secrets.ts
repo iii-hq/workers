@@ -14,6 +14,7 @@ const QUOTE = String.raw`\$?(?:'\\''|'"'"'|\\"|['"])`
  *  (`'-u' me:x`). */
 const NEXT = String.raw`(?:(?<=\s${QUOTE}-[\w-]*)${QUOTE})?${GAP}+`
 
+const NAMED = new RegExp(`${NAME}$`, 'i')
 const ASSIGNED = new RegExp(`${NAME}=`, 'gi')
 const OPTION = new RegExp(
   String.raw`(?<![\w-])(?!--?no-)-[\w-]*${NAME}${NEXT}(?!-)`,
@@ -34,6 +35,8 @@ const DASH_P = new RegExp(
 /** Up to a `-p` of sshpass's own. The prompt of its `-P` may be in quotes. */
 const SSHPASS =
   /\bsshpass(?:[\s\\]+(?:-P[\s\\]+(?:'[^']*'|"[^"]*"|[^-\s'"\\][^\s\\]*)|-[^\s\\]+))*[\s\\]+\$?$/
+/** `SKIP_AUTH=true` is a switch. */
+const SWITCH = /^(?:true|false|null|none)$/
 /** What stands for a password when the name is the key: `KEY:x-oauth-basic`. */
 const NO_PASSWORD = '(?:x-oauth-basic|[xX])?'
 /** The words of a value before the first one with a variable or a command in
@@ -114,14 +117,17 @@ function levelsOf(text: string): Level[][] {
  * Never use it for what a person approves or opens: that is the whole text. A
  * word with a `$` or a backtick stays, because it is mostly a variable or a
  * command, and so does what follows it in the same value.
+ *
+ * `name` is the argument the text is the value of: one that names a credential
+ * hides all of it.
  */
-export function withoutSecrets(text: string): string {
+export function withoutSecrets(text: string, name = ''): string {
+  if (text && NAMED.test(name)) return SWITCH.test(text) ? text : MASK
   const line = text.length > MAX_CHARS ? `${text.slice(0, MAX_CHARS)}…` : text
   const hidden: Array<[from: number, to: number, quotes: string]> = []
   const hide = (from: number, to: number) => {
     const value = LITERAL.exec(line.slice(from, to))?.[0]
-    // `SKIP_AUTH=true` is a switch.
-    if (!value || /^(?:true|false|null|none)$/.test(value)) return
+    if (!value || SWITCH.test(value)) return
     const end = from + value.length
     // The part that stays closes the quotes the hidden part opened.
     const opened = end < to ? levelsAt(end).slice(levelsAt(from).length) : []

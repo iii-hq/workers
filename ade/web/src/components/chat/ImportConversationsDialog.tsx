@@ -314,10 +314,9 @@ export function callSummary(
   if (mcp) {
     return { kind: 'mcp', verb: mcp[2], detail: mcp[1] }
   }
-  const detail = Object.values(args).find(
-    (value): value is string => typeof value === 'string' && !!value.trim(),
-  )
-  return { kind: 'other', verb: functionId, detail: detail?.trim() ?? '' }
+  const name = Object.keys(args).find((key) => firstString(args, [key])) ?? ''
+  const detail = withoutSecrets(firstString(args, [name]), name)
+  return { kind: 'other', verb: functionId, detail }
 }
 
 const CALL_ICON: Record<CallKind, LucideIcon> = {

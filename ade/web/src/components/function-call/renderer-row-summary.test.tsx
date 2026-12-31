@@ -280,6 +280,12 @@ describe('a credential in a collapsed row', () => {
       'command: &quot;make release API_KEY=•••&quot;',
     ],
     [
+      "the arguments' line, where the argument's own name says what it is",
+      { input: { password: 'hunter2', passcode: 1234, auth: 'none', n: 5 } },
+      null,
+      'password: &quot;•••&quot;, passcode: •••, auth: &quot;none&quot;, n: 5',
+    ],
+    [
       "a renderer's title",
       {},
       { title: 'API_KEY=hunter2 make' },

@@ -675,7 +675,7 @@ function WrittenInput({ value, hidden }: { value: unknown; hidden?: boolean }) {
  * no description — what separates three calls to the same function without
  * expanding them. Long strings truncate, nested values collapse to `[N]` /
  * `{…}`. A credential goes before the cut and the quoting, which would hide
- * where it ends.
+ * where it ends; an argument's own name can say that its value is one.
  */
 function argsPreview(input: unknown): string | null {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null
@@ -683,17 +683,17 @@ function argsPreview(input: unknown): string | null {
     ([k]) => k !== '_streaming',
   )
   if (entries.length === 0) return null
-  const fmt = (v: unknown): string => {
+  const fmt = (k: string, v: unknown): string => {
     if (typeof v === 'string') {
-      const text = withoutSecrets(v)
+      const text = withoutSecrets(v, k)
       return JSON.stringify(text.length > 40 ? `${text.slice(0, 40)}…` : text)
     }
     if (v === null || typeof v === 'number' || typeof v === 'boolean')
-      return String(v)
+      return withoutSecrets(String(v), k)
     if (Array.isArray(v)) return `[${v.length}]`
     return '{…}'
   }
-  return entries.map(([k, v]) => `${k}: ${fmt(v)}`).join(', ')
+  return entries.map(([k, v]) => `${k}: ${fmt(k, v)}`).join(', ')
 }
 
 export function FunctionCallCard({

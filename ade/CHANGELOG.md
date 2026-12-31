@@ -61,8 +61,9 @@
   microphone in the composer to install it and start dictation.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
   `API_KEY=••• make`, and so do the background list, a running monitor's card and the preview of a
-  chat to import. The common forms are left out, not every possible one. Open the call to see the whole
-  command. A call that waits for your approval shows everything, as before.
+  chat to import. An argument named `password` or `api_key` reads `•••` too. The common forms are left
+  out, not every possible one. Open the call to see the whole command. A call that waits for your
+  approval shows everything, as before.
 
 ### Added
 
