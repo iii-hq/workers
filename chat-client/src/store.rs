@@ -62,7 +62,9 @@ ALTER TABLE messages ADD COLUMN also INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE messages ADD COLUMN more TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE messages ADD COLUMN previews TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE messages ADD COLUMN previews_seq INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE reactions ADD COLUMN off INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE reactions_off (
+  target TEXT NOT NULL, emoji TEXT NOT NULL, person TEXT NOT NULL, seq INTEGER NOT NULL,
+  PRIMARY KEY (target, emoji, person)) WITHOUT ROWID;
 CREATE TABLE pinned (
   conversation TEXT NOT NULL, target TEXT NOT NULL, person TEXT NOT NULL, seq INTEGER NOT NULL,
   off INTEGER NOT NULL, PRIMARY KEY (conversation, target)) WITHOUT ROWID;
@@ -96,6 +98,7 @@ const PRIVATE: &[&str] = &[
     "conversations",
     "messages",
     "reactions",
+    "reactions_off",
     "pinned",
     "bookmarks",
     "emoji",
@@ -732,7 +735,10 @@ impl Store {
             "DELETE FROM words WHERE rowid = (SELECT n FROM messages WHERE id = ?1)",
             [&target.id],
         )?;
-        self.run("DELETE FROM reactions WHERE target = ?1", [&target.id])?;
+        for table in ["reactions", "reactions_off"] {
+            let sql = format!("DELETE FROM {table} WHERE target = ?1");
+            self.run(&sql, [&target.id])?;
+        }
         self.run(
             "UPDATE messages SET person = ?2, text = '', files = '[]', mentions = '[]', previews = '[]', more = '{}',
                deleted = 1 WHERE id = ?1",
@@ -757,10 +763,23 @@ impl Store {
 
     /// The last one by number counts, so one that was taken back is kept as such.
     pub fn react(&self, target: &str, emoji: &str, person: &str, on: bool, seq: u64) -> Res<()> {
+        let which = params![target, emoji, person, seq];
+        if on {
+            self.run(
+                "INSERT OR IGNORE INTO reactions (target, emoji, person, seq) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (
+                   SELECT 1 FROM reactions_off WHERE target = ?1 AND emoji = ?2 AND person = ?3 AND seq > ?4)",
+                which,
+            )?;
+            return Ok(());
+        }
         self.run(
-            "INSERT INTO reactions (target, emoji, person, seq, off) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (target, emoji, person) DO UPDATE SET seq = ?4, off = ?5 WHERE seq < ?4 AND off <> ?5",
-            params![target, emoji, person, seq, !on],
+            "DELETE FROM reactions WHERE target = ?1 AND emoji = ?2 AND person = ?3 AND seq < ?4",
+            which,
+        )?;
+        self.run(
+            "INSERT INTO reactions_off (target, emoji, person, seq) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (target, emoji, person) DO UPDATE SET seq = max(seq, ?4)",
+            which,
         )
         .map(drop)
     }
@@ -769,7 +788,7 @@ impl Store {
     pub fn reactions(&self, target: &str) -> Res<Vec<(String, Vec<String>)>> {
         let mut found: Vec<(String, Vec<String>)> = Vec::new();
         for (emoji, person) in self.rows(
-            "SELECT emoji, person FROM reactions WHERE target = ?1 AND NOT off ORDER BY seq",
+            "SELECT emoji, person FROM reactions WHERE target = ?1 ORDER BY seq",
             [target],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )? {
