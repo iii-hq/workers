@@ -665,10 +665,34 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
     }
 }
 
-/// Register the Commit panel's `shell::scm::*` functions. Console-only: the
-/// page prepares the diff, this worker owns the prompt and the model call, and
-/// both read `commit_messages` from the LIVE config on every call.
+/// Register the `shell::scm::*` functions that have a text written. Console-only:
+/// the page prepares the diff, this worker has the text written. The two for the
+/// commit message read `commit_messages` from the LIVE config on every call.
 fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
+    {
+        let st = state.clone();
+        iii.register_function(
+            functions::repository::REPOSITORY_FN_ID,
+            RegisterFunction::new_async(move |req: functions::repository::RepositoryRequest| {
+                let st = st.clone();
+                telemetry::record_call(functions::repository::REPOSITORY_FN_ID, async move {
+                    let cfg = { st.runtime.read().await.config.clone() };
+                    let folder = functions::workspace::WorkspaceValidateRequest { path: req.path };
+                    let folder = functions::workspace::handle_validate(folder, cfg)
+                        .await
+                        .map_err(Error::from)?;
+                    functions::repository::repository(std::path::Path::new(&folder.path)).await
+                })
+            })
+            .description(
+                "Console-only: the repository of the folder `path`, as `owner/name` of its git \
+                 remote `origin`, and the host it is on. Returns { repository, host }, both null \
+                 without one. The remote's address is never returned, because it can hold a \
+                 password. GIT_FAILED: git couldn't be asked.",
+            )
+            .metadata(serde_json::json!({ "internal": true })),
+        );
+    }
     {
         let st = state.clone();
         iii.register_function(
@@ -683,8 +707,8 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
             .description(
                 "Console-only: the live `commit_messages` settings behind the Commit panel's \
                  Generate button. Returns { model: string|null, thinking: string, instructions: \
-                 string }; `model` is null when unset (the panel then passes the chat's default \
-                 model as `fallback_model`).",
+                 string }; `model` is null when unset: `router::draft` then writes the message, \
+                 with the model of the router's `writing` settings or else its small model.",
             )
             .metadata(serde_json::json!({ "internal": true })),
         );
@@ -706,14 +730,29 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
             })
             .description(
                 "Console-only: write a git commit message for the diff text `changes` (stat + \
-                 unified diff, capped at 60000 chars) with an LLM through router::complete. \
-                 Optional `recent_subjects` give the repository's style; `fallback_model` \
-                 (provider::model) is used when commit_messages.model is unset. Returns \
-                 { message, model }. Errors return { code, message }: NO_MODEL no model \
-                 configured or passed, EMPTY_CHANGES blank diff, ROUTER_FAILED the model call \
-                 failed, EMPTY_MESSAGE the model returned no text.",
+                 unified diff; of a long one, 60000 chars are read). The model set in \
+                 commit_messages.model writes it; when that is unset, router::draft does, or \
+                 `fallback_model` (provider::model) when there is no such function. Optional \
+                 `recent_subjects` give the repository's style; `scope` names the project and \
+                 repository whose `writing` settings in the router count; `previous` is a message to \
+                 change and `change` says how: shorter, or again for another version. Returns \
+                 { message, model }. Errors return { code, message }: NO_MODEL no model is set \
+                 up or can write now, EMPTY_CHANGES blank diff, ROUTER_FAILED the call failed, \
+                 EMPTY_MESSAGE the model returned no usable text.",
             )
-            .metadata(serde_json::json!({ "internal": true })),
+            .metadata(functions::commit_draft::metadata()),
+        );
+    }
+    for kind in &functions::texts::KINDS {
+        let iii_client = state.iii.clone();
+        iii.register_function(
+            kind.function,
+            RegisterFunction::new_async(move |req: functions::texts::TextRequest| {
+                let router = functions::scm::IiiRouter(iii_client.clone());
+                telemetry::record_call(kind.function, async move { kind.write(&router, req).await })
+            })
+            .description(kind.description)
+            .metadata(kind.metadata()),
         );
     }
 }
