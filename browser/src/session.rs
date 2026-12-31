@@ -60,8 +60,10 @@ use crate::wrong::Wrongs;
 
 pub mod holds;
 mod message;
+mod pose;
 mod windows;
 
+use pose::Pose;
 use windows::{Context, Windows};
 pub use windows::{Opened, Window};
 
@@ -1437,6 +1439,8 @@ pub struct Session {
     /// Chromium applies as a temporary emulation and then rolls back to what
     /// it found. Interleaved, that rollback undid a resize sent meanwhile.
     pub emulation: tokio::sync::Mutex<()>,
+    /// Keeps pictures and clicks out of each other's way.
+    pose: Pose,
     /// Number of live consumers of the Chromium screencast: each console
     /// viewer and each recording counts as one. The CDP screencast runs
     /// while this is > 0; it starts on the 0->1 transition and stops on
@@ -1612,20 +1616,6 @@ impl Session {
     pub fn set_viewport(&self, width: u32, height: u32) {
         self.viewport_width.store(width, Ordering::Relaxed);
         self.viewport_height.store(height, Ordering::Relaxed);
-    }
-
-    /// After a picture taken at another scale than the page's. Chromium answers
-    /// before the page is back at its own, and until it painted, a click over a
-    /// frame of another site lands in the page behind it, or nowhere. A page
-    /// that is stuck holds this up no longer than a resize.
-    pub async fn painted_again(&self) {
-        let painted = runtime::EvaluateParams::builder()
-            .expression("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
-            .await_promise(true)
-            .build()
-            .expect("an expression is all it needs");
-        let painted = self.page.execute(painted);
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), painted).await;
     }
 
     /// The viewport, after a resize that is on its way (not one that a page
@@ -2095,12 +2085,15 @@ impl Session {
     /// `density`, described in CSS pixels. Refused (to be
     /// tried again) while the page still lays out at another size than the
     /// viewport the worker set: a picture of the old size must never go out
-    /// as a frame of the new one.
+    /// as a frame of the new one. With the URL of the page that it is of.
     pub(crate) async fn capture_frame(
         &self,
         quality: i64,
         density: f64,
-    ) -> Result<ScreencastFrameEvent, String> {
+    ) -> Result<(ScreencastFrameEvent, String), String> {
+        // First, as a click that this waits for may scroll the page, or leave it.
+        let posing = self.pose(Some(density)).await;
+        let url = self.tab.url();
         let metrics = self
             .page
             .execute(cdp_page::GetLayoutMetricsParams::default())
@@ -2170,6 +2163,7 @@ impl Session {
             .await
             .map_err(|_| format!("capture timed out after {limit:?}"))?
             .map_err(|e| format!("capture: {e}"))?;
+        drop(posing);
         let frame = ScreencastFrameEvent {
             data: shot.result.data.clone(),
             metadata: cdp_page::ScreencastFrameMetadata {
@@ -2189,7 +2183,7 @@ impl Session {
         if !self.frame_fits(&frame, &bytes, density) {
             return Err("the capture came out at another size than its viewport".to_string());
         }
-        Ok(frame)
+        Ok((frame, url))
     }
 
     /// Whether a frame's JPEG is the picture its metadata names. In the
@@ -3119,6 +3113,7 @@ impl Sessions {
             fresh_epoch: AtomicU64::new(0),
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
+            pose: Pose::default(),
             screencast_consumers: std::sync::atomic::AtomicUsize::new(0),
             leaving: tokio::sync::watch::Sender::new(None),
             capturing: tokio::sync::Mutex::new(()),
@@ -3726,6 +3721,7 @@ impl Sessions {
             fresh_epoch: AtomicU64::new(0),
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
+            pose: Pose::default(),
             screencast_consumers: std::sync::atomic::AtomicUsize::new(0),
             leaving: tokio::sync::watch::Sender::new(None),
             capturing: tokio::sync::Mutex::new(()),
@@ -4073,7 +4069,6 @@ impl Sessions {
                 // (and Chromium's rollback of its clip) and the publish.
                 let emulation = session.emulation.lock().await;
                 let density = session.frame_limits().0;
-                let url = session.tab.url();
                 let captured = session.capture_frame(quality, density).await;
                 let current = |frame: &ScreencastFrameEvent| {
                     !matches!(session.backing, Backing::Shared(_))
@@ -4085,7 +4080,7 @@ impl Sessions {
                 match captured {
                     // Checked again: a real frame may have come meanwhile,
                     // and it is the newer picture.
-                    Ok(frame) if !session.has_fresh_frame(since) && current(&frame) => {
+                    Ok((frame, url)) if !session.has_fresh_frame(since) && current(&frame) => {
                         let published = session.publish_frame(Arc::new(frame), density, url).await;
                         tracing::debug!(
                             session_id = %session.id,
@@ -4145,9 +4140,8 @@ impl Sessions {
                 return Some(latest);
             }
             let density = session.frame_limits().0;
-            let url = session.tab.url();
             let captured = session.capture_frame(self.cast_quality(), density).await;
-            let frame = captured
+            let (frame, url) = captured
                 .inspect_err(|error| tracing::debug!(session_id = %session.id, %error, "no picture for a plain read"))
                 .ok()?;
             let mut slot = session
@@ -4227,11 +4221,10 @@ impl Sessions {
             // and the picture.
             let emulation = session.emulation.lock().await;
             let density = session.sharp_density();
-            let url = session.tab.url();
             let captured = session.capture_frame(self.cast_quality(), density).await;
             drop(emulation);
             match captured {
-                Ok(frame) => {
+                Ok((frame, url)) => {
                     failed = 0;
                     let now = tokio::time::Instant::now();
                     session.rest.captured(&capture, now, || {

@@ -763,13 +763,12 @@ async fn capture(session: &Session, width: u32) -> Option<Taken> {
         .shared_browser()
         .map_or(1.0, |shared| shared.frame_density);
     let density = (f64::from(width) / f64::from(across.max(1))).min(densest);
-    let url = session.tab.url();
     let captured = {
         // As in `expect_fresh_frame`: no resize in between.
         let _emulation = session.emulation.lock().await;
         session.capture_frame(QUALITY, density).await
     };
-    let picture = captured
+    let (picture, url) = captured
         .inspect_err(|error| tracing::debug!(session_id = %session.id, %error, "no thumbnail"))
         .ok()?;
     // Of which of the two pages is it?

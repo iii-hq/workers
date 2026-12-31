@@ -228,11 +228,6 @@ impl Sessions {
     }
 
     async fn send(&self, hold: u64, free: &Free, to: &str) -> Result<(), Error> {
-        let Some(tab) = self.tab(&free.tab) else {
-            return Ok(());
-        };
-        // Conversations are kept, and nothing of a private tab is.
-        let url = (!tab.incognito).then(|| tab.url());
         // Once at most, so it counts as told before it is.
         if !self.read_holds(|holds| holds.tells(hold, free, to)) {
             return Ok(());
@@ -242,7 +237,7 @@ impl Sessions {
         // answer isn't tried again.
         let message = json!({
             "session_id": to,
-            "message": words::free(free, url.as_deref(), to != free.conversation),
+            "message": words::free(free, to != free.conversation),
             "options": { "require_existing_session": true },
         });
         self.ask("harness::send", message, SEND_MS).await?;
