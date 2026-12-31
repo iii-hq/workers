@@ -112,7 +112,8 @@ const then = (done: Promise<boolean>, around: Around) => done.then((went) => wen
 
 export function fileMenu(anchor: NodeRef | null, f: Stored, around: Around): Promise<void> {
   const writes = !bucketOf(f.bucket)?.read_only
-  const computer = iii.env.platform === 'macos'
+  // The desktop app says macos on a Mac and web on Linux and Windows.
+  const computer = iii.env.platform === 'macos' || iii.env.platform === 'web'
   return choose(anchor, nameOf(f.key), [
     { label: 'View', icon: 'eye', run: () => openFile(f) },
     { label: computer ? 'Save as…' : 'Download', icon: 'download', run: () => download(f) },
