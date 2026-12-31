@@ -113,6 +113,7 @@ it('leaves a protected file out that was moved away from a folder which is a fil
   put('conf/.env', 'HIDDEN')
   commit()
   git('mv', 'conf/.env', 'settings.txt')
+  rmSync(join(repo, 'conf'), { recursive: true, force: true })
   put('conf', 'shown')
   git('add', '-A', '-f')
   const text = await describeChanges(host, repo, [

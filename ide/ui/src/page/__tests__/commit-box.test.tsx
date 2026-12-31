@@ -104,6 +104,8 @@ function open(memoryKey?: string, state = scm) {
         .filter((element) => element.props.className === 'shui-commit-link')
         .map((element) => textOf(element.props.children)),
     message: () => field().props.value,
+    /** The line that names the model. */
+    writer: () => textOf(all().find((element) => element.props.className === 'shui-commit-writer')),
     said: () => textOf(all().find((element) => element.props.role === 'status')!.props.children),
     type: (value: string) => (field().props.onChange as (event: unknown) => void)({ target: { value } }),
     async press(label: string) {
@@ -159,10 +161,9 @@ describe('a written commit message', () => {
     await box.press('Generate')
     expect(describeChanges).toHaveBeenLastCalledWith(host, '/repo', scm.included)
     await box.write('Fix the login')
-    const writer = () => textOf(box.result as ReactNode).includes('Written by small::one')
-    expect(writer()).toBe(true)
+    expect(box.writer()).toBe('Written by small::one')
     box.type('Mine')
-    expect(writer()).toBe(false)
+    expect(box.writer()).toBe('')
   })
 
   it('goes on without them when a model is set for it, asked at that moment', async () => {
