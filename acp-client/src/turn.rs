@@ -569,6 +569,27 @@ impl Turn {
         self.row.left_out = Some(self.row.cwd.clone());
     }
 
+    /// Says once, in a chat that should ask, when nobody has seen the agent do
+    /// so: the chat's mode promises more than is known then.
+    async fn write_asks(&mut self) {
+        if self.row.told_asks {
+            return;
+        }
+        let table = self.manager.options.builtins;
+        let known = crate::builtin::asks(table, &self.entry);
+        let Some(message) = known.and_then(|asks| asks.notice(&self.entry.name)) else {
+            return;
+        };
+        let (session_id, key) = (&self.req.session_id, &self.entry.key);
+        if self.manager.level_now(session_id, key).await == AutoAllow::All {
+            return;
+        }
+        let data = json!({"reason": "asking_unchecked", "message": message, "tone": "info"});
+        let writes = self.mapper.notice("asking_unchecked", data);
+        self.writer.apply(writes).await;
+        self.row.told_asks = true;
+    }
+
     /// A stale turn writes and saves nothing more.
     fn note(&mut self, event: &TurnEvent) {
         if let TurnEvent::Stale = event {
@@ -2061,6 +2082,7 @@ impl Turn {
         self.write_fallback().await;
         self.write_options_notice().await;
         self.write_folder().await;
+        self.write_asks().await;
         // Paid once the agent has read the message, also when there was nothing.
         let sent_context = earlier.is_some() || nothing;
         if let Some(error) = failed {
@@ -3256,6 +3278,7 @@ impl Turn {
         self.write_fallback().await;
         self.write_options_notice().await;
         self.write_folder().await;
+        self.write_asks().await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
         // A notice the agent sent after the prompt went out said something;

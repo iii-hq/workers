@@ -68,6 +68,18 @@ pub struct AgentsList {
     pub agents: Vec<AgentRow>,
     /// The entries that were skipped, and settings that fell back to a default.
     pub issues: Vec<Issue>,
+    /// Agents found on this computer that stay off, as nobody has checked that
+    /// they ask before they act. `"agents": {"<agent>": {"disabled": false}}` in
+    /// the settings turns one on.
+    pub off: Vec<OffRow>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct OffRow {
+    pub agent: String,
+    pub name: String,
+    /// What it would start with.
+    pub command: String,
 }
 
 #[derive(Default)]
@@ -801,8 +813,25 @@ impl Manager {
             .filter(|e| !self.hides(&inner, e))
             .map(|e| row(e, inner.caches.get(&e.key), self.runs.live_sessions(&e.key)))
             .collect();
+        let off = self.options.builtins.iter().filter(|row| {
+            row.asks == crate::builtin::Asks::Off
+                && inner.found_files.contains_key(row.key)
+                && !inner.settings.agents.contains_key(row.key)
+        });
+        let off = off
+            .map(|row| OffRow {
+                agent: row.key.to_string(),
+                name: row.name.to_string(),
+                command: std::iter::once(&row.command)
+                    .chain(row.args)
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            })
+            .collect();
         AgentsList {
             agents,
+            off,
             issues: inner.settings.issues.clone(),
         }
     }
@@ -1085,7 +1114,7 @@ fn gone_reason(gone: &AgentEntry, new: &Settings) -> String {
         format!("{name} was turned off in the acp-client settings (`auto_detect`).")
     } else if gone.builtin {
         format!(
-            "{name} was removed: the acp-client settings run its command under another agent id, or it is no longer installed."
+            "{name} was removed: the acp-client settings turn it off or run its command under another agent id, or it is no longer installed."
         )
     } else {
         format!("{name} was removed from the acp-client settings.")

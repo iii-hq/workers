@@ -5,7 +5,7 @@
 //! that runs Claude Code's ACP adapter: Claude Code is the `claude-code`
 //! Chat harness of the provider-claude-code worker, never an ACP agent here.
 
-use crate::builtin::names_package;
+use crate::builtin::{names_package, turns_on};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -162,7 +162,9 @@ pub fn parse(raw: &RawConfig) -> Settings {
     match present(&raw.0, "agents") {
         None => {}
         Some(Value::Object(entries)) => {
-            for (key, value) in entries {
+            // `{"disabled": false}` alone turns a built-in on that is off by itself.
+            let written = entries.iter().filter(|(key, value)| !turns_on(key, value));
+            for (key, value) in written {
                 match check_agent(key, value) {
                     Ok(entry) => {
                         agents.insert(key.clone(), entry);

@@ -35,6 +35,7 @@ const TABLE: &[Builtin] = &[Builtin {
     env: &[],
     shared_name: false,
     asks_in: &[],
+    asks: acp_client::builtin::Asks::Seen,
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";

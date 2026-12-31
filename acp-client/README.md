@@ -124,55 +124,62 @@ To avoid the download, install the adapter, turn the `codex` built-in off with `
 - **Turn one off** with `"agents": {"<key>": {"disabled": true}}` (a disabled entry needs no `command`); all of them with `"auto_detect": false`. A turn that is running on a built-in you turn off this way, or hide with your own entry, ends at once with a reason.
 - **Your own entry wins.** An entry with a built-in's key replaces it and keeps its harness id and its conversations. If that entry fails a check (such as `"args": "acp"`), it is skipped and still hides the built-in, so `acp-<key>` goes away; `acp-client::agents::list` says why. An entry under another key that runs the same command (by name, by path, or another name for the same file) hides the built-in, enabled or not; the built-in's conversations then say it is not available when sent to, until it comes back. An entry that runs the Codex adapter another way hides the `codex` built-in in the same way: its `args` name the adapter's package, `@agentclientprotocol/codex-acp` or the earlier `@zed-industries/codex-acp` (with or without a version, after an `=` such as `--package=`, as an `npm:` alias, or as a folder in a path), whatever its command (`npx`, `bunx`, `node`, …); its file lies in the adapter's package folder; or its `env` sets `CODEX_PATH`. For Codex through `npx`, the command that counts is `codex-acp`, not `npx`: another `npx` entry does not hide it. Any other wrapper script that runs the adapter is not recognized: give it the key `codex`, or Codex gets a second harness, which downloads the adapter at its first start when only `codex` and `npx` are installed.
 - **A CLI installed or removed later** is seen within 5 minutes. One removed while it runs goes once its process has stopped (no running turn and no running process); its conversations say it is not available until it is installed again.
-- **A program that only shares a command's name** (another `goose`, `copilot` or `kilo`) is started for its probe, fails it, and shows as `soon` with a `detail` that says how to turn it off. For `bob`, `cortex`, `duo`, `fx`, `muse`, `poolside` and `sigit`, whose command's name other programs have as well (`fx` is also a JSON viewer), nothing shows until the program has answered as an ACP agent once; `acp-client::agents::probe` with the key says why one doesn't. The 5-minute recheck does not start a built-in that failed its probe again until its file changes (an update or a reinstall; for Codex through `npx`, the file of `codex`); a worker restart, or the built-in coming back after it was turned off or hidden, probes it again.
+- **A program that only shares a command's name** (another `goose`, `copilot` or `kilo`) is started for its probe, fails it, and shows as `soon` with a `detail` that says how to turn it off. For `bob`, `cortex`, `duo`, `fx`, `muse`, `poolside` and `sigit` (all but `fx` only once you turned them on), whose command's name other programs have as well (`fx` is also a JSON viewer), nothing shows until the program has answered as an ACP agent once; `acp-client::agents::probe` with the key says why one doesn't. The 5-minute recheck does not start a built-in that failed its probe again until its file changes (an update or a reinstall; for Codex through `npx`, the file of `codex`); a worker restart, or the built-in coming back after it was turned off or hidden, probes it again.
 
 The agent CLIs the worker knows:
 
-| Key | Name | Command | Source |
-|---|---|---|---|
-| `antigravity` | Antigravity | `agy acp` | Verified live |
-| `omp` | omp | `omp acp` | Verified live |
-| `opencode` | OpenCode | `opencode acp` | Verified live |
-| `amp` | Amp | `amp-acp` | ACP registry |
-| `auggie` | Auggie CLI | `auggie --acp` | ACP registry |
-| `autohand` | Autohand Code | `autohand --acp` | ACP registry |
-| `bob` | Bob | `bob acp` | ACP registry |
-| `cline` | Cline | `cline --acp` | ACP registry |
-| `codebuddy` | Codebuddy Code | `codebuddy --acp` | ACP registry |
-| `codex` | Codex | `codex-acp`, else `npx --prefix=<prefix> -y @agentclientprotocol/codex-acp@2.18.0` when `codex` and `npx` are found | ACP registry |
-| `copilot` | GitHub Copilot | `copilot --acp` | ACP registry |
-| `cortex` | Cortex Code | `cortex acp serve` | ACP registry |
-| `corust` | Corust Agent | `corust-agent-acp` | ACP registry |
-| `crow` | crow-cli | `crow-cli acp` | ACP registry |
-| `cursor` | Cursor | `cursor-agent acp` | ACP registry |
-| `devin` | Devin | `devin acp` | ACP registry |
-| `dimcode` | DimCode | `dimcode acp` | ACP registry |
-| `dirac` | Dirac | `dirac --acp` | ACP registry |
-| `droid` | Factory Droid | `droid exec --output-format acp-daemon` | ACP registry |
-| `duo` | GitLab Duo | `duo acp` | ACP registry |
-| `fast-agent` | fast-agent | `fast-agent-acp -x` | ACP registry |
-| `fx` | fx | `fx acp` | [fx.sh](https://fx.sh) |
-| `gemini` | Gemini CLI | `gemini --acp` | ACP registry |
-| `glm-acp` | GLM ACP Agent | `glm-acp-agent` | ACP registry |
-| `goose` | goose | `goose acp` | ACP registry |
-| `grok` | Grok Build | `grok agent stdio` | ACP registry |
-| `harn` | Harn | `harn serve acp` | ACP registry |
-| `junie` | Junie | `junie --acp=true` | ACP registry |
-| `kilo` | Kilo | `kilo acp` | ACP registry |
-| `kimchi` | Kimchi | `kimchi --mode acp` | ACP registry |
-| `kimi` | Kimi Code | `kimi acp` | ACP registry |
-| `kiro` | Kiro CLI | `kiro-cli acp` | ACP registry |
-| `minimax` | MiniMax Code | `code-acp acp` | ACP registry |
-| `minion-code` | Minion Code | `minion-code acp` | ACP registry |
-| `muse` | Muse Code | `MUSE_EXPERIMENTAL_ACP=on muse acp` | ACP registry |
-| `pi` | pi | `pi-acp`, else `npx --prefix=<prefix> -y pi-acp@0.0.36` when `pi` and `npx` are found | ACP registry |
-| `poolside` | Poolside | `pool acp` | ACP registry |
-| `qoder` | Qoder CLI | `qodercli --acp` | ACP registry |
-| `qwen` | Qwen Code | `qwen --acp --experimental-skills` | ACP registry |
-| `sigit` | siGit Code | `sigit --acp` | ACP registry |
-| `stakpak` | Stakpak | `stakpak acp` | ACP registry |
-| `vibe` | Mistral Vibe | `vibe-acp` | ACP registry |
-| `vtcode` | VT Code | `VT_ACP_ENABLED=1 VT_ACP_ZED_ENABLED=1 vtcode acp` | ACP registry |
+**Asks first** says whether we have seen the real program ask before it acts, in a chat on Manual or Auto:
+
+- **Yes:** it asked before it ran a command. OpenCode, pi and fx are run each week with a made-up model.
+- **Partly:** it acts on some things without asking; see [omp](#omp).
+- **Not checked:** nobody has looked yet. A chat on Manual or Auto says so once, in a line of its own. What this README says of such an agent comes from its documentation and from T3 Code's adapters, and is tested against a scripted agent.
+- **Not checked, off:** as above, and it doesn't become a Chat harness by itself. `acp-client::agents::list` names those it found under `off`. Turn one on with `"agents": {"<key>": {"disabled": false}}`.
+
+| Key | Name | Command | Source | Asks first |
+|---|---|---|---|---|
+| `antigravity` | Antigravity | `agy acp` | Verified live | Not checked |
+| `omp` | omp | `omp acp` | Verified live | Partly |
+| `opencode` | OpenCode | `opencode acp` | Verified live | Yes |
+| `amp` | Amp | `amp-acp` | ACP registry | Not checked, off |
+| `auggie` | Auggie CLI | `auggie --acp` | ACP registry | Not checked |
+| `autohand` | Autohand Code | `autohand --acp` | ACP registry | Not checked |
+| `bob` | Bob | `bob acp` | ACP registry | Not checked, off |
+| `cline` | Cline | `cline --acp` | ACP registry | Not checked |
+| `codebuddy` | Codebuddy Code | `codebuddy --acp` | ACP registry | Not checked |
+| `codex` | Codex | `codex-acp`, else `npx --prefix=<prefix> -y @agentclientprotocol/codex-acp@2.18.0` when `codex` and `npx` are found | ACP registry | Yes |
+| `copilot` | GitHub Copilot | `copilot --acp` | ACP registry | Not checked |
+| `cortex` | Cortex Code | `cortex acp serve` | ACP registry | Not checked, off |
+| `corust` | Corust Agent | `corust-agent-acp` | ACP registry | Not checked |
+| `crow` | crow-cli | `crow-cli acp` | ACP registry | Not checked |
+| `cursor` | Cursor | `cursor-agent acp` | ACP registry | Not checked |
+| `devin` | Devin | `devin acp` | ACP registry | Not checked |
+| `dimcode` | DimCode | `dimcode acp` | ACP registry | Not checked |
+| `dirac` | Dirac | `dirac --acp` | ACP registry | Not checked |
+| `droid` | Factory Droid | `droid exec --output-format acp-daemon` | ACP registry | Not checked |
+| `duo` | GitLab Duo | `duo acp` | ACP registry | Not checked, off |
+| `fast-agent` | fast-agent | `fast-agent-acp -x` | ACP registry | Not checked, off |
+| `fx` | fx | `fx acp` | [fx.sh](https://fx.sh) | Yes |
+| `gemini` | Gemini CLI | `gemini --acp` | ACP registry | Not checked |
+| `glm-acp` | GLM ACP Agent | `glm-acp-agent` | ACP registry | Not checked |
+| `goose` | goose | `goose acp` | ACP registry | Not checked |
+| `grok` | Grok Build | `grok agent stdio` | ACP registry | Not checked |
+| `harn` | Harn | `harn serve acp` | ACP registry | Not checked |
+| `junie` | Junie | `junie --acp=true` | ACP registry | Not checked |
+| `kilo` | Kilo | `kilo acp` | ACP registry | Not checked |
+| `kimchi` | Kimchi | `kimchi --mode acp` | ACP registry | Not checked |
+| `kimi` | Kimi Code | `kimi acp` | ACP registry | Not checked |
+| `kiro` | Kiro CLI | `kiro-cli acp` | ACP registry | Not checked |
+| `minimax` | MiniMax Code | `code-acp acp` | ACP registry | Not checked |
+| `minion-code` | Minion Code | `minion-code acp` | ACP registry | Not checked, off |
+| `muse` | Muse Code | `MUSE_EXPERIMENTAL_ACP=on muse acp` | ACP registry | Not checked, off |
+| `pi` | pi | `pi-acp`, else `npx --prefix=<prefix> -y pi-acp@0.0.36` when `pi` and `npx` are found | ACP registry | Yes |
+| `poolside` | Poolside | `pool acp` | ACP registry | Not checked, off |
+| `qoder` | Qoder CLI | `qodercli --acp` | ACP registry | Not checked |
+| `qwen` | Qwen Code | `qwen --acp --experimental-skills` | ACP registry | Not checked |
+| `sigit` | siGit Code | `sigit --acp` | ACP registry | Not checked, off |
+| `stakpak` | Stakpak | `stakpak acp` | ACP registry | Not checked |
+| `vibe` | Mistral Vibe | `vibe-acp` | ACP registry | Not checked |
+| `vtcode` | VT Code | `VT_ACP_ENABLED=1 VT_ACP_ZED_ENABLED=1 vtcode acp` | ACP registry | Not checked, off |
 
 The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi by itself runs its tools without asking: see [pi](#pi). A signed-out `omp` still shows as `ready`, and omp asks before only some of what it does: see [omp](#omp). fx from 0.0.14 on starts in the mode the chat needs (see [Permission requests](#permission-requests)). DeepAgents is not in the list: it sends no permission requests and changes files without asking, whatever the chat's mode. An entry of your own can run it (`deepagents-acp`). Muse Code calls its own ACP mode experimental: sign in with `muse login` in a terminal first.
 

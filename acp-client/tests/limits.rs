@@ -32,6 +32,7 @@ const fn codex(protocol: u8) -> Builtin {
         env: &[],
         shared_name: false,
         asks_in: &["workspace-write", "read-only"],
+        asks: acp_client::builtin::Asks::Seen,
     }
 }
 const V1: &[Builtin] = &[codex(1)];

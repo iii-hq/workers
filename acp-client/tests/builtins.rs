@@ -36,6 +36,7 @@ const TABLE: &[Builtin] = &[Builtin {
     env: &[],
     shared_name: false,
     asks_in: &[],
+    asks: acp_client::builtin::Asks::Seen,
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -413,7 +414,7 @@ async fn declaring_its_command_under_another_key_fails_a_running_turn_with_the_r
     let (lab, _agent, _dir) = running().await;
     let mine = json!({"command": "fake-cli", "disabled": true});
     lab.apply(json!({"agents": {"mine": mine}})).await;
-    let reason = "Found CLI was removed: the acp-client settings run its command under another agent id, or it is no longer installed.";
+    let reason = "Found CLI was removed: the acp-client settings turn it off or run its command under another agent id, or it is no longer installed.";
     fails_with(&lab, reason).await;
 }
 
@@ -1287,4 +1288,87 @@ async fn an_agent_of_no_family_runs_as_before_whatever_the_turn_says() {
             .iter()
             .any(|(id, _)| id == HOME_FN || id == "session::patch-meta")
     );
+}
+
+/// A row nobody has checked, which stays off.
+const OFF: &[Builtin] = &[Builtin {
+    key: "amp",
+    name: "Amp",
+    asks: acp_client::builtin::Asks::Off,
+    ..TABLE[0]
+}];
+
+// Prevents: an agent nobody has seen ask that shows up by itself, beside a
+// permission mode that promises it does.
+#[tokio::test]
+async fn an_unchecked_new_agent_is_off_until_the_person_turns_it_on() {
+    let agent = Scripted::new(says_ok());
+    let dir = tempfile::tempdir().unwrap();
+    agent.wrapper(dir.path(), "fake-adapter");
+    let options = ManagerOptions {
+        builtins: OFF,
+        ..options(path_of(&[dir.path()]))
+    };
+    let lab = Lab::new(options, json!({"agents": {}})).await;
+    let list = json!(lab.manager.list().await);
+    assert_eq!(list["agents"], json!([]));
+    assert_eq!(
+        list["off"],
+        json!([{"agent": "amp", "name": "Amp", "command": "fake-adapter"}])
+    );
+    // It was looked for, never started.
+    assert!(agent.log().is_empty());
+
+    let on = json!({"agents": {"amp": {"disabled": false}}});
+    lab.apply(on).await;
+    eventually("Amp's probe ended", || async {
+        lab.manager.cache("amp").await.is_some()
+    })
+    .await;
+    let list = json!(lab.manager.list().await);
+    assert_eq!(list["agents"][0]["agent"], "amp");
+    assert_eq!((&list["off"], &list["issues"]), (&json!([]), &json!([])));
+
+    lab.apply(json!({"agents": {}})).await;
+    assert_eq!(json!(lab.manager.list().await)["agents"], json!([]));
+}
+
+/// A row nobody has checked, which was there before.
+const UNCHECKED: &[Builtin] = &[Builtin {
+    asks: acp_client::builtin::Asks::Unchecked,
+    ..TABLE[0]
+}];
+
+// Prevents: a chat on Manual with an agent nobody has seen ask, and no word
+// about it.
+#[tokio::test]
+async fn a_chat_says_once_that_its_agent_was_not_checked_for_asking() {
+    let agent = Scripted::new(says_ok());
+    let dir = tempfile::tempdir().unwrap();
+    agent.wrapper(dir.path(), "fake-adapter");
+    let options = ManagerOptions {
+        builtins: UNCHECKED,
+        ..options(path_of(&[dir.path()]))
+    };
+    let lab = Lab::new(options, json!({"agents": {}})).await;
+    lab.probed().await;
+    let told = |session: &str| {
+        let entries = lab.host.transcript(session).into_iter();
+        let said = entries.filter(|e| e["custom"]["data"]["reason"] == "asking_unchecked");
+        said.map(|e| e["custom"]["data"]["message"].to_string())
+            .collect::<Vec<_>>()
+    };
+    for (chat, times) in [("manual", 1), ("auto", 1), ("full", 0)] {
+        let mode = json!({"settings": {"mode": chat}, "source": "stored"});
+        lab.host
+            .answer_with("approval::get-settings", move |_| Ok(mode.clone()));
+        for turn in ["t1", "t2"] {
+            let turn = format!("{chat}-{turn}");
+            lab.turn(chat, &turn).await;
+            lab.completed(chat, &turn).await;
+        }
+        let told = told(chat);
+        assert_eq!(told.len(), times, "{chat}: {told:?}");
+        assert!(told.iter().all(|said| said.contains("hasn't been checked")));
+    }
 }
