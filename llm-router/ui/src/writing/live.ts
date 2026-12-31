@@ -11,6 +11,8 @@ export interface Kind {
   worker: string | null
   running: boolean
   defaults: { instructions: string; template: string | null; max_chars: number | null } | null
+  /** The models that may get a text of it, in order; `null` when that can't be told now. */
+  asks?: string[] | null
   /** Why its worker's description of it doesn't count. */
   refused?: string
 }
@@ -20,6 +22,7 @@ interface KindsAnswer {
   kinds: Kind[]
   refused: { id: string | null; problem: string }[]
   automatic_model: string | null
+  chosen_model: string | null
   complete: boolean
 }
 
@@ -41,6 +44,8 @@ export interface Found {
   kinds: Answer<Kind[]>
   /** The model that writes while none is chosen. */
   automaticModel: string | null
+  /** The model that the saved choice for all texts stands for. */
+  chosenModel: string | null
   models: Answer<ModelOption[]>
 }
 
@@ -88,6 +93,7 @@ export async function find(iii: Engine): Promise<Found> {
         ? { list: [], error: 'The engine did not list the kinds of text.' }
         : answer(kinds, withReasons),
     automaticModel: kinds.status === 'fulfilled' ? kinds.value.automatic_model : null,
+    chosenModel: kinds.status === 'fulfilled' ? kinds.value.chosen_model : null,
     models: answer(models, (value) =>
       value.models.map((model) => ({
         id: `${model.provider}::${model.id}`,
@@ -102,6 +108,7 @@ export async function find(iii: Engine): Promise<Found> {
 const NOTHING_YET: Found = {
   kinds: { list: [], error: null },
   automaticModel: null,
+  chosenModel: null,
   models: { list: [], error: null },
 }
 

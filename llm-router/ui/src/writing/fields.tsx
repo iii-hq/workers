@@ -38,11 +38,14 @@ const LEVELS = [
 export function ModelFields({
   base,
   description,
+  asked,
   empty,
   ...draft
 }: Draft & {
   base: Path
   description?: string
+  /** The model that a saved name stands for now, as the router says. */
+  asked?: string | null
   /** What counts while nothing is chosen. A `level` is shown as chosen, a label as a choice. */
   empty: { model: string; thinking: { level: string } | { label: string } }
 }) {
@@ -65,9 +68,11 @@ export function ModelFields({
           // biome-ignore lint/a11y/useSemanticElements: the picker has no label of its own; a fieldset would add a frame.
           <div {...withoutName(props)} role="group" aria-label="Model" tabIndex={-1} className="llmr-txt-picker">
             <ModelPicker
-              value={textAt(value, model).trim() || null}
+              value={modelShown(textAt(value, model).trim(), asked, live.models.list)}
               options={live.models.list}
               loading={live.loading}
+              // Its editor saves this whole entry, and what is typed here would be gone.
+              showProviderConfiguration={false}
               // Texts have levels of their own, in the next field.
               showReasoningEffort={false}
               thinkingLevel="default"
@@ -105,6 +110,13 @@ export function ModelFields({
   )
 }
 
+/** A name such as `gpt-6-luna` is a choice too, so the model it stands for is shown. The name stays saved. */
+function modelShown(saved: string, asked: string | null | undefined, models: readonly { id: string }[]): string | null {
+  const isListed = (id: string) => models.some((model) => model.id === id)
+  if (saved && !isListed(saved) && asked && isListed(asked)) return asked
+  return saved || null
+}
+
 /** A `div` takes no `name`. */
 function withoutName<T extends { name?: string }>({ name: _, ...props }: T) {
   return props
@@ -117,6 +129,7 @@ export function TextField({
   description,
   placeholder,
   whenEmpty,
+  always,
   text,
   onText,
   ...draft
@@ -126,6 +139,8 @@ export function TextField({
   description?: string
   placeholder?: string
   whenEmpty?: string
+  /** What counts beside it, empty or not. */
+  always?: string
   /** For a field that is more than the key at `path`. */
   text?: string
   onText?(next: string): void
@@ -149,7 +164,8 @@ export function TextField({
             value={shown}
             onChange={({ target }) => change(target.value)}
           />
-          {whenEmpty && !shown.trim() ? <InUse text={whenEmpty} /> : null}
+          {whenEmpty && !shown.trim() ? <InUse label="Used while this is empty:" text={whenEmpty} /> : null}
+          {always ? <InUse label="Built in, always used:" text={always} /> : null}
           <Variables text={shown} onKeep={() => change(keepAsText(shown))} />
         </div>
       )}
@@ -177,10 +193,10 @@ function Variables({ text, onKeep }: { text: string; onKeep(): void }) {
   )
 }
 
-function InUse({ text }: { text: string }) {
+function InUse({ label, text }: { label: string; text: string }) {
   return (
     <div className="llmr-txt-in-use">
-      <span>Used while this is empty:</span>
+      <span>{label}</span>
       <p>{text}</p>
     </div>
   )

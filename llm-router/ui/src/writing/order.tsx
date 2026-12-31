@@ -87,6 +87,7 @@ export function ModelOrder({
               options={live.models.list.filter((model) => !order.includes(model.id))}
               loading={live.loading}
               placeholder="Add a model"
+              showProviderConfiguration={false}
               showReasoningEffort={false}
               thinkingLevel="default"
               onThinkingLevelChange={() => {}}

@@ -34,6 +34,8 @@ function KindFields({ kind, base, path, ...draft }: Draft & { kind: Kind; base: 
       <ModelFields
         {...draft}
         base={path}
+        // In one place it can be another one, which this list doesn't say.
+        asked={base.length === 0 ? kind.asks?.[0] : undefined}
         empty={{
           model: sameAs(value, base, kind.id, 'model'),
           thinking: { label: sameAs(value, base, kind.id, 'thinking') },
@@ -44,7 +46,8 @@ function KindFields({ kind, base, path, ...draft }: Draft & { kind: Kind; base: 
         label="Your instructions"
         path={[...path, 'instructions']}
         description="They are added to the built-in ones and win where the two differ."
-        whenEmpty={textWhenEmpty(value, base, kind.id, 'instructions') || kind.defaults?.instructions}
+        whenEmpty={textWhenEmpty(value, base, kind.id, 'instructions')}
+        always={kind.defaults?.instructions}
         text={kindText(value, base, kind.id, 'instructions')}
         onText={(text) => onChange(putInstructions(value, base, kind.id, text))}
       />
