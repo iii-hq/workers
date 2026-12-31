@@ -216,7 +216,8 @@
   Needs-you index.
 - **Several chats at once.** Ctrl-click (⌘-click on a Mac) picks chats in the list and Shift-click a
   range, starting from the open one; Ctrl+Enter and Shift+Enter do the same from the keyboard. The
-  menu of a picked chat is then for all of them: pin, snooze, add to a group, archive, with one Undo.
+  menu of a picked chat is then for all of them: pin, snooze, settle, add to a group, archive, with
+  one Undo.
   A chat that waits for you is archived only after a question, one at work stays and is named. A
   plain click or Escape ends it. Delete is for all of them too, after one question.
 - **Archive several chats with one drag.** Press a chat's archive button and drag along the list: the

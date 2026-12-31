@@ -1,4 +1,13 @@
-import { Archive, Layers, Pin, PinOff, Trash2, X } from '@iii-workers/icons'
+import {
+  Archive,
+  Check,
+  Layers,
+  Pin,
+  PinOff,
+  RotateCcw,
+  Trash2,
+  X,
+} from '@iii-workers/icons'
 import {
   DropdownMenuGroup,
   DropdownMenuLabel,
@@ -13,6 +22,8 @@ export type SelectedAction =
   | 'unpin'
   | 'snooze'
   | 'wake'
+  | 'settle'
+  | 'reopen'
   | 'group'
   | 'ungroup'
   | 'archive'
@@ -40,7 +51,7 @@ export function SelectedChatsMenu({
   run,
 }: SelectedChatsMenuProps) {
   const item = (
-    action: 'pin' | 'unpin' | 'group' | 'ungroup' | 'archive' | 'delete',
+    action: Exclude<SelectedAction, 'snooze' | 'wake' | 'clear'>,
     name: string,
     Icon: typeof Pin,
   ) =>
@@ -70,6 +81,8 @@ export function SelectedChatsMenu({
           suffix={` (${counts.wake})`}
         />
       ) : null}
+      {item('settle', 'Settle', Check)}
+      {item('reopen', 'Reopen', RotateCcw)}
       {item('group', grouped ? 'Move to group…' : 'Add to group…', Layers)}
       {item('ungroup', 'Remove from group', X)}
       {item('archive', 'Archive', Archive)}
