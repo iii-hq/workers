@@ -1753,7 +1753,9 @@ without: the call is refused when the policy refuses a function that one of its 
 also when an observer or a validator of the conversation makes it. Under an allow list, name
 in it the steps too, `fp::get` and the other transforms included, not only `fp::pipe`.
 `harness::*`, `workflow::start` and `workflow-result::submit` are never steps: the agent calls
-them itself.
+them itself. A `coder::scaffold-worker` in a step, or in any other call inside this one, counts
+as a call of `compose::add` too, because it starts the worker it writes, unless its own payload
+says `start: false`. In another namespace it never starts one, as when the agent calls it itself.
 
 **A shell command that is plainly one `iii call`** is refused when `deny` names the function
 that it calls, with `ask` lists or without. Without them, what an allow list only doesn't name

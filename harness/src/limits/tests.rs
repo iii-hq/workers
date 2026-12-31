@@ -1682,6 +1682,110 @@ async fn a_step_is_held_to_the_policy_without_ask_lists() {
     }
 }
 
+// Prevents: a worker added to the stack for a conversation that may not add one, by
+// a scaffold inside another call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scaffold_inside_another_call_starts_only_what_the_conversation_may_add() {
+    const SCAFFOLD: &str = crate::clients::engine::SCAFFOLD_WORKER;
+    let (fake, mut turn) = limited().await;
+    let files = json!({ "name": "stock", "start": false });
+    let after_a_step = |into: &str, namespace: &str| {
+        let mut step = step(SCAFFOLD, files.clone());
+        step["into"] = json!(into);
+        step["namespace"] = json!(namespace);
+        pipe(&[self::step(LOOK, json!({})), step])
+    };
+    for functions in [
+        json!({ "allow": ["*"], "deny": ["compose::*"] }),
+        json!({ "allow": ["fp::*", LOOK, "*coder::*"] }),
+        json!({ "allow": ["*"], "deny": ["compose::*"], "ask": [] }),
+    ] {
+        turn.options.functions = Some(serde_json::from_value(functions.clone()).unwrap());
+        let mut calls = Vec::new();
+        for (payload, only_files) in [
+            (json!({ "name": "stock" }), false),
+            (json!({ "name": "stock", "start": true }), false),
+            (json!({ "name": "stock", "start": "false" }), false),
+            (Value::Null, false),
+            (files.clone(), true),
+        ] {
+            let batch = json!({ "calls": [step(SCAFFOLD, payload.clone())] });
+            let old_mesh = pipe(&[step(&format!("laptop::{SCAFFOLD}"), payload.clone())]);
+            let ways = step_ways(SCAFFOLD, payload);
+            let deeper = [("fp::pipe", pipe(&[step("fp::batch", batch)]))];
+            for (function, args) in ways
+                .into_iter()
+                .chain(deeper)
+                .chain([("fp::pipe", old_mesh)])
+            {
+                calls.push((function, args, only_files));
+            }
+        }
+        // What the step before gives may say that it starts.
+        for (into, only_files) in [
+            ("/start", false),
+            ("/start/x", false),
+            ("", false),
+            ("/name", true),
+            ("/value", true),
+        ] {
+            calls.push(("fp::pipe", after_a_step(into, "default"), only_files));
+        }
+        for (function, args, only_files) in calls {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            assert_eq!(
+                runs(&outcome),
+                only_files,
+                "{functions} {args}: {outcome:?}"
+            );
+            if let PreCallOutcome::Deny(reason) = &outcome {
+                assert!(reason.contains("`start: false`"), "{args}: {reason}");
+            }
+        }
+        // The agent's own goes without the start, which its result says.
+        let own = called(&fake.deps, &turn, SCAFFOLD, json!({ "name": "stock" })).await;
+        assert!(runs(&own), "{functions}: {own:?}");
+    }
+    // Another namespace's ide adds to a stack of its own, whatever the policy says.
+    turn.options.functions = Some(serde_json::from_value(from_chats()).unwrap());
+    for (into, namespace, allowed) in [
+        ("/start", "default", true),
+        ("/start", "laptop", false),
+        ("/name", "laptop", true),
+    ] {
+        let args = after_a_step(into, namespace);
+        let outcome = called(&fake.deps, &turn, "fp::pipe", args).await;
+        assert_eq!(runs(&outcome), allowed, "{into} {namespace}: {outcome:?}");
+    }
+    let args = pipe(&[step(SCAFFOLD, json!({ "name": "stock" }))]);
+    let there = called_in(&fake.deps, &turn, "fp::pipe", "laptop", args.clone(), true).await;
+    assert!(denied(&there), "{there:?}");
+    // The person who is asked about it reads that a worker is added.
+    let functions = json!({ "allow": ["fp::*", "coder::*"], "ask": ["*"] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    assert!(held(&called(&fake.deps, &turn, "fp::pipe", args).await));
+    let permission = card(&fake, &turn).await.card.permission.unwrap();
+    assert_eq!(
+        permission["plain"],
+        "Call fp::pipe, which uses compose::add"
+    );
+}
+
+#[test]
+fn only_a_scaffold_whose_payload_says_so_starts_nothing() {
+    let id = crate::clients::engine::SCAFFOLD_WORKER;
+    for (payload, starts) in [
+        (json!({ "name": "a" }), true),
+        (json!({ "name": "a", "start": true }), true),
+        (json!({ "name": "a", "start": null }), true),
+        (json!({ "name": "a", "start": false }), false),
+    ] {
+        let adds = also_calls(id, &payload, None);
+        assert_eq!(adds, starts.then_some("compose::add"), "{payload}");
+    }
+    assert_eq!(also_calls("coder::create-file", &json!({}), None), None);
+}
+
 // Where the line is: a policy without ask lists judges a pipe by its steps, and
 // a shell command as `shell::exec`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

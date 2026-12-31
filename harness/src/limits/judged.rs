@@ -7,14 +7,15 @@
 //! What a program, a workflow's agents or a saved schedule call is not in the
 //! payload: such a function belongs in the policy's `ask_each`.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::shell::{self, Reading};
 use super::{
     allowed_here, function_of, never, never_called, persons_own, writes_files, writes_state,
 };
 use crate::call_card::function_name;
-use crate::functions::observe::{agents_never_call, is_harness_control};
+use crate::clients::engine::{SCAFFOLD_WORKER, resolve_namespace};
+use crate::functions::observe::{COMPOSE_ADD_ID, agents_never_call, is_harness_control};
 use crate::policy::{CompiledPolicy, Verdict};
 
 /// Calls inside calls. The workers refuse a pipe in a pipe.
@@ -133,6 +134,10 @@ fn at_depth(
         Err(reason) => return Judged::Refused(reason),
     };
     for inner in inside(call) {
+        let scaffold = match &inner {
+            Inside::Call(inner) => inner.started_by.clone(),
+            _ => None,
+        };
         let (named, judged) = match inner {
             Inside::Unread(what) => (what.to_string(), Judged::Asks(Asks::default())),
             Inside::Refused(reason) => return Judged::Refused(reason.into()),
@@ -165,7 +170,12 @@ fn at_depth(
         };
         match judged {
             Judged::Runs => {}
-            Judged::Refused(reason) => return Judged::Refused(reason),
+            Judged::Refused(reason) => {
+                return Judged::Refused(match &scaffold {
+                    Some(scaffold) => starts_a_worker(scaffold),
+                    None => reason,
+                });
+            }
             Judged::Asks(inner) => {
                 asks.each = true;
                 let itself = inner.itself || inner.inside.is_empty();
@@ -244,7 +254,8 @@ pub(super) enum By {
 /// The calls that `call` makes as a pipe, a batch or a shell command, and at
 /// every depth what it, or a call its payload names, puts in a queue, with those
 /// that they make there. `Err`: why `call` is refused, when something queued
-/// calls a function that can't be read.
+/// calls a function that can't be read, or a step starts a worker in another
+/// stack.
 pub(super) fn made(call: Called) -> Result<Vec<Made>, String> {
     // `by`: what makes `call`; the agent's own is judged as a step is.
     fn gather(
@@ -277,8 +288,17 @@ pub(super) fn made(call: Called) -> Result<Vec<Made>, String> {
                 namespace: &inner.namespace,
                 payload: &inner.payload,
             };
-            gather(call, inner.landing.as_deref(), by, depth + 1, found)?;
+            let landing = inner.landing.as_deref();
+            gather(call, landing, by, depth + 1, found)?;
             if let Some(by) = by.filter(|_| !inner.elsewhere) {
+                let (id, namespace) = (&inner.function_id, &inner.namespace);
+                let starts = also_calls(id, &inner.payload, landing).is_some();
+                if starts && in_another_stack(id, namespace) {
+                    return Err(format!(
+                        "{id} in another namespace can't start its worker from this \
+                         conversation. {FILES_ONLY}"
+                    ));
+                }
                 found.push(Made { inner, by });
             }
         }
@@ -364,13 +384,78 @@ pub(super) struct Inner {
     landing: Option<String>,
     /// It runs on another engine.
     elsewhere: bool,
+    /// The scaffold that makes this call by itself ([`also_calls`]).
+    pub started_by: Option<String>,
+}
+
+/// How a scaffold is called that starts no worker.
+pub(crate) const FILES_ONLY: &str =
+    "Write `start: false` in its payload to have it write the files only";
+
+/// The function that a call of `function_id` has its worker call besides, with
+/// that worker's authority, unless its payload says not to: `coder::scaffold-worker`
+/// adds what it writes to the stack. The one reading of it, for a call of the
+/// agent's own and for one inside another. `landing`: where another step's
+/// result lands in the payload, whatever is written there.
+pub(crate) fn also_calls(
+    function_id: &str,
+    payload: &Value,
+    landing: Option<&str>,
+) -> Option<&'static str> {
+    let scaffolds = function_of("coder::", function_id) == Some("scaffold-worker");
+    let files_only = payload["start"] == Value::Bool(false)
+        && !landing.is_some_and(|landing| lands_on(landing, &["start"]));
+    (scaffolds && !files_only).then_some(COMPOSE_ADD_ID)
+}
+
+/// Whether a scaffold called in `namespace` adds its worker to another stack
+/// than this harness's: the one its own ide runs in, for which this
+/// conversation's policy and grants of `compose::add` were not judged.
+pub(crate) fn in_another_stack(scaffold: &str, namespace: &str) -> bool {
+    scaffold != SCAFFOLD_WORKER || namespace != resolve_namespace(scaffold, None)
+}
+
+/// Why a call inside another is refused that is a scaffold, for the call it
+/// makes itself.
+pub(super) fn starts_a_worker(scaffold: &str) -> String {
+    format!(
+        "{scaffold} was not called: it starts the worker it writes with {COMPOSE_ADD_ID}, which is \
+         not allowed in this conversation. {FILES_ONLY}."
+    )
 }
 
 const A_STEP: &str = "a step that can't be read";
 const A_COMMAND: &str = "the iii command line";
 const AN_AGENT: &str = "an agent";
 
+/// The calls that the payload of `call` says it makes, and those that they make
+/// by themselves ([`also_calls`]).
 fn inside(call: Called) -> Vec<Inside> {
+    let mut inside = named_in(call);
+    let started = inside.iter().filter_map(|inner| {
+        let Inside::Call(scaffold) = inner else {
+            return None;
+        };
+        let (id, landing) = (&scaffold.function_id, scaffold.landing.as_deref());
+        let started = also_calls(id, &scaffold.payload, landing)?;
+        Some(Inside::Call(Inner {
+            function_id: started.to_string(),
+            namespace: match in_another_stack(id, &scaffold.namespace) {
+                true => scaffold.namespace.clone(),
+                false => resolve_namespace(started, None),
+            },
+            payload: Value::Object(Map::new()),
+            landing: None,
+            elsewhere: scaffold.elsewhere,
+            started_by: Some(id.clone()),
+        }))
+    });
+    let started: Vec<_> = started.collect();
+    inside.extend(started);
+    inside
+}
+
+fn named_in(call: Called) -> Vec<Inside> {
     let Called {
         function_id,
         namespace,
@@ -393,6 +478,7 @@ fn inside(call: Called) -> Vec<Inside> {
             payload: value[input].clone(),
             landing: None,
             elsewhere: false,
+            started_by: None,
         })
     };
     let one = |inner: Option<Inner>| vec![inner.map_or(Inside::Unread(A_STEP), Inside::Call)];
@@ -478,6 +564,7 @@ fn typed(call: shell::Call) -> Inner {
         function_id: call.function_id,
         landing: None,
         elsewhere: false,
+        started_by: None,
     }
 }
 
@@ -544,7 +631,13 @@ fn hides(function_id: &str, landing: &str) -> bool {
         id if is_state(id) => &["scope"],
         _ => return false,
     };
+    lands_on(landing, read)
+}
+
+/// Whether what lands at `landing`, a JSON pointer, changes one of `fields`: it
+/// lands there, in it, or takes the place of the whole payload.
+fn lands_on(landing: &str, fields: &[&str]) -> bool {
     let field = landing.split('/').nth(1).unwrap_or_default();
     let field = field.replace("~1", "/").replace("~0", "~");
-    field.is_empty() || read.contains(&field.as_str())
+    field.is_empty() || fields.contains(&field.as_str())
 }

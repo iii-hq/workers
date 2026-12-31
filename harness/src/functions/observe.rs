@@ -1673,8 +1673,9 @@ async fn resolve_target(
                 .map_err(HarnessError::InvalidRequest)?;
             // A delivered scaffold can start (its payload is projected only
             // then), running a compose::add no approval hook sees.
-            if target.function_id == crate::clients::engine::SCAFFOLD_WORKER {
-                approval_allows_unattended(deps, COMPOSE_ADD_ID, session_id, &json!({}), limited)
+            let whatever = Value::Null;
+            if let Some(adds) = crate::limits::also_calls(&target.function_id, &whatever, None) {
+                approval_allows_unattended(deps, adds, session_id, &json!({}), limited)
                     .await
                     .map_err(HarnessError::InvalidRequest)?;
             }
@@ -2053,10 +2054,11 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
     // A reaction's payload is fixed or projected only at delivery time, where
     // `start: true` would run compose::add with the ide's authority; so the
     // target needs compose::add whatever the payload says now.
-    if target == crate::clients::engine::SCAFFOLD_WORKER && !policy.allows("compose::add") {
+    let adds = crate::limits::also_calls(target, &Value::Null, None);
+    if let Some(adds) = adds.filter(|adds| !policy.allows(adds)) {
         return Err(format!(
-            "`{target}` as a reaction needs compose::add as well: its `start: true` runs \
-             compose::add, and a delivered payload can set it. Call it from a turn instead"
+            "`{target}` as a reaction needs {adds} as well: its `start: true` runs \
+             {adds}, and a delivered payload can set it. Call it from a turn instead"
         ));
     }
     Ok(())
@@ -2231,11 +2233,12 @@ pub(crate) async fn scaffold_start_approval(
     arguments: &Value,
     session_id: &str,
 ) -> call::StartGate {
-    if !call::scaffold_starts(function_id, arguments) || !policy.allows(COMPOSE_ADD_ID) {
+    let adds = crate::limits::also_calls(function_id, arguments, None);
+    let Some(adds) = adds.filter(|adds| policy.allows(adds)) else {
         return call::StartGate::Pass;
-    }
-    let (id, limited) = (COMPOSE_ADD_ID, policy.asks());
-    let verdict = approval_verdict(deps, id, None, session_id, &json!({}), limited).await;
+    };
+    let limited = policy.asks();
+    let verdict = approval_verdict(deps, adds, None, session_id, &json!({}), limited).await;
     start_after_approval(arguments, verdict)
 }
 
@@ -4304,21 +4307,6 @@ pub(crate) mod tests {
             start_after_approval(&default, Err("timeout".into())),
             call::StartGate::FilesOnly(..)
         ));
-    }
-
-    #[test]
-    fn only_a_scaffold_without_start_false_starts() {
-        let id = "coder::scaffold-worker";
-        assert!(call::scaffold_starts(id, &json!({ "name": "a" })));
-        assert!(call::scaffold_starts(
-            id,
-            &json!({ "name": "a", "start": true })
-        ));
-        assert!(!call::scaffold_starts(
-            id,
-            &json!({ "name": "a", "start": false })
-        ));
-        assert!(!call::scaffold_starts("coder::create-file", &json!({})));
     }
 
     /// A call re-entering the harness's control plane is refused even when the

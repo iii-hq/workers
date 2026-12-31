@@ -35,6 +35,8 @@ use crate::side_chat::consult::judge as consulted;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
 use judged::{Asks, By, Called, Judged, Made, judged};
 
+pub(crate) use judged::{FILES_ONLY, also_calls, in_another_stack};
+
 pub mod check;
 mod judged;
 pub mod shell;
@@ -405,14 +407,16 @@ pub(crate) fn inner_calls_refused(
 fn refused_inside(policy: &CompiledPolicy, made: &[Made]) -> Option<String> {
     made.iter().find_map(|Made { inner, by }| {
         let (namespace, id) = (&inner.namespace, &inner.function_id);
-        match by {
+        let reason = match by {
             By::Command => policy
                 .denies_in(namespace, id)
                 .then(|| judged::denied_in_a_command(id)),
             By::Step | By::Queue => {
                 (!policy.offers_in(namespace, id)).then(|| judged::not_allowed(id))
             }
-        }
+        }?;
+        let scaffold = inner.started_by.as_deref();
+        Some(scaffold.map_or(reason, judged::starts_a_worker))
     })
 }
 

@@ -744,7 +744,7 @@ pub(crate) async fn as_agents_call(
     payload: &mut Value,
     advice: &str,
 ) -> Result<(), String> {
-    use crate::functions::observe::{COMPOSE_ADD_ID, approval_allows, with_job_owner};
+    use crate::functions::observe::{approval_allows, with_job_owner};
     if payload.is_null() {
         *payload = json!({});
     }
@@ -755,11 +755,14 @@ pub(crate) async fn as_agents_call(
              with its fields by name."
         ));
     }
+    crate::limits::still_runs(now, target, payload)?;
     // A starting scaffold runs compose::add inside the ide, which nobody asks
     // about there.
-    let starts = crate::call::scaffold_starts(target, payload);
-    for function in std::iter::once(target).chain(starts.then_some(COMPOSE_ADD_ID)) {
-        crate::limits::still_runs(now, function, payload)?;
+    let adds = crate::limits::also_calls(target, payload, None);
+    if let Some(adds) = adds {
+        let files_only = crate::limits::FILES_ONLY;
+        crate::limits::still_runs(now, adds, payload)
+            .map_err(|reason| format!("{reason}. {files_only}"))?;
     }
     let limited = now.is_some_and(FunctionPolicy::asks);
     let grants = if turn.is_some() {
@@ -782,9 +785,9 @@ pub(crate) async fn as_agents_call(
     // Argument-constrained approval rules must see the payload that will
     // actually run, after event projection and trusted filesystem stamping.
     approval_allows(deps, target, session_id, payload, limited, advice).await?;
-    if starts {
+    if let Some(adds) = adds {
         let nothing = json!({});
-        approval_allows(deps, COMPOSE_ADD_ID, session_id, &nothing, limited, advice).await?;
+        approval_allows(deps, adds, session_id, &nothing, limited, advice).await?;
     }
     Ok(())
 }
@@ -1385,7 +1388,12 @@ mod tests {
         let all = json!({ "allow": ["*"] });
         let refunds_not = json!({ "allow": ["*"], "deny": ["shop::refund"] });
         let refund = "shop::refund";
+        let adds_not = json!({ "allow": ["*"], "deny": ["compose::*"] });
+        let scaffold = crate::clients::engine::SCAFFOLD_WORKER;
         for (target, step, set_up_with, now, runs) in [
+            (PIPE, scaffold, &all, &all, true),
+            (PIPE, scaffold, &adds_not, &all, false),
+            (PIPE, scaffold, &all, &adds_not, false),
             (PIPE, refund, &all, &all, true),
             (PIPE, refund, &refunds_not, &all, false),
             (PIPE, refund, &all, &refunds_not, false),
