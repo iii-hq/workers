@@ -2770,10 +2770,14 @@ export function useConversations(
         const files = draftAttachmentsRef.current.get(id)
         return {
           text:
-            draftTextsRef.current.get(id) ?? first?.text ?? chat?.draftText ?? '',
+            draftTextsRef.current.get(id) ??
+            first?.text ??
+            chat?.draftText ??
+            '',
           files: files
             ? draftAttachmentIds(files)
-            : (first?.files ?? draftAttachmentIds(chat?.draftAttachments ?? [])),
+            : (first?.files ??
+              draftAttachmentIds(chat?.draftAttachments ?? [])),
         }
       }
       const isOurs = () =>
