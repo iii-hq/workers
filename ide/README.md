@@ -290,6 +290,13 @@ session. These are console plumbing — flagged `internal` and `trace_hidden`,
 so their spans stay out of the default trace view; one span per keystroke
 buries the work worth reading.
 
+What is typed and what the terminal shows go to the page that opened it, and
+nowhere else. `open`, `write`, `attach` and `adopt` carry them, or the keys to
+the session: they cannot be observed (`NOT_OBSERVABLE`), their input, answer and
+error text are not in the traces, and an error does not repeat what was typed.
+The ADE registers the page's own output function so that nobody else observes it
+either.
+
 A session runs the user's login shell by default, or the program a caller
 names:
 
