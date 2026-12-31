@@ -21,7 +21,7 @@ import { bucketMenu } from '../actions'
 import type { Bucket, Latest, LatestBucket } from '../api'
 import { labelWide } from '../bands'
 import { faceRead, wantFaces } from '../faces'
-import { buckets, readBuckets } from '../latest'
+import { buckets, readBuckets, serviceOf } from '../latest'
 import { covers, inside, type Piece } from '../layout'
 import { type Nest, nest } from '../nest'
 import { type Problem, problemOf } from '../problem'
@@ -118,6 +118,8 @@ function CoverView(props: { of: Cover; piece: Piece; onChanged(): void }) {
     const why = failed()
     if (why) return why
     if (c().known?.state === 'reading' && !files()) return 'Reading…'
+    // A worker that can't say what arrived last knows of no number either.
+    if (!c().known) return c().bucket ? serviceOf(c().bucket as Bucket) : ''
     if (!files()) return 'No files yet'
     // A narrow cover has no room for the whole sentence.
     return `${countOf(files(), all())}${props.piece[2] * unit() > 260 ? ', the last one' : ','}`
@@ -151,7 +153,7 @@ function CoverView(props: { of: Cover; piece: Piece; onChanged(): void }) {
         text=" "
         height={height()}
         width={-1}
-        a11yLabel={`${c().name}, ${failed() ?? countOf(files(), all())}`}
+        a11yLabel={`${c().name}, ${files() && !failed() ? countOf(files(), all()) : below()}`}
         onPress={() => openBucket(c().name)}
         onLongPress={() => void bucketMenu(null, c().name, props.onChanged)}
       />

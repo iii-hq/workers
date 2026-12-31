@@ -14,8 +14,11 @@ export interface Wall {
   buckets(): readonly LatestBucket[]
   /** Nothing was answered yet. */
   loading(): boolean
-  /** The worker has no such function, or it is turned off. */
-  older(): boolean
+  /**
+   * Nobody can say what arrived last: `latest_max_files` is 0. Never for a worker from before that function, because
+   * these pages come with the worker: what to do about an older one is the app's.
+   */
+  off(): boolean
   failure(): Failure | null
   /** How many arrived while the page was held still. */
   waiting(): number
@@ -47,7 +50,7 @@ export function useWall({ bucket, per }: { bucket?: string; per?: number } = {})
   const [files, setFiles] = createSignal<readonly Latest[]>([])
   const [buckets, setBuckets] = createSignal<readonly LatestBucket[]>([])
   const [loading, setLoading] = createSignal(true)
-  const [older, setOlder] = createSignal(false)
+  const [off, setOff] = createSignal(false)
   const [failure, setFailure] = createSignal<Failure | null>(null)
   const [held, setHeld] = createSignal<readonly Latest[] | null>(null)
   let next: string | null = null
@@ -109,7 +112,7 @@ export function useWall({ bucket, per }: { bucket?: string; per?: number } = {})
         setBuckets(first.buckets)
         setLoading(false)
         setFailure(null)
-        setOlder(false)
+        setOff(false)
         if (kept && !over)
           void iii.storage
             .set(kept, { files: first.objects.slice(0, KEPT), buckets: first.buckets } satisfies Kept as never)
@@ -129,7 +132,7 @@ export function useWall({ bucket, per }: { bucket?: string; per?: number } = {})
       const f = failureOf(why)
       batch(() => {
         setLoading(false)
-        if (missing(f) || f.code === 'LATEST_OFF') setOlder(true)
+        if (missing(f) || f.code === 'LATEST_OFF') setOff(true)
         else setFailure(f)
       })
     }
@@ -154,15 +157,15 @@ export function useWall({ bucket, per }: { bucket?: string; per?: number } = {})
 
   createEffect(() => {
     if (!iii.env.visible || !iii.env.online) return
-    const off = iii.on(CHANGED, bucket ? { filters: { 'input.bucket': { $eq: bucket } } } : {}, () => void read())
-    onCleanup(off)
+    const leave = iii.on(CHANGED, bucket ? { filters: { 'input.bucket': { $eq: bucket } } } : {}, () => void read())
+    onCleanup(leave)
     // Read at once, and once more only if something changed before the worker was listening: a question for one file
-    // tells. An older worker has no such function to observe: the read says so itself.
+    // tells.
     const first = read()
-    void off.ready
+    void leave.ready
       .then(() => first)
       .then(async () => {
-        if (!live || failure() || older()) return
+        if (!live || failure() || off()) return
         const now = await ask(undefined, false, 1)
         const count = (all: readonly LatestBucket[]) => all.reduce((n, b) => n + (b.files ?? 0), 0)
         if (now.objects.map(idOf)[0] !== files().map(idOf)[0] || count(now.buckets) !== count(buckets())) void read()
@@ -174,7 +177,7 @@ export function useWall({ bucket, per }: { bucket?: string; per?: number } = {})
     files,
     buckets,
     loading,
-    older,
+    off,
     failure,
     waiting: () => {
       const all = held()

@@ -60,7 +60,6 @@ function Level(props: {
               source={folder.rows}
               onRefresh={() => void folder.read()}
               empty={<EmptyState testTag="empty" icon="folder-open" title="This folder is empty" />}
-              footer={<Still of={folder} />}
               templates={[
                 (row) => (
                   <ListRow
@@ -74,6 +73,7 @@ function Level(props: {
                 ),
               ]}
             />
+            <Still of={folder} />
           </Show>
         </Show>
       </Column>

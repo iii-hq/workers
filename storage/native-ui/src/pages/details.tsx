@@ -106,10 +106,12 @@ export const Beside = (props: { file: Stored; onMenu(anchor: NodeRef | null): vo
 /** The last of the columns. */
 export const Last = (props: { file: Stored; onMenu(anchor: NodeRef | null): void }) => (
   <Column width={380} height={-1} testTag="beside">
-    <Row gap={8} align="center" padding={[10, 8, 10, 16]}>
-      <Text role="strong" weight={1} maxLines={2} overflow="middle">
-        {nameOf(props.file.key)}
-      </Text>
+    <Row gap={8} align="center" width={-1} padding={[10, 8, 10, 16]}>
+      <Column weight={1} width={0}>
+        <Text role="strong" maxLines={2} overflow="middle">
+          {nameOf(props.file.key)}
+        </Text>
+      </Column>
       <More onMenu={props.onMenu} />
     </Row>
     <Scroll weight={1}>

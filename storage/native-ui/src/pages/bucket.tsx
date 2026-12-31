@@ -43,7 +43,7 @@ export function BucketPage(props: { page: PageRef }) {
   }
   // Without the function that knows the newest files, a bucket is its folders.
   createEffect(() => {
-    if (wall.older()) iii.nav.replace(props.page, 'folder', { bucket: name, prefix: '' })
+    if (wall.off()) iii.nav.replace(props.page, 'folder', { bucket: name, prefix: '' })
   })
   const act = (what: Remedy) => {
     if (what === 'again') void wall.again()

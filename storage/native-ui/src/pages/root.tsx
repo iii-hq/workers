@@ -44,7 +44,7 @@ export function RootPage() {
   const nobody = () => bucketsFailed()
   const slow = createMemo(() => wall.buckets().filter((b) => b.state === 'reading' && b.all === false))
   const failedAll = () => wall.buckets().length > 0 && wall.buckets().every((b) => b.state === 'failed')
-  const showsBuckets = () => reading() === 'buckets' || wall.older() || failedAll()
+  const showsBuckets = () => reading() === 'buckets' || wall.off() || failedAll()
   const again = () => {
     void readBuckets()
     void wall.again()
@@ -64,7 +64,7 @@ export function RootPage() {
       leading={
         <Switch
           second={showsBuckets()}
-          shown={!wall.older() && (buckets()?.length ?? 0) > 0}
+          shown={!wall.off() && (buckets()?.length ?? 0) > 0}
           onSelect={(second) => setReading(second ? 'buckets' : 'latest')}
         />
       }
@@ -75,9 +75,6 @@ export function RootPage() {
       }
     >
       <Column weight={1}>
-        <Show when={wall.older() && !nobody()}>
-          <Notice tag="older" text="Update Storage to see what arrived last." />
-        </Show>
         <Show when={slow().length > 0 && !showsBuckets()}>
           <Notice
             tag="reading-still"

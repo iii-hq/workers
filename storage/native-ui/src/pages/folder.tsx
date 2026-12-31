@@ -1,6 +1,7 @@
 /** The browser of files: a bucket in columns where there is room, or one folder with the details of a file beside it. */
 import {
   type Bound,
+  Column,
   createEffect,
   createSignal,
   EmptyState,
@@ -111,27 +112,29 @@ function ListView(props: { bucket: string; prefix: string; order: Order; onHere(
           showDetail={!!picked()}
           onDismiss={() => folder.pick(null)}
           list={
-            <List
-              testTag="entries"
-              weight={1}
-              source={folder.rows}
-              dividers
-              onRefresh={() => void folder.read()}
-              empty={<EmptyState testTag="empty" icon="folder-open" title="This folder is empty" />}
-              footer={<Still of={folder} />}
-              templates={[
-                (row) => (
-                  <ListRow
-                    title={row.name}
-                    icon={row.icon}
-                    selected={row.selected}
-                    onPress={press}
-                    onLongPress={menu}
-                    trailing={end(row)}
-                  />
-                ),
-              ]}
-            />
+            <Column weight={1}>
+              <List
+                testTag="entries"
+                weight={1}
+                source={folder.rows}
+                dividers
+                onRefresh={() => void folder.read()}
+                empty={<EmptyState testTag="empty" icon="folder-open" title="This folder is empty" />}
+                templates={[
+                  (row) => (
+                    <ListRow
+                      title={row.name}
+                      icon={row.icon}
+                      selected={row.selected}
+                      onPress={press}
+                      onLongPress={menu}
+                      trailing={end(row)}
+                    />
+                  ),
+                ]}
+              />
+              <Still of={folder} />
+            </Column>
           }
           detail={
             <Show when={picked()}>{(f) => <Beside file={f()} onMenu={(at) => void fileMenu(at, f(), around)} />}</Show>

@@ -189,7 +189,7 @@ describe('without', () => {
   ])('the newest files ($code): the buckets', async (why) => {
     const { h } = await shop({ fails: { latestObjects: why } })
     await h.mount('root')
-    expect(h.find('cover-acme-media')).toBeTruthy()
+    expect(h.prop('cover-acme-media', 'a11yLabel')).toBe('acme-media, This engine’s disk')
   })
 
   it('a worker: it says so, and offers nothing that fails', async () => {

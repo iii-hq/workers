@@ -1,4 +1,4 @@
-/** What a folder shows while it is read, and what stands under its rows when it is a long one. */
+/** What a folder shows while it is read, and the line under its rows until all of them are there. */
 import { Column, Show, Spinner, Text } from '@iii-dev/native-ui'
 import type { Folder } from '../folder'
 import { grouped } from '../words'
