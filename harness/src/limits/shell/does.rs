@@ -212,6 +212,7 @@ impl Does {
         let mut calls = false;
         if is_iii(&name.text) {
             calls = subcommands(args.iter().copied()).any(call)
+                || args.first() == Some(&"t")
                 || args
                     .windows(2)
                     .any(|pair| pair[0] == "t" && pair[1].contains("::"));

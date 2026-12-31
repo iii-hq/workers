@@ -542,6 +542,7 @@ fn the_calls_of_a_line_are_read_wherever_they_stand() {
             json!({ "x": "y=1" }),
         ),
         ("iii call --port 1 --json={} a::b x=1", json!({ "x": 1 })),
+        ("iii t --port 1 a::b x=1", json!({ "x": 1 })),
         ("iii call a::b $REST", json!({})),
     ] {
         assert_eq!(made(command), given(payload), "{command}");
@@ -554,6 +555,8 @@ fn the_calls_of_a_line_are_read_wherever_they_stand() {
     // A function that calls another may have a name with no `::`.
     let bridged = made("iii call --port 1 bridge.invoke function_id=a::b");
     let given = json!({ "function_id": "a::b" });
+    assert_eq!(bridged, [("bridge.invoke".to_string(), given.clone())]);
+    let bridged = made("iii t --port 1 bridge.invoke function_id=a::b; true");
     assert_eq!(bridged, [("bridge.invoke".to_string(), given)]);
     // `::1` is an address, and any of its forms may stand before the function.
     assert!(

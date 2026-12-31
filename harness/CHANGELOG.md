@@ -199,8 +199,8 @@
   refused when it is made, and doesn't run when it was made before the update. None of those calls
   links a card to a chat either (`harness::link-card`), nor does an `iii call` that another
   harness's agent writes in a chat with limits: only the agent's own call does, to its own chat. So
-  an agent can no longer rename, copy, delete or compact a chat, or pick its memory bank,
-  when asked to. It still reads and searches chats, archives and unarchives them as the chat's mode
+  an agent can no longer rename, copy, delete or compact a chat, or change the memory bank saved on
+  it, when asked to. It still reads and searches chats, archives and unarchives them as the chat's mode
   says, describes its own chat with `harness::set-description`, and starts sub-agents. `/compact`
   from a code-runner script or out of a queue is refused as well (`compact_not_yours`). The name
   decides on any machine: a function of another worker called `<name>::session::*` is refused to

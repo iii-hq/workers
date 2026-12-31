@@ -494,6 +494,7 @@ async fn an_iii_call_in_a_shell_is_judged_as_that_function() {
         "iii call harness::link-card session_id=s_other ticket=KAN-1",
         "iii call harness::link-card session_id=s_other ticket=KAN-1 --engine ws://127.0.0.1:1",
         r#"iii call fp::batch --json '{"calls": [{"function": "harness::link-card"}]}'"#,
+        "iii call shell::exec command=iii 'args=[\"call\", \"harness::link-card\", \"--engine\", \"ws://h\"]'",
     ] {
         let answer = checked(&stack, command).await;
         assert_eq!(answer.decision, Decision::Deny, "{command}: {answer:?}");

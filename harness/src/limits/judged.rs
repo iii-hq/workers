@@ -326,7 +326,7 @@ fn inside(call: Called) -> Vec<Inside> {
                 Some(Reading::Other) => {
                     let line = shell::written(payload).unwrap_or_default();
                     let mut never = shell::named(&line).into_iter();
-                    match never.any(|id| never_called(&id)) {
+                    match never.any(|id| never_called(&id) || links_a_card(&id).is_some()) {
                         true => vec![Inside::Refused(IN_A_SHELL)],
                         false => vec![Inside::Unread(A_COMMAND)],
                     }
