@@ -33,6 +33,7 @@ pub mod ui;
 pub mod unknown;
 pub mod vault;
 pub mod view;
+pub mod when;
 
 use std::sync::Arc;
 

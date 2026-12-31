@@ -12,6 +12,7 @@ mod machine;
 mod message;
 mod person;
 mod team;
+mod when;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -219,6 +220,7 @@ pub fn register(chat: &Arc<Chat>) {
     conversation::register(chat);
     message::register(chat);
     file::register(chat);
+    when::register(chat);
 }
 
 #[cfg(test)]
