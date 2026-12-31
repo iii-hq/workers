@@ -126,3 +126,14 @@ export const isInBar = (bar: MessageBar, id: string): boolean =>
 export const FOLDER_ROW = 'folder-row'
 export const keepsFolderRow = (bar: MessageBar): boolean =>
   bar[FOLDER_ROW] === true
+
+/** The switches that are the console's: a worker's control with one of these
+ *  ids would go in and out with it. */
+export const OWN_BAR_IDS: readonly string[] = [
+  'agent',
+  'memory',
+  'agent-options',
+  'permissions',
+  'judge-setup',
+  FOLDER_ROW,
+]

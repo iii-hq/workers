@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   CONSOLE_METADATA_KEYS,
   consoleMetadataPatch,
@@ -6,6 +6,7 @@ import {
   patchSessionMetadata,
 } from '@/hooks/use-conversations'
 import type { Conversation } from '@/types/chat'
+import { OWN_BAR_IDS } from './message-bar'
 import type { RegisteredComposerControl } from './ui-slots'
 import { getExtComposerControls, registerExtComposerControl } from './ui-slots'
 
@@ -30,6 +31,16 @@ describe('composer control slot', () => {
     ])
     offJudge()
     expect(getExtComposerControls()).toEqual([])
+  })
+
+  // Prevents: taking out the console's Permissions hides a worker's control.
+  it.each(OWN_BAR_IDS)("leaves the console's own id %s to it", (id) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const off = registerExtComposerControl(control(id, 'other/page.js'))
+    expect(getExtComposerControls()).toEqual([])
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(id))
+    off()
+    warn.mockRestore()
   })
 })
 

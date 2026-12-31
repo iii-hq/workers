@@ -24,6 +24,7 @@ import type {
   SessionChipRegistration,
   SessionTurnSummaryRegistration,
 } from '@/types/injectable-ui'
+import { OWN_BAR_IDS } from './message-bar'
 
 export interface RegisteredPage extends PageRegistration {
   /** First segment of the owning script's path — the `data-iii-ui` scope. */
@@ -346,6 +347,13 @@ export function registerExtFolderAction(
 export function registerExtComposerControl(
   entry: RegisteredComposerControl,
 ): () => void {
+  if (OWN_BAR_IDS.includes(entry.id)) {
+    console.warn(
+      `[iii-ui] composer control id '${entry.id}' from '${entry.path}' is ` +
+        "one of the console's own; it is ignored",
+    )
+    return () => {}
+  }
   const duplicate = composerControlsStore
     .get()
     .find((control) => control.id === entry.id)
