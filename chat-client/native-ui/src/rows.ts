@@ -7,7 +7,7 @@ import { isToday } from './days'
 import { crewOf, faceOf, figureOn, groundOf, pairOf } from './face'
 import { literal, withLinks } from './links'
 import { named, withNames } from './names'
-import { firstName } from './parts'
+import { firstName, QUESTION, tall } from './parts'
 
 /** A reaction, drawn as a chip: `on` is false for the places a message has no reaction for. */
 export interface Reaction {
@@ -68,10 +68,7 @@ export interface Choice {
   /** Those who chose it, as figures. */
   crew: string | null
   hasCrew: boolean
-  /** How many, of all of them together. */
-  total: string
-  hasTotal: boolean
-  /** Who chose it, under it. */
+  /** Who chose it, under it, and how many of it they want together. */
   who: string
   mine: 'accent' | 'default'
   /** For who hears it. */
@@ -86,7 +83,11 @@ export interface Asked {
   choice2: Choice
   choice3: Choice
   choice4: Choice
-  /** How wide the numbers are drawn: four beside each other have less room. */
+  /** How wide it is. */
+  room: number
+  /** How wide each answer is: where so many have no room side by side, some stand under the others. */
+  wide: number
+  /** How wide the numbers are drawn. */
   size: number
   /** Whom it waits for, or how it stands. */
   foot: string
@@ -439,6 +440,8 @@ export interface Around {
   face: number
   /** So many letters have room beside a face, before the time. */
   letters: number
+  /** How wide what stands under the name may be. */
+  room: number
   /** The message that somebody looked for: it is told from the others. */
   found: string | null
 }
@@ -478,8 +481,19 @@ const passed = (m: Message, words: string, around: Around): Passed => {
 
 const name = (p: PersonRef, me: string | undefined) => (p.name === me ? 'you' : firstName(p.display_name))
 
-const asked = ({ ask, deleted }: Message, { me }: Around): Asked => {
+/** The button for more stands beside what follows another message of the same person, and takes so much of its line. */
+export const MENU = 36
+
+/** What a day of the week needs, and so much more on both sides. */
+const LEAST = 72
+
+const asked = ({ ask, deleted }: Message, { me }: Around, most: number): Asked => {
   if (!ask || deleted) return OFF as Asked
+  const room = Math.min(QUESTION, most)
+  const many = ask.options.length
+  // Without its edge and the room beside that.
+  const beside = (room - 24) / many < LEAST ? Math.ceil(many / 2) : many
+  const wide = Math.floor((room - 18 - 6 * beside) / beside)
   const choice = (at: number): Choice => {
     const o = ask.options[at]
     if (!o) return OFF as Choice
@@ -488,16 +502,18 @@ const asked = ({ ask, deleted }: Message, { me }: Around): Asked => {
     return {
       on: true,
       text: o.text,
-      ground: groundOf(colourOfOption(o.text, at)),
+      ground: groundOf(colourOfOption(o.text, at), wide - 8, tall()),
       figure,
       hasFigure: !!figure,
       crew,
       hasCrew: !!crew,
-      total: String(o.total),
-      hasTotal: o.total > 0,
-      who:
+      who: [
+        o.total || '',
         o.people.map((p) => (p.name === me ? 'You' : firstName(p.display_name))).join(', ') ||
-        (ask.answered > 0 ? 'Nobody' : ''),
+          (ask.answered > 0 ? 'Nobody' : ''),
+      ]
+        .filter(Boolean)
+        .join(' · '),
       mine: o.mine ? 'accent' : 'default',
       label: o.mine ? `${o.text}, your answer` : o.text,
     }
@@ -510,7 +526,9 @@ const asked = ({ ask, deleted }: Message, { me }: Around): Asked => {
     choice2: choice(2),
     choice3: choice(3),
     choice4: choice(4),
-    size: ask.options.length > 3 ? 44 : 60,
+    room,
+    wide,
+    size: Math.min(48, wide - 18),
     foot: standing(ask, (p) => name(p, me)),
   }
 }
@@ -591,9 +609,10 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     .join(' · ')
   const isLong = !does && who.length + tag.length > around.letters
   const [first0, first1] = answered?.people ?? []
+  const kind = m.happened || does ? 2 : !first && follows(before, m) ? 1 : 0
   return {
     key: m.id,
-    kind: m.happened || does ? 2 : !first && follows(before, m) ? 1 : 0,
+    kind,
     name: m.happened ? happened(m, around.people) : who,
     status,
     hasStatus: status !== '',
@@ -620,7 +639,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     card0: card(0),
     card1: card(1),
     card2: card(2),
-    asked: asked(m, around),
+    asked: asked(m, around, around.room - (kind === 1 ? MENU : 0)),
     thing0: thing(0),
     thing1: thing(1),
     thing2: thing(2),

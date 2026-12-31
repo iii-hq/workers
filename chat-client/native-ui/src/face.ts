@@ -239,8 +239,11 @@ export const digitsOf = (count: number): string | null =>
 
 /* what somebody can choose: a colour, the number of it, and who chose it */
 
-/** Nothing but a colour, to lay under something. */
-export const groundOf = (colour: string): string => once(colour, () => png(4, [parts(colour)])) as string
+/** Nothing but a colour, to lay under something. In its shape, for the app rounds the corners of the whole picture. */
+export const groundOf = (colour: string, width: number, height: number): string => {
+  const rows = Math.round((SIDE * height) / width)
+  return once(`${colour} ${rows}`, () => png(rows, [parts(colour)])) as string
+}
 
 /** The number that stands large on a choice, across all of its picture. */
 export const figureOn = (words: string): string | null => black(words, SIDE)

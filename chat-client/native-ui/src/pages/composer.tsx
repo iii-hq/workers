@@ -37,7 +37,7 @@ import { allThere, filesIn, takeFiles, takeOut } from '../attached'
 import { leave } from '../conversation-actions'
 import { askEmoji, known } from '../emoji'
 import { EmojiSheet } from '../emoji-sheet'
-import { AskCard, Going, GoingThing, HeldTray, MakeIt, Offer, Tray, UnderTray, Words } from '../field'
+import { AskCard, fileWidth, Going, GoingThing, HeldTray, MakeIt, Offer, Tray, UnderTray, Words } from '../field'
 import { askLeft, discards } from '../half-done'
 import { useHeld } from '../held'
 import { closed, goesOn, isOn, lastWord, MARKS, withLink, withMark } from '../marks'
@@ -66,8 +66,8 @@ export function Composer(props: {
   thread: string | null
   /** The room at each side: the page's own. */
   side: number
-  /** Of a file on its way. */
-  fileWidth: number
+  /** How wide the column is that it stands in. */
+  column: number
   editing: Message | null
   /** What an edit goes on with that somebody left. */
   resumed?: string
@@ -91,6 +91,8 @@ export function Composer(props: {
   const [formatting, setFormatting] = createSignal(false)
   const [sheet, setSheet] = createSignal<'emoji' | 'later' | 'add' | null>(null)
   const text = () => (props.editing ? edited() : textIn(key))
+  /** How wide it is inside, without its edge and the room beside that. */
+  const room = () => props.column - 2 * props.side - 22
   let told = 0
   drafts.place(key, props.conversation.id, props.thread)
   // Of what was passed on only the note is one's own.
@@ -200,7 +202,9 @@ export function Composer(props: {
     const ask = offered()
     if (!ask) return
     changeAdded(key, { ask })
-    change(withoutQuestion(text(), ask, props.conversation.people))
+    const rest = withoutQuestion(text(), ask, props.conversation.people)
+    // Behind a name there is room for the next word: nobody else is offered.
+    change(rest && `${rest} `)
   }
   const isAdding = () => sheet() === 'add'
   const Add = () => <Adding field={key} conversation={props.conversation} onDone={() => setSheet(null)} />
@@ -545,6 +549,7 @@ export function Composer(props: {
                 {(ask) => (
                   <AskCard
                     of={ask()}
+                    room={room()}
                     onChange={(next) => changeAdded(key, { ask: next })}
                     onOut={() => changeAdded(key, { ask: null })}
                   />
@@ -563,15 +568,17 @@ export function Composer(props: {
                 value={text()}
                 onChange={(typed) => change(goesOn(text(), typed))}
               />
-              <Show when={offered()}>{(ask) => <MakeIt options={ask().options} onPress={makeIt} />}</Show>
+              <Show when={offered()}>
+                {(ask) => <MakeIt options={room() > 500 ? ask().options : []} onPress={makeIt} />}
+              </Show>
               <Show when={files().length + added().things.length > 0}>
                 <Scroll testTag="attached" axis="horizontal" gap={8}>
                   <Index each={files()}>
-                    {(f) => <Going of={f()} width={props.fileWidth} onOut={() => takeOut(key, f().id)} />}
+                    {(f) => <Going of={f()} width={fileWidth(room())} onOut={() => takeOut(key, f().id)} />}
                   </Index>
                   <For each={added().things}>
                     {(thing, at) => (
-                      <GoingThing of={thing} at={at()} width={props.fileWidth} onOut={() => dropThing(key, thing)} />
+                      <GoingThing of={thing} at={at()} width={fileWidth(room())} onOut={() => dropThing(key, thing)} />
                     )}
                   </For>
                 </Scroll>

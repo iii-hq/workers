@@ -1257,12 +1257,12 @@ test('a conversation is as wide as in the ADE, in the middle, and its cards are 
     const [card] = host.findAll('page-0', { templates: true })
     return [host.prop('messages', 'contentPadding'), card?.props?.width ?? null]
   }
-  // An older app does not say how wide it is.
-  expect(drawn()).toEqual([[14, 30], null])
+  // An older app does not say how wide it is: then as for a small window.
+  expect(drawn()).toEqual([[14, 30], 395])
   await host.env({ width: 390, windowClass: 'compact' })
   expect(drawn()).toEqual([[14, 14], null])
   await host.env({ width: 700, windowClass: 'wide' })
-  expect(drawn()).toEqual([[14, 30], 229])
+  expect(drawn()).toEqual([[14, 30], 195])
   // 360 of the list and its line, and 760 in the middle of the rest.
   await host.env({ width: 1481 })
   expect(drawn()).toEqual([[14, 180], 400])

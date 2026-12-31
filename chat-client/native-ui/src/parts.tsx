@@ -132,6 +132,8 @@ const COLUMN = 760
 export const CARD = 400
 export const FILE = 340
 export const QUESTION = 560
+/** How tall the colour of an answer is, with its number and those who chose it on it. */
+export const tall = () => (isWide() ? 112 : 100)
 /** The list beside an open conversation, with its line. */
 const list = () => (hasHeads() ? 321 : 361)
 /** The thread beside the conversation, with its line, and the least that is left to read the conversation in. */
@@ -143,19 +145,13 @@ export const hasRoom = () => hasHeads() && iii.env.width - list() - THREAD - 1 >
 
 /** The room at each side of a conversation, so that its lines stay as long as in the Chat and in the middle. */
 export function sides(beside: boolean, thread = false): number {
-  return Math.max(isWide() ? 30 : 14, Math.floor((room(beside, thread) - COLUMN) / 2))
+  return Math.max(isWide() ? 30 : 14, Math.floor((columnWidth(beside, thread) - COLUMN) / 2))
 }
-const room = (beside: boolean, thread: boolean) =>
-  iii.env.width - (beside && isWide() ? list() : 0) - (thread ? THREAD + 1 : 0)
-/** Two files side by side in the field, or on a phone one and the beginning of the next. */
-export const goingWidth = (beside: boolean, thread: boolean) =>
-  isWide() ? Math.max(240, Math.floor((Math.min(COLUMN, room(beside, thread) - 60) - 30) / 2)) : 224
+/** How wide the column of a conversation is, with its sides. An older app does not say it: there it is a small one. */
+export const columnWidth = (beside: boolean, thread = false) =>
+  (iii.env.width || (isWide() ? 900 : 360)) - (beside && isWide() ? list() : 0) - (thread ? THREAD + 1 : 0)
 /** The field goes nearer to the edge than the words where there is little room. */
 export const fieldSide = (side: number) => (side < 30 ? 10 : side)
-
-/** A card is no wider than it is worth. On a phone, or where the app does not say, it takes the line. */
-export const cardWidth = (most: number, narrow: boolean) =>
-  isWide() && !narrow && iii.env.width > 0 ? Math.min(most, iii.env.width - list() - 110) : null
 
 /** The head of a column on a computer: a tile, the title, what is under it, and the buttons. */
 export const Head = (props: {

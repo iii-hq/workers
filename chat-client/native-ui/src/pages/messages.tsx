@@ -41,13 +41,14 @@ import { useHand } from '../hand'
 import { askLinks, openLink, openTo } from '../links'
 import { type Entry, menuOf, type OnMessage, takesReactions, wordsOf } from '../message-actions'
 import { named, showPerson } from '../names'
-import { Bot, CARD, cardWidth, Face, FILE, hasHeads, isWide, QUESTION, THREAD, Tile } from '../parts'
+import { Bot, CARD, Face, FILE, hasHeads, isWide, Tile } from '../parts'
 import { answerTo } from '../question'
 import { ofMessage, useRemind } from '../remind'
 import {
   type Attached,
   filesOf,
   type Card as LinkCard,
+  MENU,
   type Row as MessageRow,
   type Passed,
   pagesOf,
@@ -76,6 +77,8 @@ export function Messages(props: {
   writable: boolean
   /** The room at each side. */
   side: number
+  /** How wide the column is, with that. */
+  column: number
   /** It stands in a column beside the conversation. */
   narrow?: boolean
   /** Opens a thread. Without it, on a page of its own. */
@@ -92,7 +95,10 @@ export function Messages(props: {
   /** Over a message and under it. */
   const over = () => (isWide() ? 9 : 8)
   const below = () => over() - 2
-  const width = (most: number) => cardWidth(most, !!props.narrow)
+  /** How wide the words of a message may be. */
+  const room = () => props.column - 2 * props.side - indent()
+  /** A card is no wider than it is worth. On a phone it takes the line. */
+  const width = (most: number) => (isWide() && !props.narrow ? Math.min(most, room() - MENU) : null)
   /** It begins at a message and goes on after it. The list is made anew when that changes. */
   const goesOn = props.talk.part() === 'after'
   const title = () =>
@@ -120,7 +126,8 @@ export function Messages(props: {
       people: people(),
       face: face(),
       // The face, the time and the menu take some 190, and a letter 7.
-      letters: isWide() && !props.narrow ? 99 : ((props.narrow ? THREAD : iii.env.width || 360) - 190) / 7,
+      letters: (props.column - 190) / 7,
+      room: room(),
       found: props.talk.found(),
     }),
   )
@@ -418,12 +425,7 @@ export function Messages(props: {
       <File of={p.row.file2} at={2} />
       <Button visible={p.row.hasMoreFiles} small kind="ghost" icon="paperclip" text={p.row.moreFiles} onPress={files} />
       <VoiceLine of={p.row.voice} width={width(CARD)} onPlay={play} onLongPress={menu} />
-      <Question
-        of={p.row.asked}
-        width={width(QUESTION)}
-        onAnswer={(row, at) => void answer(row, at)}
-        onLongPress={menu}
-      />
+      <Question of={p.row.asked} onAnswer={(row, at) => void answer(row, at)} onLongPress={menu} />
       <Thing of={p.row.thing0} at={0} />
       <Thing of={p.row.thing1} at={1} />
       <Thing of={p.row.thing2} at={2} />

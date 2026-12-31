@@ -13,24 +13,19 @@ import {
   Icon,
   Image,
   Meter,
-  type Prop,
   Row,
-  Spacer,
   Steps,
   Text,
   Waveform,
 } from '@iii-dev/native-ui'
-import { isWide } from './parts'
+import { tall } from './parts'
 import type { Asked, Choice, Row as MessageRow, Shown, Spoken } from './rows'
 
 type Press = (row: MessageRow) => void
 
-/** How tall the colour of a choice is, with its number and those who chose it on it. */
-export const tall = () => (isWide() ? 112 : 100)
-
 /** One to press: its colour with the number on it, and under it what it says and who chose it. */
-const Tile = (p: { of: Bound<Choice>; size: Prop<number>; at: number; onPress: Press; onLongPress: Press }) => (
-  <Column visible={p.of.on} weight={1} gap={4}>
+const One = (p: { of: Bound<Choice>; all: Bound<Asked>; onPress: Press; onLongPress: Press; at: number }) => (
+  <Column visible={p.of.on} width={p.all.wide} gap={4}>
     <Card
       testTag={`choice-${p.at}`}
       padding={[3, 3, 8, 3]}
@@ -42,16 +37,14 @@ const Tile = (p: { of: Bound<Choice>; size: Prop<number>; at: number; onPress: P
     >
       <Box>
         <Image src={p.of.ground} width={-1} height={tall()} radius={9} fit="cover" />
-        <Column width={-1} height={tall()} gap={0} padding={[0, 6, 8, 6]}>
-          <Image visible={p.of.hasFigure} src={p.of.figure} width={p.size} height={p.size} />
-          <Spacer weight={1} />
+        <Column padding={6}>
+          <Image visible={p.of.hasFigure} src={p.of.figure} width={p.all.size} height={p.all.size} />
+        </Column>
+        <Column width={-1} padding={[tall() - 44, 6, 0, 0]}>
           <Image visible={p.of.hasCrew} src={p.of.crew} width={48} height={36} alignSelf="end" />
         </Column>
       </Box>
-      <Row gap={4} padding={[0, 6]}>
-        <Text role="smallStrong" weight={1} maxLines={3} text={p.of.text} />
-        <Text visible={p.of.hasTotal} role="codeSmall" text={p.of.total} />
-      </Row>
+      <Text role="smallStrong" maxLines={3} padding={[0, 5]} text={p.of.text} />
     </Card>
     <Text role="small" tone="muted" maxLines={2} padding={[0, 4]} text={p.of.who} />
   </Column>
@@ -60,22 +53,21 @@ const Tile = (p: { of: Bound<Choice>; size: Prop<number>; at: number; onPress: P
 /** A question, as the person answers it. */
 export const Question = (p: {
   of: Bound<Asked>
-  width: number | null
   onAnswer: (row: MessageRow, at: number) => void
   onLongPress: Press
 }) => {
-  const One = (t: { of: Bound<Choice>; at: number }) => (
-    <Tile of={t.of} at={t.at} size={p.of.size} onPress={(row) => p.onAnswer(row, t.at)} onLongPress={p.onLongPress} />
+  const Tile = (t: { of: Bound<Choice>; at: number }) => (
+    <One of={t.of} all={p.of} at={t.at} onPress={(row) => p.onAnswer(row, t.at)} onLongPress={p.onLongPress} />
   )
   return (
-    <Card testTag="question" visible={p.of.on} width={p.width} padding={[13, 11, 12, 11]} gap={10}>
+    <Card testTag="question" visible={p.of.on} width={p.of.room} padding={[13, 11, 12, 11]} gap={10}>
       <Text role="heading" padding={[0, 4]} text={p.of.question} />
-      <Row gap={6} align="start">
-        <One of={p.of.choice0} at={0} />
-        <One of={p.of.choice1} at={1} />
-        <One of={p.of.choice2} at={2} />
-        <One of={p.of.choice3} at={3} />
-        <One of={p.of.choice4} at={4} />
+      <Row gap={6} align="start" wrap>
+        <Tile of={p.of.choice0} at={0} />
+        <Tile of={p.of.choice1} at={1} />
+        <Tile of={p.of.choice2} at={2} />
+        <Tile of={p.of.choice3} at={3} />
+        <Tile of={p.of.choice4} at={4} />
       </Row>
       <Text testTag="standing" role="smallStrong" padding={[0, 4]} text={p.of.foot} />
     </Card>

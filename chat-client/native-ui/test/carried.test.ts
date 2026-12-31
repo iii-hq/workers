@@ -79,6 +79,19 @@ describe('a question', () => {
     expect(asked.choice3.on).toBe(false)
   })
 
+  test('puts answers that have no room side by side under the others', async () => {
+    const ask = question()
+    ask.options = ['Pizza', 'Sushi', 'Salad', 'Soup', 'Nothing'].map((text) => ({ ...ask.options[0], text }))
+    const { host } = await one({ ask })
+    const beside = () => {
+      const { room, wide } = row(host).asked
+      return Math.floor((room - 18) / (wide + 6))
+    }
+    expect(beside()).toBe(3)
+    await host.env({ width: 1440, windowClass: 'wide' })
+    expect([beside(), row(host).asked.room]).toEqual([5, 560])
+  })
+
   test('is answered by a press, and the same press takes it back', async () => {
     let mine = false
     const { host, did, w, say } = await one(
@@ -119,7 +132,7 @@ describe('a question', () => {
       }),
     ]
     await say({ type: 'reload', conversation: 'general' })
-    expect([row(host).asked.choice2.total, row(host).asked.foot]).toEqual(['3', 'Monday goes first, 3 of them'])
+    expect([row(host).asked.choice2.who, row(host).asked.foot]).toEqual(['3 · You', 'Monday goes first, 3 of them'])
     await press(host, 'choice-2')
     expect(did('message::answer').at(-1)).toEqual({ message: 'm', option: 2, on: true, number: 12 })
     await press(host, 'choice-2')

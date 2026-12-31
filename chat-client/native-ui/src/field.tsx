@@ -40,10 +40,9 @@ import {
 import { type Choice, LISTS } from '../../ui/src/complete'
 import type { Held, PersonRef, Thing } from './api'
 import type { Attached } from './attached'
-import { tall } from './carried'
 import { crossOf, figureOn, groundOf } from './face'
 import { withNames } from './names'
-import { Bot, Face, isWide } from './parts'
+import { Bot, Face, isWide, tall } from './parts'
 import { emojiFile, fileIcon, markdown, size, workerOf } from './rows'
 import { me, people } from './state'
 
@@ -167,6 +166,9 @@ function Carried(props: {
   )
 }
 
+/** Two of them side by side, or on a phone one and the beginning of the next. `room`: how wide the field is inside. */
+export const fileWidth = (room: number) => (room > 500 ? Math.floor((room - 8) / 2) : 224)
+
 /** A file on its way into the message: how far it is, that it is there, or why it cannot go. */
 export function Going(props: { of: Attached; width: number; onOut: () => void }) {
   const on = () => !props.of.error && !props.of.file
@@ -256,13 +258,13 @@ export const MakeIt = (props: { options: readonly string[]; onPress: () => void 
     <Row gap={10} align="center">
       <Icon name="wand-sparkles" size={14} />
       <Text role="strong" maxLines={1} text="Make it something they can press" />
-      <Text visible={isWide()} role="small" tone="muted" weight={1} maxLines={1} text={props.options.join(', ')} />
+      <Text role="small" tone="muted" weight={1} maxLines={1} text={props.options.join(', ')} />
     </Row>
   </Card>
 )
 
 /** The question that goes with the message, as it will be answered, and all that can be changed in it. */
-export function AskCard(props: { of: Asking; onChange: (next: Asking) => void; onOut: () => void }) {
+export function AskCard(props: { of: Asking; room: number; onChange: (next: Asking) => void; onOut: () => void }) {
   const [words, setWords] = createSignal('')
   const say = (what: string) => {
     if (what.trim()) props.onChange(changed(props.of, what))
@@ -278,13 +280,20 @@ export function AskCard(props: { of: Asking; onChange: (next: Asking) => void; o
       options.length < MOST_OPTIONS && !options.includes(NONE) ? `Add “${NONE}”` : '',
     ]
       .filter(Boolean)
-      .slice(0, isWide() ? 3 : 1)
+      .slice(0, props.room > 500 ? 3 : 1)
   }
   const pictures = (option: string) => {
     const figure = figureOf(option)
     return figure ? figureOn(figure) : null
   }
-  const wide = () => (props.of.options.length > 2 ? 44 : 60)
+  const isFull = () => props.of.options.length >= MOST_OPTIONS
+  /** All of one width, with the place for one more. */
+  const wide = () => {
+    const many = props.of.options.length + (isFull() ? 0 : 1)
+    return Math.floor((props.room - 22 - 6 * (many - 1)) / many)
+  }
+  const large = () => Math.min(48, wide() - 16)
+  const isBig = () => wide() >= 100
   return (
     <>
       <Card testTag="ask" padding={[8, 10, 10, 10]} gap={10}>
@@ -302,18 +311,21 @@ export function AskCard(props: { of: Asking; onChange: (next: Asking) => void; o
         <Row gap={6} align="start">
           <Index each={props.of.options}>
             {(option, at) => (
-              <Card testTag={`option-${at}`} weight={1} padding={[3, 3, 6, 3]} gap={4}>
+              <Column testTag={`option-${at}`} width={wide()} gap={2}>
                 <Box>
                   <Image
-                    src={groundOf(colourOfOption(option(), at))}
+                    src={groundOf(colourOfOption(option(), at), wide(), tall())}
                     width={-1}
                     height={tall()}
-                    radius={9}
+                    radius={10}
                     fit="cover"
                   />
-                  <Column width={-1} height={tall()} gap={0} padding={[0, 6, 4, 6]}>
-                    <Image visible={!!pictures(option())} src={pictures(option())} width={wide()} height={wide()} />
-                    <Spacer weight={1} />
+                  <Column padding={[isBig() ? 8 : 4, 8]}>
+                    <Image visible={!!pictures(option())} src={pictures(option())} width={large()} height={large()} />
+                  </Column>
+                  {/* Beside the number, or on a phone under it. */}
+                  <Column width={-1} height={tall()} padding={4}>
+                    <Spacer visible={!isBig()} weight={1} />
                     <Image
                       testTag={`option-out-${at}`}
                       visible={props.of.options.length > 2}
@@ -326,23 +338,21 @@ export function AskCard(props: { of: Asking; onChange: (next: Asking) => void; o
                     />
                   </Column>
                 </Box>
-                <Column padding={[0, 5]}>
-                  <TextField
-                    testTag={`option-text-${at}`}
-                    role="smallStrong"
-                    placeholder="Answer"
-                    value={option()}
-                    onChange={(text) => rename(at, text)}
-                  />
-                </Column>
-              </Card>
+                <TextField
+                  testTag={`option-text-${at}`}
+                  role="smallStrong"
+                  placeholder="Answer"
+                  value={option()}
+                  onChange={(text) => rename(at, text)}
+                />
+              </Column>
             )}
           </Index>
-          <Show when={props.of.options.length < MOST_OPTIONS}>
+          <Show when={!isFull()}>
             <Card
               testTag="option-add"
-              weight={1}
-              height={tall() + 34}
+              width={wide()}
+              height={tall()}
               a11yLabel="Add an answer"
               onPress={() => props.onChange({ ...props.of, options: [...props.of.options, ''] })}
             >

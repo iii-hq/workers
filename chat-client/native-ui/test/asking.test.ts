@@ -50,7 +50,7 @@ describe('a question in the words', () => {
     expect([host.prop('ask-question', 'value'), options(host), field(host), has(host, 'make-it')]).toEqual([
       'When do we go?',
       ASKED.options,
-      '@Bia Souza @Caio Lima',
+      '@Bia Souza @Caio Lima ',
       false,
     ])
     await tap(host, 'send')

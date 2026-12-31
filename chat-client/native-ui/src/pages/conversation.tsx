@@ -28,7 +28,7 @@ import { useConversationMenu } from '../conversation-menu'
 import { takeLeft } from '../half-done'
 import { showPerson } from '../names'
 import { dot } from '../own'
-import { fieldSide, firstName, goingWidth, Head, hasHeads, hasRoom, lookOf, NO_LOOK, sides, THREAD } from '../parts'
+import { columnWidth, fieldSide, firstName, Head, hasHeads, hasRoom, lookOf, NO_LOOK, sides, THREAD } from '../parts'
 import { conversation, me, online, outside, people, read, readLists, setOpen, setShown, shown } from '../state'
 import { type Talk, useTalk } from '../talk'
 import { textIn } from '../writing'
@@ -141,7 +141,7 @@ const Foot = (props: {
   conversation: Conversation | undefined
   thread: string | null
   side: number
-  fileWidth: number
+  column: number
   field: ReturnType<typeof useField>
   onBack: () => void
   onReady: (send: () => void) => void
@@ -155,7 +155,7 @@ const Foot = (props: {
             conversation={now()}
             thread={props.thread}
             side={fieldSide(props.side)}
-            fileWidth={props.fileWidth}
+            column={props.column}
             editing={props.field.editing()}
             resumed={props.field.resumed}
             onEdited={() => props.field.setEditing(null)}
@@ -323,6 +323,7 @@ export function ConversationView(props: {
             talk={talk}
             thread={false}
             side={side()}
+            column={columnWidth(!!props.beside, !!thread())}
             conversation={c()}
             writable={writable()}
             under={field.stands()}
@@ -345,7 +346,7 @@ export function ConversationView(props: {
       conversation={c()}
       thread={null}
       side={side()}
-      fileWidth={goingWidth(!!props.beside, !!thread())}
+      column={columnWidth(!!props.beside, !!thread())}
       field={field}
       onBack={again}
       onReady={(send) => {
@@ -454,13 +455,14 @@ function useThread(id: string, root: string, at: string | undefined) {
     const place = now && now.kind !== 'direct' ? `in #${now.title}` : ''
     return under(talk, [namesIn(talk.messages()), place].filter(Boolean).join(', '))
   }
-  const Said = (p: { side: number; narrow?: boolean }) => (
+  const Said = (p: { side: number; column: number; narrow?: boolean }) => (
     <Show when={talk.place()} keyed>
       {(_) => (
         <Messages
           talk={talk}
           thread
           side={p.side}
+          column={p.column}
           narrow={p.narrow}
           conversation={c()}
           writable={writable()}
@@ -470,13 +472,13 @@ function useThread(id: string, root: string, at: string | undefined) {
       )}
     </Show>
   )
-  const Below = (p: { side: number; fileWidth: number; onReady: (send: () => void) => void }) => (
+  const Below = (p: { side: number; column: number; onReady: (send: () => void) => void }) => (
     <Foot
       talk={talk}
       conversation={c()}
       thread={root}
       side={p.side}
-      fileWidth={p.fileWidth}
+      column={p.column}
       field={field}
       onBack={() => void iii.nav.push('thread', { conversation: id, message: root })}
       onReady={p.onReady}
@@ -498,8 +500,8 @@ function Beside(props: {
       <Head testTag="thread-title" title="Replies" subtitle={subtitle()} sides={[20, 8]}>
         <IconButton testTag="close-thread" icon="x" label="Close the thread" onPress={props.onClose} />
       </Head>
-      <Said side={18} narrow />
-      <Below side={10} fileWidth={224} onReady={props.onReady} />
+      <Said side={18} column={THREAD} narrow />
+      <Below side={10} column={THREAD} onReady={props.onReady} />
     </Column>
   )
 }
@@ -522,14 +524,14 @@ export function ThreadPage(props: { params: JsonObject }) {
       bottom={
         <Below
           side={sides(false)}
-          fileWidth={goingWidth(false, false)}
+          column={columnWidth(false)}
           onReady={(send) => {
             sends = send
           }}
         />
       }
     >
-      <Said side={sides(false)} />
+      <Said side={sides(false)} column={columnWidth(false)} />
     </Page>
   )
 }
