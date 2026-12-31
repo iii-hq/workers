@@ -11,6 +11,8 @@ rules:
   - '!chat-client::typing'
   - '!chat-client::when::*'
   - '!chat-client::preview::*'
+  # What the person types after a `/`. An agent has a function for each of these.
+  - '!chat-client::command::*'
   # Who may read a person's private messages is that person's decision, taken
   # on their screen: which machines are in, whose key is trusted, which team.
   - '!chat-client::setup::*'

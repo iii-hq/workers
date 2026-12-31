@@ -10,11 +10,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     DONE, IdInput, MessageInput, add, by_agent, conversation, missing, person, shown, the_message,
-    yes,
+    thread, yes,
 };
 use crate::chat::{self, Chat};
+use crate::core::Core;
 use crate::session::Session;
-use crate::store::Item;
+use crate::store::{Item, Message};
 use crate::view::{self, ConversationView, MessageView, ThreadItem};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -131,6 +132,61 @@ struct Hits {
     hits: Vec<Hit>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+struct WrittenInput {
+    /// Only what was sent before this time, in milliseconds: the `at` of the last one on the page before.
+    #[serde(default)]
+    before: Option<i64>,
+    /// 1 to 100; 50 when left out.
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Written {
+    /// Newest first.
+    hits: Vec<Hit>,
+    more: bool,
+}
+
+/// How far back the list of what one sent goes.
+const WRITTEN: i64 = 30 * 24 * 60 * 60 * 1000;
+
+fn hits(core: &Core, found: Vec<Message>) -> Res<Vec<Hit>> {
+    let mut hits = Vec::new();
+    for message in found {
+        let talk = core.store.talk(&message.conversation)?.unwrap_or_default();
+        let Some(conversation) = view::conversation(core, &talk)? else {
+            continue;
+        };
+        if let Some(message) = view::one(core, &message.conversation, &message.id)? {
+            hits.push(Hit {
+                message,
+                title: conversation.title,
+                kind: conversation.kind,
+            });
+        }
+    }
+    Ok(hits)
+}
+
+fn written(session: &Session, input: &WrittenInput) -> Res<Written> {
+    let limit = input.limit.unwrap_or(50).clamp(1, 100);
+    let now = session.now();
+    let core = session.core();
+    // One more than asked for tells whether there are others.
+    let before = input.before.unwrap_or(i64::MAX);
+    let mut found = core
+        .store
+        .written_by(&core.me, now - WRITTEN, before, limit + 1)?;
+    let more = found.len() > limit as usize;
+    found.truncate(limit as usize);
+    Ok(Written {
+        hits: hits(&core, found)?,
+        more,
+    })
+}
+
 /// Sends what waits and answers the message as it is then.
 async fn sent(session: &Session, conversation: &str, id: &str) -> Res<Sent> {
     // The page shows it as waiting already; this only bounds how long the caller waits.
@@ -151,14 +207,7 @@ async fn send(chat: Arc<Chat>, input: SendInput) -> Res<Sent> {
         return sent(&session, &id, known).await;
     }
     let files = session.uploaded(&id, &input.files)?;
-    let thread = match input.thread {
-        // An answer to a reply goes to the same thread.
-        Some(root) => {
-            let root = the_message(&session, &root)?;
-            Some(root.thread.unwrap_or(root.id))
-        }
-        None => None,
-    };
+    let thread = thread(&session, input.thread.as_ref())?;
     let content = session.content(&input.text, thread.clone(), files, agent);
     let message = session.say(input.id, &id, content).await?;
     if !agent {
@@ -246,21 +295,9 @@ fn search(session: &Session, input: SearchInput, conversation: Option<String>) -
         person.as_deref(),
         input.limit.unwrap_or(30).clamp(1, 100),
     )?;
-    let mut hits = Vec::new();
-    for message in found {
-        let talk = core.store.talk(&message.conversation)?.unwrap_or_default();
-        let Some(conversation) = view::conversation(&core, &talk)? else {
-            continue;
-        };
-        if let Some(message) = view::one(&core, &message.conversation, &message.id)? {
-            hits.push(Hit {
-                message,
-                title: conversation.title,
-                kind: conversation.kind,
-            });
-        }
-    }
-    Ok(Hits { hits })
+    Ok(Hits {
+        hits: hits(&core, found)?,
+    })
 }
 
 pub(super) fn register(chat: &Arc<Chat>) {
@@ -332,6 +369,13 @@ pub(super) fn register(chat: &Arc<Chat>) {
         Some("Send a message"),
         "Send a message as this person, to a channel or to a person, or as an answer in a thread. What an agent sends is marked as such. Without the server it waits and goes out later.",
         send,
+    );
+    add(
+        chat,
+        "chat-client::message::sent",
+        Some("List what you sent"),
+        "What this person sent in the last 30 days, anywhere, newest first.",
+        async |chat: Arc<Chat>, input: WrittenInput| written(&*chat.session()?, &input),
     );
     add(
         chat,

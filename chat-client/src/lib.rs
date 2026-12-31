@@ -18,6 +18,7 @@
 
 pub mod again;
 pub mod chat;
+pub mod commands;
 pub mod config;
 pub mod configuration;
 pub mod core;

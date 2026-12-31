@@ -6,7 +6,7 @@ use iii_chat_protocol::{ChatError, Res};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{DONE, Done, IdInput, add, by_agent, conversation};
+use super::{DONE, Done, IdInput, add, by_agent, conversation, thread};
 use crate::chat::Chat;
 use crate::schedule::{self, NewLater, Scheduled};
 use crate::when::Clock;
@@ -69,15 +69,16 @@ async fn add_one(chat: Arc<Chat>, input: AddInput) -> Res<One> {
     let clock = Clock::new(session.now(), &input.here.zone, input.here.hour12)?;
     let conversation = conversation(&session, &input.conversation, true).await?;
     let agent = by_agent();
+    let thread = thread(&session, input.thread.as_ref())?;
     let id = session.send_at(NewLater {
         conversation: conversation.clone(),
-        thread: input.thread.clone(),
+        thread: thread.clone(),
         text: input.text,
         at: input.at,
         agent,
     })?;
     if !agent {
-        session.set_draft(&conversation, input.thread.as_deref(), "")?;
+        session.set_draft(&conversation, thread.as_deref(), "")?;
     }
     Ok(One {
         scheduled: Some(session.scheduled(&id, &clock)?),

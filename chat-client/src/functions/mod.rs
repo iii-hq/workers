@@ -6,6 +6,7 @@
 //!
 //! One file per group, each with its `register`. Here is what they share.
 
+mod command;
 mod conversation;
 mod draft;
 mod emoji;
@@ -106,10 +107,11 @@ fn yes() -> bool {
     true
 }
 
-/// Who may read this person's private messages, and which team this is: never an agent's to decide.
+/// Who may read this person's private messages, and which team this is: never an agent's to decide. A line with a
+/// command is what the person typed; an agent has a function for each of them.
 fn persons_own(id: &str) -> bool {
     let name = id.strip_prefix("chat-client::").unwrap_or(id);
-    ["setup::", "machine::", "recovery::", "team::"]
+    ["setup::", "machine::", "recovery::", "team::", "command::"]
         .iter()
         .any(|group| name.starts_with(group))
         || matches!(name, "person::verify" | "person::trust")
@@ -142,7 +144,7 @@ fn missing(what: &str) -> ChatError {
 }
 
 /// A person by their name, however it is written.
-fn person(session: &Session, name: &str) -> Res<String> {
+pub(crate) fn person(session: &Session, name: &str) -> Res<String> {
     let wanted = name.trim().trim_start_matches('@').to_lowercase();
     let core = session.core();
     let found = core
@@ -167,7 +169,7 @@ fn persons(session: &Session, names: &[String]) -> Res<Vec<String>> {
 }
 
 /// A conversation by its id, `#channel` or `@person`. `open`: the direct message is made when there is none.
-async fn conversation(session: &Session, reference: &str, open: bool) -> Res<String> {
+pub(crate) async fn conversation(session: &Session, reference: &str, open: bool) -> Res<String> {
     let reference = reference.trim();
     if session.conversation(reference).is_ok() {
         return Ok(reference.to_owned());
@@ -210,6 +212,13 @@ fn the_message(session: &Session, id: &str) -> Res<crate::store::Message> {
         .ok_or_else(|| missing("such message"))
 }
 
+/// The thread something is written in, by any message of it: an answer to a reply goes to the same thread.
+fn thread(session: &Session, message: Option<&String>) -> Res<Option<String>> {
+    message
+        .map(|id| the_message(session, id).map(|m| m.thread.unwrap_or(m.id)))
+        .transpose()
+}
+
 pub fn register(chat: &Arc<Chat>) {
     add(
         chat,
@@ -228,6 +237,7 @@ pub fn register(chat: &Arc<Chat>) {
     draft::register(chat);
     schedule::register(chat);
     preview::register(chat);
+    command::register(chat);
     when::register(chat);
 }
 
@@ -244,6 +254,7 @@ mod tests {
             "recovery::renew",
             "team::join",
             "person::trust",
+            "command::run",
         ] {
             assert!(persons_own(&format!("chat-client::{id}")), "{id}");
         }

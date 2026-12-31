@@ -1018,6 +1018,25 @@ impl Store {
         )
     }
 
+    /// What a person wrote between these times, the last first.
+    pub fn written_by(
+        &self,
+        person: &str,
+        from: i64,
+        before: i64,
+        limit: u32,
+    ) -> Res<Vec<Message>> {
+        self.rows(
+            &format!(
+                "SELECT {MESSAGE} FROM messages WHERE person = ?1 AND at >= ?2 AND at < ?3 AND NOT deleted
+                   AND change IS NULL AND conversation IN (SELECT id FROM conversations WHERE NOT gone)
+                 ORDER BY at DESC LIMIT ?4"
+            ),
+            params![person, from, before, limit],
+            message,
+        )
+    }
+
     /* what can not be opened yet */
 
     /// `at`: when it came, as [`Trust::latest`] has it.
