@@ -93,6 +93,11 @@ export const sessionInfoSchema = z.object({
   ttl_ms: z.number().optional(),
   /** What the tab waits for a person to do, oldest first. */
   handoffs: z.array(handoffSchema).optional(),
+  /** Who has the page: `agent`, `person`, or `asked` when a person was asked for
+   * something there. Null: nobody. Older workers don't say. */
+  holder: z.object({ kind: z.string() }).nullish(),
+  /** How many questions of the page wait for an answer. */
+  asks: z.number().optional(),
 })
 export type BrowserSessionInfo = z.infer<typeof sessionInfoSchema>
 

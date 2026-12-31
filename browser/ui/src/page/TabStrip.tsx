@@ -17,8 +17,8 @@ import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { Bot, Globe, Hand, HatGlasses, LoaderCircle, MessagesSquare, Moon, Plus, X } from '@iii-workers/icons'
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import { useState } from 'react'
-import type { BrowserSessionInfo } from '../lib/browser'
 import { cn } from '../lib/cn'
+import { readIcon, tabLabel } from '../lib/lent-tabs'
 import type { ChatTab } from './chat-tabs'
 
 interface TabStripProps {
@@ -38,37 +38,18 @@ interface TabStripProps {
   end?: ReactNode
 }
 
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host
-  } catch {
-    return ''
-  }
-}
-
-/** What the tab reads: the page title, else its host, else "New tab". */
-export function tabLabel(tab: Pick<BrowserSessionInfo, 'title' | 'url'>): string {
-  const title = tab.title?.trim()
-  if (title) return title
-  if (!tab.url || tab.url === 'about:blank') return 'New tab'
-  return hostOf(tab.url) || tab.url
-}
-
-const READ_ICON = /^data:(image\/|application\/octet-stream)/i
-
-/** The page's favicon, falling back to `fallback` when it has none or the
- * image fails to load. Only an icon the worker read itself (a `data:` URL) is
- * shown: an address, which older workers send, would be loaded from the
- * viewer's own machine and tell that site who is watching. */
+/** The page's favicon, falling back to `fallback` when it has none it may show
+ * (`readIcon`) or the image fails to load. */
 export function Favicon({
-  src,
+  src: given,
   fallback,
 }: {
   src: string | undefined
   fallback: ReactNode
 }) {
   const [failed, setFailed] = useState<string | null>(null)
-  if (!src || !READ_ICON.test(src) || failed === src) return <>{fallback}</>
+  const src = readIcon(given)
+  if (!src || failed === src) return <>{fallback}</>
   return (
     <img
       src={src}

@@ -1,4 +1,4 @@
-import type { Host } from '@iii-dev/console-ui'
+import type { Host, PageRenderProps } from '@iii-dev/console-ui'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,7 +17,7 @@ vi.mock('@iii-dev/console-ui', () => {
     Badge: ({ children }: { children?: ReactNode }) => <i>{children}</i>,
     Button: ({ children }: { children?: ReactNode }) => <button type="button">{children}</button>,
     IconButton: () => null,
-    PageHeader: () => null,
+    PageHeader: ({ title }: { title: ReactNode }) => <header>{title}</header>,
     PageShell: Plain,
     StatusPanel: ({ headline, action }: { headline: ReactNode; action?: ReactNode }) => (
       <div>
@@ -38,13 +38,14 @@ vi.mock('@iii-dev/console-ui/hooks', () => ({
     refresh: () => {},
   }),
 }))
+vi.mock('@iii-dev/console-ui/format', () => ({ copyText: async () => true }))
 vi.mock('@iii-dev/console-ui/ui-classes', () => ({ default: {} }))
 vi.mock('./SavedSetsDialog', () => ({ SavedSetsDialog: () => null }))
 vi.mock('./SessionView', () => ({
   SessionView: ({ session }: { session: { title: string } }) => <main>live {session.title}</main>,
 }))
 
-const page = (props: { conversationId?: string | null; tabId?: string }) =>
+const page = (props: Partial<PageRenderProps>) =>
   renderToStaticMarkup(<BrowserPage host={{} as Host} tabId="w1" {...props} />)
 
 beforeEach(() => {
@@ -136,5 +137,27 @@ describe('opening a tab', () => {
       { preview: false, conversation_id: 'A', by: 'person' },
       { preview: false, by: 'person' },
     ])
+  })
+})
+
+describe('the page in a panel whose row takes its tabs', () => {
+  it('draws neither a strip nor a header, and its page as before', () => {
+    const html = page({ conversationId: 'A', lendTabs: () => {} })
+    expect(html).not.toContain('role="tablist"')
+    expect(html).not.toContain('<header>')
+    expect(html).toContain('live Pears')
+  })
+
+  it('draws both where there is no such row', () => {
+    const html = page({ conversationId: 'A' })
+    expect(html).toContain('role="tablist"')
+    expect(html).toContain('<header>Browser</header>')
+  })
+
+  it('keeps the way to the other tabs and the settings on the empty page', () => {
+    world.sessions = world.sessions.slice(1)
+    const html = page({ conversationId: 'A', lendTabs: () => {}, openConfiguration: () => {} })
+    expect(html).toContain('All tabs')
+    expect(html).toContain('Settings')
   })
 })

@@ -27,6 +27,7 @@ import {
   PageShell,
   StatusPanel,
 } from '@iii-dev/console-ui'
+import { copyText } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
 import { Globe, HatGlasses, Plus } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -39,12 +40,13 @@ import {
 import { useChatPaths } from '../lib/chat-paths'
 import { cn } from '../lib/cn'
 import { useWaitingHandoffs } from '../lib/handoffs'
+import { lentTabs, tabLabel, tabMenu } from '../lib/lent-tabs'
 import { useOnScreen } from '../lib/on-screen'
 import { browserPageShows } from '../overlay/overlay-store'
 import { OtherTabBar } from './HandoffBar'
 import { SavedSetsDialog } from './SavedSetsDialog'
 import { type SessionActions, SessionView } from './SessionView'
-import { TabStrip, tabLabel } from './TabStrip'
+import { TabStrip } from './TabStrip'
 import { useBrowserSessionsLive } from './useBrowserSessionsLive'
 import { AllTabsSwitch, ElsewhereBar, emptyWords } from './ChatTabsBar'
 import { type ChatTab, opensFirstTab, originNote, UNKNOWN_CHAT } from './chat-tabs'
@@ -62,6 +64,8 @@ export function BrowserPage({
   conversationId,
   commands,
   visible,
+  lendTabs,
+  openConfiguration,
 }: { host: Host } & Partial<PageRenderProps>) {
   const {
     sessions: tabs,
@@ -151,11 +155,16 @@ export function BrowserPage({
   }, [loading, error, chat, tabs.length, handleNewTab])
 
   const closeTab = useCallback(
-    (sessionId: string) => {
+    async (sessionId: string): Promise<boolean> => {
       leave(sessionId)
-      void stopBrowserSession(host.iii, sessionId)
-        .then(() => refresh())
-        .catch((err: unknown) => setStartError(errorMessage(err)))
+      try {
+        await stopBrowserSession(host.iii, sessionId)
+        refresh()
+        return true
+      } catch (err) {
+        setStartError(errorMessage(err))
+        return false
+      }
     },
     [host, leave, refresh],
   )
@@ -226,7 +235,7 @@ export function BrowserPage({
           keywords: ['stop', 'end', 'session'],
           enabled: () => selected !== null,
           run: () => {
-            if (selectedId) closeTab(selectedId)
+            if (selectedId) void closeTab(selectedId)
           },
         },
         {
@@ -424,7 +433,7 @@ export function BrowserPage({
   )
 
   const banner = error ?? startError
-  const noteOf = (tab: ChatTab) => originNote(tab, chat)
+  const noteOf = useCallback((tab: ChatTab) => originNote(tab, chat), [chat])
   const empty = emptyWords(chat, chatTabs)
 
   // Tabs with a load this pane started in flight: the strip's spinners.
@@ -439,13 +448,48 @@ export function BrowserPage({
     })
   }, [])
 
+  // In a panel the tabs stand in its row, and the page draws no strip and no
+  // header. Without a row around it (an older console, the page by itself) it
+  // draws its own. The console takes the tabs back when the page goes.
+  const lent = lendTabs !== undefined
+  useEffect(() => {
+    lendTabs?.({
+      tabs: loading ? null : lentTabs(strip, loadingIds, waitingIds, noteOf),
+      activeId: selectedId,
+      onSelect: setSelectedId,
+      onClose: closeTab,
+      onNew: { label: 'New page', run: () => void handleNewTab(false) },
+      menu: (id) =>
+        tabMenu(strip, id, {
+          close: (ids) => {
+            for (const each of ids) void closeTab(each)
+          },
+          copy: (url) => void copyText(url),
+        }),
+    })
+  }, [
+    lendTabs,
+    loading,
+    strip,
+    loadingIds,
+    waitingIds,
+    noteOf,
+    selectedId,
+    setSelectedId,
+    closeTab,
+    handleNewTab,
+  ])
+  const allTabs = <AllTabsSwitch {...chatTabs} onShowAll={chatTabs.showAll} />
+
   return (
     <PageShell className="br-ui-shell">
-      <PageHeader
-        icon={<Globe />}
-        title="Browser"
-        onClose={onRequestClose}
-      />
+      {lent ? null : (
+        <PageHeader
+          icon={<Globe />}
+          title="Browser"
+          onClose={onRequestClose}
+        />
+      )}
 
       {banner ? (
         <div className="br-ui-banner" role="alert">
@@ -468,18 +512,20 @@ export function BrowserPage({
         )}
         ref={rootRef}
       >
-        <TabStrip
-          tabs={strip}
-          selectedId={selectedId}
-          starting={starting}
-          loadingIds={loadingIds}
-          waitingIds={waitingIds}
-          noteOf={noteOf}
-          end={<AllTabsSwitch {...chatTabs} onShowAll={chatTabs.showAll} />}
-          onSelect={setSelectedId}
-          onClose={closeTab}
-          onNew={() => void handleNewTab(false)}
-        />
+        {lent ? null : (
+          <TabStrip
+            tabs={strip}
+            selectedId={selectedId}
+            starting={starting}
+            loadingIds={loadingIds}
+            waitingIds={waitingIds}
+            noteOf={noteOf}
+            end={allTabs}
+            onSelect={setSelectedId}
+            onClose={(sessionId) => void closeTab(sessionId)}
+            onNew={() => void handleNewTab(false)}
+          />
+        )}
 
         {elsewhere ? (
           <OtherTabBar
@@ -513,6 +559,12 @@ export function BrowserPage({
             onSessionsRefresh={refresh}
             onNewTab={(incognito) => void handleNewTab(incognito)}
             onLoadingChange={onLoadingChange}
+            otherTabs={
+              lent && chatTabs.otherCount > 0
+                ? { shown: chatTabs.view === 'all', show: chatTabs.showAll }
+                : undefined
+            }
+            onOpenSettings={lent ? openConfiguration : undefined}
           />
         ) : (
           <section className="br-ui-stage" aria-label="browser workspace">
@@ -544,6 +596,12 @@ export function BrowserPage({
                       <HatGlasses size={16} aria-hidden />
                       New incognito tab
                     </Button>
+                    {lent ? allTabs : null}
+                    {lent && openConfiguration ? (
+                      <Button variant="ghost" onClick={openConfiguration}>
+                        Settings
+                      </Button>
+                    ) : null}
                   </div>
                 </>
               )}
