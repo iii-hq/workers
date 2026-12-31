@@ -52,12 +52,12 @@ export function Panel({ title, onClose, children }: { title: string; onClose: ()
 /* one conversation */
 
 export function Details({ conversation: c, onClose }: { conversation: Conversation; onClose: () => void }) {
-  const { model, people, me, act, openPerson, status } = useScreen()
+  const { model, people, me, act, openPerson, status, outside } = useScreen()
   const { confirm, dialog } = useConfirm()
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState(false)
   const channel = c.kind !== 'direct'
-  const can = c.member && !c.archived && status.online
+  const can = c.member && !c.archived && status.online && !outside
   const change = (payload: Record<string, unknown>) =>
     act(() => model.call('conversation::update', { conversation: c.id, ...payload }))
   return (
@@ -92,7 +92,7 @@ export function Details({ conversation: c, onClose }: { conversation: Conversati
           </p>
         </Group>
       )}
-      {c.member ? (
+      {c.member && !outside ? (
         <SwitchRow
           checked={c.muted}
           description="No notices and no count, unless somebody names you."
@@ -142,7 +142,7 @@ export function Details({ conversation: c, onClose }: { conversation: Conversati
           })}
         </ul>
       </Group>
-      {channel && !c.main ? (
+      {channel && !c.main && !outside ? (
         <div className="tc-panel__actions">
           {c.member && !c.archived ? (
             <ActButton
@@ -315,18 +315,20 @@ export function Team({ onClose }: { onClose: () => void }) {
             </li>
           ))}
         </ul>
-        {invites || teamLink(team) ? null : <p className="tc-panel__faint">An admin of the team can invite more people.</p>}
+        {invites || teamLink(team) ? null : (
+          <p className="tc-panel__faint">An admin of the team can invite more people.</p>
+        )}
       </Group>
     </Panel>
   )
 }
 
 export function PersonPanel({ name, onClose }: { name: string; onClose: () => void }) {
-  const { model, status, people, me, act, openDirect } = useScreen()
+  const { model, status, people, me, act, openDirect, outside } = useScreen()
   const { confirm, dialog } = useConfirm()
   const p = people.find((x) => x.name === name)
   const [safety, setSafety] = useState<{ number: string } | null>(null)
-  const inChat = p?.in_chat && !p.me
+  const inChat = p?.in_chat && !p.me && !outside
   const changed = p?.key_changed
   // biome-ignore lint/correctness/useExhaustiveDependencies: another key has another number
   useEffect(() => {
@@ -368,7 +370,7 @@ export function PersonPanel({ name, onClose }: { name: string; onClose: () => vo
           </span>
         </div>
       </div>
-      {p.active && (p.in_chat || p.me) ? (
+      {p.active && (p.in_chat || p.me) && !outside ? (
         <div className="tc-panel__actions">
           <ActButton onAct={() => act(() => openDirect(p.name))} size="sm" variant="primary">
             <MessageCircle size={16} /> {p.me ? 'Notes to yourself' : 'Message'}
@@ -381,7 +383,7 @@ export function PersonPanel({ name, onClose }: { name: string; onClose: () => vo
           can write to them. In open channels you can already mention them.
         </p>
       ) : null}
-      {p.key_changed ? (
+      {p.key_changed && !outside ? (
         <StatusPanel
           action={
             <Button
@@ -612,7 +614,7 @@ export function Machines({ onClose }: { onClose: () => void }) {
       <Group title="Add another machine">
         <p className="tc-panel__faint">
           {address
-            ? 'You are here with an account. On the other machine, sign in with the same account and open the team link, or paste it in Team chat. Then let that machine in from this one.'
+            ? 'You are here with an account. On the other machine, sign in with the same account and open Team chat: it finds the team by itself and shows the open channels. The private ones open when you let that machine in from this one. If it does not find the team, the team link leads there.'
             : 'Make an invite here, paste it in Team chat on the other machine, then let that machine in from this one.'}
         </p>
         {address ? (
@@ -694,8 +696,10 @@ export function Machines({ onClose }: { onClose: () => void }) {
               const yes = await confirm({
                 title: 'Leave the team on this machine?',
                 description: only
-                  ? 'This is your only machine. To read your private messages again you will need a new invite and your recovery code.'
-                  : 'To come back you will need a new invite.',
+                  ? `This is your only machine. To read your private messages again you will need ${address ? 'your account' : 'a new invite'} and your recovery code.`
+                  : address
+                    ? 'To come back, open Team chat here and choose the team.'
+                    : 'To come back you will need a new invite.',
                 confirmLabel: 'Leave',
                 tone: 'danger',
               })

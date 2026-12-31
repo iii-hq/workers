@@ -280,7 +280,7 @@ class recipes (`list*`, `tree*`, `card*`, `panel*`, `chip`, `table*`,
 `statusbar`, `spin`, `pulse`) and `tokens` the CSS variable inventory. When
 to use each: `ade/design-system` › Shared components.
 
-Three subpaths **bundle**:
+Four subpaths **bundle** (React-free code):
 
 - `@iii-dev/console-ui/hooks` — `useContainerNarrow({ below? })` (attach
   `ref` to the pane root; `narrow` while the pane is below the shared default
@@ -298,6 +298,9 @@ Three subpaths **bundle**:
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
 - `@iii-dev/console-ui/page-from-module` — `pageFromModule` (Pages that load
   when opened, below).
+- `@iii-dev/console-ui/chat` — `sendInChat(host.chat, { sessionId, text })`:
+  shows that chat, waits for it to open and hands the text over to be sent;
+  `false` when it did not open.
 
 Literal shapes (`@iii-dev/console-ui/index.d.ts`, `hooks.d.mts`):
 
