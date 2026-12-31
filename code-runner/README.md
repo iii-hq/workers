@@ -260,17 +260,18 @@ does in iii cloud is refused too:
 Nor does a guest reach into other conversations by their id:
 `harness::{observe,unobserve}` and `harness::observers::*` (a guest has
 `iii.observe`), `harness::side-chat::*`, `harness::spawn`,
-`harness::{unqueue,edit_queued,move_queued,teardown,agent-named,child-report}`,
+`harness::{unqueue,edit_queued,move_queued,teardown,agent-named,child-report,link-card}`,
 `harness::observer::deliver` and `harness::delete-session-tree*` are refused. So
 is every `session::*` function but the reads
 `session::{get,list,messages,messages-range,messages-tail,get-message,search,sizes}`,
 `session::{get-attachment,list-attachments,read-attachment}` and
 `session::mention::{search,get}`: a script writes no message, metadata, status or
 attachment of a session, its own conversation's included. It
-can still send a message (`harness::send`), stop or compact a conversation
-(`harness::{stop,compact}`), read `harness::status`, and observe
+can still send a message (`harness::send`), stop a conversation
+(`harness::stop`), read `harness::status`, and observe
 `harness::on-turn-completed`, `harness::on-timer` and the events of sessions
-(`session::on-*`). It calls none of the
+(`session::on-*`). It compacts none: `harness::compact` is refused here, and the
+harness refuses `/compact` sent as a message. It calls none of the
 harness's events (`harness::on-*`): who observes one believes what it carries.
 
 Credentials stay with the workers that hold them. Refused are

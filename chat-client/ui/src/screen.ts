@@ -21,6 +21,10 @@ export interface Screen {
   people: readonly Person[]
   conversations: readonly Conversation[]
   narrow: boolean
+  /** This machine was not let in yet: it shows the open channels, and nothing is written from it. */
+  outside: boolean
+  /** Shows every way to let this machine in. */
+  letIn(): void
   openConversation(id: string, message?: string): void
   openThread(id: string): void
   openPerson(name: string): void

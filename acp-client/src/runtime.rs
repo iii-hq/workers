@@ -17,7 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::timeout;
 
@@ -513,7 +513,7 @@ pub(crate) enum Phase {
 pub(crate) struct TurnHandle {
     pub(crate) turn_id: String,
     pub(crate) phase: Phase,
-    events: UnboundedSender<TurnEvent>,
+    events: TurnSender,
     task: JoinHandle<()>,
     /// The turn's process, which outlives the task when it is aborted.
     live: Arc<tokio::sync::Mutex<Option<Live>>>,
@@ -523,6 +523,37 @@ pub(crate) struct TurnHandle {
 /// Held while a turn saves its row; true once another turn's row took over, and
 /// from then on the turn saves none.
 pub(crate) type Saves = Arc<tokio::sync::Mutex<bool>>;
+
+/// The way into a running turn. A stop is also flagged as it is sent, for a
+/// wait inside the turn that reads no events.
+#[derive(Clone)]
+pub(crate) struct TurnSender {
+    events: UnboundedSender<TurnEvent>,
+    stopping: watch::Sender<bool>,
+}
+
+impl TurnSender {
+    fn channel() -> (TurnSender, UnboundedReceiver<TurnEvent>) {
+        let (events, receiver) = mpsc::unbounded_channel();
+        let stopping = watch::Sender::new(false);
+        (TurnSender { events, stopping }, receiver)
+    }
+
+    /// False when the turn reads no more events.
+    pub(crate) fn send(&self, event: TurnEvent) -> bool {
+        if event.stops() {
+            self.stopping.send_replace(true);
+        }
+        self.events.send(event).is_ok()
+    }
+
+    /// Waits until the turn is told to stop.
+    pub(crate) async fn stopped(&self) {
+        let mut stopping = self.stopping.subscribe();
+        // `self` holds the sender, so the channel never closes here.
+        let _ = stopping.wait_for(|stop| *stop).await;
+    }
+}
 
 pub(crate) enum TurnEvent {
     /// The person stopped the turn.
@@ -538,6 +569,12 @@ pub(crate) enum TurnEvent {
     /// person's row, written before the agent gets the message; the turn says
     /// why it cannot take it now, else sends it to the agent.
     Steer(Vec<Value>, Write, oneshot::Sender<Result<(), &'static str>>),
+}
+
+impl TurnEvent {
+    pub(crate) fn stops(&self) -> bool {
+        !matches!(self, TurnEvent::Answer(..) | TurnEvent::Steer(..))
+    }
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -568,7 +605,7 @@ impl Replaced {
 fn superseded(h: TurnHandle) -> (JoinHandle<()>, Replaced) {
     let reporting = match h.phase {
         Phase::Running => {
-            let _ = h.events.send(TurnEvent::Stale);
+            h.events.send(TurnEvent::Stale);
             None
         }
         Phase::Reporting => Some(h.task.abort_handle()),
@@ -627,7 +664,7 @@ impl Manager {
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
         let message = (!req.retry).then(|| req.user_entry_id.clone());
         let (conv, replaced) = self.runs.conversation(&session_id, key)?;
-        let (events, events_rx) = mpsc::unbounded_channel();
+        let (events, events_rx) = TurnSender::channel();
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
         let (go, row_rx) = oneshot::channel();
@@ -827,7 +864,11 @@ impl Manager {
     /// Between turns, stops the session's processes, whatever agent ran it,
     /// and forgets its agent session, so another harness can take the chat.
     /// `key` is the agent asked.
-    pub async fn release(&self, key: &str, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
+    pub async fn release(
+        self: &Arc<Self>,
+        key: &str,
+        req: ReleaseRequest,
+    ) -> Result<ReleaseResponse, String> {
         // One that arrives after the chat moved on would stop the next
         // agent's process and empty what the chat picked there. Asked before
         // anything is stopped: one that cannot tell leaves the agent session.
@@ -1022,7 +1063,7 @@ impl Manager {
             .cloned();
         conv.is_some_and(|conv| {
             lock(&conv.turn).as_ref().is_some_and(|h| {
-                h.phase == Phase::Running && h.turn_id == turn_id && h.events.send(event).is_ok()
+                h.phase == Phase::Running && h.turn_id == turn_id && h.events.send(event)
             })
         })
     }
@@ -1038,7 +1079,7 @@ impl Manager {
             if let Some(h) = lock(&conv.turn).as_ref()
                 && h.phase == Phase::Running
             {
-                let _ = h.events.send(TurnEvent::Remove(why.clone()));
+                h.events.send(TurnEvent::Remove(why.clone()));
             }
         }
         stop_idle(&gone).await;

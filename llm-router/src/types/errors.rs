@@ -25,6 +25,9 @@ pub enum RouterCode {
     ContextOverflow,
     ProviderTransient,
     ProviderRejected,
+    NoModel,     // nothing the settings allow can write now
+    BadAnswer,   // a model answered without a usable text
+    UnknownKind, // no running worker brings this kind of text
 }
 
 impl RouterCode {
@@ -52,6 +55,9 @@ impl RouterCode {
             RouterCode::ContextOverflow => "router/context_overflow",
             RouterCode::ProviderTransient => "router/provider_transient",
             RouterCode::ProviderRejected => "router/provider_rejected",
+            RouterCode::NoModel => "router/no_model",
+            RouterCode::BadAnswer => "router/bad_answer",
+            RouterCode::UnknownKind => "router/unknown_kind",
         }
     }
 }
