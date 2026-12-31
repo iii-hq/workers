@@ -41,7 +41,7 @@ pub struct ResizeInput {
     pub fit: Option<bool>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct ResizeOutput {
     pub ok: bool,
     /// The clamped size actually applied.
@@ -69,6 +69,24 @@ pub fn chrome_version(user_agent: &str) -> Option<&str> {
         .next()
         .is_some_and(|major| !major.is_empty() && major.bytes().all(|b| b.is_ascii_digit()))
         .then_some(version)
+}
+
+/// The user agent of the Chromium that prints this `--version`, as it is with
+/// a window (the reduced form Chrome ships). None for a browser that adds a
+/// name of its own to it, as Edge does.
+pub fn plain_user_agent(version: &str) -> Option<String> {
+    let mut words = version.split_whitespace();
+    words.find(|word| ["Chrome", "Chromium"].contains(word))?;
+    let major = words.find_map(|word| word.split_once('.')?.0.parse::<u32>().ok())?;
+    let platform = match std::env::consts::OS {
+        "macos" => "Macintosh; Intel Mac OS X 10_15_7",
+        "windows" => "Windows NT 10.0; Win64; x64",
+        _ => "X11; Linux x86_64",
+    };
+    Some(format!(
+        "Mozilla/5.0 ({platform}) AppleWebKit/537.36 (KHTML, like Gecko) \
+         Chrome/{major}.0.0.0 Safari/537.36"
+    ))
 }
 
 /// The Android Chrome user agent a phone of the running Chromium's major
@@ -114,6 +132,23 @@ mod tests {
         assert_eq!(chrome_version("Chrome/148.0.7778.5"), Some("148.0.7778.5"));
         assert_eq!(chrome_version("Lightpanda/1.0"), None);
         assert_eq!(chrome_version("Chrome/ beta"), None);
+    }
+
+    #[test]
+    fn a_browser_with_a_name_of_its_own_keeps_its_user_agent() {
+        for version in [
+            "Google Chrome for Testing 151.0.7922.34",
+            "Google Chrome 151.0.7922.34 unknown",
+            "Chromium 151.0.7922.34 snap",
+        ] {
+            let agent = plain_user_agent(version).unwrap();
+            assert!(
+                agent.ends_with(" Chrome/151.0.0.0 Safari/537.36"),
+                "{agent}"
+            );
+        }
+        assert_eq!(plain_user_agent("Microsoft Edge 151.0.3595.53"), None);
+        assert_eq!(plain_user_agent("Chromium"), None);
     }
 
     #[test]
