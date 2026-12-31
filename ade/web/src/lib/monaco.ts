@@ -27,6 +27,21 @@ export const CONSOLE_THEME = 'iii-console'
 const FALLBACK_CODE =
   'Monaco, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", "Courier New", monospace'
 
+/**
+ * Monaco colours text, and sets up parts of the editor, in the browser's idle
+ * moments and waits for them without end. A busy page may have none for many
+ * seconds, and the code stays plain until then. So whoever asks for an idle
+ * moment without a limit gets this one, in milliseconds.
+ */
+const IDLE_WAIT_MS = 500
+
+// Safari has none, and Monaco doesn't wait there.
+if (typeof window.requestIdleCallback === 'function') {
+  const whenIdle = window.requestIdleCallback.bind(window)
+  window.requestIdleCallback = (callback, options) =>
+    whenIdle(callback, { timeout: IDLE_WAIT_MS, ...options })
+}
+
 self.MonacoEnvironment = {
   getWorker(_workerId: string, label: string) {
     switch (label) {
