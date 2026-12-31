@@ -178,6 +178,28 @@ fn coded(error: Error) -> ObserveRejection {
     }
 }
 
+/// An event as the code of a widget reads it, or `None` when it hears nothing of it.
+/// Each one passes here, once, and leaves no other way.
+///
+/// So this is where a private value is cut out of it (`secrets::form::scrub`), by the
+/// rule of what agents observe in the conversation `args.session_id`. A filter is an
+/// answer as well: a call that `args.filters` match only by what is cut is no event.
+async fn heard_here(deps: &Deps, args: &FeedArgs, heard: Heard) -> Option<Value> {
+    let Heard { event, origin } = heard;
+    if let Some(origin) = &origin
+        && heard_by(deps, origin, &args.session_id).await.is_err()
+    {
+        return None;
+    }
+    Some(event)
+}
+
+/// What a source said when it refused, or stopped, in the words a widget reads: as
+/// [`heard_here`], for a worker quotes what it likes.
+async fn told_here(_deps: &Deps, _args: &FeedArgs, reason: ObserveRejection) -> ObserveRejection {
+    reason
+}
+
 impl Feeds {
     fn open(&self) -> MutexGuard<'_, HashMap<String, Feed>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
@@ -211,17 +233,23 @@ impl Feeds {
             let (heard, waiting) = mpsc::channel(WAITING);
             tokio::spawn(
                 self.clone()
-                    .passes_on(observer.clone(), args, asked, waiting),
+                    .passes_on(observer.clone(), args.clone(), asked, waiting),
             );
             let source = handle.clone();
             open.insert(observer.id().to_string(), Feed { source, heard });
             handle
         };
         // The source may refuse it later as well: its settings changed.
-        let told = observer.clone();
+        let (told, deps, of) = (observer.clone(), self.deps.clone(), args.clone());
+        let rt = tokio::runtime::Handle::current();
         handle.on_state_change(move |state, reason| {
             if let (ObserverState::Error, Some(reason)) = (state, reason) {
-                told.reject(reason.code.as_str(), reason.message.as_str());
+                let (told, deps, of) = (told.clone(), deps.clone(), of.clone());
+                let reason = ObserveRejection::new(reason.code.as_str(), reason.message.as_str());
+                rt.spawn(async move {
+                    let reason = told_here(&deps, &of, reason).await;
+                    told.reject(reason.code, reason.message);
+                });
             }
         });
         // A source that isn't here now may come: it is waited for.
@@ -229,7 +257,7 @@ impl Feeds {
             Ok(Ok(())) | Err(_) => Ok(()),
             Ok(Err(error)) => {
                 self.ends(observer.id()).await;
-                Err(coded(error))
+                Err(told_here(&self.deps, &args, coded(error)).await)
             }
         }
     }
@@ -271,7 +299,7 @@ impl Feeds {
         mut heard: mpsc::Receiver<Heard>,
     ) {
         let deps = &self.deps;
-        while let Some(Heard { event, origin }) = heard.recv().await {
+        while let Some(heard) = heard.recv().await {
             if judged.elapsed() >= self.judged_for {
                 let asked = Instant::now();
                 match allowed(deps, &args).await {
@@ -287,11 +315,9 @@ impl Feeds {
                     }
                 }
             }
-            if let Some(origin) = &origin
-                && heard_by(deps, origin, &args.session_id).await.is_err()
-            {
+            let Some(event) = heard_here(deps, &args, heard).await else {
                 continue;
-            }
+            };
             let feeding = Feeding {
                 observer: observer.id().to_string(),
                 event,

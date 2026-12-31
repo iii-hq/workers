@@ -231,6 +231,43 @@ async fn a_source_that_comes_late_may_still_refuse() {
     assert_eq!(answered(&calls), [Value::Null, json!("invalid_args")]);
 }
 
+/// What a person typed in a private form, repeated by a worker: in an event, by which
+/// of its filters an event matches, and in the reason a source gives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "for the branch that brings `secrets::form::scrub`, called in `heard_here` and `told_here`"]
+async fn no_private_value_reaches_the_code_of_a_widget() {
+    const KEY: &str = "qy_live_canary_7f3a91c2";
+    let sale = json!({ "key": KEY, "total": 700, "why": format!("{KEY} was refused") });
+    for (filters, heard) in [
+        (json!({}), true),
+        (json!({ "output.total": { "$gte": 500 } }), true),
+        (json!({ "output.key": { "$prefix": "qy_live" } }), false),
+        (json!({ "output.key": { "$eq": KEY } }), false),
+    ] {
+        let mut engine = engine();
+        engine["private"] = json!(KEY);
+        let given = json!({ "filters": filters });
+        let events = json!([call_of("photos", None, sale.clone())]);
+        let (_, calls) = on(engine, |deps| async move {
+            observes(&deps, given).await;
+            engine_sends(&deps, events).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let refused = json!({ "type": "observerstatechanged", "id": OURS, "state": "error",
+                "reason": { "code": "invalid_args", "message": format!("{KEY} is no album") },
+                "fires": 1 });
+            engine_sends(&deps, json!([refused])).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        })
+        .await;
+        let cut = json!({ "key": "[private]", "total": 700, "why": "[private] was refused" });
+        let events = passed_on(&calls);
+        assert_eq!(events, if heard { vec![cut] } else { vec![] }, "{filters}");
+        let acks = json!(told(&calls, "observerack")).to_string();
+        assert!(acks.contains("[private] is no album"), "{acks}");
+        assert!(!acks.contains(KEY), "{acks}");
+    }
+}
+
 /// Without the gate nothing is passed on, and with it back the rest is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gate_that_is_away_for_a_moment_ends_nothing() {
