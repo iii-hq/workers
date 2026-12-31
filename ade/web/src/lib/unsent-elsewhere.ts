@@ -32,18 +32,20 @@ export function isDraftIn(
   )
 }
 
-/** The last message a person sent, not one of an agent or an observer. */
+/** The last message a person sent, no notice and no task of a sub-agent. */
 export function newestSent(
   items: readonly TranscriptItem[],
 ): DraftContent | undefined {
-  const own = transcriptToMessages([...items]).findLast(
-    (message) =>
-      message.role === 'user' &&
-      !message.notification &&
-      !message.reaction &&
-      !message.spawn &&
-      !message.validation,
-  )
+  const own = transcriptToMessages([...items])
+    .filter(
+      (message) =>
+        message.role === 'user' &&
+        !message.notification &&
+        !message.reaction &&
+        !message.spawn &&
+        !message.validation,
+    )
+    .at(-1)
   return own?.role === 'user'
     ? {
         text: own.content,
