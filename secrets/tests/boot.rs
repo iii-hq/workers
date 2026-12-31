@@ -423,8 +423,13 @@ async fn check(signal: Option<&str>) {
     );
     // Nothing the worker says carries the token.
     assert!(!frames.iter().any(|f| f.to_string().contains(TOKEN)));
-    // Nor a value's fingerprint: not in a reply, the event or a schema.
-    assert!(!frames.iter().any(|f| f.to_string().contains("fingerprint")));
+    // Nor a value's fingerprint: not in a reply, the event or a schema. Quoted,
+    // as a field is: the paths in the replies may have the word in them.
+    assert!(
+        !frames
+            .iter()
+            .any(|f| f.to_string().contains("\"fingerprint\""))
+    );
     let key_path = std::path::PathBuf::from(status["key_path"].as_str().unwrap());
     assert!(
         key_path.starts_with(xdg.join("iii/secrets")),
