@@ -12,8 +12,11 @@
 //! What a conversation learned it knows for good, so it stays closed: over a
 //! restart of this worker, and when the person fills another form. A
 //! conversation counts with its sub-agents, and with those that its agent
-//! opens ([`opened`]), as one ([`place`]). One that the person opens counts for
-//! itself.
+//! opens ([`opened`]), as one ([`place`]). So do all that a schedule or a script
+//! sends or opens, where nobody can say for which conversation: any of them can
+//! be the same agent's ([`NOBODY`]). One that the person opens counts for itself.
+
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,8 +27,12 @@ use crate::types::message::AgentMessage;
 /// State: what is known of a conversation a person can be in, by its id.
 pub const SCOPE: &str = "harness_private_lists";
 
-/// Conversations that open one another. The first of them is kept with each,
-/// so that more than two in a row are records that cannot be right.
+/// Where everything counts that no known conversation sends or opens. Not the
+/// id of a conversation: there is nobody in it to tell.
+pub(crate) const NOBODY: &str = "harness::nobody";
+
+/// Conversations that open one another. The first of them are kept with each,
+/// so that more in a row are records that cannot be right.
 const IN_A_ROW: usize = 8;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -36,25 +43,29 @@ pub(super) struct Known {
     /// Since when lists are held back here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     since: Option<i64>,
-    /// The conversation whose agent opened this one, or the first of them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    opened_by: Option<String>,
+    /// The conversation whose agent opened this one, or the first of them, and
+    /// [`NOBODY`] where a schedule or a script did.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    opened_by: BTreeSet<String>,
     /// It was deleted, and this stays for those that count in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     gone: bool,
 }
 
 /// Where a conversation counts.
+#[derive(Default)]
 pub(super) struct Place {
     /// The one a person is in, and those whose agents opened it: never empty.
     pub path: Vec<String>,
+    /// Those of them that no other conversation opened: where all count.
+    pub firsts: Vec<String>,
     /// Not everything of it could be read.
     pub failed: bool,
 }
 
 impl Known {
-    pub fn opened_by(&self) -> Option<&str> {
-        self.opened_by.as_deref()
+    pub fn opened_by(&self) -> &BTreeSet<String> {
+        &self.opened_by
     }
 
     fn says_nothing(&self) -> bool {
@@ -67,9 +78,24 @@ impl Known {
 }
 
 impl Place {
-    /// The conversation all of them count in.
-    pub fn root(&self) -> &str {
-        self.path.last().map_or("", String::as_str)
+    fn add(&mut self, id: String, first: bool) {
+        if self.path.contains(&id) {
+            return;
+        }
+        if first {
+            self.firsts.push(id.clone());
+        }
+        self.path.push(id);
+    }
+
+    /// Both of them: what is learned here is learned in either.
+    pub fn and(mut self, other: Self) -> Self {
+        for id in other.path {
+            let first = other.firsts.contains(&id);
+            self.add(id, first);
+        }
+        self.failed |= other.failed;
+        self
     }
 }
 
@@ -116,49 +142,60 @@ async fn learn(
 }
 
 pub(super) async fn place(deps: &Deps, session_id: &str) -> Place {
-    let mut place = Place {
-        path: Vec::new(),
-        failed: false,
-    };
-    let mut next = session_id.to_owned();
-    loop {
-        let tree = crate::needs_you::tree(deps, &next).await;
-        place.failed |= tree.failed;
-        if place.path.contains(&tree.root_session_id) {
-            return place;
+    let mut place = Place::default();
+    let mut seen = BTreeSet::new();
+    let mut next = vec![session_id.to_owned()];
+    while let Some(id) = next.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
         }
-        place.path.push(tree.root_session_id);
-        match known(deps, place.root()).await {
-            Ok(Known {
-                opened_by: Some(by),
-                ..
-            }) if place.path.len() < IN_A_ROW => next = by,
-            Ok(Known {
-                opened_by: None, ..
-            }) => return place,
-            Ok(_) => {
-                place.failed = true;
-                return place;
-            }
-            Err(error) => {
-                tracing::warn!(%session_id, %error, "which conversation opened this one cannot be read");
-                place.failed = true;
-                return place;
-            }
+        if id == NOBODY {
+            place.add(id, true);
+            continue;
+        }
+        if seen.len() > IN_A_ROW {
+            place.failed = true;
+            break;
+        }
+        let tree = crate::needs_you::tree(deps, &id).await;
+        place.failed |= tree.failed;
+        let root = tree.root_session_id;
+        let by = opened_by(deps, &root, &mut place).await;
+        if id != root {
+            // A script starts one under a conversation that it names.
+            next.extend(opened_by(deps, &id, &mut place).await);
+        }
+        place.add(root, by.iter().all(|by| by == NOBODY));
+        next.extend(by);
+    }
+    // Records that cannot be right again: each was opened by another.
+    place.failed |= place.firsts.is_empty();
+    place
+}
+
+async fn opened_by(deps: &Deps, session_id: &str, place: &mut Place) -> BTreeSet<String> {
+    match known(deps, session_id).await {
+        Ok(known) => known.opened_by,
+        Err(error) => {
+            tracing::warn!(%session_id, %error, "which conversation opened this one cannot be read");
+            place.failed = true;
+            BTreeSet::new()
         }
     }
 }
 
-/// The agent of `by` opened this conversation. It counts there from now on:
-/// what one of them learned the other can tell it.
+/// The agent of `by` opened this conversation, or nobody knows who did
+/// ([`NOBODY`]). It counts there from now on: what one of them learned the other
+/// can tell it.
 pub(super) async fn opened(deps: &Deps, session_id: &str, by: &str) -> Result<(), HarnessError> {
     let by = place(deps, by).await;
-    if by.root().is_empty() || by.path.iter().any(|id| id == session_id) {
+    if by.path.iter().any(|id| id == session_id) {
         return Ok(());
     }
-    let first = by.root().to_owned();
     learn(deps, session_id, |known| {
-        known.opened_by.get_or_insert(first.clone());
+        if known.opened_by.is_empty() {
+            known.opened_by.extend(by.firsts.iter().cloned());
+        }
     })
     .await
 }
@@ -219,16 +256,19 @@ pub(super) async fn close(deps: &Deps, place: &Place) -> Vec<String> {
 pub(super) async fn forget(deps: &Deps, session_id: &str) -> Result<Vec<String>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let mut over = Vec::new();
-    let mut next = Some(session_id.to_owned());
-    while let Some(id) = next.take() {
+    let mut next = vec![session_id.to_owned()];
+    while let Some(id) = next.pop() {
+        if id == NOBODY {
+            continue;
+        }
         let known_here = known(deps, &id).await?;
         let all = crate::state::state_list(&deps.iii, SCOPE, timeout).await?;
         let mut all = crate::state::parse_list::<Known>(&all).into_iter();
-        if all.any(|one| one.opened_by() == Some(&id)) {
+        if all.any(|one| one.opened_by.contains(&id)) {
             if !known_here.gone && id == session_id {
                 learn(deps, &id, |known| known.gone = true).await?;
             }
-            break;
+            continue;
         }
         if !known_here.says_nothing() {
             crate::state::state_delete(&deps.iii, SCOPE, &id, timeout).await?;
@@ -236,10 +276,10 @@ pub(super) async fn forget(deps: &Deps, session_id: &str) -> Result<Vec<String>,
         deps.private_forms.with(|inner| inner.lists.remove(&id));
         over.push(id);
         // The one it counted in may have waited for it.
-        if let Some(by) = known_here.opened_by
-            && known(deps, &by).await?.gone
-        {
-            next = Some(by);
+        for by in known_here.opened_by {
+            if known(deps, &by).await?.gone {
+                next.push(by);
+            }
         }
     }
     Ok(over)

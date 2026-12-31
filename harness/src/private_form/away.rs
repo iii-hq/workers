@@ -12,8 +12,9 @@
 //!   comes from a clock that asks `secrets` whether it is there ([`watch`]), and
 //!   never from an event that waited for it.
 //!
-//! What was begun is in the state: who finds `secrets` silent restarts the
-//! workers, this one too.
+//! What was begun is in the state, and whether `secrets` holds something: who
+//! finds it silent restarts the workers, this one too, and one that starts beside
+//! a `secrets` that cannot answer would take it for an empty one.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -23,23 +24,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::scrub::{given_here, learn, notices};
-use super::{Failed, Known, SCRUB_ID, call_within};
+use super::{Failed, Known, NOBODY, SCRUB_ID, THERE_IN_MS, call_within};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
 
-/// State: the times `secrets` did not answer that somebody still has to hear
-/// of, under [`KEY`].
+/// State: what a restart of this harness must not forget ([`Kept`]), under
+/// [`KEY`].
 pub const SCOPE: &str = "harness_private_away";
-const KEY: &str = "outages";
+const KEY: &str = "secrets";
 
 /// How often `secrets` is asked. An event waits a minute before it is
 /// dropped, so no such minute passes between two questions.
 const ASKED_EVERY: Duration = Duration::from_secs(30);
 /// The same while it does not answer, or somebody waits to hear that it does.
 const BACK_EVERY: Duration = Duration::from_secs(5);
-/// How long it may take to say that it is there.
-const THERE_IN_MS: u64 = 2_000;
 /// Nothing is dropped in less: an event is checked again for a minute.
 const LOST_AFTER_MS: i64 = 60_000;
 
@@ -67,10 +66,20 @@ struct Outage {
     until: Option<i64>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Kept {
+    /// `secrets` held something when it last answered.
+    #[serde(default)]
+    holds: bool,
+    /// The times it did not answer that somebody still has to hear of.
+    #[serde(default)]
+    outages: Vec<Outage>,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct State {
-    /// What the state had was read.
-    read: bool,
+    /// What the state has. `None`: it was not read yet.
+    kept: Option<Kept>,
     /// When `secrets` last answered the clock.
     answered: Option<i64>,
     outages: Vec<Outage>,
@@ -94,67 +103,108 @@ impl State {
 /// What an earlier process of this harness left. `false`: it could not be
 /// read, and is read again later.
 pub(super) async fn read(deps: &Deps) -> bool {
-    if deps.private_forms.with(|inner| inner.away.read) {
+    if deps.private_forms.with(|inner| inner.away.kept.is_some()) {
         return true;
     }
     let timeout = deps.cfg().await.session_timeout_ms;
     let kept = match crate::state::state_get(&deps.iii, SCOPE, KEY, timeout).await {
         Ok(kept) => kept,
         Err(error) => {
-            tracing::warn!(%error, "when `secrets` did not answer before cannot be read yet");
+            tracing::warn!(%error, "whether `secrets` holds something cannot be read yet");
             return false;
         }
     };
-    let mut kept: Vec<Outage> = serde_json::from_value(kept).unwrap_or_default();
+    // One that cannot be made out may say that it does.
+    let kept: Option<Kept> = serde_json::from_value(kept).unwrap_or_else(|_| {
+        Some(Kept {
+            holds: true,
+            ..Kept::default()
+        })
+    });
+    let kept = kept.unwrap_or_default();
     deps.private_forms.with(|inner| {
         let away = &mut inner.away;
-        if std::mem::replace(&mut away.read, true) {
+        if away.kept.is_some() {
             return;
         }
+        away.kept = Some(kept.clone());
+        let mut outages = kept.outages;
         for new in std::mem::take(&mut away.outages) {
             // Noticed again by this process: one outage, as long as it lasts.
-            match kept.iter_mut().find(|old| old.until.is_none()) {
+            match outages.iter_mut().find(|old| old.until.is_none()) {
                 Some(old) if new.until.is_none() => {
                     old.told.extend(new.told);
                     old.since = old.since.or(new.since);
                     old.everybody |= new.everybody;
                 }
-                _ => kept.push(new),
+                _ => outages.push(new),
             }
         }
-        away.outages = kept;
-        // It said that it holds something, and has not answered since.
-        let holds = (away.outages.iter()).any(|one| one.until.is_none() && one.everybody);
-        if holds && matches!(inner.known, Known::Unsure) {
+        // It has not answered since, or it is held back for everybody.
+        let holds = (outages.iter()).any(|one| one.until.is_none() && one.everybody);
+        away.outages = outages;
+        if (kept.holds || holds) && matches!(inner.known, Known::Unsure) {
             inner.know(Known::Some);
         }
     });
     true
 }
 
-/// Keep them as they are now, one write at a time.
+/// Keep it over a restart, one write at a time, when the state has something
+/// else.
 async fn keep(deps: &Deps) {
     let _one = deps.private_forms.settling.guard(SCOPE).await;
-    let outages = deps.private_forms.with(|inner| inner.away.outages.clone());
-    let outages = match outages.is_empty() {
+    // Else what an earlier process left would be written over.
+    if !read(deps).await {
+        return;
+    }
+    let (now, same) = deps.private_forms.with(|inner| {
+        let now = Kept {
+            holds: matches!(inner.known, Known::Some),
+            outages: inner.away.outages.clone(),
+        };
+        let same = inner.away.kept.as_ref() == Some(&now);
+        (now, same)
+    });
+    if same {
+        return;
+    }
+    let value = match now == Kept::default() {
         true => Value::Null,
-        false => json!(outages),
+        false => json!(now),
     };
     let timeout = deps.cfg().await.session_timeout_ms;
-    if let Err(error) = crate::state::state_set(&deps.iii, SCOPE, KEY, outages, timeout).await {
-        tracing::warn!(%error, "that `secrets` does not answer is not kept over a restart");
+    match crate::state::state_set(&deps.iii, SCOPE, KEY, value, timeout).await {
+        Ok(_) => deps.private_forms.with(|inner| inner.away.kept = Some(now)),
+        Err(error) => {
+            tracing::warn!(%error, "whether `secrets` holds something is not kept over a restart");
+        }
+    }
+}
+
+/// `secrets` said whether it holds something: keep that where it is new.
+pub(super) fn remember(deps: &Deps) {
+    let same = deps.private_forms.with(|inner| {
+        let kept = inner.away.kept.as_ref();
+        kept.is_some_and(|kept| kept.holds == matches!(inner.known, Known::Some))
+    });
+    if !same {
+        let deps = deps.clone();
+        tokio::spawn(async move { keep(&deps).await });
     }
 }
 
 /// Something was held back in this conversation because `secrets` does not
 /// answer: its person hears it once, and where they are, when this is a
-/// sub-agent's.
-pub(super) async fn held(deps: &Deps, session_id: &str) {
+/// sub-agent's. `everywhere`: it is held back in every other one too.
+pub(super) async fn held(deps: &Deps, session_id: &str, everywhere: bool) {
     let known = deps.private_forms.with(|inner| {
         let mut outages = inner.away.outages.iter();
-        outages.any(|one| one.until.is_none() && one.told.contains(session_id))
+        outages.any(|one| {
+            one.until.is_none() && one.told.contains(session_id) && (one.everybody || !everywhere)
+        })
     });
-    if known || session_id.is_empty() {
+    if known || session_id == NOBODY {
         return;
     }
     read(deps).await;
@@ -163,15 +213,14 @@ pub(super) async fn held(deps: &Deps, session_id: &str) {
         .root_session_id;
     let (at, new) = deps.private_forms.with(|inner| {
         let outage = inner.away.lasting(AgentMessage::now_ms());
+        // The clock says so as well, in its next round: a restart may come first.
+        outage.everybody |= everywhere;
         let new: Vec<String> = [session_id.to_owned(), root]
             .into_iter()
             .filter(|id| outage.told.insert(id.clone()))
             .collect();
         (outage.at, new)
     });
-    if new.is_empty() {
-        return;
-    }
     let row = notices(
         deps,
         new,
@@ -237,29 +286,25 @@ pub(super) async fn round(deps: &Deps, now: i64) {
                 inner.away.outages.clone()
             });
             // Before it was read one of an earlier process could be missed.
-            if read && !over.is_empty() {
+            if read {
                 for one in over {
                     tell(deps, one).await;
                 }
-                keep(deps).await;
             }
-            return;
+            return keep(deps).await;
         }
         Now::Holds => true,
         Now::Away => false,
         Now::Unsure => return,
     };
-    let changed = deps.private_forms.with(|inner| {
+    deps.private_forms.with(|inner| {
         let since = *inner.away.answered.get_or_insert(now);
         let outage = inner.away.lasting(now);
-        let was = outage.clone();
-        outage.since.get_or_insert(since);
+        // Noticed before a restart, it began before this process did.
+        outage.since.get_or_insert(since.min(outage.at));
         outage.everybody |= everybody;
-        *outage != was
     });
-    if changed {
-        keep(deps).await;
-    }
+    keep(deps).await;
 }
 
 /// `outage` is over: tell who waits to hear it, and forget it once they did.

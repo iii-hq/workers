@@ -13,7 +13,7 @@
 //! - [`clean`] and its like have `secrets` cut every private value out of
 //!   what a worker says, before it is stored or read ([`scrub`]).
 //! - [`opened`] keeps which conversation's agent opened another one: they count
-//!   as one ([`lists`]).
+//!   as one, and so does all that a schedule or a script opens ([`lists`]).
 //! - While `secrets` does not answer, [`away`] says so to who has to know.
 //! - [`forget`] tells `secrets` that a conversation was deleted.
 
@@ -31,7 +31,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 pub(crate) use away::SCOPE as AWAY_SCOPE;
-pub(crate) use lists::SCOPE as LISTS_SCOPE;
+pub(crate) use lists::{NOBODY, SCOPE as LISTS_SCOPE};
 pub(crate) use scrub::{
     Held, checked_message, clean, clean_call, clean_entry, clean_message, clean_outcome,
     clean_text, clean_value, for_the_log, may_be_kept,
@@ -59,6 +59,8 @@ const NOT_NOW_ID: &str = "secrets::form::not-now";
 const FORGET_ID: &str = "secrets::form::forget";
 const SCRUB_ID: &str = "secrets::form::scrub";
 const ON_CHANGED_FN: &str = "secrets::form::on-changed";
+/// How long `secrets`, or the engine, may take to say that it is there.
+const THERE_IN_MS: u64 = 2_000;
 /// The observer target of [`ON_CHANGED_FN`].
 pub const ON_FORM_ID: &str = "harness::private-form::on-changed";
 /// An entry's `deliver_to`: its answer comes back here.
@@ -124,7 +126,7 @@ impl Forms {
 /// `secrets` answered an error, or did not answer.
 #[derive(Debug)]
 enum Failed {
-    /// No such function on this engine.
+    /// No such function on this engine: it said so.
     Absent,
     Refused {
         code: String,
@@ -151,45 +153,62 @@ async fn call(deps: &Deps, function_id: &str, payload: Value) -> Result<Value, F
     call_within(deps, function_id, payload, timeout_ms).await
 }
 
+/// `Failed::Absent` is the engine's own word, asked for that one function. The
+/// list this harness keeps of them is read again some time after a change,
+/// seconds on an engine with many, and until then it has no `secrets` that came
+/// back: what a worker says would go on for a worker that would have cut it.
 async fn call_within(
     deps: &Deps,
     function_id: &str,
     payload: Value,
     timeout_ms: u64,
 ) -> Result<Value, Failed> {
-    if deps.function_known_absent(function_id).await {
-        return Err(Failed::Absent);
+    let listed = !deps.function_known_absent(function_id).await;
+    if !listed {
+        is_there(deps, function_id).await?;
     }
-    call_there(deps, function_id, payload, timeout_ms).await
-}
-
-/// The same for a function that is there, whatever the list this harness keeps
-/// of them says.
-async fn call_there(
-    deps: &Deps,
-    function_id: &str,
-    payload: Value,
-    timeout_ms: u64,
-) -> Result<Value, Failed> {
-    deps.iii
+    let answer = deps
+        .iii
         .call(iii_sdk::protocol::CallRequest {
             function_id: function_id.into(),
             payload,
             action: None,
             timeout_ms: Some(timeout_ms),
         })
-        .await
-        .map_err(|error| match error {
-            Error::Remote { code, .. }
-                if code.eq_ignore_ascii_case("not_found") || code == "function_not_found" =>
-            {
-                Failed::Absent
+        .await;
+    let gone = || Failed::Unreachable("it was gone when it was asked".into());
+    match answer {
+        Ok(answer) => Ok(answer),
+        Err(Error::Remote { code, .. })
+            if code.eq_ignore_ascii_case("not_found") || code == "function_not_found" =>
+        {
+            // It said that it is there: whatever this is, nobody answered.
+            if listed {
+                is_there(deps, function_id).await?;
             }
-            Error::Timeout => Failed::Late,
-            Error::Remote { code, .. } if code.eq_ignore_ascii_case("timeout") => Failed::Late,
-            Error::Remote { code, message, .. } => Failed::Refused { code, message },
-            other => Failed::Unreachable(other.to_string()),
-        })
+            Err(gone())
+        }
+        Err(Error::Timeout) => Err(Failed::Late),
+        Err(Error::Remote { code, .. }) if code.eq_ignore_ascii_case("timeout") => {
+            Err(Failed::Late)
+        }
+        Err(Error::Remote { code, message, .. }) => Err(Failed::Refused { code, message }),
+        Err(other) => Err(Failed::Unreachable(other.to_string())),
+    }
+}
+
+/// An error: it is not there, or the engine did not say.
+async fn is_there(deps: &Deps, function_id: &str) -> Result<(), Failed> {
+    let engine = crate::clients::EngineClient::new(deps.iii.clone(), THERE_IN_MS);
+    let namespace = crate::clients::engine::own_namespace();
+    match engine
+        .has_function(&namespace, function_id, THERE_IN_MS)
+        .await
+    {
+        Some(true) => Ok(()),
+        Some(false) => Err(Failed::Absent),
+        None => Err(Failed::Late),
+    }
 }
 
 /// What `secrets::form::get` says that the harness acts on.
@@ -655,7 +674,8 @@ pub(crate) async fn forget(deps: &Deps, session_id: &str) {
     }
 }
 
-/// The agent of `by` opened `session_id`, before its first turn runs.
+/// The agent of `by` opened `session_id`, or [`NOBODY`] that can be named,
+/// before its first turn runs.
 pub(crate) fn opened<'a>(
     deps: &'a Deps,
     session_id: &'a str,
@@ -683,7 +703,13 @@ pub fn register(deps: &Arc<Deps>) {
         RegisterFunction::new_async(move |delivered: Delivered<Value>| {
             let deps = target.clone();
             async move {
-                deps.private_forms.with(|inner| inner.know(Known::Unsure));
+                scrub::changed(
+                    &deps,
+                    delivered
+                        .output
+                        .as_ref()
+                        .is_some_and(|event| event["kept"] == true),
+                );
                 if let Some(event) = &delivered.output
                     && let (Some(form_id), Some(session_id)) =
                         (event["form_id"].as_str(), event["session_id"].as_str())

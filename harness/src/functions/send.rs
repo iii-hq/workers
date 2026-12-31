@@ -14,6 +14,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
 use crate::policy;
+use crate::private_form::{NOBODY, Reader};
 use crate::prompt::{self, SystemPromptStrategy};
 use crate::side_chat::HELD_TO_READS;
 use crate::turn_loop;
@@ -565,7 +566,7 @@ pub(crate) async fn handle_from_invoke(
     .await
 }
 
-/// `asked_by`: the conversation whose agent sends.
+/// `asked_by`: the conversation whose agent sends, where the caller knows it.
 async fn handle_with_delivery_lock(
     deps: &Deps,
     mut req: SendRequest,
@@ -592,11 +593,12 @@ async fn handle_with_delivery_lock(
         && !typed(iii_sdk::current_invocation().as_ref(), &req);
     let through = a_workers.then(sent_for).flatten();
     let asked_by = asked_by.or(through.as_deref());
-    if a_workers {
-        // One it opens has nobody yet: it is the opener's.
-        let reads = req.session_id.as_deref().or(asked_by).unwrap_or_default();
-        let reads = reads.to_owned();
-        req.message = without_private_values(deps, &reads, req.message).await?;
+    // A schedule's, a script's: nobody can say for which conversation.
+    let asked_by = asked_by.or(a_workers.then_some(NOBODY));
+    if let (true, Some(by)) = (a_workers, asked_by) {
+        let to = req.session_id.clone();
+        let reader = Reader::sent(to.as_deref(), by);
+        req.message = without_private_values(deps, reader, req.message).await?;
     }
     if asks_the_person(&req) && made_by_an_agent(channel) {
         return Err(HarnessError::rejected(
@@ -675,19 +677,17 @@ async fn handle_with_delivery_lock(
 /// task.
 async fn without_private_values(
     deps: &Deps,
-    session_id: &str,
+    reader: Reader<'_>,
     message: MessageInput,
 ) -> Result<MessageInput, HarnessError> {
-    use crate::private_form::{Held, Reader, checked_message, clean_value};
+    use crate::private_form::{Held, checked_message, clean_value};
     let checked = match message {
-        MessageInput::Text(text) => {
-            match clean_value(deps, Reader::agent(session_id), Value::String(text)).await {
-                Ok(Value::String(text)) => Ok(MessageInput::Text(text)),
-                Ok(_) => Err(Held::Unchecked),
-                Err(held) => Err(held),
-            }
-        }
-        MessageInput::Message(message) => checked_message(deps, session_id, *message)
+        MessageInput::Text(text) => match clean_value(deps, reader, Value::String(text)).await {
+            Ok(Value::String(text)) => Ok(MessageInput::Text(text)),
+            Ok(_) => Err(Held::Unchecked),
+            Err(held) => Err(held),
+        },
+        MessageInput::Message(message) => checked_message(deps, reader, *message)
             .await
             .map(|message| MessageInput::Message(Box::new(message))),
     };
@@ -713,8 +713,9 @@ async fn without_private_values(
 }
 
 /// The conversation that a worker's send comes from: stamped by the harness, or
-/// in the baggage of the call that it is a part of. A schedule has neither.
-fn sent_for() -> Option<String> {
+/// in the baggage of the call that it is a part of. A schedule has neither, nor
+/// has a script of `code-runner`.
+pub(crate) fn sent_for() -> Option<String> {
     use iii_helpers::observability::opentelemetry::{Context, baggage::BaggageExt as _};
     let ctx = iii_sdk::current_invocation()?;
     let stamped = (ctx.metadata.as_ref())
@@ -1448,7 +1449,7 @@ async fn start_with_delivery_lock(
     )?;
 
     drop(topology);
-    // Its first turn is an agent's: the two count as one conversation.
+    // Its first turn is no person's: it counts with the one that asked for it.
     if prev.is_none()
         && let Some(asked_by) = asked_by
     {

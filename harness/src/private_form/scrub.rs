@@ -29,8 +29,8 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
-use super::lists::{self, Known as Lists};
-use super::{Failed, Inner, SCRUB_ID, away, call, call_there, call_within};
+use super::lists::{self, Known as Lists, NOBODY, Place};
+use super::{Failed, Inner, SCRUB_ID, THERE_IN_MS, away, call, call_within};
 use crate::call::ResultData;
 use crate::deps::Deps;
 use crate::hooks::runner::HookChainOutcome;
@@ -41,8 +41,6 @@ use crate::types::message::AgentMessage;
 /// harness ends it at once.
 const NONE_FOR: Duration = Duration::from_secs(30);
 const RETRY_AFTER: Duration = Duration::from_millis(400);
-/// How long `secrets` may take to say that it is there.
-const THERE_IN: Duration = Duration::from_secs(2);
 /// A `secrets` that hangs would hold up every line of every conversation, each
 /// for as long as a call may take.
 const SILENT_FOR: Duration = Duration::from_secs(5);
@@ -108,6 +106,8 @@ impl Inner {
 pub struct Reader<'a> {
     session_id: &'a str,
     counted: Counted,
+    /// Who sent it there, and hears whether it was taken in.
+    sent_by: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -122,6 +122,17 @@ impl<'a> Reader<'a> {
         Self {
             session_id,
             counted: Counted::Agent,
+            sent_by: None,
+        }
+    }
+
+    /// The same for a message that a worker sends for the agent of `by`, or for
+    /// [`NOBODY`] that can be named. Without a conversation it opens one, which
+    /// is the sender's until then.
+    pub fn sent(session_id: Option<&'a str>, by: &'a str) -> Self {
+        Self {
+            sent_by: Some(by),
+            ..Self::agent(session_id.unwrap_or(by))
         }
     }
 
@@ -130,7 +141,26 @@ impl<'a> Reader<'a> {
         Self {
             session_id,
             counted: Counted::Widgets,
+            sent_by: None,
         }
+    }
+
+    /// Where what it reads counts.
+    async fn place(&self, deps: &Deps) -> Place {
+        let place = lists::place(deps, self.session_id).await;
+        match self.sent_by {
+            Some(by) if by != self.session_id => place.and(lists::place(deps, by).await),
+            _ => place,
+        }
+    }
+
+    /// Whether a person filled a form in there, or where it was sent from.
+    async fn given(&self, deps: &Deps) -> bool {
+        given_here(deps, self.session_id).await
+            || match self.sent_by {
+                Some(by) => given_here(deps, by).await,
+                None => false,
+            }
     }
 }
 
@@ -193,30 +223,54 @@ impl Held {
 
     /// What the person reads in the conversation, the first time. Of an
     /// outage they read it once for each ([`away`]), and of one answer that was
-    /// too long the agent alone hears.
-    fn notice(self, counted: Counted) -> Option<&'static str> {
-        Some(match (self, counted) {
-            (Self::Unchecked | Self::Late, _) => return None,
-            (Self::Guesses, Counted::Agent) => {
+    /// too long the agent alone hears. `nobodys`: it counts with all that
+    /// schedules and scripts open ([`NOBODY`]).
+    fn notice(self, counted: Counted, nobodys: bool) -> Option<&'static str> {
+        Some(match (self, counted, nobodys) {
+            (Self::Unchecked | Self::Late, ..) => return None,
+            (Self::Guesses, Counted::Agent, false) => {
                 "A worker's answer had something private of yours among many values like it. \
                  That can be a long list, or an agent that guesses. The agent did not get it, \
                  and from now on it gets no such list in this conversation, nor in one it opens. A \
                  new conversation of yours starts without this."
             }
-            (Self::Again, Counted::Agent) => {
+            (Self::Guesses, Counted::Agent, true) => {
+                "A worker's answer had something private of yours among many values like it. \
+                 That can be a long list, or an agent that guesses. The agent did not get it, \
+                 and from now on no such list is given out in this conversation, nor in any that \
+                 a schedule or a script opens. A new conversation of yours starts without this."
+            }
+            (Self::Again, Counted::Agent, false) => {
                 "Workers keep repeating a key or a password you gave. It was cut out each time. \
                  From now on the agent does not get those answers at all."
             }
-            (Self::Guesses, Counted::Widgets) => {
+            (Self::Again, Counted::Agent, true) => {
+                "Workers keep repeating a key or a password you gave. It was cut out each time. \
+                 From now on those answers are not given out at all in this conversation, nor in \
+                 any that a schedule or a script opens."
+            }
+            (Self::Guesses, Counted::Widgets, false) => {
                 "A worker's answer to a widget had something private of yours among many values \
                  like it. That can be a long list, or a widget that guesses. The widget did not \
                  get it, and from now on this conversation, its widgets and the conversations its \
                  agent opens get no such list. A new conversation of yours starts without this."
             }
-            (Self::Again, Counted::Widgets) => {
+            (Self::Guesses, Counted::Widgets, true) => {
+                "A worker's answer to a widget had something private of yours among many values \
+                 like it. That can be a long list, or a widget that guesses. The widget did not \
+                 get it, and from now on no such list is given out in this conversation, nor in \
+                 any that a schedule or a script opens. A new conversation of yours starts \
+                 without this."
+            }
+            (Self::Again, Counted::Widgets, false) => {
                 "Workers keep repeating a key or a password you gave to the widgets of this \
                  conversation. It was cut out each time. From now on the widgets do not get those \
                  answers at all."
+            }
+            (Self::Again, Counted::Widgets, true) => {
+                "Workers keep repeating a key or a password you gave to widgets. It was cut out \
+                 each time. From now on those answers are not given out at all to the widgets of \
+                 this conversation, nor of any that a schedule or a script opens."
             }
         })
     }
@@ -226,14 +280,28 @@ impl Held {
 pub(super) fn filled(deps: &Deps, session_id: &str) {
     deps.private_forms.with(|inner| {
         inner.know(Known::Some);
-        let root = inner.lists.get(session_id).and_then(Lists::opened_by);
-        let root = root.unwrap_or(session_id).to_owned();
-        inner.forget_shown(&root);
+        let mut firsts = inner.lists.get(session_id).map(Lists::opened_by).cloned();
+        firsts.get_or_insert_default().insert(session_id.to_owned());
+        for first in firsts.into_iter().flatten() {
+            inner.forget_shown(&first);
+        }
         inner
             .filled
             .get_or_insert_default()
             .insert(session_id.to_owned());
     });
+    away::remember(deps);
+}
+
+/// Something changed in `secrets`, and it holds this now (`kept`). Whether it
+/// holds nothing it says when it is asked: until then what it held is held.
+pub(super) fn changed(deps: &Deps, kept: bool) {
+    deps.private_forms.with(|inner| match inner.known {
+        _ if kept => inner.know(Known::Some),
+        Known::Some => {}
+        _ => inner.know(Known::Unsure),
+    });
+    away::remember(deps);
 }
 
 /// A worker's error as the log may have it. Nobody can cut a line of the log
@@ -251,20 +319,32 @@ pub(crate) fn may_be_kept() -> bool {
     MAY_HOLD.load(Ordering::Relaxed)
 }
 
-/// Ask whether anything is stored, unless that is known: until somebody asks,
+/// Ask whether anything is stored, unless something is: until somebody asks,
 /// the log has no errors of workers in it.
 pub(super) async fn probe(deps: &Deps) {
-    if deps
-        .private_forms
-        .with(|inner| matches!(inner.known, Known::Some) || inner.known.none())
-    {
+    away::read(deps).await;
+    if stored(deps) {
         return;
     }
     match call(deps, SCRUB_ID, json!({ "value": null })).await {
         Ok(answer) => _ = learn(deps, &answer),
-        Err(Failed::Absent) => MAY_HOLD.store(false, Ordering::Relaxed),
+        Err(Failed::Absent) => _ = never_had_it(deps).await,
         Err(_) => {}
     }
+}
+
+/// `secrets` is not on this engine, nothing says that it ever held something
+/// and nobody filled a form in. That is believed for a while, so that an engine
+/// without it is not asked about each answer.
+async fn never_had_it(deps: &Deps) -> bool {
+    let read = away::read(deps).await && filled_in(deps).await.is_some_and(|all| all.is_empty());
+    read && deps.private_forms.with(|inner| {
+        let never = !matches!(inner.known, Known::Some);
+        if never {
+            inner.know(Known::None { at: Instant::now() });
+        }
+        never
+    })
 }
 
 /// What `secrets` said of whether anything is stored. `false`: it said
@@ -281,26 +361,34 @@ pub(super) fn learn(deps: &Deps, answer: &Value) -> bool {
         inner.know(known);
         inner.silent_until = None;
     });
+    away::remember(deps);
     true
+}
+
+/// The conversations a person filled a form in. `None`: nobody can tell.
+async fn filled_in(deps: &Deps) -> Option<BTreeSet<String>> {
+    let read = || deps.private_forms.with(|inner| inner.filled.clone());
+    match read() {
+        Some(filled) => Some(filled),
+        None => {
+            super::read_entries(deps).await.ok()?;
+            read()
+        }
+    }
 }
 
 /// Whether a person filled a form in this conversation, in the one its
 /// sub-agent works for, or in the one whose agent opened it. When that cannot
 /// be told, yes.
 pub(super) async fn given_here(deps: &Deps, session_id: &str) -> bool {
-    let read = |deps: &Deps| {
-        deps.private_forms
-            .with(|inner| inner.filled.clone())
-            .map(|filled: BTreeSet<String>| (filled.contains(session_id), filled))
-    };
-    if read(deps).is_none() && super::read_entries(deps).await.is_err() {
+    let Some(filled) = filled_in(deps).await else {
         return true;
+    };
+    if filled.is_empty() {
+        return false;
     }
-    let Some((here, filled)) = read(deps) else {
+    if filled.contains(session_id) {
         return true;
-    };
-    if here || filled.is_empty() {
-        return here;
     }
     let place = lists::place(deps, session_id).await;
     place.failed || place.path.iter().any(|id| filled.contains(id))
@@ -310,12 +398,19 @@ fn nothing_stored(deps: &Deps) -> bool {
     deps.private_forms.with(|inner| inner.known.none())
 }
 
+fn stored(deps: &Deps) -> bool {
+    deps.private_forms
+        .with(|inner| matches!(inner.known, Known::Some))
+}
+
 /// What is not given to its reader.
 pub(crate) struct Kept {
     pub why: Held,
     /// It without private values, for this harness alone. `None`: nobody
     /// checked it.
     pub clean: Option<Value>,
+    /// Nobody can check anything, so it is held back in every conversation.
+    everywhere: bool,
 }
 
 /// `value` without private values, or why it must be held back. Boxed: it is
@@ -329,7 +424,7 @@ fn cut<'a>(deps: &'a Deps, reader: Reader<'a>, value: Value) -> BoxFuture<'a, Re
         // Not in `cut_now`: an event with filters that nobody checked is
         // dropped, and a row in the conversation would say that there was one.
         if kept.why == Held::Unchecked {
-            away::held(deps, reader.session_id).await;
+            away::held(deps, reader.session_id, kept.everywhere).await;
         }
         Err(kept.why)
     })
@@ -351,13 +446,13 @@ async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value,
         true => Err(Failed::Unreachable("it did not answer a moment ago".into())),
         false => call(deps, SCRUB_ID, payload.clone()).await,
     };
-    if matches!(answer, Err(Failed::Absent)) && back_already(deps, session_id).await {
-        let timeout = deps.cfg().await.session_timeout_ms;
-        answer = call_there(deps, SCRUB_ID, payload.clone(), timeout).await;
-    }
     if !silent && matches!(answer, Err(Failed::Refused { .. } | Failed::Unreachable(_))) {
         tokio::time::sleep(RETRY_AFTER).await;
-        answer = call(deps, SCRUB_ID, payload.clone()).await;
+        answer = match call(deps, SCRUB_ID, payload.clone()).await {
+            // It was there and did not check this, whatever it is now.
+            Err(Failed::Absent) => Err(Failed::Unreachable("it went away".into())),
+            answer => answer,
+        };
     }
     let mut payload = payload;
     let error = match answer {
@@ -374,6 +469,7 @@ async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value,
                 Some(why) => Err(Kept {
                     why,
                     clean: Some(clean),
+                    everywhere: false,
                 }),
                 None => Ok(clean),
             };
@@ -381,38 +477,24 @@ async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value,
         Ok(_) => Failed::Unreachable("it answered without the value".into()),
         Err(error) => error,
     };
-    let why = match error {
-        // Away, or being updated.
-        Failed::Absent => given_here(deps, session_id)
-            .await
-            .then_some(Held::Unchecked),
-        _ => unanswered(deps, session_id, silent).await,
+    let away = matches!(error, Failed::Absent);
+    let why = match away {
+        // Being updated, or this engine has none.
+        true if never_had_it(deps).await => None,
+        true => reader.given(deps).await.then_some(Held::Unchecked),
+        false => unanswered(deps, reader, silent).await,
     };
-    if !matches!(error, Failed::Absent) {
+    if !away {
         tracing::warn!(%session_id, held = ?why, "`secrets` did not check a worker's words for private values");
     }
     match why {
-        Some(why) => Err(Kept { why, clean: None }),
+        Some(why) => Err(Kept {
+            why,
+            clean: None,
+            everywhere: !away && stored(deps),
+        }),
         None => Ok(payload["value"].take()),
     }
-}
-
-/// Whether `secrets` is there although this harness does not know it yet: its
-/// list of the engine's functions is read again after each change, which takes
-/// a moment, and seconds on an engine with many. Until then what a worker says
-/// would be held back, and its sender refused, for a worker that answers. The
-/// engine is only asked where that matters, not by each answer on an engine
-/// that never had it.
-async fn back_already(deps: &Deps, session_id: &str) -> bool {
-    let stored = deps
-        .private_forms
-        .with(|inner| matches!(inner.known, Known::Some));
-    if !stored && !given_here(deps, session_id).await {
-        return false;
-    }
-    let engine = crate::clients::EngineClient::new(deps.iii.clone(), THERE_IN.as_millis() as u64);
-    let there = engine.internal_function_ids().await;
-    there.is_some_and(|there| there.contains(SCRUB_ID))
 }
 
 /// Whether words that `secrets` did not check are held back. While something
@@ -420,36 +502,28 @@ async fn back_already(deps: &Deps, session_id: &str) -> bool {
 /// would be the way out of every other rule. Asked something short, `secrets`
 /// says whether it is there: an answer too long for it is no reason to stop
 /// asking about the others.
-async fn unanswered(deps: &Deps, session_id: &str, silent: bool) -> Option<Held> {
+async fn unanswered(deps: &Deps, reader: Reader<'_>, silent: bool) -> Option<Held> {
     let there = match silent {
         true => false,
-        false => {
-            let within = THERE_IN.as_millis() as u64;
-            match call_within(deps, SCRUB_ID, json!({ "value": null }), within).await {
-                Ok(answer) if learn(deps, &answer) => true,
-                _ => {
-                    let until = Instant::now() + SILENT_FOR;
-                    deps.private_forms
-                        .with(|inner| inner.silent_until = Some(until));
-                    false
-                }
+        false => match call_within(deps, SCRUB_ID, json!({ "value": null }), THERE_IN_MS).await {
+            Ok(answer) if learn(deps, &answer) => true,
+            // Gone since: there is nobody to wait for.
+            Err(Failed::Absent) => false,
+            _ => {
+                let until = Instant::now() + SILENT_FOR;
+                deps.private_forms
+                    .with(|inner| inner.silent_until = Some(until));
+                false
             }
-        }
+        },
     };
-    if !there {
-        // Before a restart it may have said that it holds something.
-        away::read(deps).await;
-    }
-    let stored = deps
-        .private_forms
-        .with(|inner| matches!(inner.known, Known::Some));
-    match (there, stored) {
+    // Before a restart it may have said that it holds something.
+    let nobody_knows = !there && !away::read(deps).await;
+    match (there, stored(deps) || nobody_knows) {
         (true, true) => Some(Held::Late),
         (true, false) => None,
         (false, true) => Some(Held::Unchecked),
-        (false, false) => given_here(deps, session_id)
-            .await
-            .then_some(Held::Unchecked),
+        (false, false) => reader.given(deps).await.then_some(Held::Unchecked),
     }
 }
 
@@ -470,25 +544,25 @@ async fn guessed(deps: &Deps, reader: Reader<'_>, words: Option<u64>, list: List
     let Reader {
         session_id,
         counted,
+        ..
     } = reader;
     if words.is_none() && !list.has_a_value && !list.may_have {
         return None;
     }
-    if session_id.is_empty() {
-        // What a worker opens a conversation with: nobody counts there yet.
-        return list.has_a_value.then_some(Held::Guesses);
-    }
-    let place = lists::place(deps, session_id).await;
-    let root = place.root().to_owned();
+    let place = reader.place(deps).await;
     let again = deps.private_forms.with(|inner| {
-        let shown = inner.shown.entry((root.clone(), counted)).or_default();
-        if let Some(words) = words
-            && shown.answers.len() <= SHOWN
-            && !shown.answers.contains(&words)
-        {
-            shown.answers.push(words);
+        let mut again = false;
+        for first in &place.firsts {
+            let shown = inner.shown.entry((first.clone(), counted)).or_default();
+            if let Some(words) = words
+                && shown.answers.len() <= SHOWN
+                && !shown.answers.contains(&words)
+            {
+                shown.answers.push(words);
+            }
+            again |= words.is_some() && shown.answers.len() > SHOWN;
         }
-        words.is_some() && shown.answers.len() > SHOWN
+        again
     });
     let (held, new) = if list.has_a_value {
         (Held::Guesses, lists::close(deps, &place).await)
@@ -500,7 +574,8 @@ async fn guessed(deps: &Deps, reader: Reader<'_>, words: Option<u64>, list: List
         (Held::Guesses, new)
     } else if again {
         let new = deps.private_forms.with(|inner| {
-            let shown = inner.shown.entry((root.clone(), counted)).or_default();
+            let first = place.firsts.first().cloned().unwrap_or_default();
+            let shown = inner.shown.entry((first, counted)).or_default();
             let new = place
                 .path
                 .iter()
@@ -513,7 +588,8 @@ async fn guessed(deps: &Deps, reader: Reader<'_>, words: Option<u64>, list: List
     };
     tracing::warn!(%session_id, ?counted, why = held.code(), "a worker's words were held back: they may tell a private value");
     if !new.is_empty() {
-        tell_the_person(deps, reader, new, held);
+        let nobodys = place.path.iter().any(|id| id == NOBODY);
+        tell_the_person(deps, reader, new, held.notice(counted, nobodys), held);
     }
     Some(held)
 }
@@ -529,10 +605,17 @@ pub(super) struct Shown {
 /// A row for the person, where it happened and in the conversations that count
 /// it: the one they are in, and the one whose agent opened it. The model does
 /// not read it.
-fn tell_the_person(deps: &Deps, reader: Reader<'_>, places: Vec<String>, held: Held) {
+fn tell_the_person(
+    deps: &Deps,
+    reader: Reader<'_>,
+    places: Vec<String>,
+    message: Option<&'static str>,
+    held: Held,
+) {
     let Reader {
         session_id,
         counted,
+        ..
     } = reader;
     let entry = match counted {
         Counted::Agent => format!("e_{}", held.code()),
@@ -540,7 +623,8 @@ fn tell_the_person(deps: &Deps, reader: Reader<'_>, places: Vec<String>, held: H
     };
     let mut sessions = vec![session_id.to_owned()];
     sessions.extend(places.into_iter().filter(|id| id != session_id));
-    if let Some(message) = held.notice(counted) {
+    sessions.retain(|id| id != NOBODY);
+    if let Some(message) = message {
         tokio::spawn(notices(deps, sessions, held.code(), message, entry));
     }
 }
@@ -650,17 +734,17 @@ pub(crate) async fn clean_message(
     session_id: &str,
     message: &AgentMessage,
 ) -> Option<AgentMessage> {
-    let (message, _) = cut_message(deps, session_id, message).await?;
+    let (message, _) = cut_message(deps, Reader::agent(session_id), message).await?;
     Some(message)
 }
 
 /// The same, for who does not send it at all when it is held back.
 pub(crate) async fn checked_message(
     deps: &Deps,
-    session_id: &str,
+    reader: Reader<'_>,
     message: AgentMessage,
 ) -> Result<AgentMessage, Held> {
-    match cut_message(deps, session_id, &message).await {
+    match cut_message(deps, reader, &message).await {
         Some((_, Some(held))) => Err(held),
         Some((clean, None)) => Ok(clean),
         None => Ok(message),
@@ -669,7 +753,7 @@ pub(crate) async fn checked_message(
 
 async fn cut_message(
     deps: &Deps,
-    session_id: &str,
+    reader: Reader<'_>,
     message: &AgentMessage,
 ) -> Option<(AgentMessage, Option<Held>)> {
     if nothing_stored(deps) || matches!(message, AgentMessage::Assistant(_)) {
@@ -686,9 +770,7 @@ async fn cut_message(
             custom.details.as_mut().unwrap_or(&mut nothing),
         ),
     };
-    let held = cut_content(deps, Reader::agent(session_id), content, details)
-        .await
-        .err();
+    let held = cut_content(deps, reader, content, details).await.err();
     if let AgentMessage::FunctionResult(result) = &mut message {
         result.is_error |= held.is_some();
     }
