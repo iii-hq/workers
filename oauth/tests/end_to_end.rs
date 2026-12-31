@@ -5,7 +5,7 @@ mod support;
 use std::path::Path;
 use std::time::Instant;
 
-use iii_sdk::{CallRequest, Error, IIIClient, RegisterFunction};
+use iii_sdk::{CallRequest, Error, RegisterFunction};
 use oauth::api::ids;
 use oauth::error::codes;
 use reqwest::header::{COOKIE, LOCATION, SET_COOKIE};

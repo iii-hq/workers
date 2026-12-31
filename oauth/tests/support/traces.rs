@@ -2,7 +2,7 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iii_sdk::{CallRequest, IIIClient};
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// Now, as the spans count it.
 pub fn now() -> u64 {
