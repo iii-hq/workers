@@ -4,7 +4,6 @@ import {
   File,
   Image as ImageIcon,
   Loader2,
-  Pencil,
   TriangleAlert,
   X,
 } from '@iii-workers/icons'
@@ -98,6 +97,7 @@ export function AttachmentChip({
     (stored.state.phase === 'ready' ? stored.state.dataUrl : undefined)
   const viewing = {
     pictures: among ?? [attachment],
+    onDraw,
     first: attachment,
     sessionId,
     open: viewer.open,
@@ -196,15 +196,6 @@ export function AttachmentChip({
             </span>
           </>
         )}
-        {onDraw ? (
-          <Pressable
-            onClick={() => onDraw(attachment.id)}
-            className="flex h-8 w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-inset"
-            aria-label={`draw on ${attachment.name}`}
-          >
-            <Pencil size={16} aria-hidden />
-          </Pressable>
-        ) : null}
         {onRemove ? (
           <Pressable
             onClick={() => onRemove(attachment.id)}

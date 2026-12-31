@@ -1,0 +1,35 @@
+/*! From T3 Code (https://github.com/pingdotgg/t3code, commit 274cd86cac2), MIT License, Copyright (c) 2026 T3 Tools Inc. See ade/NOTICE. Changed for ADE. */
+
+.picture-popup {
+  --media-width: 92vw;
+  container-type: inline-size;
+  transition:
+    opacity 200ms,
+    scale 200ms;
+  &[data-starting-style] {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+.picture-edge::after {
+  border-radius: inherit;
+}
+.picture-navigation {
+  position: absolute;
+  z-index: 20;
+  bottom: 0;
+}
+@container (min-width: 588.8px) {
+  .picture-popup > * {
+    --media-width: calc(92vw - 96px);
+  }
+  .picture-navigation {
+    top: 50%;
+    bottom: auto;
+    translate: 0 -50%;
+  }
+}
+
+.chat-tool-group img[data-repeated-picture] {
+  display: none;
+}

@@ -1240,7 +1240,10 @@ export function Composer({
             : restored.length > 0
               ? 'replace'
               : 'remove'
-          updateAttachmentsRef.current([...next, ...withOwnNames(restored, next)], { reason })
+          updateAttachmentsRef.current(
+            [...next, ...withOwnNames(restored, next)],
+            { reason },
+          )
         }
         if (strays.length > 0) {
           editor.update(() => {
@@ -1508,6 +1511,7 @@ export function Composer({
 
   const attachmentsContext = useMemo(
     () => ({
+      all: attachments,
       byId: new Map(attachments.map((a) => [a.id, a])),
       drawOn,
     }),

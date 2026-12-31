@@ -53,7 +53,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import { ImageViewer } from '@/components/ui/ImageViewer'
 import { JumpPill } from '@/components/ui/JumpPill'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
@@ -87,9 +86,14 @@ import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 import { functionCallGroups } from './function-call-groups'
-import { imageZoomTarget } from './image-zoom-target'
 import { Message, type SpawnTaskContext } from './Message'
 import { ModelWaitingIndicator } from './ModelWaitingIndicator'
+import { ExpandedImageDialog } from './pictures/ExpandedImageDialog'
+import {
+  type ExpandedImagePreview,
+  galleryAt,
+} from './pictures/ExpandedImagePreview'
+import { ToolPictures, toolPictures } from './pictures/ToolPictures'
 import {
   type OffscreenQuestions,
   type QuestionJumps,
@@ -610,10 +614,9 @@ export function MessageList({
   const [tailState, setTailState] = useState<TailScrollState>('initializing')
   // Any content image in the transcript opens in the viewer on click,
   // whichever renderer produced it; controls keep their own behaviour.
-  const [zoomedImage, setZoomedImage] = useState<{
-    src: string
-    alt: string
-  } | null>(null)
+  const [zoomedImage, setZoomedImage] = useState<ExpandedImagePreview | null>(
+    null,
+  )
 
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const reducedMotionRef = useRef(reducedMotion)
@@ -1727,6 +1730,7 @@ export function MessageList({
           staggerIndex={flat.staggerIndex}
         >
           <FunctionCallGroup
+            sessionId={sessionId}
             row={flat.row}
             renderers={renderers}
             registrations={registrations}
@@ -1858,14 +1862,12 @@ export function MessageList({
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1">
-      <ImageViewer
-        open={zoomedImage !== null}
-        onOpenChange={(next) => {
-          if (!next) setZoomedImage(null)
-        }}
-        src={zoomedImage?.src}
-        alt={zoomedImage?.alt ?? 'image'}
-      />
+      {zoomedImage && (
+        <ExpandedImageDialog
+          preview={zoomedImage}
+          onClose={() => setZoomedImage(null)}
+        />
+      )}
       <section
         ref={containerRef}
         data-message-list=""
@@ -1891,7 +1893,7 @@ export function MessageList({
         onFocusCapture={pinInteractedRow}
         onClick={(event) => {
           if (event.defaultPrevented) return
-          const zoom = imageZoomTarget(event.target)
+          const zoom = galleryAt(event.target)
           if (zoom) setZoomedImage(zoom)
         }}
         onKeyDown={(event) => {
@@ -1907,7 +1909,7 @@ export function MessageList({
             return
           }
           if (event.key !== 'Enter' && event.key !== ' ') return
-          const zoom = imageZoomTarget(event.target)
+          const zoom = galleryAt(event.target)
           if (!zoom) return
           event.preventDefault()
           setZoomedImage(zoom)
@@ -2066,6 +2068,7 @@ const HistoryEdgeRow = forwardRef<
 })
 
 interface FunctionCallGroupProps {
+  sessionId?: string
   row: TimelineActivityGroupRow
   renderers: ReturnType<typeof useFunctionCallRenderers>
   registrations: ReadonlyMap<string, ObserverRegistration>
@@ -2175,6 +2178,7 @@ function useDwelledActivityKeys(
  * after the card and doubles as the batch summary.
  */
 function FunctionCallGroup({
+  sessionId,
   row,
   renderers,
   registrations,
@@ -2221,15 +2225,24 @@ function FunctionCallGroup({
     : row.items.length === 1
       ? 'function'
       : 'functions'
-  const failedCount = row.items.filter(
-    (item) =>
-      item.kind === 'function-call' &&
-      !item.message.running &&
-      !item.message.pendingApproval &&
+  const { failedCount, pictures } = useMemo(() => {
+    let failedCount = 0
+    const results: FunctionCallMessage[] = []
+    for (const item of row.items) {
+      if (item.kind !== 'function-call') continue
+      const call = item.message
+      if (call.running || call.pendingApproval) continue
       // The same two signs the row's own status reads.
-      (isErrorOutput(item.message.output) ||
-        rowSummaryOf(renderers, item.message)?.failed === true),
-  ).length
+      if (isErrorOutput(call.output) || rowSummaryOf(renderers, call)?.failed) {
+        failedCount++
+        continue
+      }
+      if (call.unloaded || call.output === undefined) continue
+      const redact = rawRedactor(renderers, call.functionId)
+      results.push(redact ? { ...call, output: redact(call.output) } : call)
+    }
+    return { failedCount, pictures: toolPictures(results) }
+  }, [row.items, renderers])
   // Mounting settled means the window brought it back or history landed:
   // nothing in it is arriving, so nothing in it animates in.
   const [mountedSettled] = useState(!live)
@@ -2248,6 +2261,7 @@ function FunctionCallGroup({
     if (!readerIsIn(sectionRef.current)) setExpanded(false)
   }, [over])
   const contentId = useId()
+  const listRef = useRef<HTMLDivElement>(null)
   // A renderer that keeps its calls visible while the phase is collapsed
   // (`metadata.display`) is decided by function id alone for a placeholder:
   // there is nothing to `tryRender` yet, and the call must be fetched anyway
@@ -2554,6 +2568,7 @@ function FunctionCallGroup({
         />
       </Pressable>
       <div
+        ref={listRef}
         id={contentId}
         className="chat-tool-group__list"
         data-function-call-group-calls=""
@@ -2613,6 +2628,9 @@ function FunctionCallGroup({
           )
         })}
       </div>
+      {pictures.length > 0 && (
+        <ToolPictures list={listRef} items={pictures} sessionId={sessionId} />
+      )}
     </section>
   )
 }

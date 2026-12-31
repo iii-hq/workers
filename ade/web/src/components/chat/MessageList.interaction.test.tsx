@@ -78,6 +78,33 @@ async function render(
   })
 }
 
+it('shows folded results once and moves a picture into its open call', async () => {
+  const withPicture = (id: string, data: string) => ({
+    ...hydrated,
+    id,
+    functionId: 'art::render',
+    functionCallId: id,
+    output: { content: [{ type: 'image', mime: 'image/png', data }] },
+  })
+  await render([withPicture('a', 'QUJD'), withPicture('b', 'REVG')])
+  const strip = () =>
+    [...container.querySelectorAll('[data-tool-pictures] img')].map((node) =>
+      node.getAttribute('src'),
+    )
+  const first = 'data:image/png;base64,QUJD'
+  const last = 'data:image/png;base64,REVG'
+  expect(strip()).toEqual([first, last])
+  await click(title)
+  await settle()
+  expect(strip()).toEqual([first])
+  expect(
+    container.querySelector('[data-result-pictures] img')?.getAttribute('src'),
+  ).toBe(last)
+  await click(title)
+  await settle()
+  expect(strip()).toEqual([first, last])
+})
+
 describe('historical call details hydration', () => {
   it.each([title, caret])('loads a single call through %s', async (toggle) => {
     const load = vi.fn()

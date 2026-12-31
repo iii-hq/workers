@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Attachment } from '@/types/chat'
 import { AttachmentChip } from './AttachmentChip'
+import { SentPictures } from './pictures/SentPictures'
 
 const { loadAttachment, saveBlob } = vi.hoisted(() => ({
   saveBlob: vi.fn<(blob: Blob, name: string) => void>(),
@@ -57,6 +58,26 @@ const key = (name: string) =>
       ),
   )
 
+async function saveCurrent() {
+  await act(async () => {
+    viewer()
+      ?.querySelector('img')
+      ?.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 20,
+        }),
+      )
+  })
+  const save = [
+    ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ].find((row) => row.textContent === 'Save image')
+  expect(save).toBeDefined()
+  await act(async () => save?.click())
+}
+
 async function open(attachments: Attachment[], first: string) {
   await act(() =>
     root.render(
@@ -80,6 +101,25 @@ describe('the pictures of a message', () => {
     type: 'text/plain',
     size: 1,
   }
+
+  it('keeps the arrows inside the sent message that was opened', async () => {
+    await act(() =>
+      root.render(
+        <>
+          <SentPictures pictures={[picture('a'), picture('b')]} aboveText />
+          <SentPictures pictures={[picture('c'), picture('d')]} aboveText />
+        </>,
+      ),
+    )
+    await press('Preview b.png')
+    expect(shown()).toContain('base64,b')
+    await key('ArrowRight')
+    expect(shown()).toContain('base64,a')
+    await key('ArrowLeft')
+    expect(shown()).toContain('base64,b')
+    expect(viewer()?.textContent).toContain('(2/2)')
+    expect(viewer()?.querySelector('[aria-label="Draw on image"]')).toBeNull()
+  })
 
   it('starts at the one that was clicked, and goes round', async () => {
     await open([picture('a'), notes, picture('b'), picture('c')], 'b.png')
@@ -131,7 +171,7 @@ describe('the pictures of a message', () => {
       ],
       'a.png',
     )
-    await press('Download')
+    await saveCurrent()
     const [blob, name] = saveBlob.mock.calls[0]
     expect([await blob.text(), blob.type, name]).toEqual([
       'old',
@@ -139,7 +179,7 @@ describe('the pictures of a message', () => {
       'a.png',
     ])
     await press('Next picture')
-    await press('Download')
+    await saveCurrent()
     expect(saveBlob).toHaveBeenLastCalledWith(file, 'b.png')
   })
 

@@ -4,6 +4,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
+import { cn } from '@/lib/utils'
 import { Button, type ButtonProps } from './Button'
 
 const SIZE = {
@@ -16,6 +17,8 @@ const SIZE = {
 
 export interface IconButtonProps extends Omit<ButtonProps, 'size'> {
   label: string
+  /** Keep controls legible on the dark viewer. */
+  surface?: 'picture'
   /** The square, on the control-height scale: xs 24, sm 28, md 32 (default),
    *  lg 36, touch 44. */
   size?: keyof typeof SIZE
@@ -28,6 +31,8 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
   (
     {
       label,
+      surface,
+      className,
       tooltip = label,
       tooltipSide,
       variant = 'icon',
@@ -43,6 +48,11 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
         type="button"
         variant={variant}
         size={SIZE[size]}
+        className={cn(
+          surface &&
+            'text-picture-ink hover:text-picture-ink hover:bg-picture-ink/10',
+          className,
+        )}
         data-icon-button=""
         aria-label={props['aria-label'] ?? label}
         {...props}

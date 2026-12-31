@@ -187,6 +187,16 @@ describe('a renderer that declares redactRaw', () => {
     register({ redactRaw: maskDeep })
   })
 
+  it('only shows pictures left in the redacted result', () => {
+    injected.length = 0
+    register({ redactRaw: () => ({ content: [] }) })
+    const out = html({
+      output: { content: [{ type: 'image', mime: 'image/png', data: 'QUJD' }] },
+    })
+    expect(out).not.toContain('data-result-pictures')
+    expect(out).not.toContain('QUJD')
+  })
+
   it('redacts both panes of the default (no custom terminal) card', () => {
     const out = html()
     expect(out).not.toContain(SECRET)

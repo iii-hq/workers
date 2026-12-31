@@ -1029,7 +1029,7 @@ export function FunctionCallCard({
             <div className="chat-tool-row__body">
               {!running ? (
                 <ResultPictures
-                  output={message.output}
+                  output={rawOutput}
                   sessionId={message.sessionId}
                 />
               ) : null}
@@ -1166,10 +1166,7 @@ export function FunctionCallCard({
             )
           ) : null}
           {!pending && !running ? (
-            <ResultPictures
-              output={message.output}
-              sessionId={message.sessionId}
-            />
+            <ResultPictures output={rawOutput} sessionId={message.sessionId} />
           ) : null}
           {!pending && !running ? (
             hasCustomTerminal ? (

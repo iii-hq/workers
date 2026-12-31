@@ -54,7 +54,7 @@ describe('what a person attached', () => {
     return body
   }
 
-  it('stands in the sentence, and above it only without a place', () => {
+  it('keeps placed chips in the sentence and shows all pictures above it', () => {
     const body = draw('make  look like ', [
       // What the read made of it is not part of its name.
       { ...picture('b', 16), name: 'b.png · 45 kb · resized' },
@@ -64,24 +64,43 @@ describe('what a person attached', () => {
     expect(body.querySelector('p')?.textContent?.trim()).toBe(
       'make a.png look like b.png',
     )
-    expect(
-      body.querySelector('[data-user-attachments]')?.children,
-    ).toHaveLength(1)
+    expect(body.querySelector('[data-sent-pictures]')?.children).toHaveLength(3)
+    expect(body.querySelector('[data-user-attachments]')).toBeNull()
   })
+
+  it.each([1, 2, 5])(
+    'lays out %i pictures above the words in order',
+    (count) => {
+      const pictures = Array.from({ length: count }, (_, i) => ({
+        ...picture(String(i)),
+        dataUrl: 'data:image/png;base64,QUJD',
+      }))
+      const body = draw('compare', pictures)
+      const [grid, bubble] = body.querySelectorAll(
+        '[data-sent-pictures], .chat-user-bubble',
+      )
+      expect(bubble.textContent).toBe('compare')
+      expect([...grid.querySelectorAll('img')].map((img) => img.alt)).toEqual(
+        pictures.map((pic) => pic.name),
+      )
+      expect(grid.classList.contains('grid-cols-2')).toBe(count > 1)
+      expect(grid.lastElementChild?.classList.contains('col-span-2')).toBe(
+        count === 5,
+      )
+    },
+  )
 
   it('stands above when the words have no room for it', () => {
     const body = draw('look', [{ ...picture('a', 4), trailing: true }])
     expect(body.querySelector('p')?.textContent).toBe('look')
-    expect(
-      body.querySelector('[data-user-attachments]')?.children,
-    ).toHaveLength(1)
+    expect(body.querySelector('[data-sent-pictures]')?.children).toHaveLength(1)
   })
 
   it('stands alone when there are no words', () => {
     const body = draw('', [picture('a', 0)])
-    expect(
-      body.querySelector('[data-user-attachments]')?.children,
-    ).toHaveLength(1)
+    expect(body.querySelector('.chat-user-bubble')).toBeNull()
+    expect(body.querySelector('.chat-user-copy')).not.toBeNull()
+    expect(body.querySelector('[data-sent-pictures]')?.children).toHaveLength(1)
   })
 })
 

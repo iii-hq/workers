@@ -47,6 +47,15 @@ beforeEach(async () => {
   other = picture('other', 'other.png')
   touch = false
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static createObjectURL() {
+        return 'blob:picture'
+      }
+      static revokeObjectURL() {}
+    },
+  )
   vi.stubGlobal('matchMedia', (media: string) => ({
     matches: touch && media.includes('coarse'),
     media,
@@ -93,7 +102,12 @@ afterEach(async () => {
 
 const later = () => new Promise((resolve) => setTimeout(resolve, 30))
 const open = async (name = 'image.png') => {
-  document.querySelector<HTMLElement>(`[aria-label="draw on ${name}"]`)?.click()
+  await act(async () => {
+    document.querySelector<HTMLElement>(`[aria-label="View ${name}"]`)?.click()
+  })
+  await act(async () => {
+    document.querySelector<HTMLElement>('[aria-label="Draw on image"]')?.click()
+  })
   // The dialog is a part of its own, loaded with the first click.
   await vi.waitFor(async () => {
     await act(later)
@@ -121,6 +135,26 @@ const names = () =>
   [...document.querySelectorAll('[data-attachment-node]')].map(
     (chip) => chip.textContent,
   )
+
+it('draws on the draft picture selected with the arrows', async () => {
+  await act(async () =>
+    document
+      .querySelector<HTMLElement>('[aria-label="View image.png"]')
+      ?.click(),
+  )
+  await act(async () =>
+    document.querySelector<HTMLElement>('[aria-label="Next picture"]')?.click(),
+  )
+  await act(async () =>
+    document
+      .querySelector<HTMLElement>('[aria-label="Draw on image"]')
+      ?.click(),
+  )
+  await vi.waitFor(async () => {
+    await act(later)
+    expect(draw.shown?.picture).toBe(other.file)
+  }, 4_000)
+})
 
 it('puts the painted picture in the place of the one drawn on', async () => {
   const props = await open()

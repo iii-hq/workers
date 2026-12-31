@@ -121,15 +121,15 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
-- **Several pictures in one message can be stepped through.** The viewer has arrows, on the keyboard
-  too, and says which of how many it shows. `ImageViewer` takes `steps` for it, and `loading` while a
-  picture is still being fetched.
+- **Pictures appear together above a sent message.** Their chips stay in the sentence. Open a
+  picture to zoom, use the arrows to step through that message's pictures, or right-click to
+  save or copy the one in view.
+- **Pictures stay visible under folded tool calls.** Open the call to see its picture larger.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
-- **A link to a picture opens the picture over the chat.** It has the viewer's zoom, "Download" and
-  "Show in IDE", and is read from the disk each time. Before, a click opened it in the IDE beside
-  the chat.
-- **Draw on a picture before you send it.** The pencil on an attached picture opens it large, to
+- **A link to a picture opens the picture over the chat.** A click reads it from disk. Its menu
+  lets you copy the path or open the file in the IDE.
+- **Draw on a picture before you send it.** Open an attached picture and use the pencil to
   draw lines, arrows, boxes and short texts on it. Closing it paints them on, and the painted
   picture takes the attached one's place: the agent gets that one, not the original. Opened again
   before sending, every mark can still be moved or taken away, until the page is reloaded. A

@@ -1,12 +1,10 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Download, FolderOpen, MessageSquarePlus } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
-import { ImageViewer, ImageViewerAction } from '@/components/ui/ImageViewer'
 import { splitOversized } from '@/lib/attachments/from-files'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import { useFileLinkActions } from '@/lib/file-navigation'
 import { pictureType } from '@/lib/picture-type'
-import { saveBlob } from '@/lib/save-blob'
+import { ExpandedImageDialog } from './pictures/ExpandedImageDialog'
 
 type Loaded = { blob: Blob; src: string } | { failed: string }
 
@@ -25,7 +23,6 @@ export function PictureOverChat({
 }) {
   const actions = useFileLinkActions()
   const [loaded, setLoaded] = useState<Loaded>()
-  const [note, setNote] = useState<string>()
   const latest = useRef({ actions, reference, onClose })
   useEffect(() => {
     const { actions, reference, onClose } = latest.current
@@ -62,61 +59,29 @@ export function PictureOverChat({
     const { blob } = ready
     const file = new File([blob], called, { type: blob.type })
     const { notice } = splitOversized([file])
-    setNote(
+    return (
       notice ??
-        (actions.attach(file)
-          ? 'Added to the message'
-          : 'Not added: this chat has no message box open'),
+      (actions.attach(file)
+        ? 'Added to the message'
+        : 'Not added: this chat has no message box open')
     )
   }
   return (
-    <ImageViewer
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose()
+    <ExpandedImageDialog
+      onClose={onClose}
+      preview={{
+        index: 0,
+        images: [
+          {
+            name,
+            addToMessage,
+            ...ready,
+            failed: loaded && 'failed' in loaded ? loaded.failed : undefined,
+            place: ready ? actions?.locate(reference) : undefined,
+            openFile: onShowInIde,
+          },
+        ],
       }}
-      src={ready?.src}
-      alt={name}
-      title={name}
-      description={note}
-      loading={!loaded}
-      unavailableReason={
-        loaded && 'failed' in loaded ? loaded.failed : undefined
-      }
-      actions={
-        <>
-          <ImageViewerAction
-            label="Add to message"
-            disabled={!ready}
-            onClick={addToMessage}
-          >
-            <MessageSquarePlus aria-hidden />
-          </ImageViewerAction>
-          <span role="status" className="sr-only">
-            {note}
-          </span>
-          <ImageViewerAction
-            label="Download"
-            disabled={!ready}
-            onClick={() => {
-              if (ready) saveBlob(ready.blob, name)
-            }}
-          >
-            <Download aria-hidden />
-          </ImageViewerAction>
-          {onShowInIde ? (
-            <ImageViewerAction
-              label="Show in IDE"
-              onClick={() => {
-                onClose()
-                onShowInIde()
-              }}
-            >
-              <FolderOpen aria-hidden />
-            </ImageViewerAction>
-          ) : null}
-        </>
-      }
     />
   )
 }

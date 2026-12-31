@@ -354,7 +354,7 @@ function EditableAttachmentChip({
   const [isSelected, setSelected, clearSelection] =
     useLexicalNodeSelection(nodeKey)
   const ref = useRef<HTMLSpanElement | null>(null)
-  const { byId, drawOn } = useContext(ComposerAttachmentsContext)
+  const { all, byId, drawOn } = useContext(ComposerAttachmentsContext)
   const attachment = byId.get(id)
 
   useEffect(() => {
@@ -419,6 +419,7 @@ function EditableAttachmentChip({
         <AttachmentChip
           attachment={attachment}
           appearance="composer"
+          among={all}
           onDraw={drawOn && canDrawOn(attachment) ? drawOn : undefined}
           onRemove={remove}
           className={cn(isSelected && 'ring-ring/50')}

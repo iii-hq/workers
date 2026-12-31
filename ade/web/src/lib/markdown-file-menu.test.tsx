@@ -37,18 +37,6 @@ let removePage: () => void
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  // jsdom has no DOMRect.
-  vi.stubGlobal(
-    'DOMRect',
-    class {
-      width = 0
-      height = 0
-      constructor(
-        public x = 0,
-        public y = 0,
-      ) {}
-    },
-  )
   resetPanelContextForTests()
   opened.mockReset()
   downloadFile.mockReset().mockResolvedValue()
@@ -135,15 +123,19 @@ describe('a link to a picture', () => {
     let arrive: (blob: Blob) => void = () => {}
     readFileBlob.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
     const button = await reply(link)
+    expect(readFileBlob).not.toHaveBeenCalled()
     await act(async () => button.click())
     expect(opened).not.toHaveBeenCalled()
     expect(readFileBlob.mock.calls[0][0]).toMatch(/\/work\/out\/senders\.png$/i)
     expect(readFileBlob.mock.calls[0][1]).toBe('image/png')
     expect(viewer()?.textContent).toContain('Loading image')
-    expect(control('Download')?.disabled).toBe(true)
+    expect(control('Add to message')?.disabled).toBe(true)
     await act(async () => arrive(bytes))
     expect(viewer()?.querySelector('img')?.src).toBe('blob:picture')
-    await act(async () => control('Download')?.click())
+    await rightClick(
+      document.querySelector('[data-image-viewer-root] img') as HTMLElement,
+    )
+    await choose('Save image')
     expect(saveBlob.mock.calls[0][0]).toBe(bytes)
     await act(async () => control('Close')?.click())
     expect(viewer()).toBeNull()
@@ -230,7 +222,10 @@ describe('a link to a picture', () => {
     readFileBlob.mockResolvedValue(new Blob(['picture']))
     const button = await reply('[the picture](out/senders.png)')
     await act(async () => button.click())
-    await act(async () => control('Show in IDE')?.click())
+    await rightClick(
+      document.querySelector('[data-image-viewer-root] img') as HTMLElement,
+    )
+    await choose('Open in file viewer')
     expect(viewer()).toBeNull()
     expect(opened).toHaveBeenCalledTimes(1)
   })
