@@ -1489,6 +1489,7 @@ export function carryLiveCall(
     namespace: existing.namespace ?? segment.namespace,
     calledNamespace: existing.calledNamespace ?? segment.calledNamespace,
     filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
+    pendingAt: existing.pendingAt,
     resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
     ...(stillUnloaded ? { unloaded: true } : {}),
     ...(existing.failed ? { failed: true } : {}),

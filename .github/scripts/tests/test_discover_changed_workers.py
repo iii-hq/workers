@@ -101,19 +101,23 @@ def test_shared_test_support_runs_the_workers_that_compile_it(
 
 
 @pytest.mark.parametrize(
-    "path",
-    ["memory/tests/fixtures/automatic-model-cases.json", "memory/tests/fixtures/ticket-key-cases.json"],
+    ("path", "reader"),
+    [
+        ("memory/tests/fixtures/automatic-model-cases.json", "memory-consolidate"),
+        ("memory/tests/fixtures/ticket-key-cases.json", "memory-consolidate"),
+        ("llm-router/tests/writing_prompts/kinds/ide.json", "ide"),
+    ],
 )
-def test_the_shared_case_tables_run_memory_consolidate(
-    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_shared_case_table_runs_the_worker_that_reads_it(
+    path: str, reader: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(SCRIPTS.parents[1])
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
     assert discover.main(["--base", "main"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert {"memory", "memory-consolidate"} <= set(payload["changed_workers"])
-    assert "memory-consolidate" not in payload["source_changed"]
+    assert {path.split("/")[0], reader} <= set(payload["changed_workers"])
+    assert reader not in payload["source_changed"]
 
 
 @pytest.mark.parametrize(
@@ -301,6 +305,9 @@ def test_a_native_ui_web_change_runs_only_the_docs_job(
         "packages/native-ui-web/src/render/view.tsx",
         "packages/native-ui-docs/examples/chart.tsx",
         "packages/native-ui-docs/src/app/layout.tsx",
+        "queue/native-ui/src/app.tsx",
+        "kanban/native-ui/test/fake.ts",
+        "kanban/tests/fixtures/board.json",
         "packages/native-ui/catalog.json",
         "packages/native-ui/src/build.ts",
         "biome.json",
@@ -326,6 +333,11 @@ def test_native_ui_docs_runs_for_its_inputs(path: str) -> None:
 )
 def test_native_ui_docs_skips_other_changes(path: str) -> None:
     assert discover.native_ui_docs_changed([path]) is False, path
+
+
+def test_native_ui_docs_runs_for_every_worker_the_site_shows() -> None:
+    shown = Path(__file__).resolve().parents[3] / "packages/native-ui-docs/showcase/workers"
+    assert sorted(f.stem for f in shown.glob("*.ts")) == sorted(discover.NATIVE_UI_DOCS_WORKERS)
 
 
 @pytest.mark.parametrize(

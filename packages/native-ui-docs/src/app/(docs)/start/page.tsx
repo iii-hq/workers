@@ -3,6 +3,7 @@ import { DocPageView } from '@/components/doc-page'
 import { SpecCard } from '@/components/spec-card'
 import { catalog, GROUPS, type TypeSpec } from '@/lib/catalog'
 import { guide } from '@/lib/docs'
+import { LOOK, OTHER_LOOK } from '@/lib/look'
 import { metadataOf } from '@/lib/metadata'
 
 const page = guide('overview')
@@ -28,7 +29,7 @@ export default function Overview() {
           </p>
         </div>
         {GROUPS.map((g) => (
-          <div key={g.id}>
+          <div key={g.id} className={`h-${(LOOK[g.id] ?? OTHER_LOOK).hue}`}>
             <h3 className="group-title">{g.title}</h3>
             <ul className="spec-grid" data-compact>
               {g.types.map((t) => (

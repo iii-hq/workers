@@ -343,6 +343,9 @@ These subpaths **bundle** (React-free code the console itself uses):
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
 - `@iii-dev/console-ui/row-words` — `callState`, `actionTitle`, `namedFiles`,
   `failedEntries` (*Say what happened* above).
+- `@iii-dev/console-ui/chat` — `sendInChat(host.chat, { sessionId, text })`:
+  shows that chat, waits for it to open and hands the text over to be sent;
+  `false` when it did not open.
 
 Literal shapes (`@iii-dev/console-ui/index.d.ts`, `hooks.d.mts`):
 

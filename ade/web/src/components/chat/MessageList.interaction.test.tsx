@@ -391,7 +391,7 @@ describe('historical call details hydration', () => {
 })
 
 describe('filesystem-access prompt for a call in another namespace', () => {
-  it('names the namespace and passes it on allow', async () => {
+  it('names the namespace and passes it and the hold on allow', async () => {
     const resolve = vi.fn(async () => {})
     const held: FunctionCallMessage = {
       id: 'e_fs:0',
@@ -404,6 +404,7 @@ describe('filesystem-access prompt for a call in another namespace', () => {
       functionCallId: 'function-call-1',
       namespace: 'laptop',
       filesystemAccess: { requestedRoot: '/data' },
+      pendingAt: 7,
     }
     await act(() => {
       root.render(
@@ -423,12 +424,13 @@ describe('filesystem-access prompt for a call in another namespace', () => {
       'function-call-1',
       'once',
       'laptop',
+      7,
     )
   })
 })
 
 describe('approval buttons for a call in another namespace', () => {
-  it('forward the call namespace on approve, deny and approve always', async () => {
+  it('forward the call namespace and the hold on approve, deny and approve always', async () => {
     const resolve = vi.fn(async () => {})
     const always = vi.fn(async () => {})
     const held: FunctionCallMessage = {
@@ -441,6 +443,7 @@ describe('approval buttons for a call in another namespace', () => {
       sessionId: 'session-1',
       functionCallId: 'function-call-1',
       namespace: 'laptop',
+      pendingAt: 7,
     }
     const show = () =>
       act(() => {
@@ -461,6 +464,7 @@ describe('approval buttons for a call in another namespace', () => {
       'function-call-1',
       'allow',
       'laptop',
+      7,
     )
     await show()
     await click('[data-message-action="deny"]')
@@ -469,6 +473,7 @@ describe('approval buttons for a call in another namespace', () => {
       'function-call-1',
       'deny',
       'laptop',
+      7,
     )
     await show()
     await click('[data-message-action="always-allow"]')
@@ -477,6 +482,7 @@ describe('approval buttons for a call in another namespace', () => {
       'function-call-1',
       'state::list',
       'laptop',
+      7,
     )
   })
 })

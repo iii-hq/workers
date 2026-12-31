@@ -33,21 +33,30 @@ pub struct Line {
     pub heard: Mutex<Vec<Event>>,
 }
 
+impl Line {
+    fn caller(&self) -> Caller {
+        Caller {
+            name: self.name.clone(),
+            machine: self.machine.lock().unwrap().clone(),
+            door: Some(self.door.clone()),
+        }
+    }
+}
+
 impl Remote for Line {
     fn call<'a>(&'a self, function_id: &'a str, payload: Value) -> Fut<'a, Res<Value>> {
         Box::pin(async move {
-            let caller = Caller {
-                name: self.name.clone(),
-                machine: self.machine.lock().unwrap().clone(),
-                door: Some(self.door.clone()),
-            };
-            let (answer, pushes) =
-                self.hub
-                    .service
-                    .call(&caller, function_id, payload, now_ms())?;
+            let service = &self.hub.service;
+            let (answer, pushes) = service.call(&self.caller(), function_id, payload, now_ms())?;
             for push in pushes {
                 for line in self.hub.lines.lock().unwrap().iter() {
-                    if push.to.contains(&line.name) {
+                    // As the server's door does.
+                    let caller = line.caller();
+                    let state = matches!(push.event, Event::State { .. });
+                    let hears = state
+                        || caller.machine.is_some()
+                        || (push.open && service.hears_open(&caller));
+                    if push.to.contains(&line.name) && hears {
                         line.heard.lock().unwrap().push(push.event.clone());
                     }
                 }
@@ -65,7 +74,7 @@ impl Remote for Line {
                     .is_some()
             );
             *self.machine.lock().unwrap() = Some(keys.id());
-            Ok(())
+            self.hub.service.came_in(&self.caller())
         })
     }
 }
