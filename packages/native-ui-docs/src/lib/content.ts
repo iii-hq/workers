@@ -317,7 +317,7 @@ for (const file of files) {
 - \`accept\` has types (\`image/png\`), kinds (\`image/*\`) and endings (\`.pdf\`). \`max\` is 1 by default and at most ${catalog.limits.maxFilesPicked}; \`maxBytes\` ${catalog.limits.maxFileBytes / 1024 / 1024} MiB by default and at most. With \`preview\`, a picture has a small JPEG for an [Image](/image)'s \`src\`.
 - Nothing chosen is no error: both lists are empty. \`refused\` says of each file that can't be taken \`why\`: \`too_many\`, \`type\`, \`too_big\` or \`unreadable\`.
 - In \`args\`, \`$data\` is the piece (base64 of at most ${catalog.limits.fileChunkBytes / 1024} KiB), \`$offset\` where it begins, \`$more\` whether another follows, \`$last\` whether it is the last, and \`$name\`, \`$mime\`, \`$size\`, \`$width\` and \`$height\` the file's. \`sendTo\` resolves with what the function answered to the last piece.
-- After a lost connection it goes on by itself, three times in a row at most; then the next \`sendTo\` goes on from where it was. **A piece may come twice**: the function writes it at its \`$offset\`, or passes over what it has.
+- After a lost connection it goes on by itself, three times in a row at most; then the next \`sendTo\` to the same \`fn\` and \`args\` goes on from where it was. **A piece may come twice**: the function writes it at its \`$offset\`, or passes over what it has.
 - \`file.drop()\` lets one go, also while it is sent (\`cancelled\`). The app keeps ${catalog.limits.maxFilesKept} files or ${catalog.limits.maxFilesKeptBytes / 1024 / 1024 / 1024} GiB for a worker at most, then \`pick\` is \`quota\`.
 
 ## Storage

@@ -2442,6 +2442,7 @@ class TestHost {
   }
 
   dispose() {
+    this.files._end()
     try {
       this.runTimersFn?.dispose()
       this.nextTimerFn?.dispose()

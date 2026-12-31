@@ -424,6 +424,43 @@ describe('PickedFile.sendTo', () => {
     expect(last(h)).toBe('1 {"have":5}')
   })
 
+  it('begins again for another target: what one upload has is not in the other', async () => {
+    const { h, got } = await having([{ name: 'a.bin', size: 3 * PIECE }])
+    h.files.pace = 500
+    await h.press('send-0')
+    h.files.fail('chat/full', { offset: 2 * PIECE })
+    await h.tick(1000)
+    expect(lines(h).slice(-2)).toEqual([`1 at ${2 / 3}`, '1 chat/full'])
+    // The app's next page says another upload.
+    await h.mount('root', { to: { ...TO, args: { ...TO.args, upload: 'u2' } } } as never)
+    await h.press(h.findAll('send-0').at(-1)?.id as number)
+    await h.tick(2000)
+    expect(got.map((g) => [g.upload, g.offset])).toEqual([
+      ['u1', 0],
+      ['u1', PIECE],
+      ['u2', 0],
+      ['u2', PIECE],
+      ['u2', 2 * PIECE],
+    ])
+  })
+
+  it('stops when the test host is disposed: no other piece reaches the function', async () => {
+    let answer = (_: unknown) => {}
+    const add = () =>
+      new Promise((done) => {
+        answer = done
+      })
+    const { h, got } = await having([{ name: 'a.bin', size: 2 * PIECE }], { add })
+    // It waits for the function's answer.
+    const pressed = h.press('send-0').catch(() => {})
+    await new Promise((done) => setTimeout(done, 20))
+    h.dispose()
+    answer({ have: 1 })
+    await pressed
+    await new Promise((done) => setTimeout(done, 20))
+    expect(got.map((g) => g.offset)).toEqual([0])
+  })
+
   it('counts the three anew once a piece got through', async () => {
     const { h } = await having([{ name: 'a.bin', size: 2 * PIECE }])
     h.files.pace = 1000
