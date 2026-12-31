@@ -100,31 +100,60 @@ function withSkip(settings: ChatSettings, on: boolean): ChatSettings {
   return { ...settings, claude_code: { ...claudeCode, skip_permissions: on } }
 }
 
-/** The latest switch change; an earlier one that ends after it is ignored. */
-let skipRequest = 0
+/** The settings with `limits.carry_on` set, the rest as they are. */
+function withCarryOn(settings: ChatSettings, on: boolean): ChatSettings {
+  return {
+    ...settings,
+    limits: { ...(settings.limits as object | undefined), carry_on: on },
+  }
+}
+
+/** One switch of the harness: where the settings hold it, what writes it. */
+interface SettingSwitch {
+  read: (settings: ChatSettings | null) => boolean | null | undefined
+  write: (settings: ChatSettings, on: boolean) => ChatSettings
+  patch: (on: boolean) => Parameters<typeof setChatSettings>[0]
+  /** The latest change; an earlier one that ends after it is ignored. */
+  latest: number
+}
+
+const SKIP_PERMISSIONS: SettingSwitch = {
+  read: (settings) => parseClaudeCodeSettings(settings)?.skipPermissions,
+  write: withSkip,
+  patch: skipPermissionsPatch,
+  latest: 0,
+}
+
+const CARRY_ON: SettingSwitch = {
+  read: parseCarryOnSetting,
+  write: withCarryOn,
+  patch: (on) => ({ limits: { carry_on: on } }),
+  latest: 0,
+}
 
 /**
- * Write the switch: shown at once, then the harness's merged answer. Only
- * the latest change writes its answer or rolls back. A rollback touches
- * `claude_code.skip_permissions` alone, so a change another device made to
- * another setting meanwhile stays, and the harness is read again to settle
- * what an overlapping earlier change may have left.
+ * Write a switch: shown at once, then the harness's merged answer. Only the
+ * latest change writes its answer or rolls back. A rollback touches the
+ * switch alone, so a change another device made to another setting meanwhile
+ * stays, and the harness is read again to settle what an overlapping earlier
+ * change may have left.
  */
-async function setSkipPermissions(on: boolean): Promise<void> {
-  const seq = ++skipRequest
-  const was = parseClaudeCodeSettings(state.settings)?.skipPermissions
-  if (state.settings) set(withSkip(state.settings, on))
+async function turn(which: SettingSwitch, on: boolean): Promise<void> {
+  which.latest += 1
+  const seq = which.latest
+  const was = which.read(state.settings)
+  if (state.settings) set(which.write(state.settings, on))
   try {
-    const answer = await setChatSettings(skipPermissionsPatch(on))
-    if (seq === skipRequest) set(answer)
+    const answer = await setChatSettings(which.patch(on))
+    if (seq === which.latest) set(answer)
   } catch (err) {
-    if (seq === skipRequest) {
-      if (state.settings && was !== undefined) {
-        set(withSkip(state.settings, was))
+    if (seq === which.latest) {
+      if (state.settings && typeof was === 'boolean') {
+        set(which.write(state.settings, was))
       }
       void getChatSettings().then(
         (settings) => {
-          if (seq === skipRequest) set(settings)
+          if (seq === which.latest) set(settings)
         },
         () => {
           // keep the rolled-back value
@@ -134,6 +163,9 @@ async function setSkipPermissions(on: boolean): Promise<void> {
     throw err
   }
 }
+
+const setSkipPermissions = (on: boolean) => turn(SKIP_PERMISSIONS, on)
+const setCarryOn = (on: boolean) => turn(CARRY_ON, on)
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
@@ -231,19 +263,7 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
       carryOn: parseCarryOnSetting(current.settings),
-      setCarryOn: async (on: boolean) => {
-        const before = current.settings
-        if (before) {
-          const limits = { ...(before.limits as object), carry_on: on }
-          set({ ...before, limits })
-        }
-        try {
-          set(await setChatSettings({ limits: { carry_on: on } }))
-        } catch (err) {
-          set(before)
-          throw err
-        }
-      },
+      setCarryOn,
     }),
     [available, current],
   )
@@ -260,6 +280,7 @@ export function seedChatSettingsForTests(settings: ChatSettings | null): void {
  */
 export function resetChatSettingsForTests(): void {
   stop()
-  skipRequest = 0
+  SKIP_PERMISSIONS.latest = 0
+  CARRY_ON.latest = 0
   set(null)
 }

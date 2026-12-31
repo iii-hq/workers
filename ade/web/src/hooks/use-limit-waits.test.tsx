@@ -9,6 +9,7 @@ import {
 import { getIiiClient } from '@/lib/iii-client'
 import type { LimitWait } from '@/lib/limit-waits'
 import {
+  readLimitWaitsAgain,
   resetLimitWaitsForTests,
   useLimitWait,
   useLimitWaits,
@@ -172,6 +173,28 @@ describe('useLimitWait', () => {
     const calls = call.mock.calls.length
     await act(async () => vi.advanceTimersByTimeAsync(600_000))
     expect(call.mock.calls).toHaveLength(calls)
+  })
+
+  it('has read again only when the harness has answered', async () => {
+    await open()
+    vi.useFakeTimers()
+    answer = () => Promise.reject(new Error('timeout'))
+    const done = vi.fn()
+    await act(async () => void readLimitWaitsAgain().then(done))
+    expect(done).not.toHaveBeenCalled()
+    answer = async () => ({ waits: [raw('a', 7)] })
+    await act(async () => vi.advanceTimersByTimeAsync(5_000))
+    expect([due('a'), done.mock.calls.length]).toEqual([7, 1])
+  })
+
+  it('keeps a record that says the same as it is', async () => {
+    await open()
+    const before = shown.get('a')
+    await act(async () => connection('connected'))
+    await act(async () => event({ session_id: 'a', wait: raw('a', 1) }))
+    expect(shown.get('a')).toBe(before)
+    await act(async () => event({ session_id: 'a', wait: raw('a', 2) }))
+    expect(due('a')).toBe(2)
   })
 
   it('asks nothing of an engine without it', async () => {

@@ -26,6 +26,8 @@ let off: (() => void)[] = []
 let told = new Set<string>()
 let lists = 0
 let again: ReturnType<typeof setTimeout> | undefined
+/** Who waits for the next list that could be read. */
+let readers: (() => void)[] = []
 const listeners = new Set<() => void>()
 
 /** When a chat carries on by itself. In the past, something holds it still. */
@@ -52,10 +54,25 @@ function thoseThatCarryOn(
   return same && next.size === before.size ? before : next
 }
 
-function set(next: ReadonlyMap<string, LimitWait>): void {
+const isSame = (a: LimitWait, b: LimitWait) =>
+  (Object.keys(b) as (keyof LimitWait)[]).every((key) => a[key] === b[key])
+
+/** A record that says the same stays the same object: a press on it goes on. */
+function set(all: ReadonlyMap<string, LimitWait>): void {
+  const next = new Map(all)
+  for (const [id, wait] of all) {
+    const was = waits.get(id)
+    if (was && isSame(was, wait)) next.set(id, was)
+  }
   waits = next
   carryingOn = thoseThatCarryOn(next, carryingOn)
   for (const listener of listeners) listener()
+}
+
+function letReadersGo(): void {
+  const waiting = readers
+  readers = []
+  for (const go of waiting) go()
 }
 
 const AGAIN_MS = 5_000
@@ -78,6 +95,7 @@ async function list(client: IiiClient, pause = AGAIN_MS): Promise<void> {
       else next.delete(id)
     }
     set(next)
+    letReadersGo()
   } catch {
     // Keep the last answer, and ask again: nothing else would before the next
     // connection.
@@ -87,9 +105,18 @@ async function list(client: IiiClient, pause = AGAIN_MS): Promise<void> {
   }
 }
 
-/** Ask the harness how the chats stand, where an event can't be relied on. */
+/**
+ * Ask the harness how the chats stand, where an event can't be relied on.
+ * Done only when it has said so: a list that fails is asked for again.
+ */
 export async function readLimitWaitsAgain(): Promise<void> {
-  if (active) await list(await getIiiClient())
+  if (!active) return
+  const client = await getIiiClient()
+  if (!active) return
+  await new Promise<void>((read) => {
+    readers.push(read)
+    void list(client)
+  })
 }
 
 function changed(payload: unknown): void {
@@ -141,6 +168,7 @@ function stop(): void {
   for (const dispose of off) dispose()
   off = []
   set(new Map())
+  letReadersGo()
 }
 
 function subscribe(listener: () => void): () => void {

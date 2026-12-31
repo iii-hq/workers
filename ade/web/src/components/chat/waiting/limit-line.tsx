@@ -21,6 +21,20 @@ export function limitLine(
 
 function LimitActions({ limit }: { limit: LimitWaitEntry }) {
   const buttonsRef = useRef<HTMLSpanElement>(null)
+  /** The button with the focus. React tells of no blur when it removes one. */
+  const focusedRef = useRef<HTMLElement | null>(null)
+  // Fewer buttons than before, and the one with the focus is gone: when the
+  // limit is back, two become one.
+  useLayoutEffect(() => {
+    if (!focusedRef.current || focusedRef.current.isConnected) return
+    focusedRef.current = null
+    if (document.activeElement !== document.body) return
+    const buttons = buttonsRef.current
+    const next =
+      buttons?.querySelector<HTMLElement>('button:last-of-type') ??
+      buttons?.closest<HTMLElement>('[tabindex="-1"]')
+    next?.focus({ preventScroll: true })
+  })
   // "Try now" takes the whole line away. Whoever pressed it with the keyboard
   // goes on in the chat, not at the top of the page.
   useLayoutEffect(() => {
@@ -45,6 +59,12 @@ function LimitActions({ limit }: { limit: LimitWaitEntry }) {
           // biome-ignore lint/suspicious/noArrayIndexKey: as above
           key={place}
           disabled={limit.busy}
+          onFocus={(event) => {
+            focusedRef.current = event.currentTarget
+          }}
+          onBlur={() => {
+            focusedRef.current = null
+          }}
           onClick={() => void limit.press(action)}
         >
           {label}

@@ -73,6 +73,19 @@ it('says when the chat carries on, with what the person can do', async () => {
   expect(spoken('alert')).toBe('The harness did not answer.')
 })
 
+it('keeps the keyboard on what is left when the limit is back', async () => {
+  await show()
+  button('Try now')?.focus()
+  await show({ actions: [{ action: 'try-now', label: 'Carry on' }] })
+  expect(document.activeElement).toBe(button('Carry on'))
+  // Whoever is somewhere else stays there.
+  await show()
+  button('Try now')?.focus()
+  button('Try now')?.blur()
+  await show({ actions: [{ action: 'try-now', label: 'Carry on' }] })
+  expect(document.activeElement).toBe(document.body)
+})
+
 it('leaves the keyboard in the chat when the line goes', async () => {
   const chat = (line: boolean) =>
     act(async () =>

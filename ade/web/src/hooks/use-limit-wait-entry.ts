@@ -42,38 +42,45 @@ export function useLimitWaitEntry(
   wait: LimitWait | null,
 ): LimitWaitEntry | null {
   const now = useWordsNow(wait)
-  /** The record a button was pressed on; a new one turns the buttons on. */
-  const [pressed, setPressed] = useState<LimitWait | null>(null)
-  const [failed, setFailed] = useState<{ on: LimitWait; text: string }>()
+  /** The last press: the record it was made on (a new one turns the buttons
+   *  on), and why it did nothing. */
+  const [last, setLast] = useState<{ on: LimitWait; failed?: string } | null>(
+    null,
+  )
   const words = wait && limitWaitWords(wait, { now })
   if (!words) return null
 
+  const busy = last?.on === wait && last.failed === undefined
   const press = async (action: LimitWaitAction) => {
-    if (pressed === wait) return
-    setPressed(wait)
-    setFailed(undefined)
+    if (busy) return
+    setLast({ on: wait })
+    // Only its own: the record may have changed since, and been pressed again.
+    const end = (failed?: string) =>
+      setLast((current) => {
+        if (current?.on !== wait) return current
+        return failed === undefined ? null : { on: wait, failed }
+      })
     try {
       if (action === 'dont-wait') await dontWait(wait)
       else if (action === 'carry-on') await carryOn(wait)
       else await retryTurn(wait.sessionId)
     } catch (err) {
       if (!OVERTAKEN.has(errorCode(err))) {
-        setPressed(null)
-        setFailed({ on: wait, text: errText(err) })
+        end(errText(err))
         return
       }
     }
     // Read, not only heard: a refusal changes no record, and an event can get
     // lost. The buttons would stay off for good.
     await readLimitWaitsAgain()
-    setPressed(null)
+    end()
   }
 
   return {
     ...words,
     untilMs: words.waits ? wait.dueAtMs : null,
     press,
-    busy: pressed === wait,
-    error: failed?.on === wait ? failed.text : null,
+    busy,
+    error: (last?.on === wait && last.failed) || null,
   }
 }
