@@ -260,6 +260,24 @@ describe("the worker's errors", () => {
     })
   })
 
+  it("reads the worker's error inside the engine's, as the browser gets it", () => {
+    const body = {
+      code: 'blocked',
+      message: 'Personal is in use',
+      blocked_by: ['3'],
+    }
+    expect(
+      parseAccountsError({
+        code: 'invocation_failed',
+        message: `handler error: ${JSON.stringify(body)}`,
+      }),
+    ).toEqual({
+      code: 'blocked',
+      message: 'Personal is in use',
+      blockedBy: ['3'],
+    })
+  })
+
   it('falls back to the text', () => {
     expect(parseAccountsError(new Error('timeout'))).toEqual({
       code: null,

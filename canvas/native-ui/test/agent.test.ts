@@ -300,6 +300,42 @@ describe('the browser that makes the pictures', () => {
     await canvas({ ...missing, browser: { state: 'installing', progress: 0.1 } })
     expect(notice('detail')).toBe('10% so far. It goes on when you leave.')
   })
+  it('isn’t offered before it is known whether it is on its way', async () => {
+    const hold = new Held(['canvas::pictures'])
+    const w = only(checkout('calm'), { ...missing, browser: { state: 'installing', progress: 0.1 } })
+    host = await app(w, { env: PHONE, hold })
+    await host.mount('canvas', { id: 'checkout' } as never)
+    await host.tick(300)
+    // With the button in it.
+    expect([called(host, 'canvas::pictures').length, has('no-pictures')]).toEqual([1, false])
+    await hold.let(host, 'canvas::pictures')
+    expect(notice('detail')).toBe('10% so far. It goes on when you leave.')
+  })
+  it('isn’t offered by a question that failed after another one was answered', async () => {
+    const hold = new Held(['canvas::pictures'])
+    const w = only(checkout('calm'), { ...missing, browser: { state: 'installing', progress: 0.1 } })
+    host = await app(w, { env: PHONE, hold })
+    await host.mount('canvas', { id: 'checkout' } as never)
+    await host.tick(300)
+    await host.mount('canvas', { id: 'checkout' } as never)
+    await host.tick(300)
+    expect(called(host, 'canvas::pictures')).toHaveLength(2)
+    await hold.letLast(host, 'canvas::pictures')
+    await hold.fail(host, 'canvas::pictures')
+    // On both of the pages that asked.
+    const says = host.findAll('no-pictures').map((n) => n.props?.headline)
+    expect(says).toEqual(Array(2).fill('Getting the browser that draws the pictures'))
+    expect(has('install')).toBe(false)
+    // And it is followed on.
+    await host.tick(2100)
+    expect(called(host, 'canvas::pictures').length).toBeGreaterThan(2)
+  })
+  it('is offered when nobody can say how it is', async () => {
+    await canvas({ ...missing, broken: { 'canvas::pictures': { code: 'timeout', message: 'x' } } })
+    expect(has('no-pictures')).toBe(true)
+    expect(notice('headline')).toBe('The screens have no pictures yet')
+    expect(text('install')).toBe('Install it')
+  })
   it('says why it didn’t come, and tries again', async () => {
     const w = await canvas(missing)
     await host.press('install')

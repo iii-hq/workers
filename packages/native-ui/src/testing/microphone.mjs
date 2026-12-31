@@ -6,6 +6,7 @@
  */
 
 import { Buffer } from 'node:buffer'
+import { fill } from './person-files.mjs'
 import { catalog } from './protocol.mjs'
 
 /** 16-bit mono PCM at 16,000 Hz. */
@@ -19,14 +20,6 @@ const KEPT_MS = 10_000
 const LEFT_MS = 1_000
 
 const whole = (v, fallback, min, max) => (Number.isInteger(v) ? Math.min(max, Math.max(min, v)) : fallback)
-
-/** The args of a call: a string equal to a placeholder becomes its value, at any depth (as RemoteScreen's wire). */
-function fill(template, values) {
-  if (typeof template === 'string') return Object.hasOwn(values, template) ? values[template] : template
-  if (Array.isArray(template)) return template.map((v) => fill(v, values))
-  if (template === null || typeof template !== 'object') return template
-  return Object.fromEntries(Object.entries(template).map(([k, v]) => [k, fill(v, values)]))
-}
 
 /** `ms` of a steady tone: sound that is not silence, the same every time. */
 export function tone(ms) {

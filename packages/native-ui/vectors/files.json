@@ -1,0 +1,2229 @@
+{
+  "names": [
+    {
+      "name": "as it is",
+      "given": "report.pdf",
+      "mime": "application/pdf",
+      "told": "report.pdf"
+    },
+    {
+      "name": "spaces and signs",
+      "given": "My report (final) 2,5 & more.pdf",
+      "mime": "application/pdf",
+      "told": "My report (final) 2,5 & more.pdf"
+    },
+    {
+      "name": "accents",
+      "given": "Relatório de março.pdf",
+      "mime": "application/pdf",
+      "told": "Relatório de março.pdf"
+    },
+    {
+      "name": "another script",
+      "given": "東京の写真.jpg",
+      "mime": "image/jpeg",
+      "told": "東京の写真.jpg"
+    },
+    {
+      "name": "no ending",
+      "given": "Makefile",
+      "mime": "application/octet-stream",
+      "told": "Makefile"
+    },
+    {
+      "name": "an ending that is not its type",
+      "given": "photo.txt",
+      "mime": "image/png",
+      "told": "photo.txt"
+    },
+    {
+      "name": "a path",
+      "given": "/storage/emulated/0/DCIM/IMG_0042.jpg",
+      "mime": "image/jpeg",
+      "told": "IMG_0042.jpg"
+    },
+    {
+      "name": "a path of Windows",
+      "given": "C:\\Users\\mira\\notes.txt",
+      "mime": "text/plain",
+      "told": "notes.txt"
+    },
+    {
+      "name": "both signs of a path",
+      "given": "a/b\\c.txt",
+      "mime": "text/plain",
+      "told": "c.txt"
+    },
+    {
+      "name": "up and out",
+      "given": "../../etc/passwd",
+      "mime": "application/octet-stream",
+      "told": "passwd"
+    },
+    {
+      "name": "an address of the device",
+      "given": "content://media/external/images/1000042",
+      "mime": "image/jpeg",
+      "told": "1000042"
+    },
+    {
+      "name": "a dot first",
+      "given": ".gitignore",
+      "mime": "text/plain",
+      "told": ".gitignore"
+    },
+    {
+      "name": "three dots",
+      "given": "...",
+      "mime": "text/plain",
+      "told": "..."
+    },
+    {
+      "name": "a space at each end",
+      "given": " notes.txt ",
+      "mime": "text/plain",
+      "told": " notes.txt "
+    },
+    {
+      "name": "a line break and a zero",
+      "given": "in\u0000voice\n.pdf",
+      "mime": "application/pdf",
+      "told": "invoice.pdf"
+    },
+    {
+      "name": "the colours of a terminal",
+      "given": "\u001b[31mred\u007f.txt",
+      "mime": "text/plain",
+      "told": "[31mred.txt"
+    },
+    {
+      "name": "a control character past ASCII",
+      "given": "a\u0085b\u009f.txt",
+      "mime": "text/plain",
+      "told": "ab.txt"
+    },
+    {
+      "name": "a control character in a path",
+      "given": "..\u0000/\u0001notes.txt",
+      "mime": "text/plain",
+      "told": "notes.txt"
+    },
+    {
+      "name": "what joins an emoji stays",
+      "given": "us 👨\u200d👩\u200d👧.png",
+      "mime": "image/png",
+      "told": "us 👨\u200d👩\u200d👧.png"
+    },
+    {
+      "name": "what nobody sees and is no control character stays",
+      "given": "a\u202egnp.exe",
+      "mime": "text/plain",
+      "told": "a\u202egnp.exe"
+    },
+    {
+      "name": "no name, a JPEG",
+      "given": null,
+      "mime": "image/jpeg",
+      "at": "2026-12-30T14:05:09",
+      "ending": "jpg",
+      "told": "Photo 2026-12-30 at 14.05.09.jpg"
+    },
+    {
+      "name": "no name, a JPEG that the system ends in jpeg",
+      "given": null,
+      "mime": "image/jpeg",
+      "at": "2026-12-30T14:05:09",
+      "ending": "jpeg",
+      "told": "Photo 2026-12-30 at 14.05.09.jpg"
+    },
+    {
+      "name": "no name, a PNG",
+      "given": null,
+      "mime": "image/png",
+      "at": "2026-12-30T14:05:09",
+      "ending": "png",
+      "told": "Photo 2026-12-30 at 14.05.09.png"
+    },
+    {
+      "name": "no name, a video",
+      "given": null,
+      "mime": "video/mp4",
+      "at": "2026-12-30T14:05:09",
+      "ending": "mp4",
+      "told": "Video 2026-12-30 at 14.05.09.mp4"
+    },
+    {
+      "name": "no name, a video of an iPhone",
+      "given": null,
+      "mime": "video/quicktime",
+      "at": "2026-12-30T14:05:09",
+      "ending": "qt",
+      "told": "Video 2026-12-30 at 14.05.09.mov"
+    },
+    {
+      "name": "no name, neither",
+      "given": null,
+      "mime": "application/pdf",
+      "at": "2026-12-30T14:05:09",
+      "ending": "pdf",
+      "told": "File 2026-12-30 at 14.05.09.pdf"
+    },
+    {
+      "name": "no name, a type without an ending",
+      "given": null,
+      "mime": "image/x-odd",
+      "at": "2026-12-30T14:05:09",
+      "ending": null,
+      "told": "Photo 2026-12-30 at 14.05.09"
+    },
+    {
+      "name": "no name and no type",
+      "given": null,
+      "mime": "application/octet-stream",
+      "at": "2026-12-30T14:05:09",
+      "ending": "bin",
+      "told": "File 2026-12-30 at 14.05.09"
+    },
+    {
+      "name": "no name, early in the day",
+      "given": null,
+      "mime": "image/jpeg",
+      "at": "2026-01-02T03:04:05",
+      "ending": "jpg",
+      "told": "Photo 2026-01-02 at 03.04.05.jpg"
+    },
+    {
+      "name": "an empty name",
+      "given": "",
+      "mime": "image/jpeg",
+      "at": "2026-12-30T14:05:09",
+      "ending": "jpg",
+      "told": "Photo 2026-12-30 at 14.05.09.jpg"
+    },
+    {
+      "name": "nothing after the path",
+      "given": "photos/",
+      "mime": "image/jpeg",
+      "at": "2026-12-30T14:05:09",
+      "ending": "jpg",
+      "told": "Photo 2026-12-30 at 14.05.09.jpg"
+    },
+    {
+      "name": "only a control character after the path",
+      "given": "photos/\u0007",
+      "mime": "image/jpeg",
+      "at": "2026-12-30T14:05:09",
+      "ending": "jpg",
+      "told": "Photo 2026-12-30 at 14.05.09.jpg"
+    },
+    {
+      "name": "only spaces",
+      "given": "   ",
+      "mime": "video/mp4",
+      "at": "2026-12-30T14:05:09",
+      "ending": "mp4",
+      "told": "Video 2026-12-30 at 14.05.09.mp4"
+    },
+    {
+      "name": "only spaces, of other kinds",
+      "given": "\u00a0\u3000",
+      "mime": "image/png",
+      "at": "2026-12-30T14:05:09",
+      "ending": "png",
+      "told": "Photo 2026-12-30 at 14.05.09.png"
+    },
+    {
+      "name": "one dot",
+      "given": ".",
+      "mime": "text/plain",
+      "at": "2026-12-30T14:05:09",
+      "ending": "txt",
+      "told": "File 2026-12-30 at 14.05.09.txt"
+    },
+    {
+      "name": "two dots",
+      "given": "a/..",
+      "mime": "application/pdf",
+      "at": "2026-12-30T14:05:09",
+      "ending": "pdf",
+      "told": "File 2026-12-30 at 14.05.09.pdf"
+    },
+    {
+      "name": "no name, after another",
+      "given": null,
+      "mime": "image/jpeg",
+      "at": "2026-12-30T14:05:09",
+      "ending": "jpg",
+      "before": ["Photo 2026-12-30 at 14.05.09.jpg"],
+      "told": "Photo 2026-12-30 at 14.05.09 (2).jpg"
+    },
+    {
+      "name": "no name, after two others",
+      "given": null,
+      "mime": "image/jpeg",
+      "at": "2026-12-30T14:05:09",
+      "ending": "jpg",
+      "before": ["Photo 2026-12-30 at 14.05.09.jpg", "Photo 2026-12-30 at 14.05.09 (2).jpg"],
+      "told": "Photo 2026-12-30 at 14.05.09 (3).jpg"
+    },
+    {
+      "name": "no name, after one of another type",
+      "given": null,
+      "mime": "image/jpeg",
+      "at": "2026-12-30T14:05:09",
+      "ending": "jpg",
+      "before": ["Photo 2026-12-30 at 14.05.09.png"],
+      "told": "Photo 2026-12-30 at 14.05.09.jpg"
+    },
+    {
+      "name": "no name and no ending, after another",
+      "given": null,
+      "mime": "application/octet-stream",
+      "at": "2026-12-30T14:05:09",
+      "ending": null,
+      "before": ["File 2026-12-30 at 14.05.09"],
+      "told": "File 2026-12-30 at 14.05.09 (2)"
+    },
+    {
+      "name": "a name that another has stays",
+      "given": "a.jpg",
+      "mime": "image/jpeg",
+      "before": ["a.jpg"],
+      "told": "a.jpg"
+    },
+    {
+      "name": "255 characters",
+      "given": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpeg",
+      "mime": "image/jpeg",
+      "told": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpeg"
+    },
+    {
+      "name": "256 characters",
+      "given": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpeg",
+      "mime": "image/jpeg",
+      "told": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpeg"
+    },
+    {
+      "name": "long, the ending kept",
+      "given": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf",
+      "mime": "application/pdf",
+      "told": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf"
+    },
+    {
+      "name": "long after a long path",
+      "given": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf",
+      "mime": "application/pdf",
+      "told": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf"
+    },
+    {
+      "name": "long, of two endings the last",
+      "given": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tar.gz",
+      "mime": "application/gzip",
+      "told": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.gz"
+    },
+    {
+      "name": "long, with no ending",
+      "given": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "text/plain",
+      "told": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "long, 15 characters after the dot",
+      "given": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.eeeeeeeeeeeeeee",
+      "mime": "text/plain",
+      "told": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.eeeeeeeeeeeeeee"
+    },
+    {
+      "name": "long, 16 after it are no ending",
+      "given": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.eeeeeeeeeeeeeeee",
+      "mime": "text/plain",
+      "told": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.eeee"
+    },
+    {
+      "name": "long, a space after the dot is no ending",
+      "given": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. b",
+      "mime": "text/plain",
+      "told": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. b"
+    },
+    {
+      "name": "longer, a space after the dot is no ending",
+      "given": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. bc",
+      "mime": "text/plain",
+      "told": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. "
+    },
+    {
+      "name": "long, a dot last",
+      "given": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.",
+      "mime": "text/plain",
+      "told": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "long, the only dot first",
+      "given": ".aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "text/plain",
+      "told": ".aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "long, of characters of two halves",
+      "given": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.png",
+      "mime": "image/png",
+      "told": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.png"
+    },
+    {
+      "name": "255 characters of two halves",
+      "given": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.png",
+      "mime": "image/png",
+      "told": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.png"
+    }
+  ],
+  "types": [
+    {
+      "name": "its word",
+      "said": "image/png",
+      "ending": "image/png",
+      "mime": "image/png"
+    },
+    {
+      "name": "its word before the ending",
+      "said": "text/plain",
+      "ending": "application/pdf",
+      "mime": "text/plain"
+    },
+    {
+      "name": "capital letters",
+      "said": "Image/JPEG",
+      "ending": null,
+      "mime": "image/jpeg"
+    },
+    {
+      "name": "parameters",
+      "said": "text/plain; charset=utf-8",
+      "ending": "text/plain",
+      "mime": "text/plain"
+    },
+    {
+      "name": "parameters and no space",
+      "said": "video/webm;codecs=\"vp9\"",
+      "ending": null,
+      "mime": "video/webm"
+    },
+    {
+      "name": "no word: by the ending",
+      "said": null,
+      "ending": "application/pdf",
+      "mime": "application/pdf"
+    },
+    {
+      "name": "an empty word",
+      "said": "",
+      "ending": "image/gif",
+      "mime": "image/gif"
+    },
+    {
+      "name": "no type at all",
+      "said": "jpeg",
+      "ending": "image/jpeg",
+      "mime": "image/jpeg"
+    },
+    {
+      "name": "a word that says nothing: by the ending",
+      "said": "application/octet-stream",
+      "ending": "application/zip",
+      "mime": "application/zip"
+    },
+    {
+      "name": "nobody knows",
+      "said": null,
+      "ending": null,
+      "mime": "application/octet-stream"
+    },
+    {
+      "name": "nobody knows, and says so",
+      "said": "application/octet-stream",
+      "ending": null,
+      "mime": "application/octet-stream"
+    }
+  ],
+  "accepts": [
+    {
+      "name": "missing",
+      "accept": null,
+      "valid": true,
+      "files": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "fits": true
+        },
+        {
+          "name": "a",
+          "mime": "application/octet-stream",
+          "fits": true
+        }
+      ]
+    },
+    {
+      "name": "empty",
+      "accept": [],
+      "valid": true,
+      "files": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "fits": true
+        },
+        {
+          "name": "a",
+          "mime": "application/octet-stream",
+          "fits": true
+        }
+      ]
+    },
+    {
+      "name": "a type",
+      "accept": ["application/pdf"],
+      "valid": true,
+      "files": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "fits": true
+        },
+        {
+          "name": "a",
+          "mime": "application/pdf",
+          "fits": true
+        },
+        {
+          "name": "a.pdf",
+          "mime": "application/octet-stream",
+          "fits": false
+        },
+        {
+          "name": "a.pdf",
+          "mime": "application/pdfx",
+          "fits": false
+        }
+      ]
+    },
+    {
+      "name": "a kind",
+      "accept": ["image/*"],
+      "valid": true,
+      "files": [
+        {
+          "name": "a.png",
+          "mime": "image/png",
+          "fits": true
+        },
+        {
+          "name": "a",
+          "mime": "image/svg+xml",
+          "fits": true
+        },
+        {
+          "name": "a.png",
+          "mime": "application/octet-stream",
+          "fits": false
+        },
+        {
+          "name": "a",
+          "mime": "imagery/png",
+          "fits": false
+        },
+        {
+          "name": "a",
+          "mime": "x-image/png",
+          "fits": false
+        },
+        {
+          "name": "a.mp4",
+          "mime": "video/mp4",
+          "fits": false
+        }
+      ]
+    },
+    {
+      "name": "an ending",
+      "accept": [".pdf"],
+      "valid": true,
+      "files": [
+        {
+          "name": "a.pdf",
+          "mime": "application/octet-stream",
+          "fits": true
+        },
+        {
+          "name": "a.PDF",
+          "mime": "application/pdf",
+          "fits": true
+        },
+        {
+          "name": "a.b.pdf",
+          "mime": "text/plain",
+          "fits": true
+        },
+        {
+          "name": ".pdf",
+          "mime": "text/plain",
+          "fits": true
+        },
+        {
+          "name": "apdf",
+          "mime": "application/pdf",
+          "fits": false
+        },
+        {
+          "name": "a.pdf.exe",
+          "mime": "application/pdf",
+          "fits": false
+        },
+        {
+          "name": "a.pdf ",
+          "mime": "application/pdf",
+          "fits": false
+        }
+      ]
+    },
+    {
+      "name": "an ending of two parts",
+      "accept": [".tar.gz"],
+      "valid": true,
+      "files": [
+        {
+          "name": "a.tar.gz",
+          "mime": "application/gzip",
+          "fits": true
+        },
+        {
+          "name": "a.gz",
+          "mime": "application/gzip",
+          "fits": false
+        },
+        {
+          "name": "atar.gz",
+          "mime": "application/gzip",
+          "fits": false
+        }
+      ]
+    },
+    {
+      "name": "one of them is enough",
+      "accept": ["image/*", ".pdf", "text/csv"],
+      "valid": true,
+      "files": [
+        {
+          "name": "a.heif",
+          "mime": "image/heif",
+          "fits": true
+        },
+        {
+          "name": "a.pdf",
+          "mime": "application/octet-stream",
+          "fits": true
+        },
+        {
+          "name": "a.txt",
+          "mime": "text/csv",
+          "fits": true
+        },
+        {
+          "name": "a.csv",
+          "mime": "text/plain",
+          "fits": false
+        }
+      ]
+    },
+    {
+      "name": "capital letters, whatever the language of the device",
+      "accept": ["IMAGE/*", ".TIF", "Application/PDF"],
+      "valid": true,
+      "files": [
+        {
+          "name": "a",
+          "mime": "image/gif",
+          "fits": true
+        },
+        {
+          "name": "a.tif",
+          "mime": "application/octet-stream",
+          "fits": true
+        },
+        {
+          "name": "SCAN.TIF",
+          "mime": "application/octet-stream",
+          "fits": true
+        },
+        {
+          "name": "a",
+          "mime": "application/pdf",
+          "fits": true
+        }
+      ]
+    },
+    {
+      "name": "signs that a type has",
+      "accept": ["application/vnd.ms-excel", "image/svg+xml", ".7z", ".c++"],
+      "valid": true,
+      "files": [
+        {
+          "name": "a",
+          "mime": "application/vnd.ms-excel",
+          "fits": true
+        },
+        {
+          "name": "a",
+          "mime": "image/svg+xml",
+          "fits": true
+        },
+        {
+          "name": "a.7z",
+          "mime": "application/octet-stream",
+          "fits": true
+        },
+        {
+          "name": "a.c++",
+          "mime": "text/plain",
+          "fits": true
+        },
+        {
+          "name": "a.xls",
+          "mime": "application/vndxms-excel",
+          "fits": false
+        }
+      ]
+    },
+    {
+      "name": "an entry of 100 characters",
+      "accept": [
+        ".jpeg",
+        ".aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ".webp"
+      ],
+      "valid": true,
+      "files": [
+        {
+          "name": "b.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "mime": "text/plain",
+          "fits": true
+        },
+        {
+          "name": "b.a",
+          "mime": "text/plain",
+          "fits": false
+        }
+      ]
+    },
+    {
+      "name": "50 entries",
+      "accept": [
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf"
+      ],
+      "valid": true,
+      "files": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "fits": true
+        }
+      ]
+    },
+    {
+      "name": "an entry of 101 characters",
+      "accept": [
+        ".jpeg",
+        ".aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ".webp"
+      ],
+      "valid": false
+    },
+    {
+      "name": "51 entries",
+      "accept": [
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf",
+        ".pdf"
+      ],
+      "valid": false
+    },
+    {
+      "name": "not a list",
+      "accept": "image/*",
+      "valid": false
+    },
+    {
+      "name": "a number",
+      "accept": [".pdf", 5],
+      "valid": false
+    },
+    {
+      "name": "null in it",
+      "accept": [null],
+      "valid": false
+    },
+    {
+      "name": "any file is no entry",
+      "accept": ["*/*"],
+      "valid": false
+    },
+    {
+      "name": "a star alone",
+      "accept": ["*"],
+      "valid": false
+    },
+    {
+      "name": "an empty entry",
+      "accept": [""],
+      "valid": false
+    },
+    {
+      "name": "one bad entry among good ones",
+      "accept": ["image/*", "pdf", ".png"],
+      "valid": false
+    },
+    {
+      "name": "half a type",
+      "accept": ["image/"],
+      "valid": false
+    },
+    {
+      "name": "the other half",
+      "accept": ["/png"],
+      "valid": false
+    },
+    {
+      "name": "three parts",
+      "accept": ["a/b/c"],
+      "valid": false
+    },
+    {
+      "name": "a star in a name",
+      "accept": ["image/p*"],
+      "valid": false
+    },
+    {
+      "name": "a star before the ending",
+      "accept": ["*.pdf"],
+      "valid": false
+    },
+    {
+      "name": "a dot alone",
+      "accept": ["."],
+      "valid": false
+    },
+    {
+      "name": "parameters",
+      "accept": ["text/plain; charset=utf-8"],
+      "valid": false
+    },
+    {
+      "name": "two in one",
+      "accept": [".png,.jpg"],
+      "valid": false
+    },
+    {
+      "name": "a space before",
+      "accept": [" .pdf"],
+      "valid": false
+    },
+    {
+      "name": "a space after",
+      "accept": ["image/* "],
+      "valid": false
+    },
+    {
+      "name": "a line break after",
+      "accept": [".pdf\n"],
+      "valid": false
+    },
+    {
+      "name": "a letter outside ASCII",
+      "accept": [".café"],
+      "valid": false
+    }
+  ],
+  "ways": [
+    {
+      "name": "any file",
+      "accept": null,
+      "ways": ["photos", "camera", "files"],
+      "takes": "photo"
+    },
+    {
+      "name": "pictures",
+      "accept": ["image/*"],
+      "ways": ["photos", "camera", "files"],
+      "takes": "photo"
+    },
+    {
+      "name": "videos",
+      "accept": ["video/*"],
+      "ways": ["photos", "camera", "files"],
+      "takes": "video"
+    },
+    {
+      "name": "pictures and videos",
+      "accept": ["video/*", "image/*"],
+      "ways": ["photos", "camera", "files"],
+      "takes": "photo"
+    },
+    {
+      "name": "JPEG",
+      "accept": ["image/jpeg"],
+      "ways": ["photos", "camera", "files"],
+      "takes": "photo"
+    },
+    {
+      "name": "JPEG by its ending",
+      "accept": [".jpg"],
+      "ways": ["photos", "camera", "files"],
+      "takes": "photo"
+    },
+    {
+      "name": "PNG: no camera makes one",
+      "accept": ["image/png"],
+      "ways": ["photos", "files"]
+    },
+    {
+      "name": "PNG and videos",
+      "accept": ["image/png", "video/*"],
+      "ways": ["photos", "camera", "files"],
+      "takes": "video"
+    },
+    {
+      "name": "pictures and a document",
+      "accept": ["IMAGE/*", ".pdf"],
+      "ways": ["photos", "camera", "files"],
+      "takes": "photo"
+    },
+    {
+      "name": "a document",
+      "accept": ["application/pdf"],
+      "ways": ["files"]
+    },
+    {
+      "name": "a document by its ending",
+      "accept": [".pdf"],
+      "ways": ["files"]
+    },
+    {
+      "name": "sound",
+      "accept": ["audio/*"],
+      "ways": ["files"]
+    }
+  ],
+  "picks": [
+    {
+      "name": "nothing chosen",
+      "chosen": [],
+      "files": [],
+      "refused": []
+    },
+    {
+      "name": "one",
+      "chosen": [
+        {
+          "name": "a.png",
+          "mime": "image/png",
+          "size": 1000
+        }
+      ],
+      "files": [0],
+      "refused": []
+    },
+    {
+      "name": "one unless more are asked for",
+      "chosen": [
+        {
+          "name": "a.png",
+          "mime": "image/png",
+          "size": 1000
+        },
+        {
+          "name": "b.png",
+          "mime": "image/png",
+          "size": 1000
+        }
+      ],
+      "files": [0],
+      "refused": [
+        {
+          "name": "b.png",
+          "why": "too_many"
+        }
+      ]
+    },
+    {
+      "name": "in the order chosen",
+      "max": 3,
+      "chosen": [
+        {
+          "name": "c.png",
+          "mime": "image/png",
+          "size": 1000
+        },
+        {
+          "name": "a.png",
+          "mime": "image/png",
+          "size": 1000
+        },
+        {
+          "name": "b.png",
+          "mime": "image/png",
+          "size": 1000
+        }
+      ],
+      "files": [0, 1, 2],
+      "refused": []
+    },
+    {
+      "name": "max counts what was chosen, not what is taken",
+      "max": 2,
+      "accept": ["image/*"],
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "b.png",
+          "mime": "image/png",
+          "size": 1000
+        },
+        {
+          "name": "c.png",
+          "mime": "image/png",
+          "size": 1000
+        }
+      ],
+      "files": [1],
+      "refused": [
+        {
+          "name": "a.pdf",
+          "why": "type"
+        },
+        {
+          "name": "c.png",
+          "why": "too_many"
+        }
+      ]
+    },
+    {
+      "name": "past max nothing else is looked at",
+      "max": 1,
+      "accept": ["image/*"],
+      "maxBytes": 10,
+      "chosen": [
+        {
+          "name": "a.png",
+          "mime": "image/png",
+          "size": 10
+        },
+        {
+          "name": "b.pdf",
+          "mime": "application/pdf",
+          "size": 11,
+          "opens": false
+        }
+      ],
+      "files": [0],
+      "refused": [
+        {
+          "name": "b.pdf",
+          "why": "too_many"
+        }
+      ]
+    },
+    {
+      "name": "the type before the size",
+      "accept": ["image/*"],
+      "maxBytes": 10,
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 11,
+          "opens": false
+        }
+      ],
+      "files": [],
+      "refused": [
+        {
+          "name": "a.pdf",
+          "why": "type"
+        }
+      ]
+    },
+    {
+      "name": "the size before opening it",
+      "maxBytes": 10,
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 11,
+          "opens": false
+        }
+      ],
+      "files": [],
+      "refused": [
+        {
+          "name": "a.pdf",
+          "why": "too_big"
+        }
+      ]
+    },
+    {
+      "name": "as large as it may be",
+      "maxBytes": 10,
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 10
+        }
+      ],
+      "files": [0],
+      "refused": []
+    },
+    {
+      "name": "one that can not be opened",
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 10,
+          "opens": false
+        }
+      ],
+      "files": [],
+      "refused": [
+        {
+          "name": "a.pdf",
+          "why": "unreadable"
+        }
+      ]
+    },
+    {
+      "name": "a folder",
+      "accept": null,
+      "chosen": [
+        {
+          "name": "Photos",
+          "mime": "application/octet-stream",
+          "size": 0,
+          "opens": false
+        }
+      ],
+      "files": [],
+      "refused": [
+        {
+          "name": "Photos",
+          "why": "unreadable"
+        }
+      ]
+    },
+    {
+      "name": "a folder where pictures are asked for",
+      "accept": ["image/*"],
+      "chosen": [
+        {
+          "name": "Photos",
+          "mime": "application/octet-stream",
+          "size": 0,
+          "opens": false
+        }
+      ],
+      "files": [],
+      "refused": [
+        {
+          "name": "Photos",
+          "why": "type"
+        }
+      ]
+    },
+    {
+      "name": "an empty file",
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 0
+        }
+      ],
+      "files": [0],
+      "refused": []
+    },
+    {
+      "name": "one of each",
+      "max": 5,
+      "accept": ["image/*", ".pdf"],
+      "maxBytes": 5000,
+      "chosen": [
+        {
+          "name": "a.png",
+          "mime": "image/png",
+          "size": 1000
+        },
+        {
+          "name": "b.txt",
+          "mime": "text/plain",
+          "size": 1
+        },
+        {
+          "name": "c.pdf",
+          "mime": "application/pdf",
+          "size": 5001
+        },
+        {
+          "name": "d.png",
+          "mime": "image/png",
+          "size": 5000,
+          "opens": false
+        },
+        {
+          "name": "e.pdf",
+          "mime": "application/pdf",
+          "size": 5000
+        },
+        {
+          "name": "f.png",
+          "mime": "image/png",
+          "size": 1000
+        }
+      ],
+      "files": [0, 4],
+      "refused": [
+        {
+          "name": "b.txt",
+          "why": "type"
+        },
+        {
+          "name": "c.pdf",
+          "why": "too_big"
+        },
+        {
+          "name": "d.png",
+          "why": "unreadable"
+        },
+        {
+          "name": "f.png",
+          "why": "too_many"
+        }
+      ]
+    },
+    {
+      "name": "100 MiB when no size is asked for",
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 104857600
+        }
+      ],
+      "files": [0],
+      "refused": []
+    },
+    {
+      "name": "a byte more",
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 104857601
+        }
+      ],
+      "files": [],
+      "refused": [
+        {
+          "name": "a.pdf",
+          "why": "too_big"
+        }
+      ]
+    },
+    {
+      "name": "never more than 100 MiB",
+      "maxBytes": 209715200,
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 104857601
+        }
+      ],
+      "files": [],
+      "refused": [
+        {
+          "name": "a.pdf",
+          "why": "too_big"
+        }
+      ]
+    },
+    {
+      "name": "never more than 20",
+      "max": 50,
+      "chosen": [
+        {
+          "name": "1.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "2.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "3.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "4.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "5.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "6.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "7.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "8.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "9.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "10.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "11.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "12.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "13.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "14.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "15.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "16.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "17.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "18.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "19.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "20.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "21.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        }
+      ],
+      "files": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+      "refused": [
+        {
+          "name": "21.pdf",
+          "why": "too_many"
+        }
+      ]
+    },
+    {
+      "name": "never less than one",
+      "max": 0,
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "b.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        }
+      ],
+      "files": [0],
+      "refused": [
+        {
+          "name": "b.pdf",
+          "why": "too_many"
+        }
+      ]
+    },
+    {
+      "name": "never less than a byte",
+      "maxBytes": 0,
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 1
+        }
+      ],
+      "files": [0],
+      "refused": []
+    },
+    {
+      "name": "the 40th file",
+      "max": 2,
+      "kept": {
+        "files": 38,
+        "bytes": 38
+      },
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "b.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        }
+      ],
+      "files": [0, 1],
+      "refused": []
+    },
+    {
+      "name": "the 41st: none of them",
+      "max": 2,
+      "kept": {
+        "files": 39,
+        "bytes": 39
+      },
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        },
+        {
+          "name": "b.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        }
+      ],
+      "quota": true
+    },
+    {
+      "name": "what is refused takes no room",
+      "max": 2,
+      "maxBytes": 10,
+      "kept": {
+        "files": 39,
+        "bytes": 39
+      },
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 11
+        },
+        {
+          "name": "b.pdf",
+          "mime": "application/pdf",
+          "size": 10
+        }
+      ],
+      "files": [1],
+      "refused": [
+        {
+          "name": "a.pdf",
+          "why": "too_big"
+        }
+      ]
+    },
+    {
+      "name": "1 GiB in all",
+      "kept": {
+        "files": 11,
+        "bytes": 1073740824
+      },
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 1000
+        }
+      ],
+      "files": [0],
+      "refused": []
+    },
+    {
+      "name": "a byte more in all",
+      "kept": {
+        "files": 11,
+        "bytes": 1073740824
+      },
+      "chosen": [
+        {
+          "name": "a.pdf",
+          "mime": "application/pdf",
+          "size": 1001
+        }
+      ],
+      "quota": true
+    },
+    {
+      "name": "nothing chosen with no room left",
+      "kept": {
+        "files": 40,
+        "bytes": 1073741824
+      },
+      "chosen": [],
+      "files": [],
+      "refused": []
+    }
+  ],
+  "fills": [
+    {
+      "name": "each, typed",
+      "file": {
+        "name": "beach.jpg",
+        "mime": "image/jpeg",
+        "size": 2000000,
+        "width": 4032,
+        "height": 3024
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "data": "$data",
+        "offset": "$offset",
+        "more": "$more",
+        "last": "$last",
+        "name": "$name",
+        "mime": "$mime",
+        "size": "$size",
+        "w": "$width",
+        "h": "$height"
+      },
+      "gets": {
+        "data": "aGVsbG8=",
+        "offset": 0,
+        "more": true,
+        "last": false,
+        "name": "beach.jpg",
+        "mime": "image/jpeg",
+        "size": 2000000,
+        "w": 4032,
+        "h": 3024
+      }
+    },
+    {
+      "name": "the last piece",
+      "file": {
+        "name": "beach.jpg",
+        "mime": "image/jpeg",
+        "size": 2000000,
+        "width": 4032,
+        "height": 3024
+      },
+      "offset": 1572864,
+      "data": "YQ==",
+      "args": {
+        "offset": "$offset",
+        "more": "$more",
+        "last": "$last"
+      },
+      "gets": {
+        "offset": 1572864,
+        "more": false,
+        "last": true
+      }
+    },
+    {
+      "name": "an empty file: one piece, the last",
+      "file": {
+        "name": "notes.txt",
+        "mime": "text/plain",
+        "size": 0
+      },
+      "offset": 0,
+      "data": "",
+      "args": {
+        "data": "$data",
+        "offset": "$offset",
+        "size": "$size",
+        "more": "$more",
+        "last": "$last"
+      },
+      "gets": {
+        "data": "",
+        "offset": 0,
+        "size": 0,
+        "more": false,
+        "last": true
+      }
+    },
+    {
+      "name": "at any depth",
+      "file": {
+        "name": "notes.txt",
+        "mime": "text/plain",
+        "size": 5
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "to": {
+          "room": "r1",
+          "file": {
+            "called": "$name",
+            "parts": [
+              {
+                "at": "$offset",
+                "bytes": ["$data"]
+              }
+            ]
+          }
+        }
+      },
+      "gets": {
+        "to": {
+          "room": "r1",
+          "file": {
+            "called": "notes.txt",
+            "parts": [
+              {
+                "at": 0,
+                "bytes": ["aGVsbG8="]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "the same one twice",
+      "file": {
+        "name": "notes.txt",
+        "mime": "text/plain",
+        "size": 5
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "name": "$name",
+        "title": "$name",
+        "all": ["$name", "$name"]
+      },
+      "gets": {
+        "name": "notes.txt",
+        "title": "notes.txt",
+        "all": ["notes.txt", "notes.txt"]
+      }
+    },
+    {
+      "name": "without a value its key goes",
+      "file": {
+        "name": "notes.txt",
+        "mime": "text/plain",
+        "size": 5
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "name": "$name",
+        "width": "$width",
+        "height": "$height",
+        "box": {
+          "w": "$width",
+          "h": "$height"
+        }
+      },
+      "gets": {
+        "name": "notes.txt",
+        "box": {}
+      }
+    },
+    {
+      "name": "without a value null in a list",
+      "file": {
+        "name": "notes.txt",
+        "mime": "text/plain",
+        "size": 5
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "box": ["$width", "$height", "$size"],
+        "each": [
+          {
+            "w": "$width"
+          }
+        ]
+      },
+      "gets": {
+        "box": [null, null, 5],
+        "each": [{}]
+      }
+    },
+    {
+      "name": "everything else stays",
+      "file": {
+        "name": "beach.jpg",
+        "mime": "image/jpeg",
+        "size": 2000000,
+        "width": 4032,
+        "height": 3024
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "upload": "u1",
+        "n": 7,
+        "half": 0.5,
+        "yes": true,
+        "nothing": null,
+        "list": [],
+        "none": {},
+        "empty": ""
+      },
+      "gets": {
+        "upload": "u1",
+        "n": 7,
+        "half": 0.5,
+        "yes": true,
+        "nothing": null,
+        "list": [],
+        "none": {},
+        "empty": ""
+      }
+    },
+    {
+      "name": "only a whole string",
+      "file": {
+        "name": "beach.jpg",
+        "mime": "image/jpeg",
+        "size": 2000000,
+        "width": 4032,
+        "height": 3024
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "a": "$name.jpg",
+        "b": " $name",
+        "c": "$NAME",
+        "d": "$",
+        "e": "name",
+        "f": "$$name",
+        "g": "{$name}"
+      },
+      "gets": {
+        "a": "$name.jpg",
+        "b": " $name",
+        "c": "$NAME",
+        "d": "$",
+        "e": "name",
+        "f": "$$name",
+        "g": "{$name}"
+      }
+    },
+    {
+      "name": "the words of other wires are words here",
+      "file": {
+        "name": "beach.jpg",
+        "mime": "image/jpeg",
+        "size": 2000000,
+        "width": 4032,
+        "height": 3024
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "a": "$seq",
+        "b": "$pcm",
+        "c": "$session",
+        "d": "$w",
+        "e": "$file"
+      },
+      "gets": {
+        "a": "$seq",
+        "b": "$pcm",
+        "c": "$session",
+        "d": "$w",
+        "e": "$file"
+      }
+    },
+    {
+      "name": "never a key",
+      "file": {
+        "name": "beach.jpg",
+        "mime": "image/jpeg",
+        "size": 2000000,
+        "width": 4032,
+        "height": 3024
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "$name": "x",
+        "$data": "$mime"
+      },
+      "gets": {
+        "$name": "x",
+        "$data": "image/jpeg"
+      }
+    },
+    {
+      "name": "what is put in is not read again",
+      "file": {
+        "name": "$data",
+        "mime": "text/plain",
+        "size": 5
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "name": "$name",
+        "data": "$data",
+        "also": ["$name"]
+      },
+      "gets": {
+        "name": "$data",
+        "data": "aGVsbG8=",
+        "also": ["$data"]
+      }
+    },
+    {
+      "name": "nothing to put in",
+      "file": {
+        "name": "beach.jpg",
+        "mime": "image/jpeg",
+        "size": 2000000,
+        "width": 4032,
+        "height": 3024
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {},
+      "gets": {}
+    },
+    {
+      "name": "the piece twice",
+      "file": {
+        "name": "notes.txt",
+        "mime": "text/plain",
+        "size": 5
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "data": "$data",
+        "again": "$data"
+      },
+      "invalid": true
+    },
+    {
+      "name": "the piece twice, deep in lists",
+      "file": {
+        "name": "notes.txt",
+        "mime": "text/plain",
+        "size": 5
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "a": [
+          [
+            {
+              "b": "$data"
+            }
+          ],
+          1
+        ],
+        "c": {
+          "d": ["$data"]
+        }
+      },
+      "invalid": true
+    }
+  ],
+  "pieces": [
+    {
+      "name": "an empty file",
+      "size": 0,
+      "offset": 0,
+      "valid": true,
+      "count": 1,
+      "first": [0, 0],
+      "last": [0, 0]
+    },
+    {
+      "name": "one byte",
+      "size": 1,
+      "offset": 0,
+      "valid": true,
+      "count": 1,
+      "first": [0, 1],
+      "last": [0, 1]
+    },
+    {
+      "name": "a byte less than a piece",
+      "size": 786431,
+      "offset": 0,
+      "valid": true,
+      "count": 1,
+      "first": [0, 786431],
+      "last": [0, 786431]
+    },
+    {
+      "name": "exactly one piece",
+      "size": 786432,
+      "offset": 0,
+      "valid": true,
+      "count": 1,
+      "first": [0, 786432],
+      "last": [0, 786432]
+    },
+    {
+      "name": "one piece and a byte",
+      "size": 786433,
+      "offset": 0,
+      "valid": true,
+      "count": 2,
+      "first": [0, 786432],
+      "last": [786432, 1]
+    },
+    {
+      "name": "exactly two",
+      "size": 1572864,
+      "offset": 0,
+      "valid": true,
+      "count": 2,
+      "first": [0, 786432],
+      "last": [786432, 786432]
+    },
+    {
+      "name": "100 MiB",
+      "size": 104857600,
+      "offset": 0,
+      "valid": true,
+      "count": 134,
+      "first": [0, 786432],
+      "last": [104595456, 262144]
+    },
+    {
+      "name": "one piece and a byte, from the second",
+      "size": 786433,
+      "offset": 786432,
+      "valid": true,
+      "count": 1,
+      "first": [786432, 1],
+      "last": [786432, 1]
+    },
+    {
+      "name": "from inside a piece",
+      "size": 1572864,
+      "offset": 100,
+      "valid": true,
+      "count": 2,
+      "first": [100, 786432],
+      "last": [786532, 786332]
+    },
+    {
+      "name": "from the last byte",
+      "size": 1572864,
+      "offset": 1572863,
+      "valid": true,
+      "count": 1,
+      "first": [1572863, 1],
+      "last": [1572863, 1]
+    },
+    {
+      "name": "100 MiB, from the hundredth piece",
+      "size": 104857600,
+      "offset": 78643200,
+      "valid": true,
+      "count": 34,
+      "first": [78643200, 786432],
+      "last": [104595456, 262144]
+    },
+    {
+      "name": "100 MiB, its last piece",
+      "size": 104857600,
+      "offset": 104595456,
+      "valid": true,
+      "count": 1,
+      "first": [104595456, 262144],
+      "last": [104595456, 262144]
+    },
+    {
+      "name": "at the end",
+      "size": 786432,
+      "offset": 786432,
+      "valid": false
+    },
+    {
+      "name": "past the end",
+      "size": 786432,
+      "offset": 786433,
+      "valid": false
+    },
+    {
+      "name": "past the end of an empty file",
+      "size": 0,
+      "offset": 1,
+      "valid": false
+    },
+    {
+      "name": "before the start",
+      "size": 786432,
+      "offset": -1,
+      "valid": false
+    }
+  ],
+  "turns": [
+    {
+      "name": "a second is over after the third",
+      "size": 7864320,
+      "offset": 0,
+      "waited": 0,
+      "took": [400, 400, 400, 400],
+      "begin": [0, 786432, 1572864],
+      "sent": 2359296,
+      "ended": false
+    },
+    {
+      "name": "to the dot: no more",
+      "size": 7864320,
+      "offset": 0,
+      "waited": 0,
+      "took": [500, 500, 500],
+      "begin": [0, 786432],
+      "sent": 1572864,
+      "ended": false
+    },
+    {
+      "name": "a millisecond before: one more",
+      "size": 7864320,
+      "offset": 0,
+      "waited": 0,
+      "took": [500, 499, 500],
+      "begin": [0, 786432, 1572864],
+      "sent": 2359296,
+      "ended": false
+    },
+    {
+      "name": "one slow piece",
+      "size": 7864320,
+      "offset": 0,
+      "waited": 0,
+      "took": [30000, 10],
+      "begin": [0],
+      "sent": 786432,
+      "ended": false
+    },
+    {
+      "name": "the file ends first",
+      "size": 1572869,
+      "offset": 0,
+      "waited": 0,
+      "took": [10, 10, 10],
+      "begin": [0, 786432, 1572864],
+      "sent": 1572869,
+      "ended": true
+    },
+    {
+      "name": "the file ends as the second does",
+      "size": 1572864,
+      "offset": 0,
+      "waited": 0,
+      "took": [600, 600],
+      "begin": [0, 786432],
+      "sent": 1572864,
+      "ended": true
+    },
+    {
+      "name": "an empty file",
+      "size": 0,
+      "offset": 0,
+      "waited": 0,
+      "took": [10],
+      "begin": [0],
+      "sent": 0,
+      "ended": true
+    },
+    {
+      "name": "from where the last one ended",
+      "size": 3145728,
+      "offset": 1572864,
+      "waited": 0,
+      "took": [10, 10],
+      "begin": [1572864, 2359296],
+      "sent": 3145728,
+      "ended": true
+    },
+    {
+      "name": "one piece goes, however long it waited",
+      "size": 2359296,
+      "offset": 0,
+      "waited": 5000,
+      "took": [10, 10, 10],
+      "begin": [0],
+      "sent": 786432,
+      "ended": false
+    },
+    {
+      "name": "the wait counts",
+      "size": 3932160,
+      "offset": 0,
+      "waited": 700,
+      "took": [200, 200, 200],
+      "begin": [0, 786432],
+      "sent": 1572864,
+      "ended": false
+    }
+  ]
+}

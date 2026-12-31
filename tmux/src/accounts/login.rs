@@ -950,13 +950,8 @@ impl Logins {
         let claude = runner
             .claude
             .clone()
-            .or_else(|| crate::binary::find_program("claude"))
-            .ok_or_else(|| {
-                login_error(
-                    "failed",
-                    "Claude Code is not installed on this computer (no `claude` on PATH or in ~/.local/bin).",
-                )
-            })?;
+            .or_else(crate::binary::claude_path)
+            .ok_or_else(|| login_error("not_installed", crate::binary::CLAUDE_MISSING))?;
         let opener = match plan.browser {
             LoginBrowser::Host => Some(
                 runner
