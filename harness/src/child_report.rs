@@ -1890,6 +1890,10 @@ pub(crate) mod tests {
             plain,
             json!({ "notification": true, "binding": "cr_t_p1_c_spawn" })
         );
+        let mut rule = b;
+        rule.dedup_key = Some(json!({ "rule": { "text": "Tell me when the build is done" } }));
+        let origin = crate::functions::observer_deliver::notification_origin(&rule, None);
+        assert_eq!(origin["rule"], true);
     }
 
     // Prevents: a Claude Code turn that did not fail read as one that failed

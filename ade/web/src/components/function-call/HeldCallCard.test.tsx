@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -133,9 +134,13 @@ it('shows its text in the order it is written', async () => {
     line(call.functionId),
     host.querySelector('pre'),
   ]) {
-    expect(shown?.style.direction).toBe('ltr')
-    expect(shown?.style.getPropertyValue('unicode-bidi')).toBe('bidi-override')
+    expect(shown?.classList.contains('written-order')).toBe(true)
   }
+  // jsdom applies no stylesheet: the class has to say it.
+  const css = readFileSync('src/index.css', 'utf8')
+  expect(css).toMatch(
+    /@utility written-order \{\s*direction: ltr;\s*unicode-bidi: bidi-override;\s*\}/,
+  )
 })
 
 it('says so when the request is longer than its box', async () => {
