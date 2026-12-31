@@ -10,17 +10,21 @@ import type {
   Ask,
   ChatEvent,
   Conversation,
+  DraftItem,
   FileInfo,
   Machine,
   Message,
   MessagePage,
   Person,
   PersonRef,
+  Scheduled,
   Section,
   Status,
+  TeamEmoji,
   ThreadItem,
 } from './api'
-import { inside, inTheList } from './api'
+import { inside, inTheList, touches } from './api'
+import { readingDrafts, saveDrafts, savesDrafts, takeDrafts } from './drafts'
 import { merge, withEvent, withNewer } from './order'
 import { asMessage, drop, keep, later, load, type Outbound } from './outbox'
 import { lastWins, oneAtATime } from './reads'
@@ -74,6 +78,12 @@ export interface State {
   threads: Readonly<Record<string, Thread>>
   /** The threads this person is in, the last ones answered first. */
   mine: readonly ThreadItem[]
+  /** What the person began, on any of their machines, the last first. */
+  begun: readonly DraftItem[]
+  /** What goes out later: first what did not go, then the next. */
+  scheduled: readonly Scheduled[]
+  /** The emoji that the team added. */
+  emoji: readonly TeamEmoji[]
   /** Who writes, by conversation or thread. */
   typing: Readonly<Record<string, readonly { person: PersonRef; until: number }[]>>
   /** Shown once, right after it was made. */
@@ -125,6 +135,9 @@ export class ChatModel {
     talks: {},
     threads: {},
     mine: [],
+    begun: [],
+    scheduled: [],
+    emoji: [],
     typing: {},
     recovery: null,
     watched: [],
@@ -148,8 +161,22 @@ export class ChatModel {
   #again: ReturnType<typeof setTimeout> | undefined
   /** The person said "later" to the recovery code; the list goes on reminding them. */
   #postponed = false
+  /** Where the person is and how they read the time: the worker says "tomorrow at 9:00". */
+  #clock = { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, hour12: false }
 
-  constructor(readonly iii: ExtensionIii) {}
+  constructor(readonly iii: ExtensionIii) {
+    savesDrafts((draft) => this.call('draft::set', draft))
+  }
+
+  get clock() {
+    return this.#clock
+  }
+
+  set clock(clock: { zone: string; hour12: boolean }) {
+    if (clock.zone === this.#clock.zone && clock.hour12 === this.#clock.hour12) return
+    this.#clock = clock
+    if (inside(this.#state.status)) void this.#readScheduled()
+  }
 
   get state(): State {
     return this.#state
@@ -218,6 +245,8 @@ export class ChatModel {
     const unobserve = this.iii.observe('chat-client::on-event', `${target}::${this.iii.browserId}`)
     const again = () => {
       if (document.visibilityState === 'visible') void this.refresh()
+      // The page may be closed next.
+      else saveDrafts()
     }
     // What was said while the connection was away was not heard.
     let away: ReturnType<typeof setTimeout> | undefined
@@ -259,6 +288,9 @@ export class ChatModel {
   async #ready(): Promise<void> {
     void this.#askCode()
     void this.#send()
+    void this.#readDrafts().then(saveDrafts)
+    void this.#readScheduled()
+    void this.#readEmoji()
     await this.#readLists()
     const { talks, threads } = this.#state
     await Promise.all([
@@ -305,7 +337,12 @@ export class ChatModel {
         break
       case 'personal':
         if (inTheList(event.keys)) void this.#readConversations()
+        if (touches(event.keys, 'draft:')) void this.#readDrafts()
+        if (touches(event.keys, 'later:')) void this.#readScheduled()
         for (const listener of this.#personal) listener(event.keys)
+        break
+      case 'emoji':
+        void this.#readEmoji()
         break
       case 'typing':
         this.#typing(event.thread ?? event.conversation, event.person)
@@ -337,6 +374,9 @@ export class ChatModel {
       talks: {},
       threads: {},
       mine: [],
+      begun: [],
+      scheduled: [],
+      emoji: [],
       typing: {},
       recovery: null,
     })
@@ -364,6 +404,42 @@ export class ChatModel {
 
   /** Only what the person changes of their own list: a star does not make every pane read everything. */
   #readConversations = oneAtATime(() => this.#show(async () => ({ ...(await this.#conversations()) })))
+
+  #readDrafts = oneAtATime(() =>
+    this.#beside(async () => {
+      const since = readingDrafts()
+      const { drafts } = await this.call<{ drafts: DraftItem[] }>('draft::list')
+      return () => {
+        takeDrafts(drafts, since)
+        return { begun: drafts }
+      }
+    }),
+  )
+
+  #readScheduled = oneAtATime(() =>
+    this.#beside(async () => {
+      const { scheduled } = await this.call<{ scheduled: Scheduled[] }>('schedule::list', { ...this.#clock })
+      return () => ({ scheduled })
+    }),
+  )
+
+  #readEmoji = oneAtATime(() =>
+    this.#beside(async () => {
+      const { emoji } = await this.call<{ emoji: TeamEmoji[] }>('emoji::list')
+      return () => ({ emoji })
+    }),
+  )
+
+  /** Reads what the chat goes on without: when it fails, what was there stays, and the next event asks again. */
+  async #beside(read: () => Promise<() => Partial<State>>): Promise<void> {
+    const turn = this.#turn
+    try {
+      const found = await read()
+      if (turn === this.#turn) this.#set(found())
+    } catch {
+      // As said above.
+    }
+  }
 
   /** Shows what was read, unless the team is another by then. */
   async #show(read: () => Promise<Partial<State>>): Promise<void> {

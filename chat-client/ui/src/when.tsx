@@ -9,7 +9,7 @@ import { Field, Foot, FormDialog, useSubmit } from './form'
 import { useScreen } from './screen'
 
 /** Where the person is, and how they read the time: as they chose for the whole console, else as the browser does. */
-function usePlace() {
+export function usePlace() {
   const { clock } = useDateTimeFormat()
   const { timeZone, hour12 } = Intl.DateTimeFormat(undefined, {
     hour: 'numeric',

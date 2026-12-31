@@ -291,6 +291,12 @@
   border-radius: var(--radius-xl);
   background: var(--color-panel-raised);
 }
+[data-iii-ui="chat-client"] .tc-field .tc-field__wrong {
+  color: var(--color-alert-strong);
+}
+[data-iii-ui="chat-client"] .tc-upload-emoji__see img {
+  object-fit: contain;
+}
 [data-iii-ui="chat-client"] .tc-upload-emoji__see {
   display: grid;
   flex: none;

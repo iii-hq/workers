@@ -11,6 +11,7 @@ export type Inline =
   | { is: 'person'; name: string; text: string }
   | { is: 'everyone'; text: string }
   | { is: 'channel'; name: string; text: string }
+  | { is: 'emoji'; name: string; text: string }
   | { is: 'break' }
 
 export type Block =
@@ -24,6 +25,8 @@ export interface Names {
   /** Names of the people on the team, in lower case. */
   people: ReadonlySet<string>
   channels: ReadonlySet<string>
+  /** The team's own. */
+  emoji: ReadonlySet<string>
 }
 
 const EVERYONE = new Set(['channel', 'here', 'everyone', 'all'])
@@ -40,6 +43,7 @@ const INLINE = new RegExp(
     String.raw`(?<![\p{L}\p{N}._%+\-])(?<mail>[\p{L}\p{N}._%+\-]+@[\p{L}\p{N}\-]+(?:\.[\p{L}\p{N}\-]+)+)`,
     String.raw`(?<![\p{L}\p{N}])@(?<person>[\p{L}\p{N}_.\-]+)`,
     String.raw`(?<![\p{L}\p{N}&/])#(?<channel>[\p{L}\p{N}_\-]+)`,
+    String.raw`(?<![\p{L}\p{N}]):(?<emoji>[a-z0-9_\-]{1,32}):`,
   ].join('|'),
   'gu',
 )
@@ -92,6 +96,10 @@ export function inline(source: string, names: Names): Inline[] {
       if (names.channels.has(g.channel.toLowerCase())) {
         out.push({ is: 'channel', name: g.channel, text: `#${g.channel}` })
       } else text(found[0])
+    } else if (g.emoji) {
+      // One that was taken away shows its name.
+      if (names.emoji.has(g.emoji)) out.push({ is: 'emoji', name: g.emoji, text: found[0] })
+      else text(found[0])
     }
   }
   text(source.slice(at))
@@ -170,7 +178,8 @@ export function parse(source: string, names: Names): Block[] {
 }
 
 /** Nothing but one to three emoji: shown large. */
-export const onlyEmoji = (text: string) =>
+export const onlyEmoji = (text: string, team?: ReadonlySet<string>) =>
   /^(?:\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*\s*|\p{Regional_Indicator}{2}\s*){1,3}$/u.test(
-    text.trim(),
+    // One of the team's counts as any other.
+    text.trim().replace(/:([a-z0-9_-]{1,32}):/g, (all, name) => (team?.has(name) ? '🙂' : all)),
   )

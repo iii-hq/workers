@@ -25,6 +25,22 @@
 [data-iii-ui="chat-client"] .tc-emoji__one:focus-visible {
   background: var(--color-surface-hover);
 }
+[data-iii-ui="chat-client"] .tc-emoji__own {
+  position: relative;
+  display: grid;
+}
+/* Where the menu of the one under it opens. */
+[data-iii-ui="chat-client"] .tc-emoji__menu {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}
 [data-iii-ui="chat-client"] .tc-emoji__none {
   margin: 0;
   padding: 8px;

@@ -15,6 +15,7 @@ import { Bot, Check, CircleAlert, Clock, Ellipsis, ShieldAlert } from '@iii-work
 import { Fragment, memo, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { Message, Reaction } from './api'
 import { ActButton, Avatar, namesOf, useWhen } from './bits'
+import { Glyph } from './custom'
 import { QUICK } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { Files } from './files'
@@ -339,7 +340,10 @@ function ReactionChip({
             size="sm"
             variant="outline"
           >
-            <span>{r.emoji}</span> {r.people.length}
+            <span>
+              <Glyph emoji={r.emoji} />
+            </span>{' '}
+            {r.people.length}
           </Toggle>
         }
       />

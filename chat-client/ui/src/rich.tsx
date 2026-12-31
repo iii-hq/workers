@@ -1,20 +1,24 @@
 import { memo, type ReactNode, useMemo } from 'react'
+import { Custom, useTeamEmoji } from './custom'
 import { type Block, type Inline, type Names, onlyEmoji, parse } from './parse'
 import { useScreen } from './screen'
 
 export function useNames(): Names {
   const { people, conversations } = useScreen()
+  const emoji = useTeamEmoji()
   return useMemo(
     () => ({
       people: new Set(people.map((p) => p.name.toLowerCase())),
       channels: new Set(conversations.filter((c) => c.kind !== 'direct').map((c) => c.title.toLowerCase())),
+      emoji: new Set(emoji.map((e) => e.name)),
     }),
-    [people, conversations],
+    [people, conversations, emoji],
   )
 }
 
 function Words({ parts }: { parts: Inline[] }): ReactNode {
   const { people, me, conversations, openConversation, openPerson } = useScreen()
+  const emoji = useTeamEmoji()
   return parts.map((part, i) => {
     const key = `${i}-${part.is}`
     switch (part.is) {
@@ -48,6 +52,10 @@ function Words({ parts }: { parts: Inline[] }): ReactNode {
             <Words parts={part.children} />
           </a>
         )
+      case 'emoji': {
+        const own = emoji.find((e) => e.name === part.name)
+        return own ? <Custom emoji={own} key={key} /> : part.text
+      }
       case 'everyone':
         return (
           <span className="tc-mention" data-me="" key={key}>
@@ -136,7 +144,7 @@ export const Text = memo(function Text({ text }: { text: string }) {
   const names = useNames()
   const blocks = useMemo(() => parse(text, names), [text, names])
   return (
-    <div className="tc-text" data-emoji={onlyEmoji(text) ? '' : undefined}>
+    <div className="tc-text" data-emoji={onlyEmoji(text, names.emoji) ? '' : undefined}>
       <Blocks blocks={blocks} />
     </div>
   )
