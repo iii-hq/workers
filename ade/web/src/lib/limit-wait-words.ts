@@ -16,7 +16,7 @@ import type { LimitWait } from '@/lib/limit-waits'
 /** The switch in Settings › Chat. */
 export const CARRY_ON_TITLE = 'Carry on after a usage limit'
 export const CARRY_ON_DESCRIPTION =
-  'A chat that hit its limit goes on by itself once the limit is back, also while you are away.'
+  'A chat that hit its limit goes on by itself once the limit is back, also while you are away. One that answers a schedule or a notification does so either way, until you stop it.'
 
 /** Under the failure in the transcript, while its chat waits. */
 export const CARRIES_ON_LATER =
