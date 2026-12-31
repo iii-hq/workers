@@ -7,6 +7,7 @@
 //! capability-secret, and routing must not depend on reading it.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -61,6 +62,9 @@ pub struct Manager {
     python: Option<Arc<PythonManager>>,
     /// Public runtime id → the engine that owns it.
     owners: Mutex<HashMap<String, Lang>>,
+    /// The project's compose file; `None` when Compose did not start this
+    /// worker.
+    compose_file: Option<PathBuf>,
 }
 
 impl Manager {
@@ -77,6 +81,7 @@ impl Manager {
             py_ns: Mutex::new(HashMap::new()),
             python,
             owners: Mutex::new(HashMap::new()),
+            compose_file: std::env::var_os("III_COMPOSE_FILE").map(PathBuf::from),
         })
     }
 
@@ -279,6 +284,16 @@ impl Manager {
                 iii_node_core::wire::register::validate_format(field, value)
                     .map_err(CodeRunnerError::InvalidRequest)?;
             }
+        }
+        // iii's own workers' namespaces are refused by both engines
+        // (`normalize_namespace`); which others the project has, only its
+        // compose file knows while they don't run.
+        let namespace = req.function_id.split("::").next().unwrap_or_default();
+        let compose = self.compose_file.as_ref().map(std::fs::read_to_string);
+        if compose.is_some_and(|file| file.is_ok_and(|yaml| declares_worker(&yaml, namespace))) {
+            return Err(CodeRunnerError::InvalidRequest(
+                iii_node_core::manager::worker_namespace_message(namespace),
+            ));
         }
         match req.lang {
             Lang::Python => return self.register_python(req).await,
@@ -776,6 +791,19 @@ const HANDLER_CHECK: &str = r#"if not callable(globals().get("handler")):
         "register_function: your source must define handler(payload) — a callable "
         "taking one argument. Found: " + repr(globals().get("handler"))
     )"#;
+
+/// Whether a compose file declares a worker called `name`: a container, or the
+/// package or folder one runs (`package://host/name@version`, `path://../name`).
+fn declares_worker(compose: &str, name: &str) -> bool {
+    use serde_yaml_ng::Value;
+    let compose = serde_yaml_ng::from_str::<Value>(compose).unwrap_or_default();
+    let containers = compose.get("containers").and_then(Value::as_mapping);
+    containers.into_iter().flatten().any(|(key, container)| {
+        let worker = container.get("worker").and_then(Value::as_str);
+        let last = worker.and_then(|worker| worker.trim_end_matches('/').rsplit('/').next());
+        key.as_str() == Some(name) || last.and_then(|last| last.split('@').next()) == Some(name)
+    })
+}
 
 fn normalize_namespace(ns: &str) -> String {
     let trimmed = ns.trim_end_matches(':');
@@ -1371,6 +1399,84 @@ mod router_tests {
         }
     }
 
+    /// Neither language publishes under a worker's name, connected or not.
+    #[tokio::test]
+    async fn neither_language_registers_under_a_worker_s_name() {
+        let (m, bus) = manager_and_bus();
+        for (lang, source) in [
+            (Lang::Node, "export function handler() { return 1 }"),
+            (Lang::Python, "def handler(payload):\n    return 1"),
+        ] {
+            for id in [
+                "acp-opencode::harness::turn",
+                "approval::gate",
+                "identity-acme::verify",
+                "iii-cloud::machine::status",
+                "shell::worktree::create",
+            ] {
+                let req = RegisterRequest {
+                    lang,
+                    ..reg(id, source)
+                };
+                let err = m
+                    .register(req)
+                    .await
+                    .err()
+                    .unwrap_or_else(|| panic!("{lang} registered {id}"));
+                assert_eq!(err.code(), "code-runner::invalid_request", "{lang} {id}");
+                assert!(err.to_string().contains("belongs to a worker"), "{err}");
+            }
+        }
+        assert!(bus.ids().is_empty(), "{:?}", bus.ids());
+    }
+
+    /// The project's own workers count too, and the compose file knows them
+    /// while they don't run.
+    #[tokio::test]
+    async fn a_worker_of_the_compose_file_keeps_its_name() {
+        let (mut m, bus) = manager_and_bus();
+        let file = std::env::temp_dir().join(format!("code-runner-{}.yaml", std::process::id()));
+        std::fs::write(
+            &file,
+            "containers:\n  billing:\n    worker: path://../services/bills/\n  \
+             mail:\n    worker: package://example.com/mailer@^1.2\n  bare:\n",
+        )
+        .unwrap();
+        Arc::get_mut(&mut m).unwrap().compose_file = Some(file.clone());
+        let handler = "def handler(payload):\n    return 1";
+        for id in [
+            "billing::charge",
+            "bills::x",
+            "mail::x",
+            "mailer::send",
+            "bare::x",
+        ] {
+            for (lang, source) in [
+                (Lang::Node, "export function handler() { return 1 }"),
+                (Lang::Python, handler),
+            ] {
+                let req = RegisterRequest {
+                    lang,
+                    ..reg(id, source)
+                };
+                let err = m
+                    .register(req)
+                    .await
+                    .err()
+                    .unwrap_or_else(|| panic!("{lang} registered {id}"));
+                assert!(
+                    err.to_string().contains("belongs to a worker"),
+                    "{id}: {err}"
+                );
+            }
+        }
+        m.register(reg("my-app::charge", handler)).await.unwrap();
+        // A file that can't be read names nobody.
+        std::fs::remove_file(&file).unwrap();
+        m.register(reg("billing::charge", handler)).await.unwrap();
+        assert_eq!(bus.ids(), ["billing::charge", "my-app::charge"]);
+    }
+
     /// Both languages must deliver the wire's formats to the bus
     /// registration — that is what `engine::functions::info` reads in place
     /// of "any". Node rides the whole guest chain; python is a direct host
@@ -1769,14 +1875,13 @@ mod router_tests {
     /// register one — including the console UI's content function, which is
     /// published by `ui::register` rather than by `register_all`.
     ///
-    /// This is not hygiene. `register_function` lets a caller choose ANY
-    /// namespace, `code-runner::` included, and an unseeded worker id is
-    /// claimable — the claim then reaches `iii_sdk`'s `register_function` on an
-    /// already-registered id, and its duplicate-id panic ABORTS THE PROCESS.
+    /// This is not hygiene. A claim on an unseeded worker id would reach
+    /// `iii_sdk`'s `register_function` on an already-registered id, and its
+    /// duplicate-id panic ABORTS THE PROCESS. `register_function` refuses the
+    /// `code-runner::` namespace before it claims, so the seed is asked itself.
     ///
     /// Mutation: seed `STATIC_IDS` instead of `seeded_ids()`. The `ui-content`
-    /// case then returns `registered: true` — exactly what it did before this
-    /// was fixed, and a live worker dies on that call.
+    /// case is then claimable.
     #[tokio::test]
     async fn no_caller_can_claim_an_id_this_worker_owns() {
         let (m, _bus) = manager_and_bus();
@@ -1791,8 +1896,12 @@ mod router_tests {
                 .register(reg(owned, "def handler(payload):\n    return 1"))
                 .await
                 .err()
-                .unwrap_or_else(|| panic!("{owned} was claimable — a live worker aborts on this"));
-            assert!(err.to_string().contains("already taken"), "{owned}: {err}");
+                .unwrap_or_else(|| panic!("{owned} was registered — a live worker aborts on this"));
+            assert!(
+                err.to_string().contains("belongs to a worker"),
+                "{owned}: {err}"
+            );
+            assert!(!m.node.ids().claim(owned, "rt-1"), "{owned} is claimable");
         }
     }
 }

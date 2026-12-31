@@ -103,8 +103,8 @@ async fn main() -> Result<()> {
     // its ops, and the router registers python handlers through it directly.
     let engine = Arc::new(IIIEngine::new(iii.clone()));
     // `seeded_ids`, not `STATIC_IDS`: the console UI's content function is
-    // registered after this, and an unseeded worker id is claimable through
-    // `register_function` — which ends in the SDK's duplicate-id abort.
+    // registered after this, and a script that claimed an unseeded worker id
+    // would end in the SDK's duplicate-id abort.
     let node = RuntimeManager::new(
         Arc::new(cfg.node()),
         engine.clone(),
