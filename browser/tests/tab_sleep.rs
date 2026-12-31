@@ -353,7 +353,7 @@ async fn serve_endless() -> String {
     format!("http://{own}/")
 }
 
-/// Such a page is not waited for, neither the first time nor once it was woken.
+/// Such a page is not waited for, neither the first time nor after it slept.
 /// What it had is, until that is back in it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_that_never_finishes_loading_sleeps_again_and_loses_nothing() {
