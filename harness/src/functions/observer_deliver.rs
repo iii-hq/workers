@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::bindings::Binding;
-use crate::clients::engine::{SESSION_STAMP, session_stamp};
+use crate::clients::engine::{CHECK_STAMP, SESSION_STAMP, session_stamp};
 use crate::conditions::{self, Skip};
 use crate::deps::Deps;
 use crate::policy::CompiledPolicy;
@@ -142,6 +142,7 @@ pub fn delivered(
                 session: envelope
                     .metadata
                     .as_ref()
+                    .filter(|metadata| metadata.get(CHECK_STAMP).is_none())
                     .and_then(|metadata| metadata.get(SESSION_STAMP))
                     .and_then(Value::as_str)
                     .map(str::to_string),
@@ -165,7 +166,9 @@ pub struct Origin {
     pub function_id: String,
     /// The calling worker's name, as the engine stamped it.
     pub worker_name: Option<String>,
-    /// The harness session the call was made for, from its call metadata.
+    /// The harness session the call was made for, from its call metadata. None
+    /// for one that only decides something ([`CHECK_STAMP`]), which is nobody's
+    /// to hear of.
     pub session: Option<String>,
 }
 
@@ -2230,6 +2233,12 @@ mod tests {
                 session: Some("s_a".into()),
             })
         );
+        // A check of its session's is told to nobody, as one without a stamp.
+        envelope["metadata"] = crate::clients::engine::check_stamp("s_a");
+        let (_, _, origin) = delivered(envelope.clone(), None);
+        let origin = origin.unwrap();
+        assert_eq!(origin.session, None);
+        assert!(!admitted(&origin, "s_a"));
         envelope.as_object_mut().unwrap().remove("caller");
         envelope.as_object_mut().unwrap().remove("metadata");
         let (_, _, origin) = delivered(envelope, None);
