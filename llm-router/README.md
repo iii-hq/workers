@@ -458,11 +458,16 @@ An older router doesn't have the functions: the engine answers
 
 ### Settings for texts
 
-They are the block `writing` of the [router's entry](#configuration). The
-router's settings page has no fields for them, nor for `small_models`: change
-them with `configuration::set`, which replaces the whole entry, or in the
-entry's YAML file, `./config/llm-router.yaml`. There they go under the line
-`value:` that the file already has; keep its other lines.
+They are the block `writing` of the [router's entry](#configuration). In the
+ADE, open **Settings › LLM Router**: **Titles and short texts** has the model
+and your style for all of them, **Kinds of text** each kind with a model, rules,
+a template and a length of its own, and **Small models** the order of
+`small_models`. An empty field shows what is used instead, and saves nothing.
+The page has no fields for `scopes`, and keeps those you saved.
+
+You can also change them with `configuration::set`, which replaces the whole
+entry, or in the entry's YAML file, `./config/llm-router.yaml`. There they go
+under the line `value:` that the file already has; keep its other lines.
 `iii call configuration::get id=llm-router` shows what counts. A change applies
 to the next call.
 
@@ -471,6 +476,7 @@ also in a style, a rule or a template. When the variable is unset and has no
 default (`${NAME:default}`), the router can't read its settings: it keeps the
 previous ones, and doesn't start the next time. To keep the literal text
 `${NAME}`, write `${NAME:${NAME}}`, which works while no such variable is set.
+The settings page warns about a `${NAME}` in a text and can write it that way.
 
 | Field | Default | Meaning |
 |---|---|---|

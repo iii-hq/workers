@@ -12,6 +12,12 @@
   the model, the style and the rules, per kind and per scope. When a model
   fails, the next one of `small_models` writes. New codes: `router/no_model`,
   `router/bad_answer` and `router/unknown_kind`.
+- **Titles and short texts have fields in the settings.** Settings › LLM Router
+  has the model and your style for all texts, each kind of text with its own
+  model, rules, template and length, and the order small models are tried in. An
+  empty field shows what is used instead. A `${NAME}` in a text, which stands
+  for an environment variable, gets a warning and a button that keeps it as
+  text.
 - **`router::kinds` says where a text goes.** `asks` names every model that may
   get a text of a kind in the `scope` you send, in order, `chosen_model` and
   `model_chosen` the person's own choice, and `automatic_model` the one that

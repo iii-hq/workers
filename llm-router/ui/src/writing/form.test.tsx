@@ -1,0 +1,260 @@
+// @vitest-environment jsdom
+
+import type {
+  ConfigFormProps,
+  ExtensionIii,
+  JsonValue,
+  ModelPickerProps,
+  SettingsFieldProps,
+} from '@iii-dev/console-ui'
+import { act, type ComponentProps, type ReactNode, useState } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, expect, it, vi } from 'vitest'
+import { LlmRouterConfigForm } from '../configuration'
+import { WritingSections } from './form'
+
+// The console brings these at runtime; plain elements with the same contract stand in.
+vi.mock('@iii-dev/console-ui', () => {
+  type ButtonProps = ComponentProps<'button'> & { variant?: string; size?: string }
+  const Box = ({ children }: { children?: ReactNode }) => <div>{children}</div>
+  return {
+    Badge: Box,
+    Button: ({ variant: _, size: __, ...props }: ButtonProps) => <button {...props} />,
+    CollapsibleCard: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open: boolean
+      onOpenChange(next: boolean): void
+      children: ReactNode
+    }) => (
+      // biome-ignore lint/a11y: only passes the trigger's click on
+      <div
+        data-open={open}
+        onClick={(event) =>
+          (event.target as Element).closest('[data-trigger]')?.parentElement === event.currentTarget &&
+          onOpenChange(!open)
+        }
+      >
+        {children}
+      </div>
+    ),
+    CollapsibleCardContent: Box,
+    CollapsibleCardTrigger: (props: ButtonProps) => <button data-trigger {...props} />,
+    IconButton: ({ label, variant: _, size: __, ...props }: ButtonProps & { label: string }) => (
+      <button aria-label={label} {...props} />
+    ),
+    Input: ({ onChange, ...props }: { onChange(next: string): void }) => (
+      <input {...props} onChange={(event) => onChange(event.target.value)} />
+    ),
+    ModelPicker: ({ value, options, automatic, placeholder, onChange }: ModelPickerProps) => (
+      <div data-picker={value ?? automatic?.label ?? placeholder}>
+        {automatic ? (
+          <button type="button" onClick={automatic.onSelect}>
+            {automatic.label}
+          </button>
+        ) : null}
+        {options.map((option) => (
+          <button type="button" key={option.id} onClick={() => onChange(option.id)}>
+            {option.label}
+          </button>
+        ))}
+      </div>
+    ),
+    Select: ({ value, placeholder }: { value?: string; placeholder?: string }) => <div>{value ?? placeholder}</div>,
+    SettingsField: ({ label, field, description, error, renderControl }: SettingsFieldProps) => (
+      <div>
+        {label} {description} {error}
+        {renderControl({ id: String(field), 'data-field': field })}
+      </div>
+    ),
+    SettingsList: Box,
+    SettingsRow: ({ label, control }: { label: ReactNode; control?: ReactNode }) => (
+      <div>
+        {label} {control}
+      </div>
+    ),
+    SettingsSection: ({ title, description, children, ...props }: Record<string, ReactNode>) => (
+      <section {...(props as object)}>
+        <h2>{title}</h2>
+        {description}
+        {children}
+      </section>
+    ),
+    ShadcnTextarea: (props: ComponentProps<'textarea'>) => <textarea {...props} />,
+    Skeleton: () => <div>Loading</div>,
+    StatusPanel: ({ headline, detail, action }: Record<string, ReactNode>) => (
+      <div role="alert">
+        {headline} {detail} {action}
+      </div>
+    ),
+  }
+})
+
+const defaults = { instructions: 'Name the subject', template: null, max_chars: 60 }
+const ANSWERS: Record<string, unknown> = {
+  'router::kinds': {
+    automatic_model: 'openai::gpt-6-luna',
+    complete: true,
+    refused: [],
+    kinds: [
+      {
+        id: 'commit',
+        label: 'Commit message',
+        worker: 'ide',
+        running: true,
+        defaults: { ...defaults, template: 'Why' },
+      },
+      { id: 'email', label: 'email', worker: null, running: false, defaults: null },
+      { id: 'title', label: 'Title', worker: 'llm-router', running: true, defaults },
+    ],
+  },
+  'router::models::list': { models: [{ id: 'gpt-6-luna', provider: 'openai', display_name: 'GPT-6 Luna' }] },
+}
+
+let root: Root | undefined
+afterEach(() => {
+  act(() => root?.unmount())
+  document.body.innerHTML = ''
+})
+
+/** The router's form over `value`; `saved()` is what the host would store. */
+async function show(value: JsonValue, answers = ANSWERS, extra: Partial<ConfigFormProps> = {}) {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const page = document.body.appendChild(document.createElement('div'))
+  let current = value
+  const iii = {
+    browserId: 'tab',
+    on: () => () => {},
+    observe: () => () => {},
+    call: async (id: string) => {
+      if (id in answers) return answers[id]
+      throw { code: 'function_not_found', message: `${id} not found` }
+    },
+  } as unknown as ExtensionIii
+  const schema = {
+    properties: {
+      small_models: { examples: [['gpt-6-luna', 'big-pickle']] },
+      writing: { properties: { thinking: { default: 'low' } } },
+    },
+  }
+  function Host() {
+    const [draft, setDraft] = useState(value)
+    current = draft
+    const props = { id: 'llm-router', schema, value: draft, onChange: setDraft, ...extra }
+    return <LlmRouterConfigForm {...props} texts={<WritingSections {...props} iii={iii} />} />
+  }
+  root = createRoot(page)
+  await act(async () => root?.render(<Host />))
+  const buttons = () => [...page.querySelectorAll('button')]
+  const click = (name: string) =>
+    act(async () => {
+      const nameOf = (button: HTMLButtonElement) => button.getAttribute('aria-label') ?? button.textContent
+      const found =
+        buttons().find((button) => nameOf(button) === name) ??
+        buttons().find((button) => nameOf(button)?.startsWith(name))
+      if (!found) throw new Error(`no button ${name}`)
+      found.click()
+    })
+  const type = (field: string, text: string) =>
+    act(async () => {
+      const input = page.querySelector<HTMLInputElement>(`[id="${field}"]`)
+      if (!input) throw new Error(`no field ${field}`)
+      const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+      Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(input, text)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  return { page, click, type, saved: () => current }
+}
+
+const PROVIDER = { default_provider: 'openai', providers: { openai: { api_key: 'secret://OPENAI_API_KEY' } } }
+
+it('names the automatic model, and leaves nothing behind but the rest of the entry', async () => {
+  const { page, click, saved } = await show({ ...PROVIDER, writing: { model: 'openai::gpt-6-luna' } })
+  expect(page.querySelector('[data-picker]')?.getAttribute('data-picker')).toBe('openai::gpt-6-luna')
+  await click('Automatic · GPT-6 Luna')
+  expect(saved()).toEqual(PROVIDER)
+})
+
+it('opens a kind with what its worker brings, and clears both title instructions at once', async () => {
+  const { page, click, type, saved } = await show({ writing: { title_instructions: 'In English' } })
+  expect(page.textContent).not.toContain('Your instructions')
+  await click('All titles')
+  const field = 'kinds.title.instructions'
+  expect(page.querySelector<HTMLTextAreaElement>(`[id="${field}"]`)?.value).toBe('In English')
+  await type(field, '')
+  expect(saved()).toEqual({})
+  expect(page.textContent).toContain('Name the subject')
+  await type('kinds.title.max_chars', '40')
+  expect(saved()).toEqual({ writing: { kinds: { title: { max_chars: 40 } } } })
+})
+
+it('says that a kind is stopped and keeps its settings', async () => {
+  const value = { writing: { kinds: { email: { max_chars: 900 } } } }
+  const { page, saved } = await show(value)
+  expect(page.textContent).toContain('emailIts worker is stopped')
+  expect(saved()).toEqual(value)
+})
+
+it('says why the description of a kind does not count', async () => {
+  const refused = [{ id: 'email', problem: 'unknown field `max_char`' }]
+  const kinds = { ...(ANSWERS['router::kinds'] as object), refused }
+  const { page } = await show({}, { ...ANSWERS, 'router::kinds': kinds })
+  expect(page.textContent).toContain('describes it wrongly: unknown field `max_char`. Your settings are kept.')
+})
+
+// Prevents: settings for one repository that vanish because this page has no field for them.
+it('keeps the settings of a scope', async () => {
+  const scopes = { 'repo:ada/app': { style: 'Short' } }
+  const { type, saved } = await show({ writing: { scopes } })
+  await type('style', 'Plain')
+  await type('style', '')
+  expect(saved()).toEqual({ writing: { scopes } })
+})
+
+it('changes the order, and goes back to the standard one', async () => {
+  const { click, saved } = await show(PROVIDER)
+  await click('Small models')
+  await click('Move big-pickle, from any provider up')
+  expect(saved()).toEqual({ ...PROVIDER, small_models: ['big-pickle', 'gpt-6-luna'] })
+  await click('Move big-pickle, from any provider down')
+  expect(saved()).toEqual(PROVIDER)
+  await click('Move big-pickle, from any provider up')
+  await click('Remove big-pickle')
+  expect(saved()).toEqual({ ...PROVIDER, small_models: ['gpt-6-luna'] })
+  await act(async () => new Promise<void>((done) => requestAnimationFrame(() => done())))
+  expect(document.activeElement?.getAttribute('aria-label')).toMatch(/^Remove gpt-6-luna/)
+  await click('Back to the standard order')
+  expect(saved()).toEqual(PROVIDER)
+})
+
+// Prevents: a template with `${ticket}` in it, after which the router reads none of its settings.
+it('warns about a name the engine would replace, and keeps it as text', async () => {
+  const { page, click, type, saved } = await show({})
+  await type('style', 'End with ${ticket}')
+  expect(page.textContent).toContain('${ticket} stands for an environment variable.')
+  await click('Keep it as text')
+  expect(saved()).toEqual({ writing: { style: 'End with ${ticket:${ticket}}' } })
+  expect(page.textContent).not.toContain('environment variable')
+})
+
+it('shows what is wrong beside its field', async () => {
+  const errors = new Map([['/writing/kinds/title/max_chars', 'must be a number']])
+  const { page, click } = await show({ writing: { kinds: { title: { max_chars: 'x' } } } }, ANSWERS, { errors })
+  expect(page.textContent).toContain('Check this')
+  await click('All titles')
+  expect(page.textContent).toContain('A title never gets longer than 60. must be a number')
+})
+
+it('opens the field a link asks for', async () => {
+  const { page } = await show({}, ANSWERS, { focusField: ['writing', 'title_instructions'] })
+  expect(document.activeElement?.textContent).toContain('All titles')
+  expect(page.querySelector('[id="kinds.title.instructions"]')).not.toBeNull()
+})
+
+it('says what is missing when the router does not answer', async () => {
+  const { page } = await show({ writing: { style: 'Plain' } }, {})
+  expect(page.querySelector('[role=alert]')?.textContent).toContain('Your settings are kept.')
+  expect(page.querySelector<HTMLTextAreaElement>('[id="style"]')?.value).toBe('Plain')
+})

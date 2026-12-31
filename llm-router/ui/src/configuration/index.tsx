@@ -118,6 +118,8 @@ export interface LlmRouterConfigFormProps extends ConfigFormProps {
   secretField?: ComponentType<SecretKeyFieldProps>
   /** `router::provider::list`, by provider id. */
   credentials?: ReadonlyMap<string, ProviderCredential>
+  /** The part for titles and other short texts, which asks the router what runs. */
+  texts?: ReactNode
 }
 
 export function LlmRouterConfigForm(props: LlmRouterConfigFormProps) {
@@ -202,6 +204,8 @@ export function LlmRouterConfigForm(props: LlmRouterConfigFormProps) {
           </div>
         )}
       </SettingsSection>
+
+      {props.texts}
 
       <SettingsSection
         data-field="settings"
