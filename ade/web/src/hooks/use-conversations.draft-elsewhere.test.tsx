@@ -336,6 +336,18 @@ it('keeps a file that is still being stored', async () => {
   ])
 })
 
+it('keeps what a read of the list brought and the composer did not show', async () => {
+  await boot('one')
+  await open()
+  await wait(6_000)
+  vi.mocked(listSessions).mockResolvedValue([session('one and two')])
+  elsewhere('one and two')
+  await act(async () => api.retryConversations())
+  await type('one!')
+  await wait(600)
+  expect(text()).toBe('one and two!')
+})
+
 it('keeps only what they wrote on once its beginning was sent from here', async () => {
   await boot('one')
   await open()
