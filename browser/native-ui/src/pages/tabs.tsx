@@ -6,6 +6,7 @@
 
 import {
   Badge,
+  type Bound,
   Box,
   Button,
   Card,
@@ -411,6 +412,29 @@ export function TabList() {
   const { pulling, pull } = usePull()
   const close = (item: TabRow) => void closeTab(item.key)
   const menu = (item: TabRow) => void tabMenu(item.key)
+  const cross = () => <IconButton testTag="tab-close" icon="x" label="Close tab" enabled={online()} onPress={close} />
+  const tabRow = (row: Bound<TabRow>, badge?: 'asleep' | 'profile') => (
+    <ListRow
+      title={row.title}
+      subtitle={row.subtitle}
+      subtitleMono
+      icon={row.icon}
+      tone={badge === 'asleep' ? 'faint' : undefined}
+      selected={row.selected}
+      onPress={(item: TabRow) => select(item.key)}
+      onLongPress={menu}
+      trailing={
+        badge ? (
+          <Row gap={4}>
+            <Badge text={badge === 'asleep' ? 'Asleep' : row.badge} />
+            {cross()}
+          </Row>
+        ) : (
+          cross()
+        )
+      }
+    />
+  )
   return (
     <Column weight={1}>
       <Show when={waiting().length > 0}>
@@ -425,56 +449,10 @@ export function TabList() {
         refreshing={pulling()}
         onRefresh={() => void pull()}
         templates={[
-          (row) => (
-            <ListRow
-              title={row.title}
-              subtitle={row.subtitle}
-              subtitleMono
-              icon={row.icon}
-              selected={row.selected}
-              onPress={(item: TabRow) => select(item.key)}
-              onLongPress={menu}
-              trailing={
-                <IconButton testTag="tab-close" icon="x" label="Close tab" enabled={online()} onPress={close} />
-              }
-            />
-          ),
+          (row) => tabRow(row),
           (row) => <Text role="micro" tone="muted" padding={[16, 16, 4, 16]} text={row.title} />,
-          (row) => (
-            <ListRow
-              title={row.title}
-              subtitle={row.subtitle}
-              subtitleMono
-              icon={row.icon}
-              tone="faint"
-              selected={row.selected}
-              onPress={(item: TabRow) => select(item.key)}
-              onLongPress={menu}
-              trailing={
-                <Row gap={4}>
-                  <Badge text="Asleep" />
-                  <IconButton testTag="tab-close" icon="x" label="Close tab" enabled={online()} onPress={close} />
-                </Row>
-              }
-            />
-          ),
-          (row) => (
-            <ListRow
-              title={row.title}
-              subtitle={row.subtitle}
-              subtitleMono
-              icon={row.icon}
-              selected={row.selected}
-              onPress={(item: TabRow) => select(item.key)}
-              onLongPress={menu}
-              trailing={
-                <Row gap={4}>
-                  <Badge text={row.badge} />
-                  <IconButton testTag="tab-close" icon="x" label="Close tab" enabled={online()} onPress={close} />
-                </Row>
-              }
-            />
-          ),
+          (row) => tabRow(row, 'asleep'),
+          (row) => tabRow(row, 'profile'),
         ]}
         empty={<NoTabs />}
       />
