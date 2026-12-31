@@ -712,10 +712,10 @@ export const FLOWS = [
     },
   },
   {
-    name: 'catalog10-files',
-    app: 'catalog10-files',
+    name: 'catalog11-files',
+    app: 'catalog11-files',
     description:
-      'Catalogue 10, in an app that declares catalogue 1 and asks iii.env.catalog: a host that draws 10 does all of it for any app. filesPick (44, {accept, max, maxBytes, preview}) answers {files, refused}: a photo with its size in pixels and its small picture, a film and a document, then why three more were not taken; the names are the last part of a path. filesSend (45, {id, to: {fn, args}, offset}): the placeholders are still in args, the host fills them, and the script never gets a byte. The photo goes in one request, {sent, answer}. The film, of five pieces, 400 ms each, takes two: {sent} after a second, and the script asks again from there. The document is dropped (46, {id}) while it goes: its filesSend answers cancelled, then filesDrop null. The second time nothing is chosen, and both lists are empty. The third, the person is still choosing when Choose is pressed again: busy; then a file that changed since is unreadable, and its filesSend fails.',
+      'Catalogue 11, in an app that declares catalogue 1 and asks iii.env.catalog: a host that draws 11 does all of it for any app. filesPick (44, {accept, max, maxBytes, preview}) answers {files, refused}: a photo with its size in pixels and its small picture, a film and a document, then why three more were not taken; the names are the last part of a path. filesSend (45, {id, to: {fn, args}, offset}): the placeholders are still in args, the host fills them, and the script never gets a byte. The photo goes in one request, {sent, answer}. The film, of five pieces, 400 ms each, takes two: {sent} after a second, and the script asks again from there. The document is dropped (46, {id}) while it goes: its filesSend answers cancelled, then filesDrop null. The second time nothing is chosen, and both lists are empty. The third, the person is still choosing when Choose is pressed again: busy; then a file that changed since is unreadable, and its filesSend fails.',
     host: { ns: 'demo', ...HOST },
     calls: {
       'demo::add': ({ to, file, piece }) =>

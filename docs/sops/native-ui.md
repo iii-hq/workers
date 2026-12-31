@@ -299,7 +299,7 @@ pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
   `Blocks`, `Pin`, `HtmlView.page`, a file to the clipboard; catalogue 8:
   `Ring`, `Road`, `Tiles`, `Spine`, `Timeline` spans, `Chart` cone and marks,
   a `Sentence` that counts; catalogue 9: a `RemoteScreen` with `foot`, `mark`
-  and `onDrag`, `Image.mark`; catalogue 10: `iii.files`); an iii app with an older catalogue then shows
+  and `onDrag`, `Image.mark`; catalogue 11: `iii.files`); an iii app with an older catalogue then shows
   "Needs a newer iii app" in the hub (from the descriptor) and on opening
   (from `ready`). An app that asks `iii.env.catalog` and has another way where
   a piece is missing keeps the lower number (the SDK's README, "The catalogue
@@ -441,7 +441,7 @@ and send at most one update a second.
 ## 8. Files and sound
 
 From catalogue 6 on the iii app itself calls two kinds of functions of the
-worker, that the script only names, and from catalogue 10 a third, which takes
+worker, that the script only names, and from catalogue 11 a third, which takes
 the person's own files. All are plain functions of its namespace; register them
 `internal`, as nobody else should be offered them.
 
@@ -495,7 +495,7 @@ the person's own files. All are plain functions of its namespace; register them
   - `$last` is true in the last one, which may be empty. When a device goes
     away it never comes: drop a session that has been quiet for a while.
   - Answer when the chunk is stored or queued, not when it is transcribed.
-- **The person's files** (`iii.files`, catalogue 10) arrive at the function in
+- **The person's files** (`iii.files`, catalogue 11) arrive at the function in
   `to`, a piece of at most 768 KiB in each call, in order and one at a time for
   a file, with `args` filled in: `$data` its base64, `$offset` where it begins,
   `$more` whether others follow, `$name`, `$mime` and `$size` the file's.
