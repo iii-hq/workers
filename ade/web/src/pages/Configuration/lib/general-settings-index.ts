@@ -1,3 +1,4 @@
+import { AFTER_RESTART_DESCRIPTION, AFTER_RESTART_TITLE } from '@/lib/after-restart'
 import type { SettingsSearchField } from './settings-search'
 
 /**
@@ -18,6 +19,7 @@ export const GENERAL_ANCHOR = {
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
   followUp: 'settings-general-follow-up',
+  afterRestart: 'settings-general-after-restart',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -213,6 +215,18 @@ const SKIP_PERMISSION_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+/** Chat › Queue after a restart, where the harness reports `queue` in its chat settings. */
+const AFTER_RESTART_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'after-restart',
+    label: AFTER_RESTART_TITLE,
+    trail: ['Chat'],
+    description: AFTER_RESTART_DESCRIPTION.wait,
+    keywords: ['update', 'queued', 'resume', 'continue', 'hold', 'go on'],
+    anchor: A.afterRestart,
+  },
+]
+
 /** Chat › Auto-compact, on a harness with `harness::autocompact::models` (chat-projects §3.3.1). */
 const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
   {
@@ -361,6 +375,7 @@ export function generalSearchFields(
     descriptions?: boolean
     claudeAccounts?: boolean
     skipPermissions?: boolean
+    afterRestart?: boolean
     autocompact?: boolean
     harnesses?: boolean
   } = {},
@@ -372,6 +387,7 @@ export function generalSearchFields(
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
+    ...(chat.afterRestart ? AFTER_RESTART_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
     ...TRAILING_FIELDS,

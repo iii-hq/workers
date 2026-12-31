@@ -284,6 +284,8 @@ claude_code:                     # the Chat's settings for the claude-code harne
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
 limits:                          # what a chat does at its provider's usage limit (harness::chat-settings::set changes it)
   carry_on: true                 # it waits and carries on by itself when the limit is back; absent: false
+queue:                           # what a chat's queued messages do (harness::chat-settings::set changes it)
+  go_on_after_restart: true      # they go on by themselves after a restart instead of waiting for the person; absent: false
 ```
 
 ## Anonymous usage reporting
@@ -470,7 +472,7 @@ client that goes away in between leaves it paused. It answers `{ held }`.
 it when the harness starts again while the message still waits in the queue: it
 was written for the moment before the restart. A held message keeps its place
 (`harness::status` verbose → `queued[].held: true` with `held_for`: `restart`,
-`stop`, `limit`, `unconfirmed` or `edit`, and `harness::unqueue`, `harness::edit_queued` and
+`goes_on`, `stop`, `limit`, `unconfirmed` or `edit`, and `harness::unqueue`, `harness::edit_queued` and
 `harness::move_queued` still take it), and no turn
 reads it: not the one the restart cut, which goes on by itself, and not the
 next one an agent or an observer starts. `harness::resume_queued { session_id }`
@@ -1671,12 +1673,13 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions }, limits: { carry_on } }`
+claude_code: { skip_permissions }, limits: { carry_on }, queue: {
+go_on_after_restart } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `descriptions` and `autocompact` into the
-`harness` entry and `default_model`, `claude_code` and `limits` into `harness-chat` (an `autocompact` field set to `null`
+`harness` entry and `default_model`, `claude_code`, `limits` and `queue` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
@@ -1699,6 +1702,17 @@ carries on by itself (see [At a usage limit](#at-a-usage-limit)), `false` until
 someone turns it on. It is always in the answer, and is set, reset and refused
 as `claude_code.skip_permissions` is, with `field` `limits`, `limits.<key>` or
 `limits.carry_on`.
+
+`queue.go_on_after_restart` is what the messages of `options.hold_on_restart` do
+after a restart: `false`, until someone turns it on, holds them until the person says
+so. `true` lets them go on as if there had been no restart. Nothing is held behind a
+turn that still runs. In an idle chat, and behind a turn that the restart of its
+agent's worker cut, they are held (`held_for: "goes_on"`) only until that agent is
+there; the cut turn goes on first, as with `harness::resume`, and then they do. This is
+tried once: a start that is refused, or a turn that is cut again within ten minutes,
+leaves them held for the person. So do a Stop, a chat that had already failed before
+the restart, and a message the person had open to edit. It is always in the
+answer, and is set, reset and refused as `limits.carry_on` is.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
@@ -3143,7 +3157,7 @@ These internal functions serve the owning worker:
   true` says the turn ended before the worker handed the message to its agent, so
   `harness::retry` or `harness::resume` hands it over again. After an end with
   `error_kind: worker_restarted`, what the person queued is held: nothing starts by
-  itself after a restart. `read` names the messages sent into a turn (`user_entry_id`)
+  itself after a restart, unless the Chat setting `queue.go_on_after_restart` is on. `read` names the messages sent into a turn (`user_entry_id`)
   that the agent has read, also after that turn's end; `lost` those the worker took and
   could not hand over.
   A turn that is not the session's running one answers

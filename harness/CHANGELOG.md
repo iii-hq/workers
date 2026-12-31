@@ -114,6 +114,12 @@
   Secrets of a known shape are masked on the way to a model. Needs a
   provider-claude-code with `claude-code::permissions::check`; an older one
   answers `side_chat_unsupported`, as before.
+- **The queue can go on by itself after a restart.** The Chat setting
+  `queue.go_on_after_restart` (`harness::chat-settings::set`, off by default) lets the messages
+  of `options.hold_on_restart` go on instead of being held: behind a turn that still runs as if
+  nothing had happened, else as soon as the chat's agent is there, after the turn that its
+  worker's restart cut. Tried once; a Stop, and a turn that is cut again right away, leave them
+  to the person.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

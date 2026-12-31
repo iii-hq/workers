@@ -153,6 +153,10 @@
 - **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
   order, marked Paused, and go out with Resume or your next message. With a harness that cannot
   hold them, a restart sends them and a Stop puts them back into the composer, as before.
+- **Choose what your queue does after a restart.** Settings › Chat › Queue after a restart: Wait for
+  me (the default) or Go on, for every device. With Go on, an answer that the restart cut is
+  finished first and the queued messages follow, once the agent is back. What you stopped still
+  waits for you. Needs a harness whose chat settings have `queue`.
 - **A message sent while another agent works says whether the agent has read it.**
   Agents read such a message between two steps. Until then it says "waiting to be read";
   when the turn ends first, that it may not have arrived. Claude Code confirms what it

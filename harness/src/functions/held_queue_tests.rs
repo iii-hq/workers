@@ -3,7 +3,8 @@
 //! has of it.
 use super::*;
 use crate::held_queue::{
-    HeldFor, Release, ResumeQueuedRequest, hold_at_boot, hold_session, release, resume,
+    HeldFor, Release, ResumeQueuedRequest, after_restart, hold_at_boot, hold_session, release,
+    resume,
 };
 use crate::state::{QueuedMessage, list_queued};
 
@@ -1382,4 +1383,72 @@ async fn what_is_left_held_for_no_limit_goes_with_the_persons_next_message() {
     write(&stack, "third", "k3").await;
 
     assert!(held(&stack).await.is_empty());
+}
+
+/// `first` and `second` wait in a chat whose turn ended as `after`, and the harness starts
+/// again with the setting `on` or not.
+async fn restarted_with(on: bool, after: TurnStatus) -> Stack {
+    let stack = Stack::new().await;
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.queue.go_on_after_restart = on;
+    *stack.deps.config.write().await = std::sync::Arc::new(cfg);
+    stack.reset("s", TurnStatus::Running).await;
+    write(&stack, "first", "k1").await;
+    write(&stack, "second", "k2").await;
+    stack.reset("s", after).await;
+    hold_at_boot(&stack.deps).await.unwrap();
+    stack
+}
+
+// Prevents: a queue that stands still after an update though the setting says it goes on,
+// or that goes on though it does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_setting_says_whether_the_queue_goes_on_after_a_restart() {
+    let stack = restarted_with(true, TurnStatus::Completed).await;
+    let ended = turn(&stack).await.turn_id;
+    after_restart::pass(&stack.deps).await;
+    assert_ne!(turn(&stack).await.turn_id, ended, "a turn reads them");
+    assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
+
+    let stack = restarted_with(false, TurnStatus::Completed).await;
+    after_restart::pass(&stack.deps).await;
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Restart); 2]);
+    assert_eq!(turn(&stack).await.turn_id, ended);
+}
+
+// Prevents: a chat that had failed before the restart starting because of it, and one that
+// runs on losing its queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_starts_nothing_that_stood_still_before_it() {
+    let stack = restarted_with(true, TurnStatus::Failed).await;
+    after_restart::pass(&stack.deps).await;
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Restart); 2]);
+
+    let stack = restarted_with(true, TurnStatus::Running).await;
+    assert!(held(&stack).await.is_empty());
+    assert_eq!(stack.drain("s").await, 2);
+}
+
+// Prevents: a message going out from under the person's hands, or half changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_open_to_edit_does_not_go_on() {
+    use crate::functions::hold_queued::{HoldQueuedRequest, handle};
+    let edit = |entry_id: &str| HoldQueuedRequest {
+        session_id: "s".into(),
+        entry_id: entry_id.into(),
+        held: true,
+        editor: None,
+    };
+    let stack = restarted_with(true, TurnStatus::Completed).await;
+    handle(&stack.deps, edit("e_idem_k1")).await.unwrap();
+    assert_eq!(
+        reasons(&stack).await,
+        [Some(HeldFor::Edit), Some(HeldFor::GoesOn)]
+    );
+
+    hold_at_boot(&stack.deps).await.unwrap();
+    after_restart::pass(&stack.deps).await;
+
+    assert_eq!(held(&stack).await, ["e_idem_k1"]);
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Restart)]);
 }

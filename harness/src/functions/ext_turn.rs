@@ -2374,7 +2374,7 @@ pub async fn report(
                 )));
             }
             if req.error_kind == Some(ErrorKind::WorkerRestarted) {
-                hold_after_restart(deps, session_id).await;
+                hold_after_restart(deps, &record).await;
             }
             let signed_out = req.error_kind == Some(ErrorKind::AuthRequired);
             let failure = match req.failure {
@@ -2445,11 +2445,13 @@ async fn confirmed(
 }
 
 /// A worker's restart cut the turn: what the person queued was written for that moment,
-/// so it waits for them, as when the harness itself starts again. The caller holds the
-/// session lock, and ends the turn next.
-async fn hold_after_restart(deps: &Deps, session_id: &str) {
-    let now = deps.cancels.tick(None);
-    if let Err(error) = crate::held_queue::hold_session(deps, session_id, now).await {
+/// so it waits for them, as when the harness itself starts again, unless the setting lets
+/// it go on. The caller holds the session lock, and ends the turn next.
+async fn hold_after_restart(deps: &Deps, cut: &ExtTurnRecord) {
+    let session_id = cut.session_id.as_str();
+    let held =
+        crate::held_queue::after_restart::hold_behind_cut(deps, session_id, cut.started_at).await;
+    if let Err(error) = held {
         tracing::warn!(session_id, %error, "could not hold the queue of a turn a restart cut");
     }
 }
@@ -3556,7 +3558,7 @@ pub async fn liveness_pass(deps: &Deps, now_ms: i64, grace_ms: i64) -> LivenessP
                 detail: None,
                 undelivered: false,
             };
-            hold_after_restart(deps, &record.session_id).await;
+            hold_after_restart(deps, record).await;
             match finalize_locked(deps, &record.session_id, &record.turn_id, end, false).await {
                 Ok(true) => pass.finalized += 1,
                 Ok(false) => {}

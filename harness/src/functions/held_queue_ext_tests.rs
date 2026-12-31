@@ -2,7 +2,7 @@
 //! harness runs, which takes one message per turn.
 use super::*;
 use crate::functions::stop_and_hold::{self, StopAndHoldRequest};
-use crate::held_queue::{ResumeQueuedRequest, hold_at_boot, resume};
+use crate::held_queue::{HeldFor, ResumeQueuedRequest, after_restart, hold_at_boot, resume};
 
 const TURN: &str = "acp-fake::harness::turn";
 
@@ -1257,4 +1257,136 @@ async fn a_read_only_chat_is_not_resumed() {
     assert!(refused.unwrap_err().to_string().contains("read-only"));
     assert_eq!(held(&stack).await, 2);
     assert_eq!(given(&stack), ["e_idem_k0"]);
+}
+
+/// The setting lets the queue go on after a restart.
+async fn lets_it_go_on(stack: &Stack) {
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.queue.go_on_after_restart = true;
+    *stack.deps.config.write().await = std::sync::Arc::new(cfg);
+}
+
+async fn reasons(stack: &Stack) -> Vec<Option<HeldFor>> {
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000);
+    let held = rows.await.unwrap().into_iter().filter(|row| row.held);
+    held.map(|row| row.held_for).collect()
+}
+
+/// "first" and "second" wait behind a turn, with the setting.
+async fn waiting_with_the_setting() -> Stack {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    lets_it_go_on(&stack).await;
+    for (text, key) in [("running", "k0"), ("first", "k1"), ("second", "k2")] {
+        write(&stack, text, key).await;
+    }
+    stack
+}
+
+async fn cut_by_its_worker(stack: &Stack) {
+    let cut = json!({ "status": "failed", "error_kind": "worker_restarted" });
+    ended(stack, cut).await;
+}
+
+// Prevents: work queued for the night that stands still after an update, though the
+// setting says it goes on; and the next message started on half of the work before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_the_setting_a_cut_turn_and_its_queue_go_on() {
+    let stack = waiting_with_the_setting().await;
+
+    cut_by_its_worker(&stack).await;
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::GoesOn); 2]);
+    after_restart::pass(&stack.deps).await;
+
+    let turns = stack.calls(TURN);
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    let told = &turns[1]["message"]["content"][0]["text"];
+    assert_eq!(told, crate::functions::resume::GO_ON);
+    assert_eq!(held(&stack).await, 0);
+    after_restart::pass(&stack.deps).await;
+    assert_eq!(stack.calls(TURN).len(), 2, "once");
+    end(&stack).await;
+    end(&stack).await;
+    assert_eq!(given(&stack)[2..], ["e_idem_k1", "e_idem_k2"]);
+}
+
+// Prevents: the queue given up, or written into the chat as failed, because the harness was
+// there before the worker of its agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_the_setting_it_waits_until_the_worker_is_there() {
+    let stack = waiting_with_the_setting().await;
+    cut_by_its_worker(&stack).await;
+    let stack = stack.with_registry(&["acp-fake::harness::describe"]).await;
+
+    after_restart::pass(&stack.deps).await;
+
+    assert_eq!(stack.calls(TURN).len(), 1);
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::GoesOn); 2]);
+    // Another restart meanwhile forgets nothing.
+    hold_at_boot(&stack.deps).await.unwrap();
+    let stack = stack.with_fake_worker().await;
+    after_restart::pass(&stack.deps).await;
+    assert_eq!((stack.calls(TURN).len(), held(&stack).await), (2, 0));
+}
+
+// Prevents: a turn that brings its worker down started again and again all night.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_cut_again_at_once_waits_for_the_person() {
+    let stack = waiting_with_the_setting().await;
+    cut_by_its_worker(&stack).await;
+    after_restart::pass(&stack.deps).await;
+
+    cut_by_its_worker(&stack).await;
+    after_restart::pass(&stack.deps).await;
+
+    assert_eq!(stack.calls(TURN).len(), 2);
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Restart); 2]);
+    // Resume still works.
+    assert_eq!(go_on(&stack).await.released, 2);
+}
+
+// Prevents: a start that its worker refuses tried with every worker that connects.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_that_is_refused_is_not_tried_again() {
+    let stack = waiting_with_the_setting().await;
+    cut_by_its_worker(&stack).await;
+    stack.data.lock().unwrap().fail_turn = true;
+
+    after_restart::pass(&stack.deps).await;
+    let tried = stack.calls(TURN).len();
+    after_restart::pass(&stack.deps).await;
+
+    assert_eq!(stack.calls(TURN).len(), tried);
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Restart); 2]);
+}
+
+// Prevents: a queue held, or sent out of turn, because only the harness started again while
+// the agent went on working.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_the_setting_the_queue_stays_behind_a_turn_that_runs_on() {
+    let stack = waiting_with_the_setting().await;
+
+    assert!(hold_at_boot(&stack.deps).await.unwrap().is_empty());
+    after_restart::pass(&stack.deps).await;
+
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+}
+
+// Prevents: a Stop between the restart and the going on that stops nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_keeps_what_would_go_on() {
+    let stack = waiting_with_the_setting().await;
+    cut_by_its_worker(&stack).await;
+    let req = StopAndHoldRequest {
+        session_id: "s1".into(),
+        on_their_way: Vec::new(),
+    };
+    stop_and_hold::handle(&stack.deps, req).await.unwrap();
+
+    after_restart::pass(&stack.deps).await;
+
+    assert_eq!(stack.calls(TURN).len(), 1);
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Stop); 2]);
 }

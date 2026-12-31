@@ -73,6 +73,7 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { AfterRestartRow } from './AfterRestartRow'
 import { DateTimeRows } from './DateTimeRows'
 import { FollowUpRow } from './FollowUpRow'
 import { HarnessesSection } from './HarnessesSection'
@@ -556,6 +557,7 @@ export function ConsoleSettingsTab({
             }
           />
           <FollowUpRow />
+          <AfterRestartRow />
         </SettingsList>
       </SettingsSection>
 

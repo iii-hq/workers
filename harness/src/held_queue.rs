@@ -5,7 +5,8 @@
 //! whose send asked for it (`options.hold_on_restart`) is held instead of
 //! sent: it keeps its place in the queue ([`QueuedMessage::held`]) and no turn
 //! takes it in. A turn the restart cut goes on by itself, and the held ones
-//! still wait after it.
+//! still wait after it. With the setting `queue.go_on_after_restart` they go on by
+//! themselves ([`after_restart`]).
 //!
 //! A Stop holds them the same way, whoever asks for it: a person in the console
 //! ([`crate::functions::stop_and_hold`]), `harness::stop`, or a parent that stops its
@@ -33,6 +34,8 @@
 //! What a send calls here hands out a box made in its own frame. A send runs deep
 //! in a turn's stack, and a debug build makes room in the caller's frame for a
 //! future it only boxes, also when nothing is held.
+
+pub mod after_restart;
 
 use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
@@ -68,8 +71,11 @@ pub struct ResumeQueuedResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HeldFor {
-    /// The harness started again.
+    /// The harness, or the worker of the chat's agent, started again.
     Restart,
+    /// As `Restart`, and the setting lets it go on by itself ([`after_restart`]), once the
+    /// agent is there.
+    GoesOn,
     /// The person stopped the session.
     Stop,
     /// The answer before it ended at a usage limit: it goes on by itself once
@@ -96,6 +102,8 @@ pub(crate) enum Release<'a> {
     GoOn,
     /// An answer got through again after a usage limit: what waited for that.
     Limit,
+    /// [`after_restart`]: what waited for that.
+    AfterRestart,
     /// The person's "Send now" ([`crate::functions::send_queued`]): the message with this
     /// entry id, also when it waits for the turn to end.
     One(&'a str),
@@ -127,6 +135,7 @@ impl Release<'_> {
                 Self::Resume => true,
                 Self::GoOn => !unconfirmed,
                 Self::Limit => for_limit,
+                Self::AfterRestart => row.held_for == Some(HeldFor::GoesOn),
                 Self::One(_) => false,
             }
     }
@@ -140,7 +149,7 @@ pub async fn hold_at_boot(deps: &Deps) -> Result<Vec<QueuedMessage>, HarnessErro
         let timeout = deps.cfg().await.session_timeout_ms;
         let mut rows = list_all_queued(&deps.iii, timeout).await?;
         rows.retain(|row| row.hold_on_restart);
-        hold(deps, rows, HeldFor::Restart).await
+        after_restart::hold_at_boot(deps, rows).await
     })
     .await
 }
@@ -407,15 +416,18 @@ pub async fn announce(deps: &Deps, rows: &[QueuedMessage]) {
 }
 
 /// Whether `reason` leaves `row` as it is: held already, and not only for a
-/// limit or an edit, which a Stop and a restart replace. What the person stopped must not
+/// limit, an edit or a moment after a restart, which a Stop and a restart replace. What the person stopped must not
 /// go on by itself. That nobody knows whether the agent has it replaces them all.
 fn is_held_for(row: &QueuedMessage, reason: HeldFor) -> bool {
     row.held
         && match reason {
-            HeldFor::Limit | HeldFor::Edit => true,
+            HeldFor::Limit | HeldFor::Edit | HeldFor::GoesOn => true,
             HeldFor::Unconfirmed => row.held_for == Some(HeldFor::Unconfirmed),
             HeldFor::Restart | HeldFor::Stop => {
-                !matches!(row.held_for, Some(HeldFor::Limit | HeldFor::Edit))
+                !matches!(
+                    row.held_for,
+                    Some(HeldFor::Limit | HeldFor::Edit | HeldFor::GoesOn)
+                )
             }
         }
 }
@@ -532,9 +544,9 @@ pub(crate) fn release<'a>(
                     continue;
                 }
                 let written_at = match by {
-                    // The person said nothing new when a limit is over: a stop since they
-                    // wrote it is still about it.
-                    Release::Limit => row.written_at,
+                    // The person said nothing new when a limit or a restart is over: a stop
+                    // since they wrote it is still about it.
+                    Release::Limit | Release::AfterRestart => row.written_at,
                     // What stands alone gives the stamp to what follows it, whoever sent it.
                     Release::Message
                     | Release::Resume
