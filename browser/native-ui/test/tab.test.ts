@@ -642,6 +642,7 @@ eachApp('the page menu', ({ grid }) => {
     'Zoom out',
     'Actual size',
     'Picture',
+    'Record',
     'Show the site as a computer',
     'What went wrong',
     'Console',
@@ -666,6 +667,7 @@ eachApp('the page menu', ({ grid }) => {
       expect(titles).toEqual([
         'What went wrong',
         'Where this tab was',
+        'Forward',
         'Show the site as',
         'Zoom',
         'Type into the page',
@@ -673,7 +675,7 @@ eachApp('the page menu', ({ grid }) => {
         'Forget this site',
         'Close tab',
       ])
-      for (const tag of ['reload', 'find', 'picture', 'forward', 'copy', 'share']) {
+      for (const tag of ['reload', 'find', 'picture', 'record', 'copy', 'share']) {
         expect(exists(host, `more-${tag}`)).toBe(true)
       }
       return

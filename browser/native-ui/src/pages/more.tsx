@@ -24,6 +24,9 @@ export interface Acts {
   reload: () => unknown
   find: () => unknown
   picture: () => unknown
+  /** Begins a recording, or stops the one there is. */
+  record: () => unknown
+  recordings: () => unknown
   wrong: () => unknown
   visits: () => unknown
   zoom: (action: 'in' | 'out' | 'reset') => unknown
@@ -39,6 +42,9 @@ export interface Acts {
 export function MoreSheet(props: {
   tab: OpenTab
   title: string
+  /** Whether it is recorded now, and how many recordings of it there are. */
+  recording: boolean
+  recordings: number
   open: boolean
   acts: Acts
   run: (act: () => unknown) => void
@@ -76,11 +82,11 @@ export function MoreSheet(props: {
           <Tile testTag="more-find" icon="search" text="Find" enabled={online()} onPress={leave(acts.find)} />
           <Tile testTag="more-picture" icon="camera" text="Picture" enabled={online()} onPress={leave(acts.picture)} />
           <Tile
-            testTag="more-forward"
-            icon="arrow-right"
-            text="Forward"
+            testTag="more-record"
+            icon={props.recording ? 'circle-stop' : 'film'}
+            text={props.recording ? 'Stop' : 'Record'}
             enabled={online()}
-            onPress={leave(acts.forward)}
+            onPress={leave(acts.record)}
           />
         </Row>
         <Card gap={0} padding={[1, 0]}>
@@ -96,7 +102,27 @@ export function MoreSheet(props: {
             onPress={leave(acts.wrong)}
           />
           <Divider />
+          <Show when={props.recordings > 0}>
+            <ListRow
+              testTag="more-recordings"
+              icon="file-video"
+              title="Recordings"
+              trailing={
+                <Text testTag="more-recordings-count" role="small" tone="muted" text={String(props.recordings)} />
+              }
+              onPress={leave(acts.recordings)}
+            />
+            <Divider />
+          </Show>
           <ListRow testTag="more-visits" icon="history" title="Where this tab was" onPress={leave(acts.visits)} />
+          <Divider />
+          <ListRow
+            testTag="more-forward"
+            icon="arrow-right"
+            title="Forward"
+            enabled={online()}
+            onPress={leave(acts.forward)}
+          />
         </Card>
         <Card gap={0} padding={[1, 0]}>
           <Show when={!readOnly()}>

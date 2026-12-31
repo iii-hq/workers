@@ -106,7 +106,11 @@ export function ordered(list: readonly SessionInfo[]): SessionInfo[] {
 }
 
 /** The rows of the list: a header per group that has tabs, then its tabs. */
-export function rowsOf(list: readonly SessionInfo[], sel: string | null): TabRow[] {
+export function rowsOf(
+  list: readonly SessionInfo[],
+  sel: string | null,
+  recorded: (id: string) => boolean = () => false,
+): TabRow[] {
   const rows: TabRow[] = []
   const group = (label: string, key: string, items: SessionInfo[]) => {
     if (!items.length) return
@@ -117,10 +121,10 @@ export function rowsOf(list: readonly SessionInfo[], sel: string | null): TabRow
         key: s.session_id,
         kind: asleep ? 2 : 0,
         title: tabTitle(s.title, s.url),
-        icon: asleep ? 'moon' : s.incognito ? 'eye-off' : 'globe',
+        icon: recorded(s.session_id) ? 'film' : asleep ? 'moon' : s.incognito ? 'eye-off' : 'globe',
         selected: s.session_id === sel,
       }
-      const sub = displayUrl(s.url)
+      const sub = [recorded(s.session_id) ? 'Recording' : '', displayUrl(s.url)].filter(Boolean).join(' · ')
       if (sub) row.subtitle = sub
       rows.push(row)
     }

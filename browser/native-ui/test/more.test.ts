@@ -112,9 +112,11 @@ describe('the sheet', () => {
     const { host } = await opened()
     await host.press('tab-menu')
     await host.env({ online: false })
-    for (const tag of ['reload', 'find', 'picture', 'forward']) await host.press(`more-${tag}`)
+    for (const tag of ['reload', 'find', 'picture', 'record']) await host.press(`more-${tag}`)
+    expect(props(host, 'more-forward').enabled).toBe(false)
     expect(isOpen(host, 'more')).toBe(true)
     expect(callsOf(host, 'browser::history')).toEqual([])
+    expect(callsOf(host, 'browser::recording::start')).toEqual([])
     await host.env({ online: true })
     await host.press('more-reload')
     expect(callsOf(host, 'browser::history')).toHaveLength(1)
@@ -219,6 +221,7 @@ describe('on a computer', () => {
       'Zoom out',
       'Actual size',
       'Picture',
+      'Record',
       'Show the site as a computer',
       'What went wrong',
       'Console',

@@ -23,6 +23,28 @@ export function megabytes(done: number, total?: number): string {
   return total ? `${mb(done)} of ${mb(total)} MB` : `${mb(done)} MB`
 }
 
+/** `0:12`, `1:02:33`: how long a video is. */
+export function long(ms: number): string {
+  const s = Math.round(ms / 1000)
+  const [hours, minutes] = [Math.floor(s / 3600), Math.floor(s / 60) % 60]
+  return `${hours ? `${hours}:${two(minutes)}` : minutes}:${two(s % 60)}`
+}
+
+/** `1.4 MB`, `820 KB`, `2.1 GB`. */
+export function size(bytes: number): string {
+  const [n, unit] =
+    bytes < 999_500 ? [bytes / 1000, 'KB'] : bytes < 999_500_000 ? [bytes / 1e6, 'MB'] : [bytes / 1e9, 'GB']
+  return `${n < 9.95 && unit !== 'KB' ? n.toFixed(1) : Math.max(1, Math.round(n))} ${unit}`
+}
+
+const MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')
+
+/** `Jan 6, 13:40`, local time. */
+export function day(ms: number): string {
+  const d = new Date(ms)
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
 /** The person-facing reason of a failed call: the engine's words, never JSON. */
 export function readable(err: unknown): string {
   if (err instanceof IiiError) {

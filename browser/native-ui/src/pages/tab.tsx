@@ -46,9 +46,10 @@ import {
   stepOf,
   WIRE,
 } from '../api'
-import { ask, askWords } from '../chat'
+import { ask, asking, askWords } from '../chat'
 import { readable, stamp } from '../format'
 import { type Held, heldOf, linkOf, markOf, toChange } from '../part'
+import { dismissFault, faultOf, filmOf, record, recordings, stopRecording } from '../recordings'
 import {
   answerHandoff,
   askedOf,
@@ -78,6 +79,7 @@ import { Bars } from './bars'
 import { Line, nameOf, type Say, useSteps } from './dock'
 import { HeldCard } from './held'
 import { type Acts, MoreSheet } from './more'
+import { Recorder } from './recorder'
 import { Middle, Picture } from './tabs'
 import { WrongSheet } from './wrong'
 
@@ -95,10 +97,16 @@ const FOOT = 64
 
 /** The Dock's width where the page has more. */
 const DOCK = 456
+/** That of what says on a computer that a page is recorded. */
+const PILL = 340
 /** How wide a page is here, for the Dock alone, which is there before a tab's first picture: the last one that said. */
 const [across, setAcross] = createSignal(0)
 /** From this width on a page sees a computer at its own size; a narrower one shows it smaller. */
 const COMPUTER_ROOM = 900
+
+/** For the agent that is asked for it. */
+const INSTALL =
+  "Install ffmpeg on the machine where the engine's browser worker runs, on its PATH. The worker needs it to record a page, and finds it without a restart. Tell me when it is there."
 
 export interface TabPageProps {
   id: string
@@ -116,6 +124,7 @@ export function TabPage(props: TabPageProps) {
   const own = since(8)
   /** The Dock lies over the page: the iii app keeps its foot free, and says when a finger scrolls. */
   const over = since(9) && !desk()
+  const kind = !own ? 'classic' : desk() ? 'desk' : 'dock'
   const [live, setLive] = createSignal(true)
   const [viewError, setViewError] = createSignal<string | null>(null)
   // It leaves the list before its page says that it was closed.
@@ -242,6 +251,35 @@ export function TabPage(props: TabPageProps) {
         button: { tag: 'handoff-done', text: h.label, press: () => done(h.id) },
       }
     }
+    const fault = faultOf(tab.id)
+    if (fault) {
+      return fault.of === 'ffmpeg'
+        ? {
+            tag: 'record-error',
+            icon: 'film',
+            tone: 'warning',
+            title: 'Recording needs ffmpeg',
+            sub: "It isn't on the engine's machine",
+            button: {
+              tag: 'record-ask',
+              text: askWords(tab.id, 'install it'),
+              loading: asking(),
+              press: () => void run(tab, async () => (await ask(tab.id, INSTALL)) && dismissFault(tab.id)),
+            },
+            wide: true,
+            dismiss: () => dismissFault(tab.id),
+          }
+        : {
+            tag: 'record-error',
+            icon: 'film',
+            tone: 'danger',
+            title: fault.of === 'stop' ? "The recording wasn't saved" : "The recording didn't begin",
+            sub: fault.detail,
+            button: { tag: 'record-again', text: 'Record again', press: () => void record(tab) },
+            wide: true,
+            dismiss: () => dismissFault(tab.id),
+          }
+    }
     if (own && tab.waking()) {
       return {
         tag: 'waking',
@@ -296,6 +334,31 @@ export function TabPage(props: TabPageProps) {
     ),
   )
 
+  // ── Being recorded ────────────────────────────────────────────────────────
+
+  const filming = () => filmOf(tab.id)
+  /** The bar gives its place to the line that says so, until that is pressed. */
+  const [barToo, setBarToo] = createSignal(false)
+  createEffect(
+    on(
+      () => filming() === undefined,
+      () => setBarToo(false),
+      { defer: true },
+    ),
+  )
+  const barAway = () => kind === 'dock' && filming() !== undefined && !barToo() && !tab.editing() && !tab.find()
+  const recorder = (press?: () => void) => (
+    <Show when={filming()}>
+      {(film: () => NonNullable<ReturnType<typeof filming>>) => (
+        <Recorder film={film()} onStop={() => void stopRecording(tab.id)} onPress={press} />
+      )}
+    </Show>
+  )
+  const toBar = () => {
+    if (reading()) setReading(false)
+    else setBarToo((shown) => !shown)
+  }
+
   // The Dock goes small as the person reads on, and comes back as they go up, or as another page opens.
   const [reading, setReading] = createSignal(false)
   createEffect(on(tab.url, () => setReading(false), { defer: true }))
@@ -317,9 +380,10 @@ export function TabPage(props: TabPageProps) {
   // A request or a fault stays in view.
   const stays = () => {
     const s = say()
-    return !asked() && s !== null && (s.asks || ['load-error', 'view-error', 'offline'].includes(s.tag))
+    return !asked() && s !== null && (s.asks || ['load-error', 'view-error', 'record-error', 'offline'].includes(s.tag))
   }
-  const small = () => reading() && !stays() && !held() && !tab.editing() && !tab.find()
+  const small = () =>
+    reading() && !stays() && !held() && !tab.editing() && !tab.find() && (filming() === undefined || asked())
   const drag = (way: string) => {
     setMark(null)
     const up = way === 'up' || asked()
@@ -406,7 +470,7 @@ export function TabPage(props: TabPageProps) {
     else await iii.openUrl(tab.url())
   }
 
-  const kind = !own ? 'classic' : desk() ? 'desk' : 'dock'
+  const filmed = createMemo(() => recordings()?.filter((r) => r.tab === tab.id).length ?? 0)
 
   const [more, setMore] = createSignal(false)
   const [wrong, setWrong] = createSignal(false)
@@ -415,6 +479,8 @@ export function TabPage(props: TabPageProps) {
     reload: () => history(tab, 'reload'),
     find: () => tab.setFind(tab.find() ?? { query: '', count: 0, index: 0 }),
     picture: screenshot,
+    record: () => (filming() ? stopRecording(tab.id) : record(tab)),
+    recordings: () => iii.nav.push('recordings', { session: tab.id }),
     wrong: () => setWrong(true),
     visits,
     zoom,
@@ -443,6 +509,13 @@ export function TabPage(props: TabPageProps) {
       [{ label: 'Zoom out', icon: 'zoom-out' }, () => zoom('out')],
       [{ label: 'Actual size', hint: `${tab.zoom()}%` }, () => zoom('reset')],
       [{ label: 'Picture', icon: 'camera' }, screenshot],
+      [filming() ? { label: 'Stop recording', icon: 'circle-stop' } : { label: 'Record', icon: 'film' }, acts.record],
+      ...(filmed()
+        ? ([[{ label: 'Recordings', icon: 'file-video', hint: String(filmed()) }, acts.recordings]] as [
+            MenuAction,
+            () => unknown,
+          ][])
+        : []),
       ...(readOnly()
         ? []
         : ([
@@ -553,7 +626,9 @@ export function TabPage(props: TabPageProps) {
     <Bars
       tab={tab}
       kind={kind}
-      away={!over && !desk() && !wide() && tab.keyboard()}
+      away={(!over && !desk() && !wide() && tab.keyboard()) || barAway()}
+      onRecord={kind === 'desk' ? () => void run(tab, acts.record) : undefined}
+      recording={filming() !== undefined}
       onMenu={
         own
           ? (anchor) => {
@@ -600,6 +675,8 @@ export function TabPage(props: TabPageProps) {
         <MoreSheet
           tab={tab}
           title={title()}
+          recording={filming() !== undefined}
+          recordings={filmed()}
           open={more() && !tab.closed()}
           acts={acts}
           run={(act) => void run(tab, act)}
@@ -681,6 +758,8 @@ export function TabPage(props: TabPageProps) {
     const tone = say()?.tone
     return tone === 'attention' || tone === 'danger' ? tone : 'default'
   }
+  /** The line is there: a part that is held takes its place, and so does a recording as the person reads on. */
+  const lined = () => say() !== null && (stays() || (!held() && !(filming() && reading())))
   const Dock = () => (
     <Show
       when={!small()}
@@ -689,20 +768,24 @@ export function TabPage(props: TabPageProps) {
           <Button
             testTag="dock-small"
             small
-            icon={isSecure(tab.url()) ? 'lock' : 'globe'}
+            icon={filming() ? 'film' : isSecure(tab.url()) ? 'lock' : 'globe'}
             onPress={() => setReading(false)}
           >
-            {hostOf(tab.url()) || 'New tab'}
+            {filming() ? 'Recording' : hostOf(tab.url()) || 'New tab'}
           </Button>
         </Column>
       }
     >
       <Column testTag="dock" width={wide() && across() > DOCK ? DOCK : -1} padding={[0, 8, 8, 8]}>
         {/* Pressed between its buttons it does what its line does: the page under it hears nothing. */}
-        <Card padding={[1, 1]} gap={0} tone={edge()} onPress={steps.toggle}>
+        <Card padding={[1, 1]} gap={0} tone={edge()} onPress={() => (filming() && !lined() ? toBar() : steps.toggle())}>
           {holding()}
-          <Show when={say() && (!held() || stays())}>
+          <Show when={lined()}>
             {line()}
+            <Divider />
+          </Show>
+          {recorder(toBar)}
+          <Show when={filming() && !barAway()}>
             <Divider />
           </Show>
           {bars}
@@ -765,6 +848,7 @@ export function TabPage(props: TabPageProps) {
         bottom={
           <Column testTag="tab-foot">
             {line()}
+            {recorder()}
             {wide() ? null : bars}
           </Column>
         }
@@ -791,6 +875,11 @@ export function TabPage(props: TabPageProps) {
             <Show when={over}>
               <Dock />
             </Show>
+            <Show when={kind === 'desk' && filming()}>
+              <Column testTag="recorder-pill" width={PILL} padding={[0, 0, 12, 0]}>
+                <Card padding={[0, 0]}>{recorder()}</Card>
+              </Column>
+            </Show>
           </Box>
           {loading}
         </Box>
@@ -802,6 +891,7 @@ export function TabPage(props: TabPageProps) {
           {line()}
           <Show when={kind === 'dock'}>
             <Divider />
+            {recorder(toBar)}
             {bars}
           </Show>
         </Show>
