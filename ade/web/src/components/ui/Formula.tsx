@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLoadedMath } from '@/lib/math/load'
 import { cn } from '@/lib/utils'
 
@@ -38,6 +38,9 @@ export function Formula({
     return () => observer.disconnect()
   }, [])
   const html = math?.typeset(tex.trim(), display) ?? null
+  // The same object as long as the formula is the same: React would write a new
+  // one into the page again, and a selection in it would be gone.
+  const inner = useMemo(() => (html === null ? null : { __html: html }), [html])
   return (
     <span
       // Also inside a text that runs from the right, which would turn it round.
@@ -74,10 +77,10 @@ export function Formula({
               : 'w-max whitespace-nowrap [&_.katex-display]:m-0',
             display && 'min-w-full',
           )}
-          {...(html === null
+          {...(inner === null
             ? { children: source }
             : // KaTeX escapes what it is given and, untrusted, draws only.
-              { dangerouslySetInnerHTML: { __html: html } })}
+              { dangerouslySetInnerHTML: inner })}
         />
       </span>
     </span>
