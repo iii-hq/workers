@@ -43,7 +43,7 @@ iii call acp-client::agents::probe --json '{"agent":"opencode"}'
 {"agent": "opencode", "harness": "acp-opencode", "name": "OpenCode", "state": "ready", "agent_name": "OpenCode", "agent_version": "…", …}
 ```
 
-`acp-client::agents::list` shows every agent the same way, and the entries that were skipped and why. Its rows carry `builtin: true` for the agents the worker found on the agent PATH (see [Built-in agents](#built-in-agents)), `command`: the command the agent starts with, for a built-in with its arguments, `can_sign_in`: the agent is signed out and its last `initialize` listed a sign-in method (a terminal command only when the sign-in can run it, so never on Windows), and `can_sign_out`: the agent is ready and can sign out over ACP (`agentCapabilities.auth.logout` on version 1, any sign-in method on version 2).
+`acp-client::agents::list` shows every agent the same way, the entries that were skipped and why, and under `off` the known agents it found that stay off until you turn them on. Its rows carry `builtin: true` for the agents the worker found on the agent PATH (see [Built-in agents](#built-in-agents)), `command`: the command the agent starts with, for a built-in with its arguments, `can_sign_in`: the agent is signed out and its last `initialize` listed a sign-in method (a terminal command only when the sign-in can run it, so never on Windows), and `can_sign_out`: the agent is ready and can sign out over ACP (`agentCapabilities.auth.logout` on version 1, any sign-in method on version 2).
 
 ## Signing in and out from the app
 
@@ -88,12 +88,12 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 | `env` | Extra environment variables for the CLI, stored in plain text in the configuration. See below for what the CLI gets from the worker's own environment. |
 | `mode` | One of the agent's own modes, such as Antigravity's `default`, `accept-edits`, `auto` or `plan`: the mode of a chat where nobody picked one (see [Options in a chat](#options-in-a-chat)). Unset means the agent's default. A mode the agent does not offer fails the turn with the modes it does offer. |
 | `cwd` | The working folder of a conversation that has none. The harness gives such a conversation its `default_filesystem_root`, so this applies only when that is `off`. |
-| `disabled` | `true` keeps the entry but registers nothing. |
+| `disabled` | `true` keeps the entry but registers nothing. `false` alone, under the key of a known agent that is off by itself, turns it on; see [Built-in agents](#built-in-agents). |
 | `idle_timeout_s` | Seconds an agent process stays up after a turn before it is stopped. Default 600. |
 | `turn_idle_timeout_s` | Seconds a turn may go without a word from the agent before it fails. Default 900. At the effort `persistent` 12 hours are added: Codex can sleep that long in a turn there, and its adapter does not say so. |
 | `iii_cli` | `true` tells each agent how to call iii functions with the `iii` command line tool and points its shell at this engine; see [iii functions for the agent](#iii-functions-for-the-agent). Default `true`. |
 | `auto_allow` | What the permission requests agents make get with no card. `"chat"`, the default: what the chat's permission mode says, every approval on Full and none on Manual or Auto. `true`: every approval, in every chat where nobody picked a mode. `"edits"`: only reads and file changes inside the chat's folder. `false`: none. The rest shows on a card. See [Permission requests](#permission-requests), [Allow everything](#allow-everything) and [Allow file changes only](#allow-file-changes-only). Any other value reads as `false`. |
-| `auto_detect` | `true` makes each known agent CLI found on the agent PATH an agent; see [Built-in agents](#built-in-agents). `false` adds none. Default `true`. A value that is not `true` or `false` reads as `false`. |
+| `auto_detect` | `true` makes each known agent CLI found on the agent PATH an agent, but for those that stay off until you turn them on; see [Built-in agents](#built-in-agents). `false` adds none. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `login_shell_path` | `true` adds the folders your login shell puts on `PATH` to the agent PATH (below); `false` runs no shell. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `protocol_v2` | `true` offers ACP version 2 to the built-in `codex`, which it needs for the parts of [ACP version 2](#acp-version-2) below; `false` speaks version 1 with every agent. Default `true`. A value that is not `true` or `false` reads as `true`. Your own entries always speak version 1. |
 
@@ -107,7 +107,7 @@ Changing `command`, `args` or `env` starts the agent again to learn what it offe
 
 ## Built-in agents
 
-**Warning:** on a new install the worker looks for each known agent CLI below on the agent PATH, starts each one it finds and can run once to probe it (not Codex or pi without its adapter and without `npx`, below), and makes each a Chat harness `acp-<key>`. By default an agent's permission requests show as cards, except in a chat on Full. What an agent does without asking runs with no approval from iii: its own mode decides that. [pi](#pi) has no approvals of its own, so wherever a request would show as a card the worker starts it with an extension that asks. With `codex` and `npx` installed and no `codex-acp`, the worker downloads `@agentclientprotocol/codex-acp@2.18.0` from npm at its first start and runs it, with no question asked; to avoid it, install the adapter, set `"agents": {"codex": {"disabled": true}}`, or set `"auto_detect": false`. The same holds for `pi` and `npx` with no `pi-acp`: the worker downloads `pi-acp@0.0.36`, a community package, and runs it; to avoid it, install the adapter, set `"agents": {"pi": {"disabled": true}}`, or set `"auto_detect": false`. `"auto_detect": false` in the entry turns detection off.
+**Warning:** on a new install the worker looks for each known agent CLI below on the agent PATH, starts each one it finds and can run once to probe it (not those marked **off** below, nor Codex or pi without its adapter and without `npx`, below), and makes each a Chat harness `acp-<key>`. By default an agent's permission requests show as cards, except in a chat on Full. What an agent does without asking runs with no approval from iii: its own mode decides that. [pi](#pi) has no approvals of its own, so wherever a request would show as a card the worker starts it with an extension that asks. With `codex` and `npx` installed and no `codex-acp`, the worker downloads `@agentclientprotocol/codex-acp@2.18.0` from npm at its first start and runs it, with no question asked; to avoid it, install the adapter, set `"agents": {"codex": {"disabled": true}}`, or set `"auto_detect": false`. The same holds for `pi` and `npx` with no `pi-acp`: the worker downloads `pi-acp@0.0.36`, a community package, and runs it; to avoid it, install the adapter, set `"agents": {"pi": {"disabled": true}}`, or set `"auto_detect": false`. `"auto_detect": false` in the entry turns detection off.
 
 Nothing is downloaded, with two exceptions: [Codex](#codex) and [pi](#pi) through `npx` (below). pi-acp asks npm for pi's latest version at each new session, the probe's included (see [pi](#pi) › Tips). Only a command already on the agent PATH is used, and the worker runs the file it found there by its absolute path, with that file's folder first on the agent's `PATH`. The usual install folders count only when they belong to you or to root and no group or other account can write to them. Detection never writes the configuration entry.
 
@@ -130,10 +130,10 @@ The agent CLIs the worker knows:
 
 **Asks first** says whether we have seen the real program ask before it acts, in a chat on Manual or Auto:
 
-- **Yes:** it asked before it ran a command. OpenCode, pi and fx are run each week with a made-up model.
+- **Yes:** it asked before it ran a command. OpenCode, pi and fx are run each week with a made-up model. Codex was run with adapter 2.13.0, not yet with the 2.18.0 the worker brings.
 - **Partly:** it acts on some things without asking; see [omp](#omp).
 - **Not checked:** nobody has looked yet. A chat on Manual or Auto says so once, in a line of its own. What this README says of such an agent comes from its documentation and from T3 Code's adapters, and is tested against a scripted agent.
-- **Not checked, off:** as above, and it doesn't become a Chat harness by itself. `acp-client::agents::list` names those it found under `off`. Turn one on with `"agents": {"<key>": {"disabled": false}}`.
+- **Not checked, off:** as above, and it doesn't become a Chat harness by itself. `acp-client::agents::list` names those it found under `off`. Turn one on with `"agents": {"<key>": {"disabled": false}}`. If it can't be, because its command isn't found, another agent of yours runs it or `auto_detect` is off, `issues` in the same list says so.
 
 | Key | Name | Command | Source | Asks first |
 |---|---|---|---|---|

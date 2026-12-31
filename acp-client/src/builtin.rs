@@ -3,7 +3,7 @@
 //! is skipped when an entry has its key or runs the same command, file or
 //! package.
 
-use crate::config::{AgentEntry, RawConfig, Settings};
+use crate::config::{AgentEntry, Issue, RawConfig, Settings};
 use crate::process::is_executable;
 use serde_json::Value;
 use std::ffi::OsStr;
@@ -87,6 +87,32 @@ pub(crate) fn asks(table: &[Builtin], entry: &AgentEntry) -> Option<Asks> {
     table.iter().find(same).map(|row| row.asks)
 }
 
+/// Tells of each built-in the person turned on that is not there, and why.
+pub(crate) fn tell_missing(settings: &mut Settings, raw: &RawConfig) {
+    let raw_agents = raw.0.get("agents").and_then(Value::as_object);
+    for (key, _) in raw_agents
+        .into_iter()
+        .flatten()
+        .filter(|(k, v)| turns_on(k, v))
+    {
+        if settings.agents.contains_key(key) {
+            continue;
+        }
+        let command = BUILTINS.iter().find(|row| row.key == key.as_str());
+        let command = command.map_or("", |row| row.command);
+        let why = match settings.auto_detect {
+            false => "`auto_detect` is off".to_string(),
+            true => {
+                format!("`{command}` isn't on the agent PATH, or another agent of yours runs it")
+            }
+        };
+        settings.issues.push(Issue {
+            path: format!("agents.{key}"),
+            message: format!("The agent `{key}` is turned on but isn't there: {why}."),
+        });
+    }
+}
+
 /// Whether a raw entry says only that a built-in is on: `{"disabled": false}`.
 pub(crate) fn turns_on(key: &str, value: &Value) -> bool {
     let Some(entry) = value.as_object() else {
@@ -142,7 +168,8 @@ pub struct Fallback {
     pub runs_needs: bool,
 }
 
-/// The Codex ACP adapter, pinned to its latest version; not run live yet.
+/// The Codex ACP adapter, pinned to its latest version. Live runs were with
+/// 2.13.0, not with this one yet.
 pub const CODEX_ACP: &str = "@agentclientprotocol/codex-acp@2.18.0";
 
 /// The detail of Codex found with `codex` alone.
@@ -606,6 +633,10 @@ pub fn merge(
             continue;
         }
         let row = table.iter().find(|r| r.key == key.as_str());
+        // Turned off again, also while its file can't be looked for.
+        if row.is_some_and(|r| r.asks == Asks::Off) && !on(key) {
+            continue;
+        }
         let fallback = fallback_of(table, entry).is_some();
         let file_name = Path::new(&entry.command).file_name();
         let declared = commands.iter().any(|c| {
@@ -934,34 +965,6 @@ mod tests {
         assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
         assert_eq!(BUILTINS[42].key, "vtcode");
-        // The README says of each what the table says, in the table's order.
-        let readme = include_str!("../README.md");
-        let rows = readme.split("| Key | Name |").nth(1).unwrap();
-        let rows = rows
-            .lines()
-            .skip(2)
-            .take_while(|line| line.starts_with('|'));
-        let said: Vec<(&str, &str)> = rows
-            .map(|line| line.trim_matches('|'))
-            .map(|line| {
-                (
-                    line.split('|').next().unwrap(),
-                    line.rsplit('|').next().unwrap(),
-                )
-            })
-            .map(|(key, asks)| (key.trim().trim_matches('`'), asks.trim()))
-            .collect();
-        let word = |asks| match asks {
-            Asks::Seen => "Yes",
-            Asks::Partly => "Partly",
-            Asks::Unchecked => "Not checked",
-            Asks::Off => "Not checked, off",
-        };
-        let table: Vec<_> = BUILTINS.iter().map(|r| (r.key, word(r.asks))).collect();
-        for (key, asks) in &table {
-            assert!(said.contains(&(key, asks)), "{key}: {asks}");
-        }
-        assert_eq!(said.len(), table.len());
         // Claude Code is the `claude-code` Chat harness of provider-claude-code, not a built-in.
         assert!(BUILTINS.iter().all(|r| r.key != "claude"));
     }
@@ -975,7 +978,7 @@ mod tests {
             .expect("a Built-in agents section");
         let lines = section
             .lines()
-            .skip_while(|l| *l != "| Key | Name | Command | Source |")
+            .skip_while(|l| *l != "| Key | Name | Command | Source | Asks first |")
             .skip(2);
         let rows: Vec<&str> = lines.take_while(|l| l.starts_with('|')).collect();
         let want: Vec<String> = BUILTINS
@@ -1001,7 +1004,16 @@ mod tests {
                 } else {
                     "ACP registry"
                 };
-                format!("| `{}` | {} | {command} | {source} |", r.key, r.name)
+                let asks = match r.asks {
+                    Asks::Seen => "Yes",
+                    Asks::Partly => "Partly",
+                    Asks::Unchecked => "Not checked",
+                    Asks::Off => "Not checked, off",
+                };
+                format!(
+                    "| `{}` | {} | {command} | {source} | {asks} |",
+                    r.key, r.name
+                )
             })
             .collect();
         assert_eq!(rows, want);
@@ -1031,6 +1043,7 @@ mod tests {
                     env: &[],
                     shared_name: false,
                     asks_in: &[],
+                    asks: Asks::Seen,
                 })
                 .collect()
         };

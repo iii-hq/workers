@@ -149,6 +149,7 @@ impl SessionRow {
             start_mode: None,
             mode_by_chat: false,
             asks_from_start: false,
+            told_asks: false,
             home: None,
             ..self
         }

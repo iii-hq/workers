@@ -292,6 +292,9 @@ impl Manager {
             &old,
             &keep,
         );
+        if !missed {
+            crate::builtin::tell_missing(&mut new, &raw);
+        }
         if !new.protocol_v2 {
             new.agents.values_mut().for_each(|e| e.protocol = 1);
         }
@@ -817,6 +820,8 @@ impl Manager {
             row.asks == crate::builtin::Asks::Off
                 && inner.found_files.contains_key(row.key)
                 && !inner.settings.agents.contains_key(row.key)
+                // Turned on, but something else is in the way: an issue says what.
+                && (inner.settings.issues.iter()).all(|i| i.path != format!("agents.{}", row.key))
         });
         let off = off
             .map(|row| OffRow {

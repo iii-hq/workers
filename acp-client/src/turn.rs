@@ -257,6 +257,9 @@ struct Turn {
     option_notices: Vec<String>,
     /// What stays out of the chat's folder, still to be said.
     folder_notice: Option<String>,
+    /// This turn has settled whether to say what is known of the agent's
+    /// asking: a chat on Full is asked for its mode once, not at each end.
+    looked_at_asks: bool,
     /// The failure the turn's report carries, when its words alone don't
     /// say it may be tried again.
     failure: Option<crate::report::Failure>,
@@ -335,6 +338,7 @@ pub(crate) async fn run(
         placed: Default::default(),
         fallback_notice: None,
         folder_notice: None,
+        looked_at_asks: false,
         failure: None,
         manager,
         entry,
@@ -572,7 +576,7 @@ impl Turn {
     /// Says once, in a chat that should ask, when nobody has seen the agent do
     /// so: the chat's mode promises more than is known then.
     async fn write_asks(&mut self) {
-        if self.row.told_asks {
+        if self.row.told_asks || self.looked_at_asks {
             return;
         }
         let table = self.manager.options.builtins;
@@ -581,7 +585,9 @@ impl Turn {
             return;
         };
         let (session_id, key) = (&self.req.session_id, &self.entry.key);
-        if self.manager.level_now(session_id, key).await == AutoAllow::All {
+        let allowed = self.manager.level_now(session_id, key).await == AutoAllow::All;
+        self.looked_at_asks = true;
+        if allowed {
             return;
         }
         let data = json!({"reason": "asking_unchecked", "message": message, "tone": "info"});

@@ -1329,8 +1329,18 @@ async fn an_unchecked_new_agent_is_off_until_the_person_turns_it_on() {
     assert_eq!(list["agents"][0]["agent"], "amp");
     assert_eq!((&list["off"], &list["issues"]), (&json!([]), &json!([])));
 
+    // Its file goes and it is turned off in one: it doesn't stay for that.
+    std::fs::remove_file(dir.path().join("fake-adapter")).unwrap();
     lab.apply(json!({"agents": {}})).await;
     assert_eq!(json!(lab.manager.list().await)["agents"], json!([]));
+    // Turned on with nothing to run: that is said.
+    lab.apply(json!({"agents": {"amp": {"disabled": false}}}))
+        .await;
+    let list = json!(lab.manager.list().await);
+    assert_eq!((&list["agents"], &list["off"]), (&json!([]), &json!([])));
+    let issue = &list["issues"][0];
+    assert_eq!(issue["path"], "agents.amp");
+    assert!(issue["message"].as_str().unwrap().contains("isn't there"));
 }
 
 /// A row nobody has checked, which was there before.
