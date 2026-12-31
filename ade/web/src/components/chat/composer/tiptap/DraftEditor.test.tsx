@@ -471,6 +471,32 @@ it.each([
   expect(view.state.selection).toBeInstanceOf(NodeSelection)
 })
 
+// Prevents: another file, or text from a menu, in the place of that chip.
+it.each([
+  [
+    'a file',
+    ['a', 'b'],
+    (box: DraftEditorHandle) => box.insertChips(['b'], 'caret'),
+  ],
+  ['text', ['a'], (box: DraftEditorHandle) => box.insertText(' please')],
+  ['lines', ['a'], (box: DraftEditorHandle) => box.insertText('one\ntwo')],
+])('puts %s behind a chip that was pressed', async (_, files, put) => {
+  const box = await open('check  now', [{ ...file('a'), offset: 6 }])
+  const { view } = box.editor() ?? {}
+  if (!view) throw Error('no editor')
+  await act(async () => {
+    view.state.doc.descendants((node, at) => {
+      if (node.attrs.id !== 'a') return
+      view.dispatch(
+        view.state.tr.setSelection(NodeSelection.create(view.state.doc, at)),
+      )
+    })
+    put(box)
+  })
+  expect(onChange.mock.lastCall?.[1]).toEqual(files)
+  expect(saved()).toMatch(/^check .*now$/s)
+})
+
 it('breaks the line on every Enter that does not send', async () => {
   await open('one')
   await press('Enter', { altKey: true })
