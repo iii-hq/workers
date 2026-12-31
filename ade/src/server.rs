@@ -818,6 +818,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn runtime_names_the_engine_without_its_query() {
+        let engine = Arc::new("ws://127.0.0.1:1/?token=abc".to_string());
+        let state = AppState::new(engine, None, None, None);
+        let response = get_response(router(state), "/runtime", &[]).await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["engine_url"], "ws://127.0.0.1:1/");
+        assert!(!String::from_utf8_lossy(&bytes).contains("token=abc"));
+    }
+
+    #[tokio::test]
     async fn every_http_response_carries_defensive_browser_headers() {
         let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None);
         for uri in ["/", "/missing"] {

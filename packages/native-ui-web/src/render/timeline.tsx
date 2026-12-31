@@ -38,7 +38,7 @@ import {
   useFire,
   useHost,
 } from './core'
-import { useBox } from './files'
+import { pointIn, useBox } from './files'
 import { type TextWidth, useTextWidth } from './measure'
 import type { NodeComponent, NodeProps } from './node'
 import {
@@ -468,10 +468,10 @@ function Lane({
   const marks = f.real ? drawMarks(t, lane, f, color, targets) : null
   const work = f.real && spans ? drawSpans(t, lane, f, color, targets) : null
   const under = (e: MouseEvent | PointerEvent): Target | null => {
-    const strip = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    const x = e.clientX - strip.left - column
+    const at = pointIn(e, e.currentTarget as HTMLElement)
+    const x = at.x - column
     // The lines stand in the middle of a lane that was given more height.
-    const y = e.clientY - strip.top - Math.max(0, strip.height - lane.height) / 2
+    const y = at.y - Math.max(0, at.h - lane.height) / 2
     if (x < -24) return null
     const hit = targets.filter(({ box }) => x >= box[0] && x <= box[0] + box[2] && y >= box[1] && y <= box[1] + box[3])
     if (hit.length) return hit.reduce((a, b) => (b.rank < a.rank ? b : a))

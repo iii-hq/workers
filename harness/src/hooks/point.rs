@@ -27,7 +27,8 @@ pub const ON_POST_TURN_FN: &str = "harness::hook::on-post-turn";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HookAnswer {
-    /// `decision: deny`: what was about to happen does not.
+    /// `decision: deny`: what was about to happen does not. After a call: its
+    /// result is withheld.
     Deny,
     /// `decision: hold`: it waits until the holder releases it.
     Hold,
@@ -103,9 +104,9 @@ hook_points! {
     PostCall => HookSpec {
         function_id: ON_POST_CALL_FN,
         name: "post_call",
-        answers: &[HookAnswer::Hold, HookAnswer::Mutate],
+        answers: &[HookAnswer::Deny, HookAnswer::Hold, HookAnswer::Mutate],
         fail_closed: false,
-        description: "Synchronous hook: after the called function returns, before the result is appended. May rewrite content/details/is_error. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` and `result` { function_call_id, function_id, content, is_error, details }; the harness gets back the merged outcome { decision, held_by?, result?, annotations? }. A `shell::*`/`coder::*` target may answer mutations.fs_scope.root on a `shell::*`/`coder::*` call to move the session's working directory.",
+        description: "Synchronous hook: after the called function returns, before the result is appended. May rewrite content/details/is_error, or withhold the result with `deny`. New content without details drops the old details. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` and `result` { function_call_id, function_id, content, is_error, details }; the harness gets back the merged outcome { decision, held_by?, result?, annotations? }. A `shell::*`/`coder::*` target may answer mutations.fs_scope.root on a `shell::*`/`coder::*` call to move the session's working directory.",
         input_format: schema_value::<PostCallInput>,
     },
     /// Fail-closed despite the name: it GATES completion the way `pre_*`
