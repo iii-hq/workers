@@ -50,6 +50,10 @@ rules:
   - '!router::talk'
   - '!router::abort'
   - '!router::route'
+  # Both spend like router::complete. Workers ask for a text when the person
+  # wants it; an agent writes its texts itself.
+  - '!router::draft'
+  - '!router::title'
   - '!router::on_config_changed'
   # Internal: re-reads a rotated or revoked secret:// key and nudges its providers.
   - '!router::on_secret_changed'
@@ -198,8 +202,9 @@ rules:
   - '!shell::ui-state::*'
   # The Commit panel's Generate button: `commit-message` spends an LLM call
   # through router::complete, outside the harness loop's accounting (the same
-  # reason router::complete itself is denied above), and both functions are
-  # console plumbing the page calls on the person's behalf.
+  # reason router::complete itself is denied above), and so do the functions
+  # that name a branch or a stash. All of them are console plumbing a page calls
+  # on the person's behalf.
   - '!shell::scm::*'
   - '!run::start'
   - '!ade::conversations::*'
@@ -212,8 +217,9 @@ rules:
   - '!session::ensure'
   - '!session::set-meta'
   - '!session::patch-meta'
-  # Archiving takes a conversation out of the person's lists: their choice,
-  # never an agent's. session::sizes is a read and follows session::list.
+  # Archiving takes a conversation out of the person's lists. The harness
+  # refuses its agents the other writes here whatever a policy says, and leaves
+  # these two to the policy. session::sizes is a read and follows session::list.
   - '!session::archive'
   - '!session::unarchive'
   - '!session::set-harness'
@@ -312,6 +318,9 @@ rules:
   - '!harness::turn'
   - '!harness::function::call'
   - '!harness::function::resolve'
+  # The key that ties another harness's agent to its chat. The harness refuses
+  # it to its own agents whatever a policy says.
+  - '!harness::chat-key::*'
   - '!harness::stop'
   # Moving a chat to another harness is the person's call from the harness
   # selector; the hand-off text is read by the worker that opens the new
@@ -347,6 +356,10 @@ rules:
   - '!harness::folders::delete'
   - '!harness::chat-settings::set'
   - '!harness::chat-settings::on-changed'
+  # The folders a chat may use beside its own: the person's yes, and their
+  # taking it back.
+  - '!harness::filesystem::grant'
+  - '!harness::filesystem::revoke'
   # Chat harnesses: the change event of a harness's model list is delivered
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'
@@ -517,7 +530,8 @@ rules:
   # browser: console-UI plumbing, never agent-callable. pick::* and hint are
   # human gestures (the console drives them as user-initiated SDK calls,
   # which bypass this gate); screencast::*/stream::*/frame exist only to
-  # feed the console viewport. The agent-facing surface (sessions, navigate, snapshot,
+  # feed the console viewport; sessions::take and give_back, field::* and
+  # ask::file are the hands of the person who watches. The agent-facing surface (sessions, navigate, snapshot,
   # act, evaluate, console/network reads, dom/styles, history, screenshot)
   # stays at the needs_approval default.
   - '!browser::pick::start'
@@ -531,7 +545,14 @@ rules:
   - '!browser::stream::answer'
   - '!browser::stream::renew'
   - '!browser::stream::stop'
+  - '!browser::sessions::take'
+  - '!browser::sessions::give_back'
+  - '!browser::field::get'
+  - '!browser::field::edit'
+  - '!browser::field::step'
+  - '!browser::ask::file'
   - '!browser::on-config-change'
+  - '!browser::on-turn-over'
   # http::status only reports where the public HTTP server listens (host,
   # port, local base URL) and its last reload error: read-only, so agents
   # build page URLs from it instead of assuming port 3111.
