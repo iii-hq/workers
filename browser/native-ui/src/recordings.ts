@@ -46,7 +46,7 @@ const change = (tab: string, now: Film) => setFilms(tab, reconcile({ ...unwrap(f
 
 // ── Who ─────────────────────────────────────────────────────────────────────
 
-/** The recordings that this device began: a worker from before `by` can't tell them from another's. */
+/** The recordings that this device began: a worker without `started_by` can't tell them from another's. */
 const [mine, setMine] = createSignal<readonly string[]>([])
 const MINE = 'recordings'
 const MOST_MINE = 200
@@ -102,12 +102,9 @@ export const nameOf = (rec: Recording): string =>
 const stopping = new Set<string>()
 let reading: Promise<void> | null = null
 let again = false
-/** Counts what was heard or done: a read that began before the last of it says how it was. */
-let news = 0
 
-/** Reads the list; over once what it was when this was called is known. */
+/** Reads the list, one read at a time; over once what it was when this was called is known. */
 export function readRecordings(): Promise<void> {
-  news++
   again = true
   reading ??= read().finally(() => {
     reading = null
@@ -119,9 +116,7 @@ async function read(): Promise<void> {
   try {
     while (again) {
       again = false
-      const began = news
-      const list = await browser.recordings()
-      if (began === news) apply(list)
+      apply(await browser.recordings())
     }
     setRecordingsError(null)
   } catch (err) {

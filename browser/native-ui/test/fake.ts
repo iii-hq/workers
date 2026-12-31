@@ -62,7 +62,7 @@ export class FakeBrowser {
   /** What went wrong, by tab, the latest first; and what is behind a row, by its id. */
   wrong: Record<string, Payload[]> = {}
   details: Record<number, Payload> = {}
-  /** Every recording, the newest first; the still of each is the same. */
+  /** Every recording, the newest first, each with its `moments` if any; the still of each is the same. */
   recordings: Payload[] = []
   /** Whether the machine has what makes a video. */
   ffmpeg = true
@@ -262,9 +262,12 @@ export class FakeBrowser {
         return { ok: true, duration_ms: 12_400, frames: 372, recording: running }
       }
       case 'browser::recording::list':
-        return { recordings: this.recordings.map((r) => ({ ...r })), total_bytes: 0 }
-      case 'browser::recording::get':
-        return { recording: { ...this.recorded(p.recording_id) }, poster: 'data:image/jpeg;base64,AAAA' }
+        return { recordings: this.recordings.map(({ moments, ...r }) => r), total_bytes: 0 }
+      case 'browser::recording::get': {
+        // What was done in it is beside it, where the worker says so at all.
+        const { moments, ...recording } = this.recorded(p.recording_id)
+        return { recording, poster: 'data:image/jpeg;base64,AAAA', ...(moments && { moments }) }
+      }
       case 'browser::recording::read': {
         this.recorded(p.recording_id)
         const at = ((p.offset ?? 0) / 3) * 4

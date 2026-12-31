@@ -33,17 +33,7 @@ import { browser, EVENT, listen, type Recording, type Step } from '../api'
 import { asking, talkOf, tell, wordsFor } from '../chat'
 import { day, long, readable, size } from '../format'
 import { fileOf, keep, madeIn, momentsOf, SHARE_MOST, toShow } from '../keep'
-import {
-  byWhom,
-  filmOf,
-  isYours,
-  nameOf,
-  readRecordings,
-  recordings,
-  recordingsError,
-  stopRecording,
-  whoOf,
-} from '../recordings'
+import { byWhom, filmOf, isYours, nameOf, readRecordings, recordings, stopRecording, whoOf } from '../recordings'
 import { desk, sessionOf, since } from '../state'
 import { When } from './dock'
 import { Clock } from './recorder'
@@ -87,7 +77,7 @@ export function RecordingPage(props: { params: JsonObject }) {
       // The worker says it in words: its list tells a recording that is gone from one that can't be read.
       await readRecordings()
       if (ask !== asked || !here) return
-      if (!recordingsError() && !recordings()?.some((r) => r.id === id)) setGone(true)
+      if (recordings()?.some((r) => r.id === id) === false) setGone(true)
       else setError(readable(err))
     }
   }

@@ -509,7 +509,10 @@ export function TabPage(props: TabPageProps) {
       [{ label: 'Zoom out', icon: 'zoom-out' }, () => zoom('out')],
       [{ label: 'Actual size', hint: `${tab.zoom()}%` }, () => zoom('reset')],
       [{ label: 'Picture', icon: 'camera' }, screenshot],
-      [filming() ? { label: 'Stop recording', icon: 'circle-stop' } : { label: 'Record', icon: 'film' }, acts.record],
+      // What it says is what it does, though somebody records the page while the menu is there.
+      filming()
+        ? [{ label: 'Stop recording', icon: 'circle-stop' }, () => stopRecording(tab.id)]
+        : [{ label: 'Record', icon: 'film' }, () => record(tab)],
       ...(filmed()
         ? ([[{ label: 'Recordings', icon: 'file-video', hint: String(filmed()) }, acts.recordings]] as [
             MenuAction,

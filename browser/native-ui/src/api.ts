@@ -610,10 +610,12 @@ export const browser = {
       Array.isArray(r?.recordings) ? r.recordings.flatMap((one) => recordingOf(one) ?? []) : [],
     ),
   recording: (id: string) =>
-    call<{ recording?: unknown; poster?: unknown }>('recording::get', { recording_id: id }).then((r) => ({
-      recording: recordingOf(r?.recording),
-      poster: text(r?.poster),
-    })),
+    call<{ recording?: unknown; poster?: unknown; moments?: unknown }>('recording::get', { recording_id: id }).then(
+      (r) => ({
+        recording: recordingOf(r?.recording, r?.moments),
+        poster: text(r?.poster),
+      }),
+    ),
   /** A part of its video, in base64. */
   readRecording: (id: string, offset: number) =>
     call<{ data?: string; mime?: string }>('recording::read', { recording_id: id, offset }),
@@ -844,11 +846,11 @@ export interface Moment {
 const STATES = ['recording', 'ready', 'recovered', 'unfinished']
 
 /**
- * The one place that reads a recording. `started_by`, `moments` (only of
- * `recording::get`) and `taps_drawn` came after the rest: a worker without
- * them says less, and so does what is shown.
+ * The one place that reads a recording. `started_by`, `taps_drawn` and the
+ * `moments`, which `recording::get` has beside it, came after the rest: a
+ * worker without them says less, and so does what is shown.
  */
-export function recordingOf(raw: unknown): Recording | null {
+export function recordingOf(raw: unknown, moments?: unknown): Recording | null {
   const r = raw as Record<string, unknown> | null
   if (!r || typeof r !== 'object' || !isText(r.recording_id) || !isText(r.session_id)) return null
   if (!STATES.includes(r.state as string)) return null
@@ -880,8 +882,8 @@ export function recordingOf(raw: unknown): Recording | null {
         : undefined,
     expires: number(r.expires_ms),
     missing: r.missing === true,
-    moments: Array.isArray(r.moments)
-      ? r.moments.flatMap((m: Record<string, unknown> | null) =>
+    moments: Array.isArray(moments)
+      ? moments.flatMap((m: Record<string, unknown> | null) =>
           m && isNumber(m.at_ms) ? { at: m.at_ms, text: text(m.text) ?? '' } : [],
         )
       : undefined,

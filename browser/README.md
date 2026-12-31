@@ -59,8 +59,15 @@ the Browser app, on a phone, a tablet or the desktop:
 - **A part of the page** that is held, or right-clicked on a computer: it is
   marked, and its words, its link or its HTML can be taken. A line written under
   it goes to the Chat of the agent that has the page.
-- **The three dots**: reload, find, a picture and forward, the site as a phone or
-  as a computer sees it, zoom, where the tab was, forgetting the site.
+- **The three dots**: reload, find, a picture and a recording, forward, the site
+  as a phone or as a computer sees it, zoom, where the tab was, forgetting the site.
+- **Recordings** ([Recording a tab](#recording-a-tab)). While a tab is recorded,
+  its page and its place among the tabs say so, and by whom: an agent records too.
+  *Stop* opens the video, with the agent's steps or what was pressed marked on it.
+  From there it is shown to a conversation (as text: what it is, and how an agent
+  gets to its file), put in Storage, shared or downloaded (up to 6 MB), or deleted.
+  The screen says until when the worker keeps it. All of them are one step from
+  the tabs, those of one tab from its three dots.
 - **What went wrong** on the page, each thing once and in words, with the request
   or the stack behind a tap, and a button that takes it to the Chat to be fixed.
   All of it is one step further: the **console and network** cards, which follow
