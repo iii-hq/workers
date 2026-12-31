@@ -1373,15 +1373,45 @@ async fn no_widget_rides_another_call() {
     }
 
     let (fake, _) = limited().await;
-    let checked = check::check(
-        &fake.deps,
-        check::CheckRequest {
-            session_id: MAIN.into(),
-            command: line.into(),
-        },
-    )
-    .await
-    .unwrap();
+    let said = async |command: String| {
+        let session_id = MAIN.to_string();
+        let request = check::CheckRequest {
+            session_id,
+            command,
+        };
+        check::check(&fake.deps, request).await.unwrap()
+    };
+    let own = json!({ "session_id": MAIN, "source": "" });
+    let checked = said(format!("iii call widgets::write --json '{own}'")).await;
     assert_eq!(checked.decision, check::Decision::Ask, "{checked:?}");
     assert_eq!(checked.function_id.as_deref(), Some("widgets::write"));
+    let guide = said("iii call widgets::guide".into()).await;
+    assert_eq!(guide.decision, check::Decision::Ask, "{guide:?}");
+    // It says it is another conversation, none, or what nobody can read.
+    for command in [
+        line.to_string(),
+        "iii call widgets::write --json '{\"source\":\"\"}'".into(),
+        "iii call widgets::write --json '{not json'".into(),
+        "iii call widgets::list".into(),
+        "iii call widgets::remove widget_id=w_1 session_id=7".into(),
+        format!("iii call widgets::read widget_id=w_1 session_id={MAIN}x"),
+        format!("iii call widgets::remove -n laptop session_id={MAIN}x"),
+    ] {
+        let checked = said(command.clone()).await;
+        assert_eq!(checked.decision, check::Decision::Deny, "{command}");
+        let reason = checked.reason.unwrap();
+        let which = format!("\"session_id\": \"{MAIN}\"");
+        assert!(reason.contains(&which), "{command}: {reason}");
+    }
+    // In what isn't plainly one call, nobody can tell what it says.
+    for command in [
+        "III_URL=ws://127.0.0.1:1 iii call widgets::write --json '{}'",
+        "iii call widgets::list --json '{}' --json '{}'",
+        "$X call widgets::remove widget_id=w_1",
+        "echo | iii call widgets::list",
+    ] {
+        let checked = said(command.into()).await;
+        assert_eq!(checked.decision, check::Decision::Deny, "{command}");
+        assert!(checked.reason.unwrap().contains("Write one `iii call`"));
+    }
 }

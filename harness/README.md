@@ -1796,7 +1796,8 @@ message sent into one that a person wrote: any other (a notification, another ag
 not be taken for a command of the agent's (`!ls`, `/login`) or for the answer to a card. One
 that declares `limits` lets its
 agent skip none of its own permission questions in such a conversation and puts every shell
-command to `harness::limits::check` before it runs. One that does not declare it gets no
+command to `harness::limits::check` before it runs (a call of `widgets::*` in one has to say this
+conversation's `session_id`: its function gets no more than the agent's word). One that does not declare it gets no
 message under a policy that asks: `limits_not_held`, whose message says which harnesses do.
 That is by what its worker declares when the message would reach it, so an older worker put
 back is seen too; a message that waited then fails its turn with that code, and goes first

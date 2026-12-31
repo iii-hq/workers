@@ -176,7 +176,8 @@ widget's catalogue, its `warnings` say so.
 | `title`, `text` | 60 and 400 characters |
 | `calls`, `observes` | 24 and 8 |
 | Widgets of a conversation | 40: one more is refused |
-| All widgets together | 512 MB on the disk. Past it, the ones that nobody keeps and nobody looked at for 7 days go, the oldest first; when that isn't enough, one more is refused |
+| Widgets of one conversation together | 8 MB on the disk |
+| All widgets together | 512 MB on the disk. Past it, the ones that nobody keeps and nobody looked at for 7 days go, the oldest first; when that isn't enough, one more is refused and none goes |
 | Versions of a widget | The last 3 |
 | A widget nobody writes or opens | 90 days, unless it is kept |
 | Calls | Reads: 8, then one a second. Changes: 8 for one touch. 8 without an answer at once |
@@ -200,6 +201,13 @@ sdk/<hash>.js      the SDK each version was written with, once for all
 Agents may write, read, list and remove the widgets of their own conversation.
 What the app calls (`widgets::open`, `keep`, `report`, `widget::*`) is refused to
 them, and `code-runner` and `fp` don't reach `widget::*` for them either.
+
+Which conversation calls is the harness's word: its mark on the call, or else the
+turn behind it (`iii.session.id` in the baggage). An agent outside iii says it in
+`session_id`, and in a conversation with limits the harness compares that before
+its shell runs `iii call widgets::*`. In one without limits, the agent's own rules
+are all that holds its shell: what it calls there reaches the engine as the
+person's own programs do.
 
 The source comes from an agent, which may have read a stranger's page. What
 holds its script, from the outside in:
