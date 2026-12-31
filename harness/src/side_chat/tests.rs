@@ -610,6 +610,18 @@ impl Fake {
         req["session_id"] = json!(session_id);
         send::handle(&self.deps, serde_json::from_value(req).unwrap()).await
     }
+
+    /// The last answer in `sid` failed and is tried again: the new turn.
+    pub(crate) async fn tried_again(&self, sid: &str) -> TurnRecord {
+        let mut failed = self.turn(sid).await.unwrap();
+        failed.status = TurnStatus::Failed;
+        self.put_turn(&failed).await;
+        let request = serde_json::from_value(json!({ "session_id": sid })).unwrap();
+        crate::accounts::retry(&self.deps, request).await.unwrap();
+        let turn = self.turn(sid).await.unwrap();
+        assert_ne!(turn.turn_id, failed.turn_id);
+        turn
+    }
 }
 
 pub(crate) fn code(error: &HarnessError) -> Option<String> {
@@ -1641,6 +1653,26 @@ async fn words_said_in_an_ordinary_conversation_come_back_too() {
         json!({ "entry_id": "e_idem_k-4" }),
         "nobody would settle it"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_spoken_message_stays_a_spoken_one_in_an_ordinary_conversation() {
+    let fake = Fake::with_conversation().await;
+    fake.data
+        .lock()
+        .unwrap()
+        .sessions
+        .insert("s_home".into(), meta("s_home", "Home", json!({}), 0));
+    let mut said = aloud("k-0", "Refund it.");
+    said["model"] = json!("gpt-5");
+    said["provider"] = json!("openai");
+    fake.send("s_home", said).await.unwrap();
+    let metadata = fake.tried_again("s_home").await.options.metadata.unwrap();
+    assert_eq!(
+        metadata[voice::VOICE_KEY],
+        json!({ "entry_id": "e_idem_k-0" })
+    );
+    assert!(metadata.get(consult::SIDE_CHAT_CONSULTS).is_none());
 }
 
 const RETURNED: &str = crate::events::ON_MESSAGE_RETURNED_FN;
