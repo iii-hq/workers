@@ -241,7 +241,7 @@ it('puts a valid tint behind the heading and rows, including the open row', () =
     { openId: 'b' },
   )
   const tinted = host.querySelectorAll<HTMLElement>(
-    '[data-chat-group][data-group-color]',
+    '[data-place^="group:"][data-group-color]',
   )
   expect(tinted).toHaveLength(3)
   for (const item of tinted)
