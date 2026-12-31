@@ -5000,15 +5000,15 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 }
                 continue;
             }
-            // `observes`: what is observed is active at once, and recorded with what is
-            // said of an observer.
+            // `observes`: the state of what is observed (`true`: active), at once. It is
+            // recorded with what is said of an observer.
             let kind = message["type"].as_str().unwrap_or_default().to_string();
-            if hooks["observes"] == true
+            if !hooks["observes"].is_null()
                 && matches!(kind.as_str(), "observe" | "unobserve" | "observerack")
             {
                 let state = match kind.as_str() {
                     "observe" => json!({"type": "observeresult", "id": message["id"],
-                        "state": "active"}),
+                        "state": hooks["observes"].as_str().unwrap_or("active")}),
                     "unobserve" => json!({"type": "observerstatechanged", "id": message["id"],
                         "state": "disposed", "fires": 0}),
                     _ => Value::Null,

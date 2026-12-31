@@ -53,8 +53,10 @@ const ALL: usize = 1_000;
 const WAITING: usize = 64;
 /// In bytes. A larger event is dropped.
 const LARGEST: usize = 64 << 10;
-/// How long a source that isn't there yet holds the answer back.
-const SOON: Duration = Duration::from_secs(5);
+/// How long a source that isn't there yet holds the answer back, and with it every
+/// other one asked for meanwhile: the hooks of a function run one at a time. What it
+/// says later is said by `on_state_change`.
+const SOON: Duration = Duration::from_millis(500);
 /// How long what the rules said is good for.
 const JUDGED_FOR: Duration = Duration::from_secs(3);
 

@@ -211,6 +211,26 @@ async fn rules_made_tighter_end_what_is_observed() {
     assert!(ended.iter().any(|one| one["id"] == OURS), "{ended:?}");
 }
 
+/// A source that isn't there is waited for, and holds back no other: the engine is
+/// answered soon. What the source says later ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_that_comes_late_may_still_refuse() {
+    let mut engine = engine();
+    engine["observes"] = json!("pending");
+    let (_, calls) = on(engine, |deps| async move {
+        observes(&deps, json!({})).await;
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert!(deps.iii.is_observed(FEED_ID));
+        let refused = json!({ "type": "observerstatechanged", "id": OURS, "state": "error",
+            "reason": { "code": "invalid_args", "message": "no such album" }, "fires": 0 });
+        engine_sends(&deps, json!([refused])).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!deps.iii.is_observed(FEED_ID));
+    })
+    .await;
+    assert_eq!(answered(&calls), [Value::Null, json!("invalid_args")]);
+}
+
 /// Without the gate nothing is passed on, and with it back the rest is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gate_that_is_away_for_a_moment_ends_nothing() {
