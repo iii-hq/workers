@@ -11,7 +11,7 @@ import { forgetSavedCopy, openSavedCopy, type SavedCopy } from './store'
  * two connections of one page can reach two projects. So:
  *
  * - **Shown** is the copy of whoever has the address now, asked over a new
- *   connection each time.
+ *   connection each time. Once the live list arrives the engine must agree.
  * - **Saved** is only what came over an engine connection that itself said
  *   whose it is, by the same id.
  * - The page's list keeps what earlier connections brought. One of them that
@@ -104,6 +104,19 @@ export async function savedCopyToShow(): Promise<SavedCopy | null> {
   if (!isSavedCopyOn() || !isHome()) return null
   const id = await askAddress().catch(() => null)
   return heard(id) && isSavedCopyOn() ? pageCopy() : null
+}
+
+/** Once the live list is on screen, its own connection must vouch for the copy. */
+export async function savedCopyMatchesEngine(
+  copy: SavedCopy,
+): Promise<boolean> {
+  const here = connection
+  return (
+    (await mine) &&
+    here === connection &&
+    isSavedCopyOn() &&
+    copy === pageCopy()
+  )
 }
 
 /** From now on every engine connection is asked whose it is. */

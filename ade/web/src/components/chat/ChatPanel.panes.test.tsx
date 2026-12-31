@@ -212,7 +212,11 @@ const draftIs = (now: Partial<Conversation>) => {
   draft = { ...draft, ...now }
 }
 let page: {
-  arrive: (list: Conversation[], missing?: string[]) => void
+  arrive: (
+    list: Conversation[],
+    missing?: string[],
+    archived?: Conversation[],
+  ) => void
   select: (id: string) => void
 }
 
@@ -222,6 +226,7 @@ let savedChats: SavedCopy | null = null
 /** The store as it boots, its rule for the active chat included. */
 function Booting({ children }: { children: () => React.ReactNode }) {
   const [list, setList] = useState<Conversation[]>([draft])
+  const [archived, setArchived] = useState<Conversation[]>([])
   const [missing, setMissing] = useState<ReadonlySet<string>>(new Set())
   const [activeId, setActiveId] = useState<string | null>(() =>
     localStorage.getItem('active'),
@@ -245,8 +250,9 @@ function Booting({ children }: { children: () => React.ReactNode }) {
   }, [activeId])
   globalActive = activeId
   page = {
-    arrive: (found, gone = []) => {
+    arrive: (found, gone = [], hidden = []) => {
       setList([...found, draft])
+      setArchived(hidden)
       setMissing((was) => (gone.length > 0 ? new Set(gone) : was))
     },
     select,
@@ -254,6 +260,7 @@ function Booting({ children }: { children: () => React.ReactNode }) {
   mocks.useConversationsCtx.mockImplementation(() => ({
     ...store,
     conversations: list,
+    conversationRecords: [...list, ...archived],
     activeId,
     active: list.find((c) => c.id === activeId) ?? null,
     createNew: () => {
@@ -713,6 +720,32 @@ describe('a reload', () => {
       await arrive([conversation('chat-a')], ['chat-c'])
       expect(host.textContent).not.toContain('What was said')
       expect(shownIn('tab-a:pane-1')).toBe('draft')
+    })
+
+    it('lets go of an archived chat while a pinned pane keeps its live record', async () => {
+      savePaneChat(chatPaneKey('tab-a', 'pane-1'), 'chat-c')
+      await render(
+        <Booting>
+          {() => (
+            <>
+              <section data-pane="tab-a:pane-1">
+                <ChatPanel
+                  density="dock"
+                  paneKey={chatPaneKey('tab-a', 'pane-1')}
+                />
+              </section>
+              <section data-pane="pinned">
+                <ChatPanel density="dock" conversationId="chat-c" />
+              </section>
+            </>
+          )}
+        </Booting>,
+      )
+      expect(host.textContent).toContain('What was said')
+      await act(async () => page.arrive([], [], [conversation('chat-c')]))
+      expect(host.textContent).not.toContain('What was said')
+      expect(shownIn('tab-a:pane-1')).toBe('draft')
+      expect(shownIn('pinned')).toBe('chat-c')
     })
 
     it('shows it on a phone too', async () => {

@@ -23,6 +23,8 @@ const REFUSALS_COUNTED = 5
  */
 export function useSavedChats({
   copy,
+  directory,
+  evicted,
   listed,
   watchedIds,
   loadErrors,
@@ -31,6 +33,8 @@ export function useSavedChats({
 }: {
   /** What `useSavedChatList` was allowed to show. */
   copy: SavedCopy | null
+  directory?: ReadonlySet<string>
+  evicted?: ReadonlySet<string>
   /** The engine has answered with its own list. */
   listed: boolean
   watchedIds?: ReadonlySet<string>
@@ -54,8 +58,12 @@ export function useSavedChats({
     watchedIds,
   )
 
-  const latest = useRef({ conversations, loadErrors })
+  const latest = useRef({ conversations, loadErrors, directory })
   const saved = useRef(new Map<string, readonly Message[]>())
+  useEffect(() => {
+    // A pinned chat can return with the same messages after an unarchive.
+    if (evicted) for (const id of evicted) saved.current.delete(id)
+  }, [evicted])
   /** What was refused of each chat, and when it is asked for again: broken
    *  storage stays broken, and one that isn't in the saved list stays out. */
   const refused = useRef(
@@ -71,7 +79,7 @@ export function useSavedChats({
     refused.current.clear()
   }, [connectionState])
   useEffect(() => {
-    latest.current = { conversations, loadErrors }
+    latest.current = { conversations, loadErrors, directory }
     if (!on) {
       saved.current.clear()
       refused.current.clear()
@@ -81,6 +89,7 @@ export function useSavedChats({
       return last?.messages === messages && Date.now() < last.until
     }
     const waits = (conversation: Conversation) =>
+      (latest.current.directory?.has(conversation.id) ?? true) &&
       isSavedChat(conversation) &&
       conversation.hydrated !== false &&
       // A failed read also ends hydration, with just the messages on hand.
@@ -99,11 +108,15 @@ export function useSavedChats({
         const { id, messages } = conversation
         // Asked for once; what was refused is asked for at a later change.
         saved.current.set(id, messages)
-        void writeSavedCopy((copy) =>
-          copy.writeChat(id, savedMessages(messages), now, {
+        void writeSavedCopy(async (copy) => {
+          // While waiting for the engine id this chat may have been archived.
+          if (!latest.current.conversations.some((chat) => chat.id === id))
+            return false
+          return copy.writeChat(id, savedMessages(messages), now, {
             revision: chatRevision(conversation),
-          }),
-        ).then((written) => {
+            confirmed: latest.current.directory?.has(id),
+          })
+        }).then((written) => {
           if (written) return void refused.current.delete(id)
           if (saved.current.get(id) === messages) saved.current.delete(id)
           const times = refused.current.get(id)?.times ?? 0
@@ -116,7 +129,7 @@ export function useSavedChats({
         })
       }
     }, SAVE_EVERY_MS)
-  }, [on, listed, conversations, loadErrors])
+  }, [on, listed, conversations, loadErrors, directory])
   useEffect(() => {
     // An answer that is taken back was somebody's who is gone.
     if (listed || !timer.current) return

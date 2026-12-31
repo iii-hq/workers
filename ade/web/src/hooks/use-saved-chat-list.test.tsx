@@ -6,7 +6,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { memoryIndexedDb } from '@/lib/saved-copy/memory-idb'
 import { setSavedCopyOn } from '@/lib/saved-copy/setting'
 import { openSavedCopy, type SavedCopy } from '@/lib/saved-copy/store'
+import { getSession } from '@/lib/sessions/api'
+import type { SessionMeta } from '@/lib/sessions/types'
 import type { Conversation } from '@/types/chat'
+
+vi.mock('@/lib/sessions/api', async (original) => ({
+  ...(await original<typeof import('@/lib/sessions/api')>()),
+  getSession: vi.fn(),
+}))
 
 const current = vi.hoisted(() => ({
   copy: null as unknown,
@@ -16,13 +23,16 @@ const current = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/saved-copy/current', () => ({
   savedCopyToShow: async () => current.copy,
+  savedCopyMatchesEngine: async () => true,
   isSavedCopyInDoubt: () => current.isInDoubt,
   onSavedCopyInDoubt: (listener: () => void) => {
     current.doubt = listener
     return () => {}
   },
-  writeSavedCopy: async (write: (copy: SavedCopy) => Promise<boolean>) =>
-    current.copy ? write((await current.copy) as SavedCopy) : false,
+  writeSavedCopy: async (
+    write: (copy: SavedCopy, current: () => boolean) => Promise<boolean>,
+  ) =>
+    current.copy ? write((await current.copy) as SavedCopy, () => true) : false,
   watchSavedCopy: () => {},
   tidySavedCopy: () => {},
   forgetSavedChats: () => {},
@@ -38,16 +48,18 @@ type Props = Parameters<typeof useSavedChatList>[0]
 
 type Shown = Omit<Props, 'conversations' | 'directory'> & Partial<Props>
 
-const directoryOf = (chats: readonly Conversation[], hasMore = false) => ({
-  ids: new Set(chats.map((chat) => chat.id)),
-  hasMore,
-  excluded: new Set<string>(),
-})
+const directoryOf = (chats: readonly Conversation[]) =>
+  new Set(chats.map((chat) => chat.id))
 
 function mount() {
-  const result: { current: SavedChatList | null } = { current: null }
+  const result: { current: SavedChatList | null; copy: SavedCopy | null } = {
+    current: null,
+    copy: null,
+  }
   function Probe(props: Props) {
-    result.current = useSavedChatList(props).saved
+    const state = useSavedChatList(props)
+    result.current = state.saved
+    result.copy = state.copy
     return null
   }
   const root = createRoot(document.createElement('div'))
@@ -90,6 +102,7 @@ let copy: SavedCopy
 
 beforeEach(async () => {
   vi.useFakeTimers()
+  vi.mocked(getSession).mockReset().mockResolvedValue(null)
   copy = openSavedCopy('garden', memoryIndexedDb().factory)
   current.copy = copy
 })
@@ -156,41 +169,40 @@ it('shows nothing that comes after the answer, a reconnect later neither', async
 })
 
 it('hands the chat its copy even when the live list answers first', async () => {
-  const onCopy = vi.fn()
   const readList = vi.spyOn(copy, 'readList')
   let give!: (value: SavedCopy) => void
   current.copy = new Promise<SavedCopy>((resolve) => {
     give = resolve
   })
   const { show, result, unmount } = mount()
-  await show({ ...loading, onCopy })
-  await show({ ...answered, onCopy })
+  await show(loading)
+  await show(answered)
   await act(async () => give(copy))
-  expect(onCopy).toHaveBeenCalledExactlyOnceWith(copy)
+  expect(result.copy).toBe(copy)
   expect(readList).not.toHaveBeenCalled()
   expect(result.current).toBeNull()
   await unmount()
 })
 
 it('ignores copy answers from a previous connection or after unmount', async () => {
-  const onCopy = vi.fn()
   let give!: (value: SavedCopy) => void
   current.copy = new Promise<SavedCopy>((resolve) => {
     give = resolve
   })
-  const { show, unmount } = mount()
-  await show({ ...loading, onCopy })
+  const { result, show, unmount } = mount()
+  const readList = vi.spyOn(copy, 'readList')
+  await show(loading)
   current.copy = null
-  await show({ ...loading, onCopy, connectionState: 'reconnecting' })
+  await show({ ...loading, connectionState: 'reconnecting' })
   await act(async () => give(copy))
-  expect(onCopy).toHaveBeenCalledExactlyOnceWith(null)
+  expect(result.copy).toBeNull()
   current.copy = new Promise<SavedCopy>((resolve) => {
     give = resolve
   })
-  await show({ ...loading, onCopy })
+  await show(loading)
   await unmount()
   await act(async () => give(copy))
-  expect(onCopy).toHaveBeenCalledTimes(1)
+  expect(readList).not.toHaveBeenCalled()
 })
 
 it('takes no missing session-manager for an empty list', async () => {
@@ -223,29 +235,73 @@ it('drops retained rows and their text on the next complete answer', async () =>
   await unmount()
 })
 
-it('waits for older pages before dropping a chat outside the saved 200 rows', async () => {
-  const older = chat('older', { updatedAt: 1 })
-  const gone = chat('gone')
-  const archived = chat('archived')
-  await save([older, gone, archived])
-  for (const { id } of [older, gone, archived]) {
-    await copy.writeChat(id, [id], Date.now())
-  }
+it('checks only omitted ends once, keeps a live side chat and retries a failed read on the next list', async () => {
+  const ids = ['old', 'gone', 'archived', 'side', 'failed', 'new-0']
+  await save(ids.map((id) => chat(id)))
+  for (const id of ids) await copy.writeChat(id, [id], Date.now())
+  const meta = (session_id: string, metadata = {}) =>
+    ({ session_id, metadata }) as SessionMeta
+  vi.mocked(getSession).mockImplementation(async (id) => {
+    if (id === 'gone') return null
+    if (id === 'failed') throw new Error('timeout')
+    if (id === 'archived') return meta(id, { archived_at: 1 })
+    if (id === 'side') return meta(id, { side_chat_of: 'new-0' })
+    return meta(id)
+  })
   const first = Array.from({ length: 200 }, (_, n) => chat(`new-${n}`))
   const { show, unmount } = mount()
   await show(loading)
-  const partial = directoryOf(first, true)
-  partial.excluded.add('archived')
-  await show({ ...answered, conversations: first, directory: partial })
+  await show({ ...answered, conversations: first })
   await settle()
-  expect(await copy.readChat('archived')).toBeNull()
-  expect((await copy.readChat('gone'))?.value).toEqual(['gone'])
-  expect((await copy.readChat('older'))?.value).toEqual(['older'])
-  const all = [...first, older]
-  await show({ ...answered, conversations: all, directory: directoryOf(all) })
+  for (const id of ['gone', 'archived'])
+    expect(await copy.readChat(id)).toBeNull()
+  for (const id of ['old', 'side', 'failed', 'new-0'])
+    expect((await copy.readChat(id))?.value).toEqual([id])
+  const all = [...first, chat('old', { updatedAt: 1 })]
+  await show({ ...answered, conversations: all })
   await settle(2_000)
-  expect(await copy.readChat('gone')).toBeNull()
-  expect((await copy.readChat('older'))?.value).toEqual(['older'])
+  expect(
+    vi
+      .mocked(getSession)
+      .mock.calls.map(([id]) => id)
+      .sort(),
+  ).toEqual(['archived', 'failed', 'gone', 'old', 'side'])
+  expect((await copy.readChat('side'))?.value).toEqual(['side'])
+  vi.mocked(getSession).mockImplementation(async (id) =>
+    id === 'failed' ? null : meta(id),
+  )
+  await show(loading)
+  await show({ ...answered, conversations: all })
+  await settle(2_000)
+  expect(await copy.readChat('failed')).toBeNull()
+  await unmount()
+})
+
+it('only checks hidden records at save time and drops an archive during streaming', async () => {
+  const archived = chat('archived')
+  await save([archived])
+  await copy.writeChat(archived.id, ['old'], Date.now())
+  const { show, unmount } = mount()
+  const records = [archived]
+  const scan = vi.fn(() => new Set([archived.id]))
+  const directory = directoryOf(records)
+  await show(loading)
+  await show({ ...answered, conversations: records, directory })
+  await settle()
+  scan.mockClear()
+  for (let n = 0; n < 10; n++) {
+    await show({
+      ...answered,
+      conversations: [chat('stream', { updatedAt: n })],
+      excludedFromCopy: scan,
+      directory,
+    })
+    await settle(100)
+  }
+  expect(scan).not.toHaveBeenCalled()
+  await settle(1_000)
+  expect(scan).toHaveBeenCalledOnce()
+  expect(await copy.readChat(archived.id)).toBeNull()
   await unmount()
 })
 

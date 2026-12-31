@@ -9,7 +9,6 @@ import {
   getSession,
   listSessions,
   loadMoreSessions,
-  setSessionListHasMoreForTests,
 } from '@/lib/sessions/api'
 import {
   type SessionTranscriptHandlers,
@@ -84,7 +83,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
-  setSessionListHasMoreForTests(false)
   host.remove()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -123,18 +121,14 @@ describe('conversation loading feedback', () => {
     expect(api.conversations.some((chat) => chat.id.startsWith('gone-'))).toBe(
       true,
     )
-    expect([...api.directory.ids]).toEqual([meta.session_id])
-    expect(api.directory.hasMore).toBe(false)
+    expect([...api.directory]).toEqual([meta.session_id])
   })
 
   it('adds a page of older chats after the listed ones, read once for every list on screen', async () => {
-    setSessionListHasMoreForTests(true)
-    vi.mocked(loadMoreSessions).mockImplementation(async () => {
-      setSessionListHasMoreForTests(false)
-      return [{ ...meta, session_id: 'older-chat', updated_at: 1 }]
-    })
+    vi.mocked(loadMoreSessions).mockResolvedValue([
+      { ...meta, session_id: 'older-chat', updated_at: 1 },
+    ])
     await mount()
-    expect(api.directory.hasMore).toBe(true)
     await act(async () => {
       await Promise.all([
         api.loadMoreConversations(),
@@ -142,8 +136,7 @@ describe('conversation loading feedback', () => {
       ])
     })
     expect(loadMoreSessions).toHaveBeenCalledTimes(1)
-    expect(api.directory.hasMore).toBe(false)
-    expect([...api.directory.ids]).toEqual(['saved-chat', 'older-chat'])
+    expect([...api.directory]).toEqual(['saved-chat', 'older-chat'])
     expect(api.conversations.filter((c) => !c.draft).map((c) => c.id)).toEqual([
       'saved-chat',
       'older-chat',
@@ -161,7 +154,7 @@ describe('conversation loading feedback', () => {
       page.resolve([{ ...meta, session_id: 'stale' }])
       await loading
     })
-    expect([...api.directory.ids]).toEqual([meta.session_id])
+    expect([...api.directory]).toEqual([meta.session_id])
   })
 
   it('does not bring back a chat found missing while its page was read', async () => {

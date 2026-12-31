@@ -230,7 +230,16 @@ export function ChatPanel({
 
   // The chat this pane waits for, from the last visit, unless somebody has
   // begun to write in the one that stands in for it.
-  const savedEnd = useSavedEnd(savedChats, waiting ? ownId : displayedId)
+  // A held record missing from the sidebar is archived. A pinned panel can
+  // still show its live record, but neither pane should show the saved text.
+  const savedId = waiting ? ownId : displayedId
+  const archived =
+    (waiting || pinned) &&
+    savedId &&
+    conversationRecords !== conversations &&
+    conversationRecords?.some((chat) => chat.id === savedId) &&
+    !conversations.some((chat) => chat.id === savedId)
+  const savedEnd = useSavedEnd(savedChats, archived ? null : savedId)
   useEffect(() => {
     if (!displayedId) return
     return watchConversation(displayedId)
@@ -264,7 +273,7 @@ export function ChatPanel({
     ownKey !== undefined &&
     ownId !== null &&
     !ownConversation &&
-    missingConversationIds.has(ownId)
+    (missingConversationIds.has(ownId) || (waiting && archived))
   useEffect(() => {
     if (ownGone) setOwnId(null)
   }, [ownGone])
@@ -302,7 +311,7 @@ export function ChatPanel({
         givenIdRef.current !== null &&
         activeId !== own &&
         activeId !== givenIdRef.current
-      if (own && !picked && !known && !missingConversationIds.has(own)) return
+      if (own && !picked && !known && !ownGone) return
       if (picked) handedBackRef.current = true
       else if (known && own !== activeId && writesOutside(surfaceRef.current))
         setQuietId(own)
@@ -321,7 +330,7 @@ export function ChatPanel({
       }
     }
     if (activeId && activeId !== own) setOwnId(activeId)
-  }, [ownKey, activeId, select, conversations, missingConversationIds, waiting])
+  }, [ownKey, activeId, select, conversations, ownGone, waiting])
   // Pressing or focusing the pane makes it the lead and its chat active.
   const claimLead = useCallback(() => {
     if (ownKey === undefined || isChatPaneLead(ownKey)) return

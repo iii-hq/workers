@@ -95,6 +95,43 @@ afterEach(async () => {
 })
 
 describe('saving the chats on screen', () => {
+  it('writes a confirmed open chat beyond row 200, but never a deleted one', async () => {
+    await copy.writeList(
+      Array.from({ length: 200 }, (_, n) => ({ session_id: String(n) })),
+      Date.now(),
+    )
+    const directory = new Set(['older'])
+    await show({
+      directory,
+      conversations: [chat('older'), chat('unconfirmed')],
+    })
+    await later()
+    expect(await text('older')).toEqual(['hello from older'])
+    expect(await text('unconfirmed')).toBeUndefined()
+    await copy.deleteChats(['older'], Date.now())
+    await show({
+      directory,
+      conversations: [chat('older', { messages: said('late') })],
+    })
+    await later()
+    expect(await text('older')).toBeUndefined()
+  })
+
+  it('saves unchanged messages when a pinned chat returns from the archive', async () => {
+    const pinned = chat('a')
+    await show({ conversations: [pinned] })
+    await later()
+    expect(await text('a')).toEqual(['hello from a'])
+    const evicted = new Set(['a'])
+    await copy.writeList([], Date.now(), evicted)
+    await show({ conversations: [], evicted })
+    expect(await text('a')).toBeUndefined()
+    await copy.writeList([{ session_id: 'a' }], Date.now())
+    await show({ conversations: [pinned], evicted })
+    await later()
+    expect(await text('a')).toEqual(['hello from a'])
+  })
+
   it('keeps the end of a chat, and what is said after that', async () => {
     await show({ conversations: [chat('a')] })
     await later()

@@ -241,18 +241,24 @@ export function ConversationsProvider({
     backend.id === 'real' && sessionManagerAvailable,
     preferredModel,
   )
-  const [shownCopy, setShownCopy] = useState<SavedCopy | null>(null)
-  const { saved: savedChatList, answered } = useSavedChatList({
-    onCopy: setShownCopy,
+  const {
+    saved: savedChatList,
+    answered,
+    copy,
+    evicted,
+  } = useSavedChatList({
     enabled: backend.id === 'real' && sessionManagerAvailable,
     connectionState: api.connectionState,
     loading: api.conversationsLoading,
     failed: Boolean(api.conversationsError),
     conversations: api.conversations,
     directory: api.directory,
+    excludedFromCopy: api.excludedFromCopy,
   })
   const savedChats = useSavedChats({
-    copy: shownCopy,
+    copy,
+    directory: api.directory,
+    evicted,
     listed: answered,
     watchedIds: api.watchedIds,
     loadErrors: api.conversationLoadErrors,

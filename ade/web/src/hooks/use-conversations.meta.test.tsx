@@ -110,6 +110,37 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
+it('confirms a remote creation and a metadata event without waiting for a watched read', async () => {
+  vi.mocked(getSession).mockImplementation(
+    () => new Promise<SessionMeta>(() => {}),
+  )
+  await act(async () =>
+    handlers.onCreated?.({
+      session_id: 'remote',
+      title: 'Remote',
+      description: '',
+      status: 'idle',
+      created_at: 3,
+    }),
+  )
+  let release = () => {}
+  await act(async () => {
+    release = api.watchConversation('remote')
+  })
+  await act(async () => release())
+  expect(api.directory.has('remote')).toBe(true)
+  await act(async () =>
+    handlers.onMetaUpdated?.({
+      session_id: 'renamed',
+      title: 'Renamed',
+      description: '',
+      metadata: {},
+      timestamp: 4,
+    }),
+  )
+  expect(api.directory.has('renamed')).toBe(true)
+})
+
 describe('session metadata writes', () => {
   // "Continue in Work" on the limit card: the account alone, never the
   // conversation's other fields from a stale draft, never through set-meta.
@@ -417,6 +448,9 @@ describe('archived conversations leave the sidebar (chat-archive §7)', () => {
     expect(listed(id)).toBe(false)
     expect(listed(sub.session_id)).toBe(false)
     expect(listed(side.session_id)).toBe(false)
+    expect(api.excludedFromCopy()).toEqual(
+      new Set([id, sub.session_id, side.session_id]),
+    )
     // PR review (CodeRabbit 4924155936): the records stay for a panel.
     expect(held(id)).toBe(true)
     expect(held(sub.session_id)).toBe(true)

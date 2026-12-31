@@ -286,12 +286,12 @@ describe('the last chats', () => {
     expect(JSON.stringify(memory.dump())).not.toContain('secret')
   })
 
-  it('loses a chat that the engine no longer lists, and keeps the others', async () => {
+  it('loses a confirmed archive and keeps the other chats', async () => {
     const memory = memoryIndexedDb()
     const copy = await listing(memory.factory, 'a', 'b')
     await copy.writeChat('a', [said('stays')], NOW - 9)
     await copy.writeChat('b', [said('archived elsewhere')], NOW - 8)
-    await copy.writeList([row('a'), row('c')], NOW)
+    await copy.writeList([row('a'), row('c')], NOW, new Set(['b']))
     expect(texts(await copy.readChat('a'))).toEqual(['stays'])
     // A tab that hasn't heard of it yet.
     expect(await copy.writeChat('b', [said('archived elsewhere')], NOW)).toBe(

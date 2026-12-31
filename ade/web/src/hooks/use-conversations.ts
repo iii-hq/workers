@@ -1865,18 +1865,14 @@ export function withoutUnsentMessage(
   }
 }
 
-/** The engine's answers, separate from rows held across a reconnect. */
-export interface SessionDirectory {
-  ids: ReadonlySet<string>
-  hasMore: boolean
-  excluded: ReadonlySet<string>
-}
-
 export interface ConversationsApi {
   /** The sidebar's conversations (an archived conversation's sessions left
    * out, chat-archive §7). */
   conversations: Conversation[]
-  directory: SessionDirectory
+  /** Sessions confirmed by the engine since its last list, including later pages. */
+  directory: ReadonlySet<string>
+  /** Read only when saving a list, including archived roots with no held record. */
+  excludedFromCopy: () => ReadonlySet<string>
   /** Every conversation this client holds, archived ones included: what a
    * pinned panel shows. */
   conversationRecords: Conversation[]
@@ -2571,27 +2567,18 @@ export function useConversations(
     new Map<string, ReturnType<typeof setTimeout>>(),
   )
   const directoryRefreshGenerationRef = useRef(0)
-  const [directory, setDirectory] = useState({
-    ids: new Set<string>(),
-    hasMore: true,
-  })
+  const [directory, setDirectory] = useState(() => new Set<string>())
   const confirmSession = useCallback((id: string) => {
     setDirectory((before) =>
-      before.ids.has(id)
-        ? before
-        : { ...before, ids: new Set(before.ids).add(id) },
+      before.has(id) ? before : new Set(before).add(id),
     )
   }, [])
-  const confirmPage = useCallback(
-    (generation: number, page: SessionMeta[], hasMore?: boolean) => {
-      if (generation !== directoryRefreshGenerationRef.current) return
-      setDirectory((before) => ({
-        ids: new Set([...before.ids, ...page.map((meta) => meta.session_id)]),
-        hasMore: hasMore ?? before.hasMore,
-      }))
-    },
-    [],
-  )
+  const confirmPage = useCallback((generation: number, page: SessionMeta[]) => {
+    if (generation !== directoryRefreshGenerationRef.current) return
+    setDirectory(
+      (before) => new Set([...before, ...page.map((meta) => meta.session_id)]),
+    )
+  }, [])
   /** Archived roots, parent links and archive times (chat-archive §7):
    * what the sidebar hides; `archiveVersion` follows its `version`. */
   const archiveRef = useRef(emptyArchiveKnowledge())
@@ -2791,7 +2778,7 @@ export function useConversations(
           !missingSessionLookupGenerationRef.current.has(meta.session_id) &&
           (deletesRef.current.at.get(meta.session_id) ?? 0) <= deletesBefore,
       )
-      confirmPage(generation, metas, sessionListHasMore())
+      confirmPage(generation, metas)
       setConversations((prev) => mergeSessionListSnapshot(prev, metas))
     }
     loadMoreRef.current ??= read().finally(() => {
@@ -3013,6 +3000,8 @@ export function useConversations(
         // listed row, while a row created between the calls is seen by the
         // exact read instead of being hidden by a parallel negative result.
         const refreshGeneration = ++directoryRefreshGenerationRef.current
+        // Events during this read can already name chats the list will miss.
+        setDirectory(new Set())
         for (const [
           sessionId,
           tombstone,
@@ -3110,9 +3099,11 @@ export function useConversations(
                 ),
               })
             })
-            const listedIds = new Set(safeMetas.map((meta) => meta.session_id))
-            setDirectory({ ids: listedIds, hasMore: sessionListHasMore() })
+            confirmPage(refreshGeneration, safeMetas)
             if (safeMetas.length > 0) {
+              const listedIds = new Set(
+                safeMetas.map((meta) => meta.session_id),
+              )
               setMissingSessionIds((current) =>
                 current.some((id) => listedIds.has(id))
                   ? current.filter((id) => !listedIds.has(id))
@@ -3176,6 +3167,7 @@ export function useConversations(
     serverEnabled,
     lookupSessionMeta,
     refreshRevision,
+    confirmPage,
     invalidateSessionMetaLookups,
   ])
 
@@ -3224,6 +3216,7 @@ export function useConversations(
       if (cancelled) return
       off = subscribeSessionDirectory(client, {
         onCreated: (event) => {
+          confirmSession(event.session_id)
           clearConversationMissing(event.session_id)
           invalidateSessionMetaLookup(event.session_id)
           missingSessionLookupGenerationRef.current.delete(event.session_id)
@@ -3289,6 +3282,7 @@ export function useConversations(
           }
         },
         onMetaUpdated: (event) => {
+          confirmSession(event.session_id)
           mentionRenamed(
             'session',
             event.session_id,
@@ -3483,6 +3477,7 @@ export function useConversations(
   }, [
     serverEnabled,
     clearConversationMissing,
+    confirmSession,
     markConversationMissing,
     patchConversation,
     invalidateSessionMetaLookup,
@@ -3939,7 +3934,8 @@ export function useConversations(
     () => new Set(missingSessionIds),
     [missingSessionIds],
   )
-  const sessionDirectory = useMemo(() => {
+
+  const excludedFromCopy = useCallback(() => {
     void archiveVersion
     const excluded = new Set([
       ...missingConversationIds,
@@ -3949,11 +3945,10 @@ export function useConversations(
       const visible = new Set(listedConversations.map((chat) => chat.id))
       for (const { id } of conversations) if (!visible.has(id)) excluded.add(id)
     }
-    return { ...directory, excluded }
+    return excluded
   }, [
-    directory,
-    missingConversationIds,
     archiveVersion,
+    missingConversationIds,
     conversations,
     listedConversations,
   ])
@@ -5114,7 +5109,8 @@ export function useConversations(
 
   return {
     conversations: listedConversations,
-    directory: sessionDirectory,
+    directory,
+    excludedFromCopy,
     conversationRecords: conversations,
     activeId,
     active,
