@@ -285,6 +285,21 @@ describe('on a phone, in the Dock', () => {
     expect(host.clipboard[0]).toContain('Make it bigger')
   })
 
+  it('another part that is held by the time the Chat opens stays, with what is written for it', async () => {
+    let answer: (opened: boolean) => void = () => {}
+    const { host, fake } = await opened({ ui: { chat: () => new Promise((resolve) => (answer = resolve)) } })
+    await press(host)
+    await host.type('held-wish', 'Make it bigger')
+    await host.press('held-send')
+    fake.part = { ...PART, tag: 'p', text: 'In stock' }
+    await press(host, 60, 480)
+    await host.type('held-wish', 'Say how many')
+    answer(true)
+    await host.settle()
+    expect(props(host, 'held-name').text).toBe('In stock')
+    expect(props(host, 'held-wish').value).toBe('Say how many')
+  })
+
   it('what the long press did is behind More', async () => {
     const { host } = await opened({ ui: choose('Right-click here', 'Type here', 'Copy the address') })
     await press(host)

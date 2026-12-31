@@ -253,6 +253,55 @@ eachApp('what the agent did', () => {
     expect(steps(host)).toEqual(['Wrote in “Email”', 'Opened the address page'])
   })
 
+  it('of two reads the one asked for last is so, whichever answers first', async () => {
+    const fake = new FakeBrowser([{ ...SHOP, holder: agent() }])
+    const { host } = await start({ fake, now: NOW })
+    await openTab(host, 's1')
+    await host.press('line-title')
+    fake.hold('browser::steps::read')
+    for (const visible of [false, true, false, true]) await host.env({ visible })
+    const [early, late] = fake.waiting('browser::steps::read')
+    const answer = async (read: typeof early, ...did: object[]) => {
+      read.resolve({ steps: did })
+      await host.settle()
+    }
+    await answer(late, step(2, 'Pressed “Next”'), step(1, 'Opened the address page'))
+    await host.press('line-title')
+    expect(steps(host)).toEqual(['Pressed “Next”', 'Opened the address page'])
+    await answer(early, step(1, 'Opened the address page'))
+    expect(steps(host)).toEqual(['Pressed “Next”', 'Opened the address page'])
+  })
+
+  it('an early read is good for as long as no later one answered', async () => {
+    const fake = new FakeBrowser([{ ...SHOP, holder: agent() }])
+    const { host } = await start({ fake, now: NOW })
+    await openTab(host, 's1')
+    fake.hold('browser::steps::read')
+    for (const visible of [false, true, false, true]) await host.env({ visible })
+    const [early, late] = fake.waiting('browser::steps::read')
+    late.reject(new Error('the engine is busy'))
+    await host.settle()
+    early.resolve({ steps: [step(1, 'Opened the address page')] })
+    await host.settle()
+    await host.press('line-title')
+    expect(steps(host)).toEqual(['Opened the address page'])
+  })
+
+  it('the list of them closes with the line, and stays closed as an agent comes back', async () => {
+    const fake = new FakeBrowser([{ ...SHOP, holder: agent() }])
+    fake.steps.s1 = [step(1, 'Opened the address page')]
+    const { host } = await start({ fake, now: NOW })
+    await openTab(host, 's1')
+    await host.settle()
+    await host.press('line-title')
+    expect(steps(host)).toHaveLength(1)
+    await updated(host, { holder: null })
+    expect(exists(host, 'line')).toBe(false)
+    await updated(host, { holder: agent() })
+    expect(exists(host, 'line')).toBe(true)
+    expect(steps(host)).toEqual([])
+  })
+
   it('a step of the agent before is not what this one does', async () => {
     const fake = new FakeBrowser([SHOP])
     fake.steps.s1 = [step(3, 'Pressed “Pay”')]
@@ -266,10 +315,14 @@ eachApp('what the agent did', () => {
   })
 
   it('odd steps and a worker without them do no harm', async () => {
-    const { host, fake } = await opened([{ ...SHOP, holder: agent({ step: { id: 'x', text: 4 } }) }])
+    const fake = new FakeBrowser([{ ...SHOP, holder: agent({ step: { id: 'x', text: 4 } }) }])
     fake.overrides['browser::steps::read'] = () => {
       throw new Error('Function browser::steps::read not found')
     }
+    const { host } = await start({ fake, now: NOW })
+    await openTab(host, 's1')
+    await host.settle()
+    expect(callsOf(host, 'browser::steps::read')).toHaveLength(1)
     await did(host, { id: 1 })
     await did(host, null)
     expect(title(host)).toBe('Using this page')

@@ -215,6 +215,27 @@ describe('Undo', () => {
     expect(callsOf(host, 'browser::sessions::stop')).toEqual([])
   })
 
+  it('it comes back as it is by then, by what was heard of it and by what was read', async () => {
+    for (const how of ['heard', 'read', 'heard while a read was out']) {
+      const { host, fake, tap } = await closing()
+      await host.press('close:s2')
+      if (how === 'heard') await updated(host, 's2', { asks: 1 })
+      else if (how === 'read') {
+        fake.tabs[1].asks = 1
+        await host.emit('tabs', 'refresh')
+      } else {
+        const answer = await slowRead(host, fake)
+        await updated(host, 's2', { asks: 1 })
+        await answer()
+      }
+      // By what this app has already: the read that follows doesn't answer.
+      fake.hold('browser::sessions::list')
+      await tap(true)
+      expect([how, ...ids(host)]).toEqual([how, 's2', 's1', 's3', 's4'])
+      expect(props(host, 'why:s2').text).toBe('The page asks you something')
+    }
+  })
+
   it('Undo opens again the page that was open', async () => {
     const { host, tap } = await closing()
     await host.press('open:s1')
@@ -321,6 +342,104 @@ describe('a new tab', () => {
     expect(exists(host, 'screen')).toBe(false)
     expect(ids(host)).toContain('n1')
     expect(callsOf(host, 'browser::navigate')).toHaveLength(1)
+  })
+
+  it('one that is slow to open doesn’t take the place of the next one, where something is typed', async () => {
+    const { host, fake } = await drafting()
+    fake.hold('browser::sessions::start')
+    await host.type('new-tab-field', 'desk lamp')
+    await host.submit('new-tab-field')
+    await host.emit('tabs-split', 'dismiss')
+    await host.press('search')
+    await host.type('new-tab-field', 'oak shelf')
+    fake.release('browser::sessions::start')
+    await host.tick(0)
+    expect(props(host, 'new-tab-field').value).toBe('oak shelf')
+    // It is there, and went where it was sent.
+    expect(callsOf(host, 'browser::navigate')).toHaveLength(1)
+    await host.emit('tabs-split', 'dismiss')
+    expect(ids(host)).toContain('n1')
+  })
+
+  it('incognito, chosen while it opens, is still the same new tab', async () => {
+    const { host, fake } = await drafting()
+    fake.hold('browser::sessions::start')
+    await host.type('new-tab-field', 'desk lamp')
+    await host.submit('new-tab-field')
+    await host.press('incognito')
+    fake.release('browser::sessions::start')
+    await host.settle()
+    expect(props(host, 'screen').session).toBe('n1')
+  })
+})
+
+describe('a new tab over the page of another', () => {
+  const OPENED: FakeTab[] = [SHOP[0], { ...SHOP[1], opener: 's1' }, { ...SHOP[1], session_id: 's5' }]
+  /** The person types in it, with tab `id` behind. */
+  async function typing(id: string, options: Parameters<typeof start>[0] = {}) {
+    const env = { windowClass: 'wide', platform: 'macos' } as never
+    const { host, fake } = await start({ tabs: OPENED, env, ...options })
+    await host.press(`open:${id}`)
+    await host.press('new-tab')
+    await host.type('new-tab-field', 'oak shelf')
+    return { host, fake, typed: () => props(host, 'new-tab-field').value }
+  }
+
+  it('keeps what is typed as that page’s tab ends, is missing, or opens a window', async () => {
+    for (const end of ['stopped', 'missing', 'window']) {
+      const { host, fake, typed } = await typing(end === 'window' ? 's1' : 's2')
+      if (end === 'window') {
+        const window = { session_id: 'w1', url: 'https://shop.acme.example/size', opener: 's1', by: 'agent' }
+        await host.emitObserved('browser::on-session-started', { ...window, timestamp: 1 })
+      } else {
+        fake.tabs.splice(1, 1)
+        if (end === 'stopped')
+          await host.emitObserved('browser::on-session-stopped', { session_id: 's2', reason: 'closed', timestamp: 1 })
+        else await host.emit('tabs', 'refresh')
+      }
+      await host.tick(150)
+      expect([end, typed()]).toEqual([end, 'oak shelf'])
+      // Put aside, the page behind it is the one it led back to.
+      await host.press('new-tab-cancel')
+      expect([end, props(host, 'screen').session]).toEqual([end, 's1'])
+    }
+  })
+
+  it('keeps it as the person closes that page among the tabs, and as Undo brings it back', async () => {
+    let answer = (_: boolean) => {}
+    const ui = { toast: () => new Promise<boolean>((done) => (answer = done)) }
+    const { host, typed } = await typing('s2', { ui })
+    await host.press('close:s2')
+    expect(typed()).toBe('oak shelf')
+    answer(true)
+    await host.settle()
+    expect(typed()).toBe('oak shelf')
+    await host.press('new-tab-cancel')
+    expect(props(host, 'screen').session).toBe('s2')
+  })
+
+  it('keeps it as a closed page that is opened again takes its place behind', async () => {
+    const env = { windowClass: 'wide', platform: 'macos' } as never
+    const { host, fake } = await start({ tabs: OPENED, env })
+    await host.press('open:s5')
+    fake.tabs.splice(2, 1)
+    await host.emitObserved('browser::on-session-stopped', { session_id: 's5', reason: 'crashed', timestamp: 1 })
+    fake.hold('browser::sessions::start')
+    await host.press('open-again')
+    await host.press('new-tab')
+    await host.type('new-tab-field', 'oak shelf')
+    fake.release('browser::sessions::start')
+    await host.settle()
+    expect(props(host, 'new-tab-field').value).toBe('oak shelf')
+    await host.press('new-tab-cancel')
+    expect(props(host, 'screen').session).toBe('n1')
+  })
+
+  it('goes as the person picks a tab', async () => {
+    const { host } = await typing('s2')
+    await host.press('open:s5')
+    expect(exists(host, 'new-tab-field')).toBe(false)
+    expect(props(host, 'screen').session).toBe('s5')
   })
 })
 

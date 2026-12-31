@@ -10,6 +10,7 @@
 import {
   Button,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   Divider,
@@ -181,8 +182,11 @@ function Steps(props: { steps: readonly Step[] }) {
 /** Whether the list of steps is open. It closes with the line. */
 export function useSteps(line: () => Say | null, tab: OpenTab) {
   const [open, setOpen] = createSignal(false)
+  createEffect(() => {
+    if (line() === null) setOpen(false)
+  })
   return {
-    open: () => open() && line() !== null,
+    open,
     close: () => setOpen(false),
     toggle: () => {
       if (open() || tab.steps().length) setOpen((o) => !o)
