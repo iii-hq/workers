@@ -95,6 +95,16 @@ pub fn parse(text: &str) -> Option<Command> {
     })
 }
 
+/// Whether `text` compacts a conversation in some harness: [`parse`]'s
+/// command, also by the name it has in a Claude Code chat (`alias` in
+/// `provider-claude-code/src/cli/catalog.rs`), or with characters in it that
+/// draw nothing, which that chat's worker doesn't type.
+pub fn compacts_somewhere(text: &str) -> bool {
+    let typed = |c: &char| c.is_whitespace() || !iii_attachment_names::unseen(*c);
+    let text: String = text.chars().filter(typed).collect();
+    parse(&text.replacen("/claude-compact", COMMAND, 1)).is_some()
+}
+
 /// A user message that is the command: text blocks only — an attached file
 /// or picture makes it a prompt.
 pub fn parse_message(message: &AgentMessage) -> Option<Command> {
@@ -1312,6 +1322,31 @@ mod tests {
         assert_eq!(parse("please /compact"), None);
         assert_eq!(parse("/Compact"), None);
         assert_eq!(parse(""), None);
+    }
+
+    #[test]
+    fn the_command_is_known_as_any_harness_reads_it() {
+        for text in [
+            "/compact keep the ids",
+            " /claude-compact",
+            "/claude-compact\nkeep the ids",
+            "\u{200b}/compact",
+            "/\u{ad}compact\u{feff}",
+            "\u{200b}\n/compact",
+        ] {
+            assert!(compacts_somewhere(text), "{text:?}");
+        }
+        for text in [
+            "/claude-compactor",
+            "/compaction",
+            "what does /claude-compact do?",
+            "/context",
+            "",
+        ] {
+            assert!(!compacts_somewhere(text), "{text:?}");
+        }
+        // To iii that name is no command.
+        assert_eq!(parse("/claude-compact"), None);
     }
 
     #[test]

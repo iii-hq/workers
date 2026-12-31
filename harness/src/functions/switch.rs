@@ -515,14 +515,22 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     } else {
         format!("The chat is still in {from_name}. Try the switch again.")
     };
-    if let Err(error) = super::ext_turn::forget(deps, id).await {
-        tracing::warn!(session_id = id, %error, "harness switch: turn record not cleared");
-        let why = "the harness could not clear its record of the chat's last turn";
-        handover::not_moved(deps, id, planned, &capitalized(why), true).await;
-        return Err(HarnessError::State(format!(
-            "The switch to {to_name} did not finish: {why}. {tail}"
-        )));
-    }
+    // The old harness's key ends here; none is taken until the chat has moved.
+    let cleared = async {
+        let key = crate::chat_key::end(deps, id).await?;
+        super::ext_turn::forget(deps, id).await.map(|()| key)
+    };
+    let _key = match cleared.await {
+        Ok(key) => key,
+        Err(error) => {
+            tracing::warn!(session_id = id, %error, "harness switch: turn record not cleared");
+            let why = "the harness could not clear its record of the chat's last turn";
+            handover::not_moved(deps, id, planned, &capitalized(why), true).await;
+            return Err(HarnessError::State(format!(
+                "The switch to {to_name} did not finish: {why}. {tail}"
+            )));
+        }
+    };
     // Stored before the chat moves, so its line can still be written later.
     let past = handover::past_with(&stored.metadata, &from, from_name);
     let replaced = match handover::open(deps, id, planned.clone(), past).await {
