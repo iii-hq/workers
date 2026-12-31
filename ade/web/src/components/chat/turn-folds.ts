@@ -1,8 +1,8 @@
 import { parseMarkdownFileLink } from '@/lib/markdown-file-link'
 import {
   formatTurnDuration,
-  harnessTurnOf,
   turnDurationMs,
+  turnOfMessage,
 } from '@/lib/turn-summary'
 import type {
   AssistantMessage,
@@ -101,7 +101,7 @@ const turnNames = new WeakMap<Message, string | null>()
 function turnNameOf(message: Message): string | null {
   let name = turnNames.get(message)
   if (name === undefined) {
-    name = harnessTurnOf(message.id)
+    name = turnOfMessage(message)
     turnNames.set(message, name)
   }
   return name

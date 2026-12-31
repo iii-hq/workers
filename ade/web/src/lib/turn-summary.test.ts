@@ -175,6 +175,24 @@ describe('turnDurationMs', () => {
     ).toBeNull()
   })
 
+  it('takes the turn from the origin where the id names none', () => {
+    const say = (id: string, turn: string, createdAt: number): Message => ({
+      id,
+      role: 'assistant',
+      content: 'Done',
+      createdAt,
+      turn,
+    })
+    // Claude Code went on by itself an hour later, in a turn of its own.
+    const wentOn = [
+      messages[0],
+      say('cc_msg_1:0', 't_1', 3_000),
+      say('cc_msg_2:0', 't_2', 3_600_000),
+    ]
+    expect(turnDurationMs(wentOn, 'cc_msg_1:0', () => undefined)).toBe(2_000)
+    expect(turnDurationMs(wentOn, 'cc_msg_2:0', () => undefined)).toBeNull()
+  })
+
   it("keeps measuring a turn's later steps from its message", () => {
     const steps: Message[] = [
       { id: 'e_idem_m1', role: 'user', content: 'Go', createdAt: 1_000 },

@@ -3,7 +3,7 @@ import { callFailed } from '@/components/function-call/call-failed'
 import { reportsFailure } from '@/components/function-call/command-outcome'
 import { firstRendered } from '@/components/function-call/renderer-registry'
 import { type ChatDetail, leavesOut } from '@/lib/chat-detail'
-import { harnessTurnOf } from '@/lib/turn-summary'
+import { turnOfMessage } from '@/lib/turn-summary'
 import type {
   AssistantMessage,
   FunctionCallMessage,
@@ -271,7 +271,7 @@ function finalReplyIds(
     let closing: AssistantMessage | null = null
     for (const message of [...turns[index]].reverse()) {
       if (message.role === 'function-call') nextCall = message
-      const harnessTurn = harnessTurnOf(message.id)
+      const harnessTurn = turnOfMessage(message)
       if (harnessTurn) harnessTurns.add(harnessTurn)
       if (message.role !== 'assistant' || isBlank(message)) continue
       if (!sentBack && !(active && message.streaming)) {

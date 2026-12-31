@@ -119,6 +119,35 @@ describe('the entry ids of harness/contracts/entry-ids.json', () => {
     },
   )
 
+  it.each([
+    ['Claude Code', 'cc_msg_1', 'cc_msg_2'],
+    [
+      'a copy in a fork',
+      'e_00000000000000000000000000000001',
+      'e_00000000000000000000000000000002',
+    ],
+  ])(
+    'goes on with a turn whose ids name none, by its origin: %s',
+    (_, first, second) => {
+      const lines = (later?: string) => {
+        const turn = (entry: TranscriptItem, turn_id?: string) =>
+          turn_id ? { ...entry, origin: { turn_id } } : entry
+        return foldsOf(
+          ask('u1'),
+          turn(reply(first, '', true), later && 't_1'),
+          ask('u2'),
+          turn(reply(second, '', true), later),
+          turn(reply(`${second}0`, 'Done.'), later),
+        ).map(({ label }) => label.split(' ')[0])
+      }
+      // A message sent while the agent worked on it.
+      expect(lines('t_1')).toEqual(['Worked', 'Continued'])
+      expect(lines('t_2')).not.toContain('Continued')
+      // Written without an origin: nobody can tell.
+      expect(lines()).not.toContain('Continued')
+    },
+  )
+
   it('has the id the ADE gives a stop itself', () => {
     const line = contract.stopped.find(({ maker }) => maker === 'ade')
     const [stop] = translateTurnSource({

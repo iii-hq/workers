@@ -153,6 +153,9 @@ export interface Attachment {
 interface BaseMessage {
   id: string
   createdAt: number
+  /** The turn a reply was written in, from its entry's origin. Read it with
+   *  `turnOfMessage`: entries of some workers have none. */
+  turn?: string
 }
 
 export interface UserMessage extends BaseMessage {

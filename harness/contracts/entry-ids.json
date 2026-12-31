@@ -4,13 +4,13 @@
     "maker": "The worker that makes the id. Its tests hold the function that makes it to its lines here, and the ADE's test holds the reader to all of them.",
     "sent": "A notice with such an id was sent to the agent. It begins a new turn, so the reply above it is the answer of the turn before, and stays in sight.",
     "replies": "A message of the model. One entry holds its words and its calls: a call of the same entry is the reply's own step.",
-    "turn": "The turn that the id names, null where it names none.",
+    "turn": "The turn that the id names, null where it names none. The ADE asks the entry's `origin.turn_id` first, and the id only where there is none.",
     "tells_its_end": "What a reply with `stop_reason` `end` is, if a call comes right after it. True: an answer. False: this worker's steps say `end` too. Then the ADE looks for a reply in the same chat that says `function_call`. If there is one, every `end` in the chat is believed. If not, the reply is a step.",
     "stopped": "The notice that the turn `turn` was stopped.",
     "neither": "Examples of ids that must not be read as sent or as a stop.",
     "new forms": "An id of another form names no turn and sends nothing, and a reply with one is believed: its words stay in sight. Only a notice whose id ends in `_stopped` is always read as a stop. Add a line here before you write a new form."
   },
-  "decision": "The id carries this, and not a field of its own, because the chats that exist already have no such field, and an answer in them must not be hidden either. A copy in a fork gets a new id and loses what the old one said: a copied notice reads as sent, which hides no answer.",
+  "decision": "Whose turn a reply is stands in its entry's `origin.turn_id`, which a copy in a fork keeps, and the ADE reads it there. For what was sent, what stopped a turn and what a reply's end means there is no field, so the id carries it: the chats that exist already have none either, and an answer in them must not be hidden. A copy in a fork gets a new id and loses that part: a copied notice reads as sent, which hides no answer.",
   "sent": [
     {
       "maker": "harness",
