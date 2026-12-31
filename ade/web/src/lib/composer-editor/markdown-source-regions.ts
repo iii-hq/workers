@@ -31,6 +31,25 @@ type StyledRange = TextRange & {
   markers: { at: number; closing: boolean; text: string }[]
 }
 
+/** Whether a styled node overlaps or borders the selection, without serializing the document. */
+export function selectionMeetsStyledText(
+  doc: ProseMirrorNode,
+  { from, to }: Selection,
+): boolean {
+  let found = false
+  doc.nodesBetween(
+    Math.max(0, from - 1),
+    Math.min(doc.content.size, to + 1),
+    (node) => {
+      found ||= STYLE_MARKS.some((name) =>
+        node.marks.some((mark) => mark.type.name === name),
+      )
+      return !found
+    },
+  )
+  return found
+}
+
 export function collectStyledRanges(doc: ProseMirrorNode): StyledRange[] {
   const ranges: StyledRange[] = []
   const map = serializeEditorDoc(doc)

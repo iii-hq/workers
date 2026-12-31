@@ -2,19 +2,28 @@
 // Changed for ADE.
 
 import type { Editor, JSONContent } from '@tiptap/core'
-import { Fragment, type Node as ProseMirrorNode, Slice } from '@tiptap/pm/model'
+import {
+  Fragment,
+  type Node as ProseMirrorNode,
+  type Schema,
+  Slice,
+} from '@tiptap/pm/model'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { buildTiptapContent } from '@/lib/composer-editor/from-markdown'
-import { renumberFollowingItems } from '@/lib/composer-editor/list-commands'
 import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
 import { MARKDOWN_SOURCE_MARK } from '@/lib/composer-editor/rich-text'
 import { findComposerTokens } from '@/lib/composer-editor/tokens'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
-import { isInCode, isInCodeBlock } from './code-position'
+import {
+  isInCode,
+  isInCodeBlock,
+  isSelectionInInlineCode,
+  pastesIntoCode,
+} from './code-position'
 import { type DraftChip, insertChips, withChips } from './draft'
 import { hasAncestor } from './input-rules'
-import { listToPaste } from './paste-list'
+import { listToPaste, pasteList } from './paste-list'
 
 /** The plain text of a paste or drop. A leading BOM is not content. */
 export function pastedText(data: Pick<DataTransfer, 'getData'>): string {
@@ -35,18 +44,33 @@ function listJsonAtCaret(
   return listToPaste(blocks, $from.node(-2), item)
 }
 
+/** The node for a text that is one closed code block and nothing else. */
+function closedCodeBlock(schema: Schema, text: string): ProseMirrorNode | null {
+  const [block, ...more] = buildTiptapContent(
+    text.replace(/\n$/, ''),
+  ) as JSONContent[]
+  return more.length === 0 && block?.type === 'codeBlock' && block.attrs?.close
+    ? schema.nodeFromJSON(block)
+    : null
+}
+
 /**
  * Insert `text` at the caret as one undo step, read the way a draft is:
  * lists, code blocks and tokens become what they look like in the composer.
  * Into code it goes as it is. With `newLineAt` it gets a line of its own at
  * that place between two blocks. Files' `chips` go to their offsets in `text`
  * once all of it is read: in pieces, a quote or list would take in the lines
- * after it.
+ * after it. With `sameLine` a sign at its start is no list: it goes on behind
+ * words.
  */
 export function insertDraftText(
   editor: Editor,
   text: string,
-  { newLineAt, chips = [] }: { newLineAt?: number; chips?: DraftChip[] } = {},
+  {
+    newLineAt,
+    chips = [],
+    sameLine = false,
+  }: { newLineAt?: number; chips?: DraftChip[]; sameLine?: boolean } = {},
 ): void {
   if (!text) {
     insertChips(
@@ -61,9 +85,13 @@ export function insertDraftText(
   const ownLine = newLineAt !== undefined
   const $from = ownLine ? doc.resolve(newLineAt) : selection.$from
   const source = schema.marks[MARKDOWN_SOURCE_MARK]
+  // Inline code is one line, and a backtick would end it.
+  const inlineCode =
+    !ownLine && !text.includes('`') && isSelectionInInlineCode(view.state)
   const literal =
     !ownLine &&
     (isInCodeBlock(view.state) ||
+      inlineCode ||
       (!text.includes('\n') &&
         chips.length === 0 &&
         // Shown Markdown source is read when the caret leaves it.
@@ -73,7 +101,11 @@ export function insertDraftText(
   if (literal) {
     view.dispatch(
       markAsClipboardEdit(
-        view.state.tr.insertText(text, selection.from, selection.to),
+        view.state.tr.insertText(
+          inlineCode ? text.replace(/\r\n?|\n/g, ' ') : text,
+          selection.from,
+          selection.to,
+        ),
         'paste',
       ).scrollIntoView(),
     )
@@ -94,8 +126,13 @@ export function insertDraftText(
     const whole = schema.nodeFromJSON({ type: 'doc', content })
     return withChips(whole, text, chips).toJSON().content
   }
-  const list = ownLine ? undefined : listJsonAtCaret(editor, read())
-  const blocks = read({ blocks: !nested })
+  const list = ownLine || sameLine ? undefined : listJsonAtCaret(editor, read())
+  const blocks = read({ blocks: !nested && !sameLine })
+  // A list or a quote can't hold a code block, so one that is pasted alone ends it.
+  const code =
+    nested && !ownLine && !sameLine && chips.length === 0
+      ? closedCodeBlock(schema, text)
+      : null
   editor
     .chain()
     .command(({ tr }) => {
@@ -110,19 +147,25 @@ export function insertDraftText(
     .command(collapseShownMarkdownSource)
     .command(({ tr }) => {
       if (list) {
-        // Open edges join the first item to the caret's item, the last to the rest of it.
-        const $at = tr.selection.$from
-        const listPos = $at.before(-2)
-        const node = schema.nodeFromJSON(list)
-        tr.replaceSelection(Slice.maxOpen(Fragment.from(node)))
-        if (node.type.name === 'orderedList') {
-          renumberFollowingItems(
-            tr,
-            listPos,
-            $at.index(-2),
-            String($at.node(-1).attrs.marker),
-          )
+        pasteList(tr, list)
+        return true
+      }
+      if (code) {
+        // Not `deleteSelection`, which takes a list along that is selected whole.
+        tr.delete(tr.selection.from, tr.selection.to)
+        const { $from, from } = tr.selection
+        const { parent, parentOffset } = $from
+        if ($from.depth < 4 && parentOffset === 0 && parent.content.size > 0) {
+          // Before the first letter it goes above the item, which keeps its marker.
+          tr.insert($from.before($from.index(1) === 0 ? 1 : 2), code)
+          return true
         }
+        // The rest of the caret's line goes on below. `replaceSelection` would
+        // take a list with one empty item away.
+        const line = schema.nodes.paragraph.create()
+        tr.replace(from, from, new Slice(Fragment.from([code, line]), 0, 1))
+        const below = from + $from.depth + code.nodeSize + 1
+        tr.setSelection(TextSelection.create(tr.doc, below))
         return true
       }
       const nodes = blocks.map((block) => schema.nodeFromJSON(block))
@@ -158,7 +201,7 @@ export function insertDraftText(
  */
 export function insertPastedText(editor: Editor, text: string): void {
   const { state } = editor
-  const tokens = isInCode(state) ? [] : findComposerTokens(text)
+  const tokens = pastesIntoCode(state) ? [] : findComposerTokens(text)
   const { nodeBefore } = state.selection.$from
   const { nodeAfter } = state.selection.$to
   const touches = nodeBefore && !/\s$/.test(nodeBefore.text ?? '')
