@@ -97,6 +97,44 @@ Feature: session::mark-read and session::mark-unread
       """
     Then the response field "changed" is false
 
+  # Prevents: a sub-agent's result, or a conversation without one, among what
+  # the person hasn't read yet.
+  Scenario: the list keeps what is unread, or leaves it out
+    Given a session created with:
+      """
+      { "title": "Nothing yet" }
+      """
+    And I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "done" }
+      """
+    And I call "session::set-status" with:
+      """
+      { "session_id": "s_002", "status": "done" }
+      """
+    When I call "session::list" with:
+      """
+      { "unread": "only" }
+      """
+    Then the response field "sessions" has length 1
+    And the response field "sessions.0.session_id" is "s_001"
+    When I call "session::list" with:
+      """
+      { "unread": "exclude" }
+      """
+    Then the response field "sessions" has length 2
+    When I call "session::list" with "{}"
+    Then the response field "sessions" has length 3
+    Given I call "session::mark-read" with:
+      """
+      { "session_id": "s_001" }
+      """
+    When I call "session::list" with:
+      """
+      { "unread": "only" }
+      """
+    Then the response field "sessions" has length 0
+
   # Prevents: a mark for something that isn't there to be read.
   Scenario Outline: without a result there is nothing to mark unread
     Given I call "session::set-status" with:

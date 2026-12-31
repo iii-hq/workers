@@ -171,6 +171,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //            metadata.snoozed whose until lies ahead of now or is absent
 //   settled: "exclude" | "only" | "any" (default); a session is settled when it or an ancestor has
 //            metadata.settled and nothing in that conversation has the status "working"
+//   unread: "exclude" | "only" | "any" (default); a session is unread when it is done, not stopped,
+//           and its status_since is later than its own metadata.read_at; without that key it is read
 //   grouped: true keeps sessions with metadata.chat_group
 //   pinned: true keeps sessions with metadata.pinned (order them by its position)
 //   include_size: each row gets size (its tree: itself, sub-agents, side chats; logs as stored

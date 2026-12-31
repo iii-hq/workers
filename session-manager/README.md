@@ -232,10 +232,11 @@ The first turn that comes to its end writes the key, so a conversation without
 it counts as read. Only these write it, as with `archived_at`, and
 `session::fork` drops it.
 
-`session::list` also takes `settled` and `snoozed`, each `"exclude" | "only" |
-"any"` (default `any`), `grouped: true` (only sessions in a group), `order:
-"settled_desc"` (the last settled first) and `order: "snoozed_asc"` (the first to
-wake first, then those without a time).
+`session::list` also takes `settled`, `snoozed` and `unread`, each `"exclude" |
+"only" | "any"` (default `any`), `grouped: true` (only sessions in a group),
+`order: "settled_desc"` (the last settled first) and `order: "snoozed_asc"` (the
+first to wake first, then those without a time). `unread: "only"` answers what a
+person hasn't read yet by the rule above.
 
 `session::list` and `session::search` take `archived: "exclude" | "only" |
 "any"` (default `any`, so the harness's tree walk and cascade delete still

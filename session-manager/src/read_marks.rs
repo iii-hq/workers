@@ -27,7 +27,7 @@ pub fn has_result(meta: &SessionMeta) -> bool {
 
 pub fn is_unread(meta: &SessionMeta) -> bool {
     match (meta.status_since, read_at(meta)) {
-        (Some(since), Some(read)) => has_result(meta) && since > read,
+        (Some(since), Some(read)) => !is_child(meta) && has_result(meta) && since > read,
         _ => false,
     }
 }

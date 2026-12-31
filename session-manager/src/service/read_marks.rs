@@ -87,5 +87,11 @@ mod tests {
         assert_eq!(meta.status_since, Some(old.updated_at));
         assert_eq!(meta.updated_at, old.updated_at);
         assert_eq!(events.len(), 1);
+
+        // One that became a side chat keeps the key, which nobody can move.
+        let mut side = meta;
+        let metadata = side.metadata.get_or_insert_with(Default::default);
+        metadata.insert("side_chat_of".into(), "s_other".into());
+        assert!(!is_unread(&side));
     }
 }

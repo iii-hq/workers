@@ -228,6 +228,20 @@ pub enum SettledFilter {
     Any,
 }
 
+/// Which sessions `session::list` keeps by the read mark: `exclude` leaves
+/// out every unread session, `only` keeps only those, `any` (the default)
+/// keeps every session. A session is unread when its last turn came to its
+/// end, not stopped, after its own `metadata.read_at`. One without that key
+/// counts as read, as every sub-agent and side chat does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadFilter {
+    Exclude,
+    Only,
+    #[default]
+    Any,
+}
+
 /// The disk space a conversation takes: its session and every session that
 /// has it as an ancestor (sub-agents, side chats), which is what deleting
 /// the conversation's tree frees.

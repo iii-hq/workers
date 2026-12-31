@@ -61,6 +61,15 @@
           "any"
         ],
         "type": "string"
+      },
+      "UnreadFilter": {
+        "description": "Which sessions `session::list` keeps by the read mark: `exclude` leaves out every unread session, `only` keeps only those, `any` (the default) keeps every session. A session is unread when its last turn came to its end, not stopped, after its own `metadata.read_at`. One without that key counts as read, as every sub-agent and side chat does.",
+        "enum": [
+          "exclude",
+          "only",
+          "any"
+        ],
+        "type": "string"
       }
     },
     "properties": {
@@ -204,6 +213,17 @@
           }
         ],
         "description": "Only sessions with this status."
+      },
+      "unread": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/UnreadFilter"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Keep sessions by whether they are unread. Default `any`."
       }
     },
     "title": "ListRequest",

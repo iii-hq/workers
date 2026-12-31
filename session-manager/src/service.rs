@@ -71,7 +71,7 @@ use crate::groups::{self, GROUP_KEY};
 use crate::names;
 use crate::pagination::{self, BlockKind};
 use crate::pins::{PINNED_KEY, pin_of};
-use crate::read_marks::{READ_AT_KEY, mark_first_result};
+use crate::read_marks::{READ_AT_KEY, is_unread, mark_first_result};
 use crate::reserved;
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::settled::{self, SETTLED_KEY};
@@ -80,7 +80,7 @@ use crate::store::{EntrySummary, SessionStore, StoreError};
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson, Role,
     SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, SettledFilter,
-    SnoozedFilter, StatusFailure, metadata_matches, validate_harness_id,
+    SnoozedFilter, StatusFailure, UnreadFilter, metadata_matches, validate_harness_id,
 };
 
 mod uploads;
@@ -866,6 +866,7 @@ impl SessionService {
             self.clock.now_ms(),
         );
         retain_settled(&mut metas, &forest, req.settled.unwrap_or_default());
+        retain_unread(&mut metas, req.unread.unwrap_or_default());
         if req.grouped == Some(true) {
             metas.retain(|m| groups::group_of(m).is_some());
         }
@@ -3122,6 +3123,15 @@ fn retain_settled(metas: &mut Vec<&SessionMeta>, forest: &Forest<'_>, filter: Se
     let settled = settled::settled_ids(forest);
     let want = filter == SettledFilter::Only;
     metas.retain(|m| settled.contains(m.session_id.as_str()) == want);
+}
+
+/// Keep `metas` by whether the person has seen their last result.
+fn retain_unread(metas: &mut Vec<&SessionMeta>, filter: UnreadFilter) {
+    if filter == UnreadFilter::Any {
+        return;
+    }
+    let want = filter == UnreadFilter::Only;
+    metas.retain(|m| is_unread(m) == want);
 }
 
 /// Keep `metas` by whether they are asleep at `now`; `any` reads nothing.

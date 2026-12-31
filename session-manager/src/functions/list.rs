@@ -7,7 +7,7 @@ use super::Deps;
 use crate::error::SessionError;
 use crate::types::{
     ArchivedFilter, JsonMap, SessionKind, SessionMeta, SessionSize, SessionStatus, SettledFilter,
-    SnoozedFilter,
+    SnoozedFilter, UnreadFilter,
 };
 
 /// Sort order for `session::list`. `archived_desc`: the session's own
@@ -71,6 +71,8 @@ pub struct ListRequest {
     pub snoozed: Option<SnoozedFilter>,
     /// Keep sessions by whether they are settled. Default `any`.
     pub settled: Option<SettledFilter>,
+    /// Keep sessions by whether they are unread. Default `any`.
+    pub unread: Option<UnreadFilter>,
     /// When true, only sessions in a chat group (`metadata.chat_group`).
     /// Omit or set false for every session.
     pub grouped: Option<bool>,
