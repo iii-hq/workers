@@ -308,6 +308,22 @@ describe('bookmarks', () => {
     expect(host.findAll('bookmarks')).toHaveLength(0)
   })
 
+  test('a change that was not taken says why, with the link that was typed, until it is put away', async () => {
+    const { host, did, w, say } = await marked({}, [])
+    expect(host.findAll('bookmarks-refused')).toHaveLength(0)
+    const reason = 'This channel is archived.'
+    w.conversations[2] = { ...w.conversations[2], archived: true, bookmarks_refused: { reason, links: [three[0]] } }
+    await say({ type: 'lists' })
+    await host.tick(20)
+    expect(host.prop('bookmarks-why', 'text')).toBe(`${reason}\n${three[0].title}`)
+    await host.press('copy-refused')
+    await host.tick(20)
+    expect(host.clipboard).toEqual([three[0].url])
+    await host.press('put-away')
+    await host.tick(20)
+    expect(did('conversation::bookmarks')).toEqual([{ conversation: 'qa', bookmarks: [], before: [] }])
+  })
+
   test('a new one takes the title of its page, unless one writes another', async () => {
     const { host, did } = await marked()
     await host.press('add-bookmark')

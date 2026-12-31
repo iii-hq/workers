@@ -225,6 +225,34 @@
 [data-iii-ui="chat-client"] .tc-marks__one[data-hidden] {
   visibility: hidden;
 }
+/* A change to them that was not taken. */
+[data-iii-ui="chat-client"] .tc-refused {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-warn-muted);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-refused p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-body);
+  line-height: 1.4;
+}
+[data-iii-ui="chat-client"] .tc-refused strong {
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="chat-client"] .tc-refused span {
+  display: block;
+  overflow: hidden;
+  color: var(--color-ink-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* Where the menu of a bookmark opens: under it. */
 [data-iii-ui="chat-client"] .tc-marks__from {
   position: absolute;

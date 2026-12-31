@@ -148,8 +148,9 @@ of, its people, pins and files. Whoever writes there can put up to 20
 **bookmarks** over it, for everyone: links that begin with `https://`, `http://`
 or `iii://`. When two people change them at once, the one who saves second is
 told and looks again; when neither machine could know, the last one wins. Without
-a connection the change goes out later, and is dropped without a word if you may
-not write there by then.
+a connection the change goes out later. If you may not write there by then, the
+conversation says why it was not saved, with the links you typed, to copy, until
+you put that away.
 
 On your machines the last change wins, too, so two at the same moment can leave a
 conversation where the other machine put it. None is lost or listed twice.

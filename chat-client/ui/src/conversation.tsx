@@ -39,7 +39,7 @@ import {
 } from 'react'
 import type { Conversation as ConversationInfo, Message, PersonRef } from './api'
 import { ActButton, Avatar, namesOf, Tile, useGoes } from './bits'
-import { BookmarksBar } from './bookmarks'
+import { BookmarksBar, BookmarksRefused } from './bookmarks'
 import { Composer, type ComposerHandle, editMessage } from './composer'
 import { star } from './conversation-actions'
 import { ConversationMenu, useConversationMenu } from './conversation-menu'
@@ -538,6 +538,7 @@ export function Conversation({
         </DropdownMenu>
       </header>
       <BookmarksBar conversation={c} />
+      <BookmarksRefused conversation={c} key={c.bookmarks_refused?.reason ?? ''} />
       <div
         className="tc-list"
         onClickCapture={(e) => {

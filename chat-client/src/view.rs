@@ -273,6 +273,8 @@ pub struct ConversationView {
     pub level: Option<Level>,
     /// The links everybody finds over the messages.
     pub bookmarks: Vec<Bookmark>,
+    /// This person's last change to them, when it went out later and the server did not take it.
+    pub bookmarks_refused: Option<RefusedBookmarks>,
     /// How many messages are pinned.
     pub pins: u64,
     /// This person began something here, or in a thread of it, and did not send it.
@@ -280,6 +282,14 @@ pub struct ConversationView {
     /// Who made it, and when.
     pub created_by: PersonRef,
     pub created_at: i64,
+}
+
+/// A change to the bookmarks that nobody else saw. Setting them again, also as they are, takes it away.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RefusedBookmarks {
+    pub reason: String,
+    /// The links that would be there with it, and are not.
+    pub links: Vec<Bookmark>,
 }
 
 /// A part of this person's list, with a name they gave it.
@@ -803,6 +813,23 @@ impl Own {
     }
 }
 
+/// The change to the bookmarks that the server did not take: the last one, against the list of now.
+fn refused(own: &Own, conversation: &str, now: &[Bookmark]) -> Option<RefusedBookmarks> {
+    let mut last = own.outbox.iter().rev();
+    last.find_map(|out| match (&out.item, &out.error) {
+        (
+            Item::Content {
+                content: Content::Bookmarks { items },
+            },
+            Some(reason),
+        ) if out.conversation == conversation => Some(RefusedBookmarks {
+            reason: reason.clone(),
+            links: items.iter().filter(|b| !now.contains(b)).cloned().collect(),
+        }),
+        _ => None,
+    })
+}
+
 /// The links over a conversation and how many messages are pinned in it, with what waits already done.
 fn beside(core: &Core, own: &Own, conversation: &str) -> Res<(Vec<Bookmark>, u64)> {
     let mut bookmarks = core.store.bookmarks(conversation)?;
@@ -868,6 +895,7 @@ fn conversation_with(core: &Core, talk: &Talk, own: &Own) -> Res<Option<Conversa
         starred: own.stars.get(&c.id).is_some_and(|starred| *starred),
         section: own.section(&c.id),
         level: own.levels.get(&c.id).copied(),
+        bookmarks_refused: refused(own, &c.id, &bookmarks),
         bookmarks,
         pins,
         draft: own.drafts(&c.id),

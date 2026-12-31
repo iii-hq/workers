@@ -88,6 +88,7 @@ export function talk(
     section: null,
     level: null,
     bookmarks: [],
+    bookmarks_refused: null,
     pins: 0,
     draft: false,
     created_by: bia,
