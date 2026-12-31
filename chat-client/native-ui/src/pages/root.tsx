@@ -3,11 +3,13 @@ import {
   Badge,
   type BadgeVariant,
   Button,
+  Chip,
   Column,
   createEffect,
   createList,
   createMemo,
   EmptyState,
+  For,
   Icon,
   IconButton,
   type IconName,
@@ -20,15 +22,20 @@ import {
   Page,
   Row,
   Show,
+  Spinner,
   StatusPanel,
   Text,
   Timestamp,
   type Tone,
 } from '@iii-dev/native-ui'
+import { calls, isNew, listed, rowsOf, type Stays, staying } from '../../../ui/src/lists'
 import { plain } from '../../../ui/src/plain'
 import { type Conversation, inside, lockedWords, type Status } from '../api'
+import { useConversationMenu, useSectionMenu } from '../conversation-menu'
+import { fold, listOptions, setListOptions } from '../list-options'
 import { firstName, LEAD } from '../parts'
 import {
+  conversation,
   conversations,
   invitePeople,
   machines,
@@ -36,21 +43,24 @@ import {
   online,
   open,
   outside,
+  people,
   problem,
+  read,
   recovery,
   refresh,
+  sections,
   setOpen,
   start,
   status,
   waiting,
 } from '../state'
-import { VIEWS, type View } from '../views'
+import { VIEWS } from '../views'
 import { ConversationView } from './conversation'
 import { Setup } from './setup'
 
 interface Line {
   key: string
-  /** 0: a conversation, 1: the name of a section. */
+  /** 0: a conversation, 1: the name of a part. */
   kind: 0 | 1
   title: string
   subtitle: string
@@ -59,14 +69,21 @@ interface Line {
   who: string
   icon: IconName | null
   shape: 'circle' | 'rounded'
+  /** The dot of who is here now. */
+  active: 'ok' | null
   at: number | null
   hasAt: boolean
   count: string
   countIcon: IconName | null
   countLook: BadgeVariant
   hasCount: boolean
+  draft: boolean
   muted: boolean
+  /** Their notices wait. */
+  paused: boolean
   selected: boolean
+  /** Of a part: whether its rows show. */
+  chevron: IconName
 }
 
 const EMPTY: Line = {
@@ -78,50 +95,67 @@ const EMPTY: Line = {
   who: '',
   icon: null,
   shape: 'rounded',
+  active: null,
   at: null,
   hasAt: false,
   count: '',
   countIcon: null,
   countLook: 'default',
   hasCount: false,
+  draft: false,
   muted: false,
+  paused: false,
   selected: false,
+  chevron: 'chevron-down',
 }
 
 function line(c: Conversation, selected: boolean): Line {
   const who = c.last ? (c.last.mine ? 'You' : firstName(c.last.person.display_name)) : ''
   const said = plain(c.last?.text ?? '')
-  const fresh = c.member && !c.muted && c.unread > 0
+  const fresh = c.member && isNew(c)
+  const called = calls(c)
   const alone = c.kind === 'direct' && c.people.length <= 2
+  const name = alone ? c.people.find((p) => p.name !== me()?.name)?.name : undefined
+  const person = name ? people().find((p) => p.name === name) : undefined
   return {
     ...EMPTY,
     key: c.id,
-    title: c.title,
+    title: person?.status?.emoji ? `${c.title}  ${person.status.emoji}` : c.title,
     subtitle: said ? (alone && !c.last?.mine ? said : `${who}: ${said}`) : c.topic,
     subtitleTone: fresh ? 'secondary' : 'faint',
     who: alone ? c.title : '',
     icon: alone ? null : c.kind === 'direct' ? 'users' : c.kind === 'private' ? 'lock' : 'hash',
     shape: c.kind === 'direct' ? 'circle' : 'rounded',
+    active: person?.active && person.active_now && status()?.can.people ? 'ok' : null,
     at: c.last?.at ?? null,
     hasAt: !!c.last,
-    count: String(c.mentions || c.unread),
-    countIcon: c.mentions > 0 ? 'at-sign' : null,
-    countLook: c.mentions > 0 ? 'accent' : 'default',
+    count: String(called || c.unread),
+    countIcon: called > 0 ? 'at-sign' : null,
+    countLook: called > 0 ? 'accent' : 'default',
     hasCount: fresh,
+    draft: c.draft,
     muted: c.muted,
+    paused: !!person?.paused,
     selected,
   }
 }
 
-const section = (title: string): Line => ({ ...EMPTY, key: `section ${title}`, kind: 1, title })
-
-const viewLine = (view: View): Line => ({
+const PART = 'part '
+const part = (id: string, title: string, folded = false): Line => ({
   ...EMPTY,
-  key: view.id,
-  title: view.label,
-  icon: view.icon,
-  count: String(view.count()),
-  hasCount: view.count() > 0,
+  key: PART + id,
+  kind: 1,
+  title,
+  chevron: folded ? 'chevron-right' : 'chevron-down',
+})
+
+const BROWSE = 'browse'
+const browseLine = (more: number): Line => ({
+  ...EMPTY,
+  key: BROWSE,
+  title: 'Browse channels',
+  subtitle: more > 0 ? `${more} more to join` : 'All channels of the team',
+  icon: 'list',
 })
 
 const LOCKED = 'locked'
@@ -129,37 +163,74 @@ const LOCKED = 'locked'
 const lockedLines = (now: Status | null): Line[] =>
   now?.locked
     ? [
-        section('Not open here yet'),
+        part(LOCKED, 'Not open here yet'),
         { ...EMPTY, key: LOCKED, title: lockedWords(now), subtitle: 'Let this machine in first', icon: 'lock' },
       ]
     : []
 
-export function lines(all: readonly Conversation[], selected: string | null): Line[] {
-  const here = all.filter((c) => !c.archived)
-  const parts: [string, Conversation[]][] = [
-    ['Channels', here.filter((c) => c.kind !== 'direct' && c.member)],
-    ['Direct messages', here.filter((c) => c.kind === 'direct').sort((a, b) => b.at - a.at)],
-    ['Other channels', here.filter((c) => c.kind === 'open' && !c.member)],
-  ]
-  return parts.flatMap(([title, of]) =>
-    of.length ? [section(title), ...of.map((c) => line(c, c.id === selected))] : [],
+/** The conversations as the person arranged them. Of the unread only, there is nothing else. */
+function lines(stays: Stays): Line[] {
+  const options = listOptions()
+  const [all, selected] = [conversations(), open()]
+  if (!read()) return []
+  return listed(all, sections(), options, selected, stays.ids).flatMap((p) => {
+    const folded = options.folded.includes(p.id)
+    const browse = p.id === 'channels' && options.show === 'all' && !folded
+    if (p.rows.length === 0 && !browse) return []
+    return [
+      part(p.id, p.title, folded),
+      ...rowsOf(p, options.folded, selected).map((c) => line(c, c.id === selected)),
+      ...(browse ? [browseLine(all.filter((c) => c.kind === 'open' && !c.member && !c.archived).length)] : []),
+    ]
+  })
+}
+
+/** The views, and what the list leaves out: as many lines as they need. */
+function Strip() {
+  const views = createMemo(() => VIEWS.filter((view) => view.when()))
+  const only = () => listOptions().show === 'unread'
+  return (
+    <Show when={only() || views().length > 0}>
+      <Row wrap gap={8} padding={[10, 12, 0, 12]}>
+        <Show when={only()}>
+          <Chip
+            testTag="unread-only"
+            selected
+            icon="x"
+            text="Unread only"
+            onPress={() => setListOptions({ show: 'all' })}
+          />
+        </Show>
+        <For each={views()}>
+          {(view) => (
+            <Chip
+              testTag={`view-${view.id}`}
+              icon={view.icon}
+              text={view.count() > 0 ? `${view.label} ${view.count()}` : view.label}
+              onPress={() => void iii.nav.push(view.id)}
+            />
+          )}
+        </For>
+      </Row>
+    </Show>
   )
 }
 
-function Conversations() {
+function Conversations(props: { onHold: (c: Conversation) => void; onHoldPart: (id: string) => void }) {
   const list = createList<Line>({ key: 'key', kind: 'kind' })
-  createEffect(() =>
-    list.set([
-      ...VIEWS.filter((view) => view.when()).map(viewLine),
-      ...lines(conversations(), open()),
-      ...lockedLines(status()),
-    ]),
-  )
+  // Of the unread only, what was read a moment ago stays until the person goes elsewhere.
+  const stays = createMemo<Stays>((before) => staying(before, open(), conversations()), { at: null, ids: new Set() })
+  createEffect(() => list.set([...lines(stays()), ...lockedLines(status())]))
   const press = (key: string) => {
-    const view = VIEWS.find((v) => v.id === key)
-    if (view) void iii.nav.push(view.id)
+    if (key.startsWith(PART)) fold(key.slice(PART.length))
+    else if (key === BROWSE) void iii.nav.push(BROWSE)
     else if (key === LOCKED) void iii.nav.push('let-in')
     else setOpen(key)
+  }
+  const hold = (key: string) => {
+    const c = conversation(key)
+    if (c) props.onHold(c)
+    else if (key.startsWith(PART)) props.onHoldPart(key.slice(PART.length))
   }
   // Only a machine that is in can take another one out.
   const cameIn = () => (outside() ? [] : machines().filter((m) => m.new))
@@ -232,9 +303,12 @@ function Conversations() {
       source={list}
       onRefresh={() => void refresh()}
       header={
-        <Show when={outside() || waiting().length > 0 || cameIn().length > 0 || status()?.code_not_kept}>
-          <Notices />
-        </Show>
+        <Column>
+          <Show when={outside() || waiting().length > 0 || cameIn().length > 0 || status()?.code_not_kept}>
+            <Notices />
+          </Show>
+          <Strip />
+        </Column>
       }
       templates={[
         (row) => (
@@ -244,28 +318,87 @@ function Conversations() {
             subtitleTone={row.subtitleTone}
             selected={row.selected}
             onPress={(item: Line) => press(item.key)}
-            leading={<Avatar name={row.who} icon={row.icon} shape={row.shape} size={LEAD} />}
+            onLongPress={(item: Line) => hold(item.key)}
+            leading={<Avatar name={row.who} icon={row.icon} shape={row.shape} status={row.active} size={LEAD} />}
             trailing={
               <Row gap={8} align="center">
+                <Icon visible={row.draft} name="pencil" size={14} tone="faint" />
                 <Icon visible={row.muted} name="volume-x" size={14} tone="faint" />
+                <Icon visible={row.paused} name="moon" size={14} tone="faint" />
                 <Badge visible={row.hasCount} variant={row.countLook} icon={row.countIcon} text={row.count} />
                 <Timestamp visible={row.hasAt} at={row.at} style="short" role="small" tone="faint" />
               </Row>
             }
           />
         ),
-        (row) => <Text role="micro" tone="muted" padding={[18, 16, 6, 16]} text={row.title} />,
+        (row) => (
+          <Row padding={[12, 14, 0, 0]} align="center">
+            <Text
+              role="micro"
+              tone="muted"
+              weight={1}
+              maxLines={1}
+              padding={[6, 0, 6, 16]}
+              text={row.title}
+              onPress={(item: Line) => press(item.key)}
+              onLongPress={(item: Line) => hold(item.key)}
+            />
+            <Icon name={row.chevron} size={12} tone="faint" />
+          </Row>
+        ),
       ]}
-      empty={<EmptyState icon="messages-square" title="No conversations yet" />}
+      empty={
+        <Show when={read()} fallback={<Spinner padding={32} />}>
+          <Show
+            when={listOptions().show === 'unread'}
+            fallback={<EmptyState icon="messages-square" title="No conversations yet" />}
+          >
+            <EmptyState
+              testTag="nothing-unread"
+              icon="inbox"
+              title="Nothing unread"
+              actions={
+                <Button testTag="show-all" onPress={() => setListOptions({ show: 'all' })}>
+                  Show all
+                </Button>
+              }
+            />
+          </Show>
+        </Show>
+      }
     />
   )
+}
+
+/** What the list shows, and in which order: a press takes one, and it holds on this device. */
+async function chooseOptions(anchor: NodeRef | null) {
+  const { show, sort } = listOptions()
+  const choices = [
+    {
+      label: 'All conversations',
+      icon: 'messages-square' as const,
+      checked: show === 'all',
+      to: { show: 'all' } as const,
+    },
+    { label: 'Unread only', icon: 'inbox' as const, checked: show === 'unread', to: { show: 'unread' } as const },
+    { label: 'Recent first', icon: 'clock' as const, checked: sort === 'recent', to: { sort: 'recent' } as const },
+    { label: 'By name', icon: 'case-sensitive' as const, checked: sort === 'name', to: { sort: 'name' } as const },
+  ]
+  const which = await iii.ui.actionMenu(anchor, {
+    title: 'List options',
+    actions: choices.map(({ to: _, ...a }) => a),
+  })
+  if (which >= 0) setListOptions(choices[which].to)
 }
 
 export function RootPage() {
   onMount(start)
   const ready = createMemo(() => inside(status()) && !recovery())
   const writes = () => ready() && !outside()
+  const { show, sheets } = useConversationMenu()
+  const own = useSectionMenu()
   let plus: NodeRef | undefined
+  let sliders: NodeRef | undefined
   const add = async () => {
     const which = await iii.ui.actionMenu(plus ?? null, {
       actions: [
@@ -290,6 +423,16 @@ export function RootPage() {
           label="Search"
           visible={ready()}
           onPress={() => void iii.nav.push('search')}
+        />,
+        <IconButton
+          testTag="list-options"
+          ref={(node) => {
+            sliders = node
+          }}
+          icon="sliders-horizontal"
+          label="List options"
+          visible={ready()}
+          onPress={() => void chooseOptions(sliders ?? null)}
         />,
         <IconButton
           testTag="machines"
@@ -350,7 +493,7 @@ export function RootPage() {
             detailFullHeight
             showDetail={open() !== null}
             onDismiss={() => setOpen(null)}
-            list={<Conversations />}
+            list={<Conversations onHold={(c) => void show(c)} onHoldPart={(id) => void own.show(id)} />}
             detail={
               <Show when={open()} keyed>
                 {(id: string) => <ConversationView id={id} />}
@@ -360,6 +503,8 @@ export function RootPage() {
           />
         </Show>
       </Show>
+      {sheets()}
+      {own.sheet()}
     </Page>
   )
 }

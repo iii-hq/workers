@@ -15,26 +15,15 @@ import {
 } from '@iii-dev/console-ui'
 import { Plus } from '@iii-workers/icons'
 import { type ComponentType, Fragment, type ReactNode, useState } from 'react'
-import type { Conversation, Level } from './api'
+import type { Conversation } from './api'
 import { type ConversationAction, conversationMenu, type OnConversation } from './conversation-actions'
 import { Field, Foot, FormDialog, useSubmit } from './form'
+import { levelOf, levels } from './levels'
 import { useChat } from './model'
 import { type Screen, useScreen } from './screen'
 
-const NAME_OF_LEVEL: Record<Level, string> = {
-  all: 'All new messages',
-  mentions: 'Mentions',
-  nothing: 'Nothing',
-}
-
-/** Of what a person can be told. "default" goes with their preferences. */
-export const levels = (usual: Level): { value: string; label: string }[] => [
-  { value: 'default', label: `Default (${NAME_OF_LEVEL[usual]})` },
-  ...Object.entries(NAME_OF_LEVEL).map(([value, label]) => ({ value, label })),
-]
-
 export const setLevel = ({ act, model }: Screen, c: Conversation, level: string) =>
-  act(() => model.call('conversation::notify', { conversation: c.id, level: level === 'default' ? null : level }))
+  act(() => model.call('conversation::notify', { conversation: c.id, level: levelOf(level) }))
 
 export const mute = ({ act, model }: Screen, c: Conversation, muted: boolean) =>
   act(() => model.call('conversation::mute', { conversation: c.id, muted }))

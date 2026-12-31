@@ -1,35 +1,19 @@
 import { describe, expect, test } from 'vitest'
 import type { ThreadItem } from '../../ui/src/api'
-import { message, open, person, world } from './fake'
+import { channel, message, open, person, pick, world } from './fake'
 
 const texts = (items: unknown[]) => (items as { text: string }[]).map((i) => i.text)
-/** Answers `actionMenu` with the action of this name, whatever its place. */
-const pick = (...labels: string[]) => {
-  const left = [...labels]
-  return (menu: { actions: { label: string }[] }) => {
-    const label = left.shift()
-    return label === undefined ? -1 : menu.actions.findIndex((a) => a.label === label)
-  }
-}
-
 describe('the list', () => {
-  test('shows channels, direct messages and what can be joined, with what is unread', async () => {
+  test('shows channels, where to find more, and direct messages, with what is unread', async () => {
     const { host } = await open(world())
-    expect(host.keys('conversations')).toEqual([
-      'section Channels',
-      'general',
-      'secret',
-      'section Direct messages',
-      'dm',
-      'section Other channels',
-      'news',
-    ])
+    expect(host.keys('conversations')).toEqual(['part channels', 'general', 'secret', 'browse', 'part directs', 'dm'])
     expect(host.items('conversations')[1]).toMatchObject({ title: 'general', count: '1', hasCount: true })
+    expect(host.items('conversations')[3]).toMatchObject({ subtitle: '1 more to join' })
   })
 
   test('a muted conversation says nothing of what is new', async () => {
     const w = world()
-    w.conversations[0].muted = true
+    Object.assign(w.conversations[0], { muted: true, mentions: 0 })
     const { host } = await open(w)
     expect(host.items('conversations')[1]).toMatchObject({ hasCount: false, muted: true })
   })
@@ -39,7 +23,7 @@ describe('the list', () => {
     const { host, say } = await open(w)
     const [listed, peopled] = [w.listed, w.peopled]
     w.conversations[0].title = 'general, starred'
-    await say({ type: 'personal', keys: ['saved:a', 'prefs'] })
+    await say({ type: 'personal', keys: ['saved:a', 'draft-of:general'] })
     expect([w.listed, w.peopled]).toEqual([listed, peopled])
     await say({ type: 'personal', keys: ['star:general'] })
     expect([w.listed, w.peopled]).toEqual([listed + 1, peopled])
@@ -100,13 +84,8 @@ describe('the list', () => {
     w.messages.push(message('b1', 4, 'an answer', { thread: 'b' }))
     w.threadSeen = 3
     const { host, did } = await open(w)
-    expect(host.items('conversations')[0]).toMatchObject({
-      key: 'threads',
-      title: 'Threads',
-      count: '2',
-      hasCount: true,
-    })
-    await host.itemPress('conversations', 'threads')
+    expect(host.prop('view-threads', 'text')).toBe('Threads 2')
+    await host.press('view-threads')
     await host.tick(20)
     expect(host.keys('threads')).toEqual(['b', 'a'])
     await host.itemPress('threads', 'b')
@@ -127,7 +106,7 @@ describe('the list', () => {
     w.failing = {}
     w.conversations = [{ ...w.conversations[0], id: 'theirs' }]
     await say({ type: 'lists' })
-    expect(host.keys('conversations')).toEqual(['section Channels', 'theirs'])
+    expect(host.keys('conversations')).toEqual(['part channels', 'theirs', 'browse'])
   })
 
   test('a worker that starts again takes nobody away from what they read', async () => {
@@ -369,8 +348,11 @@ describe('a conversation', () => {
   test('a channel is read before it is joined, and one that is closed says why', async () => {
     const w = world()
     w.conversations[3].blocked = 'Bia is not on the team any more.'
+    w.channels = [channel('news')]
     const { host, did } = await open(w)
-    await host.itemPress('conversations', 'news')
+    await host.itemPress('conversations', 'browse')
+    await host.tick(20)
+    await host.itemPress('channels', 'news')
     await host.tick(20)
     expect(host.findAll('message')).toHaveLength(0)
     await host.press('join')
@@ -508,11 +490,12 @@ describe('new conversations, search and people', () => {
   })
 
   test('two people compare their number', async () => {
-    const { host, did } = await open(world(), { actionMenu: pick('People') })
+    const { host, did } = await open(world(), { actionMenu: pick('Details') })
     await host.itemPress('conversations', 'dm')
     await host.tick(20)
     await host.press('conversation-menu')
     await host.tick(20)
+    await host.select('tabs', 1)
     await host.press('member-bia')
     await host.tick(20)
     expect(host.prop('safety', 'text')).toBe('11111 22222')
@@ -629,8 +612,8 @@ describe('a machine that waits to be let in', () => {
 
   test('shows the open channels, the code, and what waits', async () => {
     const { host } = await open(waits())
-    expect(host.keys('conversations')).toEqual(['section Channels', 'general', 'section Not open here yet', 'locked'])
-    expect(host.items('conversations')[3]).toMatchObject({ title: '2 private conversations' })
+    expect(host.keys('conversations')).toEqual(['part channels', 'general', 'browse', 'part locked', 'locked'])
+    expect(host.items('conversations')[4]).toMatchObject({ title: '2 private conversations' })
     expect(host.prop('outside', 'headline')).toContain('AB12-CD34')
     expect(host.prop('new', 'visible')).toBe(false)
     expect(host.prop('machines', 'visible')).toBe(false)

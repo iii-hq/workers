@@ -3,6 +3,7 @@ import { createTestHost, HostError } from '@iii-dev/native-ui/testing'
 import { inject } from 'vitest'
 import type {
   Ask,
+  Channel,
   ChatEvent,
   Conversation,
   Found,
@@ -51,7 +52,12 @@ export function message(id: string, seq: number, text: string, more: Partial<Mes
   }
 }
 
-function talk(id: string, kind: Conversation['kind'], title: string, more: Partial<Conversation> = {}): Conversation {
+export function talk(
+  id: string,
+  kind: Conversation['kind'],
+  title: string,
+  more: Partial<Conversation> = {},
+): Conversation {
   return {
     id,
     kind,
@@ -75,9 +81,24 @@ function talk(id: string, kind: Conversation['kind'], title: string, more: Parti
     bookmarks: [],
     pins: 0,
     draft: false,
+    created_by: bia,
+    created_at: 1_797_000_000_000,
     ...more,
   }
 }
+
+/** A channel as browsing finds it. */
+export const channel = (name: string, more: Partial<Channel> = {}): Channel => ({
+  id: name,
+  name,
+  kind: 'open',
+  topic: '',
+  people: 2,
+  at: 1_798_000_000_000,
+  joined: false,
+  archived: false,
+  ...more,
+})
 
 export const person = (of: { name: string; display_name: string }, more: Partial<Person> = {}): Person => ({
   ...of,
@@ -95,6 +116,15 @@ export const person = (of: { name: string; display_name: string }, more: Partial
   paused: false,
   ...more,
 })
+
+/** Answers `actionMenu` with the action of this name, whatever its place. */
+export const pick = (...labels: string[]) => {
+  const left = [...labels]
+  return (menu: { actions: { label: string }[] }) => {
+    const label = left.shift()
+    return label === undefined ? -1 : menu.actions.findIndex((a) => a.label === label)
+  }
+}
 
 export function world() {
   const status: Status = {
@@ -117,9 +147,11 @@ export function world() {
       talk('general', 'open', 'general', { unread: 2, mentions: 1, seen: 1 }),
       talk('secret', 'private', 'secret'),
       talk('news', 'open', 'news', { member: false }),
-      talk('dm', 'direct', 'Bia'),
+      talk('dm', 'direct', 'Bia', { last: { person: bia, mine: false, text: 'hi', at: 1_798_000_000_000 } }),
     ],
     sections: [] as Section[],
+    /** What browsing finds, whatever is asked. */
+    channels: [] as Channel[],
     people: [person(ana), person(bia)] as Person[],
     machines: [{ id: 'm1', name: "Ana's Mac", this: true, recovery: false, added_at: 0, new: false }] as Machine[],
     waiting: [] as Ask[],
@@ -143,18 +175,19 @@ export function world() {
     link: 'http://localhost:3113/#/team' as string | null,
     /** Functions that fail, with what they say. */
     failing: {} as Record<string, string>,
+    code_of_failing: 'SOME_CODE',
   }
 }
 
 export type World = ReturnType<typeof world>
 
-export async function open(w: World, ui: Record<string, unknown> = {}) {
+export async function open(w: World, ui: Record<string, unknown> = {}, storage: Record<string, unknown> = {}) {
   const does = (name: string, answer: (p: any) => unknown = () => ({ ok: true })) =>
     [
       `chat-client::${name}`,
       (p: Record<string, unknown>) => {
         w.done.push([name, p])
-        if (w.failing[name]) throw new HostError('SOME_CODE', `SOME_CODE: ${w.failing[name]}`)
+        if (w.failing[name]) throw new HostError(w.code_of_failing, `${w.code_of_failing}: ${w.failing[name]}`)
         return answer(p)
       },
     ] as const
@@ -164,6 +197,7 @@ export async function open(w: World, ui: Record<string, unknown> = {}) {
     ns: 'chat-client',
     now: 1_798_000_100_000,
     ui: ui as never,
+    storage: storage as never,
     calls: Object.fromEntries([
       reads('status', () => {
         if (w.failing.status) throw new HostError('function_not_found', w.failing.status)
@@ -172,7 +206,7 @@ export async function open(w: World, ui: Record<string, unknown> = {}) {
       reads('conversation::list', () => {
         if (w.failing['conversation::list']) throw new HostError('SOME_CODE', w.failing['conversation::list'])
         w.listed += 1
-        return { conversations: w.conversations, sections: w.sections }
+        return { conversations: w.conversations, sections: w.sections, level: 'mentions' }
       }),
       reads('person::list', () => {
         w.peopled += 1
@@ -213,6 +247,17 @@ export async function open(w: World, ui: Record<string, unknown> = {}) {
         w.status = { ...w.status, code_not_kept: false }
         return { ok: true }
       }),
+      does('conversation::browse', (p) => ({
+        channels: w.channels.filter((c) => c.name.includes(p.query)),
+        more: false,
+      })),
+      does('conversation::star'),
+      does('conversation::notify'),
+      does('conversation::update'),
+      does('conversation::bookmarks'),
+      does('section::set', () => ({ id: 's9', sections: w.sections })),
+      does('section::remove'),
+      does('preview::get', (p) => ({ title: `The page at ${p.url}` })),
       does('conversation::join'),
       does('conversation::mute'),
       does('conversation::leave'),

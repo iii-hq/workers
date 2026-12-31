@@ -7,6 +7,25 @@ export interface ListOptions {
   sort: 'recent' | 'name'
 }
 
+/** How it is shown on this device: nobody else has to do with it, and no other machine. */
+export interface Kept extends ListOptions {
+  /** The parts that are folded, by their ids. */
+  folded: readonly string[]
+}
+
+/** What was kept, whatever is there by now. */
+export function keptOf(value: unknown): Kept {
+  const { show, sort, folded } = (value ?? {}) as Partial<Record<keyof Kept, unknown>>
+  return {
+    show: show === 'unread' ? 'unread' : 'all',
+    sort: sort === 'name' ? 'name' : 'recent',
+    folded: Array.isArray(folded) ? folded.filter((id) => typeof id === 'string') : [],
+  }
+}
+
+export const turned = (folded: readonly string[], id: string): string[] =>
+  folded.includes(id) ? folded.filter((other) => other !== id) : [...folded, id]
+
 export interface ListPart {
   /** `starred`, `channels`, `directs`, or the id of a section of the person's own. */
   id: string
@@ -21,8 +40,17 @@ export const isNew = (c: Conversation): boolean => !c.archived && (c.muted ? cal
 /** How often it calls the person: by name, or in a direct message at all. */
 export const calls = (c: Conversation): number => (c.muted && c.kind === 'direct' ? 0 : c.mentions)
 
-const byName = (a: Conversation, b: Conversation) =>
-  a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true })
+/** As people sort names: capitals and accents do not count, and 9 comes before 10. The iii app has no `Intl` for it. */
+const sorted = (title: string) =>
+  title
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\d+/g, (digits) => digits.padStart(12, '0'))
+function byName(a: Conversation, b: Conversation): number {
+  const [x, y] = [sorted(a.title), sorted(b.title)]
+  return x < y ? -1 : x > y ? 1 : 0
+}
 const ORDER = {
   recent: (a: Conversation, b: Conversation) => b.at - a.at || byName(a, b),
   name: byName,

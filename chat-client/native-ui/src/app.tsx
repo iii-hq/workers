@@ -6,10 +6,12 @@
  * Everything is decrypted by the worker, on that machine, and nothing private is kept on the device.
  */
 import { defineApp } from '@iii-dev/native-ui'
+import { BrowsePage } from './pages/browse'
 import { ThreadPage } from './pages/conversation'
+import { DetailsPage } from './pages/details'
 import { PicturePage } from './pages/files'
 import { MachinesPage } from './pages/machines'
-import { ChannelPage, DirectPage, MembersPage } from './pages/new'
+import { ChannelPage, DirectPage } from './pages/new'
 import { RootPage } from './pages/root'
 import { SearchPage } from './pages/search'
 import { LetInPage } from './pages/setup'
@@ -25,7 +27,8 @@ defineApp({
     search: SearchPage,
     picture: PicturePage,
     machines: MachinesPage,
-    members: MembersPage,
+    details: DetailsPage,
+    browse: BrowsePage,
     'let-in': LetInPage,
     direct: { component: DirectPage, modal: true },
     channel: { component: ChannelPage, modal: true },

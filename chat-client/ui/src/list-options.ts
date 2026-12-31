@@ -1,28 +1,17 @@
 /** How the list is shown in this browser, the same in every pane and tab of it. */
 
 import { useSyncExternalStore } from 'react'
-import type { ListOptions } from './lists'
-
-export interface Kept extends ListOptions {
-  /** The parts that are folded, by their ids. */
-  folded: readonly string[]
-}
+import { type Kept, keptOf, turned } from './lists'
 
 const KEY = 'chat-client:list'
 const listeners = new Set<() => void>()
 
 export function readKept(text: string | null): Kept {
-  let kept: Partial<Record<keyof Kept, unknown>> = {}
   try {
-    const value: unknown = JSON.parse(text ?? 'null')
-    if (value && typeof value === 'object') kept = value
+    return keptOf(JSON.parse(text ?? 'null'))
   } catch {
     // Nothing of ours.
-  }
-  return {
-    show: kept.show === 'unread' ? 'unread' : 'all',
-    sort: kept.sort === 'name' ? 'name' : 'recent',
-    folded: Array.isArray(kept.folded) ? kept.folded.filter((id) => typeof id === 'string') : [],
+    return keptOf(null)
   }
 }
 
@@ -54,10 +43,7 @@ export function setListOptions(change: Partial<Kept>): void {
   changed()
 }
 
-export function fold(id: string): void {
-  const { folded } = listOptions()
-  setListOptions({ folded: folded.includes(id) ? folded.filter((other) => other !== id) : [...folded, id] })
-}
+export const fold = (id: string): void => setListOptions({ folded: turned(listOptions().folded, id) })
 
 /** Another tab changed it. */
 const heard = (event: StorageEvent) => {

@@ -10,7 +10,6 @@ import {
   For,
   Icon,
   iii,
-  type JsonObject,
   ListRow,
   Page,
   Row,
@@ -185,15 +184,16 @@ export function ChannelPage() {
 }
 
 /** Who is in a conversation, and the number that tells that nobody is in between. */
-export function MembersPage(props: { params: JsonObject }) {
-  const id = String(props.params.conversation)
+export function Members(props: { conversation: string }) {
   const [safety, setSafety] = createSignal<{
     name: string
     number: string
     verified: boolean
     key_changed: boolean
   } | null>(null)
-  const here = createMemo(() => people().filter((p) => conversation(id)?.people.some((q) => q.name === p.name)))
+  const here = createMemo(() =>
+    people().filter((p) => conversation(props.conversation)?.people.some((q) => q.name === p.name)),
+  )
   const look = (p: Person) =>
     act(async () => {
       const got = await call<{ number: string; verified: boolean; key_changed: boolean }>('person::safety', {
@@ -229,7 +229,7 @@ export function MembersPage(props: { params: JsonObject }) {
     return p.verified ? ['Number compared', 'success'] : [null, 'faint']
   }
   return (
-    <Page testTag="members" title="People">
+    <>
       <Scroll weight={1}>
         <Column padding={[8, 0]}>
           <For each={here()}>
@@ -295,6 +295,6 @@ export function MembersPage(props: { params: JsonObject }) {
           )}
         </Show>
       </Sheet>
-    </Page>
+    </>
   )
 }

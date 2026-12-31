@@ -19,7 +19,9 @@ import {
 } from '@iii-dev/native-ui'
 import type { Conversation, Message } from '../api'
 import { act, call } from '../api'
+import { useBookmarks } from '../bookmarks'
 import { menuOf } from '../conversation-actions'
+import { useConversationMenu } from '../conversation-menu'
 import { conversation, me, outside, readLists } from '../state'
 import { type Talk, useTalk } from '../talk'
 import { Composer } from './composer'
@@ -104,20 +106,8 @@ export function ConversationView(props: { id: string }) {
     return sealed(now, now.topic || `${now.people.length} ${now.people.length === 1 ? 'person' : 'people'}`)
   }
   let more: NodeRef | undefined
-  const menu = async () => {
-    const now = c()
-    if (!now) return
-    const actions = menuOf(now)
-    const which = await iii.ui.actionMenu(more ?? null, {
-      title: now.title,
-      actions: actions.map(({ run: _, ...a }) => a),
-    })
-    if (which >= 0)
-      await act(async () => {
-        await actions[which].run()
-        await readLists()
-      })
-  }
+  const { on, show, sheets } = useConversationMenu({ shown: true })
+  const bookmarks = useBookmarks(c)
   return (
     <Page
       testTag="conversation"
@@ -141,10 +131,11 @@ export function ConversationView(props: { id: string }) {
           }}
           icon="ellipsis-vertical"
           label="More"
-          visible={!!c()?.member && !outside()}
-          onPress={() => void menu()}
+          visible={!!c() && menuOf(on(c() as Conversation)).length > 0}
+          onPress={() => void (c() && show(c() as Conversation, more))}
         />
       }
+      top={bookmarks.bar()}
       bottom={
         <Show when={c()} keyed={false}>
           {(now) => (
@@ -165,6 +156,8 @@ export function ConversationView(props: { id: string }) {
         </Row>
       </Show>
       <Messages talk={talk} thread={false} writable={writable()} onEdit={setEditing} />
+      {sheets()}
+      {bookmarks.sheet()}
     </Page>
   )
 }

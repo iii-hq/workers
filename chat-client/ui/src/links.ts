@@ -4,24 +4,22 @@ import type { Bookmark } from './api'
 
 export const MOST_BOOKMARKS = 20
 
+/** A web address, its host apart. The scripts of the iii app have no `URL`, and they use this file, too. */
+const WEB = /^https?:\/\/(?:[^/\\?#@\s]*@)?((?:[^/\\?#@:\s]+|\[[\da-f:.]+\])(?::\d+)?)(?:[/\\?#]\S*)?$/i
+
 /** The link in what was typed or pasted, with `https://` where only the rest was. Null when it is none. */
 export function asLink(typed: string): string | null {
   const text = typed.trim()
   if (!text || /\s/.test(text) || text.length > 2048) return null
   const full = /^[a-z][a-z0-9+.-]*:/i.test(text) && !/^[^/]*:\d+(\/|$)/.test(text) ? text : `https://${text}`
   if (/^iii:\/\/[^/]/i.test(full)) return full
-  if (!URL.canParse(full)) return null
-  const { protocol, hostname } = new URL(full)
-  if (protocol !== 'http:' && protocol !== 'https:') return null
+  const host = WEB.exec(full)?.[1].replace(/:\d+$/, '')
   // "plan" alone is a word, unless it was written as an address.
-  return hostname.includes('.') || hostname === 'localhost' || full === text ? full : null
+  return host && (host.includes('.') || host === 'localhost' || full === text) ? full : null
 }
 
 /** What names a link without a title: "docs.example.com". */
-export function hostOfLink(url: string): string {
-  if (/^iii:/i.test(url)) return url
-  return URL.canParse(url) ? new URL(url).host : url
-}
+export const hostOfLink = (url: string): string => WEB.exec(url)?.[1].toLowerCase() ?? url
 
 /** A place in this chat. */
 export interface PlaceInChat {
@@ -32,11 +30,11 @@ export interface PlaceInChat {
 
 /** Where a link to a conversation or a message leads. The address before the `#` is that of somebody's own machine. */
 export function placeOf(url: string): PlaceInChat | null {
-  if (!URL.canParse(url)) return null
-  const [page, query] = new URL(url).hash.split('?')
-  if (page !== '#/worker/chat-client/chat-client' || !query) return null
+  const [page, query] = WEB.test(url) ? url.slice(url.indexOf('#')).split('?') : []
+  const [, asked] = /(?:^|&)context=([^&]*)/.exec(query ?? '') ?? []
+  if (page !== '#/worker/chat-client/chat-client' || !asked) return null
   try {
-    const context: unknown = JSON.parse(new URLSearchParams(query).get('context') ?? 'null')
+    const context: unknown = JSON.parse(decodeURIComponent(asked.replace(/\+/g, ' ')))
     const { conversation, message, thread } = (context ?? {}) as Record<string, unknown>
     if (typeof conversation !== 'string') return null
     return {

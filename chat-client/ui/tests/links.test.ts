@@ -25,6 +25,10 @@ describe('a link that is typed or pasted', () => {
   })
   it('without a title it is called by its site', () => {
     expect(hostOfLink('https://docs.example.com/plan')).toBe('docs.example.com')
+    expect(hostOfLink('http://localhost:3113/#/x')).toBe('localhost:3113')
+    // The site a browser goes to, whatever stands before or after it.
+    expect(hostOfLink('https://example.com@other.example/')).toBe('other.example')
+    expect(hostOfLink('https://other.example\\@example.com/')).toBe('other.example')
   })
 })
 

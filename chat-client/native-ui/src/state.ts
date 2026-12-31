@@ -1,13 +1,18 @@
 import { batch, createEffect, createRoot, createSignal, iii, on } from '@iii-dev/native-ui'
 import { lastWins, oneAtATime } from '../../ui/src/reads'
-import type { Ask, ChatEvent, Conversation, Machine, Person, Section, Status, ThreadItem } from './api'
+import type { Ask, ChatEvent, Conversation, Level, Machine, Person, Section, Status, ThreadItem } from './api'
 import { act, call, hear, heard, inside, inTheList, onlyLooks, say } from './api'
+import { readListOptions } from './list-options'
 
 export const [status, setStatus] = createSignal<Status | null>(null)
 export const [problem, setProblem] = createSignal<string | null>(null)
 export const [conversations, setConversations] = createSignal<Conversation[]>([])
 /** The parts that the person made of their list. */
 export const [sections, setSections] = createSignal<Section[]>([])
+/** Whether the list was read once: before that it is not empty, it is on its way. */
+export const [read, setRead] = createSignal(false)
+/** What a conversation without a choice of its own does. */
+export const [usual, setUsual] = createSignal<Level>('mentions')
 export const [people, setPeople] = createSignal<Person[]>([])
 export const [machines, setMachines] = createSignal<Machine[]>([])
 export const [waiting, setWaiting] = createSignal<Ask[]>([])
@@ -45,6 +50,7 @@ function stand(next: Status) {
       setOpen(null)
       setConversations([])
       setSections([])
+      setRead(false)
       setPeople([])
       setMachines([])
       setWaiting([])
@@ -71,12 +77,14 @@ async function show(read: () => Promise<() => void>): Promise<void> {
   }
 }
 
-const listed = lastWins(() => call<{ conversations: unknown; sections: unknown }>('conversation::list'))
+const listed = lastWins(() => call<{ conversations: unknown; sections: unknown; level?: Level }>('conversation::list'))
 
 function showListed(found: Awaited<ReturnType<typeof listed>>) {
   if (!found) return
   setConversations(list<Conversation>(found.conversations))
   setSections(list<Section>(found.sections))
+  setUsual(found.level ?? 'mentions')
+  setRead(true)
 }
 
 /** Reads the lists, once more when something changed meanwhile. */
@@ -158,6 +166,7 @@ export function start() {
   if (started) return
   started = true
   hear(onEvent)
+  void readListOptions()
   const stop = iii.on('chat-client::on-event', {}, (event) => heard(event as unknown as ChatEvent))
   void stop.ready.then(refresh, refresh)
   createRoot(() => {

@@ -18,6 +18,12 @@ export function say(error: unknown): string {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Something went wrong. Try again.'
 }
 
+/** Whether the worker said this one. The engine passes on its words, and the code before them. */
+export const isError = (error: unknown, code: string): boolean => {
+  const { code: named, message = '' } = (error ?? {}) as Partial<IiiError>
+  return named === code || new RegExp(`^(?:remote error \\()?${code}\\b`).test(message)
+}
+
 /** Does it, and says what went wrong. True when it worked. */
 export async function act(what: () => Promise<unknown>): Promise<boolean> {
   try {
