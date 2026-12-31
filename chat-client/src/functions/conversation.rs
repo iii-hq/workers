@@ -8,11 +8,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{DONE, Empty, add, conversation, person, persons, shown};
 use crate::chat::{self, Chat};
-use crate::view::{self, ConversationView};
+use crate::view::{self, ConversationView, SectionView};
 
 #[derive(Debug, Serialize, JsonSchema)]
 struct Conversations {
     conversations: Vec<ConversationView>,
+    /// The sections this person made for their list. A conversation says in which it is.
+    sections: Vec<SectionView>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -93,8 +95,11 @@ pub(super) fn register(chat: &Arc<Chat>) {
         "Every channel and direct message this person can read, with what is unread and the last message.",
         async |chat: Arc<Chat>, _: Empty| {
             let session = chat.session()?;
-            let conversations = view::conversations(&session.core())?;
-            Ok(Conversations { conversations })
+            let core = session.core();
+            Ok(Conversations {
+                conversations: view::conversations(&core)?,
+                sections: view::sections(&core)?,
+            })
         },
     );
     add(
@@ -124,6 +129,7 @@ pub(super) fn register(chat: &Arc<Chat>) {
             let people = persons(&session, &input.people)?;
             session.need_in_chat(&people)?;
             let id = session.open_direct(&people).await?;
+            session.note_opened(&id)?;
             shown(&session, &id)
         },
     );

@@ -179,6 +179,8 @@ impl Device {
     }
 
     pub fn connect(&self) {
+        // As it says in its welcome.
+        self.session.set_features(&["unknown".into()]).unwrap();
         self.hub.lines.lock().unwrap().push(self.line.clone());
         self.session.set_remote(Some(self.line.clone()));
     }
@@ -240,6 +242,12 @@ impl Device {
         id
     }
 
+    /// What is in the file of this machine, for what only a test asks.
+    pub fn count(&self, sql: &str) -> u64 {
+        let db = rusqlite::Connection::open(self.folder.join("chat.db")).unwrap();
+        db.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
     pub fn messages(&self, conversation: &str) -> Vec<Message> {
         let core = self.session.core();
         core.store.page(conversation, None, 100).unwrap()
@@ -275,6 +283,57 @@ impl Device {
         let outbox = self.session.core().store.outbox().unwrap();
         outbox.into_iter().find(|o| o.id == id)?.error
     }
+}
+
+/// Every table of a database, by name.
+pub fn tables(db: &rusqlite::Connection) -> Vec<String> {
+    let sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'words%'
+               AND name NOT LIKE 'sqlite%' ORDER BY name";
+    let mut tables = db.prepare(sql).unwrap();
+    let names = tables.query_map([], |r| r.get(0)).unwrap();
+    names.collect::<rusqlite::Result<_>>().unwrap()
+}
+
+/// Makes of a machine's data what the first release would have, had it read the same: without what it did not know, and
+/// in its own schema.
+pub fn as_the_first_release(folder: &Path) {
+    let db = rusqlite::Connection::open(folder.join("chat.db")).unwrap();
+    let released = [
+        "meta",
+        "pins",
+        "conversations",
+        "threads",
+        "messages",
+        "taken",
+        "reactions",
+        "waiting",
+        "outbox",
+        "uploads",
+    ];
+    db.execute_batch(
+        "DROP INDEX pinned_messages; DELETE FROM reactions WHERE off OR length(emoji) > 16",
+    )
+    .unwrap();
+    for table in tables(&db) {
+        if !released.contains(&table.as_str()) {
+            db.execute_batch(&format!("DROP TABLE {table}")).unwrap();
+        }
+    }
+    for column in [
+        "messages.also",
+        "messages.more",
+        "messages.previews",
+        "messages.previews_seq",
+        "reactions.off",
+    ] {
+        let (table, column) = column.split_once('.').unwrap();
+        db.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
+            .unwrap();
+    }
+    db.execute_batch(
+        "DELETE FROM meta WHERE key IN ('read_by', 'features', 'notes_opened'); PRAGMA user_version = 0",
+    )
+    .unwrap();
 }
 
 /// A second machine of a person, let in from the first by comparing codes.

@@ -18,6 +18,7 @@ use iii_chat_protocol::api::{
     MACHINE_DISMISS, MACHINE_LEAVE, MUTE, MachineAsk, MachineDismiss, MachineLeave, MuteSet,
     PERSON_CREATE, PERSON_EXTEND, PERSON_GET, PersonCreate, PersonExtend, PersonGet,
     PersonGetAnswer, READ, STATE, StateAnswer, StateGet, Stored, TYPING, ThreadRead, Typing,
+    UNKNOWN,
 };
 use iii_chat_protocol::chain::{self, Chain, LinkBody, PersonBox, PersonKey};
 use iii_chat_protocol::conversation::{
@@ -33,8 +34,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::core::{Core, STARTED_OVER, not_in_chat};
-use crate::entries::Taken;
+use crate::core::{Core, NOTES_OPENED, STARTED_OVER, not_in_chat};
+use crate::entries::{Taken, Touched};
 use crate::now_ms;
 use crate::store::{Item, Outgoing, broken};
 
@@ -80,6 +81,10 @@ pub enum Note {
         thread: Option<String>,
         person: String,
     },
+    /// What the person keeps for themselves is another under these keys.
+    Personal {
+        keys: Vec<String>,
+    },
     /// New messages from others that came just now.
     Arrived {
         ids: Vec<String>,
@@ -96,7 +101,7 @@ pub struct Session {
     remote: RwLock<Option<Arc<dyn Remote>>>,
     stage: RwLock<Stage>,
     /// One sync, and one round of sending, at a time.
-    line: tokio::sync::Mutex<()>,
+    pub(crate) line: tokio::sync::Mutex<()>,
     entering: tokio::sync::Mutex<()>,
     asked_at: std::sync::atomic::AtomicI64,
     notes: UnboundedSender<Note>,
@@ -111,6 +116,8 @@ pub struct Session {
 const CODE_NOT_KEPT: &str = "code_not_kept";
 /// When this machine came in.
 const READY: &str = "ready";
+/// What the server said that it does beyond the first release.
+const FEATURES: &str = "features";
 
 /// A request to come in ends after an hour; it is made again before that.
 const ASK_AGAIN_MS: i64 = 50 * 60 * 1000;
@@ -127,6 +134,15 @@ pub fn offline() -> ChatError {
     )
 }
 
+fn file_gone() -> ChatError {
+    ChatError::new("FILE_GONE", "This file was deleted.")
+}
+
+/// A newer version changed who is in a private channel: whom to encrypt to is not known here.
+pub fn newer_here() -> ChatError {
+    ChatError::new("OTHER_VERSION", "Update Team chat to write here.")
+}
+
 /// Whether the same call can work later without anybody doing anything.
 pub fn passing(error: &ChatError) -> bool {
     matches!(
@@ -135,7 +151,7 @@ pub fn passing(error: &ChatError) -> bool {
     )
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
@@ -202,7 +218,11 @@ impl Session {
             .ok_or_else(offline)
     }
 
-    async fn ask<T: DeserializeOwned>(&self, function_id: &str, args: impl Serialize) -> Res<T> {
+    pub(crate) async fn ask<T: DeserializeOwned>(
+        &self,
+        function_id: &str,
+        args: impl Serialize,
+    ) -> Res<T> {
         let payload = serde_json::to_value(args).map_err(broken)?;
         let answer = self.remote()?.call(function_id, payload).await?;
         serde_json::from_value(answer).map_err(|error| {
@@ -212,6 +232,19 @@ impl Session {
                 "Update chat-client: the team's server answers another way.",
             )
         })
+    }
+
+    /// What the server said when it was last reached.
+    pub fn set_features(&self, features: &[String]) -> Res<()> {
+        let features = serde_json::to_string(features).map_err(broken)?;
+        self.core().store.set(FEATURES, &features)
+    }
+
+    /// Whether the server does this, as it said last: `unknown` or `people`.
+    pub fn server_does(&self, feature: &str) -> bool {
+        let said = self.core().store.get(FEATURES).ok().flatten();
+        let said = said.and_then(|said| serde_json::from_str::<Vec<String>>(&said).ok());
+        said.is_some_and(|said| said.iter().any(|f| f == feature))
     }
 
     pub fn need_ready(&self) -> Res<()> {
@@ -746,9 +779,7 @@ impl Session {
                     self.tell_of_machines()?;
                 }
                 lists = true;
-                for (conversation, ids) in changed {
-                    self.note(Note::Messages { conversation, ids });
-                }
+                self.tell_touched(changed);
             }
             let mut stranger = false;
             for (id, head) in &state.heads {
@@ -793,21 +824,12 @@ impl Session {
     /// Takes entries in order. False when one is signed by a machine not heard of.
     fn take(&self, entries: &[Stored], sure: bool) -> Res<bool> {
         let core = self.core();
-        let mut touched: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut new = Vec::new();
+        let mut touched = Vec::new();
         let mut known = true;
         core.store.atomic(|| {
             for stored in entries {
                 match core.take_entry(stored, sure)? {
-                    Taken::In(ids) => {
-                        if let Some(first) = ids.first() {
-                            new.push(first.clone());
-                        }
-                        touched
-                            .entry(stored.conversation.clone())
-                            .or_default()
-                            .extend(ids);
-                    }
+                    Taken::In(changed) => touched.push(changed),
                     Taken::Before => {}
                     Taken::Gap => break,
                     Taken::Stranger => {
@@ -819,13 +841,35 @@ impl Session {
             Ok(())
         })?;
         drop(core);
-        for (conversation, ids) in touched {
+        self.tell_touched(touched);
+        Ok(known)
+    }
+
+    pub(crate) fn tell_touched(&self, all: Vec<Touched>) {
+        let mut messages: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let (mut new, mut personal, mut lists) = (Vec::new(), Vec::new(), false);
+        for touched in all {
+            lists |= touched.lists;
+            personal.extend(touched.personal);
+            new.extend(touched.messages.first().filter(|_| touched.news).cloned());
+            if !touched.messages.is_empty() {
+                let of = messages.entry(touched.conversation).or_default();
+                of.extend(touched.messages);
+            }
+        }
+        // Whoever is told of messages reads the lists, too.
+        if lists && messages.is_empty() {
+            self.note(Note::Lists);
+        }
+        for (conversation, ids) in messages {
             self.note(Note::Messages { conversation, ids });
+        }
+        if !personal.is_empty() {
+            self.note(Note::Personal { keys: personal });
         }
         if !new.is_empty() {
             self.note(Note::Arrived { ids: new });
         }
-        Ok(known)
     }
 
     /// What the server just said. False when the rest has to be read from it ([`Session::sync`]).
@@ -923,10 +967,18 @@ impl Session {
                 }
             }
         }
-        Ok(())
+        self.personal().flush(now_ms()).await
     }
 
     async fn send_one(&self, out: &Outgoing) -> Res<()> {
+        self.post(out).await?;
+        self.core().store.sent(&out.id)?;
+        self.note_of(out);
+        self.wrote(out).await
+    }
+
+    /// Signs an item, sends it and takes it in here. Who calls it has the line.
+    pub(crate) async fn post(&self, out: &Outgoing) -> Res<()> {
         for last in [false, false, true] {
             let conversation = self.conversation(&out.conversation)?;
             let key = if conversation.kind.sealed() && matches!(out.item, Item::Content { .. }) {
@@ -939,12 +991,7 @@ impl Session {
                 core.sign_item(out, &conversation, key.as_ref().map(|(e, k)| (*e, k)))?
             };
             match self.append(entry, Vec::new()).await {
-                Ok(()) => {
-                    self.core().store.sent(&out.id)?;
-                    self.note_of(out);
-                    self.wrote(out).await?;
-                    return Ok(());
-                }
+                Ok(()) => return Ok(()),
                 // Somebody changed the key, or their machines, in between.
                 Err(error) if error.code == "KEY_OLD" && !last => self.pull().await?,
                 Err(error) => return Err(error),
@@ -970,9 +1017,8 @@ impl Session {
         };
         self.take(std::slice::from_ref(&stored), true)?;
         self.pull_entries(&body.conversation, done.seq, false)
-            .await?;
-        self.note(Note::Lists);
-        Ok(())
+            .await
+            .map(drop)
     }
 
     /// Who writes in a conversation has read what is above. Not who answers in a thread, reacts, or lets an agent write.
@@ -1079,8 +1125,19 @@ impl Session {
         if known.archived {
             return Err(ChatError::new("NOT_ALLOWED", "This channel is archived."));
         }
+        if known.newer {
+            return Err(newer_here());
+        }
         if let Item::Content { content } = &item {
             content.check()?;
+            content.fits(&known)?;
+            // One of the first release reads what it keeps of an open channel, and refuses what it does not know.
+            if known.kind == Kind::Open && content.is_new() && !self.server_does(UNKNOWN) {
+                return Err(ChatError::new(
+                    "SERVER_OLD",
+                    "The team's chat server is too old for this. Update chat-server.",
+                ));
+            }
         }
         let out = Outgoing {
             id,
@@ -1115,9 +1172,9 @@ impl Session {
                 ));
             }
             let item = Item::Delete {
+                files: message.all_files().map(|f| f.id.clone()).collect(),
                 target: message.id,
                 edits: message.edits,
-                files: message.files.into_iter().map(|f| f.id).collect(),
             };
             (message.conversation, item)
         };
@@ -1168,11 +1225,15 @@ impl Session {
         let entry = {
             let core = self.core();
             let before = core.store.talk(id)?.and_then(|t| t.conversation);
+            if change != Op::Leave && before.as_ref().is_some_and(|c| c.newer) {
+                return Err(newer_here());
+            }
             let after = before.filter(|c| c.kind.sealed()).map(|c| c.last);
             core.author(id, &new_id(), now_ms())
                 .sign(Body::Op { change, after })?
         };
         self.append(entry, keys).await?;
+        self.note(Note::Lists);
         self.sync().await
     }
 
@@ -1214,6 +1275,17 @@ impl Session {
         };
         self.change(&id, create, keys).await?;
         Ok(id)
+    }
+
+    /// The person opened a conversation. That with themselves is in the list from then on.
+    pub fn note_opened(&self, id: &str) -> Res<()> {
+        let core = self.core();
+        if core.is_hidden(id)? {
+            core.store.set(NOTES_OPENED, "1")?;
+            drop(core);
+            self.note(Note::Lists);
+        }
+        Ok(())
     }
 
     /// The direct message with these people, made when there is none yet.
@@ -1429,7 +1501,11 @@ impl Session {
         max: u64,
     ) -> Res<FileRef> {
         self.need_ready()?;
-        let kind = self.conversation(conversation)?.kind;
+        let known = self.conversation(conversation)?;
+        if known.newer {
+            return Err(newer_here());
+        }
+        let kind = known.kind;
         if data.is_empty() {
             return Err(ChatError::invalid("This file is empty."));
         }
@@ -1475,24 +1551,26 @@ impl Session {
         Ok(file)
     }
 
-    /// A file of a message, from this machine when it was opened before.
+    /// A file of a message, or a picture of one of its previews.
     pub async fn get_file(&self, message: &str, file: &str) -> Res<(FileRef, Vec<u8>)> {
-        let gone = || ChatError::new("FILE_GONE", "This file was deleted.");
-        let (conversation, file, path) = {
+        let (conversation, file) = {
             let core = self.core();
-            let message = core.store.message(message)?.ok_or_else(gone)?;
-            let file = message
-                .files
-                .into_iter()
-                .find(|f| f.id == file)
-                .ok_or_else(gone)?;
-            let path = core.store.file_path(&file.id).map_err(|_| gone())?;
-            (message.conversation, file, path)
+            let message = core.store.message(message)?.ok_or_else(file_gone)?;
+            let found = message.all_files().find(|f| f.id == file).cloned();
+            (message.conversation, found.ok_or_else(file_gone)?)
         };
+        let data = self.fetch(&conversation, &file).await?;
+        Ok((file, data))
+    }
+
+    /// What is in a file of a conversation, from this machine when it was opened before.
+    pub async fn fetch(&self, conversation: &str, file: &FileRef) -> Res<Vec<u8>> {
+        let path = self.core().store.file_path(&file.id);
+        let path = path.map_err(|_| file_gone())?;
         if let Ok(data) = std::fs::read(&path)
             && b64(&Sha256::digest(&data)) == file.sha256
         {
-            return Ok((file, data));
+            return Ok(data);
         }
         let key = file
             .key
@@ -1505,7 +1583,7 @@ impl Session {
         let mut data = Vec::new();
         for index in 0..total {
             let get = FileGet {
-                conversation: conversation.clone(),
+                conversation: conversation.to_owned(),
                 id: file.id.clone(),
                 index,
             };
@@ -1519,7 +1597,7 @@ impl Session {
                     let context = file_context(&file.id, index, total);
                     data.extend(key.decrypt(&context, &bytes[..12], &bytes[12..])?);
                 }
-                Some(_) => return Err(gone()),
+                Some(_) => return Err(file_gone()),
                 None => data.extend(bytes),
             }
             if data.len() as u64 > file.size {
@@ -1530,7 +1608,7 @@ impl Session {
             return Err(other());
         }
         std::fs::write(&path, &data).map_err(broken)?;
-        Ok((file, data))
+        Ok(data)
     }
 
     /// The files of a message about to be sent, from what was put before.

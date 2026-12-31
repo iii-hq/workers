@@ -13,11 +13,12 @@ use iii_chat_protocol::api::{
     ASK_DOMAIN, Ask, FullState, LEAVE_DOMAIN, Leave, Member, PersonRecord, StoredKeys,
 };
 use iii_chat_protocol::chain::{Chain, MachineState, PersonBox, link_hash};
-use iii_chat_protocol::conversation::{Conversation, KEY_DOMAIN, KeyBatch, Kind};
+use iii_chat_protocol::conversation::{Conversation, KEY_DOMAIN, KeyBatch, Kind, direct_id};
 use iii_chat_protocol::entry::{Author, Body};
 use iii_chat_protocol::keys::{DataKey, Machine, MachineKeys, MachineKind, SealKeys};
 use iii_chat_protocol::{ChatError, Res, Signed, codes};
 
+use crate::session::newer_here;
 use crate::store::{Item, Outgoing, Pin, Store};
 
 /// Clocks of two machines may differ by this much before a date means something.
@@ -97,6 +98,8 @@ impl Person {
 /// The entry with the ids of the machines the person has seen in their list.
 const KNOWN_MACHINES: &str = "known_machines";
 const PEOPLE: &str = "people";
+/// The entry that says that the person opened the conversation with themselves on this machine.
+pub const NOTES_OPENED: &str = "notes_opened";
 
 /// A machine of the chat: the person, their chain, its id.
 type Signer = (String, String, String);
@@ -162,6 +165,9 @@ impl Core {
         };
         if let Err(error) = core.known_people() {
             tracing::warn!(%error, "people are known again once the server answers");
+        }
+        if let Err(error) = core.read_unknown() {
+            tracing::warn!(%error, "what a newer version wrote stays as it is");
         }
         core
     }
@@ -380,6 +386,14 @@ impl Core {
             .map_or_else(|| name.to_owned(), |m| m.display_name.clone())
     }
 
+    /// The conversation with oneself can be there for what the person keeps ([`crate::personal`]) alone. It is in no list
+    /// until they opened it here, or wrote in it anywhere.
+    pub fn is_hidden(&self, conversation: &str) -> Res<bool> {
+        Ok(conversation == direct_id([self.me.as_str()])
+            && self.store.get(NOTES_OPENED)?.is_none()
+            && self.store.last(conversation)?.is_none())
+    }
+
     /* the server's state */
 
     /// Takes the server's state in. Who can not be checked is left out and said in the log.
@@ -512,6 +526,9 @@ impl Core {
     /// Whom the key of a private conversation is given to: its members who are still on the team. An error says why
     /// nothing can be written now: a key changed, or such a key brought somebody in.
     pub fn readers(&self, conversation: &Conversation) -> Res<Vec<&Chain>> {
+        if conversation.newer {
+            return Err(newer_here());
+        }
         let here: Vec<&String> = conversation
             .members
             .iter()

@@ -106,6 +106,8 @@ pub struct Preview {
 /// Where a message that is passed on was written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Forward {
+    /// Empty when it is a private one and some who read this may not be in it: the id of a direct message tells who is
+    /// in it to whoever tries the names. Who has the original finds it by `message`.
     pub conversation: String,
     pub message: String,
     pub person: String,

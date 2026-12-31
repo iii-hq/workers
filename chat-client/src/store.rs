@@ -10,13 +10,18 @@ use std::path::{Path, PathBuf};
 
 use iii_chat_protocol::api::{ReadMark, Stored, ThreadRead};
 use iii_chat_protocol::conversation::{Conversation, Op};
-use iii_chat_protocol::entry::{Content, FileRef};
+use iii_chat_protocol::entry::{App, Bookmark, Content, FileRef, Forward, Preview};
 use iii_chat_protocol::{ChatError, Res, check_id};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-const SCHEMA: &str = "
+/// What brings the data from one version to the next, oldest first: a file says in `user_version` how many of them it
+/// had. A step that was released never changes; what is new is a new step at the end. A new table with something that
+/// was said goes into [`PRIVATE`] as well.
+const STEPS: &[&str] = &[
+    // What the releases without a version made, so that it does nothing to their files.
+    "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pins (
   person TEXT PRIMARY KEY, genesis TEXT NOT NULL, len INTEGER NOT NULL, head TEXT NOT NULL,
@@ -49,7 +54,77 @@ CREATE TABLE IF NOT EXISTS uploads (
   id TEXT PRIMARY KEY, conversation TEXT NOT NULL, file TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
 CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5 (
   text, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
-";
+",
+    // What a message and a conversation have since then, what is one's own, and what this version can not read. The
+    // conversations that a release before this one read are read once more, for what it left out ([`crate::again`]).
+    "
+ALTER TABLE messages ADD COLUMN also INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN more TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE messages ADD COLUMN previews TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE messages ADD COLUMN previews_seq INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE reactions ADD COLUMN off INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE pinned (
+  conversation TEXT NOT NULL, target TEXT NOT NULL, person TEXT NOT NULL, seq INTEGER NOT NULL,
+  off INTEGER NOT NULL, PRIMARY KEY (conversation, target)) WITHOUT ROWID;
+CREATE INDEX pinned_messages ON pinned (target) WHERE NOT off;
+CREATE TABLE bookmarks (
+  conversation TEXT PRIMARY KEY, items TEXT NOT NULL, seq INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE emoji (
+  name TEXT PRIMARY KEY, person TEXT NOT NULL, file TEXT, seq INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE personal (
+  key TEXT PRIMARY KEY, value TEXT, seq INTEGER NOT NULL DEFAULT 0, entry TEXT,
+  mine TEXT, out TEXT, due INTEGER) WITHOUT ROWID;
+CREATE TABLE superseded (id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE unknown (
+  conversation TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL UNIQUE, person TEXT NOT NULL,
+  stored TEXT NOT NULL, plain TEXT, at INTEGER NOT NULL, PRIMARY KEY (conversation, seq)) WITHOUT ROWID;
+CREATE TABLE again (
+  conversation TEXT PRIMARY KEY, after INTEGER NOT NULL DEFAULT 0, state TEXT, trust TEXT,
+  met INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+CREATE TABLE again_taken (
+  conversation TEXT NOT NULL, id TEXT NOT NULL, added INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (conversation, id)) WITHOUT ROWID;
+INSERT INTO again (conversation) SELECT id FROM conversations WHERE cursor > 0;
+",
+];
+
+/// Everything here but whose keys are known: what goes when this machine goes ([`Store::wipe`]).
+const PRIVATE: &[&str] = &[
+    "meta",
+    "taken",
+    "threads",
+    "conversations",
+    "messages",
+    "reactions",
+    "pinned",
+    "bookmarks",
+    "emoji",
+    "personal",
+    "superseded",
+    "waiting",
+    "unknown",
+    "again",
+    "again_taken",
+    "outbox",
+    "uploads",
+];
+
+/// The data is of a version of the chat after this one.
+pub const NEWER_DATA: &str = "A newer version of Team chat wrote the data on this machine. Update Team chat (chat-client) to open it.";
+
+/// Each step is kept whole or not at all, also when the machine goes off in the middle.
+fn migrate(db: &Connection) -> anyhow::Result<()> {
+    let done: usize = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    anyhow::ensure!(done <= STEPS.len(), NEWER_DATA);
+    for (at, step) in STEPS.iter().enumerate().skip(done) {
+        let next = at + 1;
+        let write = db.unchecked_transaction()?;
+        write.execute_batch(step)?;
+        write.pragma_update(None, "user_version", next)?;
+        write.commit()?;
+    }
+    Ok(())
+}
 
 pub struct Store {
     db: Connection,
@@ -125,6 +200,51 @@ pub struct Message {
     pub doubt: Option<String>,
     /// The entries that edited it, which go with it when it is deleted.
     pub edits: Vec<String>,
+    /// An answer that is shown in the conversation, too.
+    pub also: bool,
+    pub previews: Vec<Preview>,
+    pub more: More,
+}
+
+impl Message {
+    /// Every file that came with it, the pictures of its previews among them.
+    pub fn all_files(&self) -> impl Iterator<Item = &FileRef> {
+        let pictures = self.previews.iter().filter_map(|p| p.image.as_ref());
+        self.files.iter().chain(pictures)
+    }
+}
+
+/// What few messages have, kept as one text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct More {
+    /// What the person does, not what they say.
+    pub me: bool,
+    /// It names whoever was active when it came.
+    pub here: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forward: Option<Forward>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<App>,
+}
+
+/// A change of a message by who wrote it.
+pub struct Edit<'a> {
+    /// The entry that makes it.
+    pub id: &'a str,
+    pub seq: u64,
+    pub at: i64,
+    pub text: &'a str,
+    pub mentions: &'a [String],
+    pub previews: Option<&'a [Preview]>,
+}
+
+/// Where a message was pinned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pinned {
+    pub target: String,
+    pub person: String,
+    pub seq: u64,
 }
 
 /// What waits to be sent.
@@ -156,7 +276,10 @@ impl Outgoing {
     pub fn shows(&self) -> &str {
         match &self.item {
             Item::Content {
-                content: Content::Edit { target, .. } | Content::React { target, .. },
+                content:
+                    Content::Edit { target, .. }
+                    | Content::React { target, .. }
+                    | Content::Pin { target, .. },
             }
             | Item::Delete { target, .. } => target,
             Item::Content { .. } => &self.id,
@@ -190,25 +313,25 @@ pub fn broken(error: impl std::fmt::Display) -> ChatError {
     )
 }
 
-fn to_json(value: &impl Serialize) -> Res<String> {
+pub(crate) fn to_json(value: &impl Serialize) -> Res<String> {
     serde_json::to_string(value).map_err(broken)
 }
 
-fn json<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> rusqlite::Result<T> {
+pub(crate) fn json<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> rusqlite::Result<T> {
     let text: String = row.get(at)?;
     serde_json::from_str(&text).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Text, Box::new(e))
     })
 }
 
-fn maybe<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<T>> {
+pub(crate) fn maybe<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<T>> {
     match row.get_ref(at)? {
         rusqlite::types::ValueRef::Null => Ok(None),
         _ => json(row, at).map(Some),
     }
 }
 
-const MESSAGE: &str = "id, conversation, seq, person, at, text, thread, files, mentions, agent, edited, deleted, change, doubt, edits";
+const MESSAGE: &str = "id, conversation, seq, person, at, text, thread, files, mentions, agent, edited, deleted, change, doubt, edits, also, previews, more";
 
 fn message(row: &Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
@@ -227,6 +350,9 @@ fn message(row: &Row<'_>) -> rusqlite::Result<Message> {
         change: maybe(row, 12)?,
         doubt: row.get(13)?,
         edits: json(row, 14)?,
+        also: row.get(15)?,
+        previews: json(row, 16)?,
+        more: json(row, 17)?,
     })
 }
 
@@ -248,21 +374,21 @@ impl Store {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "secure_delete", "ON")?;
-        db.execute_batch(SCHEMA)?;
+        migrate(&db)?;
         Ok(Self {
             db,
             folder: folder.to_owned(),
         })
     }
 
-    fn run(&self, sql: &str, params: impl rusqlite::Params) -> Res<usize> {
+    pub(crate) fn run(&self, sql: &str, params: impl rusqlite::Params) -> Res<usize> {
         self.db
             .prepare_cached(sql)
             .and_then(|mut s| s.execute(params))
             .map_err(broken)
     }
 
-    fn rows<T>(
+    pub(crate) fn rows<T>(
         &self,
         sql: &str,
         params: impl rusqlite::Params,
@@ -274,7 +400,7 @@ impl Store {
             .map_err(broken)
     }
 
-    fn row<T>(
+    pub(crate) fn row<T>(
         &self,
         sql: &str,
         params: impl rusqlite::Params,
@@ -302,17 +428,7 @@ impl Store {
             if let Some(person) = forget {
                 self.run("DELETE FROM pins WHERE person = ?1", [person])?;
             }
-            for table in [
-                "meta",
-                "taken",
-                "threads",
-                "conversations",
-                "messages",
-                "reactions",
-                "waiting",
-                "outbox",
-                "uploads",
-            ] {
+            for table in PRIVATE {
                 self.run(&format!("DELETE FROM {table}"), [])?;
             }
             self.run("INSERT INTO words (words) VALUES ('delete-all')", [])?;
@@ -335,7 +451,7 @@ impl Store {
 
     pub fn set(&self, key: &str, value: &str) -> Res<()> {
         self.run(
-            "INSERT INTO meta VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
             [key, value],
         )
         .map(drop)
@@ -412,7 +528,7 @@ impl Store {
     /// Notes that an entry came. False when it had come before: a signed text is good once.
     pub fn take(&self, conversation: &str, id: &str) -> Res<bool> {
         self.run(
-            "INSERT OR IGNORE INTO taken VALUES (?1, ?2)",
+            "INSERT OR IGNORE INTO taken (conversation, id) VALUES (?1, ?2)",
             [conversation, id],
         )
         .map(|n| n > 0)
@@ -458,7 +574,7 @@ impl Store {
     /// The same for a thread, whose mark only goes forward.
     pub fn thread_read_there(&self, read: &ThreadRead) -> Res<bool> {
         self.run(
-            "INSERT INTO threads VALUES (?1, ?2, ?3, 1) ON CONFLICT (id) DO UPDATE SET seen = ?3, told = 1
+            "INSERT INTO threads (id, conversation, seen, told) VALUES (?1, ?2, ?3, 1) ON CONFLICT (id) DO UPDATE SET seen = ?3, told = 1
              WHERE seen < ?3",
             params![read.thread, read.conversation, read.seq],
         )
@@ -467,7 +583,7 @@ impl Store {
 
     pub fn thread_read_here(&self, conversation: &str, root: &str, seq: u64) -> Res<bool> {
         self.run(
-            "INSERT INTO threads VALUES (?1, ?2, ?3, 0) ON CONFLICT (id) DO UPDATE SET seen = ?3, told = 0
+            "INSERT INTO threads (id, conversation, seen, told) VALUES (?1, ?2, ?3, 0) ON CONFLICT (id) DO UPDATE SET seen = ?3, told = 0
              WHERE seen < ?3",
             params![root, conversation, seq],
         )
@@ -533,12 +649,13 @@ impl Store {
 
     /* messages */
 
-    /// Adds a message once; its words can be searched from then on.
-    pub fn add_message(&self, m: &Message) -> Res<()> {
+    /// Adds a message once; its words can be searched from then on. False when it was there.
+    pub fn add_message(&self, m: &Message) -> Res<bool> {
         let added = self.run(
             "INSERT OR IGNORE INTO messages
-               (id, conversation, seq, person, at, text, thread, files, mentions, agent, edited, deleted, change, doubt)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+               (id, conversation, seq, person, at, text, thread, files, mentions, agent, edited, deleted, change, doubt,
+                also, previews, previews_seq, more)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?3, ?17)",
             params![
                 m.id,
                 m.conversation,
@@ -554,12 +671,15 @@ impl Store {
                 m.deleted,
                 m.change.as_ref().map(to_json).transpose()?,
                 m.doubt,
+                m.also,
+                to_json(&m.previews)?,
+                to_json(&m.more)?,
             ],
         )?;
         if added > 0 && m.change.is_none() && !m.deleted {
             self.index(&m.id, &m.text, &m.files)?;
         }
-        Ok(())
+        Ok(added > 0)
     }
 
     fn index(&self, id: &str, text: &str, files: &[FileRef]) -> Res<()> {
@@ -580,19 +700,31 @@ impl Store {
         self.row(&sql, [id], message)
     }
 
-    pub fn edit(
-        &self,
-        target: &Message,
-        by: &str,
-        text: &str,
-        mentions: &[String],
-        at: i64,
-    ) -> Res<()> {
+    pub fn edit(&self, target: &Message, edit: &Edit) -> Res<()> {
+        if let Some(previews) = edit.previews {
+            self.set_previews(&target.id, previews, edit.seq)?;
+        }
+        // Who only takes a preview away did not write anything else.
+        let same = target.text == edit.text && target.mentions == edit.mentions;
+        let edited = if same && edit.previews.is_some() {
+            target.edited
+        } else {
+            Some(edit.at)
+        };
         self.run(
             "UPDATE messages SET text = ?2, mentions = ?3, edited = ?4, edits = json_insert(edits, '$[#]', ?5) WHERE id = ?1",
-            params![target.id, text, to_json(&mentions)?, at, by],
+            params![target.id, edit.text, to_json(&edit.mentions)?, edited, edit.id],
         )?;
-        self.index(&target.id, text, &target.files)
+        self.index(&target.id, edit.text, &target.files)
+    }
+
+    /// The previews of a message are those of the last entry, by number, that said which.
+    pub fn set_previews(&self, id: &str, previews: &[Preview], seq: u64) -> Res<bool> {
+        self.run(
+            "UPDATE messages SET previews = ?2, previews_seq = ?3 WHERE id = ?1 AND NOT deleted AND previews_seq < ?3",
+            params![id, to_json(&previews)?, seq],
+        )
+        .map(|n| n > 0)
     }
 
     pub fn delete(&self, target: &Message, person: &str) -> Res<()> {
@@ -602,10 +734,11 @@ impl Store {
         )?;
         self.run("DELETE FROM reactions WHERE target = ?1", [&target.id])?;
         self.run(
-            "UPDATE messages SET person = ?2, text = '', files = '[]', mentions = '[]', deleted = 1 WHERE id = ?1",
+            "UPDATE messages SET person = ?2, text = '', files = '[]', mentions = '[]', previews = '[]', more = '{}',
+               deleted = 1 WHERE id = ?1",
             [&target.id, person],
         )?;
-        for file in &target.files {
+        for file in target.all_files() {
             if let Ok(path) = self.file_path(&file.id) {
                 let _ = std::fs::remove_file(path);
             }
@@ -622,18 +755,13 @@ impl Store {
         .map(drop)
     }
 
+    /// The last one by number counts, so one that was taken back is kept as such.
     pub fn react(&self, target: &str, emoji: &str, person: &str, on: bool, seq: u64) -> Res<()> {
-        if on {
-            self.run(
-                "INSERT OR IGNORE INTO reactions VALUES (?1, ?2, ?3, ?4)",
-                params![target, emoji, person, seq],
-            )
-        } else {
-            self.run(
-                "DELETE FROM reactions WHERE target = ?1 AND emoji = ?2 AND person = ?3",
-                [target, emoji, person],
-            )
-        }
+        self.run(
+            "INSERT INTO reactions (target, emoji, person, seq, off) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (target, emoji, person) DO UPDATE SET seq = ?4, off = ?5 WHERE seq < ?4 AND off <> ?5",
+            params![target, emoji, person, seq, !on],
+        )
         .map(drop)
     }
 
@@ -641,7 +769,7 @@ impl Store {
     pub fn reactions(&self, target: &str) -> Res<Vec<(String, Vec<String>)>> {
         let mut found: Vec<(String, Vec<String>)> = Vec::new();
         for (emoji, person) in self.rows(
-            "SELECT emoji, person FROM reactions WHERE target = ?1 ORDER BY seq",
+            "SELECT emoji, person FROM reactions WHERE target = ?1 AND NOT off ORDER BY seq",
             [target],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )? {
@@ -652,6 +780,95 @@ impl Store {
         }
         Ok(found)
     }
+
+    /* what a conversation has beside its messages; of each, the last one by number counts */
+
+    pub fn pin_message(
+        &self,
+        conversation: &str,
+        target: &str,
+        person: &str,
+        on: bool,
+        seq: u64,
+    ) -> Res<bool> {
+        self.run(
+            "INSERT INTO pinned (conversation, target, person, seq, off) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (conversation, target) DO UPDATE SET person = ?3, seq = ?4, off = ?5
+             WHERE seq < ?4",
+            params![conversation, target, person, seq, !on],
+        )
+        .map(|n| n > 0)
+    }
+
+    /// Who pinned a message, while it is.
+    pub fn pinned(&self, target: &str) -> Res<Option<String>> {
+        self.row(
+            "SELECT person FROM pinned WHERE target = ?1 AND NOT off",
+            [target],
+            |r| r.get(0),
+        )
+    }
+
+    /// What is pinned in a conversation and still there, the last one first.
+    pub fn pins_of(&self, conversation: &str) -> Res<Vec<Pinned>> {
+        self.rows(
+            "SELECT p.target, p.person, p.seq FROM pinned p JOIN messages m ON m.id = p.target
+             WHERE p.conversation = ?1 AND NOT p.off AND NOT m.deleted ORDER BY p.seq DESC",
+            [conversation],
+            |r| {
+                Ok(Pinned {
+                    target: r.get(0)?,
+                    person: r.get(1)?,
+                    seq: r.get(2)?,
+                })
+            },
+        )
+    }
+
+    pub fn set_bookmarks(&self, conversation: &str, items: &[Bookmark], seq: u64) -> Res<bool> {
+        self.run(
+            "INSERT INTO bookmarks (conversation, items, seq) VALUES (?1, ?2, ?3)
+             ON CONFLICT (conversation) DO UPDATE SET items = ?2, seq = ?3 WHERE seq < ?3",
+            params![conversation, to_json(&items)?, seq],
+        )
+        .map(|n| n > 0)
+    }
+
+    pub fn bookmarks(&self, conversation: &str) -> Res<Vec<Bookmark>> {
+        Ok(self
+            .row(
+                "SELECT items FROM bookmarks WHERE conversation = ?1",
+                [conversation],
+                |r| json(r, 0),
+            )?
+            .unwrap_or_default())
+    }
+
+    pub fn set_emoji(
+        &self,
+        name: &str,
+        file: Option<&FileRef>,
+        person: &str,
+        seq: u64,
+    ) -> Res<bool> {
+        self.run(
+            "INSERT INTO emoji (name, person, file, seq) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (name) DO UPDATE SET person = ?2, file = ?3, seq = ?4 WHERE seq < ?4",
+            params![name, person, file.map(to_json).transpose()?, seq],
+        )
+        .map(|n| n > 0)
+    }
+
+    /// The team's emoji by name: the picture, and who added it.
+    pub fn emoji(&self) -> Res<Vec<(String, FileRef, String)>> {
+        self.rows(
+            "SELECT name, file, person FROM emoji WHERE file IS NOT NULL ORDER BY name",
+            [],
+            |r| Ok((r.get(0)?, json(r, 1)?, r.get(2)?)),
+        )
+    }
+
+    /* pages of messages */
 
     /// The last `limit` messages, or the last ones before `before` (the main list), oldest first.
     pub fn page(&self, conversation: &str, before: Option<u64>, limit: u32) -> Res<Vec<Message>> {
@@ -787,7 +1004,7 @@ impl Store {
     /// `at`: when it came, as [`Trust::latest`] has it.
     pub fn wait(&self, stored: &Stored, at: i64) -> Res<()> {
         self.run(
-            "INSERT OR REPLACE INTO waiting VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR REPLACE INTO waiting (conversation, seq, stored, at) VALUES (?1, ?2, ?3, ?4)",
             params![stored.conversation, stored.seq, to_json(stored)?, at],
         )
         .map(drop)
@@ -807,6 +1024,17 @@ impl Store {
             params![stored.conversation, stored.seq],
         )
         .map(drop)
+    }
+
+    /// Whether something that came before this one still waits.
+    pub fn waits_before(&self, stored: &Stored) -> Res<bool> {
+        Ok(self
+            .row(
+                "SELECT 1 FROM waiting WHERE conversation = ?1 AND seq < ?2 LIMIT 1",
+                params![stored.conversation, stored.seq],
+                |_| Ok(()),
+            )?
+            .is_some())
     }
 
     /// How many entries of a conversation this machine has no key for.
@@ -869,7 +1097,7 @@ impl Store {
 
     pub fn add_upload(&self, conversation: &str, file: &FileRef, at: i64) -> Res<()> {
         self.run(
-            "INSERT OR REPLACE INTO uploads VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR REPLACE INTO uploads (id, conversation, file, at) VALUES (?1, ?2, ?3, ?4)",
             params![file.id, conversation, to_json(file)?, at],
         )
         .map(drop)

@@ -1,27 +1,91 @@
 //! How what comes from a conversation is read: who signed it, whether they
 //! may, what it says, and where it is kept.
+//!
+//! An entry is read once, in the order of the numbers. What can not be read
+//! yet is kept: until its key comes (`waiting`), or until a newer version
+//! knows its kind ([`crate::unknown`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use iii_chat_protocol::api::Stored;
-use iii_chat_protocol::conversation::Conversation;
-use iii_chat_protocol::entry::{Body, Content, Entry, Text};
+use iii_chat_protocol::conversation::{Conversation, Op};
+use iii_chat_protocol::entry::{Body, Content, Entry, Preview, Text};
 use iii_chat_protocol::{ChatError, Res, check_id};
 
 use crate::core::{Core, DOUBT_REMOVED, DOUBT_UNKNOWN};
-use crate::store::{Message, Talk, Trust, Voucher};
+use crate::store::{Edit, Message, More, Talk, Trust, Voucher};
 
 /// What came of an entry.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Taken {
-    /// It is in; these messages changed.
-    In(Vec<String>),
+    /// It is in, and this is another for it.
+    In(Touched),
     /// It was there already.
     Before,
     /// Others come first.
     Gap,
     /// Signed by a machine this one has not heard of.
     Stranger,
+}
+
+/// What an entry changed, for whoever shows it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Touched {
+    pub conversation: String,
+    /// The messages to show again. The first is the one it is about.
+    pub messages: Vec<String>,
+    /// The person may want to be told of that first one.
+    pub news: bool,
+    /// Something of the conversation itself is another, as a list shows it.
+    pub lists: bool,
+    /// What the person keeps for themselves, by key.
+    pub personal: Vec<String>,
+}
+
+impl Touched {
+    fn lists() -> Self {
+        Self {
+            lists: true,
+            ..Self::default()
+        }
+    }
+
+    fn message(id: &str) -> Self {
+        Self {
+            messages: vec![id.to_owned()],
+            lists: true,
+            ..Self::default()
+        }
+    }
+
+    fn news(self) -> Self {
+        Self { news: true, ..self }
+    }
+
+    /// Itself when something changed, and nothing to show otherwise.
+    fn when(self, changed: bool) -> Self {
+        if changed { self } else { Self::default() }
+    }
+}
+
+/// When an entry is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Round {
+    /// It just came.
+    First,
+    /// An older version read it before, and may have left it out ([`crate::again`]).
+    Again,
+}
+
+/// An entry that checked, and what it takes to read what it says.
+pub(crate) struct Checked<'a> {
+    pub stored: &'a Stored,
+    pub entry: &'a Entry,
+    pub conversation: &'a Conversation,
+    pub doubt: Option<&'a str>,
+    /// When it came, as [`Trust::latest`] has it.
+    pub at: i64,
+    pub round: Round,
 }
 
 impl Core {
@@ -40,36 +104,59 @@ impl Core {
             id: stored.conversation.clone(),
             ..talk
         };
-        let touched = match self.read_entry(stored, &mut talk, sure) {
-            Ok(Some(touched)) => touched,
-            Ok(None) => return Ok(Taken::Stranger),
-            Err(error) if error.code == "STORAGE" => return Err(error),
-            Err(error) => {
-                tracing::warn!(conversation = stored.conversation, seq = stored.seq, %error, "an entry was left out");
-                Vec::new()
-            }
+        let Some(touched) = self.read_next(stored, &mut talk, sure, Round::First)? else {
+            return Ok(Taken::Stranger);
         };
-        talk.cursor = stored.seq;
-        talk.trust.latest = talk.trust.latest.max(stored.at);
         self.store.save_talk(&talk)?;
         Ok(Taken::In(touched))
     }
 
-    fn read_entry(&self, stored: &Stored, talk: &mut Talk, sure: bool) -> Res<Option<Vec<String>>> {
-        let Some(signed) = &stored.signed else {
-            // Taken back by its author. The entry that did it comes later and says so.
-            let Some(id) = &stored.id else {
-                return Ok(Some(Vec::new()));
-            };
-            check_id(id)?;
-            if !self.store.take(&stored.conversation, id)? {
-                return Ok(Some(Vec::new()));
+    /// Reads the entry after `talk.cursor`. What does not check is left out, and said in the log. None: signed by a
+    /// machine not heard of.
+    pub(crate) fn read_next(
+        &self,
+        stored: &Stored,
+        talk: &mut Talk,
+        sure: bool,
+        round: Round,
+    ) -> Res<Option<Touched>> {
+        let mut touched = match self.read_entry(stored, talk, sure, round) {
+            Ok(Some(touched)) => touched,
+            Ok(None) => return Ok(None),
+            Err(error) if error.code == "STORAGE" => return Err(error),
+            Err(error) => {
+                tracing::warn!(conversation = stored.conversation, seq = stored.seq, %error, "an entry was left out");
+                Touched::default()
             }
-            self.store.add_message(&Message {
-                deleted: true,
-                ..blank(stored, id, "")
-            })?;
-            return Ok(Some(vec![id.clone()]));
+        };
+        talk.cursor = stored.seq;
+        talk.trust.latest = talk.trust.latest.max(stored.at);
+        touched.conversation = stored.conversation.clone();
+        touched.news &= round == Round::First;
+        Ok(Some(touched))
+    }
+
+    /// Notes that an entry came. False when it had come before in the same round: a signed text is good once.
+    fn first_time(&self, conversation: &str, id: &str, round: Round) -> Res<bool> {
+        match round {
+            Round::First => self.store.take(conversation, id),
+            Round::Again => {
+                // One that the older version could not even read was not noted.
+                self.store.take(conversation, id)?;
+                self.store.take_again(conversation, id)
+            }
+        }
+    }
+
+    fn read_entry(
+        &self,
+        stored: &Stored,
+        talk: &mut Talk,
+        sure: bool,
+        round: Round,
+    ) -> Res<Option<Touched>> {
+        let Some(signed) = &stored.signed else {
+            return self.read_erased(stored, round).map(Some);
         };
         let claimed: Entry = signed.read()?;
         let person = self.people.get(&claimed.person);
@@ -86,7 +173,7 @@ impl Core {
                 "this entry is of another conversation",
             ));
         }
-        if !self.store.take(&entry.conversation, &entry.id)? {
+        if !self.first_time(&entry.conversation, &entry.id, round)? {
             return Err(ChatError::untrusted("this entry came before"));
         }
         // Neither who writes nor the server can date it before what was there already.
@@ -94,24 +181,14 @@ impl Core {
         let doubt = person.doubt(found, at);
 
         if let Body::Op { change, .. } = &entry.body {
-            let next = Conversation::follow(talk.conversation.as_ref(), &entry, signed)?;
-            if next.kind.sealed() {
-                let genesis = person.chains[found.0].genesis.clone();
-                let voucher = Voucher {
-                    person: entry.person.clone(),
-                    genesis,
-                    removed: doubt == Some(DOUBT_REMOVED),
-                };
-                let before = talk.conversation.as_ref().map(|c| &c.members);
-                follow_people(&mut talk.trust, before, &next.members, &voucher, stored.seq);
-            }
-            self.store.add_message(&Message {
-                change: Some(change.clone()),
-                doubt: doubt.map(str::to_owned),
-                ..blank(stored, &entry.id, &entry.person)
-            })?;
-            talk.conversation = Some(next);
-            return Ok(Some(vec![entry.id]));
+            let voucher = Voucher {
+                person: entry.person.clone(),
+                genesis: person.chains[found.0].genesis.clone(),
+                removed: doubt == Some(DOUBT_REMOVED),
+            };
+            return self
+                .read_change(stored, &entry, change, talk, &voucher, doubt)
+                .map(Some);
         }
         let conversation = talk
             .conversation
@@ -125,128 +202,342 @@ impl Core {
         {
             return Err(ChatError::untrusted("not the form this conversation takes"));
         }
-        self.read_body(stored, &entry, doubt, at).map(Some)
+        let checked = Checked {
+            stored,
+            entry: &entry,
+            conversation,
+            doubt,
+            at,
+            round,
+        };
+        self.read_body(&checked).map(Some)
     }
 
-    /// The content of an entry that checked. What has no key yet, or changes a message that has none, waits.
-    fn read_body(
+    /// Taken back by its author before it was read here. The entry that did it comes later and says so.
+    fn read_erased(&self, stored: &Stored, round: Round) -> Res<Touched> {
+        let Some(id) = &stored.id else {
+            return Ok(Touched::default());
+        };
+        check_id(id)?;
+        if round == Round::Again || !self.store.take(&stored.conversation, id)? {
+            return Ok(Touched::default());
+        }
+        self.store.add_message(&Message {
+            deleted: true,
+            ..blank(stored, id, "")
+        })?;
+        Ok(Touched::message(id))
+    }
+
+    /// A change of the conversation itself.
+    pub(crate) fn read_change(
         &self,
         stored: &Stored,
         entry: &Entry,
+        change: &Op,
+        talk: &mut Talk,
+        voucher: &Voucher,
         doubt: Option<&str>,
-        at: i64,
-    ) -> Res<Vec<String>> {
-        let wait = || {
-            self.store.wait(stored, at)?;
-            Ok(Vec::new())
+    ) -> Res<Touched> {
+        let signed = stored.signed.as_ref().expect("it was read");
+        let before = talk.conversation.as_ref();
+        // In an open channel nothing follows from who is in it, so one that is not known is only kept.
+        if let Some(open) = before.filter(|c| *change == Op::Unknown && !c.kind.sealed()) {
+            self.store.keep_unknown(stored, entry, None, stored.at)?;
+            tracing::debug!(conversation = open.id, "a change is of a newer version");
+            return Ok(Touched::default());
+        }
+        let next = match (Conversation::follow(before, entry, signed), before) {
+            // In a private one who may read does follow from it. After it, a change that is known may not fit either.
+            (Err(_), Some(before))
+                if before.kind.sealed() && (before.newer || *change == Op::Unknown) =>
+            {
+                talk.conversation = Some(before.pass_over(entry, signed)?);
+                return Ok(Touched::lists());
+            }
+            (next, _) => next?,
         };
-        let content = match &entry.body {
-            Body::Open { content } => content.clone(),
+        if next.kind.sealed() {
+            let before = before.map(|c| &c.members);
+            follow_people(&mut talk.trust, before, &next.members, voucher, stored.seq);
+        }
+        let added = self.store.add_message(&Message {
+            change: Some(change.clone()),
+            doubt: doubt.map(str::to_owned),
+            ..blank(stored, &entry.id, &entry.person)
+        })?;
+        talk.conversation = Some(next);
+        Ok(Touched::message(&entry.id).when(added))
+    }
+
+    /// What an entry that checked says. What has no key yet, or changes a message that has none, waits.
+    fn read_body(&self, checked: &Checked) -> Res<Touched> {
+        let entry = checked.entry;
+        match &entry.body {
+            Body::Open { content } => self.read_content(checked, content.clone(), None),
             Body::Sealed { epoch, .. } => match self.key(&entry.conversation, *epoch) {
-                Some(key) => entry.open(key)?,
-                None => return wait(),
+                Some(key) => {
+                    let plain = entry.unseal(key)?;
+                    self.read_content(checked, Content::read(&plain)?, Some(&plain))
+                }
+                None => self.wait(checked),
             },
-            Body::Delete { target, .. } => {
-                let Some(message) = self.store.message(target)? else {
-                    return wait();
-                };
-                let own = message.person == entry.person || message.person.is_empty();
-                if !own || message.conversation != entry.conversation {
-                    return Err(ChatError::untrusted("only who wrote a message deletes it"));
-                }
-                self.store.delete(&message, &entry.person)?;
-                return Ok(vec![target.clone()]);
-            }
-            Body::Op { .. } | Body::Unknown => return Ok(Vec::new()),
-        };
+            Body::Delete { target, .. } => self.read_delete(checked, target),
+            Body::Unknown => self.keep(checked, None),
+            Body::Op { .. } => Ok(Touched::default()),
+        }
+    }
+
+    fn wait(&self, checked: &Checked) -> Res<Touched> {
+        // What waited for the older version still does.
+        if checked.round == Round::Again {
+            return Ok(Touched::default());
+        }
+        self.store.wait(checked.stored, checked.at)?;
+        Ok(Touched::lists())
+    }
+
+    /// Keeps what a newer version will read. `plain`: what was in it, when it was encrypted.
+    fn keep(&self, checked: &Checked, plain: Option<&str>) -> Res<Touched> {
+        self.store
+            .keep_unknown(checked.stored, checked.entry, plain, checked.at)?;
+        Ok(Touched::default())
+    }
+
+    /// Something about a message that is not here: it was left out, or it is to come.
+    fn without_message(
+        &self,
+        checked: &Checked,
+        target: &str,
+        plain: Option<&str>,
+    ) -> Res<Touched> {
+        if self.store.is_unknown(target)? {
+            return self.keep(checked, plain);
+        }
+        let comes = self.store.waits_before(checked.stored)?
+            || self.store.is_read_again(&checked.entry.conversation)?;
+        if comes {
+            return self.wait(checked);
+        }
+        Ok(Touched::default())
+    }
+
+    pub(crate) fn read_content(
+        &self,
+        checked: &Checked,
+        content: Content,
+        plain: Option<&str>,
+    ) -> Res<Touched> {
         content.check()?;
+        content.fits(checked.conversation)?;
+        let (stored, entry) = (checked.stored, checked.entry);
+        let conversation = &entry.conversation;
+        // What the older version could read it did, unless the message was not there.
+        let older = checked.round == Round::Again && !content.is_new();
         match content {
-            Content::Text(Text {
-                text,
-                thread,
-                files,
-                mentions,
-                agent,
-                ..
-            }) => {
-                let root = thread.as_deref().map(|root| self.store.message(root));
-                if let Some(root) = root.transpose()?.flatten()
-                    && root.conversation != entry.conversation
-                {
-                    return Err(ChatError::untrusted(
-                        "a reply is in the conversation of what it answers",
-                    ));
-                }
-                self.store.add_message(&Message {
-                    text,
-                    files,
-                    mentions,
-                    agent,
-                    doubt: doubt.map(str::to_owned),
-                    thread: thread.clone(),
-                    ..blank(stored, &entry.id, &entry.person)
-                })?;
-                Ok(std::iter::once(entry.id.clone()).chain(thread).collect())
-            }
+            Content::Text(text) => self.read_text(checked, text),
             Content::Edit {
                 target,
                 text,
                 mentions,
-                ..
-            } => {
-                let Some(message) = self.store.message(&target)? else {
-                    return wait();
-                };
-                if message.person != entry.person || message.conversation != entry.conversation {
-                    return Err(ChatError::untrusted("only who wrote a message edits it"));
+                previews,
+            } => match self.store.message(&target)? {
+                None => self.without_message(checked, &target, plain),
+                Some(message) => {
+                    let edit = Edit {
+                        id: &entry.id,
+                        seq: stored.seq,
+                        at: stored.at,
+                        text: &text,
+                        mentions: &mentions,
+                        previews: previews.as_deref(),
+                    };
+                    self.read_edit(checked, &message, &edit)
                 }
-                if !message.deleted {
-                    self.store
-                        .edit(&message, &entry.id, &text, &mentions, stored.at)?;
-                }
-                Ok(vec![target])
-            }
+            },
             Content::React { target, emoji, on } => {
                 let Some(message) = self.store.message(&target)? else {
-                    return wait();
+                    return self.without_message(checked, &target, plain);
                 };
-                if message.conversation == entry.conversation && !message.deleted {
+                let done = older && !self.store.was_added_again(conversation, &target)?;
+                if message.conversation == *conversation && !message.deleted && !done {
                     self.store
                         .react(&target, &emoji, &entry.person, on, stored.seq)?;
                 }
-                Ok(vec![target])
+                Ok(Touched::message(&target).news().when(!done))
             }
-            _ => Ok(Vec::new()),
+            Content::Pin { target, on } => {
+                let Some(message) = self.store.message(&target)? else {
+                    return self.without_message(checked, &target, plain);
+                };
+                if message.conversation != *conversation {
+                    return Err(ChatError::untrusted(
+                        "a message is pinned in its conversation",
+                    ));
+                }
+                let person = &entry.person;
+                let changed =
+                    self.store
+                        .pin_message(conversation, &target, person, on, stored.seq)?;
+                Ok(Touched::message(&target).when(changed))
+            }
+            Content::Bookmarks { items } => {
+                let changed = self.store.set_bookmarks(conversation, &items, stored.seq)?;
+                Ok(Touched::lists().when(changed))
+            }
+            Content::Emoji { name, file } => {
+                let file = file.as_ref();
+                let changed = self
+                    .store
+                    .set_emoji(&name, file, &entry.person, stored.seq)?;
+                Ok(Touched::lists().when(changed))
+            }
+            Content::Personal { key, value } => {
+                let own = entry.machine == self.keys.id();
+                let changed =
+                    self.store
+                        .personal_came(&key, value.as_ref(), stored.seq, &entry.id, own)?;
+                Ok(Touched {
+                    personal: changed.then_some(key).into_iter().collect(),
+                    ..Touched::default()
+                })
+            }
+            Content::Unknown => self.keep(checked, plain),
         }
     }
 
-    /// Tries again what waited for a key. Answers the messages that changed, by conversation.
-    pub fn retry_waiting(&self) -> Res<BTreeMap<String, Vec<String>>> {
-        let mut changed: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    fn read_text(&self, checked: &Checked, text: Text) -> Res<Touched> {
+        let (stored, entry) = (checked.stored, checked.entry);
+        let root = text.thread.as_deref().map(|root| self.store.message(root));
+        if let Some(root) = root.transpose()?.flatten()
+            && root.conversation != entry.conversation
+        {
+            return Err(ChatError::untrusted(
+                "a reply is in the conversation of what it answers",
+            ));
+        }
+        let message = Message {
+            text: text.text,
+            files: text.files,
+            mentions: text.mentions,
+            agent: text.agent,
+            doubt: checked.doubt.map(str::to_owned),
+            thread: text.thread,
+            also: text.also,
+            previews: text.previews,
+            more: More {
+                me: text.me,
+                here: text.here,
+                forward: text.forward,
+                app: text.app,
+            },
+            ..blank(stored, &entry.id, &entry.person)
+        };
+        let added = self.store.add_message(&message)?;
+        let mut touched = Touched::message(&entry.id);
+        touched.messages.extend(message.thread.clone());
+        if checked.round == Round::First {
+            return Ok(touched.news());
+        }
+        if added {
+            self.store
+                .note_added_again(&entry.conversation, &entry.id)?;
+            return Ok(touched);
+        }
+        // The older version has the message, without what is new in it.
+        let changed = self.store.add_what_is_new(&message)?;
+        Ok(touched.when(changed))
+    }
+
+    fn read_edit(&self, checked: &Checked, message: &Message, edit: &Edit) -> Res<Touched> {
+        let entry = checked.entry;
+        if message.person != entry.person || message.conversation != entry.conversation {
+            return Err(ChatError::untrusted("only who wrote a message edits it"));
+        }
+        let touched = Touched::message(&message.id);
+        if checked.round == Round::First {
+            if !message.deleted {
+                self.store.edit(message, edit)?;
+            }
+            return Ok(touched.news());
+        }
+        if message.edits.iter().any(|id| id == edit.id) {
+            // The older version took its words, and left its previews out.
+            let set =
+                |previews: &[Preview]| self.store.set_previews(&message.id, previews, edit.seq);
+            let changed = edit.previews.map_or(Ok(false), set)?;
+            return Ok(touched.when(changed));
+        }
+        let late = message.deleted || message.edited.is_some_and(|last| last > edit.at);
+        if !late {
+            self.store.edit(message, edit)?;
+        }
+        Ok(touched.when(!late))
+    }
+
+    fn read_delete(&self, checked: &Checked, target: &str) -> Res<Touched> {
+        let entry = checked.entry;
+        if self.store.drop_unknown(target, &entry.person)? {
+            return Ok(Touched::default());
+        }
+        let Some(message) = self.store.message(target)? else {
+            return self.without_message(checked, target, None);
+        };
+        let own = message.person == entry.person || message.person.is_empty();
+        if !own || message.conversation != entry.conversation {
+            return Err(ChatError::untrusted("only who wrote a message deletes it"));
+        }
+        if checked.round == Round::Again && message.deleted {
+            return Ok(Touched::default());
+        }
+        self.store.delete(&message, &entry.person)?;
+        Ok(Touched::message(target))
+    }
+
+    /// Tries again what waited for a key, or for what had none.
+    pub fn retry_waiting(&self) -> Res<Vec<Touched>> {
+        let mut all = Vec::new();
         for (stored, at) in self.store.waiting()? {
-            let Some(signed) = &stored.signed else {
-                self.store.waited(&stored)?;
+            self.store.waited(&stored)?;
+            let (Some(signed), Some(conversation)) = (
+                &stored.signed,
+                self.store
+                    .talk(&stored.conversation)?
+                    .and_then(|t| t.conversation),
+            ) else {
                 continue;
             };
             let entry: Entry = signed.read()?;
-            self.store.waited(&stored)?;
             // Its signature was checked when it came; it goes back to waiting when it still can not be opened.
-            let person = self.people.get(&entry.person);
-            let doubt = person.map_or(Some(DOUBT_UNKNOWN), |p| {
-                p.find(&entry.machine)
-                    .map_or(Some(DOUBT_UNKNOWN), |found| p.doubt(found, at))
-            });
-            match self.read_body(&stored, &entry, doubt, at) {
-                Ok(touched) if touched.is_empty() => {}
-                Ok(touched) => changed
-                    .entry(stored.conversation)
-                    .or_default()
-                    .extend(touched),
+            let checked = Checked {
+                stored: &stored,
+                entry: &entry,
+                conversation: &conversation,
+                doubt: self.doubt_of(&entry, at),
+                at,
+                round: Round::First,
+            };
+            match self.read_body(&checked) {
+                Ok(touched) => all.push(Touched {
+                    conversation: stored.conversation.clone(),
+                    // It is no news when it can be read.
+                    news: false,
+                    ..touched
+                }),
                 Err(error) if error.code == "STORAGE" => return Err(error),
                 Err(error) => tracing::warn!(%error, "an entry that waited was left out"),
             }
         }
-        Ok(changed)
+        Ok(all)
+    }
+
+    /// Whether what somebody signed is believed when it came at `at`.
+    pub(crate) fn doubt_of(&self, entry: &Entry, at: i64) -> Option<&'static str> {
+        let person = self.people.get(&entry.person);
+        match person.and_then(|p| Some((p, p.find(&entry.machine)?))) {
+            Some((person, found)) => person.doubt(found, at),
+            None => Some(DOUBT_UNKNOWN),
+        }
     }
 }
 
@@ -285,5 +576,8 @@ fn blank(stored: &Stored, id: &str, person: &str) -> Message {
         change: None,
         doubt: None,
         edits: Vec::new(),
+        also: false,
+        previews: Vec::new(),
+        more: More::default(),
     }
 }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use iii_chat_protocol::api::HELLO_EVERY_SECS;
+use iii_chat_protocol::api::{HELLO_EVERY_SECS, PEOPLE, UNKNOWN};
 use iii_chat_protocol::{ChatError, Res, hash};
 use iii_sdk::{CallAction, CallRequest, IIIClient};
 use serde::Serialize;
@@ -17,8 +17,9 @@ use crate::config::ChatClientConfig;
 use crate::core::Core;
 use crate::events::{ChatEvent, ON_EVENT};
 use crate::link::{HERE, Link, NOT_A_MEMBER, Server, ask, plain};
+use crate::personal::SAVED;
 use crate::session::{Note, Session, Stage, passing};
-use crate::store::{Store, broken};
+use crate::store::{NEWER_DATA, Store, broken};
 use crate::{now_ms, vault, view};
 
 /// The SDK dials again by itself after 2 s; a look twice a second sees every lost connection.
@@ -89,6 +90,34 @@ pub struct Status {
     /// In `new_machine`, once the open channels can be read here: how many private conversations of this person open
     /// when the machine is let in. Null when nothing can be read yet.
     pub locked: Option<u32>,
+    /// What can be done where the server reads, which an older one refuses. In private conversations all of it can.
+    pub can: Can,
+}
+
+/// In the open channels, whose server keeps only what it knows, or says that it keeps the rest.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(default)]
+pub struct Can {
+    pub pins: bool,
+    pub bookmarks: bool,
+    /// The team's own emoji, which are in the channel everyone is in.
+    pub emoji: bool,
+    /// Who is active, and what people say of themselves.
+    pub people: bool,
+}
+
+impl Can {
+    fn of(session: &Session) -> Self {
+        let new = session.server_does(UNKNOWN);
+        Self {
+            pins: new,
+            bookmarks: new,
+            emoji: new,
+            people: session.server_does(PEOPLE),
+        }
+    }
 }
 
 /// What this person's account leads to, for a machine that is on no team yet.
@@ -235,6 +264,9 @@ impl Chat {
                 .as_ref()
                 .is_some_and(|o| o.session.code_not_kept().is_ok_and(|(open, _)| open)),
             locked: open.as_ref().and_then(|o| o.session.locked()),
+            can: open
+                .as_ref()
+                .map_or_else(Can::default, |o| Can::of(&o.session)),
         }
     }
 
@@ -355,7 +387,10 @@ impl Chat {
     async fn open_session(self: &Arc<Self>, server: &Server, renew: bool) -> Res<()> {
         let keys = vault::keys(&self.iii, &Self::place(server), renew).await?;
         let folder = self.folder(server);
-        let store = Store::open(&folder).map_err(broken)?;
+        let store = Store::open(&folder).map_err(|error| match error.to_string() {
+            reason if reason == NEWER_DATA => ChatError::new("NEWER_DATA", reason),
+            _ => broken(error),
+        })?;
         let (send, notes) = unbounded_channel();
         let core = Core::new(store, server.me.clone(), keys);
         let session = Arc::new(Session::new(core, machine_name(), send));
@@ -535,6 +570,7 @@ impl Chat {
                 .write()
                 .unwrap_or_else(|p| p.into_inner())
                 .max_file_bytes = welcome.max_file_bytes;
+            session.set_features(&welcome.features)?;
             session.set_remote(Some(link.clone()));
             let since = Instant::now();
             let over = self
@@ -582,6 +618,9 @@ impl Chat {
         let mut watch = tokio::time::interval(WATCH_EVERY);
         watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let (mut hello, mut sync) = (Instant::now(), Instant::now());
+        let mut again = true;
+        // When what the person keeps may go out: after an error, not at once again.
+        let mut own = Instant::now();
         loop {
             tokio::select! {
                 () = self.wake.notified() => {
@@ -612,6 +651,19 @@ impl Chat {
                     if sync.elapsed() >= SYNC_EVERY {
                         self.settle(session, session.stage() != Stage::Ready).await?;
                         sync = Instant::now();
+                    }
+                    // Beside the rest, a page at a time. What fails is tried with the next connection.
+                    if again {
+                        again = session.read_again().await.unwrap_or_else(|error| {
+                            tracing::warn!(%error, "a conversation is read again later");
+                            false
+                        });
+                    }
+                    if own <= Instant::now()
+                        && let Err(error) = session.personal().send(now_ms()).await
+                    {
+                        tracing::warn!(%error, "what the person keeps goes out later");
+                        own = Instant::now() + SYNC_EVERY;
                     }
                 }
             }
@@ -672,6 +724,7 @@ async fn tell(
         let mut arrived = Vec::new();
         let mut machines = Vec::new();
         let mut typing = Vec::new();
+        let mut personal = BTreeSet::new();
         for note in all {
             match note {
                 Note::Status => status = true,
@@ -685,6 +738,7 @@ async fn tell(
                     thread,
                     person,
                 } => typing.push((conversation, thread, person)),
+                Note::Personal { keys } => personal.extend(keys),
                 Note::Arrived { ids } => arrived.extend(ids),
                 Note::Machine { name, waiting } => {
                     lists = true;
@@ -702,6 +756,13 @@ async fn tell(
             let since = session.since().max(now_ms() - NEWS_MS);
             let core = session.core();
             let mut events = machines;
+            // A message shows that it is saved.
+            for id in personal.iter().filter_map(|key| key.strip_prefix(SAVED)) {
+                if let Ok(Some(message)) = core.store.message(id) {
+                    let of = messages.entry(message.conversation).or_default();
+                    of.insert(message.id);
+                }
+            }
             for (conversation, ids) in messages {
                 if ids.len() > MANY {
                     events.push(ChatEvent::Reload { conversation });
@@ -718,6 +779,11 @@ async fn tell(
             }
             if lists {
                 events.push(ChatEvent::Lists);
+            }
+            if !personal.is_empty() {
+                let many = personal.len() > MANY;
+                let keys = personal.into_iter().filter(|_| !many).collect();
+                events.push(ChatEvent::Personal { keys });
             }
             for (conversation, thread, person) in typing {
                 events.push(ChatEvent::Typing {

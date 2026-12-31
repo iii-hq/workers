@@ -6,14 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use iii_chat_protocol::Res;
 use iii_chat_protocol::codes;
 use iii_chat_protocol::conversation::{Conversation, Kind, Op};
-use iii_chat_protocol::entry::{Content, FileRef};
+use iii_chat_protocol::entry::{App, Bookmark, Content, FileRef, Forward, Preview};
 use iii_chat_protocol::keys::MachineKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::core::Core;
 use crate::events::ChatEvent;
-use crate::session::file_name;
+use crate::personal::{DRAFT, LEVEL, Level, SAVED, SECTION, STAR, Saved, Section};
+use crate::session::{file_name, newer_here};
 use crate::store::{Item, Message, Outgoing, Talk};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -38,6 +40,24 @@ pub struct PersonView {
     pub key_changed: bool,
     /// The safety numbers were compared.
     pub verified: bool,
+    /// They are at one of their machines now.
+    pub active_now: bool,
+    /// What they say of themselves now.
+    pub status: Option<PersonStatus>,
+    /// What they do on the team.
+    pub title: Option<String>,
+    /// Where they are, such as `Europe/Lisbon`.
+    pub zone: Option<String>,
+    /// They take no notices now.
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PersonStatus {
+    pub emoji: String,
+    pub text: String,
+    /// When it goes away by itself, in milliseconds.
+    pub until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -61,6 +81,43 @@ impl From<&FileRef> for FileView {
             height: file.height,
         }
     }
+}
+
+/// What a page behind a link says of itself.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PreviewView {
+    pub url: String,
+    pub title: String,
+    pub text: String,
+    pub site: String,
+    /// Read it like a file of the message.
+    pub image: Option<FileView>,
+}
+
+impl From<&Preview> for PreviewView {
+    fn from(preview: &Preview) -> Self {
+        Self {
+            url: preview.url.clone(),
+            title: preview.title.clone(),
+            text: preview.text.clone(),
+            site: preview.site.clone(),
+            image: preview.image.as_ref().map(FileView::from),
+        }
+    }
+}
+
+/// Where a message that was passed on comes from.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ForwardView {
+    /// Empty when it is private and this person is not in it.
+    pub conversation: String,
+    pub message: String,
+    /// The conversation, as it is named here. Null when this person can not read it.
+    pub title: Option<String>,
+    pub person: PersonRef,
+    pub at: i64,
+    /// The message itself is on this machine.
+    pub can_open: bool,
 }
 
 /// A thread this person is in.
@@ -126,6 +183,21 @@ pub struct MessageView {
     pub outbox_id: Option<String>,
     /// Why it may not be from this person: `removed_machine` or `changed_key`.
     pub doubt: Option<String>,
+    /// An answer in a thread that is shown in the conversation, too.
+    pub also: bool,
+    /// What the person does, not what they say: show it after their name.
+    pub me: bool,
+    pub previews: Vec<PreviewView>,
+    /// Its text is of another message.
+    pub forward: Option<ForwardView>,
+    /// The program that posted it for the person.
+    pub app: Option<App>,
+    /// Who pinned it, while it is.
+    pub pinned: Option<PersonRef>,
+    /// This person keeps it for later. Nobody else sees that.
+    pub saved: bool,
+    /// When this person is reminded of it.
+    pub reminder: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -163,6 +235,26 @@ pub struct ConversationView {
     pub locked: u64,
     /// Nothing can be sent until this is solved.
     pub blocked: Option<String>,
+    /// This person has it on top of their list.
+    pub starred: bool,
+    /// The section of this person's list it is in, by its id.
+    pub section: Option<String>,
+    /// Of what this person is told. Null: as their preferences say.
+    pub level: Option<Level>,
+    /// The links everybody finds over the messages.
+    pub bookmarks: Vec<Bookmark>,
+    /// How many messages are pinned.
+    pub pins: u64,
+    /// This person began something here, or in a thread of it, and did not send it.
+    pub draft: bool,
+}
+
+/// A part of this person's list, with a name they gave it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SectionView {
+    pub id: String,
+    pub name: String,
+    pub order: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -209,6 +301,11 @@ pub fn people(core: &Core) -> Vec<PersonView> {
                 in_chat: known.is_some(),
                 key_changed: known.is_some_and(|p| p.changed),
                 verified: known.is_some_and(|p| p.verified),
+                active_now: false,
+                status: None,
+                title: None,
+                zone: None,
+                paused: false,
             }
         })
         .collect();
@@ -284,18 +381,20 @@ fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageVi
         .into_iter()
         .map(|(emoji, people)| (emoji, people.into_iter().collect()))
         .collect();
-    let (mut text, mut mentions) = (m.text, m.mentions);
+    let (mut text, mut mentions, mut previews) = (m.text, m.mentions, m.previews);
     let mut edited = m.edited.is_some();
+    let mut pinned = core.store.pinned(&m.id)?;
     let mut open: Option<&Outgoing> = None;
     for out in outbox.iter().filter(|out| out.shows() == m.id) {
         // A reaction on its way is seen at once, and says nothing of the message it is on, which is often another's.
-        let reacts = matches!(
+        // So is a pin.
+        let beside = matches!(
             &out.item,
             Item::Content {
-                content: Content::React { .. }
+                content: Content::React { .. } | Content::Pin { .. }
             }
         );
-        if !reacts || out.error.is_some() {
+        if !beside || out.error.is_some() {
             open = Some(out);
         }
         // What failed is shown as it was, with the reason.
@@ -309,11 +408,19 @@ fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageVi
                     Content::Edit {
                         text: new,
                         mentions: named,
+                        previews: shown,
                         ..
                     },
             } => {
-                (text, mentions, edited) = (new.clone(), named.clone(), true);
+                edited |= text != *new || shown.is_none();
+                (text, mentions) = (new.clone(), named.clone());
+                if let Some(shown) = shown {
+                    previews = shown.clone();
+                }
             }
+            Item::Content {
+                content: Content::Pin { on, .. },
+            } => pinned = on.then(|| me.to_owned()),
             Item::Content {
                 content: Content::React { emoji, on, .. },
             } => {
@@ -370,9 +477,45 @@ fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageVi
         error: open.and_then(|out| out.error.clone()),
         outbox_id: open.map(|out| out.id.clone()),
         doubt: m.doubt,
+        also: m.also,
+        me: m.more.me,
+        previews: previews.iter().map(PreviewView::from).collect(),
+        forward: m.more.forward.map(|f| forward(core, &f)).transpose()?,
+        app: m.more.app,
+        pinned: pinned
+            .filter(|_| !m.deleted)
+            .map(|name| person_ref(core, &name)),
+        saved: is_saved(core, &m.id)?,
+        reminder: None,
         id: m.id,
         conversation: m.conversation,
     }))
+}
+
+fn is_saved(core: &Core, message: &str) -> Res<bool> {
+    let saved: Option<Saved> = core.store.personal_as(&format!("{SAVED}{message}"))?;
+    Ok(saved.is_some_and(|saved| !saved.done))
+}
+
+fn forward(core: &Core, from: &Forward) -> Res<ForwardView> {
+    // Who can read the original goes by it, and not by what the one who passed it on says of it.
+    let here = core.store.message(&from.message)?.filter(|m| !m.deleted);
+    let conversation = here
+        .as_ref()
+        .map_or(&from.conversation, |m| &m.conversation);
+    let talk = core.store.talk(conversation)?.filter(|t| !t.gone);
+    let title = talk.and_then(|t| t.conversation).map(|c| match c.kind {
+        Kind::Direct => title(core, &c),
+        _ => format!("#{}", c.name),
+    });
+    Ok(ForwardView {
+        conversation: conversation.clone(),
+        message: from.message.clone(),
+        person: person_ref(core, here.as_ref().map_or(&from.person, |m| &m.person)),
+        at: here.as_ref().map_or(from.at, |m| m.at),
+        can_open: here.is_some() && title.is_some(),
+        title,
+    })
 }
 
 fn state(out: &Outgoing) -> String {
@@ -409,6 +552,17 @@ fn pending(core: &Core, out: &Outgoing) -> Option<MessageView> {
         error: out.error.clone(),
         outbox_id: Some(out.id.clone()),
         doubt: None,
+        also: text.also,
+        me: text.me,
+        previews: text.previews.iter().map(PreviewView::from).collect(),
+        forward: text
+            .forward
+            .as_ref()
+            .and_then(|from| forward(core, from).ok()),
+        app: text.app.clone(),
+        pinned: None,
+        saved: false,
+        reminder: None,
     })
 }
 
@@ -516,7 +670,74 @@ fn kind(conversation: &Conversation) -> &'static str {
     }
 }
 
+/// What of this person's own is shown in the list of conversations, read at once for all of them.
+struct Own {
+    sections: BTreeMap<String, Section>,
+    levels: BTreeMap<String, Level>,
+    stars: BTreeMap<String, bool>,
+    drafts: BTreeMap<String, Value>,
+    outbox: Vec<Outgoing>,
+}
+
+impl Own {
+    fn read(core: &Core) -> Res<Self> {
+        let store = &core.store;
+        Ok(Self {
+            sections: store.personals_as(SECTION)?,
+            levels: store.personals_as(LEVEL)?,
+            stars: store.personals_as(STAR)?,
+            drafts: store.personals_as(DRAFT)?,
+            outbox: store.outbox()?,
+        })
+    }
+
+    fn section(&self, conversation: &str) -> Option<String> {
+        let has = |section: &Section| section.conversations.iter().any(|c| c == conversation);
+        let found = self.sections.iter().filter(|(_, section)| has(section));
+        // Two machines can put it in two at once.
+        let first = found.min_by_key(|(id, section)| (section.order, (*id).clone()));
+        first.map(|(id, _)| id.clone())
+    }
+
+    fn drafts(&self, conversation: &str) -> bool {
+        let of = |key: &String| key.split(':').next() == Some(conversation);
+        self.drafts.keys().any(of)
+    }
+
+    /// What waits to be sent to a conversation and did not fail.
+    fn waiting(&self, conversation: &str) -> impl Iterator<Item = &Content> {
+        let of = move |out: &&Outgoing| out.conversation == conversation && out.error.is_none();
+        self.outbox
+            .iter()
+            .filter(of)
+            .filter_map(|out| match &out.item {
+                Item::Content { content } => Some(content),
+                Item::Delete { .. } => None,
+            })
+    }
+}
+
+/// The links over a conversation and how many messages are pinned in it, with what waits already done.
+fn beside(core: &Core, own: &Own, conversation: &str) -> Res<(Vec<Bookmark>, u64)> {
+    let mut bookmarks = core.store.bookmarks(conversation)?;
+    let pins = core.store.pins_of(conversation)?;
+    let mut pins: BTreeSet<String> = pins.into_iter().map(|pin| pin.target).collect();
+    for content in own.waiting(conversation) {
+        match content {
+            Content::Bookmarks { items } => bookmarks.clone_from(items),
+            Content::Pin { target, on: true } => drop(pins.insert(target.clone())),
+            Content::Pin { target, on: false } => drop(pins.remove(target)),
+            _ => {}
+        }
+    }
+    Ok((bookmarks, pins.len() as u64))
+}
+
 pub fn conversation(core: &Core, talk: &Talk) -> Res<Option<ConversationView>> {
+    conversation_with(core, talk, &Own::read(core)?)
+}
+
+fn conversation_with(core: &Core, talk: &Talk, own: &Own) -> Res<Option<ConversationView>> {
     let Some(c) = talk.conversation.as_ref().filter(|_| !talk.gone) else {
         return Ok(None);
     };
@@ -527,6 +748,7 @@ pub fn conversation(core: &Core, talk: &Talk) -> Res<Option<ConversationView>> {
         Default::default()
     };
     let last = core.store.last(&c.id)?;
+    let (bookmarks, pins) = beside(core, own, &c.id)?;
     Ok(Some(ConversationView {
         id: c.id.clone(),
         kind: kind(c).into(),
@@ -555,8 +777,16 @@ pub fn conversation(core: &Core, talk: &Talk) -> Res<Option<ConversationView>> {
         }),
         seen: talk.seen,
         locked: core.store.locked(&c.id)?,
+        starred: own.stars.get(&c.id).is_some_and(|starred| *starred),
+        section: own.section(&c.id),
+        level: own.levels.get(&c.id).copied(),
+        bookmarks,
+        pins,
+        draft: own.drafts(&c.id),
         blocked: if core.locked.is_some() {
             Some("Let this machine in to write here.".into())
+        } else if c.newer && member {
+            Some(newer_here().message)
         } else {
             // Before the server was heard who is on the team is not known, and what is written waits.
             (c.kind.sealed() && member && core.version.is_some())
@@ -569,17 +799,31 @@ pub fn conversation(core: &Core, talk: &Talk) -> Res<Option<ConversationView>> {
 
 /// Every conversation this person can read: theirs and the open channels they are not in.
 pub fn conversations(core: &Core) -> Res<Vec<ConversationView>> {
-    let mut all = core
-        .store
-        .talks()?
-        .iter()
-        .filter_map(|talk| conversation(core, talk).transpose())
-        .collect::<Res<Vec<_>>>()?;
+    let own = Own::read(core)?;
+    let mut all = Vec::new();
+    for talk in core.store.talks()? {
+        if !core.is_hidden(&talk.id)? {
+            all.extend(conversation_with(core, &talk, &own)?);
+        }
+    }
     all.sort_by(|a, b| {
         let key = |c: &ConversationView| (!c.main, c.kind == "direct", c.title.to_lowercase());
         key(a).cmp(&key(b))
     });
     Ok(all)
+}
+
+/// The sections this person made, in their order, the empty ones too.
+pub fn sections(core: &Core) -> Res<Vec<SectionView>> {
+    let sections: BTreeMap<String, Section> = core.store.personals_as(SECTION)?;
+    let view = |(id, section): (String, Section)| SectionView {
+        id,
+        name: section.name,
+        order: section.order,
+    };
+    let mut sections: Vec<SectionView> = sections.into_iter().map(view).collect();
+    sections.sort_by_key(|section| section.order);
+    Ok(sections)
 }
 
 pub fn machines(core: &Core) -> Res<(Vec<MachineView>, Vec<AskView>)> {
