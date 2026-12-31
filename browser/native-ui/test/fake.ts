@@ -23,6 +23,7 @@ export interface FakeTab {
   asks?: number
   conversation?: Payload
   last_used_ms?: number
+  wrong?: number
 }
 
 export interface Held {
@@ -40,6 +41,17 @@ export class FakeBrowser {
   visits: Payload[] = []
   /** What agents did, by tab, the newest first. */
   steps: Record<string, Payload[]> = {}
+  /** What went wrong, by tab, the latest first; and what is behind a row, by its id. */
+  wrong: Record<string, Payload[]> = {}
+  details: Record<number, Payload> = {}
+  /** What is wherever a page is held. */
+  part: Payload | null = null
+  /** Where the link there goes; empty: it is none. */
+  link = ''
+  /** What the page itself says of it; empty: it is gone. */
+  whole = { text: '', code: '' }
+  /** The host it answers to, once it runs. */
+  host?: TestHost
   zoom = 100
   /** Answers by function id that win over the fake's own. */
   overrides: Record<string, (payload: Payload) => unknown> = {}
@@ -86,6 +98,10 @@ export class FakeBrowser {
       'sessions::take',
       'sessions::give_back',
       'steps::read',
+      'wrong::read',
+      'wrong::detail',
+      'pick::resolve',
+      'evaluate',
       'chromium::status',
       'chromium::install',
     ]
@@ -183,6 +199,20 @@ export class FakeBrowser {
         return { ok: true, holder: null }
       case 'browser::steps::read':
         return { steps: this.steps[p.session_id] ?? [] }
+      case 'browser::wrong::read':
+        return { entries: this.wrong[p.session_id] ?? [] }
+      case 'browser::wrong::detail':
+        return this.details[p.id] ?? { kept: false }
+      case 'browser::pick::resolve': {
+        // The answer is the event's: nothing is there unless a test puts it.
+        const element = this.part
+        if (!element) throw new HostError('invocation_failed', 'DOM.getNodeForLocation: No node found')
+        void this.host?.emitObserved('browser::on-picked', { session_id: p.session_id, element, timestamp: 1 })
+        return { ok: true }
+      }
+      case 'browser::evaluate':
+        if (p.expression.includes("closest('a[href]')")) return { ok: true, value: this.link }
+        return { ok: true, value: this.whole[p.expression.includes('innerText') ? 'text' : 'code'] }
       case 'browser::chromium::status':
         return {
           found: this.chromium.found,
@@ -259,6 +289,7 @@ export async function start(
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.log ? { log: options.log } : {}),
   })
+  fake.host = host
   if (options.mount !== false) await host.mount('root')
   return { host, fake }
 }
@@ -334,8 +365,11 @@ export function ids(host: TestHost): string[] {
   return all
 }
 
+let pending: (string | null)[] = []
+
 /** Answers the action menus in order, each with the words of the choice; null: none. */
 export function choose(...labels: (string | null)[]) {
+  pending = labels
   return {
     actionMenu: (args: unknown) => {
       const label = labels.shift()
@@ -372,3 +406,39 @@ export const TABS: FakeTab[] = [
   { session_id: 't2', url: 'https://iii.dev/', title: 'iii — More application.', active: false },
   { session_id: 't3', url: 'https://github.com/login', title: 'Sign in to GitHub', incognito: true },
 ]
+
+/** What a page's menu has, by its words there: what to press in the sheet that an iii app of today has for it. */
+const IN_SHEET: Record<string, readonly string[]> = {
+  Forward: ['more-forward'],
+  Reload: ['more-reload'],
+  'Find in page': ['more-find'],
+  Picture: ['more-picture'],
+  'What went wrong': ['more-wrong'],
+  Console: ['more-wrong', 'all-console'],
+  Network: ['more-wrong', 'all-network'],
+  'Where this tab was': ['more-visits'],
+  'Zoom in': ['zoom-in'],
+  'Zoom out': ['zoom-out'],
+  'Actual size': ['zoom-reset'],
+  'Copy the address': ['more-copy'],
+  'Share the address': ['more-share'],
+  'Type into the page': ['more-type'],
+  'Open in browser': ['more-outside'],
+  'Forget this site…': ['more-forget'],
+  'Close tab': ['more-close'],
+}
+
+export const isOpen = (host: TestHost, sheet: string): boolean => host.findAll(sheet)[0]?.props?.open === true
+
+/** Opens the page's menu and takes `label`: in its sheet, or as the `ui` of the test does ({@link choose}). */
+export async function menu(host: TestHost, label: string | null): Promise<void> {
+  await host.press('tab-menu')
+  if (!isOpen(host, 'more')) return
+  if (pending[0] === label) pending.shift()
+  if (label === null) return host.emit('more', 'dismiss')
+  for (const tag of IN_SHEET[label]) {
+    if (tag.startsWith('all-')) await host.select('wrong-which', 1)
+    await host.press(tag)
+  }
+  if (isOpen(host, 'more')) await host.emit('more', 'dismiss')
+}
