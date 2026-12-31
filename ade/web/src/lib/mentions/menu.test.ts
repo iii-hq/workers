@@ -139,6 +139,26 @@ describe('buildGlobalMenu', () => {
     expect(entries.some((e) => e.row.kind === 'entity')).toBe(false)
   })
 
+  it('offers only the sources and items whose name fits', () => {
+    const entries = buildGlobalMenu({
+      ...base,
+      query: 'item 3 ',
+      catalog: [],
+      results: results({ kanban: items(4), session: items(2, 's') }),
+      fits: (name) => name === 'item 3',
+    })
+    // The fourth one shows too: names are compared before the group is cut.
+    expect(entries.map((e) => e.key)).toEqual(['entity:kanban:t3'])
+    expect(
+      buildGlobalMenu({
+        ...base,
+        query: 'kanban ',
+        catalog: [],
+        fits: () => false,
+      }),
+    ).toEqual([])
+  })
+
   it('keeps the catalog pager', () => {
     const entries = buildGlobalMenu({
       ...base,

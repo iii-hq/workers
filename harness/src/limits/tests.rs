@@ -499,7 +499,10 @@ async fn a_turn_nobody_sent_keeps_the_limits() {
                 budget_ledger: None,
                 written_at: None,
                 voice: None,
+                spoken: false,
                 keyed: false,
+                hold_on_restart: false,
+                after_turn: false,
             },
         )
         .await

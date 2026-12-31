@@ -28,6 +28,7 @@ pub struct Deps {
     pub hooks: HookRegistry,
     pub locks: SessionLocks,
     pub cancels: TurnCancels,
+    pub expected_held: crate::functions::stop_and_hold::ExpectedHeld,
     pub topology: Arc<tokio::sync::Mutex<()>>,
     /// Taken before `topology` by a takeover of a held observer id
     /// ([`crate::bindings::gc`]), so only one at a time queues for that lock.
@@ -44,6 +45,12 @@ pub struct Deps {
     /// Bindings, by id, whose delivery runs in this process from its claim to
     /// its retirement; the binding pass leaves those records to the delivery.
     pub deliveries: crate::inflight::InflightSteps,
+    /// Sessions a message is being written into without the session's lock.
+    pub arriving: crate::inflight::InflightSteps,
+    /// Sessions that start afresh ([`crate::fresh`]). Set before `arriving`
+    /// is looked at, as `arriving` is before this: one of the two sees the
+    /// other, so no message lands above the line of the session it is for.
+    pub clearing: crate::inflight::InflightSteps,
     /// Harness-owned JSON saved-folder catalogue (`harness::folders`),
     /// serialized across concurrent console requests while allowing its
     /// configured file path to hot-reload.
@@ -77,12 +84,16 @@ pub struct Deps {
     pub ext_turns: crate::functions::ext_turn::ExtTurns,
     /// What waits on a person, across sessions; see [`crate::needs_you`].
     pub needs_you: crate::needs_you::NeedsYou,
+    /// Which chats stand at a usage limit; see [`crate::limit_wait`].
+    pub limit_waits: crate::limit_wait::LimitWaits,
     /// The jobs `shell::exec_bg` left running, by conversation; see
     /// [`crate::background`].
     pub background: crate::background::Background,
     /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
     /// the accounts made for them, and the event's coalescing.
     pub accounts_facade: crate::accounts_facade::Hub,
+    /// What this process knows about the chats' goals; see [`crate::goal`].
+    pub goals: crate::goal::Goals,
     /// Which sessions are side chats that consult another harness's
     /// conversation, as read so far; see [`crate::side_chat::consult`].
     pub consults: crate::side_chat::consult::Consults,
@@ -118,8 +129,11 @@ impl Deps {
             hooks,
             locks: SessionLocks::new(),
             cancels,
+            expected_held: Default::default(),
             inflight: crate::inflight::InflightSteps::new(),
             deliveries: crate::inflight::InflightSteps::new(),
+            arriving: crate::inflight::InflightSteps::new(),
+            clearing: crate::inflight::InflightSteps::new(),
             folders: FolderStore::default(),
             projects: ProjectsStore::default(),
             context_items: crate::context_items::ContextIndex::default(),
@@ -132,8 +146,10 @@ impl Deps {
             routes: crate::functions::harnesses::Routes::default(),
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
+            limit_waits: crate::limit_wait::LimitWaits::default(),
             background: crate::background::Background::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
+            goals: crate::goal::Goals::default(),
             consults: crate::side_chat::consult::Consults::default(),
             settled: crate::side_chat::consult::talk::Settled::default(),
         }

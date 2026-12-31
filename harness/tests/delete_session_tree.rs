@@ -187,6 +187,7 @@ impl Store {
                 Ok(json!({"deleted":existed}))
             }
             "session::set-status" => Ok(json!({"ok":true})),
+            "session::get-message" => Ok(json!({"entry": null})),
             "approval::on-session-deleted" => {
                 #[derive(serde::Deserialize)]
                 struct SessionDeleted {

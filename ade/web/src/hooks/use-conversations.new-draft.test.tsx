@@ -110,6 +110,32 @@ describe('the new chat across a browser restart', () => {
     expect(api.getDraftText(newChat().id)).toBe('same words')
   })
 
+  // Prevents: "New chat" opening on an old notice with nothing it could be about, or a
+  // notice gone while the words it is about are still in the box.
+  it('keeps a notice only while something is still in the box', async () => {
+    await boot()
+    const { id } = newChat()
+    const notice = {
+      id: 'n',
+      role: 'system',
+      content: 'Attach again.',
+    } as never
+    await act(async () => api.setDraftText(id, 'half a thought'))
+    await act(async () => api.appendMessage(id, notice))
+    await act(async () => void api.createNew())
+    expect(newChat().id).toBe(id)
+    expect(newChat().messages).toHaveLength(1)
+    await act(async () => api.setDraftText(id, ''))
+    await act(async () => void api.createNew())
+    expect(newChat().id).toBe(id)
+    expect(newChat().messages).toEqual([])
+    // Nothing else knows of these files.
+    const files = { ...(notice as object), namesFiles: true } as never
+    await act(async () => api.appendMessage(id, files))
+    await act(async () => void api.createNew())
+    expect(newChat().messages).toEqual([files])
+  })
+
   it('stays open while a chat picked before it is still being read', async () => {
     await boot()
     await act(async () => api.select('still-reading'))

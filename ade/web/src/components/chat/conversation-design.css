@@ -136,6 +136,47 @@
   color: var(--color-ink);
 }
 
+/* A message that waits for the agent: the bubble it will be, dashed and
+   without its fill. */
+.chat-queued .chat-user-bubble,
+[data-theme="dark"] .chat-queued .chat-user-bubble {
+  border-color: color-mix(in oklab, var(--muted-foreground) 40%, transparent);
+  background: transparent;
+  color: var(--color-ink-faint);
+}
+
+.chat-queued[aria-current] .chat-user-bubble,
+[data-theme="dark"] .chat-queued[aria-current] .chat-user-bubble {
+  border-color: color-mix(in oklab, var(--primary) 60%, transparent);
+  color: var(--color-ink);
+}
+
+/* Prose names its own ink. */
+.chat-queued .chat-user-bubble :is(p, ul, ol) {
+  color: inherit;
+}
+
+.chat-queued[data-dragging] {
+  opacity: 0.5;
+}
+
+/* Where a dragged one would land: a 2px line in the gap on that side. */
+.chat-queued[data-drop]::before {
+  content: "";
+  position: absolute;
+  inset-inline: 20% 0;
+  height: 2px;
+  background: var(--primary);
+}
+
+.chat-queued[data-drop="before"]::before {
+  top: -7px;
+}
+
+.chat-queued[data-drop="after"]::before {
+  bottom: -7px;
+}
+
 /* Phone chat header: it continues the app bar above it on the same canvas,
    closed by one hairline, rather than sitting in a boxed slab. */
 .conversation-surface[data-phone-chrome] > header {
@@ -800,61 +841,6 @@
   background: color-mix(in oklab, var(--foreground) 4%, var(--background));
   /* Its pickers fold against the tray's own width (`.composer-fold`). */
   container-type: inline-size;
-}
-
-/* The queued messages: one more layer on top of the stack, inset further
-   than the folder tray and tucked under it the same way (under the card
-   when there is no tray, as on a phone). */
-.composer-queue-layer {
-  position: relative;
-  z-index: 0;
-  display: flex;
-  flex-direction: column;
-  /* As wide as the folder tray under it, on the tray's own fill, outlined
-     on top and sides: the queue and the tray read as one surface, and the
-     outline runs on down the tray's sides (below) to the card. */
-  margin: 0 0.875rem;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-bottom: 0;
-  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-  background: color-mix(in oklab, var(--foreground) 4%, var(--background));
-}
-
-/* With the queue above it the tray is the surface's lower half: square on
-   top, the same side lines, no gap between them. */
-.composer-queue-layer + .composer-shell .composer-tray {
-  border-radius: 0;
-  box-shadow:
-    inset 1px 0 0 var(--border),
-    inset -1px 0 0 var(--border);
-}
-
-/* No tray (a narrow pane): the queue tucks under the card itself. */
-.composer-queue-layer:has(+ .composer-shell:not(:has(> .composer-tray))) {
-  margin-bottom: -1.25rem;
-  padding-bottom: 1.25rem;
-}
-
-/* Where a dragged row would land: a 2px line on that edge of the row. */
-.composer-queue-row[data-dragging] {
-  opacity: 0.5;
-}
-
-.composer-queue-row[data-drop]::before {
-  content: "";
-  position: absolute;
-  inset-inline: 0;
-  height: 2px;
-  background: var(--primary);
-}
-
-.composer-queue-row[data-drop="before"]::before {
-  top: -1px;
-}
-
-.composer-queue-row[data-drop="after"]::before {
-  bottom: -1px;
 }
 
 /* The pickers' row is one 32px control tall whatever a worker injects: a

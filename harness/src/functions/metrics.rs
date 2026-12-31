@@ -946,8 +946,8 @@ type ForeignEnd = Option<String>;
 
 /// Whether a session with no iii turn record is settled, and by what: its
 /// turn in another harness ended, is not held for a retry and left no message
-/// queued (a drain that failed is tried again, and starts a turn). With no
-/// such record either (the sub-agent an agent of another harness started
+/// queued but held ones (a drain that failed is tried again, and starts a
+/// turn). With no such record either (the sub-agent an agent of another harness started
 /// itself), whether the worker that owns its status wrote that it ended
 /// (`agent_ended`).
 ///
@@ -965,7 +965,7 @@ async fn foreign_settled(deps: &Deps, session_id: &str, agent_ended: bool) -> Op
             let timeout = deps.cfg().await.session_timeout_ms;
             let queued = crate::state::list_queued(&deps.iii, session_id, timeout).await;
             queued
-                .is_ok_and(|queued| queued.is_empty())
+                .is_ok_and(|queued| queued.iter().all(|row| row.held))
                 .then_some(Some(record.turn_id))
         }
         Ok(None) => agent_ended.then_some(None),

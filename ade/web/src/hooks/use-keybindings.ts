@@ -87,6 +87,7 @@ function focusLost(target: EventTarget | null): boolean {
 
 export type DispatchEvent = KeyEventLike &
   Pick<KeyboardEvent, 'isComposing' | 'repeat' | 'target'> & {
+    keyCode?: number
     defaultPrevented?: boolean
     preventDefault: () => void
   }
@@ -155,8 +156,10 @@ export function createKeyDispatcher(
 
   const onKeyDown = (event: DispatchEvent): void => {
     // A shortcut must not fire off the keystroke that finishes a character
-    // being composed by an IME, nor one a component already answered.
-    if (event.isComposing || event.repeat || event.defaultPrevented) return
+    // being composed by an IME, nor one a component already answered. Safari
+    // sends that keystroke after the composition, marked only by its code.
+    if (event.isComposing || event.keyCode === 229) return
+    if (event.repeat || event.defaultPrevented) return
     const typing = isTyping(event.target)
     const inDialog = insideDialog(event.target)
 

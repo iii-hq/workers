@@ -150,6 +150,27 @@
         ],
         "description": "The canonical transcript message union. Untagged: the single-variant role tags disambiguate deserialization (assistant/function_result/custom are tried before user so their required fields gate the match)."
       },
+      "Alone": {
+        "properties": {
+          "command": {
+            "description": "Only the command (`/clear`, `/compact`): no turn follows from it.",
+            "type": "boolean"
+          },
+          "compact": {
+            "description": "The conversation is compacted ([`crate::compact_command`]).",
+            "type": "boolean"
+          },
+          "force": {
+            "description": "With `compact`: also when the conversation still fits.",
+            "type": "boolean"
+          },
+          "fresh_session": {
+            "description": "The agent starts a fresh session before it reads the message.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "AssistantMessage": {
         "properties": {
           "content": {
@@ -814,6 +835,46 @@
         ],
         "type": "string"
       },
+      "HeldFor": {
+        "description": "Why a message is held ([`QueuedMessage::held_for`]). It decides who releases it ([`Release`]).",
+        "oneOf": [
+          {
+            "description": "The harness started again.",
+            "enum": [
+              "restart"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person stopped the session.",
+            "enum": [
+              "stop"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The answer before it ended at a usage limit: it goes on by itself once the session has.",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person sent it into a running turn, and the agent did not say whether it took it. Only they can tell, so only their Resume sends it again.",
+            "enum": [
+              "unconfirmed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person has it open to edit ([`crate::functions::hold_queued`]). It goes on where it was once they are done. A Stop and a restart meanwhile replace this.",
+            "enum": [
+              "edit"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "InheritedV1": {
         "description": "Where a side chat's context came from (chat-ux W1.5).",
         "properties": {
@@ -836,6 +897,78 @@
           "entry_id",
           "session_id",
           "tokens"
+        ],
+        "type": "object"
+      },
+      "NotReady": {
+        "description": "Why a message would not get an answer now. More reasons may follow: treat one you don't know as not ready.",
+        "oneOf": [
+          {
+            "description": "The provider's usage limit.",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The provider gave no answer: it is down, busy or can't be reached.",
+            "enum": [
+              "provider_away"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It wants a new sign-in, or a key that works.",
+            "enum": [
+              "signed_out"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Picks": {
+        "description": "What the send of a message that waits for the turn to end picked for its own turn.",
+        "properties": {
+          "functions": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FunctionPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": true,
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_options": {
+            "additionalProperties": true,
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "thinking_level": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ThinkingLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "model"
         ],
         "type": "object"
       },
@@ -913,6 +1046,25 @@
       "QueuedMessage": {
         "description": "One message parked while a step was streaming, waiting for the loop's drain to append it to the transcript (harness.md § Concurrency & steering).",
         "properties": {
+          "after_turn": {
+            "description": "It waits for the running turn to end instead of joining it, and gets a turn of its own (`options.after_turn`). `harness::send_queued` takes the mark off.",
+            "type": "boolean"
+          },
+          "alone": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Alone"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "It starts a fresh session, so no turn reads past it ([`crate::stands_alone`]). Absent on an ordinary message."
+          },
+          "carry_on": {
+            "description": "`options.carry_on` of its send, in iii's own loop; another harness's is in `turn_opts`.",
+            "type": "boolean"
+          },
           "channel": {
             "anyOf": [
               {
@@ -924,9 +1076,35 @@
             ],
             "description": "How the message reached the session: `direct` is a person (or a client acting as one), `notification` an observer or system notice, `invoked-agent` a sub-agent's opening task. Absent on rows parked by a harness that predates the field. The console hides every row that is not `direct` from the person's queued-messages strip."
           },
+          "editors": {
+            "description": "Who has it open to edit ([`crate::functions::hold_queued`]), while it is held for that.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "entry_id": {
             "description": "Deterministic transcript entry id the drain appends under, so a redelivered drain is a no-op.",
             "type": "string"
+          },
+          "held": {
+            "description": "Held: it keeps its place, and no turn reads it until `harness::resume_queued` or the person's next message.",
+            "type": "boolean"
+          },
+          "held_for": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/HeldFor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it is held for, or was before it was released. Absent on a message that never was."
+          },
+          "hold_on_restart": {
+            "description": "Its send asked for it (`options.hold_on_restart`): the harness holds it when it starts again and at `harness::stop_and_hold`.",
+            "type": "boolean"
           },
           "id": {
             "type": "string"
@@ -935,6 +1113,17 @@
             "$ref": "#/definitions/AgentMessage"
           },
           "origin": true,
+          "picks": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Picks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its send picked for that turn, in iii's own loop: any other queued message runs on the session's turn options."
+          },
           "queued_at": {
             "format": "int64",
             "type": "integer"
@@ -965,7 +1154,7 @@
             "description": "The person said it aloud, in a side chat: what its send said of it."
           },
           "written_at": {
-            "description": "When a person's own message was queued, in ms; absent on any other row. Unlike `queued_at` it stays when the queue is reordered, and it tells a message that came with or after a stop from one that waited before it.",
+            "description": "When a person's own message was queued, in ms, or released after it was held; absent on any other row. Unlike `queued_at` it stays when the queue is reordered, and it tells a message that came with or after a stop from one that waited before it.",
             "format": "int64",
             "type": [
               "integer",
@@ -1309,7 +1498,7 @@
           },
           "observing": {
             "default": false,
-            "description": "The session is observing: it owns an active observer that notifies it (a one-shot observer without a target, fired or not, until its notification has seeded the next turn), or its finished turn drained a queued message and is about to be reseeded: a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::on-turn-completed` (`observing == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && observing` as still running.\n\nSerialized under `observing` and, as a deprecated alias of `observing` kept for workers built before the rename, under `expects_wake` with the same value.",
+            "description": "The session is observing: it owns an active observer that notifies it (a one-shot observer without a target, fired or not, until its notification has seeded the next turn), or its finished turn drained a queued message and is about to be reseeded: a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::on-turn-completed` (`observing == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && observing` as still running. Also true while the session waits for its usage limit (`waiting_for_limit`), or its provider (`waiting_for_provider`), and carries on by itself: a `failed` turn is not the outcome then.\n\nSerialized under `observing` and, as a deprecated alias of `observing` kept for workers built before the rename, under `expects_wake` with the same value.",
             "type": "boolean"
           },
           "open_asks": {
@@ -1368,6 +1557,17 @@
           "status": {
             "$ref": "#/definitions/TurnStatus"
           },
+          "steered": {
+            "default": null,
+            "description": "The messages sent into a running turn, oldest first, and whether its agent has read them. In iii's own loop a message waits in `queued` until then. Verbose only.",
+            "items": {
+              "$ref": "#/definitions/SteeredMessage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "step": {
             "format": "uint64",
             "minimum": 0.0,
@@ -1420,6 +1620,30 @@
               "integer",
               "null"
             ]
+          },
+          "waiting_for_limit": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WaitingForLimit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The failed turn hit its provider's usage limit, and the session carries on by itself: until when it waits. The turn is then not the run's outcome; without this field it is. Lean and verbose."
+          },
+          "waiting_for_provider": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WaitingForProvider"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The same for a provider that gave no answer, or wants a new sign-in, when the send asked to be carried on (`options.carry_on`). Lean and verbose."
           }
         },
         "required": [
@@ -1430,6 +1654,55 @@
           "turn_count"
         ],
         "type": "object"
+      },
+      "SteeredMessage": {
+        "description": "A message sent into a running turn, as `harness::status` tells it.",
+        "properties": {
+          "entry_id": {
+            "description": "Its transcript entry.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/definitions/SteeredState"
+          }
+        },
+        "required": [
+          "entry_id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "SteeredState": {
+        "oneOf": [
+          {
+            "description": "The turn's worker has it, and does not tell when the agent reads it.",
+            "enum": [
+              "joined"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent has not read it yet.",
+            "enum": [
+              "waiting"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent has read it.",
+            "enum": [
+              "read"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The turn ended before the agent confirmed reading it, or its worker could not hand it over: the agent may not have got it.",
+            "enum": [
+              "unconfirmed"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "StopReason": {
         "enum": [
@@ -1547,7 +1820,7 @@
                 "type": "null"
               }
             ],
-            "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone."
+            "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone; for a provider's own code, that it wants a new sign-in."
           },
           "retryable": {
             "description": "The failure is temporary, so a later send into the session may succeed: a provider outage, rate limit or cut stream that outlasted the turn's `max_transient_resumes` consecutive recovery generations, or a turn the harness could not schedule.",
@@ -1579,6 +1852,10 @@
               "null"
             ]
           },
+          "signed_out": {
+            "description": "The provider wants a new sign-in, whatever code it says so with.",
+            "type": "boolean"
+          },
           "usage_limit": {
             "description": "The Claude Code account reached its plan's usage limit.",
             "type": "boolean"
@@ -1596,6 +1873,10 @@
       "TurnOpts": {
         "description": "What a send named for its turn, passed to the owning worker as is. A queued message keeps its own, so it runs with what its send named.",
         "properties": {
+          "carry_on": {
+            "description": "`options.carry_on` of the turn's message.",
+            "type": "boolean"
+          },
           "cwd": {
             "description": "The session's working folder (`options.metadata.fs_scope.root`).",
             "type": [
@@ -1765,6 +2046,74 @@
           "user"
         ],
         "type": "string"
+      },
+      "WaitingForLimit": {
+        "description": "What `harness::status` says of a chat that carries on by itself.",
+        "properties": {
+          "provider_named": {
+            "description": "The provider named that time. False: the chat tries again after 2, 5 and 15 minutes, and one a send asked to carry on after 30 and then every hour, for a day.",
+            "type": "boolean"
+          },
+          "since_ms": {
+            "description": "When the chat began to wait (epoch ms).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "tries": {
+            "description": "How often it has tried again in vain.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "until_ms": {
+            "description": "When it starts next (epoch ms). A try the limit refuses moves it; in the past, something else holds the chat.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "provider_named",
+          "since_ms",
+          "tries",
+          "until_ms"
+        ],
+        "type": "object"
+      },
+      "WaitingForProvider": {
+        "description": "What `harness::status` says of a chat that carries on by itself once its provider answers, or somebody has signed in.",
+        "properties": {
+          "reason": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/NotReady"
+              }
+            ],
+            "description": "`provider_away` or `signed_out`."
+          },
+          "since_ms": {
+            "description": "When the chat began to wait (epoch ms).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "tries": {
+            "description": "How often it has tried again in vain: 0 after the first failure.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "until_ms": {
+            "description": "When it tries next (epoch ms); in the past, something else holds the chat.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reason",
+          "since_ms",
+          "tries",
+          "until_ms"
+        ],
+        "type": "object"
       }
     },
     "title": "Nullable_StatusReport"

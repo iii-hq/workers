@@ -15,6 +15,7 @@ use harness::discovery;
 use harness::events::TurnEvents;
 use harness::functions::compact::{self, CompactRequest};
 use harness::functions::send::{self, EditQueuedRequest, MessageInput, SendRequest};
+use harness::functions::send_queued;
 use harness::functions::status::{self, StatusRequest};
 use harness::hooks::HookRegistry;
 use harness::skills;
@@ -359,13 +360,37 @@ impl Stack {
             }),
         );
         for function_id in ["state::list", "harness::state::list"] {
+            let w = world.clone();
             stubs.register_function(
                 function_id,
-                RegisterFunction::new_async(|_: Value| async {
-                    Ok::<_, iii_sdk::Error>(json!([]))
+                RegisterFunction::new_async(move |payload: Value| {
+                    let w = w.clone();
+                    async move {
+                        // Only the queue has rows here.
+                        let queue = payload["scope"] == "harness_queue";
+                        let world = w.lock().unwrap();
+                        let rows = world.state.iter();
+                        let rows =
+                            rows.filter(|(key, _)| queue && key.starts_with("harness_queue/"));
+                        let rows: Vec<&Value> = rows.map(|(_, row)| row).collect();
+                        Ok::<_, iii_sdk::Error>(json!(rows))
+                    }
                 }),
             );
         }
+        let w = world.clone();
+        stubs.register_function(
+            "state::delete",
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let scope = payload["scope"].as_str().unwrap_or_default();
+                    let key = payload["key"].as_str().unwrap_or_default();
+                    w.lock().unwrap().state.remove(&format!("{scope}/{key}"));
+                    Ok::<_, iii_sdk::Error>(json!({}))
+                }
+            }),
+        );
         let (w, g) = (world.clone(), gate.clone());
         stubs.register_function(
             "context::compact",
@@ -736,9 +761,19 @@ async fn a_live_turns_pending_call_stays_verbatim_and_keeps_its_status_line() {
         eprintln!("skipping: iii engine is unavailable");
         return;
     };
+    // It waits for the turn to end, unless the person sends it now.
     let sent = stack.send("/compact", "msg-live").await;
-    let started = sent.compaction.expect("compaction");
-    stack.completions(1).await;
+    assert_eq!(sent.queued, Some(true));
+    assert!(sent.compaction.is_none());
+    assert!(stack.world().compact_requests.is_empty());
+    let now = serde_json::from_value(json!({
+        "session_id": SESSION, "entry_id": "e_idem_msg-live",
+    }));
+    send_queued::handle(&stack.deps, now.unwrap())
+        .await
+        .unwrap();
+    let done = stack.completions(1).await;
+    let compaction_id = done[0]["compaction_id"].as_str().unwrap();
     let world = stack.world();
     // The unanswered call is not sent to the summariser…
     assert_eq!(
@@ -749,7 +784,7 @@ async fn a_live_turns_pending_call_stays_verbatim_and_keeps_its_status_line() {
         6
     );
     // …and opens the verbatim tail, so its result lands next to it.
-    let record = custom_of(&world, &format!("e_{}_outcome", started.compaction_id));
+    let record = custom_of(&world, &format!("e_{compaction_id}_outcome"));
     assert_eq!(
         record["data"]["tail_start_entry_id"],
         "e_t-live_0_assistant"
@@ -856,12 +891,12 @@ async fn a_retried_compact_whose_record_was_lost_is_a_duplicate() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_queued_message_cannot_be_edited_into_the_command() {
+async fn a_message_that_left_the_queue_is_not_edited_into_the_command() {
     let Some(stack) = Stack::new(idle_world(ok_reply(Some(4)))).await else {
         eprintln!("skipping: iii engine is unavailable");
         return;
     };
-    let error = send::edit_queued(
+    let edited = send::edit_queued(
         &stack.deps,
         EditQueuedRequest {
             session_id: SESSION.into(),
@@ -870,8 +905,8 @@ async fn a_queued_message_cannot_be_edited_into_the_command() {
         },
     )
     .await
-    .expect_err("a queued row would reach the model as a prompt");
-    assert_eq!(error.code(), "harness/invalid_request");
+    .unwrap();
+    assert!(!edited.updated);
     assert!(stack.world().compact_requests.is_empty());
 }
 

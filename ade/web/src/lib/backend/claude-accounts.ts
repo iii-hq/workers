@@ -659,17 +659,24 @@ export async function cancelLogin(loginId: string): Promise<void> {
   await c.call(LOGIN_CANCEL_FUNCTION_ID, { login_id: loginId })
 }
 
-/** Re-run the session's failed last turn on a newly resolved account. */
 /**
- * Re-run the session's failed last turn. The new turn has no user message
- * of its own: its start is noted here, for its reply's duration.
+ * Re-run the session's failed last turn on a newly resolved account. The new
+ * turn has no user message of its own: its start is noted here, for its
+ * reply's duration. `resumeGoal` lets the chat's goal go on that paused
+ * because the turn failed.
  */
 export async function retryTurn(
   sessionId: string,
+  resumeGoal = false,
 ): Promise<{ turnId: string | null }> {
   const c = await client()
   const asked = Date.now()
-  const r = record(await c.call(RETRY_FUNCTION_ID, { session_id: sessionId }))
+  const r = record(
+    await c.call(RETRY_FUNCTION_ID, {
+      session_id: sessionId,
+      ...(resumeGoal ? { resume_goal: true } : {}),
+    }),
+  )
   const turnId = str(r.turn_id)
   if (turnId) noteTurnStart(turnId, asked)
   return { turnId }

@@ -233,7 +233,8 @@ person's place either: refused are `approval::*`, its reads and events included,
 `harness::on-needs-you` (question cards), `control-plane::*` (the same cards, of every
 conversation), `kanban::question::{on-ask,on-ask-settled}`, `harness::hook::*`,
 `harness::limits::*` (what a conversation asks them about, and what they always
-allow in it), `harness::projects::*`, `harness::chat-settings::set`,
+allow in it), `harness::usage-limits::*` (what a chat does at its usage limit),
+`harness::projects::*`, `harness::chat-settings::set`,
 `harness::filesystem::{grant,revoke}`, `harness::budget::*`, `harness::retry`,
 `voice::talk::*` (a call that is charged by the minute), `home::chat::*` (who
 runs Home's chat, and what it may do) and the rest of home that is not an
@@ -261,6 +262,8 @@ Nor does a guest reach into other conversations by their id:
 `harness::{observe,unobserve}` and `harness::observers::*` (a guest has
 `iii.observe`), `harness::side-chat::*`, `harness::spawn`,
 `harness::{unqueue,edit_queued,move_queued,teardown,agent-named,child-report,link-card}`,
+`harness::{stop_and_hold,resume_queued,send_queued,hold_queued}` (the person's
+queue), `harness::resume` and `harness::resume::get`,
 `harness::observer::deliver` and `harness::delete-session-tree*` are refused. So
 is every `session::*` function but the reads
 `session::{get,list,messages,messages-range,messages-tail,get-message,search,sizes}`,

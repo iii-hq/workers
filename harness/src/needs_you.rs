@@ -23,6 +23,7 @@
 pub mod approvals;
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use schemars::JsonSchema;
@@ -600,7 +601,14 @@ pub struct NeedsYou {
     /// One write of the revision's high-water mark at a time, so the kept
     /// value only grows.
     persist: Arc<tokio::sync::Mutex<()>>,
+    /// The gate said once what it holds, or there is none: until then an index
+    /// without a held call says nothing.
+    approvals_read: Arc<AtomicBool>,
+    since: std::time::Instant,
 }
+
+/// How long an engine without a gate may only be one whose gate is still starting.
+const GATE_STARTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 struct Index {
     revision: u64,
@@ -657,7 +665,22 @@ impl NeedsYou {
             })),
             locks: SessionLocks::new(),
             persist: Arc::new(tokio::sync::Mutex::new(())),
+            approvals_read: Arc::default(),
+            since: std::time::Instant::now(),
         }
+    }
+
+    pub(crate) fn approvals_read(&self) -> bool {
+        self.approvals_read.load(Ordering::SeqCst)
+    }
+
+    /// The gate said what it holds, or there is none (`absent`), which counts only
+    /// once it had the time to start. True the first time.
+    pub(crate) fn note_approvals_read(&self, absent: bool) -> bool {
+        if absent && self.since.elapsed() < GATE_STARTS_WITHIN {
+            return false;
+        }
+        !self.approvals_read.swap(true, Ordering::SeqCst)
     }
 
     /// Count on past `persisted`, the high-water mark a previous run kept:
@@ -1011,6 +1034,9 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
         }
         deps.events.emit_needs_you(event).await;
     }
+    if events.iter().any(|event| event.op == NeedsYouOp::Clear) {
+        deps.limit_waits.look_again();
+    }
     persist_revision(deps).await;
 }
 
@@ -1102,7 +1128,7 @@ pub async fn rebuild_asks_at_boot(deps: &Deps) -> Result<usize, HarnessError> {
     at_boot("rebuild the cards", || rebuild_asks(deps)).await
 }
 
-async fn at_boot<T, F, Fut>(what: &str, mut step: F) -> Result<T, HarnessError>
+pub(crate) async fn at_boot<T, F, Fut>(what: &str, mut step: F) -> Result<T, HarnessError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, HarnessError>>,
@@ -1112,7 +1138,7 @@ where
         match step().await {
             Ok(value) => return Ok(value),
             Err(error) if attempt < BOOT_ATTEMPTS => {
-                tracing::warn!(attempt, %error, "needs-you: could not {what} at boot; trying again");
+                tracing::warn!(attempt, %error, "could not {what} at boot; trying again");
                 tokio::time::sleep(BOOT_BACKOFF).await;
                 attempt += 1;
             }

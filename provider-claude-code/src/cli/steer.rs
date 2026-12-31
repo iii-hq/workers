@@ -39,7 +39,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::cli::chat::user_text;
 use crate::cli::pane;
-use crate::cli::sess::{Sess, Steer};
+use crate::cli::sess::{Due, Sess, Steer};
 use crate::cli::worker::Worker;
 
 /// What the Chat says when Claude Code runs a message sent into a turn that
@@ -141,7 +141,7 @@ impl Worker {
         }
         self.save_state();
         tracing::info!(session = %id, turn = %turn_id, entry = %entry_id, "a message sent into the running turn; typing it");
-        json!({ "accepted": true })
+        json!({ "accepted": true, "confirms_read": true })
     }
 
     /// Types a message taken into the turn, its attachments saved first.
@@ -201,7 +201,15 @@ impl Worker {
             Some(p) => {
                 self.clear_prompt(id, &p, given_up).await;
                 let entered = p.paste_and_enter(&text, given_up).await;
-                self.with(id, |s| p.note_paste(&text, &mut s.pasted));
+                self.with(id, |s| {
+                    p.note_paste(&text, &mut s.pasted);
+                    if matches!(entered, Ok(true))
+                        && let Some(aside) = s.put_aside.take()
+                    {
+                        let aside = crate::cli::turns::user_message(&aside);
+                        s.unsent.take_if(|unsent| *unsent == aside);
+                    }
+                });
                 self.save_state();
                 entered.map_err(|e| e.to_string())
             }
@@ -216,12 +224,17 @@ impl Worker {
             Err(error) => error,
         };
         tracing::warn!(session = %id, entry = %entry_id, %error, "typing a message sent into the turn failed");
-        let end = self
+        let (lost, end) = self
             .with(id, |s| {
-                s.steers.retain(|p| p.entry_id != entry_id);
-                s.steers.is_empty() && s.turn.as_ref().is_some_and(|t| t.held)
+                let (lost, left) = std::mem::take(&mut s.steers)
+                    .into_iter()
+                    .partition(|p| p.entry_id == entry_id);
+                s.steers = left;
+                let end = s.steers.is_empty() && s.turn.as_ref().is_some_and(|t| t.held);
+                (lost, end)
             })
-            .unwrap_or(false);
+            .unwrap_or_default();
+        self.tell(id, "lost", &lost);
         self.save_state();
         self.notice(id, LOST).await;
         if end {
@@ -232,12 +245,17 @@ impl Worker {
     /// Drops the message `entry_id`, whose files were still coming when its
     /// turn was stopped, and says so. One given up before is said already.
     async fn drop_stopped(self: &Arc<Self>, id: &str, entry_id: &str) {
-        let dropped = self.with(id, |s| {
-            let before = s.steers.len();
-            s.steers.retain(|p| p.entry_id != entry_id);
-            s.steers.len() < before
-        });
-        if dropped == Some(true) {
+        let dropped = self
+            .with(id, |s| {
+                let (dropped, left) = std::mem::take(&mut s.steers)
+                    .into_iter()
+                    .partition(|p| p.entry_id == entry_id);
+                s.steers = left;
+                dropped
+            })
+            .unwrap_or_default();
+        if !dropped.is_empty() {
+            self.tell(id, "lost", &dropped);
             tracing::info!(session = %id, entry = %entry_id, "stopped before the files of a message sent into the turn were saved");
             self.save_state();
             self.notice(id, crate::cli::behind::STOPPED).await;
@@ -259,9 +277,33 @@ impl Worker {
             return;
         }
         self.save_state();
+        self.tell(id, "read", &taken);
         for steer in taken {
             tracing::info!(session = %id, turn = %steer.turn_id, entry = %steer.entry_id, "Claude Code took the message sent into the turn at its next step");
         }
+    }
+
+    /// Tells the harness what became of these messages, for the mark under them in the Chat:
+    /// `read`, Claude Code has them, or `lost`, it never got them. Told again until the harness
+    /// has it, over a restart of either. Their turn may be over, so the answer (`stale`) says
+    /// nothing about this one's.
+    fn tell(self: &Arc<Self>, id: &str, what: &str, steers: &[Steer]) {
+        if let Some(due) = self.owe(id, what, steers) {
+            let (me, id) = (self.clone(), id.to_string());
+            tokio::spawn(async move { me.send_due(&id, &due).await });
+        }
+    }
+
+    /// [`Self::tell`], kept for the tick to send.
+    fn owe(&self, id: &str, what: &str, steers: &[Steer]) -> Option<Due> {
+        let first = steers.first()?;
+        let entries: Vec<&str> = steers.iter().map(|s| s.entry_id.as_str()).collect();
+        let due = Due::new(
+            "harness::turn::report",
+            json!({ "session_id": id, "turn_id": first.turn_id, "kind": "progress", what: entries }),
+        );
+        self.with(id, |s| s.keep_due(due.clone()))?;
+        Some(due)
     }
 
     /// A prompt in the transcript, which may be messages the Chat sent into
@@ -283,13 +325,14 @@ impl Worker {
                     }
                     None => false,
                 };
-                Some((running, rest))
+                Some((running, rest, taken))
             })
             .flatten();
-        let Some((running, rest)) = found else {
+        let Some((running, rest, taken)) = found else {
             return Some(text.to_string());
         };
         self.save_state();
+        self.tell(id, "read", &taken);
         if !rest.is_empty() {
             // Claude Code ran them with a prompt typed in the terminal: that
             // one opens a turn of its own, which follows them too.
@@ -310,14 +353,15 @@ impl Worker {
     /// in the Chat. How many there were.
     pub async fn give_up_steers(self: &Arc<Self>, id: &str, why: &str) -> usize {
         let lost = self
-            .with(id, |s| std::mem::take(&mut s.steers).len())
-            .unwrap_or(0);
-        if lost > 0 {
-            tracing::warn!(session = %id, lost, why, "messages sent into the turn never reached Claude Code");
+            .with(id, |s| std::mem::take(&mut s.steers))
+            .unwrap_or_default();
+        if !lost.is_empty() {
+            tracing::warn!(session = %id, lost = lost.len(), why, "messages sent into the turn never reached Claude Code");
+            self.tell(id, "lost", &lost);
             self.save_state();
             self.notice(id, LOST).await;
         }
-        lost
+        lost.len()
     }
 
     /// After a restart, the messages on their way that were never typed
@@ -326,13 +370,16 @@ impl Worker {
     pub async fn give_up_untyped_steers(self: &Arc<Self>, id: &str) {
         let lost = self
             .with(id, |s| {
-                let before = s.steers.len();
-                s.steers.retain(|p| p.text.is_some());
-                before - s.steers.len()
+                let (typed, lost) = std::mem::take(&mut s.steers)
+                    .into_iter()
+                    .partition(|p| p.text.is_some());
+                s.steers = typed;
+                lost
             })
-            .unwrap_or(0);
-        if lost > 0 {
-            tracing::warn!(session = %id, lost, "messages sent into the turn were not typed before the worker stopped");
+            .unwrap_or_default();
+        if !lost.is_empty() {
+            tracing::warn!(session = %id, lost = lost.len(), "messages sent into the turn were not typed before the worker stopped");
+            self.tell(id, "lost", &lost);
             self.save_state();
             self.notice(id, LOST).await;
         }
@@ -365,7 +412,16 @@ impl Worker {
             }
             taken
         });
-        for steer in taken.unwrap_or_default() {
+        let taken = taken.unwrap_or_default();
+        // The harness may not be there yet either: the tick tells it.
+        if self.owe(id, "read", &taken).is_some() {
+            self.with(id, |s| {
+                if let Some(due) = s.due.last_mut() {
+                    due.next_ms = 0;
+                }
+            });
+        }
+        for steer in taken {
             tracing::info!(session = %id, turn = %steer.turn_id, entry = %steer.entry_id, "Claude Code took a message sent into the turn while the worker was away");
         }
     }
@@ -680,6 +736,27 @@ pub(crate) fn idle(s: &mut Sess) -> Idle {
 mod tests {
     use super::*;
     use crate::cli::sess::Turn;
+    use crate::cli::worker::tests_support::{calls, record_calls};
+
+    /// What `w` told the harness that Claude Code has read, once it told something.
+    async fn told_read(w: &Worker) -> Vec<Value> {
+        for _ in 0..200 {
+            if !read_reports(w).is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        read_reports(w)
+    }
+
+    fn read_reports(w: &Worker) -> Vec<Value> {
+        calls(w)
+            .into_iter()
+            .filter(|(function, _)| function == "harness::turn::report")
+            .map(|(_, payload)| payload["read"].clone())
+            .filter(|read| !read.is_null())
+            .collect()
+    }
 
     fn running(turn_id: &str) -> Sess {
         let mut s = Sess::new("s1", "/tmp");
@@ -1067,6 +1144,7 @@ mod tests {
     async fn a_message_taken_as_claude_code_goes_idle_runs_once_in_the_same_turn() {
         let dir = tempfile::tempdir().unwrap();
         let w = crate::cli::worker::tests_support::worker(dir.path());
+        record_calls(&w);
         w.world().sessions.insert("s1".into(), running("t1"));
 
         // Recorded first.
@@ -1075,8 +1153,10 @@ mod tests {
             s.steers.push(steer("e1", Some("end with BANANA")));
         });
         assert_eq!(w.with("s1", idle), Some(Idle::Hold));
+        assert!(read_reports(&w).is_empty());
         // Claude Code runs it as its next prompt: no row, no turn of its own.
         assert_eq!(w.on_steered_prompt("s1", "end with BANANA").await, None);
+        assert_eq!(told_read(&w).await, [json!(["e1"])]);
         w.with("s1", |s| {
             assert!(s.steers.is_empty());
             let turn = s.turn.as_ref().unwrap();
@@ -1101,6 +1181,7 @@ mod tests {
     async fn a_message_taken_at_a_model_step_is_no_longer_on_its_way() {
         let dir = tempfile::tempdir().unwrap();
         let w = crate::cli::worker::tests_support::worker(dir.path());
+        record_calls(&w);
         w.world().sessions.insert("s1".into(), running("t1"));
         w.with("s1", |s| {
             s.steers.push(steer("e1", Some("end with BANANA")))
@@ -1112,6 +1193,7 @@ mod tests {
                 "commandMode": "prompt", "origin": { "kind": "human" } }),
         );
 
+        assert_eq!(told_read(&w).await, [json!(["e1"])]);
         assert_eq!(w.with("s1", |s| s.steers.len()), Some(0));
         assert_eq!(w.with("s1", idle), Some(Idle::End));
         // A prompt typed in the terminal is not taken for it.

@@ -61,6 +61,9 @@ pub struct CompiledSendOptionsV1 {
     /// The send's `options.metadata` (`fs_scope`, …), passed through as is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<serde_json::Value>,
+    /// The send's `options.carry_on`: nobody sits in front of the message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

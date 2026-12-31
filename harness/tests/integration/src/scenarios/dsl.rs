@@ -256,6 +256,24 @@ impl Scenario {
         self
     }
 
+    /// [`Self::probe_after_parked`], and the response has to contain `expected`.
+    pub(super) fn probe_after_parked_matching(
+        self,
+        parked: usize,
+        function_id: &str,
+        payload: serde_json::Value,
+        expected: serde_json::Value,
+    ) -> Self {
+        let mut scenario = self.probe_after_parked(parked, function_id, payload);
+        if let Some(action) = scenario.probe_actions.last_mut() {
+            action.expected_output = Some(JsonMatcherV1::Subset {
+                expected,
+                normalize: None,
+            });
+        }
+        scenario
+    }
+
     /// Release `gate` once `parked` turns completed parked and a generation
     /// entered the gate: holds a child until its parent has parked.
     pub(super) fn release_gate_after_parked(self, parked: usize, gate: &str) -> Self {
@@ -599,6 +617,7 @@ pub(super) struct Send {
     agent: Option<String>,
     expose: CompiledFunctionExposureV1,
     metadata: Option<Value>,
+    carry_on: Option<bool>,
 }
 
 impl Send {
@@ -612,6 +631,7 @@ impl Send {
             agent: None,
             expose: CompiledFunctionExposureV1::Native,
             metadata: None,
+            carry_on: None,
         }
     }
 
@@ -643,6 +663,13 @@ impl Send {
     /// changes the runtime aid in the system prompt: match prompts by regex.
     pub(super) fn metadata(mut self, metadata: Value) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+
+    /// Say that nobody sits in front of the message (`options.carry_on`), so the
+    /// harness runs its failed answer again where that may pass.
+    pub(super) fn carry_on(mut self) -> Self {
+        self.carry_on = Some(true);
         self
     }
 
@@ -708,6 +735,7 @@ impl Send {
                 }),
                 agent: self.agent,
                 metadata: self.metadata,
+                carry_on: self.carry_on,
             },
         }
     }
@@ -1013,10 +1041,11 @@ pub(super) struct Generation {
     ordinal: u64,
     request: Option<Request>,
     response: Option<Response>,
-    parked_message: Option<String>,
+    parked_message: Option<SteerSendV1>,
     failure: Option<String>,
     captures: Vec<(String, String)>,
     gate: Option<String>,
+    limit_resets_in_ms: Option<u64>,
 }
 
 impl Generation {
@@ -1029,6 +1058,7 @@ impl Generation {
             failure: None,
             captures: Vec::new(),
             gate: None,
+            limit_resets_in_ms: None,
         }
     }
 
@@ -1063,8 +1093,24 @@ impl Generation {
     /// generation's outcome — streamed frames or a scripted failure —
     /// proceeds.
     pub(super) fn parked_message(mut self, text: &str) -> Self {
-        self.parked_message = Some(text.to_string());
+        self.parked_message = Some(SteerSendV1 {
+            session_id: "{{session_id}}".to_string(),
+            message: text.to_string(),
+            idempotency_key: None,
+            hold_on_restart: false,
+        });
         self
+    }
+
+    /// [`Generation::parked_message`] as a person's client sends it that shows
+    /// held messages: it is held when the harness starts again.
+    pub(super) fn parked_message_held_on_restart(self, text: &str, idempotency_key: &str) -> Self {
+        let mut generation = self.parked_message(text);
+        if let Some(steer) = &mut generation.parked_message {
+            steer.idempotency_key = Some(idempotency_key.to_string());
+            steer.hold_on_restart = true;
+        }
+        generation
     }
 
     /// Instead of streaming, fail this generation with a handler error. The
@@ -1087,6 +1133,12 @@ impl Generation {
         self
     }
 
+    /// The [`Response::usage_limit`] it fails at ends `after_ms` after it was served.
+    pub(super) fn limit_resets_in_ms(mut self, after_ms: u64) -> Self {
+        self.limit_resets_in_ms = Some(after_ms);
+        self
+    }
+
     fn compile(self, model: &ModelFixtureV1) -> ScriptedGenerationV1 {
         let (frames, response) = match (self.response, &self.failure) {
             (Some(response), None) => response.compile(model, self.ordinal),
@@ -1106,12 +1158,8 @@ impl Generation {
                 .collect(),
             frames,
             response,
-            on_serve: self.parked_message.map(|message| ServeEffectV1 {
-                steer: SteerSendV1 {
-                    session_id: "{{session_id}}".to_string(),
-                    message,
-                },
-            }),
+            limit_resets_in_ms: self.limit_resets_in_ms,
+            on_serve: self.parked_message.map(|steer| ServeEffectV1 { steer }),
             gate: self.gate.map(|name| ServeGateV1 { name }),
             failure: self.failure,
         }

@@ -82,7 +82,10 @@ Consumer-facing:
 - `harness::send` — ensure the session, persist the incoming message, and kick
   off a turn; returns fast or merges into a running turn (steering).
 - `harness::stop` — request cancellation of an in-flight turn. What already
-  waited in its queue goes to the transcript unanswered; a person's message
+  waited in its queue goes to the transcript unanswered; a message whose client
+  asks for it (`hold_on_restart`), and all of them in a chat another harness
+  runs except what that harness's own worker queued, are held until the person's
+  next message. A person's message
   (sent with an `idempotency_key`) that comes after the stop gets the next turn,
   and one that came just before it, with its turn not started yet, is stopped
   too. The stop cascades to spawned children and kills the
@@ -322,6 +325,10 @@ them (see [Agent observers](#agent-observers)).
   `harness::projects::list { version: 2 }`.
 - `harness::chat-settings::on-changed` — the Chat settings changed
   (`{ settings }`).
+- `harness::usage-limits::on-changed` — a chat hit its provider's usage limit, waits
+  for it, tries again or is past it (`{ session_id, wait }`). `wait: null` with a
+  `provider_wait` is no end: the chat waits for its provider, or for a new sign-in
+  (`reason`), and is tried again while its `state` is `waiting`.
 
 None takes args: filter on `input.session_id`, or on
 `input.parent_session_id` / `input.parent.session_id` to watch the children a

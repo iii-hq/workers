@@ -176,6 +176,9 @@ export interface UserMessage extends BaseMessage {
    * never typed by anyone.
    */
   validation?: boolean
+  /** The turn of the chat's goal (`/goal`) this message starts: written by
+   *  the harness, never typed by anyone. */
+  goalTurn?: { turn: number; maxTurns?: number }
   /**
    * The firing event (or join inputs) `harness::spawn` appended to the task,
    * split off by the entry mapper: rendered as collapsible JSON, not prose.
@@ -430,6 +433,8 @@ export interface SystemMessage extends BaseMessage {
   role: 'system'
   content: string
   tone?: 'info' | 'warn' | 'error'
+  /** It names files to attach again, and nothing else does: "New chat" leaves it there. */
+  namesFiles?: true
   /**
    * `notice` is the one-line operational status (compaction progress, an
    * attachment that could not be read, a worktree that landed). `turn-failure`
@@ -467,6 +472,9 @@ export interface SystemMessage extends BaseMessage {
   provisional?: boolean
   summaryText?: string
   tokensBefore?: number
+  /** A `compaction` record that draws the line of a fresh session (`/clear`)
+   *  instead of summing up. */
+  cleared?: boolean
   /**
    * A `compaction` record's phase-3 fields (trigger, threshold, rule, the
    * context before and after, chat-projects contract C). Absent from older

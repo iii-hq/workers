@@ -1,0 +1,99 @@
+{
+  "description": "Internal: between turns, ends the conversation's Claude Code background session and forgets it, so the next turn starts a new one; answers busy, and changes nothing, while something still needs it. Deletes nothing on disk.",
+  "function_id": "claude-code::harness::release",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The conversation to let go of.",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "ReleaseRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "BusyReason": {
+        "description": "What still needs the conversation's Claude Code session.",
+        "oneOf": [
+          {
+            "description": "A turn, or Claude Code can't be asked.",
+            "enum": [
+              "turn"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "One of Claude Code's own sub-agents.",
+            "enum": [
+              "subagent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A command or a monitor in the background.",
+            "enum": [
+              "background"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A question or a permission waits for the person.",
+            "enum": [
+              "card"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A message that waits, the person's or another session's.",
+            "enum": [
+              "message"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "status": {
+            "enum": [
+              "released"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Nothing changed.",
+        "properties": {
+          "reason": {
+            "$ref": "#/definitions/BusyReason"
+          },
+          "status": {
+            "enum": [
+              "busy"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "status"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "ReleaseResponse"
+  }
+}

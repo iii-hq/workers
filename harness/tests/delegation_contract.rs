@@ -1189,3 +1189,29 @@ async fn a_catch_up_queues_behind_a_running_turn_of_a_gone_worker() {
     assert_eq!(queued.len(), 1, "{queued:?}");
     assert!(queued[0].contains(VALUE), "{queued:?}");
 }
+
+// Prevents: the parent's Stop ending the sub-agent's turn, and what a person wrote to
+// it before starting the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_parents_stop_starts_nothing_that_waits_for_the_sub_agent() {
+    let stack = Stack::new(true).await;
+    let child = stack.spawn(spawn_args()).await.expect("the spawn starts");
+    let waits = json!({ "session_id": CHILD, "message": "and the docs", "idempotency_key": "k1" });
+    let queued = stack.call("harness::send", waits).await;
+    assert_eq!(queued.expect("the send answers")["queued"], true);
+
+    let stopped = stack
+        .call("harness::stop", json!({ "session_id": PARENT }))
+        .await;
+    assert_eq!(stopped.expect("stop answers")["stopping"], true);
+    let ended = json!({ "session_id": CHILD, "turn_id": child.turn_id, "kind": "completed",
+        "status": "cancelled", "_caller_worker_id": FAKE_CONNECTION });
+    // The worker may have said so first. Either way this waits for the session's lock,
+    // so by its answer the turn has ended, and what would follow has started.
+    stack
+        .call(REPORT_ID, ended)
+        .await
+        .expect("the report answers");
+
+    assert_eq!(stack.sent(TURN).len(), 1);
+}

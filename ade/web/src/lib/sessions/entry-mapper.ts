@@ -247,6 +247,8 @@ function modelNotice(
   // Under the console's broad policy any worker restart fires it: noise to
   // the person reading the chat. The model still gets the note.
   if (d.kind === 'registry-changed') return []
+  // The notice beside it tells the person the same.
+  if (d.kind === 'fresh-session' || d.kind === 'goal') return []
   // The list of mention names an agent may write: bookkeeping, every session.
   if (isProvidersNote(d.text)) return []
   const mentions = parseMentionsNote(d.text)
@@ -870,21 +872,26 @@ function compactionMarker(
     summary?: unknown
     tokens_before?: unknown
     timestamp?: unknown
+    cleared?: unknown
   }
   const tokensBefore = typeof d.tokens_before === 'number' ? d.tokens_before : 0
   // Phase 3 (contract C): the record says what fired it, at what size, by
   // which rule, and the whole context before and after. `/compact` and an
   // older record (no `trigger`) read as before (§3.3.5).
   const facts = markedCompaction(parseCompactionFacts(data))
+  const cleared = d.cleared === true
   return {
     id: entryId,
     role: 'system',
     kind: 'compaction',
-    content: facts
-      ? compactionMarkerText(facts)
-      : tokensBefore > 0
-        ? `compacted ${tokensBefore.toLocaleString()} tokens`
-        : 'conversation compacted',
+    content: cleared
+      ? 'New session'
+      : facts
+        ? compactionMarkerText(facts)
+        : tokensBefore > 0
+          ? `compacted ${tokensBefore.toLocaleString()} tokens`
+          : 'conversation compacted',
+    ...(cleared ? { cleared } : {}),
     tone: 'info',
     summaryText: typeof d.summary === 'string' ? d.summary : undefined,
     tokensBefore,
@@ -952,6 +959,7 @@ export function entrySegments(
             reaction?: unknown
             spawn?: unknown
             validation?: unknown
+            goal?: unknown
             skill_update?: unknown
           }
         | undefined
@@ -1004,6 +1012,7 @@ export function entrySegments(
       // entries are `e_<turn_id>_nudge_<attempt>`.
       const isValidation =
         origin?.validation === true || /_nudge_\d+$/.test(item.entry_id)
+      const goalTurn = goalTurnOf(item.entry_id, origin?.goal)
       const split = isReaction ? splitReactionTask(text) : { task: text }
       const msg: UserMessage = {
         id: item.entry_id,
@@ -1016,6 +1025,7 @@ export function entrySegments(
         ...(isReaction ? { reaction: true } : {}),
         ...(isSpawn ? { spawn: true } : {}),
         ...(isValidation ? { validation: true } : {}),
+        ...(goalTurn ? { goalTurn } : {}),
         ...(split.appendix ? { reactionEvent: split.appendix } : {}),
       }
       return [msg]
@@ -1096,6 +1106,20 @@ export function entrySegments(
       return [msg]
     }
   }
+}
+
+/** The goal's turn a message starts: `{ turn, max_turns }` in its origin, and
+ * at least the turn in its id once it is read back without one. */
+function goalTurnOf(entryId: string, origin: unknown): UserMessage['goalTurn'] {
+  const { turn, max_turns: maxTurns } = (origin ?? {}) as {
+    turn?: unknown
+    max_turns?: unknown
+  }
+  if (typeof turn === 'number' && typeof maxTurns === 'number') {
+    return { turn, maxTurns }
+  }
+  const id = /^e_goal_[0-9a-f]+_turn_(\d+)$/.exec(entryId)
+  return id ? { turn: Number(id[1]) } : undefined
 }
 
 /**

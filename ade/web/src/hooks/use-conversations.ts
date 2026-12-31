@@ -54,6 +54,7 @@ import {
   type DraftAttachmentChange,
   draftAttachmentIds,
   draftFromMeta,
+  hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
@@ -97,6 +98,7 @@ import {
   mentionDeleted,
   mentionRenamed,
 } from '@/lib/mentions/views'
+import { forgetChat } from '@/lib/outbox'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -145,6 +147,7 @@ import type {
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
+import { withoutGoalCommand } from '@/lib/slash-commands'
 import {
   loadActiveId,
   loadDraftText,
@@ -321,7 +324,8 @@ const UNTITLED_CHAT = 'New chat'
 /** The ask as typed — its casing too, so `KAN-12`, `API` and file names
  *  keep their meaning and a derived title reads like a renamed one. */
 export function deriveTitle(text: string): string {
-  const clean = fileMentionTitleText(mentionTitleText(text))
+  const words = withoutGoalCommand(text)
+  const clean = fileMentionTitleText(mentionTitleText(words))
     .replace(/\s+/g, ' ')
     .trim()
   if (!clean) return UNTITLED_CHAT
@@ -2007,6 +2011,17 @@ export interface ConversationsApi {
    * restores what the user was typing.
    */
   setDraftText: (id: string, text: string) => void
+  /**
+   * Save the draft now, not a moment later; answers whether it is saved.
+   * `next`: what it is about to become, so that it is safe before the
+   * composer shows it. `onWords`: the session has its words, before the files
+   * that still upload.
+   */
+  saveDraftNow: (
+    id: string,
+    next?: { text: string; attachments: Attachment[] },
+    onWords?: () => void,
+  ) => Promise<boolean>
   /**
    * The composer text to seed when (re)opening a conversation: what this tab
    * last recorded via `setDraftText`, else the server-restored
@@ -3909,6 +3924,22 @@ export function useConversations(
         // Handed back as a blank new chat: a send decided for it earlier
         // (a setup wizard example that never got to go) is void.
         claimDraftSend(pending.id)
+        // A notice is about the words or files still in the box, or names files
+        // that are not. Without any there is nothing it could be about.
+        const text =
+          draftTextsRef.current.get(pending.id) ?? pending.draftText ?? ''
+        const files =
+          draftAttachmentsRef.current.get(pending.id) ??
+          pending.draftAttachments ??
+          []
+        if (pending.messages.length > 0 && !text && files.length === 0) {
+          patchConversation(pending.id, (c) => ({
+            ...c,
+            messages: c.messages.filter(
+              (m) => m.role === 'system' && m.namesFiles,
+            ),
+          }))
+        }
         setActiveId(pending.id)
         requestComposerFocus()
         return pending.id
@@ -3928,7 +3959,14 @@ export function useConversations(
       setActiveId(next.id)
       return next.id
     },
-    [conversations, activeId, preferredModel, catalogSig, firstCatalogKey],
+    [
+      conversations,
+      activeId,
+      preferredModel,
+      catalogSig,
+      firstCatalogKey,
+      patchConversation,
+    ],
   )
 
   const restoreDraft = useCallback(
@@ -4298,6 +4336,7 @@ export function useConversations(
         revisionsRef.current.delete(deletedId)
         draftTextsRef.current.delete(deletedId)
         draftAttachmentsRef.current.delete(deletedId)
+        void forgetChat(deletedId).catch(() => {})
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)
         if (pendingDraftRef.current?.id === deletedId)
@@ -4548,7 +4587,7 @@ export function useConversations(
       ) {
         requestHeading(
           id,
-          message.content,
+          withoutGoalCommand(message.content),
           before.model,
           deriveTitle(message.content),
         )
@@ -4829,11 +4868,13 @@ export function useConversations(
     const pending = pendingDraftRef.current
     pendingDraftRef.current = null
     if (!pending) return
+    const chain = draftSaveChainRef.current
+    // Not while another save is out: that one may be about to change it.
     if (
+      !chain.has(pending.id) &&
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
     )
       return
-    const chain = draftSaveChainRef.current
     const tail = (chain.get(pending.id) ?? Promise.resolve())
       .then(async () => {
         // Re-check under the chain: an earlier link may have saved this very
@@ -4853,6 +4894,8 @@ export function useConversations(
         })
       })
       .catch((err) => {
+        // Written or not, nobody knows: the next save is not needless.
+        lastSavedDraftRef.current.delete(pending.id)
         if (import.meta.env.DEV) {
           console.warn('[conversations] set-draft failed', err)
         }
@@ -5036,6 +5079,58 @@ export function useConversations(
     [],
   )
 
+  const saveDraftNow = useCallback(
+    async (
+      id: string,
+      next?: { text: string; attachments: Attachment[] },
+      onWords?: () => void,
+    ) => {
+      const conv = conversationsRef.current.find((c) => c.id === id)
+      if (!serverEnabled || !conv) return true
+      // Its words are in this browser, and its files wait for the session.
+      if (conv.draft) return !getDraftAttachments(id)?.length
+      const save = async () => {
+        const text = getDraftText(id) ?? ''
+        const live = getDraftAttachments(id) ?? []
+        // This tab's own from here on: a session read would bring `next` back
+        // as the draft, before the composer has it.
+        draftTextsRef.current.set(id, text)
+        draftAttachmentsRef.current.set(id, live)
+        const files = next?.attachments ?? live
+        const draft = {
+          text: next ? next.text : text,
+          attachmentIds: draftAttachmentIds(files),
+        }
+        queueDraftSave(id, draft)
+        flushDraft()
+        await draftSaveChainRef.current.get(id)
+        const saved = lastSavedDraftRef.current.get(id)
+        return {
+          saved: draftSaveIsRedundant(saved, { id, ...draft }),
+          whole: !hasUnstoredDraftAttachments(files),
+        }
+      }
+      let result = await save()
+      if (result.saved) onWords?.()
+      // What there is has gone, and a file follows once it is stored. Not for
+      // `next`: it is out of date by then.
+      if (!next && !result.whole) {
+        if (!draftUploadChainRef.current.has(id)) storeDraftAttachments(id)
+        await draftUploadChainRef.current.get(id)?.catch(() => {})
+        result = await save()
+      }
+      return result.saved && result.whole
+    },
+    [
+      serverEnabled,
+      queueDraftSave,
+      flushDraft,
+      getDraftText,
+      getDraftAttachments,
+      storeDraftAttachments,
+    ],
+  )
+
   /* A hidden tab may be a refresh in progress — flush the pending save so
      the debounce window doesn't swallow the last keystrokes. */
   useEffect(() => {
@@ -5093,6 +5188,7 @@ export function useConversations(
     loadActivityEntries,
     ensureSession,
     setDraftText,
+    saveDraftNow,
     getDraftText,
     setDraftAttachments,
     getDraftAttachments,

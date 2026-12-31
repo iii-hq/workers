@@ -710,8 +710,9 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
             &harness,
             &["--url", &engine.url],
         ));
+        // The harness registers this one after everything else the tests call.
         assert!(
-            wait_for_function(&iii, "harness::status", json!({"session_id":"__probe__"})).await,
+            wait_for_function(&iii, "harness::sweep-pending", json!({})).await,
             "harness worker did not become ready: {}",
             std::fs::read_to_string(engine.dir.join("harness.log")).unwrap_or_default()
         );

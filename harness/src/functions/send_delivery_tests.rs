@@ -7,6 +7,10 @@ use std::sync::{Arc, Mutex};
 
 #[path = "send_held_tests.rs"]
 mod held;
+#[path = "held_queue_tests.rs"]
+mod held_queue;
+#[path = "stands_alone_tests.rs"]
+mod stands_alone;
 
 #[derive(Default)]
 struct Data {
@@ -37,8 +41,14 @@ struct Data {
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
+    /// The entry whose append fails.
+    fail_append_of: Option<&'static str>,
     /// A function that fails for as long as it is named here.
     down: Option<&'static str>,
+    /// A function that never answers for as long as it is named here.
+    unanswered: Option<&'static str>,
+    /// The state scope that cannot be listed for as long as it is named here.
+    unlisted: Option<&'static str>,
     /// The conversation each fork was copied from.
     forked_from: BTreeMap<String, String>,
     delete_on_append: bool,
@@ -152,6 +162,9 @@ impl Data {
                 self.fail_lists -= 1;
                 Err("binding list unavailable".into())
             }
+            "state::list" | "harness::state::list" if self.unlisted == Some(scope) => {
+                Err("list unavailable".into())
+            }
             "state::list" | "harness::state::list" => Ok(json!(
                 self.state
                     .iter()
@@ -234,10 +247,13 @@ impl Data {
                     return Err("session append unavailable".into());
                 }
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
+                if self.fail_append_of == Some(id) {
+                    return Err("session append unavailable".into());
+                }
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
                     entries
-                        .push(json!({"entry_id":id,"message":p["message"],"origin":p["origin"]}));
+                        .push(json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]}));
                 }
                 Ok(json!({"entry_id":id}))
             }
@@ -304,6 +320,13 @@ impl Stack {
                     json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":true,"observers":observers})
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap();
+                    {
+                        let mut data = shared.lock().unwrap();
+                        if data.unanswered == Some(function) {
+                            data.calls.push((function.into(), request["data"].clone()));
+                            continue;
+                        }
+                    }
                     let result =
                         shared
                             .lock()
@@ -961,6 +984,30 @@ async fn a_refired_notice_with_new_text_delivers_after_its_first_append_failed()
     assert_eq!(context["source"]["kind"], "unknown");
 }
 
+// Prevents: news that starts a turn into a usage limit and is not carried on, and a
+// person's next message taken for news.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_sits_in_front_of_a_turn_that_news_starts() {
+    let stack = Stack::new().await;
+    let carries_on = async |session: &str| {
+        let turn = crate::state::get_turn(&stack.deps.iii, session, 1_000).await;
+        turn.unwrap().unwrap().options.carry_on
+    };
+    for (session, status, expected) in [
+        ("idle", TurnStatus::Completed, true),
+        // It joins the turn of whoever wrote last.
+        ("busy", TurnStatus::Running, false),
+    ] {
+        stack.reset(session, status).await;
+        let news = AgentMessage::user_text("[notification] the build is done");
+        let origin = json!({ "notification": true, "binding": "sub_1" });
+        inject(&stack.deps, session, news, Some("e_news"), Some(&origin))
+            .await
+            .unwrap();
+        assert_eq!(carries_on(session).await, expected, "{session}");
+    }
+}
+
 async fn send_as(
     stack: &Stack,
     invoked: bool,
@@ -1198,6 +1245,9 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             inherits_prompt,
             budget_ledger: None,
             voice: None,
+            spoken: false,
+            hold_on_restart: false,
+            after_turn: false,
         };
         seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d, false)
             .await
@@ -1239,6 +1289,9 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         inherits_prompt: true,
         budget_ledger: None,
         voice: None,
+        spoken: false,
+        hold_on_restart: false,
+        after_turn: false,
     };
     seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d, false)
         .await
@@ -3343,6 +3396,9 @@ async fn deliver_on_ledger(
             inherits_prompt: false,
             budget_ledger: Some(id),
             voice: None,
+            spoken: false,
+            hold_on_restart: false,
+            after_turn: false,
         },
     )
     .await
@@ -4915,7 +4971,7 @@ mod after_a_stop {
     }
 
     /// The turn waits for a function of another worker.
-    async fn waits_for_a_function(stack: &Stack) {
+    pub(super) async fn waits_for_a_function(stack: &Stack) {
         let mut record = turn(stack).await;
         record.status = TurnStatus::AwaitingFunctions;
         let call = json!({"state": "pending", "function_id": "test::slow"});
@@ -5768,6 +5824,9 @@ mod sent_again_after_a_crash {
                 inherits_prompt: true,
                 budget_ledger: None,
                 voice: None,
+                spoken: false,
+                hold_on_restart: false,
+                after_turn: false,
             };
             let (outcome, _) = deliver(&stack.deps, &cfg, "s", options, copy)
                 .await

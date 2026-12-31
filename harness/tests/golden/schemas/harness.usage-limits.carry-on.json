@@ -1,0 +1,256 @@
+{
+  "function_id": "harness::usage-limits::carry-on",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      },
+      "turn_id": {
+        "description": "The failed turn the person saw (`turn_id` of the wait).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "turn_id"
+    ],
+    "title": "CarryOnRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AskedBy": {
+        "description": "Who asked a chat to wait.",
+        "oneOf": [
+          {
+            "description": "The Chat setting `limits.carry_on`.",
+            "enum": [
+              "setting"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A person, for this chat (`harness::usage-limits::carry-on`).",
+            "enum": [
+              "person"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The send of the message it answers (`options.carry_on`): a schedule's, say.",
+            "enum": [
+              "send"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "NotReady": {
+        "description": "Why a message would not get an answer now. More reasons may follow: treat one you don't know as not ready.",
+        "oneOf": [
+          {
+            "description": "The provider's usage limit.",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The provider gave no answer: it is down, busy or can't be reached.",
+            "enum": [
+              "provider_away"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It wants a new sign-in, or a key that works.",
+            "enum": [
+              "signed_out"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Trier": {
+        "description": "Who started the turn that tries a limit again.",
+        "oneOf": [
+          {
+            "description": "The harness, when the wait was over.",
+            "enum": [
+              "harness"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Anyone else: a retry, a message, a notification.",
+            "enum": [
+              "person"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "WaitState": {
+        "description": "What a chat at a usage limit does.",
+        "oneOf": [
+          {
+            "description": "It carries on by itself at `due_at_ms`.",
+            "enum": [
+              "waiting"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It starts only when a person starts it.",
+            "enum": [
+              "off"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The limit still held at the last of its tries: it no longer starts by itself.",
+            "enum": [
+              "gave_up"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It could not start within a day of its time: it no longer starts by itself.",
+            "enum": [
+              "late"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "A chat whose last answer failed at its provider's usage limit.",
+    "properties": {
+      "account": {
+        "description": "The account it ran on.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "by": {
+        "$ref": "#/definitions/AskedBy"
+      },
+      "can_carry_on": {
+        "description": "The chat can carry on by itself. False: its harness can't run a failed answer again (`harness::retry` refuses it then), or it is a side chat that consults another harness's conversation.",
+        "type": "boolean"
+      },
+      "due_at_ms": {
+        "description": "When it carries on (epoch ms), only while `waiting`. In the past, something else holds it (it is archived, a card is open, a worker it needs is away) and it looks again every minute.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "harness": {
+        "description": "The harness that ran it; absent for iii's own.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "last_tried_at_ms": {
+        "description": "When the limit was last tried again (epoch ms).",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "model": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "provider": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reason": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/NotReady"
+          }
+        ],
+        "description": "What it stands at; absent for a usage limit."
+      },
+      "resets_at_ms": {
+        "description": "When the limit is back (epoch ms), as the provider said last; absent when it said nothing that still holds.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "since_ms": {
+        "description": "When the chat first hit the limit (epoch ms), kept over refused tries.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "state": {
+        "$ref": "#/definitions/WaitState"
+      },
+      "step": {
+        "description": "Which of its tries without a time from the provider comes next (from 0); absent while it waits for a time the provider named.",
+        "format": "uint8",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "tries": {
+        "description": "How often the harness has tried again in vain.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "trying": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Trier"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "A turn runs that tries the limit again, and who started it."
+      },
+      "turn_id": {
+        "description": "The turn that failed at the limit last.",
+        "type": "string"
+      },
+      "window": {
+        "description": "The limit's window: `five_hour` or `week`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "by",
+      "can_carry_on",
+      "session_id",
+      "since_ms",
+      "state",
+      "turn_id"
+    ],
+    "title": "LimitWait",
+    "type": "object"
+  }
+}

@@ -14,6 +14,7 @@ import {
   Trash2,
 } from '@iii-workers/icons'
 import {
+  type ReactNode,
   type RefObject,
   useContext,
   useEffect,
@@ -74,6 +75,7 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { FreshSessionDivider } from './FreshSession'
 import { hasMemoryChip, MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -83,7 +85,9 @@ import { formatModelLabel, providerName } from './model-picker-presentation'
 import { PlacedChipsContext } from './PlacedChips'
 import { ReplyHarnessContext } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
+import { SteerMark } from './steer-mark'
 import { ThoughtMessage } from './ThoughtMessage'
+import { TranscriptDivider } from './TranscriptDivider'
 import { UploadStatus } from './UploadStatus'
 import { useSmoothText } from './use-smooth-text'
 import './streaming-message.css'
@@ -212,19 +216,35 @@ function MessageBody({
   switch (message.role) {
     case 'user':
       return message.notification ? (
-        <ObserverActivityCard
-          notification={message}
-          registration={registration}
-          defaultOpen={defaultOpenCalls}
-        />
+        <WithRuleMark notice={message}>
+          <ObserverActivityCard
+            notification={message}
+            registration={registration}
+            defaultOpen={defaultOpenCalls}
+          />
+        </WithRuleMark>
       ) : message.reaction ? (
         <ReactionTaskMessage message={message} />
       ) : message.spawn ? (
         <SpawnTaskMessage message={message} context={spawnContext} />
       ) : message.validation ? (
-        <ValidationNudgeMessage message={message} />
+        <HarnessPromptMessage
+          message={message}
+          label="Validator · corrective prompt"
+        />
+      ) : message.goalTurn ? (
+        <HarnessPromptMessage
+          message={message}
+          label={`Goal · turn ${message.goalTurn.turn}${
+            message.goalTurn.maxTurns ? ` of ${message.goalTurn.maxTurns}` : ''
+          }`}
+        />
       ) : (
-        <UserMessage message={message} sessionId={sessionId} />
+        // Always there, so a mark that comes later mounts nothing again.
+        <div className="flex flex-col gap-1">
+          <SteerMark messageId={message.id} />
+          <UserMessage message={message} sessionId={sessionId} />
+        </div>
       )
     case 'assistant':
       return (
@@ -313,19 +333,40 @@ function MessageBody({
           from={message.harnessSwitch.from}
           to={message.harnessSwitch.to}
         />
+      ) : message.cleared ? (
+        <FreshSessionDivider />
       ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (
-        <ObserverActivityCard
-          record={message}
-          registration={registration}
-          notification={observerNotification}
-          defaultOpen={defaultOpenCalls}
-        />
+        <WithRuleMark notice={observerNotification}>
+          <ObserverActivityCard
+            record={message}
+            registration={registration}
+            notification={observerNotification}
+            defaultOpen={defaultOpenCalls}
+          />
+        </WithRuleMark>
       ) : (
         <SystemNotice message={message} />
       )
   }
+}
+
+/** The notice of a standing rule that joined the running turn has the mark of a message
+ *  that did. No other notice has one: the harness lists none. */
+function WithRuleMark({
+  notice,
+  children,
+}: {
+  notice: UserMessageType | undefined
+  children: ReactNode
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      {notice ? <SteerMark messageId={notice.id} side="start" /> : null}
+      {children}
+    </div>
+  )
 }
 
 /**
@@ -391,20 +432,7 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
 function HarnessSwitchDivider({ from, to }: { from: string; to: string }) {
   const catalog = useContext(ReplyHarnessContext)?.catalog ?? BUILT_IN_CATALOG
   const label = `Switched from ${harnessEntry(catalog, from).name} to ${harnessEntry(catalog, to).name}`
-  return (
-    // biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: a static, non-focusable separator that carries its label text, which an <hr> cannot hold
-    <div
-      // biome-ignore lint/a11y/useAriaPropsForRole: aria-valuenow is required of a focusable separator only
-      role="separator"
-      aria-label={label}
-      data-harness-switch=""
-      className="my-2 flex items-center gap-3"
-    >
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-      <span className="text-xs text-ink-faint">{label}</span>
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-    </div>
-  )
+  return <TranscriptDivider label={label} data-harness-switch="" />
 }
 
 export { parseNotification } from '@/components/observer-activity/model'
@@ -477,17 +505,23 @@ function ReactionTaskMessage({ message }: { message: UserMessageType }) {
 }
 
 /**
- * A validation nudge (`validation: true`): the harness re-prompting the turn
- * after the output contract or a `harness::hook::on-post-turn` validator
- * rejected its result. Labeled and left-aligned like the other
+ * The harness prompting the agent again: a validation nudge, after the output
+ * contract or a `harness::hook::on-post-turn` validator rejected the turn's
+ * result, or the next turn of a goal. Labeled and left-aligned like the other
  * machine-authored user entries so it never reads as something the human
  * typed — the loop is visible AS a loop.
  */
-function ValidationNudgeMessage({ message }: { message: UserMessageType }) {
+function HarnessPromptMessage({
+  message,
+  label,
+}: {
+  message: UserMessageType
+  label: string
+}) {
   return (
     <article className="flex flex-col items-start gap-2">
       <Eyebrow as="header" className="text-ink-ghost">
-        <Prompt symbol="⟳">Validator · corrective prompt</Prompt>
+        <Prompt symbol="⟳">{label}</Prompt>
       </Eyebrow>
       <div className="max-w-[80%] border-l border-border pl-4 pr-1 py-1 break-words text-ink-faint">
         <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">

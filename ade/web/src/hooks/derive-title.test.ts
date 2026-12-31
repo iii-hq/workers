@@ -13,6 +13,11 @@ afterEach(() => {
 })
 
 describe('deriveTitle', () => {
+  it('names a chat after its goal, not after the command', () => {
+    expect(deriveTitle('/goal All tests pass')).toBe('All tests pass')
+    expect(deriveTitle('/goals of the team')).toBe('/goals of the team')
+  })
+
   it('reads a mention as its item when known, else as its provider', () => {
     primeMentionView('kanban', {
       id: '6ac4f6df-ec84-83e9-b480-4b54b9931ce0',

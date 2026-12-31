@@ -30,6 +30,7 @@ const INTERNAL = [
   'harness::chat-settings::set',
   'session::patch-meta',
   'harness::side-chat::open',
+  'harness::stop_and_hold',
 ]
 function engineList(payload: { include_internal?: boolean } = {}) {
   const ids = payload.include_internal
@@ -60,6 +61,10 @@ describe('chat capabilities (spec §0.2)', () => {
       links: true,
       chatSettings: true,
       sideChats: true,
+      stopAndHold: true,
+      sendQueued: false,
+      holdQueued: false,
+      resume: false,
       harnessRetry: false,
       tmuxAccounts: false,
       tmuxCredential: false,
@@ -69,6 +74,7 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       sessionPreview: false,
       agentSignIn: false,
+      checkGoals: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
       backgroundHarnesses: [],
@@ -96,6 +102,10 @@ describe('chat capabilities (spec §0.2)', () => {
       links: false,
       chatSettings: false,
       sideChats: true,
+      stopAndHold: false,
+      sendQueued: false,
+      holdQueued: false,
+      resume: false,
       harnessRetry: false,
       tmuxAccounts: false,
       tmuxCredential: false,
@@ -105,11 +115,22 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       sessionPreview: false,
       agentSignIn: false,
+      checkGoals: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
       backgroundHarnesses: [],
       optionHarnesses: [],
     })
+  })
+
+  it('turns Send now on with harness::send_queued', () => {
+    const functions = [{ function_id: 'harness::send_queued' }]
+    expect(capabilitiesFromCatalog({ functions }).sendQueued).toBe(true)
+  })
+
+  it('turns Resume on with harness::resume', () => {
+    const functions = [{ function_id: 'harness::resume' }]
+    expect(capabilitiesFromCatalog({ functions }).resume).toBe(true)
   })
 
   it('turns the listed sessions preview on with acp-client::sessions::preview', () => {

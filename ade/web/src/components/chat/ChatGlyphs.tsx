@@ -37,6 +37,23 @@ export function DrawnCheck({
   )
 }
 
+/** Goes on where the chat stopped: a bare play sign, filled. */
+export function ResumeGlyph() {
+  return (
+    <svg
+      className="size-4 shrink-0"
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M7 4.5v15l12-7.5z" />
+    </svg>
+  )
+}
+
 export function SendGlyph() {
   return (
     <svg

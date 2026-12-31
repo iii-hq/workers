@@ -645,6 +645,10 @@ impl Data {
                 }
                 json!({ "meta": meta })
             }
+            "session::messages" => {
+                let session = p["session_id"].as_str().unwrap_or_default();
+                json!({ "messages": self.entries.get(session).cloned().unwrap_or_default() })
+            }
             "session::append" => {
                 let entries = self.entries.entry(sid).or_default();
                 entries.push(json!({ "entry_id": p["entry_id"], "message": p["message"] }));
@@ -1420,6 +1424,7 @@ async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1450,6 +1455,7 @@ async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1476,6 +1482,7 @@ async fn retry_runs_on_the_options_a_plain_send_would_take() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1521,6 +1528,7 @@ async fn a_sub_agents_retry_resolves_from_its_parents_current_turn() {
         RetryRequest {
             session_id: "s_child".into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1549,6 +1557,7 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1583,6 +1592,34 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_refuses_a_turn_from_before_a_fresh_session() {
+    let fake = Fake::with_accounts(json!({})).await;
+    let failed = failed_turn(false);
+    crate::state::put_turn(&fake.deps.iii, &failed, TIMEOUT)
+        .await
+        .unwrap();
+    let line = json!({ "entry_id": "line", "custom": {
+        "custom_type": "compaction", "data": crate::fresh::line(failed.created_at + 1) } });
+    fake.data
+        .lock()
+        .unwrap()
+        .entries
+        .insert(S.into(), vec![line]);
+    let again = retry(
+        &fake.deps,
+        RetryRequest {
+            session_id: S.into(),
+            report_to_parent: None,
+            resume_goal: false,
+        },
+    )
+    .await;
+    let error = again.unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("nothing_to_retry"));
+    assert!(fake.calls_to("session::append").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_refuses_a_turn_that_did_not_fail() {
     let fake = Fake::with_accounts(json!({})).await;
     let missing = retry(
@@ -1590,6 +1627,7 @@ async fn retry_refuses_a_turn_that_did_not_fail() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1606,6 +1644,7 @@ async fn retry_refuses_a_turn_that_did_not_fail() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1809,6 +1848,10 @@ async fn an_unreadable_ledger_day_is_moved_aside_not_counted_over() {
 
 const PARENT: &str = "s_parent";
 
+fn iii_child(record: &TurnRecord) -> crate::child_report::ChildTurn {
+    crate::child_report::ChildTurn::Iii(Box::new(record.clone()))
+}
+
 /// A sub-agent's failed turn, spawned by `PARENT`'s turn `t_p1`, whose
 /// report already fired (no unfired report on it is left).
 async fn failed_child(fake: &Fake) -> TurnRecord {
@@ -1860,6 +1903,7 @@ async fn retry_adds_the_child_report_again() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1883,7 +1927,7 @@ async fn retry_adds_the_child_report_again() {
     assert_eq!(record.parent, child.parent);
     // An unfired report still stands: no second one.
     assert!(
-        crate::child_report::observe_again_for_retry(&fake.deps, &child)
+        crate::child_report::observe_again_for_retry(&fake.deps, &iii_child(&child))
             .await
             .is_none()
     );
@@ -1910,6 +1954,7 @@ async fn retry_adds_a_direct_childs_report_again() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1937,6 +1982,7 @@ async fn retry_without_parent_is_unchanged() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: Some(true),
+            resume_goal: false,
         },
     )
     .await
@@ -1950,7 +1996,7 @@ async fn retry_without_parent_is_unchanged() {
         .await
         .unwrap();
     assert!(
-        crate::child_report::observe_again_for_retry(&fake.deps, &child)
+        crate::child_report::observe_again_for_retry(&fake.deps, &iii_child(&child))
             .await
             .is_none()
     );
@@ -1965,6 +2011,7 @@ async fn report_to_parent_false_skips() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: Some(false),
+            resume_goal: false,
         },
     )
     .await

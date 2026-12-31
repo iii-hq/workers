@@ -36,6 +36,7 @@ import {
   type Spread,
 } from 'lexical'
 import { type JSX, type ReactNode, useContext, useEffect, useRef } from 'react'
+import { useFreeEscape } from '@/hooks/use-free-escape'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
@@ -286,12 +287,13 @@ function AttachmentPreview({
   attachment: Attachment
   children: ReactNode
 }) {
+  const freeEscape = useFreeEscape()
   const src = attachment.type.startsWith('image/')
     ? attachment.dataUrl
     : undefined
   if (!src) return <>{children}</>
   return (
-    <TooltipPrimitive.Root>
+    <TooltipPrimitive.Root {...freeEscape}>
       <TooltipPrimitive.Trigger
         delay={120}
         closeDelay={0}

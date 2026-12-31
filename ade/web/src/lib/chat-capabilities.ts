@@ -14,6 +14,10 @@
  * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
+ * | `stopAndHold`    | `harness::stop_and_hold`    | Stop takes queued messages back into the composer |
+ * | `sendQueued`     | `harness::send_queued`      | no Queue or Steer setting; a waiting message can only be moved to the front |
+ * | `holdQueued`     | `harness::hold_queued`      | a queued message is taken out of the queue while it is edited |
+ * | `resume`         | `harness::resume`           | no Resume in the send button; held messages keep theirs |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
@@ -25,6 +29,7 @@
  * | `backgroundHarnesses` | `<harness>::background::list` (and `read`, `stop`, `on-changed`) | no background tray, chips or monitor cards in that harness's chats (chat harnesses H26) |
  * | `optionHarnesses` | `<harness>::harness::options::get` (and `set`, `reset`, `on-changed`) | no mode or option control in that ACP agent's chats |
  * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
+ * | `checkGoals`     | `router::goal-check`       | no new goal and no Resume; a goal can still be paused and cleared |
  * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
@@ -61,6 +66,15 @@ export interface ChatCapabilities {
   links: boolean
   chatSettings: boolean
   sideChats: boolean
+  /** `harness::stop_and_hold`: Stop leaves the queue where it is, paused. */
+  stopAndHold: boolean
+  /** `harness::send_queued`: a message can wait for the end of the turn, and one that
+   *  waits can be sent at once. */
+  sendQueued: boolean
+  /** `harness::hold_queued`: a queued message stays in the queue while it is edited. */
+  holdQueued: boolean
+  /** `harness::resume`: a chat that stopped can go on, in every harness. */
+  resume: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
@@ -82,6 +96,8 @@ export interface ChatCapabilities {
   sessionPreview: boolean
   /** `acp-client::sign_in::start`: an acp-client that signs its agents in and out from Settings. */
   agentSignIn: boolean
+  /** `router::goal-check`: somebody can say whether a chat's goal is met. */
+  checkGoals: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
   adoptHarnesses: string[]
   /** `<harness>::harness::sessions`: the harnesses whose agents list their own sessions, for the import dialog. */
@@ -123,6 +139,10 @@ export const CAPABILITY_FUNCTIONS = {
   links: 'harness::link',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
+  stopAndHold: 'harness::stop_and_hold',
+  sendQueued: 'harness::send_queued',
+  holdQueued: 'harness::hold_queued',
+  resume: 'harness::resume',
   harnessRetry: 'harness::retry',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
@@ -131,6 +151,7 @@ export const CAPABILITY_FUNCTIONS = {
   harnessModels: 'harness::harnesses::models',
   sessionPreview: 'acp-client::sessions::preview',
   agentSignIn: 'acp-client::sign_in::start',
+  checkGoals: 'router::goal-check',
 } as const satisfies Record<FunctionCapability, string>
 
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
@@ -143,6 +164,10 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   links: false,
   chatSettings: false,
   sideChats: false,
+  stopAndHold: false,
+  sendQueued: false,
+  holdQueued: false,
+  resume: false,
   harnessRetry: false,
   tmuxAccounts: false,
   tmuxCredential: false,
@@ -152,6 +177,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   harnessModels: false,
   sessionPreview: false,
   agentSignIn: false,
+  checkGoals: false,
   adoptHarnesses: [],
   sessionHarnesses: [],
   backgroundHarnesses: [],
@@ -234,6 +260,10 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     links: ids.has(CAPABILITY_FUNCTIONS.links),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
+    stopAndHold: ids.has(CAPABILITY_FUNCTIONS.stopAndHold),
+    sendQueued: ids.has(CAPABILITY_FUNCTIONS.sendQueued),
+    holdQueued: ids.has(CAPABILITY_FUNCTIONS.holdQueued),
+    resume: ids.has(CAPABILITY_FUNCTIONS.resume),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),
@@ -246,10 +276,23 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     harnessModels: ids.has(CAPABILITY_FUNCTIONS.harnessModels),
     sessionPreview: ids.has(CAPABILITY_FUNCTIONS.sessionPreview),
     agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
+    checkGoals: ids.has(CAPABILITY_FUNCTIONS.checkGoals),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
     backgroundHarnesses: harnessesWithAll(ids, BACKGROUND_FUNCTION_SUFFIXES),
     optionHarnesses: harnessesWithAll(ids, AGENT_OPTIONS_SUFFIXES),
+  }
+}
+
+type CatalogReader = (response: unknown) => void
+const catalogReaders = new Set<CatalogReader>()
+
+/** Hands every catalogue read here on, so that what else comes from the
+ *  engine's functions follows them without a read and a watch of its own. */
+export function onCatalog(read: CatalogReader): () => void {
+  catalogReaders.add(read)
+  return () => {
+    catalogReaders.delete(read)
   }
 }
 
@@ -263,7 +306,10 @@ export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
       'engine::functions::list',
       CATALOG_REQUEST,
     )
-    if (seq === readSeq && !frozen) set(capabilitiesFromCatalog(response))
+    if (seq === readSeq && !frozen) {
+      set(capabilitiesFromCatalog(response))
+      for (const read of catalogReaders) read(response)
+    }
   } catch {
     // keep the last known answer
   }

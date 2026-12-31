@@ -218,10 +218,20 @@ pub struct WorkerConfig {
     #[serde(skip, default = "default_handoff_budget_bytes")]
     pub handoff_budget_bytes: usize,
 
+    /// [`ChatEntry::goal_max_turns`], filled from the chat entry. Never
+    /// written here.
+    #[serde(skip, default = "default_goal_max_turns")]
+    pub goal_max_turns: u32,
+
     /// [`ChatEntry::claude_code`], filled from the chat entry. Never in this
     /// entry, as `default_model`.
     #[serde(skip)]
     pub claude_code: ClaudeCodeConfig,
+
+    /// [`ChatEntry::limits`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub limits: LimitsConfig,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -261,12 +271,26 @@ pub struct ChatEntry {
     )]
     pub handoff_budget_bytes: usize,
 
+    /// Turns a `/goal` runs before it asks the person; a resume gives it as
+    /// many again. 0 counts as 1. Left out while it is the default.
+    #[serde(
+        default = "default_goal_max_turns",
+        skip_serializing_if = "is_default_goal_max_turns"
+    )]
+    pub goal_max_turns: u32,
+
     /// The Chat's Claude Code settings (claude-code-skip-permissions §1):
     /// `skip_permissions`, the global default projects inherit. Read and
     /// written by devices through `harness::chat-settings::get|set`. Left
     /// out while it is the default.
     #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
     pub claude_code: ClaudeCodeConfig,
+
+    /// What a conversation does at its provider's usage limit. Read and
+    /// written by devices through `harness::chat-settings::get|set`. Left out
+    /// while it is the default.
+    #[serde(default, skip_serializing_if = "LimitsConfig::is_default")]
+    pub limits: LimitsConfig,
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -279,7 +303,9 @@ impl Default for ChatEntry {
             default_model: None,
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
+            goal_max_turns: default_goal_max_turns(),
             claude_code: ClaudeCodeConfig::default(),
+            limits: LimitsConfig::default(),
         }
     }
 }
@@ -321,12 +347,30 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("goal_max_turns") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<u32>(stored.clone()) {
+                Ok(turns) => entry.goal_max_turns = turns,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable goal_max_turns in the harness chat entry; using the default");
+                }
+            },
+        }
         match map.get("claude_code") {
             None | Some(Value::Null) => {}
             Some(stored) => match serde_json::from_value::<ClaudeCodeConfig>(stored.clone()) {
                 Ok(claude_code) => entry.claude_code = claude_code,
                 Err(error) => {
                     tracing::warn!(%error, "unreadable claude_code in the harness chat entry; using the default");
+                }
+            },
+        }
+        match map.get("limits") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<LimitsConfig>(stored.clone()) {
+                Ok(limits) => entry.limits = limits,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable limits in the harness chat entry; using the default");
                 }
             },
         }
@@ -338,7 +382,9 @@ impl ChatEntry {
             default_model: cfg.default_model.clone(),
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
+            goal_max_turns: cfg.goal_max_turns,
             claude_code: cfg.claude_code.clone(),
+            limits: cfg.limits.clone(),
         }
     }
 
@@ -347,7 +393,9 @@ impl ChatEntry {
         cfg.default_model = self.default_model;
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
+        cfg.goal_max_turns = self.goal_max_turns;
         cfg.claude_code = self.claude_code;
+        cfg.limits = self.limits;
     }
 
     pub fn to_json(&self) -> Value {
@@ -418,6 +466,22 @@ pub struct ClaudeCodeConfig {
 }
 
 impl ClaudeCodeConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`ChatEntry::limits`]: what a conversation does at its provider's usage
+/// limit. Read leniently, as [`ClaudeCodeConfig`] is.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+pub struct LimitsConfig {
+    /// A conversation whose answer hit the limit waits and carries on by
+    /// itself when the limit is back. Off by default.
+    #[serde(default)]
+    pub carry_on: bool,
+}
+
+impl LimitsConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -572,6 +636,12 @@ pub struct BootSignature {
 fn default_max_turns() -> u32 {
     500
 }
+fn default_goal_max_turns() -> u32 {
+    25
+}
+fn is_default_goal_max_turns(value: &u32) -> bool {
+    *value == default_goal_max_turns()
+}
 fn default_pending_timeout_ms() -> u64 {
     1_800_000
 }
@@ -720,6 +790,7 @@ impl Default for WorkerConfig {
     fn default() -> Self {
         Self {
             default_max_turns: default_max_turns(),
+            goal_max_turns: default_goal_max_turns(),
             default_pending_timeout_ms: default_pending_timeout_ms(),
             max_depth: default_max_depth(),
             max_children: default_max_children(),
@@ -749,6 +820,7 @@ impl Default for WorkerConfig {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            limits: LimitsConfig::default(),
         }
     }
 }
@@ -928,6 +1000,15 @@ mod tests {
         let odd = ChatEntry::from_stored(&serde_json::json!({ "handoff_budget_bytes": "lots" }));
         assert_eq!(odd.handoff_budget_bytes, 64_000);
         assert!(applied.to_json().get("handoff_budget_bytes").is_none());
+        // The turns of a goal: the same.
+        let set = ChatEntry::from_stored(&serde_json::json!({ "goal_max_turns": 5 }));
+        assert_eq!(set.to_json(), serde_json::json!({ "goal_max_turns": 5 }));
+        set.apply(&mut applied);
+        assert_eq!(applied.goal_max_turns, 5);
+        assert_eq!(ChatEntry::of(&applied).goal_max_turns, 5);
+        let odd = ChatEntry::from_stored(&serde_json::json!({ "goal_max_turns": -1 }));
+        assert_eq!(odd.goal_max_turns, 25);
+        assert!(applied.to_json().get("goal_max_turns").is_none());
         assert!(
             WorkerConfig::from_json(&serde_json::json!({ "handoff_budget_bytes": 1 })).is_err()
         );
@@ -979,6 +1060,30 @@ mod tests {
                 !ChatEntry::from_stored(&odd).claude_code.skip_permissions,
                 "{odd}"
             );
+        }
+    }
+
+    /// As `claude_code`: in the chat entry only, left out while off, and a
+    /// value this harness cannot read is off.
+    #[test]
+    fn the_usage_limit_settings_live_in_the_chat_entry() {
+        assert!(!WorkerConfig::default().limits.carry_on);
+        let stored = serde_json::json!({ "limits": { "carry_on": true } });
+        let on = ChatEntry::from_stored(&stored);
+        assert_eq!(on.to_json(), stored);
+        let mut applied = WorkerConfig::default();
+        on.apply(&mut applied);
+        assert!(applied.limits.carry_on);
+        assert!(ChatEntry::of(&applied).limits.carry_on);
+        assert!(applied.to_json().get("limits").is_none());
+        assert!(v1_14::WorkerConfig::from_json(&applied.to_json()).is_ok());
+        for off in [
+            serde_json::json!({ "limits": { "carry_on": false } }),
+            serde_json::json!({ "limits": { "carry_on": "yes" } }),
+            serde_json::json!({ "limits": true }),
+            serde_json::json!({ "limits": null }),
+        ] {
+            assert_eq!(ChatEntry::from_stored(&off), ChatEntry::default(), "{off}");
         }
     }
 

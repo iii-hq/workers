@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type {
   AssistantMessage,
   FunctionCallMessage,
@@ -13,6 +14,7 @@ import {
   resolveEmptyState,
   unloadedEntryIds,
 } from './MessageList'
+import { type SteerMarks, SteerMarksContext } from './steer-mark'
 
 function call(id: string): FunctionCallMessage {
   return {
@@ -235,6 +237,43 @@ describe('MessageList function-call groups', () => {
     expect(html).toContain(
       'data-message-row="e_obsfired_obs_1_1 e_fire_obs_1_1"',
     )
+  })
+
+  it('marks the notice of a standing rule that joined the turn, alone and beside its fire', () => {
+    const notice: UserMessage = {
+      id: 'e_fire_obs_1_1',
+      role: 'user',
+      content: '[notification] build: {"ok":true}',
+      createdAt: 0,
+      notification: true,
+    }
+    const fired: Message = {
+      id: 'e_obsfired_obs_1_1',
+      role: 'system',
+      kind: 'observer-fired',
+      content: 'build · notified this chat',
+      observer: {
+        observer_id: 'obs_1',
+        target: 'harness::send',
+        once: false,
+        retired: false,
+        fired_at: 1,
+      },
+      createdAt: 0,
+    }
+    for (const messages of [[notice], [notice, fired]]) {
+      const drawn = (marks: SteerMarks) =>
+        renderToStaticMarkup(
+          <TooltipProvider>
+            <SteerMarksContext.Provider value={marks}>
+              <MessageList messages={messages} focusMessageId={notice.id} />
+            </SteerMarksContext.Provider>
+          </TooltipProvider>,
+        )
+      const marked = drawn(new Map([[notice.id, 'read']]))
+      expect(marked.match(/data-steer-mark="read"/g)).toHaveLength(1)
+      expect(drawn(new Map())).not.toContain('data-steer-mark')
+    }
   })
 
   it('exposes a pending approval as a focusable, named action target', () => {

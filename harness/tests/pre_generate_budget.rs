@@ -53,7 +53,12 @@ impl Store {
                 self.state.remove(&(scope, key));
                 Ok(json!({}))
             }
-            "state::list" | "harness::state::list" => Ok(json!([])),
+            "state::list" | "harness::state::list" => Ok(self
+                .state
+                .iter()
+                .filter(|((listed, _), _)| *listed == scope && scope == "harness_queue")
+                .map(|(_, value)| value.clone())
+                .collect()),
             "state::list_keys" => Ok(json!({"keys": []})),
             "harness::state::compare-and-set" => {
                 let old = self
@@ -72,6 +77,13 @@ impl Store {
                 Ok(json!({"meta": {"session_id": "s", "metadata": {}}, "created": false}))
             }
             "session::messages" => Ok(json!({"messages": self.messages})),
+            "session::get-message" => {
+                let there = self
+                    .messages
+                    .iter()
+                    .any(|entry| entry["entry_id"] == data["entry_id"]);
+                Ok(json!({"entry": {"revision": u64::from(there)}}))
+            }
             "session::append" => {
                 let entry_id = match &data["entry_id"] {
                     Value::Null => json!(format!("e{}", self.messages.len())),
@@ -253,6 +265,22 @@ impl Stack {
     /// Run the turn's current step up to the provider boundary and return
     /// what it sent to `context::assemble` and the final request it counted.
     async fn step(&self) -> (Value, Value) {
+        let mark = self.run().await;
+        let store = self.store.lock().unwrap();
+        let sent = |function: &str| {
+            store.calls[mark..]
+                .iter()
+                .find(|(f, _)| f == function)
+                .unwrap_or_else(|| panic!("the step calls {function}"))
+                .1
+                .clone()
+        };
+        (sent("context::assemble"), sent("context::count-tokens"))
+    }
+
+    /// Run the turn's current step up to the provider boundary. Returns how many
+    /// calls there were before it.
+    async fn run(&self) -> usize {
         let turn = self.turn();
         let payload = serde_json::from_value(json!({"session_id": "s",
             "turn_id": turn["turn_id"], "step": turn["step"], "depth": 0}))
@@ -264,16 +292,16 @@ impl Stack {
         )
         .await
         .expect("the step reaches the provider boundary");
+        mark
+    }
+
+    /// The words of the chat's messages, in their order.
+    fn said(&self) -> Vec<String> {
         let store = self.store.lock().unwrap();
-        let sent = |function: &str| {
-            store.calls[mark..]
-                .iter()
-                .find(|(f, _)| f == function)
-                .unwrap_or_else(|| panic!("the step calls {function}"))
-                .1
-                .clone()
-        };
-        (sent("context::assemble"), sent("context::count-tokens"))
+        (store.messages.iter())
+            .filter_map(|entry| entry["message"]["content"][0]["text"].as_str())
+            .map(str::to_string)
+            .collect()
     }
 
     async fn send(&self, text: &str) {
@@ -364,4 +392,62 @@ async fn static_hook_text_is_assembled_and_dynamic_hook_text_sizes_the_next_rese
         DYNAMIC_TOKENS - 256,
         "a new turn's first step reserves the measured hook text, not the flat 256"
     );
+}
+
+/// A restart in the middle of a reply: the step runs again and writes its reply where the
+/// first try began it, so a message it took along would stand below its own answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_that_runs_again_leaves_what_waits_to_the_next_one() {
+    let stack = Stack::new().await;
+    stack.send("first").await;
+    let turn = stack.turn();
+    let own = format!("e_{}_0_assistant", turn["turn_id"].as_str().unwrap());
+    stack.store.lock().unwrap().messages.push(json!({
+        "entry_id": own,
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "half a rep"}],
+            "model": "fake", "provider": "fake", "stop_reason": "end", "timestamp": 1},
+    }));
+    stack.send("second").await;
+
+    stack.run().await;
+    assert_eq!(stack.said(), ["first", "half a rep"]);
+
+    // The next step has no reply yet, so it takes the message and answers it below.
+    {
+        let mut store = stack.store.lock().unwrap();
+        let key = ("harness_turn".to_string(), "s".to_string());
+        let mut turn = turn;
+        turn["step"] = json!(1);
+        store.state.insert(key, turn);
+    }
+    stack.run().await;
+    assert_eq!(stack.said()[..3], ["first", "half a rep", "second"]);
+}
+
+/// A restart while the turn ended: the reply is finished, and what waited stands below it.
+/// Written again, the reply would answer that from above it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_reply_with_a_message_below_it_is_followed_by_another() {
+    let stack = Stack::new().await;
+    stack.send("first").await;
+    let own = format!(
+        "e_{}_0_assistant",
+        stack.turn()["turn_id"].as_str().unwrap()
+    );
+    let reply = json!({
+        "entry_id": own,
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "the reply"}],
+            "model": "fake", "provider": "fake", "stop_reason": "end", "timestamp": 1},
+    });
+    let second = json!({
+        "entry_id": "e_second",
+        "message": {"role": "user", "content": [{"type": "text", "text": "second"}], "timestamp": 2},
+    });
+    stack.store.lock().unwrap().messages.extend([reply, second]);
+
+    stack.run().await;
+
+    assert_eq!(stack.said(), ["first", "the reply", "second"]);
+    assert_eq!(stack.turn()["step"], 1);
+    assert_eq!(stack.turn()["status"], "running");
 }

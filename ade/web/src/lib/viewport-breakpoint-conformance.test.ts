@@ -44,11 +44,6 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     reason: 'phone chrome: the toolbar folds into the one-line phone composer',
   },
   'components/chat/CopyMessageButton.tsx': { max: 1, reason: TOUCH },
-  'components/chat/QueuedStrip.tsx': {
-    max: 2,
-    reason:
-      'phone chrome: 16px rows on phones, the keyboard hint only where a keyboard is',
-  },
   'components/chat/DirectoryPicker.tsx': {
     max: 94,
     reason: `${SHEET} (the sheet switches at 768px, see mobileSheet)`,

@@ -28,6 +28,10 @@
             "description": "The conversation's background shells and monitors (`claude-code::background::*`, H26).",
             "type": "boolean"
           },
+          "clear": {
+            "description": "The chat can start a fresh session (`claude-code::harness::release`).",
+            "type": "boolean"
+          },
           "compact": {
             "description": "`/compact` runs Claude Code's own (`harness.compact`).",
             "type": "boolean"
@@ -79,6 +83,7 @@
           "attachment_mentions",
           "attachments",
           "background",
+          "clear",
           "compact",
           "delegation",
           "effort",

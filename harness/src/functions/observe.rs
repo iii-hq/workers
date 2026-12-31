@@ -38,6 +38,7 @@ use crate::clients::EngineClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::policy::CompiledPolicy;
+use crate::stack::boxed;
 use crate::subscriptions;
 use crate::types::content::ContentBlock;
 use crate::types::model::AgentFunction;
@@ -615,6 +616,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // queued message, or disposing a whole session tree's observers.
         || function_id == crate::functions::UNQUEUE_ID
         || function_id == crate::functions::MOVE_QUEUED_ID
+        // Only the person holds their queue, and sends what is held.
+        || function_id == crate::functions::RESUME_QUEUED_ID
+        || function_id == crate::functions::SEND_QUEUED_ID
+        || function_id == crate::functions::HOLD_QUEUED_ID
+        || function_id == crate::functions::STOP_AND_HOLD_ID
         || function_id == crate::functions::TEARDOWN_ID
         // `harness::function::call` takes the session lock a running step
         // already holds: an agent calling it for its own session deadlocks,
@@ -646,6 +652,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
+        // The person's Resume: it goes on in any chat, also one they stopped.
+        || function_id == crate::functions::resume::RESUME_ID
+        || function_id == crate::functions::resume::GET_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
@@ -654,6 +663,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             // What a conversation asks the person about, and what the person
             // always allows in it.
             "harness::limits::",
+            // What a chat does at its usage limit is the person's call.
+            "harness::usage-limits::",
             // What the gate asks the person, and how. It refuses these to
             // agents too, but a call typed in a shell doesn't pass there.
             "approval::",
@@ -794,7 +805,11 @@ async fn intercept_send(
     request: crate::functions::send::SendRequest,
     caller_session_id: &str,
 ) -> ResultData {
-    match crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true).await {
+    match boxed(|| {
+        crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true)
+    })
+    .await
+    {
         Ok(response) => match serde_json::to_value(response) {
             Ok(value) => call::normalized_result(value),
             Err(error) => call::invocation_error_result(
@@ -2133,7 +2148,7 @@ async fn approval_verdict(
     arguments: &Value,
     limited: bool,
 ) -> Result<Verdict, String> {
-    let gated = Box::pin(deps.hooks.gate_settled(None)).await?;
+    let gated = boxed(|| deps.hooks.gate_settled(None)).await?;
     // No approval gate in this project: the same verdict as its absence below,
     // without an engine error per observe.
     if !gated && deps.function_known_absent(APPROVAL_EVALUATE_ID).await {
@@ -3378,6 +3393,12 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        "harness::resume",
+        "harness::resume::get",
+        crate::functions::RESUME_QUEUED_ID,
+        crate::functions::SEND_QUEUED_ID,
+        crate::functions::HOLD_QUEUED_ID,
+        crate::functions::STOP_AND_HOLD_ID,
         "harness::ask::answer",
         "harness::ask::settle",
         "kanban::question::answer",
@@ -3709,6 +3730,9 @@ pub(crate) mod tests {
             "voice::talk::push",
             "approval::let-through",
             "approval::set-mode",
+            "harness::usage-limits::carry-on",
+            "harness::usage-limits::list",
+            "harness::usage-limits::check",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }

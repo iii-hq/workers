@@ -22,6 +22,7 @@ use crate::functions::spawn::{SpawnRequest, SubagentDisplay};
 use crate::ids;
 use crate::policy;
 use crate::prompt;
+use crate::stack::boxed;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::{Model, ThinkingLevel};
@@ -99,26 +100,30 @@ pub async fn spawn_from_turn(
     // A child another harness runs (chat-harnesses H32): same link, guards
     // and report, through that harness's turn path.
     if let Some(harness) = crate::delegation::foreign_harness(&req) {
-        return crate::delegation::spawn(
-            deps,
-            &cfg,
-            &req,
-            harness,
-            &parent_link,
-            parent,
-            reuses_existing,
-        )
+        return boxed(|| {
+            crate::delegation::spawn(
+                deps,
+                &cfg,
+                &req,
+                harness,
+                &parent_link,
+                parent,
+                reuses_existing,
+            )
+        })
         .await
         .map_err(|e| is_error(e.code(), e.to_string()));
     }
-    seed_child(
-        deps,
-        &cfg,
-        &req,
-        Some(&parent_link),
-        Some(parent),
-        reuses_existing,
-    )
+    boxed(|| {
+        seed_child(
+            deps,
+            &cfg,
+            &req,
+            Some(&parent_link),
+            Some(parent),
+            reuses_existing,
+        )
+    })
     .await
     .map_err(|e| is_error(e.code(), e.to_string()))
 }
@@ -809,6 +814,7 @@ async fn seed_child(
         // Composer args are the person's picks for their own chat: never
         // inherited, so a child's runtime context has no Composer line.
         composer_args: None,
+        carry_on: false,
         max_validation_retries: req
             .options
             .as_ref()
@@ -986,6 +992,11 @@ async fn seed_child(
     } else {
         None
     };
+    if let Some(last) = &previous_child
+        && crate::limit_wait::queue::waits_since(deps, &child_session_id, &last.turn_id).await?
+    {
+        return Err(crate::limit_wait::queue::refuse_task(&child_session_id));
+    }
     // A re-tasked child keeps its own working directory (it may have moved
     // into a worktree it created): `send` inherits it from the child's turn.
     if keeps_own_root(explicit_root, previous_child.as_ref()) {
@@ -1115,6 +1126,9 @@ async fn seed_child(
             inherits_prompt: false,
             budget_ledger: None,
             voice: None,
+            spoken: false,
+            hold_on_restart: false,
+            after_turn: false,
         },
     )
     .await;
@@ -1607,6 +1621,7 @@ mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
+            queue_next: false,
             fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
@@ -1636,6 +1651,7 @@ mod tests {
                 system_prompt_ref: None,
                 response_language: None,
                 composer_args: None,
+                carry_on: false,
             },
             calls: Default::default(),
             parent: None,
@@ -1658,6 +1674,7 @@ mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

@@ -147,7 +147,7 @@ pub fn mark_delivered(options: &mut TurnOptions, rows: &[QueuedMessage]) -> bool
     true
 }
 
-fn returnable(voice: Option<&SpokenMessage>) -> bool {
+pub(crate) fn returnable(voice: Option<&SpokenMessage>) -> bool {
     voice.is_some_and(|voice| voice.returnable)
 }
 
@@ -187,19 +187,26 @@ pub async fn give_back(deps: &Deps, session_id: &str) {
         }
     };
     for row in rows.iter().filter(|row| returnable(row.voice.as_ref())) {
-        let request = UnqueueRequest {
-            session_id: session_id.to_string(),
-            entry_id: row.entry_id.clone(),
-        };
-        match unqueue(deps, request).await {
-            Ok(answer) if answer.removed => {
-                deps.events.emit_returned(session_id, &row.entry_id).await;
-            }
-            // Delivered already, or given back by another.
-            Ok(_) => {}
-            Err(error) => tracing::warn!(session_id, %error, "could not give words back"),
+        if let Err(error) = give_back_one(deps, row).await {
+            tracing::warn!(session_id, %error, "could not give words back");
         }
     }
+}
+
+/// `row` leaves its queue, and whoever sent it hears that. `false`: it is delivered
+/// already, or given back by another.
+pub(crate) async fn give_back_one(deps: &Deps, row: &QueuedMessage) -> Result<bool, HarnessError> {
+    let request = UnqueueRequest {
+        session_id: row.session_id.clone(),
+        entry_id: row.entry_id.clone(),
+    };
+    let removed = unqueue(deps, request).await?.removed;
+    if removed {
+        deps.events
+            .emit_returned(&row.session_id, &row.entry_id)
+            .await;
+    }
+    Ok(removed)
 }
 
 fn set(options: &mut TurnOptions, mark: Value) {

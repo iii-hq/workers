@@ -77,7 +77,7 @@ async fn finished_turn(stack: &Stack) -> String {
     .unwrap();
     turn
 }
-fn observer(label: &str, created_at: i64) -> Binding {
+pub(crate) fn observer(label: &str, created_at: i64) -> Binding {
     Binding {
         id: format!("sub_{created_at}"),
         observer_id: Some(format!("sub_{created_at}")),
@@ -100,7 +100,7 @@ fn observer(label: &str, created_at: i64) -> Binding {
         created_at,
     }
 }
-async fn store_observer(stack: &Stack, binding: &Binding) {
+pub(crate) async fn store_observer(stack: &Stack, binding: &Binding) {
     crate::state::cas_binding(&stack.deps.iii, None, binding, 1000)
         .await
         .unwrap();
@@ -380,6 +380,36 @@ async fn queued_messages_refuse_the_switch() {
     untouched(&stack);
 }
 
+// Prevents: a chat that can't be switched for a message no client shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notification_a_stop_held_does_not_refuse_it() {
+    let stack = switch_stack().await;
+    let turn = start(&stack, "first").await;
+    let text = AgentMessage::user_text("[notification] fired");
+    let origin = json!({ "notification": true, "binding": "sub_1" });
+    crate::functions::send::inject(&stack.deps, "s1", text, Some("e_fire_sub_1"), Some(&origin))
+        .await
+        .unwrap();
+    let stopped = crate::functions::stop::handle(&stack.deps, stop_req(None)).await;
+    assert!(stopped.unwrap().stopping);
+    let ended = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed",
+        "status": "cancelled" });
+    ext_turn::report(&stack.deps, report_req(ended))
+        .await
+        .unwrap();
+
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+
+    // Resume finds no turn to go on from yet, and leaves it to the person's next message.
+    let request = crate::held_queue::ResumeQueuedRequest {
+        session_id: "s1".into(),
+    };
+    let answer = crate::held_queue::resume(&stack.deps, request).await;
+    assert_eq!(answer.unwrap().resumed, 0);
+    let held = crate::state::is_queued_held(&stack.deps.iii, "s1", "e_fire_sub_1", 1000).await;
+    assert!(held.unwrap());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_open_card_refuses_the_switch() {
     let stack = switch_stack().await;
@@ -565,6 +595,57 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
     assert_eq!(order, ["release", "forget", "set-harness", "entry"]);
 }
 
+// Prevents: a run that whoever follows it waits for in vain, because the chat went to
+// another agent while it stood at its usage limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_while_the_chat_waits_for_its_limit_ends_the_run() {
+    // Nothing goes wrong, the wait can't be read, or the turn can't be cleared.
+    for (unread, stuck) in [(false, false), (true, false), (false, true)] {
+        switch_at_a_limit(unread, stuck).await;
+    }
+}
+
+async fn switch_at_a_limit(unread: bool, stuck: bool) {
+    let stack = switch_stack().await;
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.limits.carry_on = true;
+    *stack.deps.config.write().await = std::sync::Arc::new(cfg);
+    start(&stack, "hello").await;
+    let live = stack.record("s1").await;
+    let resets_at_ms = crate::types::message::AgentMessage::now_ms() + 3_600_000;
+    let failure = json!({ "code": crate::accounts::USAGE_LIMIT_CODE, "retryable": false,
+        "details": { "usage_limit": true, "resets_at_ms": resets_at_ms } });
+    let failed = ExtTurnRecord {
+        status: TurnStatus::Failed,
+        failure: Some(serde_json::from_value(failure).unwrap()),
+        retry: true,
+        ended_at: Some(crate::types::message::AgentMessage::now_ms()),
+        ..live.clone()
+    };
+    let swapped = swap_record(&stack.deps, Some(&live), Some(&failed)).await;
+    assert!(swapped.unwrap());
+    crate::limit_wait::foreign_turn_ended(&stack.deps, &failed).await;
+    let waits = crate::limit_wait::holds_report(&stack.deps, "s1").await;
+    assert!(waits.unwrap());
+
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.fail_scope = unread.then_some(crate::limit_wait::SCOPE);
+        data.fail_record_swap = stuck;
+    }
+    let switched = handle(&stack.deps, req("acp-two")).await;
+    assert_eq!(switched.is_err(), unread || stuck);
+    stack.data.lock().unwrap().fail_scope = None;
+    // An event gets no answer. These calls do, and only after the event before them.
+    let last = ext_turn::get_record(&stack.deps, "s1").await.unwrap();
+    assert_eq!(last.is_some(), unread || stuck);
+    let waits = crate::limit_wait::holds_report(&stack.deps, "s1").await;
+    assert_eq!(waits.unwrap(), unread, "refused, it waits on");
+    let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+    let told = |end: &&Value| end["turn_id"] == failed.turn_id && end["terminal"] == true;
+    assert_eq!(ends.iter().filter(told).count(), usize::from(!unread));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_busy_agent_refuses_and_nothing_changes() {
     let stack = switch_stack().await;
@@ -577,6 +658,18 @@ async fn a_busy_agent_refuses_and_nothing_changes() {
         (
             "subagent",
             "Fake still has a sub-agent working in the background. Wait for it to finish or stop it, then switch.",
+        ),
+        (
+            "background",
+            "Fake still runs a command in the background. Wait for it to finish or stop it, then switch.",
+        ),
+        (
+            "card",
+            "Fake waits for your answer. Answer or dismiss it, then switch.",
+        ),
+        (
+            "message",
+            "A message for Fake still waits in this chat. Let it through or remove it, then switch.",
         ),
     ] {
         stack.data.lock().unwrap().release = json!({"status":"busy","reason":reason});

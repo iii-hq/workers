@@ -120,6 +120,7 @@ impl Store {
                 "session_id": data["session_id"], "title": "owner", "metadata": {}
             }})),
             "session::append" => Ok(json!({ "entry_id": data["entry_id"] })),
+            "session::get-message" => Ok(json!({ "entry": null })),
             "approval::evaluate" => Ok(json!({ "verdict": "allow" })),
             "sink::record" => Ok(json!({ "recorded": true })),
             "engine::workers::register" => Ok(json!({ "success": true })),

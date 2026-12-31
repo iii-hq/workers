@@ -10,6 +10,10 @@
           "null"
         ]
       },
+      "resume_goal": {
+        "description": "The chat's goal paused because this turn failed: let it go on with the retried one. Only for a person's own press on \"Try again\"; from anybody else it does nothing, and the goal stays paused.",
+        "type": "boolean"
+      },
       "session_id": {
         "type": "string"
       }

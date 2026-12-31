@@ -179,6 +179,7 @@ claude-code::harness::cancel  asks
 claude-code::harness::commands  asks
 claude-code::harness::describe  asks
 claude-code::harness::models  asks
+claude-code::harness::release  asks
 claude-code::harness::steer  asks
 claude-code::harness::turn  asks
 claude-code::inbox::get  asks
@@ -374,6 +375,7 @@ harness::handoff::render  asks
 harness::harnesses::commands  asks
 harness::harnesses::list  asks
 harness::harnesses::models  asks
+harness::harnesses::on-changed  asks
 harness::hook::on-post-call  asks
 harness::hook::on-post-generate  asks
 harness::hook::on-post-turn  asks
@@ -428,6 +430,10 @@ harness::todo  asks
 harness::turn  each time
 harness::turn::report  each time
 harness::unobserve  act
+harness::usage-limits::carry-on  each time
+harness::usage-limits::check  asks
+harness::usage-limits::dont-wait  asks
+harness::usage-limits::list  asks
 iii-cloud::agent::answer  each time
 iii-cloud::agent::feed  each time
 iii-cloud::agent::send  each time

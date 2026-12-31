@@ -243,6 +243,10 @@ pub struct BudgetLedger {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnOptions {
     pub model: String,
+    /// `options.carry_on` of the send this turn answers. A new turn doesn't
+    /// inherit it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_on: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -356,6 +360,14 @@ fn default_max_transient_resumes() -> u32 {
 }
 
 impl TurnOptions {
+    /// The turn answers one more message, which `asks` to be carried on or not.
+    /// True when that is new.
+    pub(crate) fn carry_on_with(&mut self, asks: bool) -> bool {
+        let new = asks && !self.carry_on;
+        self.carry_on |= asks;
+        new
+    }
+
     /// The filesystem root this turn is scoped to:
     /// `metadata.fs_scope.root`.
     pub fn filesystem_root(&self) -> Option<&str> {
@@ -471,6 +483,18 @@ impl TurnOptions {
                 FS_SCOPE_BOUNDARY_KEY,
                 FilesystemBoundary::Workspace.as_str(),
             );
+        }
+    }
+
+    /// Work in the folder of `prior`, with what is granted there, whatever this one names.
+    pub fn take_folder_of(&mut self, prior: &TurnOptions) {
+        let theirs = (prior.metadata.as_ref()).and_then(|m| m.get(FS_SCOPE_KEY).cloned());
+        let metadata = self
+            .metadata
+            .get_or_insert_with(|| Value::Object(Default::default()));
+        if let Some(metadata) = metadata.as_object_mut() {
+            metadata.remove(FS_SCOPE_KEY);
+            metadata.extend(theirs.map(|scope| (FS_SCOPE_KEY.to_string(), scope)));
         }
     }
 
@@ -593,7 +617,8 @@ pub struct TurnFailure {
     pub retryable: bool,
     /// What the code alone does not say: for `llm.usage_limit`, the limit's
     /// window and reset and the account that hit it; for
-    /// `harness.unknown_account`, the account that is gone.
+    /// `harness.unknown_account`, the account that is gone; for a provider's own
+    /// code, that it wants a new sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<TurnFailureDetails>,
 }
@@ -613,6 +638,9 @@ pub struct TurnFailureDetails {
     /// The tmux account id the turn ran on, or was pinned to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The provider wants a new sign-in, whatever code it says so with.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed_out: bool,
 }
 
 /// The durable loop record (`harness_turn/<session_id>`). Seeded by CAS from
@@ -656,6 +684,11 @@ pub struct TurnRecord {
     /// The `written_at` this turn started with. See [`Self::began_after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<i64>,
+    /// Somebody asks for this turn now: they started the last answer again, or wrote
+    /// into it. It goes to the provider whatever is known of a usage limit. Once it
+    /// ends, whether that holds for the turn that follows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_now: bool,
     /// The sends with an idempotency key that this turn took in, written with
     /// the turn itself: the harness can die before it notes them under
     /// `harness_idem`. Read them through [`Self::taken`].
@@ -677,6 +710,10 @@ pub struct TurnRecord {
     /// start another turn indefinitely.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reseed_queue_id: Option<String>,
+    /// A finished turn that `continues` with the queue, whose next message stands
+    /// alone ([`crate::stands_alone`]): nothing of it is in the transcript yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_next: bool,
     /// A finished turn that dropped its promised reseed and has not yet sent the
     /// completion that ends its exchange: stored by the write that drops
     /// `continues`, cleared once that completion is sent.
@@ -768,14 +805,16 @@ pub struct TurnRecord {
     pub autocompact: Option<crate::autocompact::TurnAutocompact>,
     /// The compaction the end of this turn runs (D158), while it runs: the
     /// record stays `running`, so sends queue, and a side chat reads its
-    /// reply as final.
+    /// reply as final. Or, once the turn has ended, the person's `/compact`
+    /// that what waits in the queue comes after ([`crate::compact_command`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting: Option<String>,
     /// A Stop abandoned the compaction at the end of this turn. It stopped
     /// the compaction only: the reply was already final, and a message
-    /// queued during it keeps its continuation, so `harness::stop` never takes
-    /// that continuation back. `written_at` then holds the stamp of that Stop:
-    /// only a later one stops the turn it seeds.
+    /// queued during it keeps its continuation, so that Stop never takes the
+    /// continuation back. `written_at` then holds its stamp: only a later one
+    /// stops the turn it seeds. A later one also takes the continuation back
+    /// once the queue goes on after this turn (`queue_next`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compaction_stopped: bool,
     /// Function ids the spawn granted at dispatch level only (the discovery
@@ -1014,6 +1053,7 @@ pub(crate) mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
+            queue_next: false,
             fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
@@ -1043,6 +1083,7 @@ pub(crate) mod tests {
                 system_prompt_ref: None,
                 response_language: None,
                 composer_args: None,
+                carry_on: false,
             },
             calls: Default::default(),
             parent: None,
@@ -1065,6 +1106,7 @@ pub(crate) mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
