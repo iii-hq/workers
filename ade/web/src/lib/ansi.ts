@@ -38,7 +38,7 @@ const OSC_REGEX = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g
 // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping stray ESC introducers.
 const ESC_REGEX = /\x1b.?/g
 
-function stripAnsi(s: string): string {
+export function stripAnsi(s: string): string {
   return s.replace(CSI_REGEX, '').replace(OSC_REGEX, '').replace(ESC_REGEX, '')
 }
 

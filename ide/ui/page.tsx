@@ -10,6 +10,8 @@
  * - src/page/             — the shell explorer (page `ide`): file tree +
  *                           git + search sidebar beside the shared Monaco
  *                           editor / FileDiff pane
+ * - src/page/TerminalPage — the chat's terminals alone (page `ide-terminal`),
+ *                           behind the button in every chat's header
  * - src/function-call/    — how shell::* function calls render in
  *                           chat/traces (moved out of the console SPA)
  *
@@ -18,6 +20,7 @@
  */
 
 import type { Host, PageRenderProps } from '@iii-dev/console-ui'
+import { SquareTerminal } from '@iii-workers/icons'
 import { createShellCallRenderer } from './src/function-call'
 import { createAgentRunRenderer } from './src/function-call/AgentRunView'
 import { createFileChangesRenderer } from './src/function-call/FileChangesView'
@@ -26,6 +29,8 @@ import { ShellExplorerPage } from './src/page'
 import { createBranchPicker } from './src/page/BranchPicker'
 import { registerShellPalette } from './src/page/palette'
 import { ShellTurnSummary } from './src/page/ShellTurnSummary'
+import { TerminalPage } from './src/page/TerminalPage'
+import { TERMINAL_KEYS } from './src/page/terminal-keys'
 import { createTerminalOutputRouter } from './src/page/terminal-output-router'
 
 export default function setup(host: Host) {
@@ -38,9 +43,20 @@ export default function setup(host: Host) {
 
   host.pages.register({
     id: 'ide',
+    belongsTo: 'chat',
     title: 'IDE',
     configurationId: 'ide',
     render: (props: PageRenderProps) => <ShellExplorerPage host={host} terminalRouter={terminalRouter} {...props} />,
+  })
+
+  // The chat's terminals without the rest of the IDE: its button and its key
+  // are in every chat's header.
+  host.pages.register({
+    id: 'ide-terminal',
+    belongsTo: 'chat',
+    title: 'Terminal',
+    chatButton: { icon: <SquareTerminal />, shortcut: TERMINAL_KEYS.toggle },
+    render: (props: PageRenderProps) => <TerminalPage host={host} router={terminalRouter} {...props} />,
   })
 
   // File mutations own a prominent chat artifact; register them before the

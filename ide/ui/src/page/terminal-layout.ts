@@ -46,6 +46,12 @@ export type TerminalWorkspaceAction =
   | { type: 'pane-focused'; paneId: string }
   | { type: 'pane-closed'; paneId: string }
   | { type: 'split-resized'; splitId: string; ratio: number }
+  | {
+      type: 'terminals-returned'
+      terminals: ReadonlyArray<{ paneId: string; cwd: string }>
+      /** Panes that held no terminal yet: the returning ones take their place. */
+      standIns: readonly string[]
+    }
 
 const DEFAULT_SPLIT_RATIO = 0.5
 const MIN_SPLIT_RATIO = 0.2
@@ -215,6 +221,11 @@ function nearestTabIdAfterClose(
   return tabs[closedIndex - 1]?.id ?? tabs[0]?.id ?? null
 }
 
+/** The pane a returning terminal gets: the same one in every layout. */
+export function returnedPaneId(sessionId: string): string {
+  return `pane-${sessionId}`
+}
+
 function tabTitleForIndex(index: number): string {
   return `zsh ${index + 1}`
 }
@@ -349,6 +360,46 @@ export function normalizeTerminalWorkspace(
     panes: referencedPanes,
     activeTabId,
     focusedPaneId,
+  }
+}
+
+/** Where the terminal page keeps a chat's terminals in this browser: how they
+    are laid out, and what it needs to attach to each again. Closing the page
+    and opening it later is a new pane, so neither goes by the pane. */
+export function terminalPageKeys(owner: string): {
+  layout: string
+  leases: string
+} {
+  return {
+    layout: `iii::shell-ui::terminal-layout::${owner}`,
+    leases: `iii::shell-ui::terminal-leases::chat::${owner}`,
+  }
+}
+
+export function loadTerminalLayout(
+  store: Storage | null,
+  key: string,
+  root: string,
+): TerminalWorkspaceState {
+  try {
+    const saved: unknown = JSON.parse(store?.getItem(key) ?? 'null')
+    return normalizeTerminalWorkspace(saved, root)
+  } catch {
+    return createTerminalWorkspace(root)
+  }
+}
+
+/** Nothing is kept for a chat whose last terminal is closed. */
+export function saveTerminalLayout(
+  store: Storage | null,
+  key: string,
+  state: TerminalWorkspaceState,
+): void {
+  try {
+    if (state.tabs.length === 0) store?.removeItem(key)
+    else store?.setItem(key, JSON.stringify(state))
+  } catch {
+    // Storage is full or blocked: the terminals come back, their splits don't.
   }
 }
 
@@ -532,6 +583,25 @@ export function reduceTerminalWorkspace(
         layout: resizeSplitInLayout(tab.layout, action.splitId, action.ratio),
       }))
       return { ...state, tabs }
+    }
+    case 'terminals-returned': {
+      const returning = new Set(action.terminals.map(({ paneId }) => paneId))
+      let next = state
+      for (const paneId of action.standIns) {
+        if (returning.has(paneId)) continue
+        next = reduceTerminalWorkspace(next, { type: 'pane-closed', paneId })
+      }
+      // A terminal somebody asked for stays in front.
+      const { activeTabId, focusedPaneId } = next
+      for (const { paneId, cwd } of action.terminals) {
+        next = reduceTerminalWorkspace(next, {
+          type: 'tab-created',
+          tabId: `tab-${paneId}`,
+          paneId,
+          root: cwd,
+        })
+      }
+      return activeTabId === null ? next : { ...next, activeTabId, focusedPaneId }
     }
     default: {
       const _exhaustive: never = action

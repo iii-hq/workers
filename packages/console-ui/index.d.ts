@@ -94,6 +94,8 @@ export interface PanelContextEvent<T extends JsonValue = JsonValue> {
   /** Registered page id that owns this context. */
   pageId: string
   context: T
+  /** The chat it was sent from. A chat's own panel gets only that chat's. */
+  conversationId?: string | null
 }
 
 export interface PanelOpenRequest<T extends JsonValue = JsonValue> {
@@ -101,6 +103,11 @@ export interface PanelOpenRequest<T extends JsonValue = JsonValue> {
   pageId: string
   /** Worker-defined, JSON-serializable context delivered to that page. */
   context?: T
+  /**
+   * The chat the page is opened for. Leave it out for the chat the person is
+   * using, which is right for anything they just clicked.
+   */
+  conversationId?: string
 }
 
 /** A workspace screen placed from this browser, in the tab on screen. */
@@ -212,8 +219,16 @@ export interface PageRenderProps {
   workingDir?: string | null
   /** Latest context sent through `host.panels.open()` for this page. */
   panelContext?: PanelContextEvent
-  /** Active chat session id. Reactive pages use it to subscribe to exact
-      Harness turn boundaries without receiving another chat's events. */
+  /**
+   * The chat this page belongs to. A page opened from a chat is that chat's:
+   * it is on screen only beside it, and this never changes under it. A page
+   * every chat shares (`PageRegistration.belongsTo: 'workspace'`, or pinned
+   * by the person) gets the chat used last, which does change.
+   *
+   * Show what belongs to this chat first (its tabs, its terminals, its
+   * files), and never another chat's as if it were this one's. It says what
+   * to show, not what is allowed.
+   */
   conversationId?: string | null
   /**
    * Report unsaved work: `true` or a short label (e.g. the file name) while
@@ -307,6 +322,28 @@ export interface PageRegistration {
    * configuration button.
    */
   configurationId?: string
+  /**
+   * Whose page this is. `workspace` (the default): the same page whatever
+   * chat is on screen, for content that is no chat's (a board, a schedule, a
+   * database). `chat`: opened from a chat it belongs to that chat and comes
+   * back with it, for a page that shows what one chat is working on (its
+   * browser, its files, its terminals). The person can change either for one
+   * panel. An older console ignores this and shares every page.
+   */
+  belongsTo?: 'chat' | 'workspace'
+  /**
+   * A button for this page in the header of every chat, for a page people reach
+   * for all day. Give it to a page that belongs to a chat (`belongsTo: 'chat'`).
+   * It opens the page beside its chat, and closes it when it is there; the
+   * shortcut does the same anywhere in the chat. For the same key to close the
+   * page from inside it, the page registers a command of its own that calls
+   * `onRequestClose`. An older console ignores this.
+   */
+  chatButton?: {
+    /** Drawn at 16px, as in `PageHeader`. */
+    icon: React.ReactNode
+    shortcut?: PageShortcut
+  }
   /** The page body (right pane). Receives `PageRenderProps` — a plain
       `() => <Page />` render stays valid and simply ignores them. */
   render: React.ComponentType<PageRenderProps>
@@ -2014,6 +2051,77 @@ export interface TabsContentProps extends React.HTMLAttributes<HTMLDivElement> {
   forceMount?: true
 }
 export declare const TabsContent: React.ComponentType<TabsContentProps>
+
+export interface SharedTerminalHandle {
+  /** Output for the screen. Kept until a backend has loaded. */
+  write(data: Uint8Array | string): void
+  /** The PTY grid the terminal draws, never more than fits. */
+  resize(cols: number, rows: number): void
+  focus(): void
+  /** Clears the screen and scrollback, for a replay that starts over. */
+  reset(): void
+  scrollToBottom(): void
+  /** Whether the viewport sits at the newest output (true before a backend). */
+  isAtBottom(): boolean
+  /** The text the user has marked, as plain text; '' without a mark. */
+  getSelection(): string
+  /** Shows a match of `query` in the scrollback and the screen, and marks it.
+      `newest` starts at the one nearest the prompt. Null where it can't search:
+      before the engine is there, and in the xterm fallback. Absent on a console
+      from before it. */
+  find?(
+    query: string,
+    step: 'newest' | 'next' | 'previous',
+  ): { index: number; total: number } | null
+  /** Ends the search: the match is no longer marked. */
+  endFind?(): void
+  /** Whether `find` can search now. */
+  canFind?(): boolean
+  /** Ends the terminal for good; unmounting does the same. */
+  dispose(): void
+  /** Bytes for the PTY (typed input and the terminal's own query answers);
+      returns the unsubscribe function. */
+  onData(listener: (data: Uint8Array) => void): () => void
+  /** The viewport may have moved: the user scrolled, or `scrollToBottom` ran.
+      Returns the unsubscribe function. */
+  onScroll(listener: () => void): () => void
+  /** The mark has changed or is gone: read it with `getSelection()`. Returns
+      the unsubscribe function. */
+  onSelectionChange(listener: () => void): () => void
+}
+export interface SharedTerminalProps {
+  ref?: React.Ref<SharedTerminalHandle>
+  /** The grid that fits, once it has settled. */
+  onResize?: (cols: number, rows: number) => void
+  /** The engine did not start; the terminal falls back to xterm on its own, so
+      this is a note, not a reason to hide it. */
+  onError?: (error: unknown) => void
+  /** The page's own shortcuts that work from inside the terminal, such as the
+      one that hides it. The terminal leaves them to the page. Besides these
+      it keeps copy, select all and paging through the scrollback for itself;
+      the rest goes to the program. */
+  pageShortcuts?: readonly PageShortcut[]
+  /** File paths in the output, as in a compiler's errors, open by this. Give it
+      from the first render on. An older console ignores it, and so does the
+      xterm fallback. */
+  files?: {
+    /** Where the paths without a leading `/` start. */
+    folder: string
+    /** Whether that is a file. Asked for a path the pointer is on or that was
+        clicked, never for one that only stands in the output. */
+    exists: (path: string) => Promise<boolean>
+    /** Called only for a click on a path that `exists`. */
+    open: (target: { path: string; line?: number; column?: number }) => void
+  }
+  fontSize?: number
+  className?: string
+}
+/** The console's full terminal on the Ghostty engine, with an xterm fallback:
+    a real PTY terminal driven through its ref handle. Where neither can start
+    it throws while rendering, for an error boundary. It carries the engine, so
+    it is published lazily — reach it through `components.SharedTerminal`
+    (undefined on an older console) rather than a static named import. */
+export declare const SharedTerminal: React.ComponentType<SharedTerminalProps>
 
 export interface TerminalCommandLineProps {
   /** The command, verbatim — also the hover title and the copy payload. */

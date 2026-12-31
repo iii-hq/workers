@@ -11,11 +11,11 @@
  * Output arrives through a browser-registered bus handler owned at module
  * scope (a React-owned subscription would be disposed by Strict Mode).
  * Delivery over the bus is NOT ordered, so frames apply through an ordered
- * writer: only contiguous sequences reach xterm, gaps hold in a pending map,
- * and a stalled gap re-attaches to replay the missing range from the
- * worker's ring buffer. A per-tab lease in sessionStorage reattaches to the
+ * writer: only contiguous sequences reach the screen, gaps hold in a pending map,
+ * and a gap that stays (`output-gap.ts`) re-attaches to replay the missing
+ * range from the worker's ring buffer. A per-tab lease in sessionStorage reattaches to the
  * live agent across remounts and reloads; because a remount builds an empty
- * xterm, that reattach replays the WHOLE buffer — an agent TUI paints on
+ * screen, that reattach replays the WHOLE buffer — an agent TUI paints on
  * change, so a tail replay would leave an empty pane.
  */
 import {
@@ -30,12 +30,12 @@ import {
   ShadcnButton,
   StatusBar,
 } from '@iii-dev/console-ui'
-import { MAX_FONT_SIZE, MIN_FONT_SIZE, stepFontSize, useTerminalFontSize } from '@iii-workers/terminal-font'
-import { FitAddon } from '@xterm/addon-fit'
-import { Terminal } from '@xterm/xterm'
 import { Minus, Plus } from '@iii-workers/icons'
+import { MAX_FONT_SIZE, MIN_FONT_SIZE, stepFontSize, useTerminalFontSize } from '@iii-workers/terminal-font'
 import { type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { FolderPill } from './folder-pill'
+import { createOutputGap } from './output-gap'
+import { type AgentScreen, createScreen } from './screen'
 import {
   describePayload,
   type Lease,
@@ -47,7 +47,6 @@ import {
   writeLease,
 } from './session'
 
-const STALL_MS = 250
 const MAX_QUEUED_EVENTS = 4096
 const CALL_TIMEOUT_MS = 10_000
 // Describe prepares the session: on a folder's first start it installs the
@@ -209,10 +208,10 @@ interface OrderedWriterOptions {
 /**
  * Applies frames to the terminal strictly in sequence order. Out-of-order
  * frames wait in `pending`; duplicates (sequence already applied) drop. A
- * gap that persists past STALL_MS calls onStall — the caller re-attaches and
- * replays the missing range.
+ * frame that is lost, not only late, calls onStall — the caller re-attaches
+ * and replays the missing range.
  */
-function createOrderedWriter(opts: OrderedWriterOptions) {
+export function createOrderedWriter(opts: OrderedWriterOptions) {
   let last = 0
   const pending = new Map<number, PtyOutputEvent>()
   // An EOF frame carries no sequence, so it cannot be ordered against frames
@@ -220,7 +219,7 @@ function createOrderedWriter(opts: OrderedWriterOptions) {
   // `last + 1` ended the session before its last output arrived AND took the
   // sequence that output was about to use, which dropped the final chunk.
   let eof: PtyOutputEvent | null = null
-  let timer: number | null = null
+  const gap = createOutputGap(opts.onStall)
 
   const flush = () => {
     while (pending.has(last + 1)) {
@@ -236,17 +235,7 @@ function createOrderedWriter(opts: OrderedWriterOptions) {
       eof = null
       opts.onEof(event)
     }
-    if (pending.size > 0) {
-      if (timer === null) {
-        timer = window.setTimeout(() => {
-          timer = null
-          opts.onStall()
-        }, STALL_MS)
-      }
-    } else if (timer !== null) {
-      window.clearTimeout(timer)
-      timer = null
-    }
+    gap.arrived(pending.size > 0 ? last + 1 : null)
   }
 
   return {
@@ -266,10 +255,7 @@ function createOrderedWriter(opts: OrderedWriterOptions) {
       pending.clear()
       eof = null
       last = sequence
-      if (timer !== null) {
-        window.clearTimeout(timer)
-        timer = null
-      }
+      gap.clear()
     },
     feed(event: PtyOutputEvent) {
       if (event.eof && event.sequence == null) {
@@ -284,7 +270,7 @@ function createOrderedWriter(opts: OrderedWriterOptions) {
     },
     lastSeq: () => last,
     dispose() {
-      if (timer !== null) window.clearTimeout(timer)
+      gap.clear()
       pending.clear()
       eof = null
     },
@@ -295,8 +281,7 @@ function decodeB64(b64: string): Uint8Array {
   return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
 }
 
-function encodeB64(text: string): string {
-  const bytes = new TextEncoder().encode(text)
+function encodeB64(bytes: Uint8Array): string {
   let bin = ''
   for (const byte of bytes) bin += String.fromCharCode(byte)
   return btoa(bin)
@@ -453,22 +438,6 @@ function frameToEvent(sessionId: string, frame: { sequence: number; data: string
   }
 }
 
-/**
- * One palette, dark, whatever the console theme is.
- *
- * The terminal is not the page: an agent CLI paints its own interface with
- * ANSI colors chosen for a dark terminal, and it never learns that the
- * console around it went light. Following the console theme produced exactly
- * that mismatch — Claude Code's dim gray on white, unreadable, next to pi's
- * own dark background in the pane beside it. A terminal emulator is allowed
- * to be dark inside a light application; every one of them is.
- */
-const TERMINAL_THEME = {
-  background: '#1a1b1e',
-  foreground: '#e6e6e6',
-  cursor: '#e6e6e6',
-}
-
 function AgentTerminal({
   host,
   router,
@@ -509,8 +478,9 @@ function AgentTerminal({
   const [detail, setDetail] = useState('')
   const [generation, setGeneration] = useState(0)
   const [auth, setAuth] = useState<AuthStatus | null>(null)
-  const termRef = useRef<Terminal | null>(null)
-  const fitRef = useRef<FitAddon | null>(null)
+  const termRef = useRef<AgentScreen | null>(null)
+  // The console's shared terminal could not be drawn here: this package's own from now on.
+  const ownScreenRef = useRef(false)
   // What the next connect serves in place of the tab's own session.
   const requestRef = useRef<{ key: string; lease: Lease } | null>(null)
   const connectRef = useRef<Promise<void> | null>(null)
@@ -522,18 +492,10 @@ function AgentTerminal({
   const fontSizeRef = useRef(fontSize)
   fontSizeRef.current = fontSize
 
-  // A bigger font means fewer columns, so the PTY has to hear about it — the
-  // resize goes out through xterm's onResize, which the session already
-  // forwards to `shell::pty::resize`.
+  // A bigger font means fewer columns, so the PTY has to hear about it: the
+  // screen reports its new grid like any other resize.
   useEffect(() => {
-    const term = termRef.current
-    if (!term) return
-    term.options.fontSize = fontSize
-    try {
-      fitRef.current?.fit()
-    } catch {
-      // A pane mid-layout measures as a sliver; the ResizeObserver refits.
-    }
+    termRef.current?.setFontSize(fontSize)
   }, [fontSize])
 
   // Which plan a session spends is not a question anyone should answer by
@@ -564,23 +526,36 @@ function AgentTerminal({
     const container = containerRef.current
     if (!container) return
     let disposed = false
+    let failed = false
     let recovering = false
+    let recovery: Promise<void> | null = null
+    // The session ended, or another window has it: nothing to take back.
+    let over = false
+    // The same until an attach gets through: when only the answer to one was
+    // lost, the worker knows the next for the same, old token and all.
+    let recoverRequest: string | null = null
     let unsubscribe: (() => void) | null = null
     let conn: { sessionId: string; accessKey: string } | null = null
     // The token this terminal was last given: storage is shared with the other windows.
     let heldToken = ''
 
-    const term = new Terminal({
+    const term = createScreen({
+      container,
       fontSize: fontSizeRef.current,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-      theme: TERMINAL_THEME,
-      scrollback: 10_000,
+      own: ownScreenRef.current,
+      onInput: (bytes) => send('write', { data: encodeB64(bytes) }),
+      onResize: (cols, rows) => send('resize', { cols, rows }),
+      onSharedFailed: () => {
+        ownScreenRef.current = true
+        failed = true
+        // The session is taken back with all its output, as after a remount. Not
+        // while it is still being asked for: that would start a second agent.
+        void Promise.all([connectRef.current, recovery]).then(() => {
+          if (!disposed && !over) setGeneration((n) => n + 1)
+        })
+      },
     })
-    const fit = new FitAddon()
-    term.loadAddon(fit)
-    term.open(container)
     termRef.current = term
-    fitRef.current = fit
 
     const call = <T,>(fn: string, payload: unknown, timeoutMs = CALL_TIMEOUT_MS): Promise<T> =>
       host.iii.call(fn, payload, { timeoutMs })
@@ -608,6 +583,14 @@ function AgentTerminal({
       book(sessionId, reconnectToken, held.key)
       if (folderPicker && held.cwd && !disposed) setFolder(held.cwd)
       show(sessionId)
+    }
+    /** Another window has the session now, with a lease and a token of its own. */
+    const lostToWindow = () => {
+      over = true
+      conn = null
+      show(null)
+      setStatus('error')
+      setDetail(OPEN_ELSEWHERE)
     }
     const release = (sessionId: string) => {
       // Another window on this tab may have left it another session.
@@ -642,6 +625,7 @@ function AgentTerminal({
         showProgress()
       },
       onEof: (event) => {
+        over = true
         // The last frame's progress line must not land after the exit message.
         if (progressTimer !== null) window.clearTimeout(progressTimer)
         progressTimer = null
@@ -662,27 +646,35 @@ function AgentTerminal({
             : `${options.title} exited with code ${event.exit_code}`,
         )
       },
-      onStall: () => void recover(),
+      onStall: () => {
+        if (!recovering) recovery = recover()
+      },
     })
 
     // A frame never arrived (fire-and-forget delivery can drop): re-attach
     // and replay everything after the last applied sequence from the shell
     // worker's ring buffer.
     const recover = async () => {
-      if (disposed || recovering || !conn) return
+      if (disposed || failed || recovering || !conn) return
       const { sessionId } = conn
+      const lease = readLease(leasePrefix, tabId)
+      // Its token would take the session back from the window that shows it.
+      if (lease?.sessionId === sessionId && lease.reconnectToken !== heldToken) return lostToWindow()
       recovering = true
+      const { cols, rows } = term
+      recoverRequest ??= crypto.randomUUID()
       try {
-        const lease = readLease(leasePrefix, tabId)
         const attached = await call<AttachResponse>('shell::pty::attach', {
+          request_id: recoverRequest,
           session_id: conn.sessionId,
-          // Not the book's: that one may be another window's, and a stall must not take it.
-          reconnect_token: lease?.sessionId === sessionId ? lease.reconnectToken : heldToken,
+          // Not the book's either: that one may be another window's, too.
+          reconnect_token: heldToken,
           output_function_id: router.outputFunctionId,
           after_sequence: writer.lastSeq(),
-          cols: term.cols,
-          rows: term.rows,
+          cols,
+          rows,
         })
+        recoverRequest = null
         if (disposed) {
           // The cleanup detached with the key this attach replaced: keep the new token, let go again.
           book(sessionId, attached.reconnect_token)
@@ -691,6 +683,7 @@ function AgentTerminal({
         }
         conn.accessKey = attached.access_key
         hold(conn.sessionId, attached.reconnect_token)
+        sendNewGrid(cols, rows)
         if (attached.truncated) {
           // The missing range is already off the end of the ring buffer, so
           // it will never arrive. Skipping to the newest sequence keeps the
@@ -707,6 +700,7 @@ function AgentTerminal({
       } catch (error) {
         if (disposed) return
         if (sessionGone(error)) {
+          over = true
           conn = null
           // Another window's token is still the way back to it.
           if (readBook(leasePrefix)[sessionId]?.token === heldToken) book(sessionId, null)
@@ -716,6 +710,8 @@ function AgentTerminal({
         }
       } finally {
         recovering = false
+        // Still a gap, and maybe no more output to notice it: waits again.
+        if (!disposed) writer.base(writer.lastSeq())
       }
     }
 
@@ -747,8 +743,9 @@ function AgentTerminal({
         await call('shell::pty::resize', {
           session_id: session.sessionId,
           access_key: session.accessKey,
-          cols,
-          rows,
+          // Read again: the pane may have another size by now.
+          cols: term.cols,
+          rows: term.rows,
         })
       } catch {
         // A session that will not resize is a session that is gone; the next
@@ -760,21 +757,23 @@ function AgentTerminal({
       setStatus('connecting')
       setDetail('')
       show(null)
-      // Let layout settle so the first fit measures the real pane — a session
-      // opened at the default 80x24 and resized a beat later leaves redraw
-      // artifacts in a TUI.
-      await new Promise((resolve) => requestAnimationFrame(resolve))
-      if (disposed) return
+      // A session opened at the default 80x24 and resized a beat later leaves
+      // redraw artifacts in a TUI, so it waits for the real grid.
+      await term.measured()
+      if (disposed || failed) return
       // Served once: a restart or a remount is the tab's own session again.
       const request = requestRef.current
       requestRef.current = null
-      fit.fit()
       const cols = term.cols
       const rows = term.rows
+      const running = () => {
+        setStatus('running')
+        sendNewGrid(cols, rows)
+      }
       const lease = request?.lease ?? readLease(leasePrefix, tabId)
       try {
         if (lease) {
-          // A remount builds a NEW xterm with an empty screen, so the whole
+          // A remount builds a NEW terminal with an empty screen, so the whole
           // buffer has to replay (after_sequence 0), not the tail after what
           // the previous terminal applied: the agent repaints only on change,
           // so a tail replay leaves a blank pane until the next keystroke.
@@ -814,7 +813,7 @@ function AgentTerminal({
                 writer.feed(frameToEvent(lease.sessionId, frame))
               }
             }
-            setStatus('running')
+            running()
             if (ended) {
               const last = frameToEvent(lease.sessionId, { sequence: 0, data: '' })
               writer.feed({ ...last, sequence: null, data: null, eof: true })
@@ -867,6 +866,9 @@ function AgentTerminal({
           ...(cwd ? { cwd } : {}),
         })
         if (orphan) {
+          // Before the first event: what arrives ahead of the answer stays.
+          term.reset()
+          writer.reset(0)
           unsubscribe = router.subscribe(orphan, handleEvent)
           try {
             const adopted = await call<AttachResponse>('shell::pty::adopt', {
@@ -878,14 +880,13 @@ function AgentTerminal({
             })
             conn = { sessionId: orphan, accessKey: adopted.access_key }
             hold(orphan, adopted.reconnect_token, { cwd })
-            term.reset()
             if (adopted.truncated) {
-              writer.reset(adopted.frames.at(-1)?.sequence ?? 0)
+              term.reset()
+              writer.base(adopted.frames.at(-1)?.sequence ?? 0)
             } else {
-              writer.reset(0)
               for (const frame of adopted.frames) writer.feed(frameToEvent(orphan, frame))
             }
-            setStatus('running')
+            running()
             await askForRepaint(conn)
             return
           } catch {
@@ -916,7 +917,7 @@ function AgentTerminal({
         unsubscribe = router.subscribe(opened.session_id, handleEvent)
         hold(opened.session_id, opened.reconnect_token, { cwd })
         for (const event of router.drain(opened.session_id)) writer.feed(event)
-        setStatus('running')
+        running()
       } catch (error) {
         if (disposed) return
         setStatus('error')
@@ -924,6 +925,10 @@ function AgentTerminal({
       }
     }
 
+    /** The pane may have changed its size while the session was asked for with this one. */
+    const sendNewGrid = (cols: number, rows: number) => {
+      if (term.cols !== cols || term.rows !== rows) send('resize', { cols: term.cols, rows: term.rows })
+    }
     const send = (fn: 'write' | 'resize', payload: object) => {
       if (!conn) return
       const { sessionId, accessKey } = conn
@@ -932,23 +937,9 @@ function AgentTerminal({
         // window's now. A recovery replaces the key too, and that one is ours.
         if (!options.sidebar || disposed || recovering || conn?.accessKey !== accessKey) return
         if (!errorText(error).includes('terminal session credentials are invalid')) return
-        conn = null
-        show(null)
-        setStatus('error')
-        setDetail(OPEN_ELSEWHERE)
+        lostToWindow()
       })
     }
-    const onData = term.onData((data) => send('write', { data: encodeB64(data) }))
-    const onResize = term.onResize(({ cols, rows }) => send('resize', { cols, rows }))
-    const observer = new ResizeObserver(() => {
-      try {
-        fit.fit()
-      } catch {
-        // container mid-teardown
-      }
-    })
-    observer.observe(container)
-
     // Closing the window runs no cleanup, and the worker never notices that its viewer is gone:
     // the session would read attached, and no other browser could show it. A page kept for the
     // back button keeps its terminal.
@@ -958,21 +949,19 @@ function AgentTerminal({
     if (options.sidebar) window.addEventListener('pagehide', onPageHide)
 
     connectRef.current = connect()
-    if (!requestRef.current || mayFocus(container)) term.focus()
+    // Not when the page starts over by itself: somebody may be writing elsewhere.
+    const byItself = requestRef.current !== null || ownScreenRef.current
+    if (!byItself || mayFocus(container)) term.focus()
 
     return () => {
       disposed = true
       window.removeEventListener('pagehide', onPageHide)
-      observer.disconnect()
-      onData.dispose()
-      onResize.dispose()
       unsubscribe?.()
       if (progressTimer !== null) window.clearTimeout(progressTimer)
       writer.dispose()
       if (conn) detach(conn)
       term.dispose()
       termRef.current = null
-      fitRef.current = null
       connRef.current = () => null
     }
   }, [host, router, tabId, generation, options, leasePrefix])
@@ -1068,10 +1057,12 @@ function AgentTerminal({
     const zoom = (event: globalThis.WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return
       event.preventDefault()
+      // Before the terminal gets it, which would scroll as well.
+      event.stopPropagation()
       setFontSize(stepFontSize(fontSizeRef.current, event.deltaY < 0 ? 1 : -1))
     }
-    container.addEventListener('wheel', zoom, { passive: false })
-    return () => container.removeEventListener('wheel', zoom)
+    container.addEventListener('wheel', zoom, { capture: true, passive: false })
+    return () => container.removeEventListener('wheel', zoom, { capture: true })
   }, [setFontSize])
 
   return (

@@ -27,6 +27,6 @@ describe('the terminal inset', () => {
   })
 
   it('is padding on the terminal element, which the fit addon subtracts', () => {
-    expect(rule('.agent-terminal-viewport .xterm')).toMatch(/padding\s*:\s*8px 4px 8px 12px/)
+    expect(rule('.agent-terminal-viewport > .xterm')).toMatch(/padding\s*:\s*8px 4px 8px 12px/)
   })
 })

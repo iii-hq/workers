@@ -418,6 +418,7 @@ const conformance: {
   TabsContent: typeof ConsoleUi.TabsContent
   TabsList: typeof ConsoleUi.TabsList
   TabsTrigger: typeof ConsoleUi.TabsTrigger
+  SharedTerminal: typeof ConsoleUi.SharedTerminal
   TerminalCommandLine: typeof ConsoleUi.TerminalCommandLine
   TerminalStream: typeof ConsoleUi.TerminalStream
   Toggle: typeof ConsoleUi.Toggle
@@ -603,6 +604,9 @@ const conformance: {
   TabsContent,
   TabsList,
   TabsTrigger,
+  // The shared terminal is lazy in the record; reference the record's own
+  // object so the identity check holds without a static engine import here.
+  SharedTerminal: components.SharedTerminal,
   TerminalCommandLine,
   TerminalStream,
   Toggle,

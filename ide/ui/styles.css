@@ -3937,18 +3937,21 @@
     flex-direction: column;
     overflow: hidden;
     background: var(--color-bg);
+    /* Clearer than the lines within: both sides can be the same colour, code
+       above and a program's output below. */
+    --shui-dock-edge: color-mix(in oklab, var(--color-ink) 20%, transparent);
   }
   .shui-terminal-panel[data-terminal-dock="bottom"] {
     width: 100%;
     min-height: 160px;
     max-height: calc(100% - 120px);
-    border-top: 1px solid var(--color-edge);
+    border-top: 1px solid var(--shui-dock-edge);
   }
   .shui-terminal-panel[data-terminal-dock="right"] {
     height: 100%;
     min-width: 160px;
     max-width: calc(100% - 240px);
-    border-left: 1px solid var(--color-edge);
+    border-left: 1px solid var(--shui-dock-edge);
   }
   .shui-terminal-panel[data-terminal-dock="editor"] { flex: 1; width: 100%; height: 100%; }
   /* hidden, not unmounted: its shells stay attached (`display: flex` above
@@ -3961,6 +3964,28 @@
     z-index: 3;
     max-height: none;
     border-top: 0;
+  }
+  /* The terminal page: the chat's terminals without the IDE around them. */
+  .shui-terminal-page { flex: 1; display: flex; min-width: 0; min-height: 0; outline: none; }
+  .shui-terminal-folder-gone {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 12px;
+    color: var(--color-ink);
+    background: var(--color-surface-hover);
+  }
+  .shui-terminal-notice {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 24px;
+    text-align: center;
+    color: var(--color-ink-faint);
   }
   .shui-terminal-workspace {
     flex: 1;
@@ -4202,6 +4227,31 @@
   .shui-terminal-pane-bar { padding-left: 9px; }
   .shui-terminal-pane-cwd { flex: 1; min-width: 0; font-family: var(--font-mono); }
   .shui-terminal-pane-bar .shui-terminal-action { width: 20px; height: 20px; }
+  .shui-terminal-find {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    width: min(22rem, calc(100% - 16px));
+    padding: 4px;
+    background: var(--color-panel);
+    border: 1px solid var(--color-edge);
+    border-radius: var(--radius-sm);
+  }
+  .shui-terminal-find-count[data-none] { color: var(--color-alert); }
+  /* A finger's target is 44px whatever a button's size: they must not overlap. */
+  @media (pointer: coarse) { .shui-terminal-find { gap: 20px; padding: 10px; } }
+  .shui-terminal-find > :first-child { flex: 1; min-width: 0; }
+  .shui-terminal-find-count {
+    min-width: 44px;
+    text-align: center;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-ink-faint);
+  }
   .shui-terminal-jump {
     position: absolute;
     right: 12px;
@@ -4219,6 +4269,8 @@
     box-shadow: var(--shadow-raised);
     cursor: pointer;
   }
+  /* Above the keys for a phone, which stand under the shared terminal. */
+  :has([data-terminal-keys]) > .shui-terminal-jump { bottom: 64px; }
   .shui-terminal-action {
     flex: none;
     width: 28px;
@@ -4932,7 +4984,7 @@
       height: 45%;
       max-width: none;
       border-left: 0;
-      border-top: 1px solid var(--color-edge);
+      border-top: 1px solid var(--shui-dock-edge);
     }
     .shui-terminal-pane-cwd { display: none; }
     .shui-terminal-action {

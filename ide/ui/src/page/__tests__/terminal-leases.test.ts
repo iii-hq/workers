@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { createTerminalWorkspace } from '../terminal-layout'
 import {
+  loadRecoverableTerminalLeases,
   loadTerminalLeases,
+  preferStoredLeases,
   removeTerminalLease,
+  saveRecoverableTerminalLease,
   saveTerminalLease,
   TerminalLeaseStorageError,
 } from '../terminal-leases'
@@ -326,6 +329,18 @@ describe('terminal leases', () => {
     ])
   })
 
+  it('leaves a lease another window has renewed', () => {
+    const storage = memoryStorage()
+    const lease = { paneId: 'pane-1', sessionId: 'session-1', lastSequence: 0 }
+    saveTerminalLease(storage, 'origin:tab', { ...lease, reconnectToken: 'theirs' })
+
+    removeTerminalLease(storage, 'origin:tab', 'pane-1', 'mine')
+    expect(loadTerminalLeases(storage, 'origin:tab')).toHaveLength(1)
+
+    removeTerminalLease(storage, 'origin:tab', 'pane-1', 'theirs')
+    expect(loadTerminalLeases(storage, 'origin:tab')).toEqual([])
+  })
+
   it('upserts leases by pane id and removes them', () => {
     const storage = memoryStorage()
     saveTerminalLease(storage, 'origin:tab', {
@@ -352,5 +367,25 @@ describe('terminal leases', () => {
     removeTerminalLease(storage, 'origin:tab', 'pane-1')
     expect(loadTerminalLeases(storage, 'origin:tab')).toEqual([])
     expect(storage.getItem('origin:tab')).toBeNull()
+  })
+
+  it("uses another window's copy again once that one has shown the terminal", () => {
+    const storage = memoryStorage()
+    const lease = { paneId: 'pane-1', sessionId: 'session-1', lastSequence: 1 }
+    saveRecoverableTerminalLease(storage, 'moved', { ...lease, reconnectToken: 'mine' })
+    // The other window attached: the worker gave it a new token.
+    saveTerminalLease(storage, 'moved', { ...lease, reconnectToken: 'theirs' })
+    const token = () => loadRecoverableTerminalLeases(storage, 'moved').map((held) => held.reconnectToken)
+    expect(token()).toEqual(['mine'])
+    preferStoredLeases(storage, 'moved')
+    expect(token()).toEqual(['theirs'])
+  })
+
+  it('keeps what only this window remembers', () => {
+    const lease = { paneId: 'pane-1', sessionId: 'session-1', reconnectToken: 'mine', lastSequence: 1 }
+    saveRecoverableTerminalLease(null, 'blocked', lease)
+    preferStoredLeases(null, 'blocked')
+    preferStoredLeases(memoryStorage(), 'blocked')
+    expect(loadRecoverableTerminalLeases(null, 'blocked')).toEqual([lease])
   })
 })

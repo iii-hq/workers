@@ -24,6 +24,7 @@
     "@types/node": "^22.10.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "catalog:",
+    "jsdom": "^30.0.1",
     "react": "^19.2.8",
     "react-dom": "catalog:",
     "typescript": "^5.9.2",

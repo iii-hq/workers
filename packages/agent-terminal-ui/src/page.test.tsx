@@ -13,6 +13,7 @@ const picker = vi.hoisted(() => ({ props: [] as Record<string, unknown>[] }))
 vi.mock('@iii-dev/console-ui', () => {
   const Pass = ({ children }: { children?: unknown }) => children as ReactElement
   return {
+    components: {},
     Button: ({ children }: { children?: unknown }) => <button type="button">{children as string}</button>,
     PageShell: Pass,
     PageBody: Pass,

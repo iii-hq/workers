@@ -6,7 +6,7 @@
  */
 
 import { useSyncExternalStore } from 'react'
-import { hasEditContext } from './focus-target'
+import { hasEditContext, TERMINAL } from './focus-target'
 
 export interface Said {
   /** What the clean-up made of it. */
@@ -85,7 +85,7 @@ export function replace(element: HTMLElement, text: string, next: string): boole
 
 /** Code editors and terminals type through a proxy: what they hold is not there to be read. */
 const isProxied = (element: HTMLElement) =>
-  element.closest('.monaco-editor, .xterm') !== null || hasEditContext(element)
+  element.closest(`.monaco-editor, ${TERMINAL}`) !== null || hasEditContext(element)
 
 export class AsSaid {
   private offer: Offer | null = null

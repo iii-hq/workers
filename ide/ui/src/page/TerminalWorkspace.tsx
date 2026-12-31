@@ -7,6 +7,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
   IconButton,
+  type PageCommandsApi,
   Toolbar,
   Tooltip,
   TooltipContent,
@@ -28,7 +29,11 @@ import {
   useRef,
   useState,
 } from 'react'
+import type { ChatRef } from './chat-terminals'
+import { TerminalFindBar } from './TerminalFindBar'
 import { TerminalPane } from './TerminalPane'
+import { useTerminalCommands } from './terminal-commands'
+import type { OpenTerminalFile } from './terminal-files'
 import {
   clampSplitRatio,
   countTerminalPanes,
@@ -45,8 +50,7 @@ import {
 import {
   type LocalTerminalLease,
   loadRecoverableTerminalLeases,
-  removeRecoverableTerminalLease,
-  saveRecoverableTerminalLease,
+  reclaimableLease,
 } from './terminal-leases'
 import {
   type TerminalOutputRouter,
@@ -62,6 +66,7 @@ import {
   createTerminalConnectionCoordinator,
   type TerminalConnectionCoordinator,
 } from './terminal-session-state'
+import { terminalOpenedByHand, writingOutside } from './terminal-view'
 
 export interface TerminalWorkspaceProps {
   state: TerminalWorkspaceState
@@ -79,12 +84,21 @@ export interface TerminalWorkspaceProps {
   leaseStore: Storage | null
   storageKey: string
   connectionCoordinators: Map<string, TerminalConnectionCoordinator>
+  chatRef?: ChatRef
+  /** Shows a file that was clicked in a terminal. */
+  openFile?: OpenTerminalFile
   /** Rows the panel adds to the end of the terminal menu (position, hide). */
   menuItems?: ReactNode
+  /** The page's commands: the keys for new, split, close and switching. */
+  commands?: PageCommandsApi
+  /** Something else shares the page: the keys count only from a terminal. */
+  keysFromTerminalOnly?: boolean
 }
 
 export interface TerminalWorkspaceHandle {
   closeDisconnected(): Promise<void>
+  /** Gives the keyboard to the pane used last. */
+  focus(): void
 }
 
 /**
@@ -97,11 +111,17 @@ interface PaneContext {
   router: TerminalOutputRouter | null
   leaseStore: Storage | null
   storageKey: string
+  chatRef?: ChatRef
+  openFile?: OpenTerminalFile
   registerSession: (paneId: string, session: TerminalSession | null) => void
+  closeFind: () => void
   closePane: (paneId: string) => Promise<void>
   removePane: (paneId: string) => void
   connectionCoordinator: (paneId: string) => TerminalConnectionCoordinator
 }
+
+/** The pane that is searched, and how often find was asked for there. */
+type Finding = { paneId: string; id: number }
 
 type SplitDrag = { splitId: string; ratio: number }
 
@@ -200,6 +220,7 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
   cwd,
   focused,
   docked,
+  findId,
   splitDisabled,
   left,
   top,
@@ -211,6 +232,8 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
   cwd: string
   focused: boolean
   docked: boolean
+  /** The find bar is open over this pane; see `TerminalFindBar.focusId`. */
+  findId: number | null
   splitDisabled: boolean
   left: number
   top: number
@@ -226,6 +249,8 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
     leaseStore: context.leaseStore,
     storageKey: context.storageKey,
     connectionCoordinator: context.connectionCoordinator(paneId),
+    chatRef: context.chatRef,
+    openFile: context.openFile,
   })
 
   useEffect(() => {
@@ -234,6 +259,7 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
   }, [context, paneId, session])
 
   const split = (direction: 'horizontal' | 'vertical') => {
+    terminalOpenedByHand()
     context.dispatch({
       type: 'pane-split',
       paneId,
@@ -248,11 +274,15 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
       className={`shui-terminal-pane-slot${focused ? ' focused' : ''}`}
       data-terminal-pane-id={paneId}
       style={paneStyle(left, top, width, height)}
-      onPointerDown={() => context.dispatch({ type: 'pane-focused', paneId })}
+      // Captured: the terminal keeps a press on a link to itself.
+      onPointerDownCapture={() => context.dispatch({ type: 'pane-focused', paneId })}
     >
       <TerminalPane
         session={session}
         docked={docked}
+        find={
+          findId === null ? null : <TerminalFindBar session={session} focusId={findId} onClose={context.closeFind} />
+        }
         actions={
           <>
             <Tooltip>
@@ -424,6 +454,7 @@ const TerminalTabLayout = memo(function TerminalTabLayout({
   layout,
   hidden,
   focusedPaneId,
+  finding,
   panes,
   root,
   sessionsFull,
@@ -433,6 +464,7 @@ const TerminalTabLayout = memo(function TerminalTabLayout({
   layout: TerminalLayoutNode
   hidden: boolean
   focusedPaneId: string | null
+  finding: Finding | null
   panes: Record<string, TerminalPaneState>
   root: string
   sessionsFull: boolean
@@ -456,6 +488,7 @@ const TerminalTabLayout = memo(function TerminalTabLayout({
             cwd={panes[item.paneId]?.cwd ?? root}
             focused={item.paneId === focusedPaneId}
             docked={paneCount > 1}
+            findId={finding?.paneId === item.paneId ? finding.id : null}
             splitDisabled={splitDisabled}
             left={item.rect.left}
             top={item.rect.top}
@@ -491,7 +524,11 @@ export const TerminalWorkspace = forwardRef<
     leaseStore,
     storageKey,
     connectionCoordinators,
+    chatRef,
+    openFile,
     menuItems,
+    commands,
+    keysFromTerminalOnly = false,
   },
   ref,
 ) {
@@ -540,13 +577,12 @@ export const TerminalWorkspace = forwardRef<
         (entry) => entry.paneId === paneId,
       )
       if (!lease) return null
-      return reclaimTerminalLease(terminalOutputRouterHost(router), router, {
-        ...lease,
-        update: (updated) =>
-          saveRecoverableTerminalLease(leaseStore, storageKey, updated),
-        remove: () =>
-          removeRecoverableTerminalLease(leaseStore, storageKey, paneId),
-      })
+      return reclaimTerminalLease(
+        terminalOutputRouterHost(router),
+        router,
+        reclaimableLease(leaseStore, storageKey, lease),
+        { byHand: true },
+      )
     },
     [leaseStore, router, storageKey],
   )
@@ -554,24 +590,20 @@ export const TerminalWorkspace = forwardRef<
   useEffect(() => {
     const paneIds = new Set(Object.keys(state.panes))
     pruneTerminalConnectionCoordinators(connectionCoordinators, paneIds)
-    if (!router) return
+    // A chat's shell is ended by hand only. Its leases that lost their pane
+    // get one again when the dock opens (`useChatTerminals`).
+    if (!router || !visible || chatRef?.current) return
     let cancelled = false
     const host = terminalOutputRouterHost(router)
     const leases = loadRecoverableTerminalLeases(leaseStore, storageKey)
     void reconcileTerminalWorkspaceLeases(leases, paneIds, (lease) => {
       const existing = orphanReclaimsRef.current.get(lease.sessionId)
       if (existing) return existing
-      const reclaim = reclaimTerminalLease(host, router, {
-        ...lease,
-        update: (updated) =>
-          saveRecoverableTerminalLease(leaseStore, storageKey, updated),
-        remove: () =>
-          removeRecoverableTerminalLease(
-            leaseStore,
-            storageKey,
-            lease.paneId,
-          ),
-      }).finally(() => {
+      const reclaim = reclaimTerminalLease(
+        host,
+        router,
+        reclaimableLease(leaseStore, storageKey, lease),
+      ).finally(() => {
         orphanReclaimsRef.current.delete(lease.sessionId)
       })
       orphanReclaimsRef.current.set(lease.sessionId, reclaim)
@@ -583,11 +615,13 @@ export const TerminalWorkspace = forwardRef<
       cancelled = true
     }
   }, [
+    chatRef,
     connectionCoordinators,
     leaseStore,
     router,
     state.panes,
     storageKey,
+    visible,
   ])
 
   // The closed panes leave in one render: React batches these dispatches.
@@ -637,37 +671,71 @@ export const TerminalWorkspace = forwardRef<
   // tab is not disconnected: only a pane whose session says so is (or one
   // with no session, which never attached).
   const closeDisconnected = useCallback(async () => {
-    const disconnected = Object.keys(state.panes).filter((paneId) => {
-      const status = sessionsRef.current.get(paneId)?.status
-      return (
-        status === undefined ||
-        status === 'disconnected' ||
-        status === 'error' ||
-        status === 'exited'
-      )
-    })
-    await closePanes(disconnected)
-  }, [closePanes, state.panes])
+    const ended: string[] = []
+    const messages: string[] = []
+    for (const paneId of Object.keys(state.panes)) {
+      const session = sessionsRef.current.get(paneId)
+      if (session?.status === 'disconnected' || session?.status === 'error') {
+        // Disconnected, or errored because another window took the terminal
+        // over: its program may still be running there, so only this window's
+        // pane goes (as with its own X). Adopting and closing it would end a
+        // build that is running somewhere else.
+        try {
+          session.forget()
+        } catch (error) {
+          messages.push(errorMessage(error))
+        }
+        removePane(paneId)
+      } else if (session === undefined || session.status === 'exited') {
+        ended.push(paneId)
+      }
+    }
+    await closePanes(ended)
+    if (messages.length > 0) {
+      setError((shown) => [shown, ...messages].filter(Boolean).join('; '))
+    }
+  }, [closePanes, removePane, state.panes])
 
-  useImperativeHandle(ref, () => ({ closeDisconnected }), [closeDisconnected])
+  const focusedPaneIdRef = useRef(state.focusedPaneId)
+  focusedPaneIdRef.current = state.focusedPaneId
+  useImperativeHandle(
+    ref,
+    () => ({
+      closeDisconnected,
+      focus: () => {
+        const paneId = focusedPaneIdRef.current
+        if (paneId) sessionsRef.current.get(paneId)?.focus()
+      },
+    }),
+    [closeDisconnected],
+  )
+
+  const [finding, setFinding] = useState<Finding | null>(null)
+  const closeFind = useCallback(() => setFinding(null), [])
 
   const context = useMemo<PaneContext>(
     () => ({
+      closeFind,
       dispatch,
       visible,
       router,
       leaseStore,
       storageKey,
+      chatRef,
+      openFile,
       registerSession,
       closePane,
       removePane,
       connectionCoordinator,
     }),
     [
+      chatRef,
+      closeFind,
       closePane,
       connectionCoordinator,
       dispatch,
       leaseStore,
+      openFile,
       registerSession,
       removePane,
       router,
@@ -678,11 +746,17 @@ export const TerminalWorkspace = forwardRef<
 
   // Mounting a terminal used to focus it. Panes now stay mounted while the
   // panel is hidden, so showing it hands the keyboard to the focused pane.
-  const focusedPaneIdRef = useRef(state.focusedPaneId)
-  focusedPaneIdRef.current = state.focusedPaneId
+  const workspaceRef = useRef<HTMLDivElement>(null)
+  const shownBefore = useRef(false)
   useEffect(() => {
-    if (hidden) return
+    // On screen from the start, each terminal decides for itself as it loads
+    // (`mayTakeFocus`): after a reload nobody has asked for the keyboard.
+    const first = !shownBefore.current
+    shownBefore.current = true
+    if (hidden || first) return
     const frame = window.requestAnimationFrame(() => {
+      // Another window may have brought it to the front: the layout is shared.
+      if (writingOutside(workspaceRef.current?.closest('[data-iii-ui]') ?? null)) return
       const paneId = focusedPaneIdRef.current
       if (paneId) sessionsRef.current.get(paneId)?.focus()
     })
@@ -701,6 +775,7 @@ export const TerminalWorkspace = forwardRef<
   }
 
   const createTab = () => {
+    terminalOpenedByHand()
     dispatch({
       type: 'tab-created',
       tabId: createId('tab'),
@@ -708,6 +783,58 @@ export const TerminalWorkspace = forwardRef<
       root,
     })
   }
+
+  const focusSoon = () => {
+    window.requestAnimationFrame(() => {
+      const paneId = focusedPaneIdRef.current
+      if (paneId) sessionsRef.current.get(paneId)?.focus()
+    })
+  }
+  useTerminalCommands(
+    commands,
+    {
+      create: () => {
+        if (totalPaneCount < MAX_TERMINAL_SESSIONS) createTab()
+      },
+      split: (direction) => {
+        if (
+          !selectedTab ||
+          !state.focusedPaneId ||
+          totalPaneCount >= MAX_TERMINAL_SESSIONS ||
+          countTerminalPanes(selectedTab.layout) >= MAX_TERMINAL_PANES_PER_TAB
+        )
+          return
+        terminalOpenedByHand()
+        dispatch({
+          type: 'pane-split',
+          paneId: state.focusedPaneId,
+          newPaneId: createId('pane'),
+          splitId: createId('split'),
+          direction,
+        })
+      },
+      close: () => {
+        if (!selectedTab || !state.focusedPaneId) return
+        const closing =
+          countTerminalPanes(selectedTab.layout) === 1
+            ? closeTab(selectedTab.id)
+            : closePane(state.focusedPaneId)
+        void closing.then(focusSoon)
+      },
+      canFind: () => sessionsRef.current.get(state.focusedPaneId ?? '')?.canFind() ?? false,
+      find: () => {
+        const { focusedPaneId: paneId } = state
+        if (paneId) setFinding((last) => ({ paneId, id: last?.paneId === paneId ? last.id + 1 : 0 }))
+      },
+      step: (delta) => {
+        const at = state.tabs.findIndex((tab) => tab.id === state.activeTabId)
+        const next = state.tabs[(at + delta + state.tabs.length) % state.tabs.length]
+        if (next) selectTab(next)
+      },
+    },
+    workspaceRef,
+    keysFromTerminalOnly,
+  )
 
   const beginRename = (tabId: string, title: string) => {
     setEditingTabId(tabId)
@@ -726,7 +853,7 @@ export const TerminalWorkspace = forwardRef<
   }
 
   return (
-    <div className="shui-terminal-workspace">
+    <div ref={workspaceRef} className="shui-terminal-workspace">
       {dialog}
       <Toolbar
         className="shui-terminal-tabs"
@@ -877,6 +1004,7 @@ export const TerminalWorkspace = forwardRef<
               layout={tab.layout}
               hidden={!active}
               focusedPaneId={active ? state.focusedPaneId : null}
+              finding={finding}
               panes={state.panes}
               root={root}
               sessionsFull={totalPaneCount >= MAX_TERMINAL_SESSIONS}

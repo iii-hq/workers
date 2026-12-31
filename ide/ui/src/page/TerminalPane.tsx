@@ -12,6 +12,8 @@ interface TerminalPaneProps {
   actions?: ReactNode
   /** Split panes need identity and controls that never sit over output. */
   docked?: boolean
+  /** The find bar, while it is open over this pane. */
+  find?: ReactNode
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -22,7 +24,7 @@ const STATUS_LABEL: Record<string, string> = {
   error: 'Session failed',
 }
 
-export function TerminalPane({ session, actions, docked }: TerminalPaneProps) {
+export function TerminalPane({ session, actions, docked, find }: TerminalPaneProps) {
   const {
     atBottom,
     cwd,
@@ -102,6 +104,7 @@ export function TerminalPane({ session, actions, docked }: TerminalPaneProps) {
       {docked ? null : (
         <div className="shui-terminal-hud">{actions}</div>
       )}
+      {find}
       {!atBottom ? (
         <Tooltip>
           <TooltipTrigger

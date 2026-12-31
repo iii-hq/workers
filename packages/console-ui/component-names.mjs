@@ -185,6 +185,7 @@ export const componentNames = [
   'TabsContent',
   'TabsList',
   'TabsTrigger',
+  'SharedTerminal',
   'TerminalCommandLine',
   'TerminalStream',
   'Toggle',

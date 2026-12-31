@@ -4,7 +4,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-/* With xterm's own parser: what it answers, and its live region. */
+/* With the xterm that the shared terminal falls back to, and its own parser:
+   what it answers. */
 type Input = { data?: string; cols?: number; rows?: number; owner?: string }
 const sent = vi.hoisted(() => ({
   inputs: [] as Input[],
@@ -16,6 +17,7 @@ vi.mock('@/lib/backend/acp-sign-in', async (importOriginal) => ({
   },
 }))
 
+import { GhosttyTerminalSurface } from '@/components/ui/terminal/src/surface'
 import AcpSignInTerminal, { type TerminalReader } from './AcpSignInTerminal'
 
 // jsdom has no canvas: xterm measures its letters another way.
@@ -41,6 +43,9 @@ beforeEach(() => {
       disconnect() {}
     },
   )
+  vi.spyOn(GhosttyTerminalSurface, 'create').mockRejectedValue(
+    new Error('no WebAssembly'),
+  )
   sent.inputs = []
   reader = null
 })
@@ -57,9 +62,8 @@ afterEach(() => {
 
 /** A window, w1, w2, … in the order it opens; `take` feeds the last one. */
 async function render(first: boolean, owner: string | null = 'w1') {
-  const root = createRoot(
-    document.body.appendChild(document.createElement('div')),
-  )
+  const place = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(place)
   const me = `w${roots.push(root)}`
   let mine: TerminalReader | null = null
   await act(async () =>
@@ -79,6 +83,11 @@ async function render(first: boolean, owner: string | null = 'w1') {
         onLeave={() => {}}
       />,
     ),
+  )
+  await act(async () =>
+    vi.waitFor(() => {
+      if (!place.querySelector('textarea')) throw new Error('no xterm yet')
+    }),
   )
   return () => mine
 }
@@ -134,6 +143,9 @@ describe('the sign-in terminal with xterm', () => {
   })
 
   it('a window opened later answers what comes next, but not the kept output', async () => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 800, 400),
+    )
     vi.spyOn(FitAddon.prototype, 'proposeDimensions').mockReturnValue({
       cols: 100,
       rows: 24,
@@ -198,17 +210,35 @@ describe('the sign-in terminal with xterm', () => {
     expect(typed()).toEqual([])
   })
 
-  it('speaks only while the focus is in the terminal, and not its backlog', async () => {
+  it('reads out new output while the focus is in the terminal', async () => {
     await render(true)
-    const box = document.querySelector('[role="group"]') as HTMLElement
-    const region = box.querySelector('.live-region') as HTMLElement
-    expect(region.getAttribute('aria-live')).toBe('off')
-    region.textContent = 'old spinner frames'
-    box.querySelector('textarea')?.focus()
-    // Polite: an assertive region cuts off the text a spinner sits under.
-    expect(region.getAttribute('aria-live')).toBe('polite')
-    expect(region.textContent).toBe('')
-    box.querySelector('textarea')?.blur()
-    expect(region.getAttribute('aria-live')).toBe('off')
+    const region = document.querySelector('[aria-live="polite"].sr-only')
+    const wait = () =>
+      act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+    await take(0, 'unheard ')
+    await wait()
+    expect(region?.textContent).toBe('')
+    document.querySelector('textarea')?.focus()
+    await take(8, '\x1b[1mPaste')
+    await take(17, '\x1b[0m the code:\r\n')
+    await wait()
+    expect(region?.textContent).toBe('Paste the code:')
+    // Nor is what somebody typed and the program sends back, in parts.
+    const field = document.querySelector('textarea') as HTMLTextAreaElement
+    for (const key of 'abc') {
+      field.dispatchEvent(
+        new KeyboardEvent('keypress', { key, charCode: key.charCodeAt(0) }),
+      )
+    }
+    expect(typed().join('')).toContain('a')
+    await take(33, 'ab')
+    await wait()
+    await take(35, 'c')
+    await wait()
+    expect(region?.textContent).toBe('Paste the code:')
+    // Kept output is not new.
+    await take(100, 'old')
+    await wait()
+    expect(region?.textContent).toBe('Paste the code:')
   })
 })

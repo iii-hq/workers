@@ -3,7 +3,7 @@
 /* The tmux worker's console stylesheet (asset tmux/styles.css): every rule
    nests under [data-iii-ui="tmux"], the wrapper the console mounts around
    the page and its configuration form. Console tokens only, except the
-   terminal's own dark canvas and the two type faces, declared once on the
+   terminal's own dark colours and the two type faces, declared once on the
    scope root. */
 
 [data-iii-ui="tmux"] {
@@ -17,6 +17,11 @@
   --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --font-code: var(--font-mono);
   --tmux-term-bg: #141414;
+  --tmux-term-ink: #e6e6e6;
+  --tmux-term-ink-faint: #9a9ca3;
+  --tmux-term-edge: #33353b;
+  --tmux-term-hover: #2a2c31;
+  --tmux-term-selection: #3a3d41;
 
   /* ── shared bits ─────────────────────────────────────────────────── */
   .tmux-mono {
@@ -235,9 +240,22 @@
     padding: 6px 8px;
     background: var(--tmux-term-bg);
     /* Pinch-zoom stays with the browser; single-finger panning is ours
-       (touchmove handler in use-terminal.ts), so it must not be native. */
+       (touchmove handler in xterm-screen.ts), so it must not be native. */
     touch-action: pinch-zoom;
+    /* The console's shared terminal paints with its tokens. In here they are
+       dark in a light console too: what runs in tmux chose its colours for a
+       dark terminal. */
+    color-scheme: dark;
+    --color-bg: var(--tmux-term-bg);
+    --color-ink: var(--tmux-term-ink);
+    --color-ink-faint: var(--tmux-term-ink-faint);
+    --color-edge: var(--tmux-term-edge);
+    --color-surface-hover: var(--tmux-term-hover);
+    --color-surface-active: var(--tmux-term-selection);
   }
+  /* The shared terminal has an inset of its own. */
+  .tmux-xterm:has(> .tmux-shared-screen) { padding: 0; }
+  .tmux-shared-screen { width: 100%; height: 100%; outline: none; }
   .tmux-xterm-host,
   .tmux-xterm .xterm {
     width: 100%;
