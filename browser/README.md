@@ -1997,7 +1997,8 @@ sentences: that is for the screen. Both functions are internal; an agent has
 `of` is what the request was for: `page` (the page itself), `frame`, `picture`,
 `style`, `script`, `font`, `media`, `data` or `other`. `first` and `last` are the
 browser's own times, and an attached one on another machine has that machine's
-clock. What isn't known is absent.
+clock; when it doesn't say when, they are the worker's. What isn't known is
+absent.
 
 - **Of the page shown.** A new document begins the list again, with its own
   failed request in it; a step inside a single-page app doesn't. So does a tab

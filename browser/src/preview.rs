@@ -838,10 +838,32 @@ impl Sessions {
             fresh: false,
             unsure: false,
             heard_at: Instant::now(),
-            big_seen: (0, 0),
+            followed: Followed::default(),
             moving: false,
         };
         painter.run().await;
+    }
+}
+
+/// The big screencast's last picture that a small one was made of, or in the place
+/// of, and how wide that is.
+#[derive(Default)]
+struct Followed {
+    seq: u64,
+    width: u32,
+}
+
+impl Followed {
+    fn owes(&self, seq: u64, width: u32) -> bool {
+        seq != self.seq || width > self.width
+    }
+
+    /// One that gave no picture is still owed: nothing else may come of a page
+    /// that stands still.
+    fn tried(&mut self, seq: u64, width: u32, gave: bool) {
+        if gave {
+            *self = Self { seq, width };
+        }
     }
 }
 
@@ -878,9 +900,7 @@ struct Painter {
     ended: Option<i64>,
     looked_at: Option<Instant>,
     failures: u32,
-    /// The big screencast's last picture that was looked at, and how wide the
-    /// small one was made of it.
-    big_seen: (u64, u32),
+    followed: Followed,
     moving: bool,
 }
 
@@ -941,10 +961,9 @@ impl Painter {
     async fn follow_the_big_one(&mut self, wish: Wish) {
         self.settle();
         self.moving = false;
-        let (seen, width) = self.big_seen;
-        let owes = self.owes() || width < wish.max_width;
         let newest = self.session.newest_frame();
-        if newest.is_none_or(|big| big.seq == seen && !owes) {
+        let owes = |seq| self.owes() || self.followed.owes(seq, wish.max_width);
+        if !newest.is_some_and(|big| owes(big.seq)) {
             tokio::select! {
                 more = self.big.changed() => if more.is_err() {
                     std::future::pending::<()>().await;
@@ -959,16 +978,18 @@ impl Painter {
         }
         // The newest of now, not of before the wait.
         if let Some(big) = self.session.newest_frame() {
-            self.big_seen = (big.seq, wish.max_width);
+            let (seq, width) = (big.seq, wish.max_width);
             // A page that takes another address and stands still gives no picture
             // of it by itself.
             if is_refused(&self.config, &self.session.tab, &big.url) {
                 let picture = self.capture(wish, true).await;
+                self.followed.tried(seq, width, picture.is_some());
                 self.give(picture);
                 return;
             }
             let waited = now_ms().saturating_sub(big.timestamp).max(0) as u64;
-            let small = shrink_apart(big, wish.max_width).await;
+            let small = shrink_apart(big, width).await;
+            self.followed.tried(seq, width, small.is_some());
             self.give(small);
             self.catch_up(Duration::from_millis(waited), wish);
         }
@@ -1448,6 +1469,20 @@ mod tests {
         kept.0.clear().unwrap();
         assert!(!kept.shows(late));
         assert!(!kept.in_memory() && !kept.has_one_to_give().await);
+    }
+
+    #[test]
+    fn a_try_that_gives_no_picture_leaves_it_owed() {
+        let mut followed = Followed::default();
+        followed.tried(1, 340, false);
+        assert!(followed.owes(1, 340));
+        followed.tried(1, 340, true);
+        assert!(!followed.owes(1, 340));
+        assert!(followed.owes(2, 340) && followed.owes(1, 680));
+        followed.tried(1, 680, false);
+        assert!(followed.owes(1, 680) && !followed.owes(1, 340));
+        followed.tried(1, 680, true);
+        assert!(!followed.owes(1, 680) && !followed.owes(1, 340));
     }
 
     /// Whoever clears finds a picture in both places, or in none.
