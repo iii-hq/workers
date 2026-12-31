@@ -153,6 +153,9 @@ export function useUnsentChats({
   const sending = useRef(new Set<string>())
   const reading = useRef(new Set<string>())
   const handing = useRef(new Set<string>())
+  /** Chats whose words and files are with the session already, while a file of
+   *  another tab still is not. */
+  const reached = useRef(new Set<string>())
   /** Chats this tab itself sent the first message of. */
   const sentHere = useRef(new Set<string>())
   /** Chats with a session typed in here since another tab changed the record. */
@@ -174,6 +177,7 @@ export function useUnsentChats({
       sentHere.current.delete(id)
       typedOn.current.delete(id)
       joined.current.delete(id)
+      reached.current.delete(id)
       keptFrom.delete(id)
       filesOf.current.delete(id)
       forgetUnsentChat(id)
@@ -363,6 +367,12 @@ export function useUnsentChats({
     async (id: string) => {
       const own = isHeard(id) || isOnlyInTab(id)
       const record = own ? loadUnsentChat(id) : hearUnsentChat(id)
+      // The other tab handed over what was left: the composer here stays.
+      if (!record && reached.current.has(id) && !typedOn.current.has(id)) {
+        letGo(id)
+        handing.current.delete(id)
+        return
+      }
       const here = conversationsRef.current.find((c) => c.id === id)
       const mine =
         draftAttachmentsRef.current.get(id) ?? here?.draftAttachments ?? []
@@ -401,6 +411,7 @@ export function useUnsentChats({
         if (typed && gone.length === 0) publishLiveDraft(id, now)
         else replaceLiveDraft(id, now)
         if (now.trim() || files.length > 0) await handToSession(id, now, files)
+        reached.current.add(id)
         // Letting go takes every file of the chat along. One that another tab
         // attached meanwhile goes to the session first. What the record named
         // before is not new: it may be gone here by the person's own hand.
@@ -427,19 +438,27 @@ export function useUnsentChats({
           if (added.length === 0) break
           for (const a of added) known.add(a.id)
           markKept(added)
-          // By name at first: another try reads them once more.
-          draftAttachmentsRef.current.set(id, [...chips, ...added])
+          // By name at first. The composer has to know of them at once, or its
+          // next change drops them.
+          const listed = [...chips, ...added]
+          draftAttachmentsRef.current.set(id, listed)
+          patchFiles(id, () => listed)
+          replaceLiveDraft(id, shown().words)
           const more = await withBytes(id, added)
           if (more.unread) throw new Error('the files could not be read')
           const read = new Map(more.attachments.map((a) => [a.id, a]))
-          const { words, chips: live } = shown()
-          const all = live
-            .map((a) => (isNameOnly(a) ? (read.get(a.id) ?? a) : a))
-            .filter((a) => !isNameOnly(a))
+          const live = (draftAttachmentsRef.current.get(id) ?? listed).map(
+            (a) => (isNameOnly(a) ? (read.get(a.id) ?? a) : a),
+          )
+          const all = live.filter((a) => !isNameOnly(a))
           draftAttachmentsRef.current.set(id, all)
           patchFiles(id, () => all)
-          replaceLiveDraft(id, words)
-          await handToSession(id, words, all)
+          const lost = live.filter(isNameOnly)
+          if (lost.length > 0) {
+            notice(id, notReadBack(lost.map((a) => a.name)))
+            replaceLiveDraft(id, shown().words)
+          }
+          await handToSession(id, shown().words, all)
         }
         letGo(id)
         handing.current.delete(id)

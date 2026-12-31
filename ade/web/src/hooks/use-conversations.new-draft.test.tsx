@@ -1014,11 +1014,27 @@ describe('unsent chats', () => {
     expect(record(id)).toBeNull()
   })
 
+  it('leaves the composer alone when the other tab hands that file over itself', async () => {
+    const { id, stored } = await attachedElsewhere()
+    vi.mocked(putAttachment).mockRejectedValueOnce(new Error('offline'))
+    await stored()
+    await wait(100)
+    // The other tab is through with it.
+    localStorage.removeItem(KEY + id)
+    files.delete(id)
+    await wait(31_000)
+    await act(async () => api.rename(id, 'y'))
+    await wait(2_000)
+    expect(api.getDraftText(id)).toBe('my words')
+    expect(record(id)).toBeNull()
+  })
+
   it('does not bring back a file removed here before the hand-over', async () => {
     const [gone] = [chipOf('gone')]
     const { file, ...named } = gone
     files.set('console-listed', new Map([['gone', file]]))
-    const id = await listed({ files: [named] })
+    // Words nobody typed: the record goes on naming the file.
+    const id = await listed({ placedDraft: true, files: [named] })
     await act(async () => api.setDraftAttachments(id, [], { reason: 'remove' }))
     await settle()
     expect(putAttachment).not.toHaveBeenCalled()
