@@ -36,6 +36,11 @@ export interface BarsProps {
   onMenu?: (anchor: NodeRef | undefined) => void
   /** Out of the way of the keyboard, where that takes the page's room. */
   away?: boolean
+  /** Records the page, or stops that; where there is room for a button of it. */
+  onRecord?: () => void
+  recording?: boolean
+  /** It is about to begin or to end: neither can be asked for. */
+  recordBusy?: boolean
   /** To the tabs, or their panel. Absent: they are in view. */
   onTabs?: () => void
 }
@@ -166,6 +171,16 @@ function AddressBar(props: BarsProps) {
                 label={tab.keyboard() ? 'Hide the keyboard' : 'Type into the page'}
                 active={tab.keyboard()}
                 onPress={() => tab.setKeyboard((open) => !open)}
+              />
+            </Show>
+            <Show when={props.onRecord}>
+              <IconButton
+                testTag="record"
+                icon={props.recording ? 'circle-stop' : 'film'}
+                label={props.recording ? 'Stop recording' : 'Record this page'}
+                tone={props.recording ? 'danger' : 'muted'}
+                enabled={online() && !props.recordBusy}
+                onPress={() => props.onRecord?.()}
               />
             </Show>
             <Show when={props.onMenu}>

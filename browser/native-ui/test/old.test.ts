@@ -4,7 +4,7 @@
  */
 import { expect, it } from 'vitest'
 import { SINCE } from '../../../packages/native-ui/src/generated/catalog'
-import { always, callsOf, crossTab, exists, FakeBrowser, openTab, start } from './fake'
+import { always, callsOf, crossTab, exists, FakeBrowser, film, openTab, start } from './fake'
 
 /** Later than the first catalogue, by `Type`, `Type.prop` or `Type.onEvent`. */
 const LATER = Object.entries(SINCE as Record<string, number>).filter(([, n]) => n > 1)
@@ -34,6 +34,11 @@ it('goes through every screen with nothing of a later catalogue', async () => {
     url: 'https://shop.acme.example/',
     console_recent: [],
   }
+  fake.recordings = [
+    film({ recording_id: 'r3', session_id: 's1', state: 'recording' }),
+    film({ recording_id: 'r2', session_id: 's1', note: 'The disk is full', kept: { bucket: 'studio', key: 'a.mp4' } }),
+    film({ recording_id: 'r1', session_id: 's1', state: 'unfinished' }),
+  ]
   let choice = 'Find in page'
   const { host } = await start({
     fake,
@@ -75,6 +80,16 @@ it('goes through every screen with nothing of a later catalogue', async () => {
     look()
     await host.back()
   }
+  choice = 'Recordings'
+  await host.press('tab-menu')
+  for (const id of ['r3', 'r2', 'r1']) {
+    look()
+    await host.itemPress('recordings-list', id)
+    expect(exists(host, 'recording-who')).toBe(true)
+    look()
+    await host.back()
+  }
+  await host.back()
   choice = 'What went wrong'
   await host.press('tab-menu')
   await host.press('wrong:7')

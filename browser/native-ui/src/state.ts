@@ -5,7 +5,18 @@
  * pass through here (D5). One VM per worker, so module state is the app's.
  */
 
-import { batch, createList, createSignal, createStore, iii, reconcile, untrack, unwrap } from '@iii-dev/native-ui'
+import {
+  batch,
+  createList,
+  createSignal,
+  createStore,
+  iii,
+  type JsonObject,
+  type JsonValue,
+  reconcile,
+  untrack,
+  unwrap,
+} from '@iii-dev/native-ui'
 import { displayUrl, isBlank, isFault, NOT_WEB, tabTitle, webUrl } from './address'
 import {
   browser,
@@ -106,7 +117,11 @@ export function ordered(list: readonly SessionInfo[]): SessionInfo[] {
 }
 
 /** The rows of the list: a header per group that has tabs, then its tabs. */
-export function rowsOf(list: readonly SessionInfo[], sel: string | null): TabRow[] {
+export function rowsOf(
+  list: readonly SessionInfo[],
+  sel: string | null,
+  recorded: (id: string) => boolean = () => false,
+): TabRow[] {
   const rows: TabRow[] = []
   const group = (label: string, key: string, items: SessionInfo[]) => {
     if (!items.length) return
@@ -117,10 +132,10 @@ export function rowsOf(list: readonly SessionInfo[], sel: string | null): TabRow
         key: s.session_id,
         kind: asleep ? 2 : 0,
         title: tabTitle(s.title, s.url),
-        icon: asleep ? 'moon' : s.incognito ? 'eye-off' : 'globe',
+        icon: recorded(s.session_id) ? 'film' : asleep ? 'moon' : s.incognito ? 'eye-off' : 'globe',
         selected: s.session_id === sel,
       }
-      const sub = displayUrl(s.url)
+      const sub = [recorded(s.session_id) ? 'Recording' : '', displayUrl(s.url)].filter(Boolean).join(' · ')
       if (sub) row.subtitle = sub
       rows.push(row)
     }
@@ -355,6 +370,29 @@ function show(id: string | null): void {
 /** Ids in the order the screen shows them. */
 export function tabOrder(): string[] {
   return ordered(sessions()).map((s) => s.session_id)
+}
+
+/** Counts the pages opened and left: nobody says which one is on top. */
+let moves = 0
+
+/** Opens page `name`; what it was left with, once it is. */
+export async function goTo<R extends JsonValue>(name: string, params?: JsonObject): Promise<R | null> {
+  moves++
+  try {
+    return await iii.nav.push<R>(name, params)
+  } finally {
+    moves++
+  }
+}
+
+/**
+ * Says later whether the person is still where they are now: an answer that
+ * comes late opens nothing over another place. It isn't told by the pages that
+ * lie over the tabs, for the app may be open twice.
+ */
+export function stay(): () => boolean {
+  const [at, tab] = [moves, selected()]
+  return () => moves === at && selected() === tab && draft() === null
 }
 
 /** Counts the new tabs asked for: one that is slow to start takes the place of its own screen, not of a later one. */
