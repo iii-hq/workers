@@ -397,9 +397,7 @@ describe('the preview', () => {
   it('gives every wrapped preview title the same weight', async () => {
     const dialog = await openEditor()
     act(() =>
-      saveSidebarRowLayout(
-        resolveSidebarRowLayout({ middle: ['title:wrap'] }),
-      ),
+      saveSidebarRowLayout(resolveSidebarRowLayout({ middle: ['title:wrap'] })),
     )
     for (const sample of samples(dialog)) {
       const title = sample.querySelector('[data-row-title]')
