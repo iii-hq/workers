@@ -119,6 +119,11 @@ pub(crate) fn holds_up(row: &QueuedMessage) -> bool {
 }
 
 impl Release<'_> {
+    /// Whether somebody just asked for it, and is there for the answer.
+    pub(crate) fn is_a_persons(self) -> bool {
+        !matches!(self, Self::Limit | Self::AfterRestart)
+    }
+
     fn takes(self, row: &QueuedMessage) -> bool {
         if let Self::One(entry_id) = self {
             return row.entry_id == entry_id && (row.held || row.after_turn);
@@ -1106,11 +1111,11 @@ async fn answer(
     if released.is_empty() {
         // What was held had been carried out when the last run died. Something that came
         // since can still wait behind it.
-        crate::turn_loop::alone::start_waiting(deps, session_id).await?;
+        crate::turn_loop::alone::start_waiting(deps, session_id, by.is_a_persons()).await?;
         return Ok(0);
     }
     if crate::stands_alone::is_next(deps, session_id).await? {
-        crate::turn_loop::alone::start_waiting(deps, session_id).await?;
+        crate::turn_loop::alone::start_waiting(deps, session_id, by.is_a_persons()).await?;
         return Ok(released.len());
     }
     // All that waits, in the order of the queue: another Resume can be releasing the
@@ -1131,11 +1136,13 @@ async fn answer(
     if let Some(picks) = rows.first().and_then(|row| row.picks.as_ref()) {
         picks.apply(&mut promise.options);
     }
+    // As at the end of any turn, when nobody just asked for it.
+    let wants_an_answer_now = |row: &QueuedMessage| row.written_at.is_some() && !row.carry_on;
     // One that could not be written still waits: the turn's first step reads
     // the queue.
     let opening = Opening {
         written_at: Some(at),
-        asked_now: true,
+        asked_now: by.is_a_persons() || rows.iter().any(wants_an_answer_now),
         ..Default::default()
     };
     let lineage = TurnLineage::continuing(&promise);
