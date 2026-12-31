@@ -182,10 +182,12 @@ function Beginning({ message, file }: { message: Message; file: FileInfo }) {
 }
 
 export function Files({ message }: { message: Message }) {
-  if (message.files.length === 0) return null
+  // What was spoken has a player.
+  const files = message.files.filter((file) => file.id !== message.voice?.file.id)
+  if (files.length === 0) return null
   return (
     <div className="tc-files">
-      {message.files.map((file) =>
+      {files.map((file) =>
         isPicture(file) && file.size <= MAX_PICTURE ? (
           <Picture file={file} key={file.id} message={message} />
         ) : isText(file) ? (

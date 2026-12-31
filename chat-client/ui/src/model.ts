@@ -37,6 +37,7 @@ import { lastSeq, merge, withEvent, withNewer } from './order'
 import { Leaving, takenOut } from './out'
 import { asMessage, drop, keep, later, load, type Outbound } from './outbox'
 import { lastWins, oneAtATime } from './reads'
+import { Recorder } from './recorder'
 import { say } from './say'
 import { uuid } from './uuid'
 
@@ -196,6 +197,9 @@ export class ChatModel {
   #postponed = false
   /** Where the person is and how they read the time: the worker says "tomorrow at 9:00". */
   #clock = { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, hour12: false }
+
+  /** What is said into this device for a message. */
+  readonly recorder = new Recorder(this)
 
   constructor(readonly iii: ExtensionIii) {
     savesDrafts((draft) => this.call<{ text: string }>('draft::set', { ...draft }))
@@ -409,6 +413,9 @@ export class ChatModel {
         void this.#readConversations()
         for (const listener of this.#personal) listener([`remind:${event.item.id}`])
         for (const listener of this.#news) listener(event)
+        break
+      case 'voice':
+        this.recorder.hear(event)
         break
       case 'typing':
         this.#typing(event.thread ?? event.conversation, event.person)

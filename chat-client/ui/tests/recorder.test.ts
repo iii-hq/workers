@@ -1,0 +1,292 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RATE } from '../src/pcm'
+import { COMES_BACK, MOST_SECONDS, Recorder } from '../src/recorder'
+
+const fault = (code: string, message: string) => Object.assign(new Error(message), { code })
+const spoken = { file: 'f1', seconds: 2, peaks: [100], words: 'tell me which build' }
+
+function setup(answers: Record<string, (payload: never) => unknown> = {}) {
+  const calls: [string, Record<string, unknown>][] = []
+  const mic = { sound: (_: Float32Array) => {}, gone: () => {}, stopped: 0, last: new Float32Array(0) }
+  const model = {
+    call: async (name: string, payload: Record<string, unknown>) => {
+      calls.push([name, payload])
+      const answer = answers[name]
+      if (answer) return answer(payload as never)
+      if (name === 'voice::begin') return { id: 'r1', words: true, why: '' }
+      if (name === 'voice::end')
+        return payload.as === 'voice' ? { voice: spoken } : payload.as === 'words' ? { text: 'Tell me' } : {}
+      return {}
+    },
+  }
+  const recorder = new Recorder(model as never, async (onSound, onGone) => {
+    mic.sound = onSound
+    mic.gone = onGone
+    return {
+      stop: async () => {
+        mic.stopped++
+        onSound(mic.last)
+      },
+    }
+  })
+  const speak = (seconds: number, loudness = 0.3) => {
+    for (let i = 0; i < Math.round(seconds * 10); i++) mic.sound(new Float32Array(RATE / 10).fill(loudness))
+  }
+  const of = (name: string) => calls.filter(([n]) => n === name).map(([, p]) => p)
+  /** The bytes that the worker got, in their order, each piece once. */
+  const got = () => {
+    const pieces = new Map(of('voice::audio').map((p) => [p.seq as number, atob(p.pcm16 as string).length]))
+    return { seqs: [...pieces.keys()], seconds: [...pieces.values()].reduce((a, b) => a + b, 0) / 2 / RATE }
+  }
+  return { recorder, calls, mic, speak, of, got, take: (key = 'c') => recorder.of(key).take }
+}
+const settle = () => vi.advanceTimersByTimeAsync(0)
+
+beforeEach(() => void vi.useFakeTimers())
+afterEach(() => void vi.useRealTimers())
+
+describe('a recording', () => {
+  it('brings all that was said to the worker, in pieces that follow each other, and becomes a voice message', async () => {
+    const { recorder, speak, got, of, mic, take } = setup()
+    recorder.start('c', 'c')
+    expect(take()?.stage).toBe('opens')
+    await settle()
+    expect(take()?.stage).toBe('records')
+    speak(2)
+    await settle()
+    mic.last = new Float32Array(RATE / 20).fill(0.3)
+    expect(take()).toMatchObject({ seconds: 2, words: '' })
+    expect(take()?.bars).toHaveLength(12)
+    const used = recorder.use('c')
+    expect(take()?.stage).toBe('ends')
+    await settle()
+    expect(await used).toEqual({ voice: spoken })
+    expect(got().seconds).toBeCloseTo(2.05, 5)
+    expect(got().seqs).toEqual(got().seqs.map((_, i) => i))
+    expect([mic.stopped, of('voice::end')]).toEqual([1, [{ id: 'r1', as: 'voice' }]])
+    expect(recorder.of('c')).toEqual({ take: null, thrown: false, wrong: null })
+  })
+
+  it('asks the worker for nothing before the person let the page hear them, and says how to allow it', async () => {
+    const { calls } = setup()
+    const model = { call: async (name: string) => void calls.push([name, {}]) }
+    const recorder = new Recorder(model as never, () => Promise.reject(new DOMException('x', 'NotAllowedError')))
+    recorder.start('c', 'c')
+    await settle()
+    expect(calls).toEqual([])
+    expect(recorder.of('c')).toMatchObject({ take: null, wrong: expect.stringContaining('Allow it in the settings') })
+  })
+
+  it('loses nothing that is said before the worker answered', async () => {
+    let answer: (value: unknown) => void = () => {}
+    const { recorder, speak, got, of } = setup({ 'voice::begin': () => new Promise((ok) => (answer = ok)) })
+    recorder.start('c', 'c')
+    await settle()
+    speak(3)
+    await settle()
+    expect(of('voice::audio')).toEqual([])
+    answer({ id: 'r1', words: true, why: '' })
+    await settle()
+    expect(got()).toEqual({ seqs: [0], seconds: 3 })
+  })
+
+  it('sends the same piece again while the worker is away, and the rest after it', async () => {
+    let away = true
+    const { recorder, speak, got, of } = setup({
+      'voice::audio': () => {
+        if (away) throw fault('TIMEOUT', 'nobody there')
+      },
+    })
+    recorder.start('c', 'c')
+    await settle()
+    speak(1)
+    await vi.advanceTimersByTimeAsync(2_000)
+    speak(1)
+    const tried = of('voice::audio')
+    expect(tried.length).toBeGreaterThan(1)
+    expect(new Set(tried.map((p) => `${p.seq} ${(p.pcm16 as string).length}`)).size).toBe(1)
+    away = false
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(got().seconds).toBeCloseTo(2, 5)
+    expect(got().seqs).toEqual([0, 1])
+  })
+
+  it('becomes words, tidied by whoever writes them down', async () => {
+    const { recorder, speak, of } = setup()
+    recorder.start('c', 'c')
+    await settle()
+    speak(1)
+    recorder.as('c', 'words')
+    const used = recorder.use('c')
+    await settle()
+    expect(await used).toEqual({ text: 'Tell me' })
+    expect(of('voice::end')).toEqual([{ id: 'r1', as: 'words' }])
+  })
+
+  it('stays when its end does not come, and can go another way', async () => {
+    const { recorder, speak, take } = setup({
+      'voice::end': ({ as }: { as: string }) => {
+        if (as === 'words') throw fault('NO_ANSWER', 'Voice did not write down what you said.')
+        return { voice: spoken }
+      },
+    })
+    recorder.start('c', 'c')
+    await settle()
+    speak(1)
+    recorder.as('c', 'words')
+    const words = recorder.use('c')
+    await settle()
+    expect(await words).toBeNull()
+    expect(recorder.of('c').wrong).toBe('Voice did not write down what you said.')
+    expect(take()?.stage).toBe('kept')
+    recorder.as('c', 'voice')
+    const voice = recorder.use('c')
+    await settle()
+    expect(await voice).toEqual({ voice: spoken })
+  })
+
+  it('asks for its end again when the answer got lost', async () => {
+    let times = 0
+    const { recorder, speak } = setup({
+      'voice::end': () => {
+        if (++times < 3) throw fault('TIMEOUT', 'x')
+        return { voice: spoken }
+      },
+    })
+    recorder.start('c', 'c')
+    await settle()
+    speak(1)
+    const used = recorder.use('c')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await used).toEqual({ voice: spoken })
+  })
+})
+
+describe('the words of it', () => {
+  const heard = (seq: number, words: string, id = 'r1') =>
+    ({ type: 'voice', id, seq, words, seconds: 1, level: 50 }) as const
+
+  it('are those of the newest event, whatever order they come in', async () => {
+    const { recorder, take } = setup()
+    recorder.start('c', 'c')
+    await settle()
+    recorder.hear(heard(2, 'tell me which'))
+    recorder.hear(heard(1, 'tell'))
+    recorder.hear(heard(9, 'somebody else', 'r2'))
+    expect(take()?.words).toBe('tell me which')
+  })
+
+  it('are not there when nobody writes them down: it says why, and is a voice message', async () => {
+    const { recorder, take } = setup({ 'voice::begin': () => ({ id: 'r1', words: false, why: 'Voice is not here.' }) })
+    recorder.start('c', 'c')
+    recorder.as('c', 'words')
+    await settle()
+    expect(take()).toMatchObject({ deaf: 'Voice is not here.', as: 'voice' })
+  })
+})
+
+describe('a recording that ends by itself', () => {
+  it('has at most five minutes', async () => {
+    const { recorder, speak, got, take, mic } = setup()
+    recorder.start('c', 'c')
+    await settle()
+    speak(MOST_SECONDS + 4)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(take()).toMatchObject({
+      stage: 'kept',
+      note: 'A voice message has at most 5 minutes.',
+      seconds: MOST_SECONDS,
+    })
+    expect([got().seconds, mic.stopped]).toEqual([MOST_SECONDS, 1])
+  })
+
+  it('keeps what was said until the microphone was taken out', async () => {
+    const { recorder, speak, take, mic, got } = setup()
+    recorder.start('c', 'c')
+    await settle()
+    speak(1)
+    mic.gone()
+    await settle()
+    expect(take()).toMatchObject({ stage: 'kept', note: expect.stringContaining('microphone is gone') })
+    expect(got().seconds).toBeCloseTo(1, 5)
+  })
+
+  it('is over when the person goes elsewhere, and waits there as a file', async () => {
+    const { recorder, speak, take, of, mic } = setup()
+    recorder.start('c', 'c')
+    await settle()
+    speak(1)
+    recorder.leave('c')
+    await settle()
+    expect(take()).toMatchObject({ stage: 'kept', note: expect.stringContaining('stopped when you left') })
+    expect([mic.stopped, of('voice::end')]).toEqual([1, [{ id: 'r1', as: 'voice' }]])
+    // The worker made a file of it: the words are those it heard.
+    recorder.as('c', 'words')
+    const used = recorder.use('c')
+    await settle()
+    expect(await used).toEqual({ text: spoken.words })
+    expect(of('voice::end')).toHaveLength(1)
+  })
+
+  it('is over when the person speaks somewhere else', async () => {
+    const { recorder, speak, take } = setup()
+    recorder.start('c', 'c')
+    await settle()
+    speak(1)
+    recorder.start('d', 'c')
+    await settle()
+    expect([take('c')?.stage, take('d')?.stage]).toEqual(['kept', 'records'])
+  })
+
+  it('says when nothing at all is heard', async () => {
+    const { recorder, speak, take } = setup()
+    recorder.start('c', 'c')
+    await settle()
+    speak(4, 0)
+    expect(take()?.note).toMatch(/Nothing is heard/)
+    speak(1)
+    expect(take()?.note).toBe('')
+  })
+})
+
+describe('a recording that is thrown away', () => {
+  it('can come back for a moment', async () => {
+    const { recorder, speak, take, of } = setup()
+    recorder.start('c', 'c')
+    await settle()
+    speak(2)
+    recorder.throwAway('c')
+    await settle()
+    expect(recorder.of('c')).toMatchObject({ take: null, thrown: true })
+    recorder.bringBack('c')
+    expect(take()).toMatchObject({ stage: 'kept', seconds: 2 })
+    await vi.advanceTimersByTimeAsync(COMES_BACK + 1)
+    expect(of('voice::end')).toEqual([])
+  })
+
+  it('is gone after that, and at once when there was hardly anything in it', async () => {
+    const { recorder, speak, of } = setup()
+    recorder.start('c', 'c')
+    await settle()
+    speak(2)
+    recorder.throwAway('c')
+    await vi.advanceTimersByTimeAsync(COMES_BACK + 1)
+    expect(recorder.of('c')).toEqual({ take: null, thrown: false, wrong: null })
+    expect(of('voice::end')).toEqual([{ id: 'r1', as: 'drop' }])
+    recorder.start('c', 'c')
+    await settle()
+    recorder.throwAway('c')
+    expect(recorder.of('c').thrown).toBe(false)
+  })
+
+  it('leaves nothing with the worker when it was thrown away before the answer', async () => {
+    let answer: (value: unknown) => void = () => {}
+    const { recorder, of, mic } = setup({ 'voice::begin': () => new Promise((ok) => (answer = ok)) })
+    recorder.start('c', 'c')
+    await settle()
+    recorder.throwAway('c')
+    answer({ id: 'r1', words: true, why: '' })
+    await settle()
+    expect([mic.stopped, of('voice::end')]).toEqual([1, [{ id: 'r1', as: 'drop' }]])
+  })
+})

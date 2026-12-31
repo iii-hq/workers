@@ -566,12 +566,16 @@
   padding: 0 14px;
   border: 0;
   border-radius: var(--radius-lg);
-  background: var(--color-warn);
-  color: var(--color-tc-on-teal);
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
   font: inherit;
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
   cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-line[data-warn] .tc-line__act {
+  background: var(--color-warn);
+  color: var(--color-tc-on-teal);
 }
 [data-iii-ui="chat-client"] .tc-line__act:disabled {
   opacity: 0.45;

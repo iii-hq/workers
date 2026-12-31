@@ -128,7 +128,6 @@ function Rows({ thing }: { thing: Thing }) {
       <table className="tc-bars" data-hue="fuchsia">
         <tbody>
           {thing.rows.map((row, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: two rows may have one name, and none moves
             <tr key={i}>
               <th scope="row" title={row.name}>
                 {row.name}

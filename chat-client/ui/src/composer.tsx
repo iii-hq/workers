@@ -36,6 +36,8 @@ import { FormatRow, useFormatting } from './format-row'
 import { Smile } from './icons'
 import { lookOf } from './look'
 import { Away, Paused } from './paused'
+import { useTalk } from './recorder'
+import { MicrophoneButton, RecordingField, TalkLine } from './recording'
 import { useNames } from './rich'
 import { say } from './say'
 import { useScreen } from './screen'
@@ -81,6 +83,9 @@ export function Composer({
   const { confirm, dialog } = useConfirm()
   const key = thread ?? conversation.id
   const draft = useDraft(key)
+  const { recorder } = model
+  const talk = useTalk(recorder, key)
+  const { take } = talk
   const { editing } = draft
   const text = editing ? editing.text : draft.text
   const [selected, setSelected] = useState({ from: text.length, to: text.length })
@@ -139,6 +144,13 @@ export function Composer({
     else field.current?.setSelectionRange(end, end)
   }, [editingId, key])
 
+  const spoke = useRef(false)
+  const speaks = take !== null
+  useEffect(() => {
+    // The field is there again. With a finger that would bring up the keyboard.
+    if (spoke.current && !speaks && !matchMedia('(pointer: coarse)').matches) field.current?.focus()
+    spoke.current = speaks
+  }, [speaks])
   // As tall as what is in it; the stylesheet says where it stops.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the text decides the height
   useLayoutEffect(() => {
@@ -151,7 +163,25 @@ export function Composer({
     element.style.height = `${element.scrollHeight}px`
     box.style.minHeight = ''
     if (words.current) words.current.scrollTop = element.scrollTop
-  }, [text])
+  }, [text, speaks])
+
+  // Nobody is heard in a conversation that is not on screen.
+  useEffect(() => () => recorder.leave(key), [recorder, key])
+  const useIt = async () => {
+    const used = await recorder.use(key)
+    if (!used) return
+    if ('voice' in used) {
+      model.send({ conversation: conversation.id, thread: thread ?? null, text: '', files: [], voice: used.voice })
+      onSent?.()
+      return
+    }
+    // Where the person was writing, as if they had typed it.
+    const { text: now } = getDraft(key)
+    const at = Math.min(caret, now.length)
+    const [before, after] = [now.slice(0, at), now.slice(at)]
+    const put = `${/\S$/.test(before) ? ' ' : ''}${used.text}${/^\S/.test(after) ? ' ' : ''}`
+    place(before + put + after, at + put.length)
+  }
 
   const addFiles = (files: readonly File[]) => {
     for (const file of files) {
@@ -425,6 +455,7 @@ export function Composer({
           ) : null}
         </p>
       ) : null}
+      <TalkLine place={key} recorder={recorder} talk={talk} />
       {/* On a phone it stands over the field and what is behind it, and the messages make room. */}
       {narrow ? offered : null}
       <div className="tc-composer">
@@ -434,232 +465,256 @@ export function Composer({
           data-editing={editing ? '' : undefined}
           onSubmit={(e) => {
             e.preventDefault()
+            if (take) return
             if (chooses) choose(choices[at])
             else void send()
           }}
         >
-          {narrow ? null : offered}
-          {editing ? (
-            <div className="tc-composer__mode">
-              <span>Editing your message</span>
-              <Button onClick={() => edit(null)} size="sm" type="button" variant="secondary">
-                Cancel
-              </Button>
-            </div>
-          ) : null}
-          {ask && !editing ? (
-            making ? (
-              <Making asking={ask} />
-            ) : (
-              <AskingCard
-                asking={ask}
-                onChange={changeAsk}
-                onDone={() => field.current?.focus()}
-                onDrop={dropAsk}
-                short={narrow || !!thread}
-              />
-            )
-          ) : null}
-          <div className="tc-words" data-look={look ? '' : undefined}>
-            {look ? <Words look={look} ref={words} /> : null}
-            <textarea
-              aria-activedescendant={open ? `choice-${key}-${at}` : undefined}
-              aria-autocomplete="list"
-              aria-controls={open ? `choices-${key}` : undefined}
-              aria-label={placeholder}
-              dir="auto"
-              enterKeyHint={touch ? 'enter' : 'send'}
-              onChange={(e) => {
-                const { value, selectionStart: at } = e.target
-                const name = /(?:^|[\s(]):([\p{L}\p{N}_+-]+):$/u.exec(value.slice(0, at))?.[1]
-                const ours = emoji.some((e) => e.name === name)
-                const letter = name && !ours && value.length > text.length ? emojiNamed(name, known) : undefined
-                if (name && letter) {
-                  const from = at - name.length - 2
-                  place(`${value.slice(0, from)}${letter}${value.slice(at)}`, from + letter.length)
-                  return
-                }
-                setText(value)
-                setCaret(at)
-                setChosen(0)
-                setHidden(null)
-                if (!editing && value.trim() && !beginsCommand(value)) model.typing(conversation.id, thread)
-              }}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing) return
-                if (open) {
-                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                    e.preventDefault()
-                    setChosen((at + (e.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length)
-                    return
-                  }
-                  if (e.key === 'Enter' || e.key === 'Tab') {
-                    e.preventDefault()
-                    choose(choices[at])
-                    return
-                  }
-                  if (e.key === 'Escape') {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    setHidden(word && `${word.start}${word.mark}`)
-                    return
-                  }
-                }
-                if (offers && !e.shiftKey && (e.key === 'Tab' || e.key === 'Escape')) {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  if (e.key === 'Tab') make(offers)
-                  // From here on Tab leaves the field again.
-                  else setRefused(offers.options.join('\n'))
-                  return
-                }
-                const mod = e.metaKey || e.ctrlKey
-                const { selectionStart: from, selectionEnd: to } = e.currentTarget
-                if (
-                  e.key === 'Enter' &&
-                  !e.shiftKey &&
-                  !e.altKey &&
-                  (mod || (!touch && !inCode(text.slice(0, from))))
-                ) {
-                  e.preventDefault()
-                  void send()
-                } else if (e.key === 'Escape' && editing) {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  edit(null)
-                } else if (e.key === 'ArrowUp' && !e.altKey && !text && !editing) {
-                  const own = lastOwn()
-                  if (own) {
-                    e.preventDefault()
-                    edit(own)
-                  }
-                } else if (e.key === 'Enter' && !mod && !e.altKey) {
-                  const next = newLine({ text, from, to })
-                  if (!next) return
-                  e.preventDefault()
-                  write(next)
-                } else if (e.key === 'Backspace' && !mod && !e.altKey) {
-                  const bare = unmarked({ text, from, to })
-                  if (!bare) return
-                  e.preventDefault()
-                  write(bare)
-                } else if (mod && !e.altKey) {
-                  const which = markOfKey(e)
-                  if (!which) return
-                  e.preventDefault()
-                  e.stopPropagation()
-                  mark(which)
-                }
-              }}
-              onPaste={(e) => {
-                const files = [...e.clipboardData.files]
-                // An office document puts a picture of its text beside the text.
-                if (files.length === 0 || editing || e.clipboardData.getData('text/plain')) return
-                e.preventDefault()
-                addFiles(files)
-              }}
-              onScroll={(e) => {
-                if (words.current) words.current.scrollTop = e.currentTarget.scrollTop
-              }}
-              onSelect={(e) => setCaret(e.currentTarget.selectionStart, e.currentTarget.selectionEnd)}
-              placeholder={placeholder}
-              ref={field}
-              rows={1}
-              value={text}
+          {take ? (
+            <RecordingField
+              narrow={narrow || !!thread}
+              onUse={() => void useIt()}
+              place={key}
+              recorder={recorder}
+              take={take}
             />
-          </div>
-          {editing ? null : (
-            <FieldThings
-              onOut={(gone) => {
-                update((d) => ({ ...d, things: d.things.filter((t) => t !== gone) }))
-                field.current?.focus()
-              }}
-              small={!!ask || !!thread}
-              things={draft.things}
-            />
-          )}
-          {!editing && draft.files.length > 0 ? (
-            <Uploads
-              files={draft.files}
-              onOut={(gone) => {
-                update((d) => ({ ...d, files: d.files.filter((f) => f.key !== gone), sending: false }))
-                field.current?.focus()
-              }}
-            />
-          ) : null}
-          {offers ? <Offer asking={offers} keys={!touch} onMake={() => make(offers)} /> : null}
-          <p className="tc-unseen" role="status">
-            {offers && !touch ? 'Tab makes it something they can press, Escape goes on writing' : null}
-          </p>
-          {/* It is red in the row of files; who can not see that is told, and Send says it, too. */}
-          <p className="tc-unseen" role="status">
-            {broken ? stuck : null}
-          </p>
-          {formatting ? <FormatRow on={marks} onPress={mark} /> : null}
-          {/* A choice about what is written: it comes with the first words. */}
-          {thread && !editing && (text || goesAlong(draft) || draft.also) ? (
-            <AlsoToChannel conversation={conversation} thread={thread} />
-          ) : null}
-          <div className="tc-composer__bar">
-            {editing ? null : (
-              <AddMenu
-                back={field}
-                onAsk={ask ? null : askFor}
-                onFiles={addFiles}
-                onThing={takeAlong}
-                taken={draft.things.length}
-              />
-            )}
-            <button
-              aria-label="Formatting"
-              aria-pressed={formatting}
-              className="tc-tool"
-              onClick={toggleFormatting}
-              onMouseDown={(e) => e.preventDefault()}
-              title="Formatting"
-              type="button"
-            >
-              <CaseSensitive size={20} />
-            </button>
-            <EmojiPicker
-              align="start"
-              onPick={(emoji) => place(text.slice(0, caret) + emoji + text.slice(caret), caret + emoji.length)}
-              trigger={
-                <button aria-label="Emoji" className="tc-tool" title="Emoji" type="button">
-                  <Smile size={18} />
-                </button>
-              }
-            />
-            {narrow ? null : (
-              // On a phone there is no room for it, and its keyboard has an `@`.
-              <button aria-label="Mention somebody" className="tc-tool" onClick={mention} title="Mention" type="button">
-                <AtSign size={18} />
-              </button>
-            )}
-            <span className="tc-composer__hint">
-              {draft.sending ? (
-                <span role="status">Goes out when the files are there</span>
-              ) : left < MAX_TEXT / 5 ? (
-                <span data-over={tooLong || undefined} title={`Of ${MAX_TEXT.toLocaleString()} characters`}>
-                  {left.toLocaleString()} left
-                </span>
-              ) : !touch && !narrow && inCode(text.slice(0, caret)) ? (
-                <span>Enter for a new line, the button sends</span>
+          ) : (
+            <>
+              {narrow ? null : offered}
+              {editing ? (
+                <div className="tc-composer__mode">
+                  <span>Editing your message</span>
+                  <Button onClick={() => edit(null)} size="sm" type="button" variant="secondary">
+                    Cancel
+                  </Button>
+                </div>
               ) : null}
-            </span>
-            {editing ? null : <SendLater enabled={ready && !mayBeCommand && !goesAlong(draft)} onChoose={sendLater} />}
-            <button
-              aria-label={editing ? 'Save' : 'Send'}
-              className="tc-tool tc-tool--send"
-              // It can be pressed while files are on their way: the message goes once they are there.
-              data-waits={!editing && draft.files.some((f) => !f.added) ? '' : undefined}
-              disabled={!ready && !chooses}
-              title={editing ? 'Save' : broken ? stuck : 'Send'}
-              type="submit"
-            >
-              {editing ? <Check size={18} /> : <ArrowUp size={18} />}
-            </button>
-          </div>
+              {ask && !editing ? (
+                making ? (
+                  <Making asking={ask} />
+                ) : (
+                  <AskingCard
+                    asking={ask}
+                    onChange={changeAsk}
+                    onDone={() => field.current?.focus()}
+                    onDrop={dropAsk}
+                    short={narrow || !!thread}
+                  />
+                )
+              ) : null}
+              <div className="tc-words" data-look={look ? '' : undefined}>
+                {look ? <Words look={look} ref={words} /> : null}
+                <textarea
+                  aria-activedescendant={open ? `choice-${key}-${at}` : undefined}
+                  aria-autocomplete="list"
+                  aria-controls={open ? `choices-${key}` : undefined}
+                  aria-label={placeholder}
+                  dir="auto"
+                  enterKeyHint={touch ? 'enter' : 'send'}
+                  onChange={(e) => {
+                    const { value, selectionStart: at } = e.target
+                    const name = /(?:^|[\s(]):([\p{L}\p{N}_+-]+):$/u.exec(value.slice(0, at))?.[1]
+                    const ours = emoji.some((e) => e.name === name)
+                    const letter = name && !ours && value.length > text.length ? emojiNamed(name, known) : undefined
+                    if (name && letter) {
+                      const from = at - name.length - 2
+                      place(`${value.slice(0, from)}${letter}${value.slice(at)}`, from + letter.length)
+                      return
+                    }
+                    setText(value)
+                    setCaret(at)
+                    setChosen(0)
+                    setHidden(null)
+                    if (!editing && value.trim() && !beginsCommand(value)) model.typing(conversation.id, thread)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return
+                    if (open) {
+                      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                        e.preventDefault()
+                        setChosen((at + (e.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length)
+                        return
+                      }
+                      if (e.key === 'Enter' || e.key === 'Tab') {
+                        e.preventDefault()
+                        choose(choices[at])
+                        return
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        setHidden(word && `${word.start}${word.mark}`)
+                        return
+                      }
+                    }
+                    if (offers && !e.shiftKey && (e.key === 'Tab' || e.key === 'Escape')) {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      if (e.key === 'Tab') make(offers)
+                      // From here on Tab leaves the field again.
+                      else setRefused(offers.options.join('\n'))
+                      return
+                    }
+                    const mod = e.metaKey || e.ctrlKey
+                    const { selectionStart: from, selectionEnd: to } = e.currentTarget
+                    if (
+                      e.key === 'Enter' &&
+                      !e.shiftKey &&
+                      !e.altKey &&
+                      (mod || (!touch && !inCode(text.slice(0, from))))
+                    ) {
+                      e.preventDefault()
+                      void send()
+                    } else if (e.key === 'Escape' && editing) {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      edit(null)
+                    } else if (e.key === 'ArrowUp' && !e.altKey && !text && !editing) {
+                      const own = lastOwn()
+                      if (own) {
+                        e.preventDefault()
+                        edit(own)
+                      }
+                    } else if (e.key === 'Enter' && !mod && !e.altKey) {
+                      const next = newLine({ text, from, to })
+                      if (!next) return
+                      e.preventDefault()
+                      write(next)
+                    } else if (e.key === 'Backspace' && !mod && !e.altKey) {
+                      const bare = unmarked({ text, from, to })
+                      if (!bare) return
+                      e.preventDefault()
+                      write(bare)
+                    } else if (mod && !e.altKey) {
+                      const which = markOfKey(e)
+                      if (!which) return
+                      e.preventDefault()
+                      e.stopPropagation()
+                      mark(which)
+                    }
+                  }}
+                  onPaste={(e) => {
+                    const files = [...e.clipboardData.files]
+                    // An office document puts a picture of its text beside the text.
+                    if (files.length === 0 || editing || e.clipboardData.getData('text/plain')) return
+                    e.preventDefault()
+                    addFiles(files)
+                  }}
+                  onScroll={(e) => {
+                    if (words.current) words.current.scrollTop = e.currentTarget.scrollTop
+                  }}
+                  onSelect={(e) => setCaret(e.currentTarget.selectionStart, e.currentTarget.selectionEnd)}
+                  placeholder={placeholder}
+                  ref={field}
+                  rows={1}
+                  value={text}
+                />
+              </div>
+              {editing ? null : (
+                <FieldThings
+                  onOut={(gone) => {
+                    update((d) => ({ ...d, things: d.things.filter((t) => t !== gone) }))
+                    field.current?.focus()
+                  }}
+                  small={!!ask || !!thread}
+                  things={draft.things}
+                />
+              )}
+              {!editing && draft.files.length > 0 ? (
+                <Uploads
+                  files={draft.files}
+                  onOut={(gone) => {
+                    update((d) => ({ ...d, files: d.files.filter((f) => f.key !== gone), sending: false }))
+                    field.current?.focus()
+                  }}
+                />
+              ) : null}
+              {offers ? <Offer asking={offers} keys={!touch} onMake={() => make(offers)} /> : null}
+              <p className="tc-unseen" role="status">
+                {offers && !touch ? 'Tab makes it something they can press, Escape goes on writing' : null}
+              </p>
+              {/* It is red in the row of files; who can not see that is told, and Send says it, too. */}
+              <p className="tc-unseen" role="status">
+                {broken ? stuck : null}
+              </p>
+              {formatting ? <FormatRow on={marks} onPress={mark} /> : null}
+              {/* A choice about what is written: it comes with the first words. */}
+              {thread && !editing && (text || goesAlong(draft) || draft.also) ? (
+                <AlsoToChannel conversation={conversation} thread={thread} />
+              ) : null}
+              <div className="tc-composer__bar">
+                {editing ? null : (
+                  <AddMenu
+                    back={field}
+                    onAsk={ask ? null : askFor}
+                    onFiles={addFiles}
+                    onThing={takeAlong}
+                    taken={draft.things.length}
+                  />
+                )}
+                <button
+                  aria-label="Formatting"
+                  aria-pressed={formatting}
+                  className="tc-tool"
+                  onClick={toggleFormatting}
+                  onMouseDown={(e) => e.preventDefault()}
+                  title="Formatting"
+                  type="button"
+                >
+                  <CaseSensitive size={20} />
+                </button>
+                <EmojiPicker
+                  align="start"
+                  onPick={(emoji) => place(text.slice(0, caret) + emoji + text.slice(caret), caret + emoji.length)}
+                  trigger={
+                    <button aria-label="Emoji" className="tc-tool" title="Emoji" type="button">
+                      <Smile size={18} />
+                    </button>
+                  }
+                />
+                {narrow ? null : (
+                  // On a phone there is no room for it, and its keyboard has an `@`.
+                  <button
+                    aria-label="Mention somebody"
+                    className="tc-tool"
+                    onClick={mention}
+                    title="Mention"
+                    type="button"
+                  >
+                    <AtSign size={18} />
+                  </button>
+                )}
+                {status.can.voice && !editing ? (
+                  <MicrophoneButton onPress={() => recorder.start(key, conversation.id)} />
+                ) : null}
+                <span className="tc-composer__hint">
+                  {draft.sending ? (
+                    <span role="status">Goes out when the files are there</span>
+                  ) : left < MAX_TEXT / 5 ? (
+                    <span data-over={tooLong || undefined} title={`Of ${MAX_TEXT.toLocaleString()} characters`}>
+                      {left.toLocaleString()} left
+                    </span>
+                  ) : !touch && !narrow && inCode(text.slice(0, caret)) ? (
+                    <span>Enter for a new line, the button sends</span>
+                  ) : null}
+                </span>
+                {editing ? null : (
+                  <SendLater enabled={ready && !mayBeCommand && !goesAlong(draft)} onChoose={sendLater} />
+                )}
+                <button
+                  aria-label={editing ? 'Save' : 'Send'}
+                  className="tc-tool tc-tool--send"
+                  // It can be pressed while files are on their way: the message goes once they are there.
+                  data-waits={!editing && draft.files.some((f) => !f.added) ? '' : undefined}
+                  disabled={!ready && !chooses}
+                  title={editing ? 'Save' : broken ? stuck : 'Send'}
+                  type="submit"
+                >
+                  {editing ? <Check size={18} /> : <ArrowUp size={18} />}
+                </button>
+              </div>
+            </>
+          )}
         </form>
       </div>
     </>
