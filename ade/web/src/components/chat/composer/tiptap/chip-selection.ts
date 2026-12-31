@@ -5,6 +5,7 @@ import { Extension } from '@tiptap/core'
 import { type EditorState, Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { markAsCompositionReplace } from '@/lib/composer-editor/undo-grouping'
+import { leaveChip } from './draft'
 
 const ChipSelectionPluginKey = new PluginKey<DecorationSet>(
   'composer-chip-range-selection',
@@ -29,6 +30,8 @@ export const ComposerChipSelectionExtension = Extension.create({
           handleDOMEvents: {
             // Chrome's IME skips deleting a range bounded by a user-select: none chip.
             compositionstart: (view) => {
+              // One that was pressed stays; not each input method sends a key first.
+              leaveChip(view)
               if (ChipSelectionPluginKey.getState(view.state)?.find().length) {
                 view.dispatch(
                   markAsCompositionReplace(view.state.tr.deleteSelection()),

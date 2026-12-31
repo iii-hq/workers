@@ -3,12 +3,7 @@
 
 import type { Editor } from '@tiptap/core'
 import { newlineInCode, splitBlockKeepMarks } from '@tiptap/pm/commands'
-import {
-  type EditorState,
-  NodeSelection,
-  Selection,
-  TextSelection,
-} from '@tiptap/pm/state'
+import { type EditorState, Selection, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { stepCaretAcrossStyledEdge } from '@/lib/composer-editor/caret'
 import {
@@ -29,7 +24,7 @@ import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-sour
 import { isSendEvent, type SendKey } from '@/lib/send-key'
 import { isWritingKey } from '../../writing-key'
 import { moveToBoundary } from './boundary-keys'
-import { applyMarkdownEdit, markdownSelection } from './draft'
+import { applyMarkdownEdit, leaveChip, markdownSelection } from './draft'
 import { hasAncestor } from './input-rules'
 
 /** What the composer around the editor does with a key; true = it took it. */
@@ -44,6 +39,8 @@ export interface ComposerKeyHandlers {
 
 /** The new line the caret's block expects. */
 function newLine(editor: Editor, view: EditorView): boolean {
+  // Splitting a list item would take the selected chip away.
+  leaveChip(view)
   const { state } = view
   const dispatch = (tr: typeof state.tr) => view.dispatch(tr.scrollIntoView())
   if (selectionInOneCodeBlock(state)) {
@@ -131,22 +128,13 @@ function arrow(view: EditorView, event: KeyboardEvent): boolean {
   return true
 }
 
-/** A press on a chip selects it, and a letter would take its place: a file gone
- *  without a word. It goes behind the chip. */
-function leaveChip(view: EditorView, event: KeyboardEvent): void {
-  const { doc, selection, tr } = view.state
-  if (!(selection instanceof NodeSelection) || !selection.node.isInline) return
-  if (isWritingKey(event))
-    view.dispatch(tr.setSelection(TextSelection.create(doc, selection.to)))
-}
-
 export function handleComposerKey(
   editor: Editor,
   view: EditorView,
   event: KeyboardEvent,
   handlers: ComposerKeyHandlers,
 ): boolean {
-  leaveChip(view, event)
+  if (isWritingKey(event)) leaveChip(view)
   // The Enter that picks an IME candidate belongs to the IME.
   if (event.isComposing || event.keyCode === 229) return event.key === 'Enter'
   if (handlers.menu(event) || moveToBoundary(view, event)) return true

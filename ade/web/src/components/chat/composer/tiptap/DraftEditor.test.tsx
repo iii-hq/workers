@@ -471,6 +471,77 @@ it.each([
   expect(view.state.selection).toBeInstanceOf(NodeSelection)
 })
 
+// Prevents: a file, text or a new line in the place of that chip.
+it.each<[string, string, string, (box: DraftEditorHandle) => unknown]>([
+  [
+    'a file',
+    'check  now',
+    'check   now',
+    (box) => box.insertChips(['b'], 'caret'),
+  ],
+  [
+    'text',
+    'check  now',
+    'check  please now',
+    (box) => box.insertText(' please'),
+  ],
+  [
+    'lines',
+    'check  now',
+    'check one\ntwo now',
+    (box) => box.insertText('one\ntwo'),
+  ],
+  // Without its space the token would not be read as one.
+  [
+    'a pasted token',
+    'check  now',
+    'check  /skill:plan now',
+    () => paste('/skill:plan'),
+  ],
+  [
+    'a new line',
+    'check  now',
+    'check \n now',
+    () => press('Enter', { shiftKey: true }),
+  ],
+  [
+    'a new item',
+    '- see  now',
+    '- see \n-  now',
+    () => press('Enter', { shiftKey: true }),
+  ],
+  [
+    'a word of an input method',
+    'check  now',
+    'check  now',
+    (box) => {
+      box
+        .editor()!
+        .view.dom.dispatchEvent(new CompositionEvent('compositionstart'))
+      box
+        .editor()!
+        .view.dom.dispatchEvent(new CompositionEvent('compositionend'))
+    },
+  ],
+])('puts %s behind a chip that was pressed', async (_, draft, text, put) => {
+  const box = await open(draft, [{ ...file('a'), offset: 6 }])
+  const { view } = box.editor() ?? {}
+  if (!view) throw Error('no editor')
+  await act(async () => {
+    view.state.doc.descendants((node, at) => {
+      if (node.attrs.id !== 'a') return
+      view.dispatch(
+        view.state.tr.setSelection(NodeSelection.create(view.state.doc, at)),
+      )
+    })
+  })
+  await act(async () => void (await put(box)))
+  const sent = box.read()
+  expect(sent.text).toBe(text)
+  expect(sent.chips[0]).toEqual({ id: 'a', offset: 6 })
+  expect(view.state.selection).toBeInstanceOf(TextSelection)
+})
+
 it('breaks the line on every Enter that does not send', async () => {
   await open('one')
   await press('Enter', { altKey: true })
