@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
@@ -63,6 +64,20 @@ impl Drop for Running {
     }
 }
 
+/// A port for an engine, which takes it a moment later. None of those that the
+/// system hands out by itself: until then one of them could go to the GitHub of
+/// the test beside this one, and this one's workers would knock there.
+fn engine_port() -> u16 {
+    static TRIED: AtomicU16 = AtomicU16::new(0);
+    let first = 20_000 + u16::try_from(std::process::id() % 1_000).unwrap() * 10;
+    loop {
+        let port = first + TRIED.fetch_add(1, Ordering::SeqCst);
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 /// An engine of its own, with this worker on it.
 struct World {
     home: tempfile::TempDir,
@@ -76,9 +91,7 @@ struct World {
 impl World {
     async fn new(engine: &Path) -> Self {
         let home = tempfile::tempdir().unwrap();
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
+        let port = engine_port();
         let config = home.path().join("config.yaml");
         let workers = format!(
             "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
@@ -110,6 +123,13 @@ impl World {
 
     fn log(&self, name: &str) -> String {
         std::fs::read_to_string(self.home.path().join(name)).unwrap_or_default()
+    }
+
+    /// Not for a repository, and not who somebody is: for nothing.
+    fn github_was_not_asked(&self) {
+        let asked = self.github.asked.lock().unwrap();
+        let heads: Vec<_> = asked.iter().map(|ask| &ask.head).collect();
+        assert!(heads.is_empty(), "GitHub was asked: {heads:#?}");
     }
 
     /// Until the engine knows the worker and its function.
@@ -185,7 +205,7 @@ async fn on_an_engine_git_fetches_for_the_ide_worker_and_for_no_other() {
     assert_eq!(code, "not_for_this_caller");
     let (code, _) = refusal(ask(&other, CLOSE_ID, json!({ "id": "relay-1" })).await);
     assert_eq!(code, "not_for_this_caller");
-    assert!(w.github.asked.lock().unwrap().is_empty());
+    w.github_was_not_asked();
 
     // Stands in for the ide worker, which isn't running here.
     let ide = worker(&w.url, "ide");
@@ -251,5 +271,5 @@ async fn on_an_engine_the_ide_worker_clones_for_no_script_and_no_agent() {
     assert!(!folder.exists());
     let clones = ask(&script, "shell::repository::status", json!({})).await;
     assert_eq!(clones.unwrap(), json!({ "clones": [] }));
-    assert!(w.github.asked.lock().unwrap().is_empty());
+    w.github_was_not_asked();
 }
