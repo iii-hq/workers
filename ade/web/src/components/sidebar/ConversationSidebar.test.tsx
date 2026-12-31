@@ -59,6 +59,31 @@ describe('ConversationSidebar kind filter', () => {
   })
 })
 
+describe('ConversationSidebar counts', () => {
+  it('counts chats, not their sub-agents', () => {
+    const now = Date.now()
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <ConversationSidebar
+          conversations={['one', 'two', 'three', 'four', 'five'].map(
+            (id, i) => ({
+              ...conversation(id, id),
+              updatedAt: now,
+              ...(i > 1 ? { parentId: 'one' } : {}),
+            }),
+          )}
+          activeId={null}
+          onSelect={vi.fn()}
+          onRename={vi.fn()}
+          onRemove={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    expect(html).toMatch(/>2<\/span>/)
+    expect(html).not.toMatch(/>5<\/span>/)
+  })
+})
+
 describe('ConversationSidebar drafts', () => {
   it('leaves an unsent new chat off the list until its first send', () => {
     const html = renderToStaticMarkup(

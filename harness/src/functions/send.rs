@@ -465,14 +465,7 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
 /// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, or a
 /// custom row.
 fn written_by_a_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
-    let automated = ctx.is_some_and(|ctx| {
-        for_a_session(ctx)
-            || ctx
-                .caller
-                .as_ref()
-                .and_then(|caller| caller.worker_name.as_deref())
-                .is_some_and(|worker| AUTOMATED_SENDERS.contains(&worker))
-    });
+    let automated = ctx.is_some_and(|ctx| for_a_session(ctx) || called_by(ctx, &AUTOMATED_SENDERS));
     let written = match &req.message {
         MessageInput::Text(_) => true,
         MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
@@ -565,6 +558,14 @@ async fn handle_with_delivery_lock(
             Value::Null,
         ));
     }
+    if compacts(&req) && may_be_an_agents(channel) {
+        return Err(HarnessError::rejected(
+            "compact_not_yours",
+            "`/compact` is the person's command: an agent, a script or a queued message does \
+             not send it. Ask the person to send it.",
+            Value::Null,
+        ));
+    }
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
@@ -632,6 +633,21 @@ fn made_by_an_agent(channel: DeliveryChannel) -> bool {
         || iii_sdk::current_invocation().is_some_and(|ctx| for_a_session(&ctx))
 }
 
+/// [`made_by_an_agent`], or by a worker that doesn't say for whom: code-runner
+/// calls for its scripts, which can queue a call as well.
+fn may_be_an_agents(channel: DeliveryChannel) -> bool {
+    made_by_an_agent(channel)
+        || iii_sdk::current_invocation()
+            .is_some_and(|ctx| called_by(&ctx, &["code-runner", "queue"]))
+}
+
+fn called_by(ctx: &iii_sdk::InvocationCtx, workers: &[&str]) -> bool {
+    let caller = ctx.caller.as_ref();
+    caller
+        .and_then(|caller| caller.worker_name.as_deref())
+        .is_some_and(|worker| workers.contains(&worker))
+}
+
 /// The call was made for a session: an observer's activation, or stamped by
 /// the harness that made it for an agent.
 fn for_a_session(ctx: &iii_sdk::InvocationCtx) -> bool {
@@ -675,6 +691,17 @@ fn spoken(req: &SendRequest) -> bool {
 /// purpose, and a television might.
 fn command_of(req: &SendRequest) -> Option<crate::compaction::Command> {
     compact_command(&req.message).filter(|_| !spoken(req))
+}
+
+/// Whether the send compacts its chat, whichever harness runs it. Another one
+/// than iii may read the command beside a file, too.
+fn compacts(req: &SendRequest) -> bool {
+    crate::compaction::compacts_somewhere(&message_text(&req.message))
+}
+
+/// [`compacts`], of the payload of a call that is not made yet.
+pub(crate) fn is_compact_command(payload: &Value) -> bool {
+    SendRequest::deserialize(payload).is_ok_and(|req| compacts(&req))
 }
 
 /// `/compact` is a command, not a prompt: the model never sees it (it used to
@@ -1052,7 +1079,7 @@ async fn start_with_delivery_lock(
     let identity = if agent.is_some() {
         String::new()
     } else {
-        crate::prompt::effective_default(&deps.iii).await.identity
+        crate::prompt::effective_default(deps).await.identity
     };
     let mut options = build_options(&cfg, &req, model, provider, agent.as_ref(), &identity);
     // A new session that names neither reasoning field starts on the
@@ -2453,8 +2480,9 @@ fn build_options(
 /// The options a send that names nothing would start the session's next
 /// turn on, after `prev`: its model, provider, reasoning, prompt, agent
 /// identity, skills, policy, budget, language and composer args, with the
-/// configured per-turn limits and none of the last send's own metadata
-/// (`seed_new` keeps its working folder). `harness::retry` runs a failed turn again on
+/// configured per-turn limits and none of the last send's own metadata, except
+/// that its words were said aloud (`seed_new` keeps its working folder and what
+/// marks a side chat that consults). `harness::retry` runs a failed turn again on
 /// them (chat-projects §4.2.4), with the failed turn's output contract, the
 /// part of the exchange it re-runs. The Claude Code account is left for the
 /// turn's first step to resolve.
@@ -2488,6 +2516,7 @@ pub(crate) async fn next_turn_options(
     if let Some(provider_options) = options.provider_options.as_mut() {
         crate::accounts::strip_account_option(provider_options);
     }
+    crate::side_chat::voice::keep(&mut options, &prev.options);
     Ok(options)
 }
 
@@ -3383,6 +3412,9 @@ pub(crate) async fn seed_new(
             options.budget_ledger = prior.options.budget_ledger.clone();
         }
     }
+    // Boxed: every way to start a turn wraps this future.
+    let mark = crate::side_chat::consult::keep_mark(deps, session_id, prior, &mut options);
+    Box::pin(mark).await?;
     if let Some(hold) = options.hold() {
         say_what_holds(deps, session_id, &hold).await;
     }
@@ -3468,7 +3500,7 @@ pub(crate) async fn seed_new(
         updated_at: now,
     };
     if let Some(prior) = prior {
-        // Boxed: every way to start a turn wraps this future.
+        // Boxed for the same reason.
         let timeout = cfg.session_timeout_ms;
         Box::pin(crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
@@ -3534,6 +3566,29 @@ mod tests {
         assert!(!is_person(None, &note));
     }
 
+    fn ctx(
+        metadata: Option<Value>,
+        activation: bool,
+        worker: Option<&str>,
+    ) -> iii_sdk::InvocationCtx {
+        iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller: worker.map(|name| iii_sdk::protocol::Caller {
+                worker_name: Some(name.into()),
+                ..Default::default()
+            }),
+            activation: activation.then(|| iii_sdk::protocol::Activation {
+                observer_id: "obs".into(),
+                activation_id: None,
+            }),
+            observe_depth: 0,
+            metadata,
+            traceparent: None,
+            baggage: None,
+        }
+    }
+
     // Prevents: a send that is no person's message settling the cards of the
     // iii model (only a person's own text answers one).
     #[test]
@@ -3541,24 +3596,6 @@ mod tests {
         let send = |value: Value| -> SendRequest { serde_json::from_value(value).unwrap() };
         let person_text = |ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest| {
             person_text(is_person(ctx, req), req)
-        };
-        let ctx = |metadata: Option<Value>, activation: bool, worker: Option<&str>| {
-            iii_sdk::InvocationCtx {
-                function_id: crate::functions::SEND_ID.into(),
-                invocation_id: "inv".into(),
-                caller: worker.map(|name| iii_sdk::protocol::Caller {
-                    worker_name: Some(name.into()),
-                    ..Default::default()
-                }),
-                activation: activation.then(|| iii_sdk::protocol::Activation {
-                    observer_id: "obs".into(),
-                    activation_id: None,
-                }),
-                observe_depth: 0,
-                metadata,
-                traceparent: None,
-                baggage: None,
-            }
         };
         let text = send(serde_json::json!({"session_id": "s",
             "message": " Builds: Isolate \n", "idempotency_key": "msg-1"}));
@@ -5476,6 +5513,46 @@ mod tests {
         }))
         .unwrap();
         assert!(compact_command(&command.message).is_some());
+    }
+
+    /// Not an agent, nor what comes without saying whose it is: a script's
+    /// call, or what a queue held. A person's clients, their bots and a
+    /// schedule compact as before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_person_compacts_by_command() {
+        use crate::side_chat::tests::{Fake, MAIN, code};
+        let fake = Fake::with_conversation().await;
+        let request = |message: &str| {
+            let request = json!({ "session_id": MAIN, "message": message });
+            serde_json::from_value::<SendRequest>(request).unwrap()
+        };
+        let sent = |ctx, message| iii_sdk::scope(ctx, handle(&fake.deps, request(message)));
+        let send = |ctx| sent(ctx, "/compact");
+        let agents = Some(crate::clients::engine::session_stamp("agent"));
+        for not_a_persons in [
+            ctx(agents, false, Some("harness")),
+            ctx(None, true, None),
+            ctx(None, false, Some("code-runner")),
+            // A script's call too, with `action: { type: "enqueue" }`.
+            ctx(None, false, Some("queue")),
+        ] {
+            // As the chat of another harness would read it, too.
+            for message in ["/compact", "/claude-compact", "\u{200b}/compact"] {
+                let error = sent(Some(not_a_persons.clone()), message).await;
+                let error = error.expect_err("refused");
+                assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
+            }
+        }
+        let sent = handle_from_invoke(&fake.deps, request("/compact"), MAIN, true).await;
+        let error = sent.expect_err("refused");
+        assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
+        assert!(fake.calls_to("session::append").is_empty());
+
+        for worker in ["slack", "telegram-bot", "harness-tui", "ade", "cron"] {
+            let sent = send(Some(ctx(None, false, Some(worker)))).await.unwrap();
+            assert!(sent.compaction.is_some(), "{worker}");
+        }
+        assert!(send(None).await.unwrap().compaction.is_some());
     }
 
     /// Words said aloud never compact a conversation, whatever they are.
