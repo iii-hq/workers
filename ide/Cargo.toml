@@ -16,6 +16,8 @@ iii-calling-chat = { path = "../crates/calling-chat" }
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-helpers = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
+# Keeps what is typed in a terminal off the traces.
+iii-quiet-traces = { path = "../crates/quiet-traces" }
 # Filesystem watch behind shell::on-changed (FSEvents/inotify).
 notify = "8"
 schemars = { version = "0.8", features = ["uuid1"] }
