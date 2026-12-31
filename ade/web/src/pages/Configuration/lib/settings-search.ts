@@ -244,7 +244,10 @@ export function buildSettingsSearchIndex(
   }
   return {
     docs: indexed,
-    vocabulary: [...vocabulary].filter((word) => word.length >= 3),
+    // "the" stands in labels, and nobody looks for it.
+    vocabulary: [...vocabulary].filter(
+      (word) => word.length >= 3 && word !== 'the',
+    ),
   }
 }
 

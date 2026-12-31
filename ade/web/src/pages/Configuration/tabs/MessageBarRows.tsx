@@ -13,10 +13,10 @@ export function MessageBarRows() {
     <>
       <SettingsRow
         id={GENERAL_ANCHOR.messageBar}
-        label="Buttons in the message box"
+        label="Message box buttons"
         description="What you take out is behind the “+”, and comes back while it isn’t at its default. The model always stays."
         control={
-          <div className="w-full sm:w-56">
+          <div className="w-56 max-w-full">
             <MessageBarEditor />
           </div>
         }

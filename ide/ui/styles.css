@@ -2463,8 +2463,8 @@
   .shui-bp-menu-row:focus-visible { outline: 2px solid var(--color-rule-focus); outline-offset: -2px; }
   .shui-bp-menu-row:disabled { cursor: default; opacity: 0.5; }
   .shui-bp-menu-row > .shui-bp-github { color: var(--color-ink-faint); }
-  /* As the menu's own rows: taller where it is a sheet. */
-  @media (max-width: 767px) {
+  /* A finger's row is as high as a finger. */
+  @media (pointer: coarse) {
     .shui-bp-menu-row { gap: 12px; min-height: 44px; padding: 8px 12px; font-size: var(--text-base); }
   }
   .shui-bp-caret {

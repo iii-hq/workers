@@ -9,7 +9,13 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from '@iii-workers/icons'
-import { type ReactNode, useContext, useLayoutEffect, useRef } from 'react'
+import {
+  type ReactNode,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
 import { PERMISSION_MODE_ICONS } from '@/components/permissions/PermissionButton'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
@@ -32,16 +38,17 @@ import {
   permissionNoteLeadsTo,
 } from '@/lib/chat-permissions'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
-import { requestModelLibrary } from '@/lib/model-library/open'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { accountOf } from '@/lib/provider-accounts'
 import { cn } from '@/lib/utils'
+import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import type {
   ModelId,
   ModelOption,
   SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
+import { AddProviderPanel } from './AddProviderPanel'
 import { agentOptionsLabel } from './agent-options/AgentOptionsMenu'
 import { AgentOptionsPanel } from './agent-options/AgentOptionsPanel'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
@@ -55,19 +62,30 @@ import { ModelPickerPanel } from './ModelPicker'
 import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
 import {
+  formatProviderLabel,
   getModelPresentation,
   providerForModel,
 } from './model-picker-presentation'
+import { ProviderConfigurationPanel } from './ProviderConfigurationPanel'
+import { ProviderIcon } from './ProviderIcon'
 
 type ChatSettingsPage =
   | 'settings'
   | 'model'
+  | 'provider-config'
+  | 'add-provider'
   | 'permissions'
   | 'full-permissions'
   | 'memory'
   | 'agent-options'
   | 'agent'
   | 'bar'
+
+const MODEL_PAGES: ReadonlySet<ChatSettingsPage> = new Set([
+  'model',
+  'add-provider',
+  'provider-config',
+])
 
 /** Where the settings open: the list, the permissions, which have a button, or
  *  the box's own buttons, for a right click on them. */
@@ -251,7 +269,7 @@ export function ChatSettingsSheet({
   // A choice that is gone meanwhile leaves the list, not an empty page.
   const gone =
     (navigation.page === 'agent' && !agent) ||
-    (navigation.page === 'model' && !showModel) ||
+    (MODEL_PAGES.has(navigation.page) && !showModel) ||
     (navigation.page.endsWith('permissions') && !showPermissionMode) ||
     (navigation.page === 'memory' && !showMemoryBank)
   const page = gone ? 'settings' : navigation.page
@@ -265,12 +283,11 @@ export function ChatSettingsSheet({
     chosenControl.current = null
     afterClosing.current = null
   }, [open])
-  const ctx = useConversationsCtxOptional()
-  const ctxProviders = ctx?.presentProviders ?? []
-  // iii has a provider and still no model: that one needs its key first, and
-  // the picker's setup button comes here as well as its +.
-  const needsSetup =
-    !catalogLoading && ctxProviders.length > 0 && !ctx?.modelOptions.length
+  const [configurationProvider, setConfigurationProvider] = useState<
+    string | null
+  >(null)
+  const configurationGuard = useUnsavedGuard()
+  const ctxProviders = useConversationsCtxOptional()?.presentProviders ?? []
   const providers = modelProviders ?? ctxProviders
   const modelOff = (disabled && !modelLockedReason) || modelDisabled
   const accounts = useModelAccounts(providers)
@@ -282,13 +299,21 @@ export function ChatSettingsSheet({
     harnessChoice?.entries.find(({ id }) => id === harness)?.capabilities
       .model !== false
   const modelProviderId = providerForModel(model ?? undefined)
+  const openProviderConfiguration = (providerId: string) => {
+    setConfigurationProvider(providerId)
+    navigation.push('provider-config')
+  }
+
   function handleOpenChange(next: boolean) {
     if (next) {
       onOpenChange(true)
       return
     }
-    navigation.reset()
-    onOpenChange(false)
+    configurationGuard.tryNavigate(() => {
+      navigation.reset()
+      setConfigurationProvider(null)
+      onOpenChange(false)
+    })
   }
 
   // Opened for this choice alone: done with it.
@@ -516,14 +541,74 @@ export function ChatSettingsSheet({
             optionsError={modelOptionsError}
             takesEffort={showReasoningEffort}
             showProviderConfiguration={modelProviders === undefined}
-            // As on a desktop: the picker closes before the dialog opens.
-            onAddProvider={() => {
-              handleOpenChange(false)
-              requestModelLibrary({
-                view: needsSetup ? 'library' : 'add-provider',
-              })
-            }}
+            onAddProvider={() => navigation.push('add-provider')}
             loading={catalogLoading}
+          />
+        </SheetPage>
+      ) : null}
+
+      {page === 'add-provider' ? (
+        <SheetPage
+          title="Providers"
+          description="Set one up, or add another from the workers registry."
+          onBack={navigation.back}
+          backLabel="Back to models"
+          contentClassName="flex flex-col overflow-hidden"
+        >
+          {/* iii's own, also in an agent's chat; the registry's list
+              leaves out what is there already. */}
+          {ctxProviders.length > 0 ? (
+            <div className="max-h-2/5 shrink-0 overflow-y-auto px-4 pb-3">
+              <SheetMenuGroup>
+                {ctxProviders.map((provider) => (
+                  <SheetMenuRow
+                    key={provider.id}
+                    label={
+                      formatProviderLabel(provider.id) ??
+                      provider.display_name
+                    }
+                    value={provider.configured === false ? 'Not set up' : ''}
+                    icon={
+                      <ProviderIcon
+                        iconSvg={provider.icon_svg}
+                        label={provider.display_name ?? provider.id}
+                        providerId={provider.id}
+                      />
+                    }
+                    onClick={() => openProviderConfiguration(provider.id)}
+                  />
+                ))}
+              </SheetMenuGroup>
+            </div>
+          ) : null}
+          <AddProviderPanel
+            disabled={disabled || modelDisabled}
+            onConfigureProvider={openProviderConfiguration}
+          />
+        </SheetPage>
+      ) : null}
+
+      {page === 'provider-config' && configurationProvider ? (
+        <SheetPage
+          title={
+            formatProviderLabel(configurationProvider) ??
+            configurationProvider
+          }
+          description="Credentials and provider-specific settings."
+          onBack={() =>
+            configurationGuard.tryNavigate(() => {
+              navigation.back()
+              setConfigurationProvider(null)
+            })
+          }
+          backLabel="Back to providers"
+          contentClassName="flex overflow-hidden"
+        >
+          <ProviderConfigurationPanel
+            providerId={configurationProvider}
+            onDirtyChange={configurationGuard.setDirty}
+            // Or a long save error widens it past the sheet, buttons and all.
+            className="min-w-0"
           />
         </SheetPage>
       ) : null}
@@ -680,9 +765,9 @@ export function ChatSettingsSheet({
       <BottomSheetContent
         className={cn(
           'mx-auto max-w-115',
-          // The composer's model sheet, and like it one height: a search or a
-          // short list does not resize it.
-          page === 'model' && 'h-[min(82dvh,720px)]',
+          // The composer's model sheet, and like it one height on all three
+          // pages: a search or a short list does not resize it.
+          MODEL_PAGES.has(page) && 'h-[min(82dvh,720px)]',
         )}
       >
         {page === 'settings' ? (

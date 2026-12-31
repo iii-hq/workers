@@ -150,7 +150,7 @@ const BASE_FIELDS: SettingsSearchField[] = [
   },
   {
     key: 'message-bar',
-    label: 'Buttons in the message box',
+    label: 'Message box buttons',
     trail: ['Chat'],
     description: 'Which of them stand there; the others are behind the “+”.',
     keywords: [
