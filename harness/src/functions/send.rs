@@ -1378,6 +1378,7 @@ fn start_compaction(
                 entry_id,
             }),
             cleared: None,
+            goal: None,
         })
     })
 }
