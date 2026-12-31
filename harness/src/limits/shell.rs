@@ -11,6 +11,8 @@
 
 use serde_json::{Map, Value};
 
+use super::judged::CARRIERS;
+
 mod does;
 mod line;
 mod opened;
@@ -128,6 +130,41 @@ pub fn named(command: &str) -> Vec<String> {
         })
         .filter(|id| id.contains("::"))
         .collect()
+}
+
+/// The calls a command makes with the command line, as far as they can be
+/// read: wherever in it they stand, and whichever engine they go to.
+pub fn calls(command: &str) -> Vec<Call> {
+    Does::read(command).made
+}
+
+/// What stands after `iii call`, read for a function and what it is given even
+/// where [`call`] can't tell what each word is. Each id in it may be the one.
+fn loosely(args: &[&str]) -> Vec<Call> {
+    match call(args) {
+        Reading::Call(call) => return vec![call],
+        Reading::Help => return Vec::new(),
+        _ => {}
+    }
+    let json = args
+        .iter()
+        .enumerate()
+        .find_map(|(at, arg)| match arg.strip_prefix("--json")? {
+            "" => args.get(at + 1).copied(),
+            value => value.strip_prefix('='),
+        });
+    let pair = |arg: &&&str| !arg.starts_with('-') && arg.contains('=') && Some(**arg) != json;
+    let pairs: Vec<String> = args.iter().filter(pair).map(ToString::to_string).collect();
+    // The bridge's own functions have no `::`.
+    let id = |arg: &&&str| plain(arg) && (arg.contains("::") || CARRIERS.contains(*arg));
+    let ids = args.iter().filter(id);
+    ids.map(|id| Call {
+        function_id: id.to_string(),
+        namespace: None,
+        json: json.map(str::to_string),
+        pairs: pairs.clone(),
+    })
+    .collect()
 }
 
 fn alone_with_iii(args: &[String]) -> Reading {

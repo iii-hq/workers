@@ -533,6 +533,8 @@ impl Sessions {
                 until.saturating_sub(now_ms()).max(1).unsigned_abs()
             }),
             proxy: opener.tab.proxy.clone(),
+            conversation_id: opener.tab.conversation_id.clone(),
+            by_agent: false,
         };
         let id = self.next_id();
         if let Err(full) = self.make_room(&id).await
@@ -611,6 +613,7 @@ impl Sessions {
             let is_listed = !over && live.contains_key(&id);
             if is_listed {
                 self.put_beside(&tab);
+                self.window_opened(&id, &opener.id, window.by);
             }
             is_listed
         };
@@ -627,7 +630,7 @@ impl Sessions {
             times: None,
         });
         tracing::info!(session_id = %id, opener = %opener.id, ?by, "a site opened a window");
-        self.emit_updated(&tab, true).await;
+        self.emit_updated(&tab).await;
         let started = SessionStartedEvent {
             session_id: id.clone(),
             url: url.clone(),
@@ -636,6 +639,7 @@ impl Sessions {
             preview: by == By::Agent,
             opener: Some(opener.id.clone()),
             by: Some(by),
+            conversation_id: tab.conversation_id.clone(),
             timestamp: now_ms(),
         };
         let emitter = &self.emitter;
@@ -748,9 +752,9 @@ impl Sessions {
         of_a_site.then(|| origin_access_denial(&config, url))?
     }
 
-    /// The tab must not sleep: somebody is at it (`Session::watched`), or a
-    /// window of its is open, which may have something to tell it, or it is a
-    /// window itself that is no tab yet.
+    /// The tab must not sleep: somebody is at it (`Session::watched`), has it,
+    /// or was asked for something there, or a window of its is open, which may
+    /// have something to tell it, or it is a window itself that is no tab yet.
     pub(super) fn is_needed(&self, session: &Session) -> bool {
         let id = &session.id;
         let is_from = |window: &Window| window.opener == *id;
@@ -760,6 +764,7 @@ impl Sessions {
             })
         };
         session.watched()
+            || self.is_held(id)
             || is_or_opened(&self.windows.0.borrow())
             || self
                 .live_sessions()
