@@ -263,11 +263,13 @@ describe('iii.files.pick', () => {
       }),
     )
     await h.press('pick')
-    await h.unmount(await h.mount('other'))
-    expect(lines(h)).toEqual(['picked {"files":[],"refused":[]}'])
+    const other = await h.mount('other')
+    // It ended as the page was covered, before the other one goes.
     choose([{ name: 'a.txt', bytes: 'hello' }])
     await h.settle()
     expect(h.files.kept).toEqual([])
+    await h.unmount(other)
+    expect(lines(h)).toEqual(['picked {"files":[],"refused":[]}'])
   })
 
   it('is forbidden from a widget', async () => {
@@ -364,21 +366,22 @@ describe('PickedFile.sendTo', () => {
     expect(h.errors.map((e) => e.message)).toEqual(Array(2).fill(expect.stringContaining('onProgress stumbles')))
   })
 
-  it.each(['connection_lost', 'timeout', 'not_connected'])(
-    'goes on by itself after %s, a second later',
-    async (code) => {
-      const { h, got } = await having([{ name: 'a.bin', size: 3 * PIECE }])
-      h.files.fail(code, { offset: PIECE, arrives: true })
-      await h.press('send-0')
-      expect(got.map((g) => g.offset)).toEqual([0, PIECE])
-      await h.tick(999)
-      expect(got).toHaveLength(2)
-      await h.tick(1)
-      // From the last place the app said: the pieces after it come twice.
-      expect(got.map((g) => g.offset)).toEqual([0, PIECE, 0, PIECE, 2 * PIECE])
-      expect(last(h)).toBe('1 {"have":5}')
-    },
-  )
+  it.each([
+    'connection_lost',
+    'timeout',
+    'not_connected',
+  ])('goes on by itself after %s, a second later', async (code) => {
+    const { h, got } = await having([{ name: 'a.bin', size: 3 * PIECE }])
+    h.files.fail(code, { offset: PIECE, arrives: true })
+    await h.press('send-0')
+    expect(got.map((g) => g.offset)).toEqual([0, PIECE])
+    await h.tick(999)
+    expect(got).toHaveLength(2)
+    await h.tick(1)
+    // From the last place the app said: the pieces after it come twice.
+    expect(got.map((g) => g.offset)).toEqual([0, PIECE, 0, PIECE, 2 * PIECE])
+    expect(last(h)).toBe('1 {"have":5}')
+  })
 
   it('tries three times in a row, 1, 2 and 4 s later, then says why; the next one goes on from what is there', async () => {
     const { h, got } = await having([{ name: 'a.bin', size: 5 * PIECE }])
