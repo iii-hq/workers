@@ -12,13 +12,14 @@ export const HIDDEN = 'Hidden'
 
 /** Words that name a secret, as a whole word of the setting's name. */
 const SECRET_WORD =
-  /(^|_)((api|access)_?keys?|keys?|(access|refresh|id|auth)?_?token|secrets?|pass|passwd|pwd|passwords?|passphrase|credentials?|auth|authorization|bearer|cookies?|pem|dsn|connection_string)(_|$)/i
+  /(^|_)((api|access|secret|private)_?keys?|keys?|[a-z]*(token|secrets?|password|passwd)|pass|pwd|passwords|passphrase|credentials?|auth|authorization|bearer|cookies?|pem|dsn|connection_string)(_|$)/i
 /** `max_tokens` is a number; a list of tokens is not. */
 const TOKENS = /(^|_)(access|refresh|api|auth|bearer)_tokens$|^tokens$/i
-/** `scheme://user:password@host`, a signed address, a PEM block. */
-const SECRET_TEXT = /:\/\/[^/\s]*@|(\b|_)(sig|signature)=|-----BEGIN/i
-/** The names in `?access_token=…&page=2` or `host=db password=…`. */
-const ASSIGNED_NAME = /([\w.[\]-]{1,64})\s*=/g
+/** `scheme://user:password@host`, a signed address, a login, a PEM block. */
+const SECRET_TEXT =
+  /:\/\/[^/\s]*@|(\b|_)(sig|signature)=|\bbearer\s+\S|-----BEGIN/i
+/** The names in `?access_token=…&page=2`, `password: …` or `--api-key …`. */
+const NAMED_VALUE = /([\w.[\]-]{1,64})["']?\s*[=:]|(--[\w-]{1,64})\s+\S/g
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -30,7 +31,7 @@ function isSecretName(name: string): boolean {
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
     .replace(/[^A-Za-z0-9]+/g, '_')
-  return SECRET_WORD.test(words) || TOKENS.test(words)
+  return SECRET_WORD.test(name) || SECRET_WORD.test(words) || TOKENS.test(words)
 }
 
 /** An address inside an address has its `=` and `_` written as `%3D`, `%5F`. */
@@ -44,7 +45,16 @@ function isSecretText(value: string): boolean {
   return [value, decoded(value)].some(
     (text) =>
       SECRET_TEXT.test(text) ||
-      [...text.matchAll(ASSIGNED_NAME)].some(([, name]) => isSecretName(name)),
+      [...text.matchAll(NAMED_VALUE)].some(([, name, flag]) =>
+        isSecretName(name ?? flag),
+      ),
+  )
+}
+
+/** `--api-key` in a list of arguments: the next one is the key. */
+function isSecretFlag(item: JsonValue | undefined): boolean {
+  return (
+    typeof item === 'string' && /^--?[\w-]+$/.test(item) && isSecretName(item)
   )
 }
 
@@ -127,7 +137,9 @@ function withoutSecrets(
   if (typeof value === 'string') return isSecretText(value) ? HIDDEN : value
   if (Array.isArray(value)) {
     return value.map((item, index) =>
-      withoutSecrets(item, childSchemas(nodes, index, root), root),
+      isSecretFlag(value[index - 1])
+        ? HIDDEN
+        : withoutSecrets(item, childSchemas(nodes, index, root), root),
     )
   }
   if (typeof value !== 'object') return value

@@ -17,6 +17,7 @@ import {
   getConfigurationSchema,
   type JsonValue,
   listConfigurations,
+  MAX_SAVE_ATTEMPTS,
   type SetConfigurationPayload,
   type SetResponse,
   setConfiguration,
@@ -145,15 +146,15 @@ export function useReadForSave(): (id: string) => Promise<JsonValue> {
       const reads = () => qc.getQueryState(queryKey)?.dataUpdateCount
       const dropped = qc.isFetching({ queryKey, exact: true }) > 0
       await qc.cancelQueries({ queryKey, exact: true })
-      const before = reads()
       try {
-        const value = await getConfiguration(id, { raw: true })
-        const overtaken = reads() !== before
-        qc.setQueryData(queryKey, value)
-        // A read that began later answered first: which is newer, a new one
-        // has to say.
-        if (overtaken) void qc.invalidateQueries({ queryKey, exact: true })
-        return value
+        for (let attempt = 1; ; attempt++) {
+          const before = reads()
+          const value = await getConfiguration(id, { raw: true })
+          // A read that began later answered first, so this one may be older.
+          if (reads() !== before && attempt < MAX_SAVE_ATTEMPTS) continue
+          qc.setQueryData(queryKey, value)
+          return value
+        }
       } catch (error) {
         if (dropped) void qc.invalidateQueries({ queryKey, exact: true })
         throw error

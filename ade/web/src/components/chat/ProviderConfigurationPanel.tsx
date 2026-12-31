@@ -1,5 +1,12 @@
 import { RefreshCw } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type FocusEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { Button } from '@/components/ui/Button'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusPanel } from '@/components/ui/StatusPanel'
@@ -534,7 +541,9 @@ export function ProviderConfigurationPanel({
     [baseline, conflicts, draft],
   )
   // For good only once the field is left: `95` passes `9` on the way.
-  const settleTyped = useCallback(() => {
+  const settleTyped = useCallback((event: FocusEvent) => {
+    // Another window came to the front; the field keeps the keyboard.
+    if (event.target === document.activeElement) return
     const mine = draftRef.current
     const stored = baselineRef.current
     if (mine === undefined || stored === undefined) return
@@ -726,19 +735,6 @@ export function ProviderConfigurationPanel({
       setDraft((value) =>
         value === undefined ? value : withApiKey(value, next),
       )
-      // Both sides hold the same key now.
-      const mine = draftRef.current
-      const stored = baselineRef.current
-      if (mine !== undefined && stored !== undefined) {
-        setConflicts((open) =>
-          openConflicts(
-            open,
-            [],
-            withApiKey(mine, next),
-            withApiKey(stored, next),
-          ),
-        )
-      }
       // Then, in the background, what the wizard does after a key: wait for
       // the router to resolve it and ask the provider for its models — a key
       // the upstream refuses lists none.
@@ -785,7 +781,8 @@ export function ProviderConfigurationPanel({
   const loadError = schemaQuery.error ?? valueQuery.error
 
   return (
-    <div
+    <section
+      aria-label="Provider configuration"
       className={cn(
         'configuration-surface flex min-h-0 flex-1 flex-col',
         className,
@@ -910,6 +907,6 @@ export function ProviderConfigurationPanel({
           />
         ) : null}
       </SaveBar>
-    </div>
+    </section>
   )
 }

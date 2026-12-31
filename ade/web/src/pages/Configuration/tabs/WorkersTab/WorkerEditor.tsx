@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type FocusEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { configurationFormFamily } from '@/lib/configuration-family'
 import {
@@ -280,15 +287,18 @@ export function WorkerEditor({
 
   // Typing the saved value settles a conflict for good, but only once the
   // field is left: `95` passes `9` on the way.
-  const settleTyped = useCallback(() => {
-    const current = latestDraft.current
-    const saved = latestStored.current
-    if (!latestConflicts.current.length || !current || saved === undefined)
-      return
-    updateConflicts(
-      openConflicts(latestConflicts.current, [], current.value, saved),
-    )
-  }, [updateConflicts])
+  const settleTyped = useCallback(
+    (event: FocusEvent) => {
+      // Another window came to the front; the field keeps the keyboard.
+      if (event.target === document.activeElement) return
+      const current = latestDraft.current
+      const saved = latestStored.current
+      const open = latestConflicts.current
+      if (open.length === 0 || !current || saved === undefined) return
+      updateConflicts(openConflicts(open, [], current.value, saved))
+    },
+    [updateConflicts],
+  )
 
   const handleTakeStored = useCallback(
     (path: Path) => {

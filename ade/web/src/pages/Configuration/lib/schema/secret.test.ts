@@ -101,6 +101,15 @@ describe('describeSetting', () => {
     ]) {
       expect(describeSetting('x1', ['eu-1'], odd)).toBe('Hidden')
     }
+    const readable = { patternProperties: { '^eu\\-': login } }
+    expect(describeSetting('x1', ['us-1'], readable)).toBe('x1')
+  })
+
+  it('hides the argument after a flag that names a secret', () => {
+    const args = ['--port', '3111', '--api-key', 'x1', '--quiet']
+    expect(describeSetting(args, ['args'], null)).toBe(
+      '["--port","3111","--api-key","Hidden","--quiet"]',
+    )
   })
 
   it('goes by the name where the schema says nothing', () => {
@@ -108,6 +117,7 @@ describe('describeSetting', () => {
       'api_key',
       'apiKey',
       'APIKey',
+      'APIkey',
       'apikey',
       'token',
       'access_tokens',
@@ -134,7 +144,14 @@ describe('describeSetting', () => {
       'https://example.com/#id_token=x1',
       'https://example.com/?client_secret=x1',
       'https://example.com/?apiKey=x1',
+      'https://example.com/?APIkey=x1',
       'https://example.com/?accesskey=x1',
+      'https://example.com/?secretkey=x1',
+      'PGPASSWORD=x1 psql',
+      'password: x1',
+      '{"password":"x1"}',
+      'Bearer x1',
+      'serve --api-key x1',
       'https://example.com/?accesstoken=x1',
       'https://example.com/?auth[token]=x1',
       'https://example.com/?api%5Fkey=x1',
@@ -150,6 +167,8 @@ describe('describeSetting', () => {
     for (const value of [
       'postgres://db/shop',
       'https://example.com/?page=2&max_tokens=5',
+      'serve --port 3111 --max-tokens 5',
+      '127.0.0.1:3111',
     ]) {
       expect(describeSetting(value, ['url'], null)).toBe(value)
     }

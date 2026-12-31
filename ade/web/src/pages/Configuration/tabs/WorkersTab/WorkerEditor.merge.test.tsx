@@ -316,6 +316,34 @@ describe('WorkerEditor when the entry changes while it is open', () => {
     expect(button('Save changes')?.disabled).toBe(true)
   })
 
+  it('does not write what an overtaken read would put back', async () => {
+    edit({ limit: 5 })
+    let answer = () => {}
+    engine.lateAnswer = new Promise((done) => {
+      answer = done
+    })
+    await press('Save changes')
+    engine.value = { ...engine.value, mode: 'slow' }
+    await readAgain()
+    answer()
+    await settle()
+    await settle()
+    expect(engine.value).toMatchObject({ limit: 5, mode: 'slow' })
+  })
+
+  it('does not take another window in front for leaving the field', async () => {
+    edit({ limit: 5 })
+    engine.value = { ...engine.value, limit: 9 }
+    await press('Save changes')
+    edit({ limit: 9 })
+    const field = container.querySelector('output')
+    field?.setAttribute('tabindex', '0')
+    field?.focus()
+    leaveField()
+    edit({ limit: 95 })
+    expect(notice()?.textContent).toContain('95')
+  })
+
   it('reads once more when a later read answered before the one of Save', async () => {
     edit({ limit: 5 })
     let answer = () => {}
