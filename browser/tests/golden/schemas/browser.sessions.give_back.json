@@ -1,0 +1,284 @@
+{
+  "function_id": "browser::sessions::give_back",
+  "description": "Internal: the person who took a tab's page gives it back to the agents, from any screen. Not an agent function.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "GiveBackInput",
+    "type": "object",
+    "required": [
+      "session_id"
+    ],
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "TakeOutput",
+    "type": "object",
+    "required": [
+      "ok"
+    ],
+    "properties": {
+      "holder": {
+        "description": "Who has the page now, as in `browser::sessions::list`.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Holder"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "ok": {
+        "type": "boolean"
+      }
+    },
+    "definitions": {
+      "Asked": {
+        "type": "object",
+        "required": [
+          "confirm_label",
+          "handoff_id",
+          "instructions"
+        ],
+        "properties": {
+          "confirm_label": {
+            "description": "The words on the button that says it is done.",
+            "type": "string"
+          },
+          "handoff_id": {
+            "description": "For `browser::handoff::confirm`.",
+            "type": "string"
+          },
+          "instructions": {
+            "type": "string"
+          }
+        }
+      },
+      "Conversation": {
+        "description": "A conversation as a person knows it.",
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "description": "The one a person can open: for a sub-agent or a side chat, the one it is part of.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Not there when it has none, or none is known yet.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Holder": {
+        "description": "`holder` in `browser::sessions::list` and `browser::on-session-updated`.",
+        "type": "object",
+        "required": [
+          "kind",
+          "since"
+        ],
+        "properties": {
+          "conversation": {
+            "description": "The agent's. For `asked` and `person`, that of the agent that asked, or that had the page before. Not there when no agent named one.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Conversation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/definitions/HolderKind"
+          },
+          "request": {
+            "description": "What the person was asked for, the oldest of it. Always there for `asked`.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Asked"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "since": {
+            "description": "Since when, in ms.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "step": {
+            "description": "`agent`: the newest of its steps. `browser::on-step` tells the next ones, and `browser::on-session-updated` has none.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Step"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "viewer_id": {
+            "description": "`person`: the screen the page was taken on.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "HolderKind": {
+        "oneOf": [
+          {
+            "description": "An agent acts in the page, until two minutes after its last act.",
+            "type": "string",
+            "enum": [
+              "agent"
+            ]
+          },
+          {
+            "description": "An agent asked for something that only a person can do (`browser::handoff`). No agent acts until it is done.",
+            "type": "string",
+            "enum": [
+              "asked"
+            ]
+          },
+          {
+            "description": "A person took it (`browser::sessions::take`). No agent acts until they give it back.",
+            "type": "string",
+            "enum": [
+              "person"
+            ]
+          }
+        ]
+      },
+      "Step": {
+        "description": "One step of an agent. Two like it in a row are one, with the same `id`.",
+        "type": "object",
+        "required": [
+          "began",
+          "id",
+          "kind",
+          "rev",
+          "text"
+        ],
+        "properties": {
+          "began": {
+            "description": "In ms.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "ended": {
+            "description": "In ms. Null: it is under way.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "id": {
+            "description": "Rises from step to step.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "kind": {
+            "$ref": "#/definitions/StepKind"
+          },
+          "ok": {
+            "description": "Null: it is under way.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "rev": {
+            "description": "Rises with each change. Of two with one `id` the higher is so, also after its end: an event may come late, and a step may go on.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "text": {
+            "description": "In English, for the person who watches: `Writing in “Postcode”` while it is under way, then `Wrote in “Postcode”` or `Couldn't write in “Postcode”`.",
+            "type": "string"
+          }
+        }
+      },
+      "StepKind": {
+        "description": "What a step is, for a screen that draws it.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "click",
+              "hover",
+              "drag",
+              "upload",
+              "scroll",
+              "wait"
+            ]
+          },
+          {
+            "description": "Something was typed. What is nowhere here.",
+            "type": "string",
+            "enum": [
+              "write"
+            ]
+          },
+          {
+            "description": "An option of a list was chosen.",
+            "type": "string",
+            "enum": [
+              "choose"
+            ]
+          },
+          {
+            "description": "Another address.",
+            "type": "string",
+            "enum": [
+              "navigate"
+            ]
+          },
+          {
+            "description": "Back, forward, or the same page again.",
+            "type": "string",
+            "enum": [
+              "history"
+            ]
+          },
+          {
+            "description": "A key that writes nothing.",
+            "type": "string",
+            "enum": [
+              "key"
+            ]
+          },
+          {
+            "description": "The page was read: a snapshot, a screenshot, its console.",
+            "type": "string",
+            "enum": [
+              "look"
+            ]
+          },
+          {
+            "description": "A script ran on the page.",
+            "type": "string",
+            "enum": [
+              "script"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

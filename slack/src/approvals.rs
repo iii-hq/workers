@@ -44,6 +44,7 @@ pub async fn ask(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), Error> 
         channel: target.channel,
         message_ts: resp["ts"].as_str().unwrap_or_default().to_string(),
         namespace: rec.namespace.clone(),
+        pending_at: rec.pending_at,
         head,
         detail,
     };
@@ -98,10 +99,10 @@ async fn decide_for(
     user: Option<&str>,
 ) -> Option<Undone> {
     let timeout_ms = deps.cfg().await.timeout_ms;
-    let (iii, session, call) = (&deps.iii, &cb.session_id, &cb.function_call_id);
+    let (iii, session) = (&deps.iii, &cb.session_id);
     let ns = cb.namespace.as_deref();
     // The gate answers an approval when the call it let run is over.
-    let answer = approval::resolve(iii, session, call, allow, ns, LONGEST_CALL_MS);
+    let answer = approval::resolve(iii, cb, allow, LONGEST_CALL_MS);
     tokio::pin!(answer);
     let first = tokio::select! {
         answer = &mut answer => Some(answer),
@@ -152,8 +153,7 @@ async fn taken(deps: &Deps, cb: &ApprovalCallback, timeout_ms: u64) -> Result<()
     let until = Instant::now() + Duration::from_millis(timeout_ms);
     while Instant::now() < until {
         tokio::time::sleep(LOOK_AGAIN).await;
-        let held = approval::held(&deps.iii, &cb.session_id, &cb.function_call_id, timeout_ms);
-        if let Ok(Some(held)) = held.await
+        if let Ok(Some(held)) = approval::held(&deps.iii, cb, timeout_ms).await
             && held.approved
         {
             return Ok(());
@@ -174,7 +174,7 @@ async fn still_waits(
     let Undone { error, shown } = undone;
     tracing::warn!(?error, "the decision did not hold");
     let timeout_ms = deps.cfg().await.timeout_ms;
-    let held = approval::held(&deps.iii, &cb.session_id, &cb.function_call_id, timeout_ms).await;
+    let held = approval::held(&deps.iii, cb, timeout_ms).await;
     match held {
         // The card of a call that ran keeps what it says.
         Ok(None) if shown => return,
