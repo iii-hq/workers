@@ -194,7 +194,7 @@ export function ProjectCloneToastCoordinator({
             onClick: () => {
               unsilenceProjectCloneToasts(id)
               void runCloneAction('Failed to retry clone', () =>
-                retryProjectClone(id),
+                retryProjectClone(project),
               )
             },
           },

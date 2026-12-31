@@ -1,5 +1,5 @@
 /** An engine with folders, services and a harness around `AddProjectPage`. */
-import { act, createRef } from 'react'
+import { act, type ComponentProps, createRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -12,7 +12,6 @@ import { AddProjectPage, type AddProjectPageHandle } from './AddProjectPage'
 import { resetEngine } from './add-project-test-engine'
 import { forgetFolderListings } from './folder-listing'
 import { forgetTyped } from './typed-text'
-import type { AddProjectHost } from './use-add-project-views'
 import { forgetRepositoryLists } from './use-repository-lists'
 
 export const FULL: ChatCapabilities = {
@@ -48,7 +47,9 @@ export async function settle(ms = 0): Promise<void> {
   })
 }
 
-export async function open(host: Partial<AddProjectHost> = {}): Promise<void> {
+export async function open(
+  host: Partial<ComponentProps<typeof AddProjectPage>> = {},
+): Promise<void> {
   const box = document.body.appendChild(document.createElement('div'))
   root = createRoot(box)
   await act(async () =>

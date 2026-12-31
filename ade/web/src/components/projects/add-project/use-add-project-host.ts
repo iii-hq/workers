@@ -52,6 +52,7 @@ export function useAddProjectHost({
   screenOptions: readonly ScreenOption[]
   openScreen: (screen: TabScreen) => void
   openChat: (id: string) => void
+  /** The Workers page at this one, which can be added there. */
   openWorker: (name: string) => void
   onClose: () => void
   onExit: () => void
@@ -63,7 +64,7 @@ export function useAddProjectHost({
     useConversationsCtx()
   const capabilities = useChatCapabilities(live)
   const { projects } = useChatProjects(live)
-  const { settings } = useChatSettings(live)
+  const { projectsFolder } = useChatSettings(live)
   const state = { conversations, projects, activeId: active?.id, getDraftText }
   const now = useRef(state)
   now.current = state
@@ -94,17 +95,13 @@ export function useAddProjectHost({
     else openFolderChat(project.folders[0] ?? '', forChat)
   }
 
-  const projectsFolder = settings?.projects_folder
   return {
     openExistingProject: (project) => openLatestChat(project),
     host: {
       projects,
       capabilities,
       canBrowse: shellAvailable,
-      projectsFolder:
-        typeof projectsFolder === 'string' && projectsFolder
-          ? projectsFolder
-          : null,
+      projectsFolder: projectsFolder ?? null,
       currentProjectCwd: active
         ? (projectOfChat(active, projects)?.folders[0] ??
           active.workingDir ??
@@ -121,11 +118,14 @@ export function useAddProjectHost({
       openWorkerSetup: (worker) => {
         onClose()
         // Where accounts are connected, else the worker's own page, else its
-        // row among the workers.
+        // row among the workers. One that doesn't run has only the last.
+        const signsIn = capabilities.repositorySources.some(
+          (source) => source.worker === worker,
+        )
         const page =
           screenOptions.find(({ label }) => /^connections$/i.test(label)) ??
           screenOptions.find(({ source }) => source === worker)
-        if (page && worker !== 'ide') openScreen(page.value)
+        if (page && signsIn) openScreen(page.value)
         else openWorker(worker)
       },
       captureProjectOpen: () => {

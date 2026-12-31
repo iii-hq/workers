@@ -3,7 +3,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { pendingShownChat } from '@/lib/chat-pane-selection'
-import type { PaletteLiveSearch } from '@/lib/palette/sources'
+import { onChatDialogRequest } from '@/lib/chat-requests'
+import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import type { Conversation } from '@/types/chat'
 
 const mocks = vi.hoisted(() => ({
@@ -11,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   select: vi.fn(),
   call: vi.fn(),
   live: undefined as unknown,
+  local: undefined as unknown,
 }))
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: () => mocks.ctx,
@@ -23,8 +25,9 @@ vi.mock('@/components/chat/ModelLibraryHost', () => ({
   ModelLibraryHost: () => null,
 }))
 vi.mock('@/components/CommandPalette', () => ({
-  CommandPalette: (props: { liveSearch: unknown }) => {
+  CommandPalette: (props: { liveSearch: unknown; localEntries: unknown }) => {
     mocks.live = props.liveSearch
+    mocks.local = props.localEntries
     return null
   },
 }))
@@ -49,7 +52,6 @@ function render(conversations: Conversation[]) {
   mocks.ctx = {
     conversations,
     select: mocks.select,
-    createNew: () => 'fresh',
     active: null,
     backend: { id: 'real' },
     presentProviders: [],
@@ -192,4 +194,16 @@ it('counts a match it could not read, and logs it unless it was typed past', asy
   await search('older', typedPast.signal)
   expect(warn).toHaveBeenCalledTimes(1)
   warn.mockRestore()
+})
+
+it('opens a new chat also where the chat page has to mount for it', () => {
+  render([chat('new')])
+  const rows = mocks.local as PaletteEntry[]
+  rows.find((row) => row.id === 'action:new-chat')?.run()
+  expect(openScreen).toHaveBeenCalledWith('chat')
+  // The page mounts now: the request has waited for it, and it asks which
+  // project the chat is for.
+  const asked = vi.fn()
+  onChatDialogRequest(asked)()
+  expect(asked).toHaveBeenCalledWith('new-chat')
 })

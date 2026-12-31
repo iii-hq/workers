@@ -49,8 +49,8 @@ Code too (commit 5a09406d4c), changed for iii and under the license above; each
 file says what changed. In web/src/components/projects/add-project:
 AddProjectPage.tsx, CommandPaletteAddProject.tsx, CommandPaletteContent.tsx,
 add-folder-project.ts, add-project-groups.tsx, clone-url.ts, filesystem.ts,
-new-project.ts, operations.ts, palette-logic.ts, paths.ts, use-add-project.ts,
-use-add-project-host.ts, use-add-project-views.ts and use-browse-folders.ts. In
+new-project.ts, operations.ts, palette-logic.ts, paths.ts, sources.ts,
+use-add-project.ts, use-add-project-host.ts, use-add-project-views.ts and use-browse-folders.ts. In
 web/src: components/projects/NoProjectsHero.tsx,
 components/projects/ProjectCloneToastCoordinator.tsx,
 components/chat/useProjectCloneBanner.tsx, hooks/use-remove-cloned-project.ts,

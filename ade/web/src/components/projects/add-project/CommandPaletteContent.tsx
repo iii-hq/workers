@@ -108,12 +108,17 @@ export function CommandPaletteContent({
     label: group.label,
     items: group.items.map((item) => item.value),
   }))
+  // The keys count only the rows that can be chosen.
+  const choosable = values.map((group) => ({
+    ...group,
+    items: group.items.filter((value) => !itemOf.get(value)?.disabled),
+  }))
   return (
     <Autocomplete.Root
       inline
       open
       mode="none"
-      items={values}
+      items={choosable}
       autoHighlight={autoHighlight ? 'always' : false}
       keepHighlight
       value={query}
@@ -126,7 +131,7 @@ export function CommandPaletteContent({
         onHighlight(typeof value === 'string' ? value : null)
       }
     >
-      <div className="flex h-14 shrink-0 items-center gap-1.5 border-b border-border pr-3 pl-2">
+      <div className="flex h-12 shrink-0 items-center gap-1.5 pr-3 pl-2">
         <IconButton
           label="Back"
           tooltip={false}
@@ -164,10 +169,12 @@ export function CommandPaletteContent({
           aria-label={label}
           className="scroll-py-1.5 p-1.5 empty:p-0"
         >
-          {(group: (typeof values)[number]) => (
+          {values.map((group) => (
             <Autocomplete.Group
               key={group.value}
-              items={group.items}
+              items={
+                choosable.find(({ value }) => value === group.value)?.items
+              }
               className="pb-1"
             >
               {group.label ? (
@@ -175,27 +182,25 @@ export function CommandPaletteContent({
                   {group.label}
                 </Autocomplete.GroupLabel>
               ) : null}
-              <Autocomplete.Collection>
-                {(value: string) => {
-                  const item = itemOf.get(value)
-                  return item ? (
-                    <CommandPaletteResultRow
-                      key={value}
-                      item={item}
-                      phone={phone}
-                      isActive={highlighted === value}
-                      isPending={pendingItemValue === value}
-                      onExecuteItem={onExecuteItem}
-                    />
-                  ) : null
-                }}
-              </Autocomplete.Collection>
+              {group.items.map((value) => {
+                const item = itemOf.get(value)
+                return item ? (
+                  <CommandPaletteResultRow
+                    key={value}
+                    item={item}
+                    phone={phone}
+                    isActive={highlighted === value}
+                    isPending={pendingItemValue === value}
+                    onExecuteItem={onExecuteItem}
+                  />
+                ) : null
+              })}
             </Autocomplete.Group>
-          )}
+          ))}
         </Autocomplete.List>
       </div>
       {phone ? null : (
-        <div className="flex h-10 shrink-0 items-center gap-4 border-t border-border bg-muted/80 px-4 text-xs text-muted-foreground">
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border bg-muted/50 px-4 py-2.5 text-sm font-medium text-muted-foreground">
           <Hint keys={['↑', '↓']}>Navigate</Hint>
           {footerActionLabel ? (
             <Hint keys={['Enter']}>{footerActionLabel}</Hint>
@@ -240,13 +245,15 @@ function CommandPaletteResultRow({
 }) {
   const row = cn(
     // The browser skips drawing the rows out of sight.
-    'flex items-center gap-3 rounded-md px-2.5 py-1.5 outline-none select-none [contain-intrinsic-size:auto_2.75rem] [content-visibility:auto]',
-    phone ? 'min-h-12' : 'min-h-9',
+    'flex items-center gap-2 rounded-lg px-2.5 py-1.5 outline-none select-none [contain-intrinsic-size:auto_2rem] [content-visibility:auto]',
+    phone ? 'min-h-12' : 'min-h-8',
   )
   const content = (
     <PickerRowContent
       icon={item.icon}
       phone={phone}
+      // What a row that can't be chosen says is why: all of it stays.
+      beside={!phone && !item.disabled}
       title={<span className="truncate">{item.title}</span>}
       description={item.description}
     />
@@ -255,13 +262,13 @@ function CommandPaletteResultRow({
   if (item.disabled)
     return (
       <div className={row}>
-        <span className="flex min-w-0 flex-1 items-center gap-3 opacity-64">
+        <span className="flex min-w-0 flex-1 items-center gap-2 opacity-64">
           {content}
         </span>
-        {item.titleTrailingContent}
+        {item.action}
       </div>
     )
-  return (
+  const option = (
     <Autocomplete.Item
       value={item.value}
       aria-busy={isPending || undefined}
@@ -274,10 +281,20 @@ function CommandPaletteResultRow({
         'cursor-pointer data-highlighted:bg-surface-hover',
         isActive && 'bg-surface-hover',
         isPending && 'opacity-64',
+        item.action && 'min-w-0 flex-1',
       )}
     >
       {content}
       {item.titleTrailingContent}
     </Autocomplete.Item>
+  )
+  // Beside the option, not in it: nothing in an option can be reached by key.
+  return item.action ? (
+    <div className="flex items-center gap-1 pr-2.5">
+      {option}
+      {item.action}
+    </div>
+  ) : (
+    option
   )
 }

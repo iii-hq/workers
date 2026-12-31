@@ -6,23 +6,21 @@
  * https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
  *
- * iii: one engine, so no step for the machine. Back from the folder of a clone
- * leads to its address, and what was typed is still there.
+ * iii: one engine, so no step for the machine, and no step for where a clone or
+ * a new project goes: that is the folder for projects, always.
  */
 import { useEffect, useReducer, useRef, useState } from 'react'
 import type { ChatProject } from '@/lib/backend/projects'
 import type { ChatCapabilities } from '@/lib/chat-capabilities'
+import type { CloneAttempt } from './clone-project'
 import { createBrowseNavigationCoordinator } from './filesystem'
 import {
   type HostFolders,
   loadHostFolders,
   prefetchBrowsePath,
+  startingFolder,
 } from './folder-listing'
-import {
-  type AddProjectCloneFlow,
-  type AddProjectRemoteSource,
-  getAddProjectInitialQuery,
-} from './operations'
+import type { AddProjectRemoteSource } from './operations'
 import {
   type CommandPaletteView,
   reduceCommandPaletteSearchState,
@@ -49,7 +47,7 @@ export interface AddProjectHost {
   readonly openExistingProject: (project: ChatProject) => void
   /** On a harness without projects: a chat in the folder. */
   readonly openFolder: (folder: string) => Promise<void>
-  /** Where a worker is set up. */
+  /** Where a worker is set up, or added when it isn't here. */
   readonly openWorkerSetup: (worker: string) => void
   /** Later: whether the person is still where they are now, and has picked no
    *  other project for the chat meanwhile. */
@@ -58,6 +56,8 @@ export interface AddProjectHost {
 
 /** Another project here has the repository that is about to be cloned. */
 export interface ExistingRepository {
+  /** What was asked for, to ask for it once more as a second copy. */
+  readonly attempt: CloneAttempt
   readonly projectId: string
   readonly projectName: string
 }
@@ -65,7 +65,20 @@ export interface ExistingRepository {
 /** Goes up with every screen: an answer for an older one opens nothing. */
 let latestSession = 0
 
-export function useAddProjectViews(host: AddProjectHost) {
+/** The first page, or the one of `start` with the list behind it. */
+function firstSearchState(start: string | null) {
+  const sources = { view: { step: 'sources' } as const, parentQuery: '' }
+  // The folders are read first: `startBrowse` goes there.
+  if (start === null || start === 'local')
+    return { query: '', views: [sources] }
+  const step = start === 'new' ? 'new' : 'clone'
+  return {
+    query: typedBefore(start === 'new' ? 'new' : `clone:${start}`) ?? '',
+    views: [sources, { view: { step } as const, parentQuery: '' }],
+  }
+}
+
+export function useAddProjectViews(host: AddProjectHost, start: string | null) {
   const latest = useRef(host)
   latest.current = host
   const [folders, setFolders] = useState<HostFolders | null>(null)
@@ -79,12 +92,10 @@ export function useAddProjectViews(host: AddProjectHost) {
     }
   }, [])
 
-  const sourcesView: CommandPaletteView = {
-    step: 'sources',
-  }
   const [searchState, dispatchSearch] = useReducer(
     reduceCommandPaletteSearchState,
-    { query: '', views: [{ view: sourcesView, parentQuery: '' }] },
+    start,
+    firstSearchState,
   )
   const { query, views: viewStack } = searchState
   const view = viewStack[viewStack.length - 1].view
@@ -96,13 +107,12 @@ export function useAddProjectViews(host: AddProjectHost) {
   const [pendingBrowseItemValue, setPendingBrowseItemValue] = useState<
     string | null
   >(null)
-  const [addProjectCloneFlow, setAddProjectCloneFlow] =
-    useState<AddProjectCloneFlow | null>(null)
+  const [cloneSource, setCloneSource] = useState<AddProjectRemoteSource | null>(
+    () =>
+      start === null || start === 'new' || start === 'local' ? null : start,
+  )
   const [existingRepository, setExistingRepository] =
     useState<ExistingRepository | null>(null)
-  const [newProjectsRoot, setNewProjectsRoot] = useState(
-    () => typedBefore('new:folder') ?? null,
-  )
   const [isRemoteProjectLookingUp, setIsRemoteProjectLookingUp] =
     useState(false)
   const cloneLookupGeneration = useRef(0)
@@ -121,15 +131,10 @@ export function useAddProjectViews(host: AddProjectHost) {
     }
   }, [browseNavigation])
 
-  const projectsRoot = newProjectsRoot ?? host.projectsFolder ?? '~'
-  const isRepositoryStep = addProjectCloneFlow?.step === 'repository'
-
   /** Under what the text of the page on screen is remembered. */
   const typedStep =
-    step === 'clone' && addProjectCloneFlow
-      ? addProjectCloneFlow.step === 'repository'
-        ? `clone:${addProjectCloneFlow.source}`
-        : `to:${addProjectCloneFlow.remoteUrl}`
+    step === 'clone' && cloneSource
+      ? `clone:${cloneSource}`
       : step === 'local' || step === 'new'
         ? step
         : null
@@ -152,16 +157,8 @@ export function useAddProjectViews(host: AddProjectHost) {
   }
 
   const popView = (): void => {
-    if (step === 'clone' && addProjectCloneFlow?.step === 'confirm') {
-      const { source, repositoryInput } = addProjectCloneFlow
-      leaveView()
-      setAddProjectCloneFlow({ step: 'repository', source })
-      dispatchSearch({ type: 'query', query: repositoryInput })
-      setBrowseGeneration((generation) => generation + 1)
-      return
-    }
     leaveView()
-    if (step === 'clone') setAddProjectCloneFlow(null)
+    if (step === 'clone') setCloneSource(null)
     if (viewStack.length <= 1) latest.current.onExit()
     else dispatchSearch({ type: 'back' })
   }
@@ -176,7 +173,7 @@ export function useAddProjectViews(host: AddProjectHost) {
     setPendingBrowseItemValue(null)
     setHighlighted(null)
     setExistingRepository(null)
-    if (isRepositoryStep && nextQuery !== query) {
+    if (step === 'clone' && nextQuery !== query) {
       cloneLookupGeneration.current += 1
       setIsRemoteProjectLookingUp(false)
     }
@@ -196,24 +193,17 @@ export function useAddProjectViews(host: AddProjectHost) {
     })
   }
 
-  /** A folder field that starts at `base`, with its folders already there. */
-  const startBrowse = async (
-    nextStep: 'local' | 'folder',
-    base: string | null,
+  /** The folder field, with its folders already there. */
+  const startAddProjectBrowse = async (
     pendingItemValue: string,
   ): Promise<void> => {
-    const typed = nextStep === 'local' ? typedBefore('local') : undefined
-    let initialQuery = getAddProjectInitialQuery(base)
+    const typed = typedBefore('local')
+    let initialQuery = ''
     await runBrowseNavigation(
       pendingItemValue,
       async () => {
         const known = await loadHostFolders()
-        // Nobody knows where `~` is here, so it starts at a folder that is known.
-        const [first] = known.roots
-        if (known.home === null && initialQuery.startsWith('~') && first)
-          initialQuery = getAddProjectInitialQuery(
-            known.roots.find((path) => path !== '/') ?? first,
-          )
+        initialQuery = startingFolder(host.projectsFolder, known)
         if (host.canBrowse)
           await prefetchBrowsePath(
             getBrowseDirectoryPath(typed ?? initialQuery),
@@ -221,20 +211,19 @@ export function useAddProjectViews(host: AddProjectHost) {
             known,
           )
       },
-      () => pushPaletteView({ step: nextStep, initialQuery }, typed),
+      () => pushPaletteView({ step: 'local', initialQuery }, typed),
     )
   }
 
-  const startAddProjectBrowse = (pendingItemValue: string): Promise<void> =>
-    startBrowse('local', host.projectsFolder, pendingItemValue)
-
-  /** iii: another folder than usual, for this new project only. */
-  const startNewProjectFolder = (pendingItemValue: string): Promise<void> =>
-    startBrowse('folder', projectsRoot, pendingItemValue)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only where the screen begins; going back must not lead here again.
+  useEffect(() => {
+    if (start === 'local')
+      void startAddProjectBrowse('action:add-project:local')
+  }, [])
 
   const startAddProjectClone = (source: AddProjectRemoteSource): void => {
     pushPaletteView({ step: 'clone' }, typedBefore(`clone:${source}`))
-    setAddProjectCloneFlow({ step: 'repository', source })
+    setCloneSource(source)
   }
 
   const startNewProject = (): void => {
@@ -280,33 +269,22 @@ export function useAddProjectViews(host: AddProjectHost) {
     highlighted,
     setHighlighted,
     /** A new one starts with nothing chosen and the caret at the end. */
-    pageKey: `${viewStack.length}-${browseGeneration}-${step}-${addProjectCloneFlow?.step ?? 'none'}`,
+    pageKey: `${viewStack.length}-${browseGeneration}-${step}`,
     /** The field gets another text without being typed into. */
     advance: (nextQuery: string) => {
       setHighlighted(null)
       setQuery(nextQuery)
       setBrowseGeneration((generation) => generation + 1)
     },
-    setQuery,
     handleQueryChange,
-    leaveView,
     popView,
-    /** The folder field of a clone, after its repository is known. */
-    showDestination: (destination: string) => {
-      dispatchSearch({ type: 'query', query: destination })
-      setBrowseGeneration((generation) => generation + 1)
-    },
     pendingBrowseItemValue,
     runBrowseNavigation,
-    addProjectCloneFlow,
-    setAddProjectCloneFlow,
+    cloneSource,
     existingRepository,
     setExistingRepository,
-    projectsRoot,
-    chooseProjectsRoot: (folder: string) => {
-      rememberTyped('new:folder', folder)
-      setNewProjectsRoot(folder)
-    },
+    /** Where clones and new projects go. */
+    projectsRoot: host.projectsFolder ?? '~',
     cloneLookupGeneration,
     isRemoteProjectLookingUp,
     setIsRemoteProjectLookingUp,
@@ -314,7 +292,6 @@ export function useAddProjectViews(host: AddProjectHost) {
     /** The console as it is, also after this screen has closed. */
     currentHost: () => latest.current,
     startAddProjectBrowse,
-    startNewProjectFolder,
     startAddProjectClone,
     startNewProject,
   }

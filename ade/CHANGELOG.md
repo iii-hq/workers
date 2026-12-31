@@ -167,6 +167,13 @@
   that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **"Add project" always shows every source.** GitHub and GitLab are listed without their worker
+  too, and before anybody has signed in: `owner/name` (on GitLab also `group/subgroup/name`) is then
+  cloned from github.com or gitlab.com with the computer's own Git sign-in. "Connect" opens the
+  service's setup, or "Add worker" on the Workers page when the registry has a worker that isn't
+  here. What an older harness or IDE worker can't do is shown, disabled, with what it needs. Another
+  part of the console can open the page at one source:
+  `requestPaletteOpen({ page: 'add-project', source: 'github' })`.
 - **"Add project" is a page of the command palette.** It makes a project from a name, a folder on
   the engine's computer, a Git address, or a repository of yours at a connected service. The
   sidebar, ⌘O, the palette, a new chat's list of projects, Settings and the page without projects
@@ -175,9 +182,11 @@
   shows the progress, also after a reload. What you write there stays, and you can send it once the
   clone is done. "Cancel" stops it; after that, or when it failed, "Retry" clones again and "Remove
   project" takes the project out of the list. "Local folder" works with every harness that has
-  projects. The other rows need newer workers: a new project `harness::projects::create-new` and
+  projects. Nothing asks where a clone or a new project goes: that is Settings › Chat › "Folder for
+  projects", empty for the home folder, and when the name is taken the next free number follows. The
+  other rows need newer workers: a new project `harness::projects::create-new` and
   the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
-  worker's `shell::repository::clone`, and a service's row the `github` or `gitlab` worker too.
+  worker's `shell::repository::clone`.
 - **A new chat asks which project it is for.** With several projects, New chat opens a list with the
   one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
   folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
@@ -232,6 +241,11 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **A repository on GitHub can be cloned with the account that is signed in in the `github` worker**,
+  also a private one. "Use your GitHub account" on the page where the folder is chosen is on until
+  somebody turns it off, and this browser remembers it. When the account can't be used, the page says
+  so before there is a project. Later fetches use this computer's Git sign-in. Needs an `ide` with
+  `shell::repository::clone-with-account`.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by

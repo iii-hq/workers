@@ -58,6 +58,7 @@ describe('chat capabilities (spec §0.2)', () => {
       cloneProjects: false,
       createNewProjects: false,
       cloneRepositories: false,
+      cloneWithAccount: false,
       createRepositories: false,
       setDescription: true,
       contextItems: true,
@@ -99,6 +100,7 @@ describe('chat capabilities (spec §0.2)', () => {
       cloneProjects: false,
       createNewProjects: false,
       cloneRepositories: false,
+      cloneWithAccount: false,
       createRepositories: false,
       setDescription: false,
       contextItems: true,
@@ -127,6 +129,7 @@ describe('chat capabilities (spec §0.2)', () => {
       functions: [
         'harness::projects::clone',
         'shell::repository::clone',
+        'shell::repository::clone-with-account',
         'github::repo::view',
         'github::repo::list',
         'github::search::repos',
@@ -138,6 +141,7 @@ describe('chat capabilities (spec §0.2)', () => {
       cloneProjects: true,
       createNewProjects: false,
       cloneRepositories: true,
+      cloneWithAccount: true,
       createRepositories: false,
       repositorySources: [
         { worker: 'forge', canList: false, canSearch: false },

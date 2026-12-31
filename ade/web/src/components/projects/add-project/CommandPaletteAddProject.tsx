@@ -70,12 +70,14 @@ export function CommandPaletteSubmitButton(props: {
   )
 }
 
-/** A row's icon, its name, and a line under it. */
+/** A row's icon, its name, and what there is to say, beside it or under it. */
 export function PickerRowContent(props: {
   readonly icon: ReactNode
   readonly title: ReactNode
   readonly description?: ReactNode
   readonly phone?: boolean
+  /** The description is in the same line as the title. */
+  readonly beside?: boolean
 }) {
   return (
     <>
@@ -90,8 +92,13 @@ export function PickerRowContent(props: {
           )}
         >
           {props.title}
+          {props.beside && props.description ? (
+            <span className="max-w-[45%] min-w-0 shrink-0 truncate text-xs text-muted-foreground">
+              {props.description}
+            </span>
+          ) : null}
         </span>
-        {props.description ? (
+        {props.description && !props.beside ? (
           <span className="min-w-0 text-xs text-muted-foreground">
             {props.description}
           </span>
@@ -125,40 +132,6 @@ export function NewProjectSummary(props: {
           }
         />
       </div>
-    </div>
-  )
-}
-
-export function RemoteRepositorySummary(props: {
-  readonly source: AddProjectRemoteSource
-  readonly title: string
-  readonly description: string
-  /** iii: what the person has to know about the address. */
-  readonly note?: string
-}) {
-  return (
-    <div className="shrink-0 p-1.5 pb-0">
-      <div className="px-2.5 pt-2 pb-1 text-xs font-medium text-muted-foreground">
-        Repository
-      </div>
-      <div className="flex min-h-11 items-center gap-3 px-2.5 py-1.5">
-        <PickerRowContent
-          icon={remoteProjectSourceIcon(props.source, ITEM_ICON_CLASS)}
-          title={
-            <span dir="auto" className="truncate">
-              {props.title}
-            </span>
-          }
-          description={
-            <span className="block truncate">{props.description}</span>
-          }
-        />
-      </div>
-      {props.note ? (
-        <p role="status" className="px-2.5 pb-1 text-xs text-warn-strong">
-          {props.note}
-        </p>
-      ) : null}
     </div>
   )
 }

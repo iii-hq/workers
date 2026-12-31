@@ -43,6 +43,7 @@ type Mode = 'registry' | 'path'
 export function AddWorkerDialog({
   open,
   onOpenChange,
+  initialQuery = '',
   api,
   actions,
   project,
@@ -50,6 +51,8 @@ export function AddWorkerDialog({
   onAdded,
 }: {
   open: boolean
+  /** What the registry is searched for when the dialog opens. */
+  initialQuery?: string
   onOpenChange: (open: boolean) => void
   api: ComposeApi
   actions: Actions
@@ -117,6 +120,7 @@ export function AddWorkerDialog({
           />
           {open && mode === 'registry' ? (
             <RegistryPick
+              initialQuery={initialQuery}
               api={api}
               declared={declared}
               engine={engine}
@@ -195,17 +199,19 @@ function Dependencies({
 }
 
 function RegistryPick({
+  initialQuery,
   api,
   declared,
   engine,
   onPlan,
 }: {
+  initialQuery: string
   api: ComposeApi
   declared: Set<string>
   engine: ReadonlySet<string>
   onPlan: (plan: Plan) => void
 }) {
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(initialQuery)
   const [results, setResults] = useState<RegistryWorker[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [pick, setPick] = useState<RegistryWorker | null>(null)

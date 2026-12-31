@@ -612,7 +612,7 @@ export function ProjectDialog({
             </p>
           ) : null}
 
-          <div className="sticky -bottom-5 -mx-5 -mb-5 mt-1 flex items-center justify-end gap-2 border-t border-border bg-dialog-surface px-5 py-4">
+          <div className="sticky -bottom-5 -mx-5 -mb-5 mt-1 flex items-center justify-end gap-2 rounded-b-xl border-t border-border bg-dialog-surface px-5 py-4">
             <Button
               size="lg"
               type="button"
