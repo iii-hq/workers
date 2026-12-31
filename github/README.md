@@ -348,6 +348,10 @@ older worker has no such function and passes any host on.
 `github::exec` and `github::api` are outside it: they run what they are given,
 so they can reach any host. That is one reason they wait for an approval.
 
+The `jq` of `github::api` works on GitHub's answer alone. A program with the
+word `env` or `ENV`, also in a string or a comment, is refused before gh starts;
+a field of that name is `.env`.
+
 ### The token
 
 `token` takes, best first:
