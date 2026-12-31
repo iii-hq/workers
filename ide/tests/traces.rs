@@ -299,7 +299,9 @@ async fn what_is_typed_stays_out_of_traces_and_errors() {
         assert!(!engine.traced(kept), "{kept} is in the traces");
     }
     let logged = std::fs::read(&log).unwrap();
-    assert!(holds(&logged, "TRACE"), "the log has no trace lines");
+    // Which library logs at trace level depends on the system; the SDK's debug
+    // lines are there on each.
+    assert!(holds(&logged, "DEBUG"), "the log has no debug lines");
     for kept in [TYPED, &typed] {
         assert!(!holds(&logged, kept), "{kept} is in the log");
     }
