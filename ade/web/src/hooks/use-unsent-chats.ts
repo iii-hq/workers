@@ -362,7 +362,6 @@ export function useUnsentChats({
     async (id: string) => {
       const own = isHeard(id) || isOnlyInTab(id)
       const record = own ? loadUnsentChat(id) : hearUnsentChat(id)
-      const before = JSON.stringify(record)
       const here = conversationsRef.current.find((c) => c.id === id)
       const mine =
         draftAttachmentsRef.current.get(id) ?? here?.draftAttachments ?? []
@@ -401,11 +400,28 @@ export function useUnsentChats({
         if (typed && gone.length === 0) publishLiveDraft(id, now)
         else replaceLiveDraft(id, now)
         if (now.trim() || files.length > 0) await handToSession(id, now, files)
-        // Another tab wrote on meanwhile, or attached a file: that is not with
-        // the session yet, and letting go would take it along.
-        const since = loadUnsentChat(id)
-        if (since && !isHeard(id) && JSON.stringify(since) !== before)
-          throw new Error('another tab wrote on')
+        // Letting go takes every file of the chat along. One that another tab
+        // attached meanwhile goes to the session first.
+        const known = new Set([...named, ...files].map((a) => a.id))
+        for (;;) {
+          for (const a of draftAttachmentsRef.current.get(id) ?? [])
+            known.add(a.id)
+          const added = (loadUnsentChat(id)?.files ?? []).filter(
+            (a) => !known.has(a.id),
+          )
+          if (added.length === 0) break
+          for (const a of added) known.add(a.id)
+          const more = await withBytes(id, added)
+          if (more.unread) throw new Error('the files could not be read')
+          const found = more.attachments.filter((a) => !isNameOnly(a))
+          if (found.length === 0) continue
+          const all = [...(draftAttachmentsRef.current.get(id) ?? []), ...found]
+          draftAttachmentsRef.current.set(id, all)
+          patchFiles(id, () => all)
+          const words = draftTextsRef.current.get(id) ?? ''
+          replaceLiveDraft(id, words)
+          await handToSession(id, words, all)
+        }
         letGo(id)
         handing.current.delete(id)
       } catch {

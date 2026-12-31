@@ -950,7 +950,7 @@ describe('unsent chats', () => {
     expect(files.get(id)?.size).toBe(1)
   })
 
-  it('leaves what another tab adds while the files go to the session', async () => {
+  it('hands over what another tab attaches while the files go to the session too', async () => {
     const [first, second] = ['first', 'second'].map(chipOf)
     const named = [first, second].map(({ file: _file, ...chip }) => chip)
     files.set('console-listed', new Map([['first', first.file]]))
@@ -972,11 +972,18 @@ describe('unsent chats', () => {
       JSON.stringify({ id, text: 'my words', createdAt: 5, files: named }),
     )
     await act(async () => stored())
-    expect(vi.mocked(setSessionDraft).mock.lastCall?.[2]).toEqual(['at-1'])
-    expect(record(id)).toMatchObject({
-      files: [{ id: 'first' }, { id: 'second' }],
-    })
-    expect([...(files.get(id)?.keys() ?? [])]).toEqual(['first', 'second'])
+    await wait(100)
+    expect(vi.mocked(setSessionDraft).mock.lastCall?.[2]).toEqual([
+      'at-1',
+      'at-second.txt',
+    ])
+    expect(api.getDraftAttachments(id)).toMatchObject([
+      { id: 'first', attachmentId: 'at-1' },
+      { id: 'second', attachmentId: 'at-second.txt' },
+    ])
+    expect(api.getDraftText(id)).toBe('my words')
+    expect(record(id)).toBeNull()
+    expect(files.has(id)).toBe(false)
   })
 
   it('keeps record and files while the browser cannot read them', async () => {
