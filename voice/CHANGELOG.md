@@ -47,9 +47,11 @@
   loaded when you point at the microphone, or when the caret is in the message box
   of a browser you dictated in during the last day. `voice::dictation::prepare` does it for other
   apps. A model still leaves memory after `unload_after_minutes` without use.
-- **The Voice page transcribes a phone's recordings.** It takes M4A, MP3, OGG and
-  whatever else the browser can play, and turns it into WAV there. About five
-  minutes go from the browser, as before. `voice::transcribe` still reads WAV only.
+- **`voice::transcribe` reads a phone's recordings.** M4A (AAC-LC or Apple
+  Lossless), MP3, FLAC, and Opus in OGG, WebM or MP4, as they are, compressed ones
+  up to 3 hours. Any other kind is refused with `unreadable_sound`. The Voice page
+  sends a file of up to 10 MiB unchanged, so 20 minutes of a phone's M4A fit
+  instead of five; what the worker can't read, the browser turns into WAV.
 - **A talk in a conversation itself, not only in a side chat.** `voice::talk::options`
   and `start` take `conversation`: what to send with each request, what the voice knows
   as it begins and the names for the question. A request goes once the person has
