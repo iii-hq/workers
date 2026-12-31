@@ -14,6 +14,7 @@ import {
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
 import { findMentions } from '@/lib/mentions/token'
+import { keptReferences } from '@/lib/pasted-keys/store'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
 import { AttachmentChip } from '../../AttachmentChip'
@@ -22,6 +23,7 @@ import { FileMentionPill } from '../../lexical/FileMentionNode'
 import { FunctionMentionPill } from '../../lexical/FunctionMentionNode'
 import { SlashCommandPill } from '../../lexical/SlashCommandNode'
 import { WorkerMentionPill } from '../../mentions/WorkerMentionPill'
+import { SecretPill } from '../../pasted-keys/SecretPill'
 
 /** An attached file's chip. It has a place in the words but no text of its own. */
 export const COMPOSER_ATTACHMENT_NODE = 'composer-attachment'
@@ -79,6 +81,14 @@ function TokenPill({
         selected={selected}
         openable={Boolean(openFile) && !path.endsWith('/')}
       />
+    )
+  }
+  if (kind === 'secret') {
+    const [secret] = keptReferences(source)
+    return secret ? (
+      <SecretPill name={secret.name} selected={selected} />
+    ) : (
+      source
     )
   }
   const [mention] = findMentions(source)

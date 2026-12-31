@@ -28,6 +28,7 @@ import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNo
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
 import { PlacedChip } from '@/components/chat/PlacedChips'
+import { SecretPill } from '@/components/chat/pasted-keys/SecretPill'
 import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
 import {
@@ -63,6 +64,7 @@ import {
 } from '@/lib/markdown-file-link'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { keptReferences } from '@/lib/pasted-keys/store'
 import { remotePictureHost } from '@/lib/remote-picture'
 import { SKILL_PREFIX, SKILL_TOKEN_SOURCE } from '@/lib/slash-commands'
 import {
@@ -191,6 +193,20 @@ function builtinMentionSpans(value: string): MentionSpan[] {
   return spans
 }
 
+/* A kept secret: the whole sentence that refers to it reads as its name. */
+function secretSpans(value: string): MentionSpan[] {
+  return keptReferences(value).map(({ name, from, to }) => ({
+    index: from,
+    length: to - from,
+    element: {
+      type: 'element',
+      tagName: 'span',
+      properties: { className: ['secret-mention'] },
+      children: [{ type: 'text', value: name }],
+    },
+  }))
+}
+
 /* Worker-defined mentions: `@<provider>(id="<id>")`. Markdown has already
  applied its backslash escapes by now, so an id holding a quote or a
  backslash (never the case for the uuids and keys providers use) does not
@@ -213,7 +229,11 @@ function workerMentionSpans(value: string): MentionSpan[] {
 }
 
 function splitMention(value: string): Array<Text | Element> {
-  const spans = [...builtinMentionSpans(value), ...workerMentionSpans(value)]
+  const spans = [
+    ...builtinMentionSpans(value),
+    ...workerMentionSpans(value),
+    ...secretSpans(value),
+  ]
   if (spans.length === 0) return []
   spans.sort((a, b) => a.index - b.index)
   const out: Array<Text | Element> = []
@@ -943,7 +963,8 @@ const components: Components = {
     if (
       classes.includes('fn-mention') ||
       classes.includes('file-mention') ||
-      classes.includes('skill-mention')
+      classes.includes('skill-mention') ||
+      classes.includes('secret-mention')
     ) {
       const payload =
         typeof children === 'string'
@@ -953,6 +974,9 @@ const components: Components = {
             : ''
       if (classes.includes('fn-mention')) {
         return <FunctionMentionPill functionId={payload} />
+      }
+      if (classes.includes('secret-mention')) {
+        return <SecretPill name={payload} />
       }
       if (classes.includes('skill-mention')) {
         return <SlashCommandPill command={`${SKILL_PREFIX}${payload}`} />

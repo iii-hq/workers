@@ -77,6 +77,11 @@ export function usePastedKeysInDraft({
   strip: ReactNode
   /** Opens the dialog for a secret of any kind; absent where no agent could ask for it. */
   addSecret?: () => void
+  /** The secrets this chat keeps on this page, by name: never a value. Empty
+   *  where no agent could ask for one. */
+  names: readonly string[]
+  /** Writes the reference to one of `names` where the caret was, as adding it does. */
+  referTo: (name: string) => void
   /** Goes on the shell, so it is heard before the editor is. */
   capture: {
     onPasteCapture: (event: ReactClipboardEvent) => void
@@ -199,6 +204,13 @@ export function usePastedKeysInDraft({
     strip,
     addSecret:
       enabled && sessionId !== '' ? () => setAdding(sessionId) : undefined,
+    names: enabled && sessionId !== '' ? keptNames : [],
+    referTo: (name) => {
+      if (!kept.has(name)) return
+      // Picked again it is written again: a message can name one twice.
+      insert(keptReference(name))
+      tellSecretCards(shell.current?.closest('[data-chat-session-id]'))
+    },
     capture: { onPasteCapture, onKeyDownCapture },
     holdsSend: () => {
       if (pending.length === 0) return false

@@ -169,3 +169,37 @@ export function forgetKept(sessionId: string, names: readonly string[]) {
 export function keptReference(name: string): string {
   return `${name} (a secret kept out of this chat: when a command needs it, ask with harness::ask::secret and name the field ${name})`
 }
+
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const [, BETWEEN, AFTER] = keptReference('\n').split('\n')
+const REFERENCE = new RegExp(
+  `(?<![A-Za-z0-9_])([A-Z_][A-Z0-9_]{0,31})${escaped(BETWEEN)}\\1${escaped(AFTER)}`,
+  'g',
+)
+
+export interface KeptReference {
+  readonly name: string
+  readonly from: number
+  readonly to: number
+}
+
+/**
+ * Where `text` refers to a kept secret, whole and with one name in both places.
+ * Anybody can write that sentence: it says that a name stands there, not that
+ * a secret of that name is kept.
+ */
+export function keptReferences(text: string): KeptReference[] {
+  return [...text.matchAll(REFERENCE)].map((found) => ({
+    name: found[1],
+    from: found.index,
+    to: found.index + found[0].length,
+  }))
+}
+
+/** `text` with only the name where it refers to a kept secret, as its chip reads. */
+export function referencesAsNames(text: string): string {
+  return keptReferences(text).reduceRight(
+    (rest, { name, from, to }) => rest.slice(0, from) + name + rest.slice(to),
+    text,
+  )
+}

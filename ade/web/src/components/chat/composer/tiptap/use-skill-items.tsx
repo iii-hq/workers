@@ -2,13 +2,29 @@ import { useEffect, useMemo } from 'react'
 import {
   fuzzyFilterSlash,
   SKILL_PREFIX,
+  type SlashCommand,
   slashCommandLabel,
 } from '@/lib/slash-commands'
 import { useSlashEntries } from '@/lib/slash-lists'
-import { namesIt } from '@/lib/slash-search'
-import { SlashRow } from '../../lexical/MentionRow'
+import { namesIt, searchSlash } from '@/lib/slash-search'
+import type { MenuSection } from '../../lexical/FlipMenu'
+import { SecretRow, SlashRow } from '../../lexical/MentionRow'
 import type { MenuContent, MenuItem } from './menu-content'
 import type { ComposerTrigger } from './trigger'
+import { useSavedSecrets } from './use-saved-secrets'
+
+/** Where an agent can ask for a secret. The menu gets names and nothing else. */
+export interface SecretChoices {
+  /** The secrets this chat keeps on this page. */
+  names: readonly string[]
+  /** Writes the reference to a kept or saved secret at the caret. */
+  refer: (name: string) => void
+  /** Opens "Add a secret". */
+  add: () => void
+}
+
+const SKILLS: MenuSection = { key: 'skills', label: 'Skills' }
+const SECRETS: MenuSection = { key: 'secrets', label: 'Secrets' }
 
 const SIGNS = {
   skill: { sign: '$', title: 'Skills' },
@@ -20,15 +36,21 @@ const TOO_SHORT = /^[_-]?.?$/u
 
 /**
  * What `$` and `:` list: the skills, the best match first. `$` puts the
- * skill's name into the message, as `/skill:` does; `:` the text it has.
+ * skill's name into the message, as `/skill:` does; `:` the text it has. Behind
+ * `$` the secrets follow by name: those this chat keeps, then the saved ones.
  */
 export function useSkillItems({
   trigger,
   insertText,
+  secrets,
+  run,
 }: {
   trigger: ComposerTrigger | null
   /** Puts the text of the skill with this id where its name was typed. */
   insertText: (id: string) => void
+  secrets?: SecretChoices
+  /** Takes the typed letters out and then acts. */
+  run: (act: () => void) => void
 }): MenuContent {
   const kind =
     trigger?.kind === 'skill' || trigger?.kind === 'skill-text'
@@ -45,6 +67,7 @@ export function useSkillItems({
   useEffect(() => {
     if (open) refresh()
   }, [open, refresh])
+  const saved = useSavedSecrets(kind === 'skill' && secrets !== undefined)
   const found = useMemo(
     () => (query === null ? [] : fuzzyFilterSlash(query, entries)),
     [query, entries],
@@ -67,11 +90,50 @@ export function useSkillItems({
       pick: kind === 'skill' ? `${entry.command} ` : () => insertText(id),
     }
   })
+  const named = (first: SlashCommand | undefined, typed: string) =>
+    first !== undefined &&
+    !TOO_SHORT.test(trigger.query) &&
+    namesIt(typed, first)
+  const skillFits = named(found[0], query)
+  if (kind === 'skill' && secrets) {
+    const places = new Map<string, string | null>()
+    for (const name of secrets.names) places.set(name, null)
+    for (const { name, from } of saved) {
+      if (!places.has(name)) places.set(name, from)
+    }
+    const matches = searchSlash(
+      trigger.query,
+      [...places.keys()].map((name) => ({
+        command: `/${name}`,
+        description: '',
+      })),
+    )
+    const secretFits = named(matches[0], trigger.query)
+    const fit = skillFits || secretFits ? 'name' : 'close'
+    const skillRows = items.map((item) => ({ ...item, section: SKILLS }))
+    const secretRows = matches.map(({ command }) => {
+      const name = command.slice(1)
+      return secretItem(name, places.get(name) ?? null, secrets, run)
+    })
+    // What was typed comes first: Enter takes the first row.
+    const rows =
+      secretFits && !skillFits
+        ? [...secretRows, addSecretItem(secrets, run), ...skillRows]
+        : [...skillRows, ...secretRows, addSecretItem(secrets, run)]
+    return {
+      items: rows,
+      fit,
+      note:
+        note ??
+        (fit === 'name'
+          ? undefined
+          : found.length + matches.length === 0
+            ? 'No skill or secret of this name. It goes out as text.'
+            : 'It goes out as text unless you pick one.'),
+    }
+  }
   const none = items.length === 0
-  const fit =
-    !none && !TOO_SHORT.test(trigger.query) && namesIt(query, found[0])
-      ? 'name'
-      : 'close'
+  const fit = skillFits ? 'name' : 'close'
   return {
     title: none ? undefined : title,
     items,
@@ -84,5 +146,41 @@ export function useSkillItems({
         : fit === 'name'
           ? undefined
           : 'It goes out as text unless you pick one.'),
+  }
+}
+
+function secretItem(
+  name: string,
+  /** Where a saved one is kept; `null` for one this chat keeps. */
+  from: string | null,
+  secrets: SecretChoices,
+  run: (act: () => void) => void,
+): MenuItem {
+  const text = {
+    name,
+    detail:
+      from === null
+        ? 'Kept for this chat. The agent reads only this name.'
+        : // First what to do: a phone has no room for more.
+          `You type it in · ${from}`,
+  }
+  return {
+    key: `secret:${name}`,
+    section: SECRETS,
+    row: <SecretRow {...text} />,
+    text,
+    pick: () => run(() => secrets.refer(name)),
+  }
+}
+
+function addSecretItem(
+  secrets: SecretChoices,
+  run: (act: () => void) => void,
+): MenuItem {
+  return {
+    key: 'add-secret',
+    section: SECRETS,
+    row: <SecretRow name="Add a secret…" add />,
+    pick: () => run(secrets.add),
   }
 }

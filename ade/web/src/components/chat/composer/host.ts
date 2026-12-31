@@ -79,6 +79,11 @@ export interface ComposerChatHost {
   harness?: string
   /** The controls that harness takes; absent = every control. */
   capabilities?: HarnessCapabilities
+  /**
+   * Whether the agent here can ask for a secret by its name, so that a pasted
+   * key can stay out of the message; `null` = not known yet.
+   */
+  keepsKeysOut?: boolean | null
   /** The chat cannot be used at all: editor and send are locked. */
   blocked: boolean
   blockedPlaceholder?: string

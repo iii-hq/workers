@@ -17,6 +17,7 @@ export function RichComposerFromProps(props: Props) {
       externalInput: props.externalInput ?? true,
       harness: props.harness,
       capabilities: props.harnessControls,
+      keepsKeysOut: props.keepsKeysOut,
       blocked: props.blocked ?? false,
       blockedPlaceholder: props.blockedPlaceholder,
       idlePlaceholder: props.idlePlaceholder,

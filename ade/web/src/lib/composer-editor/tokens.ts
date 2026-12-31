@@ -1,14 +1,21 @@
 import { FILE_MENTION_RE } from '@/lib/file-mention-token'
 import { findMentions } from '@/lib/mentions/token'
+import { keptReferences } from '@/lib/pasted-keys/store'
 import { skillTokenRe } from '@/lib/slash-commands'
 
 /**
  * The tokens a draft can hold, as the composer shows them: a function
- * (`@fn(…)`), a file (`#file(…)`), a skill (`/skill:…`) or a worker's item
- * (`@kanban(id="…")`). The token is the saved form, so a chip keeps its
- * `source` untouched and a draft reads the same in every composer.
+ * (`@fn(…)`), a file (`#file(…)`), a skill (`/skill:…`), a worker's item
+ * (`@kanban(id="…")`) or a kept secret, by the sentence that refers to it. The
+ * token is the saved form, so a chip keeps its `source` untouched and a draft
+ * reads the same in every composer.
  */
-export type ComposerTokenKind = 'function' | 'file' | 'skill' | 'mention'
+export type ComposerTokenKind =
+  | 'function'
+  | 'file'
+  | 'skill'
+  | 'mention'
+  | 'secret'
 
 /** The editor's node for every kind of token: `{ kind, source }`. */
 export const COMPOSER_TOKEN_NODE = 'composer-token'
@@ -128,6 +135,9 @@ function findTokensBetween(
     add('skill', m.index, m[0])
   }
   for (const m of findMentions(text)) add('mention', m.index, m.token)
+  for (const { from: at, to: end } of keptReferences(text)) {
+    add('secret', at, text.slice(at, end))
+  }
   let end = 0
   return found
     .sort((a, b) => a.start - b.start)

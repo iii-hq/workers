@@ -53,7 +53,7 @@ import { RowInFull, type RowText } from './RowInFull'
 import type { ComposerTrigger } from './trigger'
 import { useComposerTrigger } from './use-composer-trigger'
 import { useHashItems } from './use-hash-items'
-import { useSkillItems } from './use-skill-items'
+import { type SecretChoices, useSkillItems } from './use-skill-items'
 import { useSkillText } from './use-skill-text'
 import { useSlashItems } from './use-slash-items'
 
@@ -72,6 +72,8 @@ interface ComposerMenuProps {
   compact: boolean
   commands: ComposerCommandsHost
   files: ComposerFilesHost
+  /** Absent where no agent could ask for one. */
+  secrets?: SecretChoices
   /** Says above the draft what went wrong. */
   onNotice: (message: string) => void
 }
@@ -88,6 +90,7 @@ export function ComposerMenu({
   compact,
   commands,
   files,
+  secrets,
   onNotice,
 }: ComposerMenuProps) {
   const ownCommands = Boolean(harness && harness !== DEFAULT_HARNESS_ID)
@@ -110,16 +113,17 @@ export function ComposerMenu({
     insertDraftText(editor, glued ? ` ${text}` : text)
     if (trigger) editor.view.focus()
   }
+  const run = (act: () => void) => {
+    replace('')
+    // Once the editor has let go of its letters.
+    queueMicrotask(act)
+  }
   const slash = useSlashItems({
     trigger,
     harness,
     compact,
     page: commands.slash,
-    run: (act) => {
-      replace('')
-      // Once the editor has let go of its letters.
-      queueMicrotask(act)
-    },
+    run,
   })
   const mentions = useMentionItems(
     // Closed with Escape it isn't searched for either.
@@ -143,6 +147,8 @@ export function ComposerMenu({
   const skills = useSkillItems({
     trigger,
     insertText: skillText.read,
+    secrets,
+    run,
   })
   const menu = skillText.reading
     ? READING

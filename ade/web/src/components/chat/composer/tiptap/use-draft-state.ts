@@ -67,12 +67,16 @@ interface HeldSend {
 export function useDraftState(
   host: ComposerHost,
   editorRef: RefObject<DraftEditorHandle | null>,
+  /** True keeps every send back, also one that goes later by itself. */
+  holdsSend: () => boolean,
 ) {
   const { chat, draft, send } = host
   // Handlers outlive the render that made them; they read the host here.
   const hostRef = useRef(host)
+  const holdsSendRef = useRef(holdsSend)
   useLayoutEffect(() => {
     hostRef.current = host
+    holdsSendRef.current = holdsSend
   })
 
   const [notice, setNotice] = useState<string | null>(null)
@@ -182,6 +186,11 @@ export function useDraftState(
 
   const submit = useCallback(
     (beforeSend?: () => void) => {
+      if (holdsSendRef.current()) {
+        // The person sends again once it is decided, never the draft by itself.
+        waiting.current = null
+        return
+      }
       const { send: now, queue } = hostRef.current
       const payload = read()
       const empty = payload.text === '' && payload.attachments.length === 0
