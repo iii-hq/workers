@@ -231,6 +231,9 @@ describe('a notebook in the console', () => {
     expect(container.textContent).toContain('break')
     expect(container.textContent).toContain('could not be formatted')
     expect(container.querySelector('h1 em')?.textContent).toBe('here')
+    // The file is written again: the cell gets a new try.
+    await render({ cell_type: 'code', source: 'print(1)' })
+    expect(container.textContent).not.toContain('could not be formatted')
   })
 
   it('draws no picture from another place and says so in the cell', async () => {

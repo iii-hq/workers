@@ -1,3 +1,4 @@
+import type { Host } from '@iii-dev/console-ui'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
@@ -11,7 +12,7 @@ vi.mock('@iii-dev/console-ui', () => ({
 import { isRichPreviewPath, opensAsPreview, richPreviewNode } from '../rich-preview'
 
 function render(contents: string, path = 'docs/flow.mmd', firstLines?: number): string {
-  return renderToStaticMarkup(<>{richPreviewNode({ path, contents, state: {}, firstLines, onShowSource: () => {} })}</>)
+  return renderToStaticMarkup(<>{richPreviewNode({ host: {} as Host, path, contents, state: {}, firstLines, onShowSource: () => {} })}</>)
 }
 
 /** The Markdown the console gets for a file. */

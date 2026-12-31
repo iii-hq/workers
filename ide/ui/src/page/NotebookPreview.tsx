@@ -2,11 +2,12 @@
    put out. Nothing runs, and nothing is loaded. */
 
 import * as ConsoleUi from '@iii-dev/console-ui'
-import { AnsiText, Button, CodeHighlight, ErrorBoundary, useTheme } from '@iii-dev/console-ui'
+import { AnsiText, Button, CodeHighlight, useTheme } from '@iii-dev/console-ui'
 import { NotebookPen } from '@iii-workers/icons'
 import { type UIEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ImagePreview } from './image-preview'
 import { type NotebookCell, type NotebookOutput, readNotebook, TEXT_CHARS } from './notebook'
+import { PreviewBoundary } from './PreviewBoundary'
 import { LOSSY_NOTE, PreviewNotice } from './PreviewNotice'
 import { type PreviewFile, previewModel, previewPlace } from './preview-state'
 import { type FrameColors, type SavedFrame, withColours } from './saved-html'
@@ -120,14 +121,14 @@ function Cell({ cell, number, language, colors }: { cell: NotebookCell; number: 
           In [{cell.run ?? ' '}]
         </span>
       ) : null}
-      <ErrorBoundary fallback={() => <PlainText text={cell.source} note="This cell could not be formatted." />}>
+      <PreviewBoundary contents={cell} fallback={<PlainText text={cell.source} note="This cell could not be formatted." />}>
         <CellSource cell={cell} language={language} />
-      </ErrorBoundary>
+      </PreviewBoundary>
       {cell.outputs.map((output, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: saved outputs do not move
-        <ErrorBoundary key={index} fallback={() => <Note>This output could not be shown. It is in the source.</Note>}>
+        <PreviewBoundary key={index} contents={output} fallback={<Note>This output could not be shown. It is in the source.</Note>}>
           <Output output={output} name={`Cell ${number}, output ${index + 1}`} colors={colors} />
-        </ErrorBoundary>
+        </PreviewBoundary>
       ))}
       {cell.moreOutputs > 0 ? (
         <Note>

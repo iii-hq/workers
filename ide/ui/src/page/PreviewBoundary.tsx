@@ -1,18 +1,19 @@
 import { Component, type ReactNode } from 'react'
 
 interface Props {
-  contents: string
+  /** What it shows: something else gets a new try. */
+  contents: unknown
   fallback: ReactNode
   children: ReactNode
 }
 
 interface State {
   failed: boolean
-  /** The text it is about. */
-  contents: string
+  /** What it is about. */
+  contents: unknown
 }
 
-/** Shows `fallback` for a preview that fails, until the file's text changes. A
+/** Shows `fallback` for a preview that fails, until its contents change. A
     preview that works is never mounted again for it: it keeps the focus. */
 export class PreviewBoundary extends Component<Props, State> {
   state: State = { failed: false, contents: this.props.contents }

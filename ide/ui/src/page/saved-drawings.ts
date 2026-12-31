@@ -195,14 +195,22 @@ export function copiesOf(page: Document, alone: boolean): number | null {
   if (sheets) return null
 
   // No part that is used uses another, nor does anything around it.
-  for (const user of users) {
-    for (let part: Element | null = user; part; part = part.parentElement) if (named.has(part.id)) return null
+  // Each element is looked at once, however deep the drawing is.
+  const around = (start: Element | null, seen: Set<Element>, hit: (element: Element) => boolean) => {
+    for (let at = start; at && !seen.has(at); at = at.parentElement) {
+      if (hit(at)) return true
+      seen.add(at)
+    }
+    return false
   }
+  const aboveUsers = new Set<Element>()
+  for (const user of users) if (around(user, aboveUsers, ({ id }) => named.has(id))) return null
+  const aboveParts = new Set<Element>()
   let copies = 0
   for (const part of elements) {
     const times = named.get(part.id)
     if (times === undefined) continue
-    for (let around = part.parentElement; around; around = around.parentElement) if (users.has(around)) return null
+    if (around(part.parentElement, aboveParts, (element) => users.has(element))) return null
     copies += times * weightOf(part)
     if (copies > COPIES) return null
   }
