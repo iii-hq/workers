@@ -885,6 +885,7 @@ const TOUCH_IN_FLIGHT = 24
 const TOUCH_KEPT = 8
 /** CSS px a finger moves before it moves something (see `touch`). */
 const TOUCH_SLOP = 8
+const isFar = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) > TOUCH_SLOP
 
 /**
  * Fingers over a frame of another site, which has a process of its own.
@@ -1119,6 +1120,9 @@ function takeHand(stream, begin) {
     landed: null,
     /** Where the page last had it. */
     last: undefined,
+    /** Where the only finger landed, for a film of the page (`tapped`); null once
+     * it is no tap. */
+    tap: undefined,
     /** A frame comes in under it: it leaves the page's touches (`letIn`). */
     leaves: null,
     /** When the first finger landed. */
@@ -1548,6 +1552,13 @@ function inputPump(stream) {
       if (hand.down && !hand.mouse && isOver(hand, frame, hand.last)) leaveTouches(hand)
     }
     const timestamp = hand.time(ts)
+    const [finger] = points
+    if (begins && hand.tap === undefined) hand.tap = debuggee.fling ? null : finger
+    if (hand.tap && finger && (points.length > 1 || isFar(finger, hand.tap))) hand.tap = null
+    if (hand.tap && kind === 'e' && !finger) {
+      const { scale } = debuggee
+      tapped({ x: hand.tap.x * scale, y: hand.tap.y * scale })
+    }
     if (debuggee.fling && begins) {
       // A finger that stops a flick clicks nothing.
       debuggee.fling.stop()
@@ -1725,6 +1736,14 @@ function inputPump(stream) {
   }
   /** `touch`, `key`, `wheel`, or `up` for the end of one. */
   const pressed = (what) => emit({ event: 'pressed', stream_id: stream.id, what })
+  /** What was pressed there was let go without a move: a film of the page shows
+   * where. As parts of the picture, which may have another size by then. */
+  const tapped = ({ x, y }) => {
+    const { width, height } = stream.viewport
+    emit({ event: 'tapped', stream_id: stream.id, x: x / width, y: y / height })
+  }
+  /** Where the mouse was pressed, until it is dragged. */
+  let clicks = null
   let turned = -Infinity
 
   const take = (message) => {
@@ -1747,6 +1766,7 @@ function inputPump(stream) {
         touch(message)
         return
       case 'm':
+        if (clicks && isFar(message, clicks)) clicks = null
         move({
           type: 'mouseMoved',
           ...onPage(message),
@@ -1763,8 +1783,14 @@ function inputPump(stream) {
         // A press makes any waiting move stale: the press carries its point.
         move.drop()
         pressed(message.t === 'd' ? 'touch' : 'up')
-        if (message.t === 'd') held.buttons.add(message.button | 0)
-        else held.buttons.delete(message.button | 0)
+        if (message.t === 'd') {
+          clicks = held.buttons.size ? null : message
+          held.buttons.add(message.button | 0)
+        } else {
+          if (clicks && !isFar(message, clicks)) tapped(clicks)
+          clicks = null
+          held.buttons.delete(message.button | 0)
+        }
         sendButton({
           type: message.t === 'd' ? 'mousePressed' : 'mouseReleased',
           ...onPage(message),

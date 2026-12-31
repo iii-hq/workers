@@ -140,7 +140,7 @@ impl Shop {
     }
 
     /// What a function that observers hear of is called with from now on.
-    async fn hears(&self, function: &'static str) -> UnboundedReceiver<Value> {
+    pub async fn hears(&self, function: &'static str) -> UnboundedReceiver<Value> {
         let (heard, events) = tokio::sync::mpsc::unbounded_channel();
         let hears = format!("iii::browser-test::{}", function.replace("::", "-"));
         self.client.register_function(
@@ -176,7 +176,7 @@ impl Agent<'_> {
         called.map_err(|error| error.to_string())
     }
 
-    async fn on(&self, id: &str, function: &str, args: Value) -> Value {
+    pub async fn on(&self, id: &str, function: &str, args: Value) -> Value {
         let called = self.try_on(id, function, args).await;
         called.unwrap_or_else(|error| panic!("{function}: {error}"))
     }

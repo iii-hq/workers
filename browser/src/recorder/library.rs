@@ -107,6 +107,10 @@ pub struct RecordingInfo {
     /// worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<StartedBy>,
+    /// Where somebody presses the page is drawn into the film for a moment. False
+    /// for one of an older worker, and once that failed in the middle of it.
+    #[serde(default)]
+    pub taps_drawn: bool,
     pub started_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<i64>,
@@ -761,6 +765,11 @@ impl Library {
         Ok(bytes)
     }
 
+    /// From now on nothing is drawn into the film of a recording.
+    pub fn draws_no_taps(&self, id: &str) {
+        let _ = self.update(id, |entry| entry.info.taps_drawn = false);
+    }
+
     /// The conversation that began a recording has a name now.
     pub fn began_by(&self, info: &RecordingInfo) {
         let known = self.unshown(&info.recording_id);
@@ -1104,6 +1113,7 @@ mod tests {
             incognito: false,
             requested_by: None,
             started_by: None,
+            taps_drawn: false,
             started_ms: ended_ms - 1_000,
             ended_ms: Some(ended_ms),
             duration_ms: 1_000,

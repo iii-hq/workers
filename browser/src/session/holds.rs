@@ -273,6 +273,12 @@ impl Sessions {
         Some(holder)
     }
 
+    /// See `Holds::is_a_persons`. Nobody knows it of a tab that is gone.
+    pub fn is_a_persons(&self, tab: &str) -> bool {
+        self.of_tab(tab, |holds, now| holds.is_a_persons(tab, now))
+            .unwrap_or(true)
+    }
+
     pub fn names(&self) -> &Arc<Names> {
         &self.holding.names
     }

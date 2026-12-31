@@ -14,9 +14,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use browser::config::WorkerConfig;
 use browser::events::{Emitter, EventKind, EventSink};
+use browser::field::By;
 use browser::recorder::encoder::{Ffmpeg, Format, Size};
 use browser::recorder::keep::{Kept, Storage, keep};
 use browser::recorder::library::{Library, MAX_READ_BYTES, RecordingInfo, RecordingState};
+use browser::recorder::marks::Spot;
 use browser::recorder::starter::{StartedBy, Starter, StarterKind};
 use browser::recorder::{Plan, Recording, check_path};
 use browser::session::LatestFrame;
@@ -198,6 +200,7 @@ fn plan(format: Format, path: Option<PathBuf>) -> Plan {
             kind: StarterKind::Person,
             conversation: None,
         },
+        hides: None,
     }
 }
 
@@ -422,6 +425,103 @@ async fn a_resized_or_sharper_page_fits_into_the_first_size() {
             assert!(close(found, expected), "{format:?} x {x}: {found:?}");
         }
     }
+}
+
+/// The page is pressed there, a quarter of it across and down.
+fn press(recording: &Recording, page: (f64, f64)) {
+    let marks = recording.marks.upgrade().expect("it is filmed");
+    marks.press(By::Agent, Spot::new(0.25, 0.25, page).unwrap());
+}
+
+/// Light inside a dark ring, over the page's blue.
+const MARK: [u8; 3] = [143, 171, 227];
+const RING: [u8; 3] = [28, 40, 66];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_is_in_the_film_where_and_when_it_was() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    for format in [Format::Mp4, Format::Webm] {
+        let dir = Dir::new();
+        let library = library(&dir);
+        let page = Page::new((640, 480));
+        let sharper = picture((640, 480), 2, 1);
+        let phone = picture((200, 400), 2, 1);
+        let recording = start(&library, &ffmpeg, plan(format, None), &page).await;
+        assert!(recording.info.taps_drawn);
+        let began = Instant::now();
+        let mut pressed = Vec::new();
+        for (css, jpeg) in [
+            ((640, 480), None),
+            ((640, 480), Some(&sharper)),
+            ((200, 400), Some(&phone)),
+        ] {
+            if let Some(jpeg) = jpeg {
+                page.send(css, jpeg, 2 + pressed.len() as u64);
+            }
+            sleep(Duration::from_millis(700)).await;
+            pressed.push(began.elapsed().as_secs_f64());
+            press(&recording, (f64::from(css.0), f64::from(css.1)));
+            sleep(Duration::from_millis(1_300)).await;
+        }
+        let info = recording.stop(true).await.expect("a whole video");
+        assert_true_to(&info);
+        assert!(info.taps_drawn);
+        // 200x400 in 480 of height is 240 wide, from 200 on.
+        let places: [(u32, u32, u32); 3] = [(160, 120, 20), (160, 120, 20), (260, 120, 24)];
+        for (at, (x, y, radius)) in pressed.into_iter().zip(places) {
+            let seen = |at, x, y| colour(&info.path, at, x - 1, y - 1);
+            for (at, colours) in [
+                (at - 0.2, [PAGE, PAGE]),
+                (at + 0.35, [MARK, RING]),
+                (at + 1.0, [PAGE, PAGE]),
+            ] {
+                let ring = y + radius * 9 / 10 + 1;
+                for (y, expected) in [(y, colours[0]), (ring, colours[1])] {
+                    let found = seen(at, x, y);
+                    let near = found.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 24);
+                    assert!(
+                        near,
+                        "{format:?} {at} s, {x} {y}: {found:?}, not {expected:?}"
+                    );
+                }
+                assert!(
+                    close(seen(at, x + radius + 8, y), PAGE),
+                    "{format:?} {at} s"
+                );
+            }
+        }
+        let shown = library.get(&info.recording_id).unwrap();
+        assert!(shown.taps_drawn);
+    }
+}
+
+/// The film goes on without marks, and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_film_whose_marks_cannot_be_drawn_does_not_promise_them() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    let id = recording.info.recording_id.clone();
+    let began = Instant::now();
+    sleep(Duration::from_millis(500)).await;
+    // ffmpeg leaves out what is no picture.
+    page.send((640, 480), b"no picture", 2);
+    press(&recording, (640.0, 480.0));
+    wait_until(|| !library.get(&id).unwrap().taps_drawn).await;
+    page.send((640, 480), &picture((640, 480), 1, 1), 3);
+    sleep(Duration::from_millis(300)).await;
+    press(&recording, (640.0, 480.0));
+    sleep(Duration::from_millis(1_000)).await;
+    let took = began.elapsed();
+    let info = recording.stop(true).await.expect("a whole video");
+    assert!(!info.taps_drawn);
+    assert_lasts(&assert_true_to(&info), took);
+    let found = colour(&info.path, took.as_secs_f64() - 0.7, 159, 119);
+    assert!(close(found, PAGE), "{found:?}");
+    let on_disk = std::fs::read_to_string(library.dir().join(format!("{id}.json"))).unwrap();
+    assert!(on_disk.contains("\"taps_drawn\": false"), "{on_disk}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

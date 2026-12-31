@@ -1,6 +1,6 @@
 {
   "function_id": "browser::recording::start",
-  "description": "Record a tab's page to a video (mp4, or webm), in real time, whether or not anybody watches it. Without `path` the worker keeps the video until somebody decides about it (browser::recording::list, read, keep, delete). Pictures only, no sound; a tab resized meanwhile is fitted into the first size. Needs ffmpeg: browser::doctor says beforehand (`recording_available`).",
+  "description": "Record a tab's page to a video (mp4, or webm), in real time, whether or not anybody watches it. Without `path` the worker keeps the video until somebody decides about it (browser::recording::list, read, keep, delete). Pictures only, no sound; a tab resized meanwhile is fitted into the first size. Where a click or a tap lands is drawn into the video, never into the page; what a person presses while they have the page, or were asked for something there, is not drawn when an agent records. Needs ffmpeg: browser::doctor says beforehand (`recording_available`).",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "RecordingStartInput",
@@ -48,6 +48,7 @@
       "ok",
       "path",
       "recording_id",
+      "taps_drawn",
       "width"
     ],
     "properties": {
@@ -80,6 +81,10 @@
             "type": "null"
           }
         ]
+      },
+      "taps_drawn": {
+        "description": "Where somebody presses the page is drawn into the film for a moment.",
+        "type": "boolean"
       },
       "width": {
         "description": "The video's size in pixels, fixed by the first picture.",

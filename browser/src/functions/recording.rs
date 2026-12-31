@@ -24,8 +24,10 @@ pub const RECORDING_START_ID: &str = "browser::recording::start";
 pub const RECORDING_START_DESC: &str = "Record a tab's page to a video (mp4, or webm), in real time, whether or not anybody \
      watches it. Without `path` the worker keeps the video until somebody decides about it \
      (browser::recording::list, read, keep, delete). Pictures only, no sound; a tab resized \
-     meanwhile is fitted into the first size. Needs ffmpeg: browser::doctor says beforehand \
-     (`recording_available`).";
+     meanwhile is fitted into the first size. Where a click or a tap lands is drawn into the \
+     video, never into the page; what a person presses while they have the page, or were asked \
+     for something there, is not drawn when an agent records. Needs ffmpeg: browser::doctor \
+     says beforehand (`recording_available`).";
 pub const RECORDING_STOP_ID: &str = "browser::recording::stop";
 pub const RECORDING_STOP_DESC: &str = "Stop a tab's recording, wait for its video, and return it: id, absolute path, length and \
      pictures in the file. An error when there is no whole video, with ffmpeg's own words and \
@@ -81,6 +83,8 @@ pub struct RecordingStartOutput {
     pub height: u32,
     /// Who began it, as the worker knows them.
     pub started_by: Option<StartedBy>,
+    /// Where somebody presses the page is drawn into the film for a moment.
+    pub taps_drawn: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -230,6 +234,7 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     width: info.width,
                     height: info.height,
                     started_by: info.started_by,
+                    taps_drawn: info.taps_drawn,
                 })
             }
         })

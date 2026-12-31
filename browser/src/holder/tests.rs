@@ -356,6 +356,25 @@ fn a_page_given_back_while_somebody_waits_is_still_asked_for() {
 }
 
 #[test]
+fn what_is_pressed_is_a_persons_own_until_a_moment_after_the_page_goes_back() {
+    let (mut holds, mut clock) = (Holds::default(), Clock::new());
+    assert!(!holds.is_a_persons("b1", clock.0));
+    assert_eq!(acts(&mut holds, "b1", &who("a"), clock.0), Ok(true));
+    assert!(!holds.is_a_persons("b1", clock.0), "the agent's");
+    holds.take("b1", "phone", &None, at("Cart"), clock.goes(1));
+    assert!(holds.is_a_persons("b1", clock.goes(5)));
+    assert!(!holds.is_a_persons("b2", clock.0));
+    holds.give_back("b1", clock.0);
+    // The agent goes on at once, and the last press is still on its way.
+    assert_eq!(acts(&mut holds, "b1", &who("a"), clock.0), Ok(true));
+    assert!(holds.is_a_persons("b1", clock.goes(1)));
+    assert!(!holds.is_a_persons("b1", clock.goes(1)));
+    // Asked for something there, whether they took the page or not.
+    holds.ask("b1", &who("a"), "Type your PIN", "Done", at("Pay"), clock.0);
+    assert!(holds.is_a_persons("b1", clock.goes(60)));
+}
+
+#[test]
 fn an_agent_that_asks_for_something_else_takes_back_what_it_no_longer_waits_for() {
     let (mut holds, clock) = (Holds::default(), Clock::new());
     let now = clock.0;

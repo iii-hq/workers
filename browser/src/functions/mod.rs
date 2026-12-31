@@ -1895,7 +1895,7 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 async fn perform(session: &Session, req: &act::ActInput, by: By) -> Result<String, Error> {
     session.fields.acted(by);
     let group = object_group();
-    let done = perform_in(session, req, &group).await;
+    let done = perform_in(session, req, by, &group).await;
     if req.r#ref.is_some() {
         release_group(session, &group).await;
     }
@@ -1937,7 +1937,12 @@ async fn press_key(session: &Session, name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Result<String, Error> {
+async fn perform_in(
+    session: &Session,
+    req: &act::ActInput,
+    by: By,
+    group: &str,
+) -> Result<String, Error> {
     let at_a_place = matches!(req.action.as_str(), "click" | "hover" | "scroll" | "drag");
     let acting = match at_a_place {
         true => Some(session.act_at_a_place().await),
@@ -1948,6 +1953,7 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
             let (x, y) = action_point(session, req, group).await?;
             let button = req.button.as_deref().unwrap_or("left");
             let clicks = req.clicks();
+            session.is_pressed(by, x, y);
             // A phone has no mouse: its left click is a tap. Lightpanda and
             // Obscura answer touch events without dispatching them, so their
             // phone mode (a viewport resize only) keeps the mouse.

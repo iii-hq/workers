@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -55,6 +55,7 @@ use crate::preview::{Casts, Previews};
 use crate::pull::Pulls;
 use crate::recorder::Recording;
 use crate::recorder::library::Library;
+use crate::recorder::marks::Marks;
 use crate::sharp::{Next, Rest};
 use crate::wrong::Wrongs;
 
@@ -645,6 +646,8 @@ pub struct Tab {
     /// every renderer process (a cross-site navigation, a wake), so they
     /// cannot name refs themselves.
     dom_counter: AtomicU64,
+    /// What the film that is made of it is told of.
+    pub(crate) film: Mutex<Weak<Marks>>,
     address: Mutex<Address>,
     title: Mutex<String>,
     /// The page's icon for the tab strip, as a `data:` URL; empty when it has
@@ -747,6 +750,7 @@ impl Tab {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
+            film: Mutex::default(),
             address: Mutex::new(Address::of("about:blank".to_string())),
             title: Mutex::new(String::new()),
             favicon: Mutex::new(String::new()),
@@ -2749,6 +2753,7 @@ impl Sessions {
                 pick_counter: AtomicU64::new(0),
                 next_element_id: AtomicU64::new(1),
                 dom_counter: AtomicU64::new(0),
+                film: Mutex::default(),
                 address: Mutex::new(Address::of(record.url)),
                 title: Mutex::new(record.title),
                 // Older versions kept an icon's address when they could not
@@ -3689,6 +3694,7 @@ impl Sessions {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
+            film: Mutex::default(),
             address: Mutex::new(Address::of(
                 url.clone().unwrap_or_else(|| "about:blank".to_string()),
             )),
@@ -4576,6 +4582,7 @@ impl Sessions {
     fn on_live_input(&self, event: crate::live::HostEvent) -> Option<crate::live::HostEvent> {
         use crate::live::HostEvent;
         let (deed, stream_id) = match &event {
+            HostEvent::Tapped { stream_id, .. } => (Deed::Other, stream_id),
             HostEvent::Pressed { stream_id, what } => (what.deed(), stream_id),
             HostEvent::Edit { stream_id, .. } => (Deed::Typed, stream_id),
             _ => return Some(event),
@@ -4585,6 +4592,10 @@ impl Sessions {
             Some((session, viewer))
         };
         let (session, viewer) = self.live_sessions().into_iter().find_map(of)?;
+        if let HostEvent::Tapped { x, y, .. } = event {
+            session.is_pressed_on_picture(By::Person, x, y);
+            return None;
+        }
         self.person_did(&session.id, deed);
         // Nothing in the page is for a wheel.
         if deed != Deed::Scrolled {
@@ -4624,6 +4635,7 @@ impl Sessions {
     async fn on_live_event(&self, event: crate::live::HostEvent) {
         match event {
             crate::live::HostEvent::Pressed { .. }
+            | crate::live::HostEvent::Tapped { .. }
             | crate::live::HostEvent::Edit { .. }
             | crate::live::HostEvent::Holds { .. } => {}
             crate::live::HostEvent::Closed { stream_id, reason } => {
@@ -7521,6 +7533,7 @@ mod tests {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
+            film: Mutex::default(),
             address: Mutex::new(Address::of(url.to_string())),
             title: Mutex::new(title.to_string()),
             favicon: Mutex::new(String::new()),

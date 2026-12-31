@@ -4,6 +4,7 @@
 //!   lasts as long as the recording did;
 //! - [`encoder`] is ffmpeg: the film while it is made, the video at the end;
 //! - [`library`] keeps the videos until somebody decides about them;
+//! - [`marks`] draws where somebody pressed into the film;
 //! - [`keep`] puts one in Storage;
 //! - [`starter`] says who began one.
 //!
@@ -16,12 +17,13 @@ pub mod clock;
 pub mod encoder;
 pub mod keep;
 pub mod library;
+pub mod marks;
 pub mod starter;
 
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -34,6 +36,7 @@ use crate::events::RecordingChange;
 use crate::session::{LatestFrame, Session, Sessions, jpeg_size, now_ms};
 use encoder::{Ffmpeg, Format, Size, finish_budget};
 use library::{Library, Outcome, RecordingInfo, RecordingState, Running};
+use marks::{Hides, Marked, Marks};
 use starter::{StartedBy, Starter};
 
 /// The longest `requested_by` and title a record keeps.
@@ -80,6 +83,8 @@ pub struct Plan {
     pub by: Starter,
     /// The same for whoever reads the recording.
     pub started_by: StartedBy,
+    /// When what a person presses is not to be seen in the film.
+    pub hides: Option<Hides>,
 }
 
 /// A recording under way. Dropping it stops it.
@@ -88,6 +93,8 @@ pub struct Recording {
     by: Starter,
     /// The process to look at when a recording goes wrong.
     pub ffmpeg_pid: Option<u32>,
+    /// What the film is told of. Gone with the film.
+    pub marks: Weak<Marks>,
     library: Arc<Library>,
     stop: watch::Sender<Option<Instant>>,
     outcome: Outcome,
@@ -138,6 +145,7 @@ impl Recording {
             incognito: plan.incognito,
             requested_by: plan.requested_by.as_deref().and_then(label),
             started_by: Some(plan.started_by),
+            taps_drawn: true,
             started_ms: now_ms(),
             ended_ms: None,
             duration_ms: 0,
@@ -157,7 +165,7 @@ impl Recording {
         };
         library.begin(info.clone(), running)?;
         let film = library.film_path(&id);
-        let (encoding, mut feed) = ffmpeg
+        let (encoding, feed) = ffmpeg
             .encode(plan.format, size, &film, encoded.clone())
             .inspect_err(|_| library.forget(&id))?;
         if !plan.incognito {
@@ -169,6 +177,12 @@ impl Recording {
             });
         }
 
+        let marks = Marks::new(plan.hides);
+        let is_told = Arc::downgrade(&marks);
+        let mut feed = Marked::new(feed, marks, {
+            let (library, id) = (library.clone(), id.clone());
+            move || library.draws_no_taps(&id)
+        });
         let ffmpeg_pid = encoding.pid();
         let (stop, stopped) = watch::channel(None);
         let (done, outcome) = watch::channel(None);
@@ -229,6 +243,7 @@ impl Recording {
             info,
             by: plan.by,
             ffmpeg_pid,
+            marks: is_told,
             library: keeper,
             stop,
             outcome,
@@ -420,6 +435,7 @@ impl Sessions {
             requested_by,
             by: by.clone(),
             started_by: self.shown_starter(by),
+            hides: self.hides(session, by),
         };
         let recording =
             Recording::start(self.recordings.clone(), ffmpeg, plan, frames, released).await;
@@ -430,11 +446,26 @@ impl Sessions {
                 return Err(error);
             }
         };
+        session.tab.is_filmed(recording.marks.clone());
         let info = recording.info.clone();
         *slot = Some(recording);
         drop(slot);
         self.learn_starter(&info);
         Ok(info)
+    }
+
+    /// An agent's film does not tell what a person presses while they have the page
+    /// or were asked for something there: on a keypad that the page draws, that may
+    /// be a PIN, which the page itself never shows.
+    fn hides(self: &Arc<Self>, session: &Session, by: &Starter) -> Option<Hides> {
+        if *by == Starter::Person {
+            return None;
+        }
+        let (sessions, tab) = (Arc::downgrade(self), session.id.clone());
+        Some(Box::new(move || {
+            let sessions = sessions.upgrade();
+            sessions.is_none_or(|sessions| sessions.is_a_persons(&tab))
+        }))
     }
 
     /// Stop a tab's recording and wait for its video. One that ended because

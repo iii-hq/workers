@@ -234,6 +234,11 @@
           "state": {
             "$ref": "#/definitions/RecordingState"
           },
+          "taps_drawn": {
+            "description": "Where somebody presses the page is drawn into the film for a moment. False for one of an older worker, and once that failed in the middle of it.",
+            "default": false,
+            "type": "boolean"
+          },
           "title": {
             "description": "The page's title and address at the start. Absent for an incognito tab.",
             "type": [
