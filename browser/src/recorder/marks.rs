@@ -158,9 +158,12 @@ impl Marks {
     }
 
     /// The page has another size: nobody knows where on it a place is that was
-    /// pressed before.
+    /// pressed before. The last picture of a film that stops is of before.
     pub(crate) fn is_resized(&self) {
-        self.state().taps.clear();
+        let mut state = self.state();
+        if !state.stops {
+            state.taps.clear();
+        }
     }
 
     /// What is pressed from now on is not of the film.
@@ -466,6 +469,7 @@ mod tests {
         for by in [By::Person, By::Agent] {
             marks.press(by, spot(0.2, 0.2));
         }
+        marks.is_resized();
         assert_eq!(marks.showing(Instant::now()), [spot(0.5, 0.5)]);
         assert_eq!(marks.moments.all(), []);
     }

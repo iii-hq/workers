@@ -609,11 +609,14 @@ busy machine loses repeated pictures, never seconds. There is no sound.
   goes to ffmpeg, so the page, the live view, the thumbnails and the still have
   nothing of it, and a film without a tap costs nothing more. A drag, a scroll,
   a pinch and a key leave no mark, nor does a click in a browser window of the
-  person's own, which the worker does not see. When the page gets another size
-  the marks end, and a press that was begun before that, or before there is a
-  picture of the page at its new size, leaves none: nobody knows where on the
-  picture it was. `taps_drawn: true` says so from the start; it turns false when
-  a picture could not be drawn on, and the film goes on without marks.
+  person's own, which the worker does not see. When the worker gives the page
+  another size the marks end, and a press that was begun before that, or before
+  there is a picture of the page at its new size, leaves none: nobody knows
+  where on the picture it was. A window that the person resizes themselves (in a
+  browser that the worker attached to) tells it nothing, so there a mark can be
+  beside its place, for its 0.6 s. `taps_drawn: true` says so from the start; it
+  turns false when a picture could not be drawn on, and the film goes on without
+  marks.
 - **`moments`** in `browser::recording::get` are what was done on the page and
   when, for the marks under a player: `[{ at_ms, kind, text }]`, in the order
   of the film. An agent's steps are there by the words of `browser::steps`, but

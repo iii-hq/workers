@@ -550,7 +550,9 @@ async fn what_was_done_on_the_page_is_kept_with_its_film() {
     let spot = Spot::new(0.5, 0.5, (640.0, 480.0)).unwrap();
     film.press(By::Person, spot);
     assert_eq!(first.moments(&id).len(), 2, "at once");
-    wait_until(|| on_disk().contains("Pressed “Place order”")).await;
+    let is_saved = || on_disk().contains("Pressed “Place order”");
+    wait_until(is_saved).await;
+    assert!(is_saved(), "while it is filmed");
     let info = recording.stop(true).await.expect("a whole video");
     film.press(By::Person, spot);
     assert_eq!(film.moments.all().len(), 2, "it was stopped");

@@ -515,6 +515,10 @@ impl Library {
         let saved = self.save(entry);
         if let Err(error) = &saved {
             tracing::warn!(recording_id = %id, %error, "recording's record not saved");
+            // The keeper leaves it alone while it is made: `saves` tries again.
+            if let Some(running) = &entry.running {
+                running.moments.are_not_saved();
+            }
         }
         entry.saved = saved.is_ok();
         Ok((entry.info.clone(), entry.saved))
@@ -765,10 +769,7 @@ impl Library {
             if moments.is_news() {
                 let (library, id) = (self.clone(), id.to_string());
                 // The disk may be slow, and the film is not to wait for it.
-                let saved = tokio::task::spawn_blocking(move || library.update(&id, |_| ())).await;
-                if !matches!(saved, Ok(Ok((_, true)))) {
-                    moments.are_not_saved();
-                }
+                let _ = tokio::task::spawn_blocking(move || library.update(&id, |_| ())).await;
             }
         }
     }
@@ -1234,6 +1235,7 @@ pub(super) mod tests {
         };
         let mut info = recording("rec-1", NOW, 0);
         info.state = RecordingState::Recording;
+        info.taps_drawn = true;
         library.begin(info, running).unwrap();
         // A folder is where the record is written first.
         let refused = library.dir().join(partial_name("rec-1.json"));
@@ -1243,15 +1245,22 @@ pub(super) mod tests {
             let library = library.clone();
             tokio::spawn(async move { library.saves("rec-1", &moments).await })
         };
-        let is_on_disk = || {
+        let is_on_disk = |what: &str| {
             let record = std::fs::read_to_string(library.record_path("rec-1")).unwrap();
-            record.contains("Pressed")
+            record.contains(what)
         };
         tokio::time::sleep(MOMENTS_EVERY * 3 / 2).await;
-        assert!(!is_on_disk());
+        assert!(!is_on_disk("Pressed"));
         std::fs::remove_dir(&refused).unwrap();
         tokio::time::sleep(MOMENTS_EVERY).await;
-        assert!(is_on_disk());
+        assert!(is_on_disk("Pressed"));
+        // Nor is anything else of the record lost, with no moment after it.
+        std::fs::create_dir(&refused).unwrap();
+        library.draws_no_taps("rec-1");
+        std::fs::remove_dir(&refused).unwrap();
+        assert!(is_on_disk("\"taps_drawn\": true"));
+        tokio::time::sleep(MOMENTS_EVERY).await;
+        assert!(is_on_disk("\"taps_drawn\": false"));
         saving.abort();
         let _ = std::fs::remove_dir_all(data_dir);
     }
