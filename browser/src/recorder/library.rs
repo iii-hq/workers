@@ -614,6 +614,7 @@ impl Library {
         }
         let filmed = found.ok().flatten().unwrap_or_else(|| Filmed {
             frames: info.frames,
+            // Nobody knows.
             duration_ms: 0,
             size_bytes: std::fs::metadata(&film).map(|m| m.len()).unwrap_or(0),
             modified_ms: None,
@@ -638,9 +639,12 @@ impl Library {
         info.duration_ms = filmed.duration_ms as i64;
         info.frames = filmed.frames;
         info.size_bytes = filmed.size_bytes;
-        // ffmpeg may have ended before the page did.
-        let is_filmed = |moment: &Moment| moment.at_ms <= filmed.duration_ms;
-        entry.moments.retain(is_filmed);
+        // ffmpeg may have ended before the page did. Where that is not known, they
+        // wait for the video.
+        if filmed.duration_ms > 0 {
+            let is_filmed = |moment: &Moment| moment.at_ms <= filmed.duration_ms;
+            entry.moments.retain(is_filmed);
+        }
     }
 
     /// A record as it is, shown or not, and the path it was asked for.
@@ -761,7 +765,10 @@ impl Library {
             if moments.is_news() {
                 let (library, id) = (self.clone(), id.to_string());
                 // The disk may be slow, and the film is not to wait for it.
-                let _ = tokio::task::spawn_blocking(move || library.update(&id, |_| ())).await;
+                let saved = tokio::task::spawn_blocking(move || library.update(&id, |_| ())).await;
+                if !matches!(saved, Ok(Ok((_, true)))) {
+                    moments.are_not_saved();
+                }
             }
         }
     }
@@ -1207,6 +1214,46 @@ pub(super) mod tests {
             age_ms: Some(days * DAY_MS),
             bytes: Some(bytes),
         }
+    }
+
+    // Prevents: what was done on the page lost with a crash, as the disk was full once.
+    #[tokio::test(start_paused = true)]
+    async fn moments_that_the_disk_did_not_take_are_written_later() {
+        let name = format!("iii-browser-test-moments-{}", uuid::Uuid::new_v4());
+        let data_dir = std::env::temp_dir().join(name);
+        let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"));
+        let emitter = Arc::new(Emitter::for_iii(iii));
+        let library = Library::open(&data_dir, WorkerConfig::default().into_shared(), emitter);
+        library.create_dir().unwrap();
+        let moments = Arc::new(Moments::new(false));
+        let running = Running {
+            began: Instant::now(),
+            encoded: Arc::default(),
+            moments: moments.clone(),
+            place: None,
+        };
+        let mut info = recording("rec-1", NOW, 0);
+        info.state = RecordingState::Recording;
+        library.begin(info, running).unwrap();
+        // A folder is where the record is written first.
+        let refused = library.dir().join(partial_name("rec-1.json"));
+        std::fs::create_dir(&refused).unwrap();
+        moments.tap(Instant::now());
+        let saving = {
+            let library = library.clone();
+            tokio::spawn(async move { library.saves("rec-1", &moments).await })
+        };
+        let is_on_disk = || {
+            let record = std::fs::read_to_string(library.record_path("rec-1")).unwrap();
+            record.contains("Pressed")
+        };
+        tokio::time::sleep(MOMENTS_EVERY * 3 / 2).await;
+        assert!(!is_on_disk());
+        std::fs::remove_dir(&refused).unwrap();
+        tokio::time::sleep(MOMENTS_EVERY).await;
+        assert!(is_on_disk());
+        saving.abort();
+        let _ = std::fs::remove_dir_all(data_dir);
     }
 
     #[test]

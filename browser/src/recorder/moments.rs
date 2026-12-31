@@ -179,6 +179,11 @@ impl Moments {
     pub fn is_news(&self) -> bool {
         std::mem::take(&mut self.state().is_new)
     }
+
+    /// The disk did not take what was news: it is told again.
+    pub(super) fn are_not_saved(&self) {
+        self.state().is_new = true;
+    }
 }
 
 impl State {

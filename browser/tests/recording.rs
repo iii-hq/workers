@@ -798,6 +798,39 @@ async fn a_video_is_open_to_whom_the_file_it_replaces_was() {
     }
 }
 
+/// ffmpeg is gone as the recording ends: how long the film is, nobody knows.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn moments_of_a_film_that_could_not_be_read_wait_for_its_video() {
+    if ffmpeg().await.is_none() {
+        return;
+    }
+    let dir = Dir::new();
+    let ffmpeg = false_ffmpeg(&dir, "exec ffmpeg \"$@\"").await;
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    let id = recording.info.recording_id.clone();
+    sleep(Duration::from_millis(500)).await;
+    tell(
+        &recording,
+        Doing::Click(Element::of("button", "Place order")),
+    );
+    sleep(Duration::from_millis(500)).await;
+    let moments = library.moments(&id);
+    std::fs::remove_file(dir.0.join("ffmpeg")).unwrap();
+    recording.stop(true).await.unwrap_err();
+    let info = library.get(&id).unwrap();
+    assert_eq!(info.state, RecordingState::Unfinished);
+    assert_eq!((info.duration_ms, moments.len()), (0, 1));
+    assert_eq!(library.moments(&id), moments);
+
+    library.spawn_keeper();
+    wait_until(|| library.get(&id).unwrap().state == RecordingState::Ready).await;
+    assert!(library.get(&id).unwrap().duration_ms > 900);
+    assert_eq!(library.moments(&id), moments);
+}
+
 #[cfg(unix)]
 async fn ffmpeg_on_a_full_disk(dir: &Dir) -> Ffmpeg {
     std::fs::write(dir.0.join("full"), "").unwrap();
