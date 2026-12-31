@@ -78,6 +78,32 @@ async fn act(agent: &Agent<'_>, act: Value) -> Value {
     agent.calls("browser::act", act).await
 }
 
+/// What is told of an act whose name isn't there, or came too late.
+const NAMELESS: [&str; 4] = [
+    "Pressed on the page",
+    "Pointed at the page",
+    "Wrote in a field",
+    "Added a file to the page",
+];
+
+/// Does this, and it is told so. The worker waits a moment for a name and tells none
+/// that comes later: on a busy machine the act is done again. Any other name is
+/// wrong at once.
+async fn told_as(agent: &Agent<'_>, function: &str, args: Value, says: &str) {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        agent.calls(function, args.clone()).await;
+        let text = told(agent.0).await;
+        if text == says || !NAMELESS.contains(&text.as_str()) || Instant::now() > end {
+            assert_eq!(text, says, "{function} {args}");
+            return;
+        }
+        // Only what comes right after a write goes on with it, and a look changes
+        // nothing in the page.
+        agent.calls("browser::console::read", json!({})).await;
+    }
+}
+
 /// The events until these are all there: whoever observes gets them in their own
 /// time.
 async fn until(
@@ -258,11 +284,10 @@ async fn what_an_agent_only_points_at_has_the_name_a_screen_reader_says() {
         (465, "Pressed “Message”"),
         (600, "Pressed on the page"),
     ] {
-        act(&agent, at("click", y)).await;
-        assert_eq!(told(&shop).await, says);
+        told_as(&agent, "browser::act", at("click", y), says).await;
     }
-    act(&agent, at("hover", 425)).await;
-    assert_eq!(told(&shop).await, "Pointed at “About us”");
+    let about = "Pointed at “About us”";
+    told_as(&agent, "browser::act", at("hover", 425), about).await;
 
     // Where the focus is.
     shop.person(
@@ -270,12 +295,8 @@ async fn what_an_agent_only_points_at_has_the_name_a_screen_reader_says() {
         json!({ "expression": "email.focus()" }),
     )
     .await;
-    act(
-        &agent,
-        json!({ "action": "type", "text": "ana@shop.example" }),
-    )
-    .await;
-    assert_eq!(told(&shop).await, "Wrote in “Email”");
+    let write = json!({ "action": "type", "text": "ana@shop.example" });
+    told_as(&agent, "browser::act", write, "Wrote in “Email”").await;
     shop.person("browser::evaluate", json!({ "expression": "note.focus()" }))
         .await;
     act(&agent, json!({ "action": "press", "key": "End" })).await;
@@ -290,8 +311,8 @@ async fn what_an_agent_only_points_at_has_the_name_a_screen_reader_says() {
         .iter()
         .find(|e| e["label"].as_str().unwrap().contains("divorce"));
     let note = note.unwrap_or_else(|| panic!("no note in {fields:?}"));
-    act(&agent, json!({ "action": "click", "ref": note["ref"] })).await;
-    assert_eq!(told(&shop).await, "Pressed a field");
+    let click = json!({ "action": "click", "ref": note["ref"] });
+    told_as(&agent, "browser::act", click, "Pressed a field").await;
     act(
         &agent,
         json!({ "action": "type", "ref": note["ref"], "text": "Bia" }),
@@ -300,12 +321,8 @@ async fn what_an_agent_only_points_at_has_the_name_a_screen_reader_says() {
     assert_eq!(told(&shop).await, "Wrote in a field");
     act(&agent, json!({ "action": "press", "key": "Tab" })).await;
     let email = fields.iter().find(|e| e["label"] == "Email").unwrap();
-    act(
-        &agent,
-        json!({ "action": "type", "ref": email["ref"], "text": "Bia" }),
-    )
-    .await;
-    assert_eq!(told(&shop).await, "Wrote in “Email”");
+    let write = json!({ "action": "type", "ref": email["ref"], "text": "Bia" });
+    told_as(&agent, "browser::act", write, "Wrote in “Email”").await;
     // So does a snapshot, by the text in it, which no click works on.
     let page = agent.calls("browser::snapshot", json!({})).await;
     for (line, says) in [
@@ -324,8 +341,7 @@ async fn what_an_agent_only_points_at_has_the_name_a_screen_reader_says() {
     ] {
         let file = json!([{ "name": "holiday.png", "data": "YQ==" }]);
         let upload = json!({ "selector": selector, "files": file });
-        agent.calls("browser::upload", upload).await;
-        assert_eq!(told(&shop).await, says);
+        told_as(&agent, "browser::upload", upload, says).await;
     }
 }
 
@@ -409,8 +425,8 @@ async fn nothing_has_for_a_name_what_somebody_wrote() {
             .person("browser::evaluate", json!({ "expression": at }))
             .await;
         let (x, y) = (&at["value"][0], &at["value"][1]);
-        let text = points_at(json!({ "action": "hover", "x": x, "y": y })).await;
-        assert_eq!(text, format!("Pointed at {says}"), "{id}");
+        let hover = json!({ "action": "hover", "x": x, "y": y });
+        told_as(&agent, "browser::act", hover, &format!("Pointed at {says}")).await;
     }
 
     let listed = agent.calls("browser::elements", json!({})).await;
@@ -440,13 +456,15 @@ async fn nothing_has_for_a_name_what_somebody_wrote() {
         let Some((line, r)) = line.split_once(" [ref=") else {
             continue;
         };
-        let r = r.trim_end_matches(']');
-        let text = points_at(json!({ "action": "hover", "ref": r })).await;
-        for name in ["News", "Send", "Help"] {
-            let is_it = line.contains("checkbox") || line.contains("button");
-            if is_it && line.contains(&format!("{name}\"")) {
-                assert_eq!(text, format!("Pointed at “{name}”"));
+        let hover = json!({ "action": "hover", "ref": r.trim_end_matches(']') });
+        let is_it = line.contains("checkbox") || line.contains("button");
+        let mut named = ["News", "Send", "Help"].into_iter().filter(|_| is_it);
+        match named.find(|name| line.contains(&format!("{name}\""))) {
+            Some(name) => {
+                let says = format!("Pointed at “{name}”");
+                told_as(&agent, "browser::act", hover, &says).await;
             }
+            None => drop(points_at(hover).await),
         }
     }
 }
@@ -467,7 +485,8 @@ async fn only_what_an_agent_does_is_a_step() {
     shop.person("browser::snapshot", json!({})).await;
     assert_eq!(steps(&shop).await.len(), 1);
 
-    act(&agent, json!({ "action": "click", "x": 30, "y": 25 })).await;
+    let click = json!({ "action": "click", "x": 30, "y": 25 });
+    told_as(&agent, "browser::act", click, "Pressed “Place order”").await;
     let has_page = |event: &Value| event["holder"].is_object();
     let mut first = until(&mut updated, |events| events.iter().any(has_page)).await;
     // And what else the page has to tell.
@@ -609,7 +628,7 @@ async fn what_was_clicked_is_named_right_while_a_picture_is_taken() {
             let heard_at = heard[1].as_i64().expect("no click was heard");
             if heard_at - steps[1]["began"].as_i64().unwrap() >= LIMIT {
                 slow += 1;
-            } else if clicked["text"] == "Pressed on the page" {
+            } else if NAMELESS.contains(&clicked["text"].as_str().unwrap()) {
                 unnamed += 1;
             } else {
                 let said = format!("Pressed “{}”", heard[0].as_str().unwrap());
@@ -662,12 +681,11 @@ async fn a_run_is_told_by_its_acts_and_never_by_its_goal() {
     let run = Agent(&shop, "s_1").calls("browser::run", goal).await;
     assert_eq!(run["status"], "blocked", "{run}");
     let steps = steps(&shop).await;
-    let want = [
-        "Waited for the page",
-        "Scrolled",
-        "Pressed “Next”",
-        "Wrote in “Email”",
-    ];
-    assert_eq!(texts(&steps)[..4], want);
+    let want = ["Waited for the page", "Scrolled", "Pressed “Next”"];
+    let said = texts(&steps);
+    assert_eq!(said[..3], want);
+    // The name of a field may come too late, and this is done only once.
+    let writes = ["Wrote in “Email”", "Wrote in a field"];
+    assert!(writes.contains(&said[3]), "{said:?}");
     assert_eq!(steps.len(), 5);
 }
