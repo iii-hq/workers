@@ -150,8 +150,8 @@ describe('me', () => {
 })
 
 describe('preferences', () => {
-  const opened = async (w = world()) => {
-    const all = await open(w, menus('Preferences').ui)
+  const opened = async (w = world(), calls: Record<string, (p: any) => unknown> = {}) => {
+    const all = await open(w, menus('Preferences').ui, calls)
     await all.host.press('me')
     await all.host.tick(20)
     return { w, ...all }
@@ -189,6 +189,36 @@ describe('preferences', () => {
     w.status.can.people = false
     const old = await opened(w)
     expect(old.host.prop('server-sees', 'visible')).toBe(false)
+  })
+
+  test('who writes the words of a voice message down is named, and can be stopped', async () => {
+    const w = world()
+    w.status.can.voice = true
+    let services = [{ service: 'elevenlabs', name: 'ElevenLabs' }]
+    const calls = {
+      'voice::agreed': () => ({ services }),
+      'voice::forget': ({ service }: { service: string }) => {
+        services = services.filter((s) => s.service !== service)
+        return { ok: true }
+      },
+    }
+    const { host, did } = await opened(w, calls)
+    expect(host.prop('agreed-elevenlabs', 'text')).toBe('ElevenLabs writes the words of your voice messages down')
+    w.failing['voice::forget'] = 'This could not be kept.'
+    await host.press('stop-elevenlabs')
+    await host.tick(20)
+    expect([host.toasts.at(-1)?.text, host.findAll('agreed-elevenlabs').length]).toEqual(['This could not be kept.', 1])
+    w.failing = {}
+    await host.press('stop-elevenlabs')
+    await host.tick(20)
+    expect([did('voice::forget').at(-1), host.findAll('agreed-elevenlabs').length]).toEqual([
+      { service: 'elevenlabs' },
+      0,
+    ])
+    // Nobody was said yes to, and without voice nobody is asked for.
+    expect((await opened(w, calls)).host.findAll('agreed-elevenlabs')).toEqual([])
+    const old = await opened(world(), calls)
+    expect(old.did('voice::agreed')).toEqual([])
   })
 
   test('one that could not be kept goes back', async () => {

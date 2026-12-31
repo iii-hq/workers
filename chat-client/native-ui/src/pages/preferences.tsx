@@ -1,5 +1,6 @@
 /** What the person wants to be told of. Every control keeps what it says at once; what could not be kept goes back. */
 import {
+  Button,
   Chip,
   Column,
   createSignal,
@@ -18,9 +19,10 @@ import {
   TextField,
 } from '@iii-dev/native-ui'
 import { DAYS, keywordsIn, overNight, quietOf, SERVER_SEES, withDay } from '../../../ui/src/people'
-import { type Level, type Prefs, type Quiet, say } from '../api'
+import { act, call, type Level, type Prefs, type Quiet, say } from '../api'
 import { known, prefs, readPrefs, setPrefs } from '../own'
 import { Loading, NotRead, Section } from '../parts'
+import { status } from '../state'
 import { asClock, pickClock } from '../when'
 
 const LEVELS: [Level, string][] = [
@@ -98,6 +100,7 @@ function Settings(props: { prefs: Prefs }) {
             Notices and their sound come in the browser. The iii app gives none yet.
           </Text>
         </Column>
+        <Writers />
         <Text
           testTag="server-sees"
           role="small"
@@ -108,6 +111,39 @@ function Settings(props: { prefs: Prefs }) {
         />
       </Column>
     </Scroll>
+  )
+}
+
+/** Who gets the sound of what the person says, with their yes. */
+function Writers() {
+  const [all, setAll] = createSignal<readonly { service: string; name: string }[]>([])
+  const read = async () =>
+    setAll((await call<{ services: { service: string; name: string }[] }>('voice::agreed')).services)
+  // Without the list there is nothing to stop.
+  if (status()?.can.voice) void read().catch(() => {})
+  const stop = (service: string) =>
+    act(async () => {
+      await call('voice::forget', { service })
+      await read()
+    }, `stop ${service}`)
+  return (
+    <Show when={all().length > 0}>
+      <Section>Voice messages</Section>
+      <For each={all()}>
+        {({ service, name }) => (
+          <Row gap={10} align="center" padding={[4, 16]}>
+            <Text
+              testTag={`agreed-${service}`}
+              weight={1}
+              text={`${name} writes the words of your voice messages down`}
+            />
+            <Button testTag={`stop-${service}`} small onPress={() => void stop(service)}>
+              Stop
+            </Button>
+          </Row>
+        )}
+      </For>
+    </Show>
   )
 }
 
