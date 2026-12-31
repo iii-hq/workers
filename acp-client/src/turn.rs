@@ -1252,9 +1252,10 @@ impl Turn {
         let setting = self.manager.auto_allow();
         let chat = options::setting_mode(chat, setting, self.row.mode_by_chat);
         // Of a session from before this was kept, what a new one starts in.
-        let start = self.row.start_mode.clone();
-        let start = start.or_else(|| shared.mode()?.current);
-        let start = start.map(OptionValue::Text);
+        let start = self.row.start_mode.clone().map(OptionValue::Text);
+        let start = start
+            .or_else(|| options::kept_strict(&record, mode.as_ref()?))
+            .or_else(|| shared.mode()?.current.map(OptionValue::Text));
         self.mode_rule = codex.map(|option| ModeRule {
             option,
             start: start.clone(),
@@ -1419,7 +1420,8 @@ impl Turn {
                         break;
                     }
                     match live.values.reported(&id) {
-                        Some((_, Some(now))) if (person || by_chat.is_some()) && now != value => {}
+                        Some((_, Some(now)))
+                            if (person || by_chat.is_some() || back.is_some()) && now != value => {}
                         _ => {
                             live.values.set_option(&id, &value);
                             break;
@@ -1438,12 +1440,19 @@ impl Turn {
                 )));
             }
             if back.is_some() {
+                // Not back yet, the agent only asks more: the next turn sets it again.
+                let is_back = match live.values.reported(&id) {
+                    Some((_, Some(now))) => now == value,
+                    _ => true,
+                };
                 // Else a value nobody picked would win from the next turn on.
-                if picked.is_some() {
-                    self.manager.forget_unpicked(&session_id, &key, &id).await;
+                let forgotten = !is_back
+                    || picked.is_none()
+                    || self.manager.forget_unpicked(&session_id, &key, &id).await;
+                if is_back && forgotten {
+                    self.row.mode_by_chat = false;
+                    self.save().await;
                 }
-                self.row.mode_by_chat = false;
-                self.save().await;
             }
         }
         // Also when the answer to a set left a picked option with one value, or none.
