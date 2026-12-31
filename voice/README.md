@@ -39,8 +39,8 @@ Three surfaces, one worker:
    word, beside the text.
    The model is asked to change nothing else, and its reply is compared with
    what you said, [word by word](#what-the-clean-up-may-change).
-   With the clean-up on, the text and the hints leave for that model; the
-   sound never does. `cleanup: false` in `voice::dictation::stop` skips it for
+   With the clean-up on, the text and the hints leave for that model, and
+   [your names](#names-to-listen-for) if you turned them on; the sound never does. `cleanup: false` in `voice::dictation::stop` skips it for
    one dictation, and the switch under your choice on **Setup** turns it off.
    An app that has a dictated text already gets the same from
    [`voice::cleanup`](#a-text-you-already-have).
@@ -751,7 +751,8 @@ configuration files and other ways to write them outside agent control.
 Voice receives the stored value and cannot tell who wrote it.
 
 The `agreed` list on a transcription request limits which service may
-receive the audio and dictionary hints. It does not select a dictionary.
+receive the audio, the dictionary hints and the names. It does not select a
+dictionary.
 
 Voice checks that the configured worker serves `dictionary::list` in the
 same namespace before and after fetching its list. Both checks must return
@@ -801,8 +802,8 @@ in the background on startup and configuration reload, then on use after
 refresh checks ownership. A reload drops the old list. A request or dictation still
 using the previous configuration loses access to the dictionary. Restart
 dictation to use the new settings. Work already sent cannot be recalled.
-If changed settings can't be read, Voice turns the dictionary off. It is
-back once they are read: at their next change, or when Voice connects or
+If changed settings can't be read, Voice turns the dictionary off, and the
+[names](#names-to-listen-for) too. They are back once the settings are read: at their next change, or when Voice connects or
 starts again.
 A missing function, failed ownership check or change of worker ID clears
 the old list on refresh. Only the same verified worker can keep its last
@@ -832,7 +833,8 @@ for my names** on (`stt.listen_for_names`), Voice sends the names it may hear:
 - the phrases of your skills, from `directory::skills::list`, once iii-directory
   answers them.
 
-They are up to 100, in this order, each once. They go as `terms` with each
+They are up to 100, each once: 25 projects, the dictionary's words, the other
+projects, then the phrases. They go as `terms` with each
 recording and sentence, and with the live words, to `router::transcribe` and
 `router::transcribe_live`. Of the providers here, ElevenLabs and Sarvam's
 `saaras:v4` listen for them. A recogniser that only reads a text as context, as
@@ -1174,14 +1176,16 @@ What it sends is below, and what the engine's traces keep of it is in
 [What the traces keep](#what-the-traces-keep).
 
 - **Dictionary words** can go to a transcription provider as hints for
-  whole recordings or sentences. [Replacements](#vocabulary-from-a-dictionary)
+  whole recordings or sentences. With `stt.listen_for_names` on they also go with
+  the live words and to the model of the clean-up. [Replacements](#vocabulary-from-a-dictionary)
   can change what a voice call sends to the agent.
 - **Names of your projects and phrases of your skills** go to the service that
   listens, and the names to the model of the clean-up too, only with
   `stt.listen_for_names` on ([names to listen for](#names-to-listen-for)).
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
-  `stt.cleanup.model`, through llm-router. A call has no clean-up. The text of a
+  `stt.cleanup.model`, through llm-router, with the names and dictionary words
+  above when they are on. A call has no clean-up. The text of a
   dictation that a step of `fp::pipe` or `fp::batch` opened or ends goes to a
   model on the engine's own machine only, whatever the step says. `voice::cleanup`
   sends its `text` and `hints` to the model in `stt.cleanup.model` too, and when a
@@ -1352,7 +1356,8 @@ or the dictation goes as it was said:
   start again ("actually, let me do it"). Besides those, one word for each eight
   said.
 - **What may come:** a word written right, an article or a preposition, a name
-  or term from `hints`, and digits and signs for what you said: "R$ 250", "10%",
+  or term from `hints`, one of [your names](#names-to-listen-for) where a word that
+  sounds like it was, and digits and signs for what you said: "R$ 250", "10%",
   "12:30", "1,5 GB", "23/12". No other new word.
 - **Numbers, amounts, dates and times** are compared with the ones you said,
   with their fraction and their unit: "um vírgula cinco por cento" is "1,5%" and

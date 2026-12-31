@@ -38,8 +38,8 @@ const CONFIG_FN_ID: &str = "voice::on-config-change";
 /// The configuration worker's change event.
 const ON_UPDATED_FN: &str = "configuration::on-updated";
 /// For each try to read. An engine that restarts loses the answer, and the
-/// reloads after it wait for this one. A save has the SDK's longer time: sent
-/// again too early, it could replace what somebody saved in between.
+/// reloads after it wait for this one. A save has the SDK's longer time: one that
+/// is only slow would be told as one that may have failed.
 const READ_TIMEOUT_MS: u64 = 5_000;
 const CONFIG_RETRIES: u32 = 3;
 /// Base backoff between configuration RPC retries, multiplied by the attempt
@@ -238,10 +238,8 @@ async fn set(iii: &IIIClient, value: &Value) -> Result<Value, NotSet> {
     Err(NotSet::Refused)
 }
 
-pub(crate) async fn reload(
-    iii: &IIIClient,
-    cell: &ConfigCell,
-) -> Result<Arc<WorkerConfig>, String> {
+/// Read the live configuration and swap it in. Gives what it swapped in.
+pub async fn reload(iii: &IIIClient, cell: &ConfigCell) -> Result<Arc<WorkerConfig>, String> {
     reload_with(cell, fetch_config(iii)).await
 }
 
@@ -257,11 +255,14 @@ async fn reload_with(
     match fetch.await {
         Ok(cfg) => apply_config(cell, cfg).await,
         Err(error) => {
-            // What could not be read may have turned the dictionary off, so
-            // nobody's words are used until the settings are read again.
+            // What could not be read may have turned the dictionary or the names
+            // off, so nobody's words are used until the settings are read again.
             let mut cfg = WorkerConfig::clone(&*cell.read().await);
-            if cfg.dictionary.take().is_some() {
-                tracing::warn!("dictionary off until the settings of voice can be read again");
+            let had_names = std::mem::take(&mut cfg.stt.listen_for_names);
+            if cfg.dictionary.take().is_some() || had_names {
+                tracing::warn!(
+                    "dictionary and names off until the settings of voice can be read again"
+                );
                 apply_config(cell, cfg).await;
             }
             return Err(error);
@@ -354,7 +355,7 @@ async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) -> Option<Arc<Work
         Err(e) => {
             tracing::error!(
                 error = %e,
-                "config-change: failed to fetch authoritative configuration; keeping the previous one, without its dictionary"
+                "config-change: failed to fetch authoritative configuration; keeping the previous one, without its dictionary and names"
             );
             return None;
         }
@@ -392,7 +393,6 @@ async fn call_configuration(
         function_id: function_id.to_string(),
         payload,
         action: None,
-        // A save that is sent again too early could replace a newer one.
         timeout_ms: (function_id == "configuration::get").then_some(READ_TIMEOUT_MS),
     };
     iii.call(request.namespace("default")).await
@@ -498,16 +498,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn settings_that_cannot_be_read_turn_only_the_dictionary_off() {
+    async fn settings_that_cannot_be_read_turn_only_the_dictionary_and_the_names_off() {
         let cell: ConfigCell = Arc::default();
-        let on = || WorkerConfig::from_yaml("{ max_sessions: 3, dictionary: { worker: words } }");
+        let on = || {
+            WorkerConfig::from_yaml(
+                "{ max_sessions: 3, dictionary: { worker: words }, stt: { listen_for_names: true } }",
+            )
+        };
         reload_with(&cell, async { on() }).await.unwrap();
         let failed = reload_with(&cell, async { Err("no answer".to_string()) }).await;
         assert_eq!(failed.unwrap_err(), "no answer");
         assert!(cell.read().await.dictionary.is_none());
+        assert!(!cell.read().await.stt.listen_for_names);
         assert_eq!(cell.read().await.max_sessions, 3);
         reload_with(&cell, async { on() }).await.unwrap();
         assert!(cell.read().await.dictionary.is_some());
+        assert!(cell.read().await.stt.listen_for_names);
+        // The names alone go off too.
+        let names = WorkerConfig::from_yaml("stt: { listen_for_names: true }");
+        reload_with(&cell, async { names }).await.unwrap();
+        let failed = reload_with(&cell, async { Err("no answer".to_string()) }).await;
+        assert!(failed.is_err() && !cell.read().await.stt.listen_for_names);
     }
 
     #[tokio::test]

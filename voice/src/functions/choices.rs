@@ -576,7 +576,8 @@ async fn write(
         *locked(&state.desk.yes) = yes.as_str().map(str::to_string);
     }
     configuration::store(&state.iii, stored).await?;
-    configuration::reload(&state.iii, &state.cfg).await
+    let read = configuration::reload(&state.iii, &state.cfg).await;
+    read.map_err(|error| format!("saved, but the settings could not be read again: {error}"))
 }
 
 /// The settings were read: when the worker `begins`, or another screen changed
