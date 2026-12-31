@@ -133,6 +133,41 @@ describe('followOperation', () => {
     expect(handlers.size).toBe(0)
   })
 
+  it('retries a timed out recovery read without starting the operation again', async () => {
+    const { iii } = bus()
+    const start = vi.fn(async (id: string) => accepted(id))
+    const read = vi.fn(async (id: string) => snapshot(id))
+    const done = followOperation({ iii, start, read, operationId: 'compose:a' })
+    await flush()
+    vi.useFakeTimers()
+    try {
+      read.mockRejectedValueOnce({ code: 'TIMEOUT' })
+      read.mockResolvedValue(snapshot('compose:a', { status: 'succeeded' }))
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(read).toHaveBeenCalledTimes(3)
+      await expect(done).resolves.toMatchObject({ status: 'succeeded' })
+      expect(start).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports a refusal on return and releases the observer', async () => {
+    const { iii, observers } = bus()
+    const read = vi.fn(async (id: string) => snapshot(id))
+    const done = followOperation({
+      iii,
+      start: async (id) => accepted(id),
+      read,
+    })
+    await flush()
+    read.mockRejectedValueOnce({ code: 'FORBIDDEN' })
+    engineReturned()
+    await expect(done).rejects.toMatchObject({ code: 'FORBIDDEN' })
+    expect(observers.size).toBe(0)
+  })
+
   it('takes the end it finds on return while the final read still waits', async () => {
     const { iii, emit } = bus()
     const read = vi.fn(async (id: string) => snapshot(id))

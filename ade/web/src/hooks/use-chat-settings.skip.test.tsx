@@ -214,7 +214,10 @@ describe('setSkipPermissions (claude-code-skip-permissions §1)', () => {
 it('keeps a change that comes in while it reads again after a break', async () => {
   let answer: (value: unknown) => void = () => {}
   engine.server = new Promise((resolve) => (answer = resolve))
+  const before = engine.gets
   act(() => engineReturned())
+  await flush()
+  expect(engine.gets).toBeGreaterThan(before)
   engine.server = { settings: settings(true) }
   act(() => engine.onChanged.at(-1)?.({ settings: settings(true) }))
   expect(api.claudeCode).toEqual({ skipPermissions: true })

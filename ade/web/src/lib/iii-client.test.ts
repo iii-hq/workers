@@ -117,27 +117,20 @@ describe('a call whose connection breaks', () => {
     await client.dispose()
   })
 
-  it('goes only once the engine answered behind an open socket', async () => {
+  it('refuses actions behind an open proxy but lets the probe through', async () => {
     const { client, state, sent } = hanging()
     state('disconnected')
     setConnectionGone(true)
     state('connected')
     const deleted = client.call('session::delete')
-    // The break below takes the answer of this one.
     client
       .call('engine::workers::list', {}, { evenIfGone: true })
       .catch(() => {})
-    await Promise.resolve()
-    expect(sent()).toEqual(['engine::workers::list'])
-    // Nobody was there, and the socket closes again.
-    state('disconnected')
     await expect(deleted).rejects.toMatchObject({ code: 'NOT_CONNECTED' })
-
-    state('connected')
-    void client.call('session::list')
+    expect(sent()).toEqual(['engine::workers::list'])
     setConnectionGone(false)
-    await vi.waitFor(() => expect(sent()).toContain('session::list'))
-    expect(sent()).not.toContain('session::delete')
+    void client.call('session::list')
+    expect(sent()).toEqual(['engine::workers::list', 'session::list'])
     await client.dispose()
   })
 

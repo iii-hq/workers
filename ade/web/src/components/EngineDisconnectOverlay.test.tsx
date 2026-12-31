@@ -223,6 +223,32 @@ describe('engine disconnect overlay', () => {
       expect(reload).not.toHaveBeenCalled()
     })
 
+    it('drops the retry from a blink when the next one heals', async () => {
+      await mount()
+      await change('connected')
+      call.mockRejectedValueOnce(new Error('timed out'))
+      await blink()
+      await blink()
+      await advance(ENGINE_PROBE_RETRY_MS)
+      expect(returned).toHaveBeenCalledExactlyOnceWith(true)
+    })
+
+    it('marks another loss before React paints the recovery', async () => {
+      await mount()
+      await change('connected')
+      await change('disconnected')
+      await advance(ENGINE_LOST_GRACE_MS)
+      call.mockResolvedValue(ade('a2'))
+      await act(async () => {
+        setState('connected')
+        await Promise.resolve()
+        expect(isConnectionGone()).toBe(false)
+        setState('disconnected')
+        expect(isConnectionGone()).toBe(true)
+      })
+      expect(overlay()?.textContent).toContain('Connection lost')
+    })
+
     it('asks until the engine answers after a blink', async () => {
       await mount()
       await change('connected')

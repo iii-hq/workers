@@ -1,8 +1,4 @@
-import {
-  askTwice,
-  isConnectionLost,
-  onEngineReturned,
-} from '@/lib/engine-return'
+import { askTwice, isConnectionLost, readOnReturn } from '@/lib/engine-return'
 import type { ExtensionIii } from '@/types/injectable-ui'
 import type { Accepted, OperationSnapshot } from './compose-api'
 
@@ -49,11 +45,9 @@ let handlerSeq = 0
  * Follow a compose mutation by its pushed progress, never by polling: the
  * observer of `compose::on-operation-progress`, filtered on the operation id,
  * goes in BEFORE the mutation is submitted, under an id chosen here.
- * `compose::operation` is read exactly twice at most — once right after the
- * accept (an operation that finished before the observer became active is
- * settled there), and once when the terminal event arrives, for the
- * final status the event does not carry. Resolves with the final snapshot, or
- * `null` when aborted.
+ * Read `compose::operation` after acceptance, after a connection break and
+ * when the terminal event arrives for the final status it does not carry.
+ * Resolves with the final snapshot, or `null` when aborted.
  */
 export function followOperation({
   iii,
@@ -135,15 +129,15 @@ export function followOperation({
 
     // Its last event may have come while the connection was gone. Then the
     // state is read once more, also when the start's own answer was lost.
-    const look = () =>
-      read(id).then((snapshot) => {
-        // Also while the final read is still under way: this says the same.
-        if (settled || snapshot.status === 'running') return
-        ending = true
-        settle(snapshot)
-      })
-    const offReturned = onEngineReturned(
-      () => void look().catch(() => undefined),
+    const check = (snapshot: OperationSnapshot) => {
+      if (settled || snapshot.status === 'running') return
+      ending = true
+      settle(snapshot)
+    }
+    const offReturned = readOnReturn(
+      () => read(id),
+      check,
+      (error) => settle(null, error),
     )
 
     if (signal?.aborted) {
@@ -222,7 +216,7 @@ export function followOperation({
       },
       (error: unknown) => {
         if (!isConnectionLost(error)) return settle(null, error)
-        look().catch(() => settle(null, error))
+        read(id).then(check, () => settle(null, error))
       },
     )
   })

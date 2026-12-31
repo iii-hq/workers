@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { engineReturned, notConnectedError } from '@/lib/engine-return'
 import { clearTurnStartsForTests, turnStartedAt } from '@/lib/turn-starts'
 import {
   rawSplits,
@@ -160,6 +161,21 @@ describe('the accounts store', () => {
     held[0].answer()
     await act(() => manual)
     expect(getClaudeAccountsState().refreshing).toBe(false)
+  })
+
+  it('retries a failed split on return even within the minute', async () => {
+    mount()
+    await settle()
+    engine.call.mockRejectedValueOnce(notConnectedError())
+    mount(true)
+    await settle()
+    expect(getClaudeAccountsState().splitsError).not.toBeNull()
+    vi.setSystemTime(NOW + 2_000)
+    await act(async () => engineReturned())
+    expect(getClaudeAccountsState().splitsError).toBeNull()
+    expect(getClaudeAccountsState().splits).not.toBeNull()
+    await act(async () => engineReturned())
+    expect(calls(ACCOUNT_SPLIT_FUNCTION_ID)).toHaveLength(2)
   })
 
   it('reads the split on a manual refresh at most once a minute', async () => {

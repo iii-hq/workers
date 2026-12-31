@@ -212,6 +212,8 @@ export interface PageRenderProps {
   workingDir?: string | null
   /** Latest context sent through `host.panels.open()` for this page. */
   panelContext?: PanelContextEvent
+  /** Keep a request through a new setup until the page can act on it. */
+  setPanelContextPending?: (event: PanelContextEvent, pending: boolean) => void
   /** Active chat session id. Reactive pages use it to subscribe to exact
       Harness turn boundaries without receiving another chat's events. */
   conversationId?: string | null

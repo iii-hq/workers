@@ -75,7 +75,7 @@ export function EngineDisconnectOverlay({
   /** Test seam. */
   reload?: () => void
 }) {
-  const [phase, setPhase] = useState<Phase>('connected')
+  const [phase, showPhase] = useState<Phase>('connected')
   const [info, setInfo] = useState<EngineConnectionInfo | null>(null)
   const [offline, setOffline] = useState(false)
   const reloadRef = useRef(reload)
@@ -83,6 +83,10 @@ export function EngineDisconnectOverlay({
 
   useEffect(() => {
     if (!enabled) return
+    const setPhase = (next: Phase) => {
+      setConnectionGone(next === 'lost')
+      showPhase(next)
+    }
     let cancelled = false
     let off: (() => void) | undefined
     let client: IiiClient | undefined
@@ -145,6 +149,7 @@ export function EngineDisconnectOverlay({
     // A drop shorter than the grace: nothing is covered and nobody asked.
     // The page only reads again, as soon as the engine answers.
     const readAgain = () => {
+      const mine = ++asked
       if (justSlept()) {
         lost = true
         recovered = false
@@ -155,7 +160,7 @@ export function EngineDisconnectOverlay({
         ?.call(PROBE_FUNCTION, {}, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS })
         .then(
           (answer) => {
-            if (cancelled || lost || state !== 'connected') return
+            if (cancelled || mine !== asked || lost) return
             const now = adeWorkerIds(answer)
             const restarted =
               client?.connection.saved === undefined &&
@@ -174,8 +179,7 @@ export function EngineDisconnectOverlay({
             engineReturned(true)
           },
           () => {
-            if (cancelled || lost || state !== 'connected') return
-            window.clearTimeout(probeTimer)
+            if (cancelled || mine !== asked || lost) return
             probeTimer = window.setTimeout(readAgain, ENGINE_PROBE_RETRY_MS)
           },
         )
@@ -203,14 +207,11 @@ export function EngineDisconnectOverlay({
               lost = false
               known = now
               setPhase('connected')
-              // Before the next render: what waited for it goes on now.
-              setConnectionGone(false)
               engineReturned()
               return
             }
             recovered = true
             // What was written in the break is saved before the page goes.
-            setConnectionGone(false)
             setPhase('back')
             reloadSoon()
           },
@@ -252,6 +253,7 @@ export function EngineDisconnectOverlay({
     }
 
     const onState = (next: IIIConnectionState) => {
+      window.clearTimeout(probeTimer)
       state = next
       if (next === 'connected') {
         window.clearTimeout(graceTimer)
@@ -306,6 +308,7 @@ export function EngineDisconnectOverlay({
       cancelled = true
       off?.()
       offSwitch()
+      setConnectionGone(false)
       window.clearInterval(ticking)
       window.clearTimeout(clientTimer)
       window.clearTimeout(graceTimer)
@@ -315,11 +318,6 @@ export function EngineDisconnectOverlay({
       window.removeEventListener('offline', updateOnline)
     }
   }, [enabled])
-
-  useEffect(() => {
-    setConnectionGone(enabled && phase === 'lost')
-    return () => setConnectionGone(false)
-  }, [enabled, phase])
 
   const ui = useEngineUi()
   const switching = useEngineSwitch().phase !== 'idle'

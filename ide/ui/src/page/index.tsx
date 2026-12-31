@@ -230,6 +230,7 @@ export function ShellExplorerPage({
   onRequestClose,
   workingDir,
   panelContext,
+  setPanelContextPending,
   conversationId,
   commands,
   setDirty,
@@ -1925,8 +1926,9 @@ export function ShellExplorerPage({
     // root necessarily resolves. Leave file events unapplied until the safe
     // open pipeline can accept them.
     if (context.type === 'file') {
-      if (!openContextFile(context.path, context.line, context.endLine, context.column)) return
-      appliedContextRef.current = panelContext.id
+      const opened = openContextFile(context.path, context.line, context.endLine, context.column)
+      setPanelContextPending?.(panelContext, !opened)
+      if (opened) appliedContextRef.current = panelContext.id
       return
     }
     if (context.type === 'agent-terminal') {
@@ -1946,31 +1948,28 @@ export function ShellExplorerPage({
       setNewWorkerBase('workers')
       return
     }
+    // Let the page restore its folder before changing it or opening a diff.
+    const needsFrame = context.type === 'change-diff' && frameEl === null
+    setPanelContextPending?.(panelContext, root === null || needsFrame)
+    if (root === null || needsFrame) return
+    appliedContextRef.current = panelContext.id
     if (context.type === 'source-control') {
-      // A newly mounted page resolves its own root first; changing it before
-      // that would cancel the resolution and skip the restored view state.
-      if (root === null) return
-      appliedContextRef.current = panelContext.id
       changeRoot(context.cwd)
       setSideTab('scm')
       setCollapsed(false)
       return
     }
     if (context.type === 'commit') {
-      if (root === null) return
-      appliedContextRef.current = panelContext.id
       changeRoot(context.cwd)
       setFocusCommit((previous) => ({ sha: context.sha, seq: (previous?.seq ?? 0) + 1 }))
       setGitTab('log')
       setGitOpen(true)
       return
     }
-    if (root === null || frameEl === null) return
-    appliedContextRef.current = panelContext.id
     const rel = context.path.startsWith('/') ? (relativeToRoot(context.path, root) ?? context.path) : context.path
     uncoverEditor()
     openDiffTab(rel, { type: 'change', changeId: context.changeId }, true)
-  }, [panelContext, openContextFile, changeRoot, openDiffTab, uncoverEditor, root, frameEl])
+  }, [panelContext, setPanelContextPending, openContextFile, changeRoot, openDiffTab, uncoverEditor, root, frameEl])
 
   // ── chat footer summary: the newest turn ──
   const newestTurn = sessionTurns[0] ?? null

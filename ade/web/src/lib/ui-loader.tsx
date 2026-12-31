@@ -240,7 +240,7 @@ function makeHost(
     let off: (() => void) | undefined
     waiting.push(() => {
       if (isOff) return
-      // What the page was opened with it has done already.
+      // Leave a request that the old page could not take for its replacement.
       if (pageId !== undefined) forgetPanelContext(pageId)
       off = register()
     })

@@ -11,6 +11,7 @@ import {
   nothingRestarted,
   onceSaved,
   onEngineReturned,
+  readOnReturn,
   setConnectionGone,
   watchConnectionGone,
 } from './engine-return'
@@ -65,6 +66,30 @@ describe('onEngineReturned', () => {
     expect(last).toHaveBeenCalledOnce()
     errors.mockRestore()
   })
+})
+
+it('cancels delayed reads on another break and when tracking ends', async () => {
+  vi.useFakeTimers()
+  const read = vi.fn().mockRejectedValue(new Error('busy'))
+  const stop = readOnReturn(read, vi.fn())
+  try {
+    engineReturned()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(read).toHaveBeenCalledTimes(2)
+    setConnectionGone(true)
+    setConnectionGone(false)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(read).toHaveBeenCalledTimes(2)
+    engineReturned()
+    await vi.advanceTimersByTimeAsync(0)
+    stop()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(read).toHaveBeenCalledTimes(3)
+  } finally {
+    stop()
+    setConnectionGone(false)
+    vi.useRealTimers()
+  }
 })
 
 describe('askTwice', () => {
