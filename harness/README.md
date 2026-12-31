@@ -321,8 +321,12 @@ windows.
 counting events carry them only inside `by_model`, because their totals span
 every model. Beyond those and the counters above, a message carries only a
 fixed failure class: no message text, no prompt, no file path and no function
-id. Sub-agent turns report nothing of their own; their model calls are
-counted through their root session when its turn ends.
+id. A model named by a path or a model file, as llama-server names one started
+with `-m /path/to/model.gguf` and no `--alias`, is reported as `local`; an id
+such as `openai/gpt-5.5` stays as it is, and so does a relative folder with no
+file ending (`models/plans`), which looks the same. Sub-agent turns report
+nothing of their own; their model calls are counted through their root session
+when its turn ends.
 
 - A spawn with only a display parent (`parent_session_id`) is not a root turn.
   Its model calls are counted at the display parent's next root turn. If the
