@@ -9,6 +9,11 @@ it.each([
   ['sent here, they rewrote it', 'one', '', 'two', 'two'],
   ['sent here within a word of theirs', 'one', '', 'ones', 'ones'],
   ['within one, and at the end', 'one', '', 'ones and one', 'ones and'],
+  // Prevents: their words cut in the middle, where only the spaces differ.
+  ['sent here, one space more there', 'a b', '', 'a  b and more', 'and more'],
+  ['the same behind theirs', 'a b', '', 'More. a\nb', 'More.'],
+  ['no space at all here', 'これを直して', '', 'これ を直して。次', '。次'],
+  ['signs of two units', 'ok 👍', '', 'Na 👍 ok  👍', 'Na 👍'],
   ['no words there, only a file', 'one', 'one', '', 'one'],
   ['nothing written there', 'one', 'one!', 'one', 'one!'],
   ['the same words on both sides', '', 'plums', 'plums', 'plums'],

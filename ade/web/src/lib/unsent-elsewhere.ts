@@ -7,7 +7,7 @@ export interface DraftContent {
   files: readonly string[]
 }
 
-export const isLetter = (char: string | undefined) =>
+const isLetter = (char: string | undefined) =>
   char !== undefined && /[\p{L}\p{N}]/u.test(char)
 
 /**
@@ -26,13 +26,19 @@ function endOf(words: string, text: string): number {
 
 const backwards = (text: string) => [...text].reverse().join('')
 
-/** `text` is `words`, or they begin or end it: written on, or under a quote. */
-function hasWords(text: string, words: string): boolean {
-  const begins = (all: string, part: string) => {
+/**
+ * What `text` has besides `words`, which begin or end it: written on, or under
+ * a quote. Null when it does not have them there as whole words.
+ */
+export function textBesides(text: string, words: string): string | null {
+  const behind = (all: string, part: string) => {
     const end = endOf(part, all)
-    return end !== -1 && !isLetter(all[end])
+    return end === -1 || isLetter(all[end]) ? null : all.slice(end)
   }
-  return begins(text, words) || begins(backwards(text), backwards(words))
+  const after = behind(text, words)
+  if (after !== null) return after.trim()
+  const before = behind(backwards(text), backwards(words))
+  return before === null ? null : backwards(before).trim()
 }
 
 /** Nothing of `draft` is lost without it: each part is in one of `others`. */
@@ -43,7 +49,7 @@ export function isDraftIn(
   const words = draft.text.trim()
   return (
     (words === '' ||
-      others.some((other) => hasWords(other.text.trim(), words))) &&
+      others.some((other) => textBesides(other.text.trim(), words) !== null)) &&
     draft.files.every((id) => others.some((other) => other.files.includes(id)))
   )
 }
