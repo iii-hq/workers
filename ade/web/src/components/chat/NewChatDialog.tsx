@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
+import { withOwnNames } from '@/lib/attachments/names'
 import { getDefaultBackend } from '@/lib/backend'
 import { recentFolderPaths } from '@/lib/backend/folders'
 import { projectOf } from '@/lib/backend/projects'
@@ -167,7 +168,10 @@ export function NewChatDialog({
     const found = results.flatMap((result) =>
       result.status === 'fulfilled' ? result.value : [],
     )
-    setAttachments((current) => [...current, ...found])
+    setAttachments((current) => [
+      ...current,
+      ...withOwnNames(found, current),
+    ])
     setReading((count) => count - 1)
   }
 
