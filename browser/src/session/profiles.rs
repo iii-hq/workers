@@ -14,7 +14,7 @@ use super::{Sessions, Tab};
 use crate::events::ON_RECORDING_CHANGED_FN;
 use crate::functions::recording::{RECORDING_LIST_ID, RECORDING_STOP_ID};
 use crate::functions::{
-    CLEAR_BROWSER_DATA_ID, HANDOFF_CONFIRM_ID, SESSIONS_LIST_ID, SESSIONS_START_ID,
+    CLEAR_BROWSER_DATA_ID, HANDOFF_ID, HANDOFF_CONFIRM_ID, SESSIONS_LIST_ID, SESSIONS_START_ID,
 };
 use crate::profile::create_private_dir;
 use crate::profiles::{DEFAULT_ID, Profile, TabProfile};
@@ -232,7 +232,7 @@ impl Sessions {
     /// Tell viewers again what the profile's tabs look like.
     pub async fn announce_tabs_of(&self, profile: &str) {
         for tab in self.tabs_of(profile) {
-            self.emit_updated(&tab, self.get(&tab.id).is_some()).await;
+            self.emit_updated(&tab).await;
         }
     }
 }
@@ -306,7 +306,7 @@ impl Sessions {
     /// is hidden when any of them is.
     pub fn hidden_from_agents(&self, function_id: &str, input: &Value) -> bool {
         let named = |name: &str| input.get(name).and_then(Value::as_str);
-        if function_id == HANDOFF_CONFIRM_ID
+        if matches!(function_id, HANDOFF_CONFIRM_ID | HANDOFF_ID)
             && let Some(id) = named("handoff_id")
             && self.unseen_handoff(id)
         {
@@ -363,7 +363,13 @@ impl Sessions {
         let changed = self.profiles.set_agents(profile, agents)?;
         let mut ended = Vec::new();
         if closes {
-            for tab in self.tabs_of(profile) {
+            let tabs = self.tabs_of(profile);
+            for tab in &tabs {
+                self.close_to_agents(&tab.id);
+                self.previews.leave_all(&tab.id);
+            }
+            self.persist();
+            for tab in tabs {
                 if let Some(session) = self.get(&tab.id) {
                     session.asks().screens_only();
                     // The video peer can still see and operate the page without
@@ -390,11 +396,7 @@ impl Sessions {
 
     /// The tab a waiting handoff belongs to.
     pub fn handoff_session(&self, handoff_id: &str) -> Option<String> {
-        self.pending_handoffs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(handoff_id)
-            .map(|handoff| handoff.session_id.clone())
+        self.read_holds(|holds| holds.tab_of(handoff_id))
     }
 }
 

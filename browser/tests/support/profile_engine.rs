@@ -171,6 +171,21 @@ pub async fn ask(
 pub fn viewer_calls(id: &Value) -> Vec<(&'static str, Value)> {
     let viewer = json!({ "session_id": id, "viewer_id": "phone" });
     vec![
+        (
+            "browser::sessions::take",
+            json!({"session_id": id, "by": "person", "viewer_id": "phone"}),
+        ),
+        ("browser::sessions::give_back", json!({"session_id": id, "by": "person"})),
+        ("browser::wrong::read", json!({"session_id": id})),
+        ("browser::wrong::detail", json!({"session_id": id, "id": 1})),
+        (
+            "browser::screencast::start",
+            json!({"session_id": id, "viewer_id": "grid", "preview": true, "max_width": 340}),
+        ),
+        (
+            "browser::frame",
+            json!({"session_id": id, "viewer_id": "grid", "preview": true, "wait_ms": 1}),
+        ),
         ("browser::field::get", viewer.clone()),
         (
             "browser::field::edit",

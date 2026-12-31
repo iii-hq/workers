@@ -204,6 +204,11 @@ async fn a_closed_profile_is_closed_to_a_call_through_an_observer() {
         ),
         ("callertest::read", "browser::evaluate", read),
         (
+            "callertest::take",
+            "browser::sessions::take",
+            json!({ "session_id": id, "viewer_id": "phone", "by": "person" }),
+        ),
+        (
             "callertest::create",
             "browser::profiles::create",
             json!({ "name": "Mine" }),

@@ -231,7 +231,7 @@ impl Sessions {
             |s| matches!(&s.backing, Backing::Shared(browser) if Arc::ptr_eq(browser, shared)),
         );
         for tab in &tabs {
-            if self.held(tab) {
+            if self.busy_for_sleep(tab) {
                 return None;
             }
         }
@@ -275,7 +275,16 @@ impl Sessions {
     /// engines keep goes too, and incognito and attached tabs are closed.
     /// Returns how many tabs were live.
     pub async fn clear_browser_data(self: &Arc<Self>, profile: &str) -> Result<usize, String> {
+        self.clear_if(profile, std::future::ready(Ok(()))).await
+    }
+
+    pub(crate) async fn clear_if(
+        self: &Arc<Self>,
+        profile: &str,
+        may: impl Future<Output = Result<(), String>>,
+    ) -> Result<usize, String> {
         let _guard = self.activate_lock.lock().await;
+        may.await?;
         if self.profiles.get(profile)?.is_none() {
             return Err("that browser profile is gone".to_string());
         }
@@ -284,7 +293,11 @@ impl Sessions {
             self.sleep_inner(&session.id, "stopped").await;
         }
         self.close_browser(profile).await;
-        for tab in self.tabs_of(profile) {
+        let tabs = self.tabs_of(profile);
+        self.previews
+            .clear_tabs(&tabs)
+            .map_err(|e| format!("removing the tabs' pictures failed: {e}"))?;
+        for tab in tabs {
             tab.remember(None);
         }
         if profile == DEFAULT_ID {
@@ -324,6 +337,9 @@ impl Sessions {
         let Some(entry) = self.profiles.get(profile)? else {
             return Err("that browser profile is gone".to_string());
         };
+        if self.any_held_in(Some(profile)) {
+            return Err(crate::holder::words::HELD_FOR_ALL.to_string());
+        }
         let tabs = self.tabs_of(profile);
         for tab in &tabs {
             self.stop_inner(&tab.id, "stopped", false).await;

@@ -54,7 +54,7 @@ async fn making_room_closes_no_tab_in_somebody_elses_browser() {
         .await
         .expect("open an incognito tab");
     let attached = sessions
-        .attach(cdp, Some(format!("{site}/check")), None, false)
+        .attach(cdp, Some(format!("{site}/check")), None, false, None)
         .await
         .expect("attach to the other browser");
 
@@ -274,25 +274,29 @@ async fn a_handoff_is_as_hidden_as_the_tab_it_waits_in() {
     one_open_and_one_closed(&scratch);
     let (sessions, _) = worker(&scratch, |_| {});
     let hidden = |input| sessions.hidden_from_agents(HANDOFF_CONFIRM_ID, &input);
-    let waiting = |tab: &str| sessions.register_handoff(tab, "Sign in", "Done");
+    let waiting = |id: &str| {
+        let tab = sessions.tab(id).unwrap();
+        sessions.ask_person(&tab, &None, "Sign in", "Done").unwrap().0
+    };
     let of = |id: &str| json!({ "handoff_id": id });
 
     // Confirmed, and left behind: before it is over, and afterwards.
     for confirmed in [true, false] {
-        let (open, _heard) = waiting("b1");
-        let (closed, _heard_too) = waiting("b2");
+        let open = waiting("b1");
+        let closed = waiting("b2");
         for over in [false, true] {
-            assert!(!hidden(of(&open.handoff_id)), "{confirmed} {over}");
-            assert!(hidden(of(&closed.handoff_id)), "{confirmed} {over}");
+            assert!(!hidden(of(&open)), "{confirmed} {over}");
+            assert!(hidden(of(&closed)), "{confirmed} {over}");
             // Whatever tab is named beside it.
-            let both = json!({ "handoff_id": closed.handoff_id, "session_id": "b1" });
+            let both = json!({ "handoff_id": closed, "session_id": "b1" });
             assert!(hidden(both), "{confirmed} {over}");
-            for id in [&open.handoff_id, &closed.handoff_id] {
-                if confirmed {
-                    sessions.confirm_handoff(Some(id), None);
+            for id in [&open, &closed] {
+                let how = if confirmed {
+                    browser::holder::How::Confirmed
                 } else {
-                    sessions.drop_handoff(id);
-                }
+                    browser::holder::How::Expired
+                };
+                sessions.confirm_handoff(Some(id), None, None, how);
             }
         }
     }

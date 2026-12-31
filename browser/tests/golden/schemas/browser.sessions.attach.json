@@ -21,6 +21,14 @@
         "description": "CDP endpoint of the running browser: `http://127.0.0.1:9222` (resolved via `/json/version`) or a `ws://` debugger URL.",
         "type": "string"
       },
+      "conversation_id": {
+        "description": "The conversation this tab belongs to; see browser::sessions::start.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "profile": {
         "description": "Refused: an attached browser runs on its own profile, not on one of this worker's.",
         "default": null,

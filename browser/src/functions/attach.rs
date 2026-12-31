@@ -27,6 +27,9 @@ pub struct AttachInput {
     /// this worker's.
     #[serde(default)]
     pub profile: Option<String>,
+    /// The conversation this tab belongs to; see browser::sessions::start.
+    #[serde(default)]
+    pub conversation_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

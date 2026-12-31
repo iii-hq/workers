@@ -207,7 +207,13 @@ async fn one_browser_too_many_puts_the_oldest_unwatched_profile_to_sleep() {
     assert!(sessions.get(&private.id).is_none(), "asleep");
 
     // Somebody is busy in both: neither is taken away.
-    let _request = sessions.register_handoff(&oldest.id, "Sign in", "Done");
+    assert!(sessions.take(&oldest.tab, "phone"));
+    assert!(sessions.activate(&private.id).await.is_err());
+    assert!(sessions.get(&oldest.id).is_some());
+    assert!(sessions.give_back(&oldest.id));
+    sessions
+        .ask_person(&oldest.tab, &None, "Sign in", "Done")
+        .unwrap();
     let Err(error) = sessions.activate(&private.id).await else {
         panic!("a third browser started");
     };

@@ -12,7 +12,28 @@ use iii_sdk::{CallRequest, IIIClient, InvocationCtx};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
-use crate::caller;
+/// A conversation named in the metadata or baggage of the call.
+pub fn is_agent() -> bool {
+    crate::caller::Caller::of_call(false, None).conversation.is_some()
+}
+
+#[cfg(test)]
+const SESSION_STAMP: &str = "__harness_session";
+#[cfg(test)]
+const SESSION_BAGGAGE: &str = "iii.session.id";
+
+/// Runs `call` as one an agent's turn makes. On the test's own thread: the
+/// context is this thread's.
+#[cfg(test)]
+pub(crate) async fn as_agent<F: std::future::Future>(call: F) -> F::Output {
+    use opentelemetry::baggage::BaggageExt;
+    let context = opentelemetry::Context::current_with_baggage(vec![opentelemetry::KeyValue::new(
+        SESSION_BAGGAGE,
+        "s-1",
+    )]);
+    let _guard = context.attach();
+    call.await
+}
 
 /// Workers that call whatever function somebody else names, in their own name:
 /// their call says nothing of who asked. The same as in `iii-cloud/src/power.rs`,
@@ -122,7 +143,7 @@ impl Asking {
     pub fn now() -> Self {
         Self {
             call: iii_sdk::current_invocation(),
-            agent: caller::is_agent(),
+            agent: is_agent(),
             caller: OnceCell::new(),
         }
     }
@@ -213,6 +234,27 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_call_of_a_conversation_is_an_agents() {
+        assert!(!is_agent());
+        assert!(as_agent(async { is_agent() }).await);
+        let mut agent = call(Some("app"));
+        agent.metadata = Some(json!({ SESSION_STAMP: "s-1" }));
+        assert!(iii_sdk::scope(agent, async { is_agent() }).await);
+    }
+
+    /// The harness may rename it: whoever it calls for has to be known.
+    #[test]
+    fn the_name_is_the_harness_own() {
+        let line = format!("pub const SESSION_STAMP: &str = \"{SESSION_STAMP}\";");
+        let source = format!(
+            "{}/../harness/src/clients/engine.rs",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let harness = std::fs::read_to_string(&source).expect("the harness beside this worker");
+        assert!(harness.contains(&line), "no `{line}` in {source}");
+    }
 
     fn call(name: Option<&str>) -> InvocationCtx {
         InvocationCtx {
@@ -366,7 +408,7 @@ mod tests {
             };
             assert_eq!(asked(&agent, "laptop", 1).await, (Caller::Agent, 0));
         }
-        assert!(caller::as_agent(async { Asking::now().agent }).await);
+        assert!(as_agent(async { Asking::now().agent }).await);
     }
 
     /// The list is somebody else's to extend: a relay they know is one here.

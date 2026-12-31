@@ -53,8 +53,21 @@ fn merge(mut tabs: TabStore, others: TabStore) -> TabStore {
             id.clone_from(replacement);
         }
     };
+    let mut keys = HashMap::new();
+    let mut key = |other, old| {
+        let next = keys.len() as u64 + 1;
+        *keys.entry((other, old)).or_insert(next)
+    };
+    for record in &mut tabs.tabs {
+        if let Some(kept) = &mut record.kept {
+            kept.remap(&mut |old| key(false, old), &mut |_| {});
+        }
+    }
     for mut record in others.tabs {
         remap(&mut record.id);
+        if let Some(kept) = &mut record.kept {
+            kept.remap(&mut |old| key(true, old), &mut remap);
+        }
         if let Some(window) = &mut record.window {
             remap(&mut window.opener);
             remap(&mut window.first);
@@ -138,6 +151,26 @@ mod tests {
             .iter()
             .map(|record| (record.id.as_str(), record.profile.as_deref()))
             .collect()
+    }
+
+    #[test]
+    fn a_saved_request_follows_its_tab_and_stays_apart_from_another_hold() {
+        use crate::holder::{Holds, Now, Place};
+        let mut plain = store(1, &[("b1", None, 1)]);
+        let mut work = store(1, &[("b1", Some("work"), 2)]);
+        let mut one = Holds::default();
+        one.take("b1", "phone", &None, Place::default(), Now::read());
+        plain.tabs[0].kept = one.kept("b1");
+        let mut two = Holds::default();
+        let (id, _) = two.ask("b1", &None, "Sign in", "Done", Place::default(), Now::read());
+        work.tabs[0].kept = two.kept("b1");
+        let mut restored = Holds::default();
+        for record in merge(plain, work).tabs {
+            restored.restore(&record.id, record.kept.unwrap());
+        }
+        assert_eq!(restored.tab_of(&id).as_deref(), Some("b2"));
+        assert!(restored.give_back("b1", Now::read()));
+        assert!(restored.is_held("b2"));
     }
 
     #[test]

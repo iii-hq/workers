@@ -317,3 +317,36 @@ async fn a_pulling_viewer_keeps_the_tab_drawing_until_it_leaves() {
     rest(&tab).await;
     sessions.stop_all().await;
 }
+
+#[tokio::test]
+async fn a_thumbnail_leaves_a_resting_window_minimized_and_lets_the_tab_sleep() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (sessions, _) = worker(&scratch, |cfg| cfg.inactive_after_ms = 0);
+    let tab = open(&sessions, None, serve_site()).await;
+    rest(&tab).await;
+    let lease = browser::functions::frame::ViewerLease {
+        viewer_id: "grid".to_string(),
+        lease_ms: 20_000,
+        scale: 1.0,
+    };
+    let wish = browser::preview::Wish {
+        max_width: 340,
+        every: Duration::from_secs(1),
+    };
+    sessions
+        .previews
+        .join(&sessions.config.load(), &tab.tab, true, &lease, wish);
+    let _ = sessions
+        .previews
+        .pull(&tab.tab, "grid", None, Duration::from_millis(300))
+        .await;
+    assert!(minimized(&tab).await);
+    assert!(!sessions.previews.casting(&tab.id));
+    sessions.sleep(&tab.id, "idle").await;
+    assert!(sessions.get(&tab.id).is_none());
+    assert!(sessions.tab(&tab.id).is_some());
+    sessions.stop_all().await;
+}

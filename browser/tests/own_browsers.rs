@@ -89,7 +89,7 @@ async fn no_tab_attaches_to_the_workers_own_browser() {
     let (sessions, _) = worker(&scratch, |_| {});
     let (tab, addresses) = addresses(&sessions, &serve_site()).await;
     for cdp in addresses {
-        let attached = sessions.attach(cdp.clone(), None, None, false).await;
+        let attached = sessions.attach(cdp.clone(), None, None, false, None).await;
         let Err(error) = attached else {
             panic!("attached through {cdp}");
         };

@@ -58,6 +58,7 @@ async fn a_profile_closed_to_agents_refuses_them() {
     let mut observers = Vec::new();
     for source in [
         events::ON_NAVIGATED_FN,
+        events::ON_SESSION_UPDATED_FN,
         events::ON_RECORDING_CHANGED_FN,
         functions::SESSIONS_LIST_ID,
         functions::recording::RECORDING_LIST_ID,
@@ -365,5 +366,72 @@ async fn a_run_under_way_does_no_more_in_a_profile_closed_to_agents() {
     let title = evaluate("document.title").await.expect("read the title");
     assert_eq!(title["value"], "untouched", "the button was pressed");
     somebody.shutdown_async().await;
+    world.end().await;
+}
+
+/// The agent is due a message and its turn ends while the profile closes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_at_rest_hears_nothing_of_a_profile_closed_while_it_waited() {
+    if !private_home::in_child() {
+        return;
+    }
+    let Some(world) = World::start().await else {
+        eprintln!("skipping: `iii` not available");
+        return;
+    };
+    let checking = Arc::new(tokio::sync::Notify::new());
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let (began, done) = (checking.clone(), finish.clone());
+    world.caller.register_function(
+        "harness::status",
+        RegisterFunction::new_async(move |_: Value| {
+            let (began, done) = (began.clone(), done.clone());
+            async move {
+                began.notify_one();
+                done.notified().await;
+                Ok::<_, iii_sdk::errors::Error>(json!({ "status": "completed" }))
+            }
+        }),
+    );
+    world.caller.register_function(
+        "session::get",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, iii_sdk::errors::Error>(json!({ "meta": { "metadata": {} } }))
+        }),
+    );
+    let (send, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    world.caller.register_function(
+        "harness::send",
+        RegisterFunction::new(move |message: Value| {
+            let _ = send.send(message);
+            Ok::<_, iii_sdk::errors::Error>(json!({ "accepted": true }))
+        }),
+    );
+    let tab = world
+        .ask(true, "browser::sessions::start", json!({}))
+        .await
+        .unwrap();
+    let id = &tab["session_id"];
+    let screen = json!({ "session_id": id, "by": "person", "viewer_id": "phone" });
+    world
+        .ask(false, "browser::sessions::take", screen.clone())
+        .await
+        .unwrap();
+    let act = json!({ "session_id": id, "expression": "1" });
+    let refused = world.ask(true, "browser::evaluate", act).await.unwrap();
+    assert_eq!(refused["held"], true);
+    world
+        .ask(false, "browser::sessions::give_back", screen)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(15), checking.notified())
+        .await
+        .expect("the worker checked whether the conversation rests");
+    world
+        .ask(false, "browser::profiles::set-agents", closed_to_agents("default"))
+        .await
+        .unwrap();
+    finish.notify_one();
+    assert!(timeout(Duration::from_secs(4), sent.recv()).await.is_err());
     world.end().await;
 }

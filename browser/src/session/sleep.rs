@@ -137,7 +137,7 @@ impl Ready {
             && sessions
                 .get(&s.id)
                 .is_some_and(|live| Arc::ptr_eq(&live, s))
-            && !sessions.held(s)
+            && !sessions.busy_for_sleep(s)
             && match &self.answer {
                 Answer::Empty => true,
                 Answer::Remember(page) => page.matches(&s.tab.url()),
@@ -169,7 +169,7 @@ impl Ready {
 }
 
 impl Sessions {
-    pub(super) fn held(&self, session: &Session) -> bool {
+    pub(super) fn busy_for_sleep(&self, session: &Session) -> bool {
         self.is_needed(session)
             || *session.restoring.borrow()
             || (session.painting.busy()
@@ -181,7 +181,6 @@ impl Sessions {
                 .try_lock()
                 .is_ok_and(|r| r.as_ref().is_none_or(Recording::over))
             || session.navigation_lock.try_lock().is_err()
-            || !self.waiting_handoffs(&session.id).is_empty()
             || session
                 .tab
                 .downloads

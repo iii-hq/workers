@@ -71,8 +71,8 @@ impl Session {
             self.rest(&sessions).await;
             // A download or sound can start without anyone calling the tab.
             while self.painting.minimized.lock().await.is_some() {
-                if sessions.held(&self) {
-                    self.resume_painting().await;
+                if sessions.busy_for_sleep(&self) {
+                    self.resume_painting(&sessions).await;
                     if self.painting.minimized.lock().await.is_none() {
                         break;
                     }
@@ -82,9 +82,13 @@ impl Session {
         }
     }
 
+    pub(crate) async fn resting(&self) -> bool {
+        self.painting.minimized.lock().await.is_some()
+    }
+
     async fn rest(&self, sessions: &Sessions) {
         let mut minimized = self.painting.minimized.lock().await;
-        if minimized.is_some() || sessions.held(self) || sessions.may_share_window(self) {
+        if minimized.is_some() || sessions.busy_for_sleep(self) || sessions.may_share_window(self) {
             return;
         }
         let Ok(Ok(window)) = timeout(
@@ -95,7 +99,7 @@ impl Session {
         else {
             return;
         };
-        if window.bounds.window_state != Some(WindowState::Normal) || sessions.held(self) {
+        if window.bounds.window_state != Some(WindowState::Normal) || sessions.busy_for_sleep(self) {
             return;
         }
 
@@ -104,7 +108,7 @@ impl Session {
         if !matches!(
             timeout(WAKE_LIMIT, self.emulate_focus(true)).await,
             Ok(Ok(()))
-        ) || sessions.held(self)
+        ) || sessions.busy_for_sleep(self)
         {
             let _ = timeout(WAKE_LIMIT, self.emulate_focus(false)).await;
             return;
@@ -121,6 +125,7 @@ impl Session {
             return;
         }
         *minimized = Some(window.window_id);
+        sessions.previews.cast_changed(&self.id);
         // A viewer's seed read must never get the picture from before the rest.
         self.forget_pictures();
         self.frames.send_replace(None);
@@ -146,16 +151,16 @@ impl Session {
             .map_err(|e| format!("could not change the browser window: {e}"))
     }
 
-    pub(super) async fn start_work(self: &Arc<Self>) -> ActiveSession {
+    pub(super) async fn start_work(self: &Arc<Self>, sessions: &Sessions) -> ActiveSession {
         self.painting.working.fetch_add(1, Ordering::AcqRel);
         let work = ActiveSession(self.clone());
-        self.resume_painting().await;
+        self.resume_painting(sessions).await;
         work
     }
 
     /// Never fails the call that needs the page: a page that is stuck in a
     /// script doesn't paint, and calls are how one gets out of that.
-    async fn resume_painting(&self) {
+    async fn resume_painting(&self, sessions: &Sessions) {
         let mut minimized = self.painting.minimized.lock().await;
         let Some(id) = *minimized else {
             return;
@@ -167,6 +172,7 @@ impl Session {
             return;
         }
         *minimized = None;
+        sessions.previews.cast_changed(&self.id);
         let painted = timeout(WAKE_LIMIT, async {
             self.emulate_focus(false).await?;
             // A navigation can destroy the first context.
