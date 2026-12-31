@@ -745,21 +745,20 @@ fn about(core: &Core, root: Option<&str>) -> Res<Option<String>> {
 
 /// What a message begins with, or the first file it brings, on one line.
 fn opening(core: &Core, m: &Message) -> Res<String> {
-    Ok(line(&words(core, m)?, 120))
+    Ok(line(&words(m, core.said(m)?), 120))
 }
 
 /// What a message says for itself, in all of its lines, or the first file it brings.
-pub(crate) fn words(core: &Core, m: &Message) -> Res<String> {
-    let (said, parts) = core.said(m)?;
+pub(crate) fn words(m: &Message, (said, parts): (String, Parts)) -> String {
     let said = match &m.more.forward {
         Some(_) => crate::forward::split(&said).1,
         None => said,
     };
     let text = parts.brief(&said);
-    Ok(match m.files.as_slice() {
+    match m.files.as_slice() {
         [file, ..] if text.trim().is_empty() => file_name(&file.name),
         _ => text,
-    })
+    }
 }
 
 fn is_saved(core: &Core, message: &str) -> Res<bool> {

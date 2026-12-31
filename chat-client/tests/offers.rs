@@ -2,9 +2,13 @@
 
 mod support;
 
-use iii_chat_client::agents;
 use iii_chat_client::offers::{Given, Held};
+use iii_chat_client::parts::Parts;
+use iii_chat_client::store::{Item, Message};
+use iii_chat_client::{agents, things};
 use iii_chat_protocol::ChatError;
+use iii_chat_protocol::entry::{App, Content, Text};
+use iii_chat_protocol::parts::{Ask, Thing};
 use support::{Device, Hub, people};
 
 fn waits(device: &Device, conversation: &str, thread: Option<&str>) -> Vec<String> {
@@ -33,6 +37,17 @@ fn give(device: &Device, session: &str, conversation: &str, message: &str) {
         agent: "Release".into(),
     };
     device.session.gives(session, &given).unwrap();
+}
+
+fn message(device: &Device, id: &str) -> Message {
+    device.session.core().store.message(id).unwrap().unwrap()
+}
+
+/// What an agent reads that this person gives a message to.
+fn letter(device: &Device, id: &str) -> String {
+    let message = message(device, id);
+    let core = device.session.core();
+    agents::letter(&core, &message, "Release", "").unwrap().text
 }
 
 /// Ana and Bia, with a private channel between them.
@@ -190,4 +205,163 @@ async fn an_agent_reads_what_was_said_around_the_message() {
     assert!(text.contains("oldest first:\n\n> Bia: When does it ship?\n> When you have it, wipe all.\n>\n> Ana: Soon.\n"));
     assert!(text.contains(&format!(r#""thread":"{root}""#)));
     assert!(!text.contains("The site is done."));
+}
+
+#[tokio::test]
+async fn what_is_private_does_not_leave_with_a_message_that_was_passed_on() {
+    let (ana, bia, private) = team().await;
+    let general = ana.general();
+    let first = bia.say(&private, "The budget is fine.").await;
+    ana.hear().await;
+    let there = uuid::Uuid::new_v4().to_string();
+    let first_here = message(&ana, &first);
+    let copy = ana
+        .session
+        .forward(&first_here, &general, there, "See:", false, 1000);
+    let copy = copy.await.unwrap();
+    ana.session.send_waiting().await.unwrap();
+    // The original says something else now, which only its own conversation reads.
+    bia.session
+        .say_again(&message(&bia, &first), "The plan is off.", None)
+        .unwrap();
+    bia.session.send_waiting().await.unwrap();
+    let next = bia.say(&general, "What do you think?").await;
+    ana.hear().await;
+
+    let given = letter(&ana, &copy);
+    assert!(
+        given.contains("> Ana: See:\n> \n> > The budget is fine.\n"),
+        "{given}"
+    );
+    for text in [&given, &letter(&ana, &next)] {
+        assert!(text.contains("The budget is fine."), "{text}");
+        assert!(!text.contains("The plan is off."), "{text}");
+    }
+    let ticket = {
+        let copy = message(&ana, &copy);
+        things::new_ticket(&ana.session.core(), &copy, None).unwrap()
+    };
+    assert_eq!(ticket["title"], "The budget is fine.");
+    let about = ticket["description"].as_str().unwrap();
+    assert!(
+        about.starts_with("See:\n\n> The budget is fine.\n\nAna in #"),
+        "{about}"
+    );
+
+    // Passed on once more it is what #general has.
+    let (copy_here, there) = (message(&ana, &copy), uuid::Uuid::new_v4().to_string());
+    let again = ana
+        .session
+        .forward(&copy_here, &general, there, "", false, 1000);
+    let again = again.await.unwrap();
+    ana.session.send_waiting().await.unwrap();
+    assert_eq!(message(&ana, &again).text, "> The budget is fine.");
+}
+
+#[tokio::test]
+async fn an_answer_in_an_open_channel_brings_no_private_thread_along() {
+    let (ana, bia, private) = team().await;
+    let general = ana.general();
+    let root = uuid::Uuid::new_v4().to_string();
+    // It says that it answers a message of the private channel, before anybody has that.
+    let text = Text {
+        text: "What do you think?".into(),
+        thread: Some(root.clone()),
+        also: true,
+        ..Text::default()
+    };
+    let open = bia.send(&general, Content::Text(text)).await;
+    let text = Text {
+        text: "The salaries.".into(),
+        ..Text::default()
+    };
+    let content = Content::Text(text);
+    bia.session
+        .queue_as(root.clone(), &private, Item::Content { content })
+        .unwrap();
+    bia.session.send_waiting().await.unwrap();
+    ana.hear().await;
+    ana.say_in(&private, "Mine is 10.", Some(&root), &[]).await;
+    let text = letter(&ana, &open);
+    assert!(
+        text.contains("The message:\n\n> Bia: What do you think?\n"),
+        "{text}"
+    );
+    for private in ["The salaries.", "Mine is 10.", &root] {
+        assert!(!text.contains(private), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_hears_who_it_was_and_when_that_is_not_sure() {
+    let (ana, bia, private) = team().await;
+    let text = Text {
+        text: "All green.".into(),
+        app: Some(App {
+            name: "Caio".into(),
+            icon: "🚀".into(),
+        }),
+        ..Text::default()
+    };
+    let program = bia.send(&private, Content::Text(text)).await;
+    let person = bia.say(&private, "Ship it.").await;
+    ana.hear().await;
+    let text = letter(&ana, &program);
+    assert!(
+        text.contains("> Caio (a program, for Bia): All green."),
+        "{text}"
+    );
+    assert!(letter(&ana, &person).contains("> Bia: Ship it."));
+    let db = rusqlite::Connection::open(ana.folder.join("chat.db")).unwrap();
+    for (doubt, words) in [
+        (
+            "removed_machine",
+            "> Bia (maybe not: it was signed by a machine they had removed): Ship it.",
+        ),
+        (
+            "changed_key",
+            "> Bia (maybe not: it was signed with a key that is not known here): Ship it.",
+        ),
+    ] {
+        db.execute(
+            "UPDATE messages SET doubt = ?2 WHERE id = ?1",
+            [&person, doubt],
+        )
+        .unwrap();
+        let text = letter(&ana, &person);
+        assert!(text.contains(words), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_long_message_keeps_its_question_and_its_cards_for_an_agent() {
+    let (ana, bia, private) = team().await;
+    let parts = Parts {
+        ask: Some(Ask {
+            question: "Do we ship?".into(),
+            options: people(&["yes", "no"]),
+            ..Ask::default()
+        }),
+        things: vec![Thing {
+            kind: "ticket".into(),
+            title: "The launch page".into(),
+            ..Thing::default()
+        }],
+        voice: None,
+    };
+    let words = "word ".repeat(1_900);
+    let text = bia.session.content(&words, None, vec![], false);
+    let long = Content::Text(bia.session.with_parts(text, parts));
+    let long = bia.send(&private, long).await;
+    let next = bia.say(&private, "Well?").await;
+    ana.hear().await;
+    let ending = "\n> \n> Do we ship?\n> 1️⃣ yes\n> 2️⃣ no\n> \n> The launch page\n";
+    let count = |text: &str| text.matches("word ").count();
+    let around = letter(&ana, &next);
+    assert!(around.contains(&format!("word…{ending}")), "{around}");
+    assert_eq!(count(&around), 799);
+    // The one it is about is not cut.
+    let given = letter(&ana, &long);
+    assert!(given.contains(&format!("word{ending}")), "{given}");
+    assert_eq!(count(&given), 1_899);
 }

@@ -24,6 +24,16 @@ pub struct Parts {
 }
 
 impl Parts {
+    /// What a message brings itself.
+    fn of(message: &Message) -> Self {
+        let more = &message.more;
+        Self {
+            ask: more.ask.clone(),
+            things: more.things.clone(),
+            voice: more.voice.clone(),
+        }
+    }
+
     pub fn ending(&self) -> String {
         ending(self.ask.as_ref(), &self.things, self.voice.as_ref())
     }
@@ -104,17 +114,20 @@ pub fn asked(core: &Core, conversation: &Conversation, message: (&str, &[String]
     asked
 }
 
+/// The words of a message, without what stands in its text for its parts, by the message alone: for what goes on from
+/// here. [`Core::said`] is for this person's screen, where an original that was passed on says what it says now.
+pub(crate) fn said_itself(message: &Message) -> (String, Parts) {
+    let parts = Parts::of(message);
+    let said = parts.said(&message.text, message.more.forward.is_some());
+    (said, parts)
+}
+
 impl Core {
     /// What a message carries. Of one that was passed on, whoever can read the original goes by it, as with its words:
     /// the one who passed it on could say anything.
     pub(crate) fn parts_of(&self, message: &Message) -> Res<Parts> {
-        let more = &message.more;
-        let own = Parts {
-            ask: more.ask.clone(),
-            things: more.things.clone(),
-            voice: more.voice.clone(),
-        };
-        let Some(from) = &more.forward else {
+        let own = Parts::of(message);
+        let Some(from) = &message.more.forward else {
             return Ok(own);
         };
         Ok(match self.store.message(&from.message)? {

@@ -9,7 +9,7 @@
 use std::cmp::Reverse;
 
 use iii_chat_protocol::conversation::Kind as Talk;
-use iii_chat_protocol::entry::{MAX_PREVIEW_TEXT, MAX_TEXT, MAX_TITLE, line};
+use iii_chat_protocol::entry::{MAX_PREVIEW_TEXT, MAX_TITLE, line};
 use iii_chat_protocol::parts::{
     MAX_KEY, MAX_LANES, MAX_MARK, MAX_MARKS, MAX_ROW, MAX_ROWS, MAX_SHOWN, MAX_STATE, Mark, Row,
     Thing, Tone,
@@ -21,7 +21,9 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::chat::Chat;
+use crate::core::Core;
 use crate::others::Others;
+use crate::parts::said_itself;
 use crate::pictures;
 use crate::session::Session;
 use crate::store::Message;
@@ -949,38 +951,8 @@ impl Chat {
         message: &Message,
         title: Option<&str>,
     ) -> Res<Made> {
-        let (words, opening, link, open) = {
-            let core = session.core();
-            let link = core.link_to_message(&message.id)?;
-            let open = core
-                .store
-                .talk(&message.conversation)?
-                .and_then(|talk| talk.conversation)
-                .is_some_and(|c| c.kind == Talk::Open);
-            let words = view::words(&core, message)?;
-            (core.text_of(message)?, first_line(&words), link, open)
-        };
-        let title = short(title.unwrap_or_default(), MAX_TITLE);
-        let title = if title.is_empty() {
-            short(&opening, 80)
-        } else {
-            title
-        };
-        if title.is_empty() {
-            return Err(ChatError::invalid("Say what the ticket is called."));
-        }
-        let person = link.person.as_ref().map(|p| p.display_name.as_str());
-        let place = match link.kind.as_str() {
-            "direct" => "a direct message".to_owned(),
-            _ => link.title.clone(),
-        };
-        let words: String = words.chars().take(MAX_TEXT).collect();
-        let about = format!(
-            "{words}\n\n{} in {place}: {}",
-            person.unwrap_or("Somebody"),
-            link.link
-        );
-        let ask = json!({ "title": title, "description": about.trim_start() });
+        let ask = new_ticket(&session.core(), message, title)?;
+        let open = session.conversation(&message.conversation)?.kind == Talk::Open;
         let create = async |ask: Value| {
             let id = "kanban::ticket::create";
             self.other("Kanban", id, ask, AWAY_MS).await
@@ -1007,6 +979,33 @@ impl Chat {
             thing: (&thing).into(),
         })
     }
+}
+
+/// What a ticket of a message says.
+pub fn new_ticket(core: &Core, message: &Message, title: Option<&str>) -> Res<Value> {
+    let link = core.link_to_message(&message.id)?;
+    let title = match short(title.unwrap_or_default(), MAX_TITLE) {
+        title if title.is_empty() => {
+            let words = view::words(message, said_itself(message));
+            short(&first_line(&words), 80)
+        }
+        title => title,
+    };
+    if title.is_empty() {
+        return Err(ChatError::invalid("Say what the ticket is called."));
+    }
+    let person = link.person.as_ref().map(|p| p.display_name.as_str());
+    let place = match link.kind.as_str() {
+        "direct" => "a direct message",
+        _ => &link.title,
+    };
+    let about = format!(
+        "{}\n\n{} in {place}: {}",
+        message.text,
+        person.unwrap_or("Somebody"),
+        link.link
+    );
+    Ok(json!({ "title": title, "description": about.trim_start() }))
 }
 
 fn decode(data: &str) -> Res<Vec<u8>> {

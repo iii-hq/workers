@@ -459,6 +459,17 @@ async fn a_voice_message_has_its_sound_and_what_was_heard() {
     }
 }
 
+async fn pass_on(device: &Device, id: &str, to: &str) -> String {
+    let message = device.session.core().store.message(id).unwrap().unwrap();
+    let there = uuid::Uuid::new_v4().to_string();
+    let sent = device
+        .session
+        .forward(&message, to, there, "See:", false, 1000);
+    let sent = sent.await.unwrap();
+    device.session.send_waiting().await.unwrap();
+    sent
+}
+
 #[tokio::test]
 async fn what_is_passed_on_keeps_its_words_cards_and_voice_and_leaves_the_question_behind() {
     let team = Team::new().await;
@@ -480,13 +491,7 @@ async fn what_is_passed_on_keeps_its_words_cards_and_voice_and_leaves_the_questi
     team.hear().await;
 
     let forward = async |id: &str| {
-        let message = bia.session.core().store.message(id).unwrap().unwrap();
-        let there = uuid::Uuid::new_v4().to_string();
-        let sent = bia
-            .session
-            .forward(&message, group, there, "See:", false, 1000);
-        let sent = sent.await.unwrap();
-        bia.session.send_waiting().await.unwrap();
+        let sent = pass_on(bia, id, group).await;
         team.hear().await;
         sent
     };
@@ -517,7 +522,48 @@ async fn what_is_passed_on_keeps_its_words_cards_and_voice_and_leaves_the_questi
     let (_, sound) = ana.session.get_file(&there, &voice.file.id).await.unwrap();
     assert_eq!(sound, b"RIFF");
 
-    // Once it is deleted nothing of it is left where it was passed on to.
+    // All of them at once: the question stays as words, and what is drawn is not told as well.
+    let (files, voice) = self::voice(ana, private, "On time.").await;
+    let parts = Parts {
+        ask: Some(ask("Lunch?", &["yes", "no"])),
+        things: vec![ticket()],
+        voice: Some(voice),
+    };
+    let all = send(ana, private, "Three things.", files, parts).await;
+    team.hear().await;
+    let all = forward(&all).await;
+    // Who can read the original, and who has the copy alone.
+    for original in [true, false] {
+        if !original {
+            let db = rusqlite::Connection::open(ana.folder.join("chat.db")).unwrap();
+            db.execute("DELETE FROM messages WHERE conversation = ?1", [private])
+                .unwrap();
+        }
+        let shown = message(ana, group, &all);
+        assert_eq!(
+            shown.said,
+            "See:\n\n> Three things.\n>\n> Lunch?\n> 1️⃣ yes\n> 2️⃣ no"
+        );
+        assert!(shown.text.contains("> 2️⃣ no\n>\n> 🎤 0:08\n> On time.\n"));
+        assert_eq!((shown.things.len(), shown.voice.is_some()), (1, true));
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_left_of_what_was_passed_on_and_deleted() {
+    let team = Team::new().await;
+    let (ana, bia) = (&team.ana, &team.bia);
+    let [_, private, group] = &team.places;
+    let (files, voice) = voice(ana, private, "On time.").await;
+    let parts = Parts {
+        things: vec![ticket()],
+        voice: Some(voice),
+        ..Parts::default()
+    };
+    let spoken = send(ana, private, "", files, parts).await;
+    team.hear().await;
+    let there = pass_on(bia, &spoken, group).await;
+    team.hear().await;
     ana.session.delete(&spoken).unwrap();
     ana.session.send_waiting().await.unwrap();
     team.hear().await;

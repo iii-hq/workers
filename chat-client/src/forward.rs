@@ -7,7 +7,7 @@
 
 use iii_chat_protocol::conversation::Conversation;
 use iii_chat_protocol::entry::{Content, Forward, MAX_TEXT, Preview, Text};
-use iii_chat_protocol::parts::Voice;
+use iii_chat_protocol::parts::{Voice, ending, said, spoken, with_ending};
 use iii_chat_protocol::{ChatError, Res};
 
 use crate::core::Core;
@@ -28,7 +28,7 @@ fn quote(words: &str) -> String {
 }
 
 /// The first `most` characters, with a mark where something was left out.
-fn first(words: &str, most: usize) -> String {
+pub(crate) fn first(words: &str, most: usize) -> String {
     if words.chars().count() <= most {
         return words.to_owned();
     }
@@ -78,6 +78,20 @@ fn words(message: &Message) -> String {
     }
 }
 
+/// The words of a message as they stand in the quote of who passes it on. Its question stays among them, before what
+/// stands for the cards and the voice: only these go along, and are cut off again.
+fn passed_on(message: &Message) -> String {
+    let (words, more) = (words(message), &message.more);
+    if more.ask.is_none() {
+        return words;
+    }
+    let asked = with_ending(
+        said(&words, &more.ending()),
+        &spoken(more.ask.as_ref(), &[]),
+    );
+    with_ending(&asked, &ending(None, &more.things, more.voice.as_ref()))
+}
+
 /// A message for the field, to answer it by: its first words, or the names of its files, and the link to it.
 pub fn quoted(message: &Message, link: &str) -> String {
     let mut words = words(message);
@@ -107,14 +121,15 @@ pub fn quoted(message: &Message, link: &str) -> String {
 
 impl Core {
     /// The text of a message as whoever reads it here should have it. Whoever can read what was passed on goes by it,
-    /// and not by what the one who passed it on says it was.
+    /// and not by what the one who passed it on says it was. It is for this person's screen alone: the original may be
+    /// of a private conversation, and say something else by now.
     pub(crate) fn text_of(&self, message: &Message) -> Res<String> {
         let Some(from) = &message.more.forward else {
             return Ok(message.text.clone());
         };
         Ok(match self.store.message(&from.message)? {
             Some(first) if first.deleted => split(&message.text).0,
-            Some(first) => compose(&split(&message.text).0, &first.text),
+            Some(first) => compose(&split(&message.text).0, &passed_on(&first)),
             None => message.text.clone(),
         })
     }
@@ -223,8 +238,7 @@ impl Session {
         // Before anything is sent for it.
         let conversation = self.may_write(to)?;
         let from = self.origin(message, &conversation)?;
-        let parts = self.core().parts_of(message)?;
-        let mut voice = parts.voice;
+        let mut voice = message.more.voice.clone();
         let mut sent = Vec::new();
         let mut files = Vec::new();
         for file in &message.files {
@@ -254,11 +268,11 @@ impl Session {
             });
         }
         let content = Content::Text(Text {
-            text: compose(note, &words(message)),
+            text: compose(note, &passed_on(message)),
             previews,
             forward: Some(from),
             // Not its question: the answers are where it was asked. Its words are in the quote, as all the others are.
-            things: parts.things,
+            things: message.more.things.clone(),
             voice,
             ..self.content(note, None, files, agent)
         });
