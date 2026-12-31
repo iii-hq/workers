@@ -40,6 +40,19 @@ export const createInlineVm: VmFactory = (bundle, onMessage, options) => {
       post({ t: 'send', text })
     },
   })
+  // As the worker's bootstrap does it (WebHostOptions.now).
+  if (options.clockShift) {
+    vm.runInContext(
+      `{
+        const RealDate = Date
+        globalThis.Date = class Date extends RealDate {
+          constructor(...args) { args.length ? super(...args) : super(RealDate.now() + ${options.clockShift}) }
+          static now() { return RealDate.now() + ${options.clockShift} }
+        }
+      }`,
+      context,
+    )
+  }
   setTimeout(() => {
     try {
       vm.runInContext(bundle, context, { filename: 'native.js' })

@@ -294,18 +294,7 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
 export const WEB_CATALOG = 8
 
 /** The types it has no drawing of: each has its source and its reference here, and no live preview. */
-export const WEB_MISSING = [
-  'Countdown',
-  'DataGrid',
-  'Dial',
-  'Diff',
-  'Flow',
-  'Slider',
-  'TimePicker',
-  'Treemap',
-  'ValueView',
-  'Video',
-]
+export const WEB_MISSING = ['DataGrid', 'Dial', 'Diff', 'Flow', 'TimePicker', 'Treemap', 'ValueView', 'Video']
 
 /** Whether the web preview draws this type (a catalogue type's name). */
 export function webDraws(type: string): boolean {
