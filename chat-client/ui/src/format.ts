@@ -1,6 +1,7 @@
 /**
  * The marks around what is written: `**bold**`, `> a quote`. Each is put where the selection is, and pressed once more
- * it is taken away. Pure functions of the text and the selection; the field shows what comes out.
+ * it is taken away; at the end of what was just written in it, it is left behind. Pure functions of the text and the
+ * selection; the field shows what comes out.
  */
 
 export interface Written {
@@ -18,7 +19,10 @@ const AROUND = {
     put: '_',
     find: /(?<![\p{L}\p{N}_])_(?![\s_])[^_\n]+?_(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}*])\*(?![\s*])[^*\n]+?\*(?![\p{L}\p{N}*])/gu,
   },
-  strike: { put: '~~', find: /~~(?!\s)[^\n]+?(?<!\s)~~/gu },
+  strike: {
+    put: '~~',
+    find: /~~(?!\s)[^\n]+?(?<!\s)~~|(?<![\p{L}\p{N}~])~(?![\s~])[^~\n]+?(?<!\s)~(?![\p{L}\p{N}~])/gu,
+  },
   code: { put: '`', find: /(?<!`)`(?!`)[^`\n]+`(?!`)/gu },
 } as const
 type Around = keyof typeof AROUND
@@ -46,17 +50,46 @@ const lineEnd = (text: string, at: number) => {
   return end < 0 ? text.length : end
 }
 
-/** The part of the line with this mark that the selection is in, marks included. */
-function spanAt({ text, from, to }: Written, find: RegExp, size: number): Span | null {
+/** The part of the line with this mark that the selection is in, marks included. `put`: the mark, as it is written here. */
+function spanAt({ text, from, to }: Written, find: RegExp, put: string): (Span & { size: number }) | null {
   const start = lineStart(text, from)
   const end = lineEnd(text, from)
   if (to > end) return null
   for (const found of text.slice(start, end).matchAll(find)) {
     const span = { from: start + found.index, to: start + found.index + found[0].length }
+    // Others write some of them with one letter: `*so*`, `~so~`.
+    const size = put && !found[0].startsWith(put) ? 1 : put.length
     // Inside, or the whole of it with its marks.
-    if ((from >= span.from + size && to <= span.to - size) || (from === span.from && to === span.to)) return span
+    if ((from >= span.from + size && to <= span.to - size) || (from === span.from && to === span.to)) {
+      return { ...span, size }
+    }
   }
   return null
+}
+
+/** Each mark in the text before the caret that begins or ends something. An underscore in `a_name` does neither. */
+const EACH: Record<Around, RegExp> = {
+  bold: /\*\*/g,
+  italic: /(?<![\p{L}\p{N}_])_(?!_)|(?<!_)_(?![\p{L}\p{N}_])/gu,
+  strike: /~~/g,
+  code: /(?<!`)`(?!`)/g,
+}
+const ENDS = /^(?:\*\*|~~|`|_)+/
+
+/**
+ * The mark that the caret stands at the end of, with nothing after it but the ends of others: `**so _far|_**` is at
+ * the end of both. What is written there goes on in it.
+ */
+function endAt({ text, from, to }: Written, mark: Around): { begins: number; ends: readonly string[] } | null {
+  if (from !== to) return null
+  const { put } = AROUND[mark]
+  const all: string[] = ENDS.exec(text.slice(to, lineEnd(text, to)))?.[0].match(/\*\*|~~|`|_/g) ?? []
+  const at = all.indexOf(put)
+  if (at < 0) return null
+  const start = lineStart(text, from)
+  const before = [...text.slice(start, from).matchAll(EACH[mark])]
+  // An even number is closed: what follows the caret begins the next one.
+  return before.length % 2 ? { begins: start + before[before.length - 1].index, ends: all.slice(0, at) } : null
 }
 
 /** The block of code the line is in: the lines with its marks, from the first to the last letter. */
@@ -89,37 +122,77 @@ export function marksAt(written: Written): ReadonlySet<Mark> {
   if (fenceAt(text, from)) return new Set<Mark>(['block'])
   const on = new Set<Mark>()
   for (const mark of Object.keys(AROUND) as Around[]) {
-    if (spanAt(written, AROUND[mark].find, AROUND[mark].put.length)) on.add(mark)
+    if (endAt(written, mark) || spanAt(written, AROUND[mark].find, AROUND[mark].put)) on.add(mark)
   }
   const at = linesOf(written)
   const lines = text.slice(at.from, at.to).split('\n')
   for (const mark of Object.keys(LINES) as Lines[]) {
     if (allHave(lines, mark)) on.add(mark)
   }
-  if (spanAt(written, LINK, 0)) on.add('link')
+  if (spanAt(written, LINK, '')) on.add('link')
   return on
 }
 
 const cut = (text: string, from: number, to: number, put = '') => text.slice(0, from) + put + text.slice(to)
 
+/**
+ * Steps out of a mark, as a press on it does in any other field: what was written keeps it, and what comes next has it
+ * no more. The other marks go on. With nothing written in it the mark goes. Null: the caret is not at its end.
+ */
+function stepOut(written: Written, mark: Around): Written | null {
+  const { text, from } = written
+  const { put } = AROUND[mark]
+  const end = endAt(written, mark)
+  if (!end) return null
+  const { begins, ends } = end
+  const closed = ends.join('')
+  const inner = text.slice(begins + put.length, from)
+  const rest = closed + text.slice(from + closed.length + put.length)
+  if (!inner.replace(/[*_~`\s]/g, '')) {
+    return { text: text.slice(0, begins) + inner + rest, from: from - put.length, to: from - put.length }
+  }
+  // A mark holds on to a word, never to the space beside it.
+  const [, before, words, after] = inner.match(/^(\s*)([\s\S]*?)(\s*)$/) as RegExpMatchArray
+  const again = [...ends].reverse().join('')
+  const kept = `${text.slice(0, begins)}${before}${put}${words}${closed}${put}${after}${again}`
+  return { text: kept + rest, from: kept.length, to: kept.length }
+}
+
+/** Marks around the caret with nothing in them, as a press leaves them, say nothing: they are not sent. */
+export function withoutEmpty(written: Written): string {
+  const { text, from, to } = written
+  let [before, after] = [text.slice(0, from), text.slice(to)]
+  if (from !== to) return text
+  for (;;) {
+    const put = ['**', '~~', '`', '_'].find((put) => before.endsWith(put) && after.startsWith(put))
+    // Three of them are the fence of a block.
+    if (!put || (put === '`' && (before.endsWith('``') || after.startsWith('``')))) return before + after
+    before = before.slice(0, -put.length)
+    after = after.slice(put.length)
+  }
+}
+
 function around(written: Written, mark: Around): Written {
   const { text, from, to } = written
   const { find, put } = AROUND[mark]
-  const size = put.length
-  const span = spanAt(written, find, size)
+  const out = stepOut(written, mark)
+  if (out) return out
+  const span = spanAt(written, find, put)
   if (span) {
+    const { size } = span
     const inner = text.slice(span.from + size, span.to - size)
     const back = (at: number) => Math.min(Math.max(at - size, span.from), span.from + inner.length)
     return { text: cut(text, span.from, span.to, inner), from: back(from), to: back(to) }
   }
-  // Pressed twice in a row, also where it is not read as a mark: with nothing in it, or inside of a word.
+  const size = put.length
+  // Pressed twice in a row, also where it is not read as a mark, inside of a word.
   if (from >= size && text.slice(from - size, from) === put && text.slice(to, to + size) === put) {
     return { text: cut(text, from - size, to + size, text.slice(from, to)), from: from - size, to: to - size }
   }
   // A mark holds on to a word, never to a space, and ends with its line.
   let at = from
   let end = to
-  const out = text
+  const marked = text
     .slice(from, to)
     .split('\n')
     .map((line, i, all) => {
@@ -131,9 +204,9 @@ function around(written: Written, mark: Around): Written {
     })
     .join('\n')
   return {
-    text: cut(text, from, to, out),
-    from: Math.min(at, from + out.length),
-    to: end < 0 ? from + out.length + end : from + out.length,
+    text: cut(text, from, to, marked),
+    from: Math.min(at, from + marked.length),
+    to: end < 0 ? from + marked.length + end : from + marked.length,
   }
 }
 
@@ -185,7 +258,7 @@ function block(written: Written): Written {
 
 function link(written: Written): Written {
   const { text, from, to } = written
-  const span = spanAt(written, LINK, 0)
+  const span = spanAt(written, LINK, '')
   if (span) {
     const label = text.slice(span.from, span.to).replace(LINK, '$1')
     return { text: cut(text, span.from, span.to, label), from: span.from, to: span.from + label.length }

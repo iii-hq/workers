@@ -1114,20 +1114,25 @@ pub fn names_only_who_is_here(text: &str) -> bool {
         && !named.iter().any(|word| EVERYONE.contains(&word.as_str()))
 }
 
-/// The people a text names with `@name` or `@Display Name`, and `*` for `@channel`, `@everyone` or `@here`.
+/// The people a text names with `@name` or `@Display Name`, and `*` for `@channel`, `@everyone` or `@here`. The page
+/// marks them in the same way (`namedAt` of ui/src/names.ts).
 pub fn mentions(core: &Core, text: &str) -> Vec<String> {
     let mut found = Vec::new();
     for after in after_ats(text) {
-        let called = |m: &&iii_chat_protocol::api::Member| {
-            let rest = after.strip_prefix(&m.display_name.to_lowercase());
-            m.display_name.contains(' ')
-                && rest.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
-        };
-        let longest = core.team.iter().filter(called);
-        if let Some(member) = longest.max_by_key(|m| m.display_name.len()) {
+        // Whether it is there in full, or only the beginning of somebody else's: "Ana Souzada" is not Ana Souza.
+        let fits = core.team.iter().filter_map(|m| {
+            let rest = after.strip_prefix(&m.display_name.to_lowercase())?;
+            let goes_on = rest.starts_with(char::is_alphanumeric);
+            m.display_name.contains(' ').then_some((m, goes_on))
+        });
+        let (another, full): (Vec<_>, Vec<_>) = fits.partition(|(_, goes_on)| *goes_on);
+        if let Some((member, _)) = full.iter().max_by_key(|(m, _)| m.display_name.len()) {
             if !found.contains(&member.name) {
                 found.push(member.name.clone());
             }
+            continue;
+        }
+        if !another.is_empty() {
             continue;
         }
         let name = match word(&after).as_str() {

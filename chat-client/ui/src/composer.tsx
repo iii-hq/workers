@@ -4,16 +4,29 @@ import { ArrowUp, CaseSensitive, Check, CircleAlert, LoaderCircle, Lock, Papercl
 import { type Ref, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlsoToChannel } from './also'
 import type { Conversation, Message, Ran } from './api'
-import { Avatar } from './bits'
-import { commandLine, readCommand } from './commands'
+import { Avatar, useGoes } from './bits'
+import { beginsCommand, commandLine, readCommand } from './commands'
 import { asksBefore, type Choice, choicesFor, wordAt } from './complete'
 import { leave } from './conversation-actions'
 import { Custom, useTeamEmoji } from './custom'
-import { addFile, type Draft, getDraft, placeDraft, saveDraft, sendDraft, setDraft, useDraft } from './drafts'
+import {
+  addFile,
+  type Draft,
+  getDraft,
+  lengthOf,
+  MAX_TEXT,
+  placeDraft,
+  saveDraft,
+  sendAsFile,
+  sendDraft,
+  setDraft,
+  useDraft,
+} from './drafts'
 import { emojiNamed, withEmoji } from './emoji'
 import { EmojiPicker } from './emoji-picker'
+import { useEmoji } from './every-emoji'
 import { FileGlyph } from './files'
-import { format, type Mark, markOfKey, marksAt, newLine, type Written } from './format'
+import { format, type Mark, markOfKey, marksAt, newLine, type Written, withoutEmpty } from './format'
 import { FormatRow, useFormatting } from './format-row'
 import { Smile } from './icons'
 import { Paused } from './paused'
@@ -60,8 +73,9 @@ export function Composer({
   const [selected, setSelected] = useState({ from: text.length, to: text.length })
   const caret = Math.min(selected.from, text.length)
   const setCaret = (from: number, to = from) => setSelected({ from, to })
-  /** What came of a command, or why it was not done: it stands over the field until something is written. */
+  /** What came of a command stands over the field for a while, and why it was not done until something is written. */
   const [answer, setAnswer] = useState<{ words: string; wrong: boolean } | null>(null)
+  useGoes(answer && !answer.wrong ? answer : null, () => setAnswer(null))
   const [formatting, toggleFormatting] = useFormatting()
   const [goTo, setGoTo] = useState<{ at: number; end?: number } | null>(null)
   const [chosen, setChosen] = useState(0)
@@ -109,9 +123,13 @@ export function Composer({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the text decides the height
   useLayoutEffect(() => {
     const element = field.current
-    if (!element) return
+    const box = element?.form
+    if (!element || !box) return
+    // The box keeps its height while the text is measured: else the list over it grows for a moment, and loses its end.
+    box.style.minHeight = `${box.offsetHeight}px`
     element.style.height = 'auto'
     element.style.height = `${element.scrollHeight}px`
+    box.style.minHeight = ''
   }, [text])
 
   const addFiles = (files: readonly File[]) => {
@@ -130,14 +148,18 @@ export function Composer({
   useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), addFiles }))
 
   const broken = !editing && draft.files.some((f) => f.error)
-  const mayBeCommand = !editing && /^\s*\/[a-z-]*(?:\s|$)/i.test(text)
+  const length = lengthOf(text)
+  const tooLong = length > MAX_TEXT
+  const mayBeCommand = !editing && beginsCommand(text)
   const commands = useCommands(model, conversation.id, mayBeCommand)
   // Before the list is here, the worker says what a line is.
   const line = mayBeCommand && commands ? commandLine(text, commands) : null
   const whole = !line || (line.is === 'known' && line.complete)
-  const ready = editing
-    ? (editing.text.trim() !== '' || editing.message.forward !== null) && !saving
-    : (text.trim() !== '' || draft.files.length > 0) && !broken && !draft.sending && !saving && whole
+  const ready = tooLong
+    ? false
+    : editing
+      ? (editing.text.trim() !== '' || editing.message.forward !== null) && !saving
+      : (text.trim() !== '' || draft.files.length > 0) && !broken && !draft.sending && !saving && whole
 
   /** Whoever tells many people at once is asked before. */
   const mayTell = async () => {
@@ -153,7 +175,7 @@ export function Composer({
         conversation: conversation.id,
         ...(thread ? { thread } : {}),
         // Typed, it is an emoji already; pasted it is still its name.
-        text: withEmoji(text.trim(), emoji),
+        text: withEmoji(text.trim(), emoji, known),
         ...model.clock,
         id: uuid(),
       })
@@ -179,8 +201,17 @@ export function Composer({
     if (getDraft(key).text === text) place('', 0)
   }
 
+  const sendFile = async () => {
+    setSaving(true)
+    await act(async () => {
+      if (await sendAsFile(model, key, conversation.id, thread)) onSent?.()
+    })
+    setSaving(false)
+    field.current?.focus()
+  }
+
   const send = async (asText = false) => {
-    if (!ready && !asText) return
+    if (!ready && (!asText || tooLong)) return
     if (editing) {
       const { message, text } = editing
       if (text.trim() !== message.text.trim()) {
@@ -198,6 +229,9 @@ export function Composer({
       return
     }
     if (!(await mayTell())) return
+    // Pressed, and then nothing was written: the marks are not what was meant.
+    const said = withoutEmpty({ text, from: caret, to: Math.min(selected.to, text.length) })
+    if (said !== text && getDraft(key).text === text) setText(said)
     setCaret(0)
     if (sendDraft(model, key, conversation.id, thread)) onSent?.()
   }
@@ -205,14 +239,15 @@ export function Composer({
   /* people, channels, emoji and commands while they are written */
 
   const word = editing && text.startsWith('/') ? null : wordAt(text, caret)
+  const known = useEmoji(model, word?.mark === ':')
   const choices = useMemo(
     () =>
       choicesFor(
-        { conversation, people, conversations, emoji, commands, presence: status.can.people },
+        { conversation, people, conversations, emoji, known, commands, presence: status.can.people },
         word ? text : '',
         caret,
       ),
-    [conversation, people, conversations, emoji, commands, status.can.people, word === null, text, caret],
+    [conversation, people, conversations, emoji, known, commands, status.can.people, word === null, text, caret],
   )
   const open = !!word && choices.length > 0 && hidden !== `${word.start}${word.mark}`
   const at = Math.min(chosen, choices.length - 1)
@@ -232,6 +267,12 @@ export function Composer({
   const write = (next: Written) => {
     const element = field.current
     if (!element) return
+    const goOn = () => {
+      setCaret(next.from, next.to)
+      setGoTo({ at: next.from, end: next.to })
+    }
+    // Only the caret moved, out of a mark: `delete` would take the letter before it.
+    if (next.text === text) return goOn()
     let from = 0
     while (from < text.length && from < next.text.length && text[from] === next.text[from]) from++
     let end = 0
@@ -242,8 +283,7 @@ export function Composer({
     element.setSelectionRange(from, text.length - end)
     const typed = put ? document.execCommand('insertText', false, put) : document.execCommand('delete')
     if (!typed || element.value !== next.text) setText(next.text)
-    setCaret(next.from, next.to)
-    setGoTo({ at: next.from, end: next.to })
+    goOn()
   }
   const mark = (which: Mark) => {
     const { selectionStart: from, selectionEnd: to } = field.current ?? { selectionStart: caret, selectionEnd: caret }
@@ -265,7 +305,19 @@ export function Composer({
       {dialog}
       <Paused conversation={conversation} />
       {editing ? null : <GoesOut conversation={conversation.id} thread={thread} />}
-      {answer || line?.is === 'none' ? (
+      {tooLong ? (
+        <p className="tc-line" role="status">
+          <CircleAlert size={16} />
+          <span>
+            {length.toLocaleString()} characters. A message has up to {MAX_TEXT.toLocaleString()}.
+          </span>
+          {editing ? null : (
+            <button className="tc-link" disabled={saving} onClick={() => void sendFile()} type="button">
+              {saving ? 'Sending…' : 'Send as a file'}
+            </button>
+          )}
+        </p>
+      ) : answer || line?.is === 'none' ? (
         <p className="tc-line" role="status">
           {answer && !answer.wrong ? <Check size={16} /> : <CircleAlert size={16} />}
           <span>{answer?.words ?? (line?.is === 'none' ? line.why : '')}</span>
@@ -368,9 +420,9 @@ export function Composer({
             enterKeyHint={touch ? 'enter' : 'send'}
             onChange={(e) => {
               const { value, selectionStart: at } = e.target
-              const name = /(?:^|[\s(]):([\p{L}\p{N}_+-]{2,}):$/u.exec(value.slice(0, at))?.[1]
+              const name = /(?:^|[\s(]):([\p{L}\p{N}_+-]+):$/u.exec(value.slice(0, at))?.[1]
               const ours = emoji.some((e) => e.name === name)
-              const letter = name && !ours && value.length > text.length ? emojiNamed(name) : undefined
+              const letter = name && !ours && value.length > text.length ? emojiNamed(name, known) : undefined
               if (name && letter) {
                 const from = at - name.length - 2
                 place(`${value.slice(0, from)}${letter}${value.slice(at)}`, from + letter.length)
@@ -380,7 +432,7 @@ export function Composer({
               setCaret(at)
               setChosen(0)
               setHidden(null)
-              if (!editing && e.target.value.trim()) model.typing(conversation.id, thread)
+              if (!editing && value.trim() && !beginsCommand(value)) model.typing(conversation.id, thread)
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return

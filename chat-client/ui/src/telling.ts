@@ -1,6 +1,7 @@
 /** How Activity, Later and the files of a conversation say what they show. The same words in both pages. */
 
 import type { ActivityItem, Conversation, LaterItem, Message, PersonRef } from './api'
+import { calledBy, namedAt } from './names'
 import { plain } from './plain'
 
 export const firstName = (name: string) => name.split(' ')[0] || name
@@ -8,12 +9,20 @@ export const firstName = (name: string) => name.split(' ')[0] || name
 type Named = Pick<PersonRef, 'name' | 'display_name'>
 
 /** The people it names as the conversation shows them: "@Ana Souza" for `@ana`. */
-const named = (text: string, people: readonly Named[]) =>
-  text.replace(/(?<![\p{L}\p{N}@_.-])@([\p{L}\p{N}_.-]+)/gu, (all, written: string) => {
-    const name = written.replace(/[.-]+$/u, '')
-    const person = people.find((p) => p.name.toLowerCase() === name.toLowerCase())
-    return person ? `@${person.display_name}${written.slice(name.length)}` : all
-  })
+function named(text: string, people: readonly Named[]): string {
+  if (!text.includes('@') || people.length === 0) return text
+  const called = calledBy(people)
+  let out = ''
+  let at = 0
+  for (const { index } of text.matchAll(/(?<![\p{L}\p{N}@_.-])@/gu)) {
+    const found = index < at ? null : namedAt(text, index + 1, called)
+    const person = found && people.find((p) => p.name === found.name)
+    if (!person) continue
+    out += `${text.slice(at, index)}@${person.display_name}`
+    at = index + 1 + found.length
+  }
+  return out + text.slice(at)
+}
 
 /** What a message says in one line, or else what it carries. */
 export const wordsOf = (m: Pick<Message, 'text' | 'files'>, people: readonly Named[] = []) =>

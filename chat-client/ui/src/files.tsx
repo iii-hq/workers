@@ -1,7 +1,7 @@
 import { Button, IconButton, ImageViewer } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
 import { Download, FileArchive, FileCode, File as FileIcon, FileText, Film, ImageOff, Music } from '@iii-workers/icons'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FileInfo, Message } from './api'
 import { Tile } from './bits'
 import { CodeBlock } from './code'
@@ -187,10 +187,10 @@ export function Files({ message }: { message: Message }) {
         isPicture(file) && file.size <= MAX_PICTURE ? (
           <Picture file={file} key={file.id} message={message} />
         ) : isText(file) ? (
-          <Fragment key={file.id}>
+          <div className="tc-file-group" key={file.id}>
             <Attachment file={file} message={message} />
             <Beginning file={file} message={message} />
-          </Fragment>
+          </div>
         ) : (
           <Attachment file={file} key={file.id} message={message} />
         ),

@@ -35,6 +35,10 @@ test('people are named as the conversation names them', () => {
   expect(words('Hi @ana, **@Ana.** and @bia: ana@ana.dev x@ana')).toBe(
     'Hi @Ana Souza, @Ana Souza. and @bia: ana@ana.dev x@ana',
   )
+  // Typed in full it is one name, not a name and a surname more.
+  expect(words('Hi @Ana Souza, and @ana souza; not @Ana Souzada')).toBe(
+    'Hi @Ana Souza, and @Ana Souza; not @Ana Souzada',
+  )
   expect(wordsOf({ text: '', files: [{ name: 'a.pdf' }, { name: 'b.csv' }] as Message['files'] })).toBe('a.pdf, b.csv')
 })
 

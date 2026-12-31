@@ -54,7 +54,7 @@ export const takeDrafts = sync.take.bind(sync)
 /** Kept over a reload, but not on a computer that is not theirs once the tab is closed. */
 const stored = (key: string) => `chat-client:draft:${key}`
 
-type Kept = { text?: unknown; files?: unknown; synced?: unknown }
+type Kept = { text?: unknown; files?: unknown; synced?: unknown; apart?: unknown }
 
 function read(key: string): Draft {
   let kept: Kept = {}
@@ -66,7 +66,7 @@ function read(key: string): Draft {
   }
   const files = Array.isArray(kept.files) ? (kept.files as Partial<Pending>[]) : []
   const text = typeof kept.text === 'string' ? kept.text : ''
-  if (typeof kept.synced === 'string') sync.known(key, kept.synced)
+  if (typeof kept.synced === 'string') sync.known(key, kept.synced, kept.apart === true)
   if (!text && files.length === 0) return EMPTY
   return {
     ...EMPTY,
@@ -122,7 +122,8 @@ function store(key: string): void {
   try {
     if (draft.text || draft.files.length > 0) {
       const files = draft.files.map(({ name, mime, size, added }) => ({ name, mime, size, added }))
-      sessionStorage.setItem(stored(key), JSON.stringify({ text: draft.text, files, synced: sync.synced(key) }))
+      const kept: Kept = { text: draft.text, files, synced: sync.synced(key), apart: sync.isApart(key) }
+      sessionStorage.setItem(stored(key), JSON.stringify(kept))
     } else sessionStorage.removeItem(stored(key))
   } catch {
     // A browser that keeps nothing: the draft lives as long as the tab.
@@ -203,6 +204,29 @@ export function addFile(
     (added) => change({ added, progress: 1 }),
     (error) => change({ error: say(error) }),
   )
+}
+
+/** A message has up to so many letters; the worker refuses more. */
+export const MAX_TEXT = 12_000
+/** As the worker counts them: an emoji is one, not two. */
+export const lengthOf = (text: string) => (text.length > MAX_TEXT ? [...text.trim()].length : text.length)
+
+/** For a text that is too long for a message: it goes as a file, and stays in the field until that is uploaded. */
+export async function sendAsFile(
+  model: ChatModel,
+  key: string,
+  conversation: string,
+  thread: string | undefined,
+): Promise<boolean> {
+  const { text } = getDraft(key)
+  const file = new File([text], 'message.txt', { type: 'text/plain' })
+  const added = await upload(model, conversation, file, () => {}, new AbortController().signal)
+  // Written on meanwhile: what is there now is another text.
+  if (getDraft(key).text !== text) return false
+  const about = { name: file.name, mime: file.type, size: file.size }
+  const there: Pending = { ...about, key: `text-${Date.now()}`, progress: 1, added, error: null, preview: null }
+  setDraft(key, (d) => ({ ...d, text: '', files: [...d.files, there] }))
+  return sendDraft(model, key, conversation, thread)
 }
 
 /** Sends what is written, now or once its files are there. False when there is nothing that can go. */

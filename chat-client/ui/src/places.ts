@@ -50,3 +50,36 @@ export const matches = (place: Place, query: string) => {
     .split(/[\s_.-]+/)
     .every((q) => words.some((w) => w.startsWith(q)))
 }
+
+/** As a sentence has it: "#launch", "Bia Ramos". */
+const called = (place: Place) => (place.kind === 'direct' ? place.title : `#${place.title}`)
+
+/** "#general, #launch and Bia Ramos", in the order of the list. */
+export function nameAll(all: readonly Place[], chosen: readonly string[]): string {
+  const names = all.filter((p) => chosen.includes(p.to)).map(called)
+  const last = names.pop()
+  return names.length > 0 ? `${names.join(', ')} and ${last}` : (last ?? '')
+}
+
+/** Where a message went, for who passed it on. */
+export interface Went {
+  names: string
+  /** The conversation, when it is one and another than where the message is. */
+  open: string | null
+}
+
+export function wentTo(
+  all: readonly Place[],
+  sent: readonly { to: string; conversation: string }[],
+  from: string,
+): Went | null {
+  if (sent.length === 0) return null
+  const [{ conversation }] = sent
+  return {
+    names: nameAll(
+      all,
+      sent.map((s) => s.to),
+    ),
+    open: sent.length > 1 || conversation === from ? null : conversation,
+  }
+}

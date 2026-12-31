@@ -2,7 +2,7 @@
 
 import type { Command, Conversation, Person, TeamEmoji } from './api'
 import { begin, commandsFor } from './commands'
-import { findEmoji, findTeamEmoji } from './emoji'
+import { completeEmoji, FEW, type Known } from './emoji'
 
 export interface Choice {
   key: string
@@ -24,7 +24,10 @@ export interface Around {
   conversation: Conversation
   people: readonly Person[]
   conversations: readonly Conversation[]
+  /** The team's own. */
   emoji: readonly TeamEmoji[]
+  /** Those that everybody has; without them the usual ones. */
+  known?: Known
   commands: readonly Command[] | null
   /** The team's server knows who is active. */
   presence: boolean
@@ -105,25 +108,21 @@ export function choicesFor(around: Around, text: string, caret: number): Choice[
   }
   if (mark === '@') return persons(around, query)
   if (mark === '#') {
-    return around.conversations
-      .filter((c) => c.kind !== 'direct' && !c.archived && bare(c.title).startsWith(bare(query)))
-      .slice(0, MOST)
-      .map((c) => ({ key: c.id, insert: `#${c.title} `, label: `#${c.title}`, hint: c.topic }))
+    return (
+      around.conversations
+        .filter((c) => c.kind !== 'direct' && !c.archived && bare(c.title).startsWith(bare(query)))
+        // Who reads an open channel may not be in a private one: its name is not for everybody.
+        .filter((c) => c.kind === 'open' || around.conversation.kind !== 'open')
+        .slice(0, MOST)
+        .map((c) => ({ key: c.id, insert: `#${c.title} `, label: `#${c.title}`, hint: c.topic }))
+    )
   }
-  // Every `:` in a sentence would open it.
-  if (query.length < 2) return []
-  const team = findTeamEmoji(around.emoji, query).map((e) => ({
-    key: `:${e.name}:`,
-    insert: `:${e.name}: `,
-    label: `:${e.name}:`,
-    hint: 'Team',
-    team: e,
-  }))
-  const others = findEmoji(query).map(({ emoji, words }) => {
-    const [name, ...rest] = words.split(' ')
-    return { key: emoji, insert: `${emoji} `, label: `:${name}:`, hint: rest.slice(0, 3).join(', '), emoji }
+  return completeEmoji(query, around.emoji, around.known ?? FEW, MOST).map((found): Choice => {
+    const label = `:${found.name}:`
+    if ('team' in found) return { key: label, insert: `${label} `, label, hint: 'Team', team: found.team }
+    const { emoji, label: what } = found.emoji
+    return { key: emoji, insert: `${emoji} `, label, hint: what === found.name ? '' : what, emoji }
   })
-  return [...team, ...others].slice(0, MOST)
 }
 
 /** From so many on, the person is asked before they are all told. */

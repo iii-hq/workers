@@ -27,7 +27,7 @@ import type {
 } from './api'
 import { inside, inTheList, onlyLooks, touches } from './api'
 import { readingDrafts, saveDrafts, savesDrafts, takeDrafts } from './drafts'
-import { merge, withEvent, withNewer } from './order'
+import { lastSeq, merge, withEvent, withNewer } from './order'
 import { asMessage, drop, keep, later, load, type Outbound } from './outbox'
 import { lastWins, oneAtATime } from './reads'
 import { say } from './say'
@@ -113,8 +113,6 @@ const EMPTY_TALK: Talk = {
   error: null,
   focus: null,
 }
-
-const lastSeq = (messages: readonly Message[]) => messages.reduce((most, m) => Math.max(most, m.seq), 0)
 
 /**
  * After which message the line "New" stands. What comes while somebody looks is not new to them, and who writes has
