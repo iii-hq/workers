@@ -30,6 +30,7 @@ import type {
   DividerProps,
   EmptyStateProps,
   FileFaceProps,
+  FileViewProps,
   FlowProps,
   GaugeProps,
   HeadProps,
@@ -688,6 +689,13 @@ export const Compare = /* @__PURE__ */ make<CompareProps>('Compare')
  * colours that are the same in both themes; the script says which file it is. It fills the box it is in.
  */
 export const FileFace = /* @__PURE__ */ make<FileFaceProps>('FileFace')
+
+/**
+ * One file, whole, in the app's own viewer (catalogue 12): a PDF, a text, a table, JSON, Markdown, what is in a ZIP. The
+ * app reads it, draws it and has the find and the zoom; the script says which file it is, and which version of it
+ * (`file.key`), and hears only of a step to the next one and of a failure. One on a page; it fills the box it is in.
+ */
+export const FileView = /* @__PURE__ */ make<FileViewProps>('FileView')
 
 /** A block for each thing (catalogue 7): done, being done, to come. `label` says it to a screen reader. */
 export const Blocks = /* @__PURE__ */ make<BlocksProps>('Blocks')

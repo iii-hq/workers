@@ -85,6 +85,7 @@ const EVENT_ARGS = {
   check: { '*': 'keys: (string | number)[]' },
   time: { '*': 'seconds: number, playing: boolean' },
   drag: { '*': 'way: DragWay' },
+  step: { '*': 'by: number' },
 }
 
 /** Enums that only an event or a prop typed by hand names. */
@@ -235,7 +236,7 @@ const ADDED = {
   9: ['Image.mark', 'RemoteScreen.foot', 'RemoteScreen.mark', 'RemoteScreen.onDrag'],
   10: ['Band', 'Crew', 'Head', 'Message', 'Places'],
   // 11: photos and files of the person's (iii-hq/workers#3748), not here yet (catalog.json › missing).
-  12: ['Band.ground', 'FileFace', 'Mosaic', 'Page.titleEnd'],
+  12: ['Band.ground', 'FileFace', 'FileView', 'Mosaic', 'Page.titleEnd'],
 }
 
 /** Props an SDK component owns itself instead of passing straight through. */
@@ -322,6 +323,7 @@ const HAND_TYPED = {
   Spine: { items: 'Prop<readonly SpineItem[]>' },
   Page: { shortcuts: 'Prop<readonly PageShortcut[]>' },
   FileFace: { file: 'Prop<HostFile>', pictures: 'Prop<readonly BoardFile[]>', over: 'Prop<FaceOver>' },
+  FileView: { file: 'Prop<HostFile>', more: 'Prop<MoreFiles>' },
   Mosaic: {
     keyField: null,
     wide: 'Prop<MosaicRule>',
@@ -361,6 +363,7 @@ const HAND_IMPORTS = [
   'LaneMark',
   'LineMarks',
   'MarkdownImages',
+  'MoreFiles',
   'MosaicRule',
   'PageResize',
   'PageShortcut',

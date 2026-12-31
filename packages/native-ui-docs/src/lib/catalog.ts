@@ -231,10 +231,11 @@ export const SINCE: Readonly<Record<string, number>> = {
   Head: 10,
   Message: 10,
   Places: 10,
-  'Band.ground': 11,
-  FileFace: 11,
-  Mosaic: 11,
-  'Page.titleEnd': 11,
+  'Band.ground': 12,
+  FileFace: 12,
+  FileView: 12,
+  Mosaic: 12,
+  'Page.titleEnd': 12,
 }
 
 export function sinceOf(key: string): number {
@@ -306,9 +307,9 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
   // 11 is photos and files on a phone (iii-hq/workers#3748): its row comes with it, before 12 is out.
   {
     version: 12,
-    title: 'What files look like, and a wall of them',
+    title: 'What files look like, one of them whole, and a wall of them',
     added:
-      'FileFace, what a file looks like, small: its picture, its first page, the bars of a table, a palette, the wave of a sound, its first words. The app reads it and draws it. Mosaic, pieces of different sizes that touch, placed by the app from a rule: one item more is one item sent, and new ones wait while the person is further down. Band.ground, black in both themes, for words over a picture. Page.titleEnd, a place right after the title.',
+      'FileFace, what a file looks like, small: its picture, its first page, the bars of a table, a palette, the wave of a sound, its first words. The app reads it and draws it. FileView, one file, whole, in the app’s own viewer: a PDF, a text, a table, JSON, Markdown, what is in a ZIP. Mosaic, pieces of different sizes that touch, placed by the app from a rule: one item more is one item sent, and new ones wait while the person is further down. Band.ground, black in both themes, for words over a picture. Page.titleEnd, a place right after the title.',
   },
 ]
 
@@ -323,6 +324,7 @@ export const WEB_MISSING = [
   'Dial',
   'Diff',
   'FileFace',
+  'FileView',
   'Flow',
   'Head',
   'Message',
@@ -358,7 +360,7 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
       'Markdown',
     ],
   },
-  { id: 'media', title: 'Media', types: ['Video', 'HtmlView', 'FileFace'] },
+  { id: 'media', title: 'Media', types: ['Video', 'HtmlView', 'FileFace', 'FileView'] },
   { id: 'canvas', title: 'The canvas', types: ['Canvas', 'Compare'] },
   { id: 'people', title: 'People, time and code', types: ['Avatar', 'Timestamp', 'CodeView'] },
   {
@@ -436,6 +438,8 @@ export const SUMMARY: Record<string, string> = {
     'Pieces of different sizes that touch, as many as a List holds: the app places them from a rule, moves them and finds the next one an arrow takes.',
   FileFace:
     'What a file looks like, small: its picture, its first page, a table as bars, a palette, the wave of a sound, its first words. The app reads it.',
+  FileView:
+    'One file, whole, in the app’s own viewer: a PDF, a text, a table, JSON, Markdown, what is in a ZIP. The script says which file it is.',
   Lanes:
     'Lanes side by side when they fit (a board), some of them folded to a strip, else one per page under tabs; the host decides from its width.',
   Stat: 'A metric tile: a label, a value with its unit, a delta, a detail and a sparkline, under the text or behind it.',

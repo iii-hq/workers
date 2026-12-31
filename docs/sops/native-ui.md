@@ -298,7 +298,7 @@ pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
   `Ring`, `Road`, `Tiles`, `Spine`, `Timeline` spans, `Chart` cone and marks,
   a `Sentence` that counts; catalogue 9: a `RemoteScreen` with `foot`, `mark`
   and `onDrag`, `Image.mark`; catalogue 10: `Band`; catalogue 12: `FileFace`,
-  `Mosaic`, `Band.ground`, `Page.titleEnd`); an iii app with an older catalogue then shows
+  `FileView`, `Mosaic`, `Band.ground`, `Page.titleEnd`); an iii app with an older catalogue then shows
   "Needs a newer iii app" in the hub (from the descriptor) and on opening
   (from `ready`).
 

@@ -1451,6 +1451,19 @@ export const TYPES = {
     },
     events: 6, // press, longPress
   },
+  FileView: {
+    tag: 63,
+    props: {
+      file: [16, T_JSON],
+      name: [17, T_STRING, ''],
+      mime: [18, T_STRING],
+      size: [19, T_INT],
+      more: [20, T_JSON],
+      rest: [21, T_BOOL, false],
+    },
+    events: 1073743872, // step, error
+    slots: { none: [0, false] },
+  },
   Compare: {
     tag: 68,
     props: {
@@ -1484,7 +1497,7 @@ const ADDED: Readonly<Record<number, string>> = {
   8: 'Ring Road Tiles Spine Blocks.hue Blocks.selected Blocks.side Blocks.onSelect Meter.states Timeline.months Chart.cone Chart.marks Chart.endLabels Chart.yLabels Chart.ticks Chart.highlight Chart.values HeatGrid.cell HeatGrid.ink Lanes.marks Lanes.folded Pin.size Sentence.onChange',
   9: 'Image.mark RemoteScreen.foot RemoteScreen.mark RemoteScreen.onDrag',
   10: 'Band Crew Head Message Places',
-  12: 'Band.ground FileFace Mosaic Page.titleEnd',
+  12: 'Band.ground FileFace FileView Mosaic Page.titleEnd',
 }
 
 /** The catalogue version that added a type, or a `Type.prop` / `Type.onEvent` of an older type. */

@@ -679,6 +679,12 @@ export const EXAMPLES: ExampleMeta[] = [
       'The files of an order: a table as bars, a palette and the first words of a page, each read by the app.',
   },
   {
+    id: 'file-view',
+    title: 'FileView',
+    component: 'FileView',
+    description: 'The papers of an order, one at a time: the left and the right arrow go from one to the next.',
+  },
+  {
     id: 'mosaic',
     title: 'Mosaic',
     component: 'Mosaic',

@@ -219,6 +219,14 @@ defineApp({ pages: { root: Root }, messages: [report] })
 - \`pictures\` are lighter copies of a picture, or a frame of a film: without one a film shows its ending and a play sign.
 - It says nothing when it can't read: the ending and the name stand there, as they do until it has.
 `,
+  FileView: `
+- \`key\` in \`file\` says which version it is: the etag, or the size and the time it was last written, together. By a name alone the app would show yesterday's file. Give the version in \`payload\` too where the function takes one.
+- One reads on a page, the first; another one is its file's icon and name. It fills the box it is in, so give it \`weight\` or a height.
+- \`rest\` is for one beside a list: nothing is read until the arrow keys have stopped for 300 ms.
+- A PDF of up to 100 MB is copied before its first page, with how far it is and a Stop; a text has its first megabyte, and up to ten when the person asks.
+- It shows a file whose name says that it may hold keys, because the person opened it, and keeps nothing of it. A [FileFace](/file-face) never reads one.
+- Your script hears of a step (\`onStep\`) and of a failure (\`onError\`), never of what is in the file. A picture is an [Image](/image), a recording a [Video](/video), a text that you made a [CodeView](/code-view).
+`,
   Mosaic: `
 - The rule says how large the first pieces are, one by one, and the rows after them, over and over. \`row\` is a part of the Mosaic's height on a computer, and of a column on a phone.
 - The items are a \`createList\`'s, as a [List](/list)'s: \`splice\` one in and only that one goes out.

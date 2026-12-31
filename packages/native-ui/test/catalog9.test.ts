@@ -26,7 +26,11 @@ describe('what catalogue 9 adds to the schema', () => {
       expect(all, name).toEqual(all.map((_, i) => 16 + i))
     }
     expect(type('RemoteScreen').events).toContain('drag')
-    expect(catalog.events.at(-1)).toMatchObject({ tag: 29, name: 'drag', args: ['way'] })
+    expect(catalog.events.find((e: { tag: number }) => e.tag === 29)).toMatchObject({
+      tag: 29,
+      name: 'drag',
+      args: ['way'],
+    })
     expect(catalog.enums.dragWay).toEqual(['up', 'down'])
     expect(type('RemoteScreen').props.find((p: { name: string }) => p.name === 'foot').default).toBe(0)
     const open = catalog.protocol.requests.find((r: { name: string }) => r.name === 'chatOpen')

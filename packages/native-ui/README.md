@@ -130,8 +130,8 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 for catalogue 9 (`RemoteScreen.foot`, `mark` and `onDrag`, `Image.mark`),
 `catalog: 10` for catalogue 10 in a page (`Band`; a message says 10 by itself,
 or its own `catalog` where the pages need a newer one),
-`catalog: 12` for catalogue 12 (`FileFace`, `Mosaic`, `Band.ground`,
-`Page.titleEnd`), and give the worker's descriptor the same
+`catalog: 12` for catalogue 12 (`FileFace`, `FileView`, `Mosaic`,
+`Band.ground`, `Page.titleEnd`), and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what), except for a file
@@ -1593,7 +1593,7 @@ defineApp({ messages: [report], pages: { root: Root } })
   without a second Storage beside it; one from before catalogue 10 refuses
   `v: 2` whole and stays as it was.
 
-### Catalogue 12: what files look like, and a wall of them
+### Catalogue 12: what files look like, one of them whole, and a wall of them
 
 - **`FileFace`** is what a file looks like, small: its picture, the first page of a PDF, the bars of a table, the
   strips of a palette, the wave of a sound, its first words. The app reads the file (`file`, as in an `Image`) and
@@ -1601,6 +1601,25 @@ defineApp({ messages: [report], pages: { root: Root } })
   knows. It never spins: until something is read, and when nothing can be, the ending and the name stand there. It
   fills the box it is in, so that has a height. One node a file, and no byte of it in the script.
   `pictures` are lighter copies of a picture or a frame of a film, `over` the words over one that stands for more.
+- **`FileView`** is one file, whole, in the app's own viewer: the pages of a PDF, a text with its colours, a table,
+  JSON, Markdown, the names in a ZIP, each with its find. For a file; a text that your script made is a `CodeView` or
+  a `Markdown`, a picture an `Image`, a recording a `Video`.
+
+  ```tsx
+  <FileView weight={1} name={f.name} mime={f.type} size={f.size}
+    file={{ fn: 'reports::read', payload: { path: f.path, etag: f.etag }, key: f.etag }}
+    more={{ before: i > 0, after: i < files.length - 1 }} onStep={(by) => go(i + by)}
+    none={<EmptyState title="No preview" />}
+  />
+  ```
+
+  **Say which version of the file it is.** `key` is its etag, or its size and the time it was last written together:
+  the app keeps what it read by it, and a name alone would show yesterday's file. Give the version to the function in
+  `payload` too where it takes one, so that a file somebody writes meanwhile isn't mixed with it. Without a `key` it
+  is read each time it is opened.
+  One reads on a page: a second one is the file's icon and name. `rest` is for one beside a list, where the arrow
+  keys pass over many files: it reads nothing until they stop. What is in the file never reaches your script, nor
+  what the person looked for in it: it hears of a step and of a failure (`onError`, the codes of an `Image`).
 - **`Mosaic`** is pieces of different sizes that touch, as many as a List holds. The items are a `createList`'s, and
   a rule says how large the first pieces are and the rows after them; the app places them, moves them and finds the
   next one an arrow takes. One file more is one item sent, and another width sends nothing.
@@ -2238,12 +2257,13 @@ The catalogue 9 one:
 await host.drag('live', 'up')                      // a finger scrolls the page of a RemoteScreen: drag [way]
 ```
 
-The catalogue 12 ones, a Mosaic's:
+The catalogue 12 ones, a Mosaic's and a FileView's:
 
 ```ts
 await host.select('wall', 'kyoto.png')             // a press on a piece that isn't the first: select [key]
 await host.emit('wall', 'open', ['kyoto.png'])     // on the first, or Enter on any: open [key]
 await host.itemPress('wall', 'kyoto.png', 'open')  // a button of `actions`, which only the first piece has
+await host.emit('report', 'step', [1])             // the right arrow, or a swipe: step [by]
 ```
 
 `@iii-dev/native-ui/mosaic` works out where a rule puts the pieces (`placesOf`, `wrongRule`), and

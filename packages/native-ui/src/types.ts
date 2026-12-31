@@ -390,6 +390,12 @@ export interface FaceOver {
   detail?: string
 }
 
+/** Which way a FileView has another file to go to (catalogue 12): what its arrow keys and a swipe ask for. */
+export interface MoreFiles {
+  before?: boolean
+  after?: boolean
+}
+
 /** How a Mosaic places its pieces (catalogue 12; catalog.json › mosaic.rule). */
 export interface MosaicRule {
   /** How many share the width, 1 to 24. */

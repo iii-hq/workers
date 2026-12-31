@@ -1,4 +1,7 @@
-/** Catalogue 12: a Mosaic of FileFaces with a label and buttons on a black Band, in a Page with something beside its title. */
+/**
+ * Catalogue 12: a Mosaic of FileFaces with a label and buttons on a black Band, in a Page with something beside its title;
+ * and a page with one file, whole.
+ */
 import {
   Band,
   Button,
@@ -8,6 +11,7 @@ import {
   createSignal,
   defineApp,
   FileFace,
+  FileView,
   iii,
   Mosaic,
   type MosaicRule,
@@ -54,6 +58,10 @@ const files = createList<Item>({
     item('harbour.mp3', 1_536_878),
   ],
 })
+
+const REPORTS = ['week-51.pdf', 'week-52.pdf', 'week-53.pdf']
+const [at, setAt] = createSignal(1)
+const [failure, setFailure] = createSignal('')
 
 const [lead, setLead] = createSignal<string | null>(null)
 const [opened, setOpened] = createSignal('')
@@ -105,6 +113,23 @@ defineApp({
         <Button testTag="new" onPress={() => files.splice(0, 0, item('harbour.png', 9_100))}>
           One more
         </Button>
+      </Page>
+    ),
+    report: () => (
+      <Page title={REPORTS[at()]}>
+        <FileView
+          testTag="report"
+          weight={1}
+          name={REPORTS[at()]}
+          mime="application/pdf"
+          size={48_210 + at()}
+          file={{ fn: 'demo::read', payload: { key: REPORTS[at()] }, key: `${REPORTS[at()]}-1` }}
+          more={{ before: at() > 0, after: at() < REPORTS.length - 1 }}
+          onStep={(by) => setAt(at() + by)}
+          onError={setFailure}
+          none={<Text>Nothing to show</Text>}
+        />
+        <Text testTag="failure">{failure()}</Text>
       </Page>
     ),
   },

@@ -1,4 +1,4 @@
-/** Catalogue 12 (FileFace, Band.ground, Mosaic, Page.titleEnd): the schema, then what an app sends and what comes back. */
+/** Catalogue 12 (FileFace, FileView, Band.ground, Mosaic, Page.titleEnd): the schema, then what an app sends and what comes back. */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -14,9 +14,10 @@ const type = (name: string) => catalog.types.find((t: { name: string }) => t.nam
 const wall = (options = {}): Promise<TestHost> => mounted('../../conformance/apps/catalog12-pieces', options)
 
 describe('what catalogue 12 adds to the schema', () => {
-  it('two types whose tags were free, a prop and a slot at the end of older ones', () => {
+  it('three types whose tags were free, an event after the others, a prop and a slot at the end of older ones', () => {
     expect(catalog.catalogVersion).toBeGreaterThanOrEqual(12)
-    expect(['Mosaic', 'FileFace'].map((n) => type(n).tag)).toEqual([37, 69])
+    expect(['Mosaic', 'FileView', 'FileFace'].map((n) => type(n).tag)).toEqual([37, 63, 69])
+    expect(catalog.events.at(-1)).toMatchObject({ tag: 30, name: 'step', args: ['by'] })
     expect(type('Band').props.at(-1)).toMatchObject({ tag: 19, name: 'ground', default: 0 })
     expect(type('Page').slots.at(-1)).toMatchObject({ slot: 5, name: 'titleEnd' })
     expect(catalog.enums.bandGround).toEqual(['worker', 'black'])
@@ -29,9 +30,12 @@ describe('what catalogue 12 adds to the schema', () => {
   })
 
   it('names only rules that are there', () => {
-    for (const part of ['face', 'mosaic']) {
-      const named = [...JSON.stringify(catalog).matchAll(new RegExp(`\\b${part}\\.([a-z]+)\\b`, 'g'))].map(([, k]) => k)
-      for (const key of named) if (key !== 'mjs' && key !== 'json') expect(catalog[part], key).toHaveProperty(key)
+    const parts = { face: catalog.face, mosaic: catalog.mosaic, 'media.view': catalog.media.view }
+    for (const [part, rules] of Object.entries(parts)) {
+      const named = [
+        ...JSON.stringify(catalog).matchAll(new RegExp(`\\b${part.replace('.', '\\.')}\\.([a-z]+)\\b`, 'g')),
+      ].map(([, k]) => k)
+      for (const key of named) if (key !== 'mjs' && key !== 'json') expect(rules, key).toHaveProperty(key)
     }
   })
 
@@ -154,5 +158,36 @@ describe('a FileFace', () => {
 
   it('takes a type for more than an ending', () => {
     expect(kindOf('a.txt', 'image/png')).toBe('picture')
+  })
+})
+
+describe('a FileView', () => {
+  const report = async () => {
+    const h = await wall()
+    await h.mount('report')
+    return h
+  }
+
+  it('is told which file it is, and a step to the next one sends only what is another', async () => {
+    const h = await report()
+    expect(h.prop('report', 'name')).toBe('week-52.pdf')
+    expect(h.prop('report', 'more')).toEqual({ before: true, after: true })
+    const from = h.messages.length
+    await h.emit('report', 'step', [1])
+    expect(h.prop('report', 'file')).toEqual({
+      fn: 'demo::read',
+      payload: { key: 'week-53.pdf' },
+      key: 'week-53.pdf-1',
+    })
+    expect(h.prop('report', 'more')).toEqual({ before: true, after: false })
+    // The page's title, and the FileView's file, name, size and more: its type is the same.
+    expect(opsSince(h, from)).toHaveLength(5)
+  })
+
+  it('hears why a file can’t be shown, and has a place for one without a viewer', async () => {
+    const h = await report()
+    await h.emit('report', 'error', ['unsupported: damaged'])
+    expect(h.prop('failure', 'text')).toBe('unsupported: damaged')
+    expect(type('FileView').slots).toHaveLength(1)
   })
 })
