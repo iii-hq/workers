@@ -15,7 +15,9 @@
 //! - a call the harness makes for a session reaches that session's and its
 //!   ancestors' bindings only, a `publish` reaches every session's, and a
 //!   binding observed before the session stamp was captured is observed again
-//!   with it.
+//!   with it;
+//! - `harness::observe` answers with the observer when a one-shot fired before
+//!   it was done, and with the refusal when its function's worker refuses it.
 
 #[path = "support/engine.rs"]
 mod engine;
@@ -34,8 +36,8 @@ use harness::events::{ON_READY_FN, TurnEvents};
 use harness::functions::observer_deliver::DELIVER_ID;
 use harness::types::turn::FunctionPolicy;
 use iii_sdk::{
-    Call, CallAction, CallRequest, Capture, IIIClient, Observer, RegisterFunction, Source,
-    register_worker,
+    Call, CallAction, CallRequest, Capture, IIIClient, ObserveRejection, Observer,
+    RegisterFunction, Source, register_worker,
 };
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
@@ -67,6 +69,8 @@ struct Stack {
     state: Arc<Mutex<BTreeMap<(String, String), Value>>>,
     sink: Arc<Mutex<Vec<Value>>>,
     appended: Arc<Mutex<Vec<Value>>>,
+    /// Let a binding's first fire be over before its observer is attached.
+    fires_first: Arc<AtomicBool>,
 }
 
 impl Stack {
@@ -85,6 +89,25 @@ impl Stack {
             state.remove(&(scope.into(), key.into()));
         } else {
             state.insert((scope.into(), key.into()), value);
+        }
+    }
+
+    /// With `fires_first`, holds the write that attaches an observer to its
+    /// binding until the binding is gone, as a slow state worker would.
+    async fn hold_attach(&self, function: &str, data: &Value) {
+        let attaches = function == "harness::state::compare-and-set"
+            && data["scope"] == "harness_binding"
+            && data["expected"].is_object()
+            && data["expected"]["observer_id"].is_null()
+            && data["value"]["observer_id"].is_string();
+        if !attaches || !self.fires_first.load(Ordering::SeqCst) {
+            return;
+        }
+        let key = data["key"].as_str().unwrap_or_default();
+        // Shorter than the harness waits for the write.
+        let deadline = Instant::now() + Duration::from_millis(1_500);
+        while !self.get("harness_binding", key).is_null() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 
@@ -152,7 +175,10 @@ impl Stack {
                 RegisterFunction::new_async(move |data: Value| {
                     let stack = stack.clone();
                     let id = id.clone();
-                    async move { Ok::<_, iii_sdk::Error>(stack.respond(&id, &data)) }
+                    async move {
+                        stack.hold_attach(&id, &data).await;
+                        Ok::<_, iii_sdk::Error>(stack.respond(&id, &data))
+                    }
                 }),
             );
         }
@@ -1115,5 +1141,90 @@ async fn a_stored_provider_binding_is_retired_by_its_first_delivery() {
 
     router.shutdown_async().await;
     deps.iii.shutdown_async().await;
+    stub.shutdown_async().await;
+}
+
+/// A worker whose `demo::over` sends each new observer its event at once, as
+/// `workflow::on-run-completed` does for a run that already ended, and whose
+/// `demo::refuses` refuses every observer.
+async fn already_over(engine: &Engine) -> IIIClient {
+    let worker = register_worker(&engine.url, worker_options("already-over"));
+    let client = worker.clone();
+    worker.on_observer_added_for("demo::over", move |obs: Observer| {
+        let client = client.clone();
+        async move {
+            tokio::spawn(async move {
+                obs.accepted().await.expect("the observer is accepted");
+                let request = CallRequest::observer(&obs, json!({ "ended": true }));
+                let sent = client.call(request.action(CallAction::Void)).await;
+                sent.expect("the event is sent through the observer");
+            });
+            Ok::<(), ObserveRejection>(())
+        }
+    });
+    worker.on_observer_added_for("demo::refuses", |_: Observer| async {
+        Err::<(), _>(ObserveRejection::new("UNKNOWN_RUN", "no such run"))
+    });
+    for function_id in ["demo::over", "demo::refuses"] {
+        worker.register_function(
+            function_id,
+            RegisterFunction::new(|event: Value| Ok::<Value, iii_sdk::Error>(event)).private(),
+        );
+    }
+    worker
+        .wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("the worker is registered");
+    worker
+}
+
+/// An agent told that its observe failed does it again, or gives up on an
+/// event it is about to get.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_one_shot_that_fires_at_once_is_no_failed_observe() {
+    let Some(engine) = isolated_engine().await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let stack = Stack::default();
+    stack.fires_first.store(true, Ordering::SeqCst);
+    let stub = register_worker(&engine.url, worker_options("stack"));
+    stack.register(&stub);
+    stub.wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("stack registered");
+    let worker = already_over(&engine).await;
+    let deps = harness_connection(&engine).await;
+    let options = json!({ "model": "m", "max_turns": 16,
+        "functions": { "allow": ["demo::*", "sink::*"], "deny": [] } });
+    let turn = json!({ "turn_id": "t", "session_id": "s_owner", "status": "completed",
+        "step": 0, "turn_count": 0, "depth": 0, "options": options,
+        "created_at": 1, "updated_at": 1 });
+    stack.put(harness::state::TURN_SCOPE, "s_owner", turn);
+    let observe = async |function_id: &str| {
+        let request = json!({ "session_id": "s_owner", "function_id": function_id,
+            "once": true, "target": { "function_id": "sink::record" } });
+        worker
+            .call(CallRequest::new("harness::observe", request))
+            .await
+    };
+
+    let answer = observe("demo::over").await;
+    let sink = stack.wait_sink(1).await;
+    assert_eq!(sink[0]["event"]["ended"], true, "{sink:?}");
+    let answer = answer.expect("the observe that delivered is no failure");
+    let id = answer["observer_id"].as_str().expect("an observer id");
+    assert!(stack.get("harness_binding", id).is_null(), "it is over");
+    assert_eq!(stack.sink().len(), 1, "delivered once");
+
+    stack.fires_first.store(false, Ordering::SeqCst);
+    let refused = observe("demo::refuses").await.unwrap_err().to_string();
+    assert!(
+        refused.contains("observing `demo::refuses` failed: UNKNOWN_RUN"),
+        "{refused}"
+    );
+
+    deps.iii.shutdown_async().await;
+    worker.shutdown_async().await;
     stub.shutdown_async().await;
 }

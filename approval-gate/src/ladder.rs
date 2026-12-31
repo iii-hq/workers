@@ -1032,6 +1032,42 @@ pub(crate) mod tests {
         ));
     }
 
+    /// An auto-mode allow with `args` is a rule, never trust in the whole
+    /// function: what it does not cover goes on, and a line before it wins.
+    #[tokio::test]
+    async fn an_auto_allow_with_args_is_checked_on_every_call() {
+        let p = FakePolicy::replying(json!({ "decision": "deny" }));
+        let decided = async |rules: Vec<Value>, policy: Option<&str>| {
+            let cfg = WorkerConfig {
+                default_mode: PermissionMode::Auto,
+                ..config(rules, policy)
+            };
+            let (s, _) = crate::settings::effective(None, &cfg);
+            run(&cfg, &s, "shell::exec", &p).await
+        };
+        // `ARGS` names the account `work`.
+        let allow = |account: &str| {
+            json!({ "function": "shell::exec", "action": "allow", "modes": ["auto"],
+                    "args": { "account": { "equals": account } } })
+        };
+        assert_eq!(decided(vec![allow("work")], None).await, Outcome::Allow);
+        assert_eq!(
+            decided(vec![allow("home")], None).await,
+            Outcome::Hold(HoldCause::NoRule)
+        );
+        assert!(matches!(
+            decided(vec![json!("!shell::*"), allow("work")], None).await,
+            Outcome::Deny(Denial::Rule { .. })
+        ));
+        assert!(matches!(
+            decided(vec![allow("home")], Some("p::check")).await,
+            Outcome::Deny(Denial::Policy { .. })
+        ));
+        assert_eq!(p.asked().len(), 1);
+        let any = json!({ "function": "shell::exec", "action": "allow", "modes": ["auto"] });
+        assert_eq!(decided(vec![any], None).await, Outcome::Allow);
+    }
+
     /// Anything in a structured rule the parser cannot read drops the entry:
     /// a key it does not know, a `rule_id` that is not a string, a
     /// constraint with two kinds.
