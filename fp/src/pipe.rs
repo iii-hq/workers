@@ -1995,6 +1995,8 @@ pub(crate) mod tests {
             "router::complete",
             "router::route",
             "router::count_tokens",
+            "router::draft",
+            "router::title",
             "router::provider::resolve",
             "router::models::reconcile",
             "router::models::list::x",
