@@ -157,6 +157,17 @@ describe('the search', () => {
     expect(host.findAll('chip from')).toHaveLength(1)
   })
 
+  test('one of a few words is a chip as soon as it is whole', async () => {
+    const { host, asked } = await begin()
+    await host.type('query', 'has:fil')
+    await host.tick(300)
+    expect(host.prop('query', 'value')).toBe('has:fil')
+    await host.type('query', 'has:file')
+    await host.tick(300)
+    expect([host.prop('query', 'value'), host.prop('chip has:file', 'text')]).toEqual(['', 'Has: file'])
+    expect(asked().at(-1)).toBe('has:file')
+  })
+
   test('a chip is chosen in a sheet, whatever the words are', async () => {
     const { host, asked } = await begin()
     await host.type('query', '"the launch')
@@ -298,6 +309,9 @@ describe('activity', () => {
     await host.press('again')
     await host.tick(20)
     expect(host.prop('nothing', 'title')).toBe('Nothing yet')
+    expect(host.prop('nothing', 'description')).toBe(
+      'When somebody names you, answers in your threads, reacts to what you wrote or writes one of your keywords, it stands here.',
+    )
   })
 })
 
