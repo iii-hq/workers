@@ -18,7 +18,7 @@ import {
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { AgentEntry } from '@/lib/backend/directory-prompts'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
-import { rememberMessageBar } from '@/lib/message-bar'
+import { OWN_BUTTON, rememberMessageBar } from '@/lib/message-bar'
 import type { AgentProfileSnapshot } from '@/types/chat'
 import type { ComposerControlProps } from '@/types/injectable-ui'
 import { AgentProfilePicker } from '../../AgentProfilePicker'
@@ -88,7 +88,11 @@ beforeEach(() => {
   Element.prototype.scrollIntoView ??= () => {}
   phone = false
   rememberMessageBar(
-    { agent: false, memory: false, 'judge-provider': false },
+    {
+      [OWN_BUTTON.agent]: false,
+      [OWN_BUTTON.memory]: false,
+      'judge-provider': false,
+    },
     {},
   )
   widths.clear()

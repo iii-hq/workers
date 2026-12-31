@@ -187,7 +187,7 @@ its effort), the permissions, and one place that the microphone and Send share
 (`composer/MicOrSend`) on the right. A person takes out what they don't need, with a right-click
 on the toolbar, "Edit buttons" behind `+`, or in Settings › Chat; the model always stays. The
 choice is one `configuration` entry, `console-message-bar`, which holds only what was changed
-(`lib/message-bar`). What is taken out is behind `+`, which lists files, commands and the chat's
+(`lib/message-bar`): the console's buttons under `ade:NAME`, a worker's under its control's `id`. What is taken out is behind `+`, which lists files, commands and the chat's
 other choices, and it comes back while it isn't at its default: another agent, a memory, Auto or
 Full, a worker's control that reports it (`reportAtDefault`). So a new button gets its switch in
 `MessageBarEditor` and a rule for when it comes back. Who serves the model and how it is paid for is the last line

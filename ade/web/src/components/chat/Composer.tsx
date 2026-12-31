@@ -78,7 +78,7 @@ import {
 } from '@/lib/harnesses'
 import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
 import type { MentionSearchContext } from '@/lib/mentions/types'
-import { isInBar, useMessageBar } from '@/lib/message-bar'
+import { isInBar, OWN_BUTTON, useMessageBar } from '@/lib/message-bar'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
@@ -1735,14 +1735,15 @@ export function Composer({
   const bar = useMessageBar()
   // Taken out of the box they are behind "+", and here only while they say
   // something: anything but iii asking first is never out of sight.
-  const permissionsInBar = isInBar(bar, 'permissions') || permissionsStandOut
+  const permissionsInBar =
+    isInBar(bar, OWN_BUTTON.permissions) || permissionsStandOut
   const modeInBar =
-    isInBar(bar, 'agent-options') ||
+    isInBar(bar, OWN_BUTTON.mode) ||
     (agentOptions ? agentModeStandsOut(agentOptions.view) : false)
   const [agentName, setAgentName] = useState<string | null>(null)
   const [agentPage, setAgentPage] = useState<HTMLElement | null>(null)
   const agentNode = agentPicker?.({
-    inBar: isInBar(bar, 'agent'),
+    inBar: isInBar(bar, OWN_BUTTON.agent),
     page: agentPage,
     onName: setAgentName,
     onDone: () => setSettingsOpen(false),
@@ -2178,7 +2179,7 @@ export function Composer({
               ) : null}
               {showMemoryBank &&
               onMemoryBankChange &&
-              (memoryBank || isInBar(bar, 'memory')) ? (
+              (memoryBank || isInBar(bar, OWN_BUTTON.memory)) ? (
                 <span
                   className="composer-fold flex shrink-0 items-center"
                   data-fold="memory"
@@ -2189,7 +2190,7 @@ export function Composer({
                       onMemoryBankChange(next)
                       // This button goes with its bank: on to "+", which lists
                       // the memory too.
-                      if (next === null && !isInBar(bar, 'memory'))
+                      if (next === null && !isInBar(bar, OWN_BUTTON.memory))
                         requestAnimationFrame(() =>
                           shell.current
                             ?.querySelector<HTMLElement>(

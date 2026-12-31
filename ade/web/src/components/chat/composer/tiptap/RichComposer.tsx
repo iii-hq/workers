@@ -24,7 +24,7 @@ import { requestsRule } from '@/lib/backend/acp-options'
 import { markComposerUsed } from '@/lib/composer-insert'
 import { ALL_HARNESS_CAPABILITIES, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { formatMention } from '@/lib/mentions/token'
-import { isInBar, useMessageBar } from '@/lib/message-bar'
+import { isInBar, OWN_BUTTON, useMessageBar } from '@/lib/message-bar'
 import { useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
@@ -239,7 +239,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const [agentName, setAgentName] = useState<string | null>(null)
   const [agentPage, setAgentPage] = useState<HTMLElement | null>(null)
   const agentPicker = options.agentPicker?.({
-    inBar: isInBar(bar, 'agent'),
+    inBar: isInBar(bar, OWN_BUTTON.agent),
     page: agentPage,
     onName: setAgentName,
     onDone: () => setSettingsOpen(false),
@@ -336,9 +336,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   ) : null
   // Taken out of the box they are behind "+", and here only while they say
   // something: anything but iii asking first is never out of sight.
-  const permissionsInBar = isInBar(bar, 'permissions') || permissionsStandOut
+  const permissionsInBar =
+    isInBar(bar, OWN_BUTTON.permissions) || permissionsStandOut
   const modeInBar =
-    isInBar(bar, 'agent-options') ||
+    isInBar(bar, OWN_BUTTON.mode) ||
     (options.agent ? agentModeStandsOut(options.agent.view) : false)
   // With harnesses to look at, the picker opens during a turn too, and says why
   // nothing can be changed.
@@ -619,7 +620,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               ) : null}
               {!phone &&
               memory.shown &&
-              (memory.bank !== null || isInBar(bar, 'memory')) ? (
+              (memory.bank !== null || isInBar(bar, OWN_BUTTON.memory)) ? (
                 <Fold name="memory">
                   <BankPicker
                     value={memory.bank}
@@ -627,7 +628,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                       memory.onChange(next)
                       // This button goes with its bank: on to the options,
                       // which list the memory too.
-                      if (next === null && !isInBar(bar, 'memory'))
+                      if (next === null && !isInBar(bar, OWN_BUTTON.memory))
                         requestAnimationFrame(() =>
                           shellRef.current
                             ?.querySelector<HTMLElement>(

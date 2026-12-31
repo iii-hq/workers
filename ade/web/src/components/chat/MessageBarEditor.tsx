@@ -1,16 +1,16 @@
 import { useId, useMemo } from 'react'
 import { Switch } from '@/components/shadcn/switch'
 import { useSetInBar } from '@/hooks/use-message-bar'
-import { barId, isInBar, useMessageBar } from '@/lib/message-bar'
+import { barId, isInBar, OWN_BUTTON, useMessageBar } from '@/lib/message-bar'
 import { useExtComposerControls } from '@/lib/ui-slots'
 import { JUDGE_CONTROL_ID } from './JudgeSetupPill'
 
 const OWN_BUTTONS = [
   { id: JUDGE_CONTROL_ID, label: 'Decision model' },
-  { id: 'agent', label: 'Agent' },
-  { id: 'memory', label: 'Memory' },
-  { id: 'agent-options', label: 'Mode' },
-  { id: 'permissions', label: 'Permissions' },
+  { id: OWN_BUTTON.agent, label: 'Agent' },
+  { id: OWN_BUTTON.memory, label: 'Memory' },
+  { id: OWN_BUTTON.mode, label: 'Mode' },
+  { id: OWN_BUTTON.permissions, label: 'Permissions' },
 ] as const
 
 /** Said in the list, or switching it off looks broken: anything but iii asking
@@ -43,7 +43,7 @@ export function MessageBarEditor() {
     <>
       <ul aria-label="Buttons in the message box">
         {buttons.map(({ id, label }) => {
-          const note = id === 'permissions' ? PERMISSIONS_NOTE : null
+          const note = id === OWN_BUTTON.permissions ? PERMISSIONS_NOTE : null
           const switchId = `${prefix}-${id}`
           return (
             <li key={id}>

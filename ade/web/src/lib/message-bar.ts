@@ -110,9 +110,18 @@ function subscribe(listener: () => void): () => void {
 export const useMessageBar = (): MessageBar =>
   useSyncExternalStore(subscribe, read, () => EMPTY)
 
+/** The console's own buttons. A worker's control is kept under its plain `id`,
+ *  so one that is called `memory`, too, has a switch of its own. */
+export const OWN_BUTTON = {
+  agent: 'ade:agent',
+  memory: 'ade:memory',
+  mode: 'ade:mode',
+  permissions: 'ade:permissions',
+} as const
+
 /** The console's stand-in for a control is the same button to the person. */
 const SAME_BUTTON: Readonly<Record<string, string>> = {
-  'judge-setup': 'judge-provider',
+  'ade:judge-setup': 'judge-provider',
 }
 
 export const barId = (id: string): string =>
@@ -123,17 +132,6 @@ export const isInBar = (bar: MessageBar, id: string): boolean =>
   bar[barId(id)] !== false
 
 /** The row of a started chat is there only for who asked for it. */
-export const FOLDER_ROW = 'folder-row'
+export const FOLDER_ROW = 'ade:folder-row'
 export const keepsFolderRow = (bar: MessageBar): boolean =>
   bar[FOLDER_ROW] === true
-
-/** The switches that are the console's: a worker's control with one of these
- *  ids would go in and out with it. */
-export const OWN_BAR_IDS: readonly string[] = [
-  'agent',
-  'memory',
-  'agent-options',
-  'permissions',
-  'judge-setup',
-  FOLDER_ROW,
-]

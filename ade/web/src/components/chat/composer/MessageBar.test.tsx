@@ -3,7 +3,12 @@ import { act, useLayoutEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import { rememberedMessageBar, rememberMessageBar } from '@/lib/message-bar'
+import {
+  isInBar,
+  OWN_BUTTON,
+  rememberedMessageBar,
+  rememberMessageBar,
+} from '@/lib/message-bar'
 import type { ComposerControlProps } from '@/types/injectable-ui'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
 import { Composer } from '../Composer'
@@ -56,6 +61,11 @@ function Judge({ metadata, reportAtDefault }: ComposerControlProps) {
   return <button type="button" aria-label="Decision model" />
 }
 
+/** A worker's control that is called like one of the console's buttons. */
+function WorkersMemory() {
+  return <button type="button" aria-label="A worker's memory" />
+}
+
 /** An agent with a mode of its own, such as Codex. */
 const agentMode = (
   view: Partial<AgentOptionsHandle['view']>,
@@ -92,6 +102,7 @@ describe.each([
     mode: 'manual' | 'full' = 'manual',
     bank: string | null = null,
     agentOptions: AgentOptionsHandle | null = null,
+    workers = false,
   ) =>
     act(async () =>
       root.render(
@@ -123,6 +134,7 @@ describe.each([
                     label: 'Decision model',
                     render: Judge,
                   },
+                  ...(workers ? [{ id: 'memory', render: WorkersMemory }] : []),
                 ],
                 {
                   sessionId: 'one',
@@ -163,9 +175,9 @@ describe.each([
       rememberMessageBar(
         {
           'judge-provider': false,
-          agent: false,
-          memory: false,
-          permissions: false,
+          [OWN_BUTTON.agent]: false,
+          [OWN_BUTTON.memory]: false,
+          [OWN_BUTTON.permissions]: false,
         },
         {},
       ),
@@ -183,9 +195,23 @@ describe.each([
     ['with every request allowed', { asks: false, autoAllow: true }, true],
     ['with edits allowed', { asks: false, autoAllow: 'edits' }, true],
   ] as const)("an agent's own mode, taken out, %s", async (_, view, shown) => {
-    rememberMessageBar({ 'agent-options': false }, {})
+    rememberMessageBar({ [OWN_BUTTON.mode]: false }, {})
     await render('manual', null, agentMode(view))
     expect(has('[data-fold="agent-options"]')).toBe(shown)
+  })
+
+  // Prevents: the console's Memory taken out, and a worker's control with it.
+  it("a worker's control called memory goes in and out alone", async () => {
+    const theirs = () => has('[aria-label="A worker\'s memory"]')
+    await render('manual', null, null, true)
+    expect([has('[data-fold="memory"]'), theirs()]).toEqual([true, true])
+    const take = (id: string) =>
+      act(async () => rememberMessageBar({ [id]: false }, {}))
+    await take(OWN_BUTTON.memory)
+    expect([has('[data-fold="memory"]'), theirs()]).toEqual([false, true])
+    await take('memory')
+    expect(isInBar(rememberedMessageBar(), OWN_BUTTON.memory)).toBe(true)
+    expect([has('[data-fold="memory"]'), theirs()]).toEqual([true, false])
   })
 
   it('a right click on them leads to the choice, and it holds', async () => {
@@ -201,7 +227,7 @@ describe.each([
     await act(async () =>
       choice?.querySelector<HTMLElement>('[role="switch"]')?.click(),
     )
-    expect(rememberedMessageBar()).toEqual({ agent: false })
+    expect(rememberedMessageBar()).toEqual({ [OWN_BUTTON.agent]: false })
     expect(parts()).toEqual({ ...ALL, agent: false })
     // Taken out, Full still shows it: the list says so, or it looks broken.
     const permissions = popup()?.querySelector(
