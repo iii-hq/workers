@@ -1574,8 +1574,9 @@ export function ConversationSidebar({
     else if (action === 'wake') snooze?.wake(ids, { keyboard })
     else if (action === 'unread') onMarkUnread?.(ids)
     else if (action === 'settle')
-      settle?.settle(ids, { order: awakeOrder(), keyboard })
-    else if (action === 'reopen') settle?.reopen(ids, { keyboard })
+      // One Undo for all, those that settle once they are done as well.
+      settle?.settle(ids, { order: awakeOrder(), keyboard, group: true })
+    else if (action === 'reopen') settle?.reopen(ids, { keyboard, group: true })
     else if (action === 'snooze')
       snooze?.snooze(ids, until === undefined ? {} : { until }, {
         order: awakeOrder(),

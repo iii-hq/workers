@@ -13,7 +13,7 @@ import type { GoOn } from './use-go-on'
 import type { SnoozeOrigin } from './use-snooze-actions'
 
 interface SettleOrigin extends SnoozeOrigin {
-  /** One group menu action has its own Undo, including chats still at work. */
+  /** One menu action for several has its own Undo, those still at work included. */
   group?: boolean
 }
 
