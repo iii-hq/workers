@@ -24,6 +24,13 @@ export function pausedWords(conversation: Conversation, people: readonly Person[
   return `${conversation.people.length <= 2 ? first.split(/\s+/)[0] : first} has paused notifications.`
 }
 
+/** A status, and until when it is: "In a meeting, until 15:30". */
+export const untilWords = (text: string, until: string | null | undefined): string =>
+  !until ? text : text ? `${text}, until ${until}` : `Until ${until}`
+
+/** The conversation of a person with nobody else: their own notes. */
+export const isNotes = (c: Conversation | undefined): boolean => c?.kind === 'direct' && c.people.length === 1
+
 /** The channels that this person and somebody else are both in, by name. */
 export const inCommon = (conversations: readonly Conversation[], name: string): Conversation[] =>
   conversations

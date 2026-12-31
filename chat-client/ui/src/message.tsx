@@ -20,6 +20,7 @@ import { QUICK } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { Files } from './files'
 import { ForwardCard } from './forward'
+import { Happened } from './happened'
 import { Smile } from './icons'
 import { barOf, labelOf, type MessageAction, type MessageActions, menuOf, type OnMessage } from './message-actions'
 import { sameDay } from './order'
@@ -59,19 +60,7 @@ export const MessageRow = memo(function MessageRow({
       <ShieldAlert size={16} /> {DOUBTS[m.doubt]}
     </p>
   ) : null
-  if (m.happened) {
-    return (
-      <div className="tc-event" data-message={m.id}>
-        <span>
-          <strong>{m.mine ? 'You' : m.person.display_name}</strong> {m.happened}
-        </span>
-        <time dateTime={new Date(m.at).toISOString()} title={when.full(m.at)}>
-          {when.time(m.at)}
-        </time>
-        {doubt}
-      </div>
-    )
-  }
+  if (m.happened) return <Happened doubt={doubt} message={m} />
   // Of one that was deleted, what stands under it can still be linked.
   const sent = m.seq > 0 && (!m.deleted || m.replies !== null)
   const waiting = m.sending === 'waiting'

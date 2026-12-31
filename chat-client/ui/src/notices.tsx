@@ -8,9 +8,8 @@ import { X } from '@iii-workers/icons'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { LaterItem, Message } from './api'
 import { type ChatModel, type News, type State, waitingFor } from './model'
-import { plain } from './plain'
 import { ring } from './sound'
-import { laterWords } from './telling'
+import { laterWords, wordsOf } from './telling'
 
 export const PAGE_ID = 'chat-client'
 const STAYS = 8_000
@@ -74,14 +73,14 @@ interface Notice {
   stays: boolean
 }
 
-function words(message: Message): string {
-  const text = plain(message.text)
+function words(message: Message, people: State['people']): string {
+  const text = message.text.trim() ? wordsOf({ text: message.text, files: [] }, people) : ''
   if (text) return text.length > 160 ? `${text.slice(0, 160)}…` : text
   const [file, ...more] = message.files
   return file ? `Sent ${file.name}${more.length ? ` and ${more.length} more` : ''}` : 'Sent a message'
 }
 
-function noticeOf(event: News): Notice {
+function noticeOf(event: News, people: State['people']): Notice {
   if (event.type === 'machine') {
     const { name, waiting } = event
     return {
@@ -93,14 +92,14 @@ function noticeOf(event: News): Notice {
       stays: true,
     }
   }
-  if (event.type === 'reminded') return reminderOf(event.item)
+  if (event.type === 'reminded') return reminderOf(event.item, people)
   const { conversation, title, message } = event
   const who = message.person.display_name
   return {
     key: message.id,
     // `#general` and who wrote, or only who wrote when the conversation is with them.
     headline: title === who ? title : `${who} in ${title}`,
-    words: words(message),
+    words: words(message, people),
     context: { conversation, message: message.id, thread: message.thread },
     over: (state) => {
       if (message.thread) return state.mine.find((t) => t.message.id === message.thread)?.message.replies?.unread === 0
@@ -113,14 +112,14 @@ function noticeOf(event: News): Notice {
 
 const reminderKey = (id: string) => `remind:${id}`
 
-function reminderOf(item: LaterItem): Notice {
+function reminderOf(item: LaterItem, people: State['people']): Notice {
   const { id, message, conversation, person, title, kind, text } = item
   const where =
     person && title ? `${person.display_name} ${kind === 'direct' ? 'in a direct message' : `in ${title}`}` : ''
   return {
     key: reminderKey(id),
     headline: where ? `Reminder: ${where}` : 'Reminder',
-    words: text ?? (message ? words(message) : laterWords(item)),
+    words: message ? words(message, people) : laterWords(item, people),
     context:
       message && conversation ? { conversation, message: message.id, thread: message.thread } : { view: 'later' },
     // Done or set to another time meanwhile: see `onPersonal` below.
@@ -162,7 +161,7 @@ export function createNotices(host: Host, model: ChatModel) {
         // The list beside them says it already, and a card would cover what they read.
         if (event.type === 'arrived' && document.hasFocus() && document.querySelector('.tc-page .tc-nav')) return
         if (event.type === 'machine' && model.isWatched('machines')) return
-        const n = noticeOf(event)
+        const n = noticeOf(event, model.state.people)
         if (event.type !== 'machine' && event.sound) void ring()
         if (!document.hasFocus() && notifyState() === 'on') {
           // The same `tag` from every open tab is one notification.

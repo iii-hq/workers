@@ -38,7 +38,7 @@ import {
   useState,
 } from 'react'
 import type { Conversation as ConversationInfo, Message } from './api'
-import { Avatar, namesOf, Tile } from './bits'
+import { ActButton, Avatar, namesOf, Tile } from './bits'
 import { BookmarksBar } from './bookmarks'
 import { Composer, type ComposerHandle, editMessage } from './composer'
 import { star } from './conversation-actions'
@@ -51,9 +51,11 @@ import { MessageRow } from './message'
 import type { MessageActions } from './message-actions'
 import { useChat } from './model'
 import { follows, sameDay } from './order'
+import { isNotes } from './people'
 import { useRows } from './rows'
 import { say } from './say'
 import { useScreen } from './screen'
+import { Topic } from './topic'
 
 /** This close to the end counts as being there. */
 const NEAR_END = 60
@@ -392,6 +394,8 @@ export function Conversation({
     [model, c.id],
   )
   const others = c.people.filter((p) => p.name !== me?.name)
+  /** The chat made it with the team. Its day, as its time, would say that the person began their notes then. */
+  const made = (m: Message) => isNotes(c) && !!m.happened
 
   let body: ReactNode
   if (!loaded) body = <LoadingMessages />
@@ -429,7 +433,7 @@ export function Conversation({
         {messages.length > 0 ? rows.before : null}
         {messages.map((m, i) => {
           const before = messages[i - 1]
-          const day = !before || !sameDay(before.at, m.at)
+          const day = !made(m) && (!before || made(before) || !sameDay(before.at, m.at))
           return (
             <Fragment key={m.id}>
               {day ? <DayLine at={m.at} conversation={c.id} /> : null}
@@ -477,8 +481,8 @@ export function Conversation({
             <BadgeCheck aria-label="You compared your safety numbers" size={16} />
           ) : null}
           {c.muted ? <VolumeX aria-label="Muted" size={16} /> : null}
-          {c.topic ? <span className="tc-bar__topic">{c.topic}</span> : null}
         </button>
+        {c.topic ? <Topic onOpen={() => show({ is: 'details' })} text={c.topic} /> : null}
         {narrow || !c.member || screen.outside ? null : (
           <IconButton
             aria-pressed={c.starred}
@@ -648,8 +652,22 @@ function CannotWrite({
     )
   }
   if (c.archived) {
+    // Who may, as its details offer it.
+    const may = c.member && c.kind !== 'direct' && !c.main
     return (
       <StatusPanel
+        action={
+          may ? (
+            <ActButton
+              disabled={!online}
+              onAct={() => onAct(() => model.call('conversation::update', { conversation: c.id, archived: false }))}
+              size="sm"
+              variant="secondary"
+            >
+              Restore
+            </ActButton>
+          ) : undefined
+        }
         className="tc-closed tc-told"
         detail="It can be read, not written in."
         headline="This channel is archived"

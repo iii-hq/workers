@@ -6,6 +6,7 @@ import { ChevronDown, ChevronRight, Hash, List, Lock, Plus } from '@iii-workers/
 import { useEffect, useState } from 'react'
 import type { Channel } from '../api'
 import { ActButton, Tile, useWhen } from '../bits'
+import { plain } from '../plain'
 import { say } from '../say'
 import { useScreen } from '../screen'
 import { Panel } from './panel'
@@ -136,7 +137,7 @@ function Row({ channel: c }: { channel: Channel }) {
     <li>
       <ListItem
         className="tc-person tc-channel"
-        description={c.topic || 'Nobody has said what this channel is for yet.'}
+        description={plain(c.topic) || 'Nobody has said what this channel is for yet.'}
         label={c.name}
         leading={<Tile>{c.kind === 'private' ? <Lock size={16} /> : <Hash size={16} />}</Tile>}
         onClick={() => openConversation(c.id)}
