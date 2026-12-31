@@ -189,7 +189,7 @@
             "type": "string"
           },
           {
-            "description": "Whether there is one, or whether the call brought an app, couldn't be\nasked. Not kept.",
+            "description": "Whether there is one, or whether the call brought an app, couldn't be asked. Not kept.",
             "enum": [
               "no_answer"
             ],
