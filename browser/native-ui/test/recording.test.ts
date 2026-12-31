@@ -56,7 +56,9 @@ describe('while a page is recorded', () => {
     expect(words(host, 'recorder-film')).toBe('No sound')
     expect(props(host, 'bars').visible).toBe(false)
     // As high as the bar: the page, and so the video, keeps its size.
-    expect(props(host, 'recorder').height).toBe(56)
+    expect(props(host, 'recorder-says').height).toBe(44)
+    expect(props(host, 'recorder').padding).toEqual([6, 8, 6, 16])
+    expect(props(host, 'address-bar').padding).toEqual([6, 6])
 
     await host.press('recorder-who')
     expect(props(host, 'bars').visible).not.toBe(false)
@@ -491,12 +493,13 @@ describe('the recordings', () => {
 
 describe('a recording', () => {
   it('is played from the worker', async () => {
-    const { host } = await seen()
+    const { host } = await seen({ of: { duration_ms: 12_900 } })
+    expect(String(props(host, 'recording').subtitle)).toContain('0:12 ·')
     expect(props(host, 'recording-video')).toMatchObject({
       label: 'Desk lamp, brass',
       src: { fn: 'browser::recording::read', payload: { recording_id: 'r1' } },
       poster: 'data:image/jpeg;base64,AAAA',
-      seconds: 12.4,
+      seconds: 12,
     })
     // What a person sees signed in stays off the device.
     expect((props(host, 'recording-video').src as { key?: string }).key).toBeUndefined()

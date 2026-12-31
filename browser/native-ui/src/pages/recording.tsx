@@ -376,7 +376,8 @@ function Player(props: { rec: Recording; still?: string; moments: { at: number; 
               label={nameOf(r())}
               src={{ fn: 'browser::recording::read', payload: { recording_id: r().id } }}
               poster={props.still}
-              seconds={r().ms / 1000}
+              // Whole ones: some iii apps round it and others don't, and the title has it too.
+              seconds={Math.floor(r().ms / 1000)}
               aspect={shape()}
               marks={props.moments.slice(0, MOST_MARKS).map((m) => ({ at: m.at / 1000, label: m.text || undefined }))}
             />

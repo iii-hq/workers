@@ -16,19 +16,19 @@ export function Clock(props: { from: number }) {
   return <Timestamp testTag="film-clock" at={props.from} style="elapsed" role="code" />
 }
 
-/** As high as the bar whose place it takes, so that the page keeps its size: a video has one. */
-const HIGH = 56
+/** With the padding it is as high as the bar whose place it takes, so that the page keeps its size: a video has one. */
+const HIGH = 44
 
 export function Recorder(props: { film: Film; onStop: () => void; onPress?: () => void }) {
   const rec = () => props.film.rec
   const busy = () => props.film.busy
   return (
-    <Row testTag="recorder" height={HIGH} gap={12} padding={[6, 8, 6, 16]}>
+    <Row testTag="recorder" gap={12} padding={[6, 8, 6, 16]}>
       <Show when={!busy()} fallback={<Spinner testTag="recorder-busy" size={16} />}>
         <StatusDot tone="alert" pulse />
         <Show when={props.film.since}>{(from: () => number) => <Clock from={from()} />}</Show>
       </Show>
-      <Column weight={1}>
+      <Column testTag="recorder-says" weight={1} height={HIGH} justify="center">
         <Text
           testTag="recorder-who"
           width={-1}
