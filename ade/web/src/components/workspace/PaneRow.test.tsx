@@ -7,11 +7,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { createLentStore } from '@/lib/lent-tabs'
 import { registerExtPage } from '@/lib/ui-slots'
 import { ExtPage } from '@/pages/Ext'
-import type {
-  LentTab,
-  LentTabs,
-  PageRenderProps,
-} from '@/types/injectable-ui'
+import type { LentTab, LentTabs, PageRenderProps } from '@/types/injectable-ui'
 import { PaneRow } from './PaneRow'
 
 vi.mock('@/components/workspace/PaneSplitMenu', () => ({
@@ -86,22 +82,26 @@ function Panel({ pages, front }: { pages: typeof PAGES; front: string }) {
   return (
     <TooltipProvider>
       <div data-workspace-pane-id="panel">
-      <PaneRow
-        pages={pages}
-        front={front}
-        lentStore={lentStore}
-        screenOptions={OPTIONS}
-        extPageTitles={new Map()}
-        onActivate={onActivate}
-        onClosePage={onClosePage}
-        onClosePane={onClosePane}
-        onMove={onMove}
-      />
-      {pages.some(({ id }) => id === 'web') ? (
-        <div data-pane-tab-shown={front === 'web' || undefined}>
-          <ExtPage pageId="browser" paneId="web" onLendTabs={lentStore.lend} />
-        </div>
-      ) : null}
+        <PaneRow
+          pages={pages}
+          front={front}
+          lentStore={lentStore}
+          screenOptions={OPTIONS}
+          extPageTitles={new Map()}
+          onActivate={onActivate}
+          onClosePage={onClosePage}
+          onClosePane={onClosePane}
+          onMove={onMove}
+        />
+        {pages.some(({ id }) => id === 'web') ? (
+          <div data-pane-tab-shown={front === 'web' || undefined}>
+            <ExtPage
+              pageId="browser"
+              paneId="web"
+              onLendTabs={lentStore.lend}
+            />
+          </div>
+        ) : null}
       </div>
     </TooltipProvider>
   )
@@ -258,7 +258,8 @@ const rightClick = (target: Element) => {
 const menuItems = () => [
   ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
 ]
-const field = () => host.querySelector<HTMLInputElement>('input[name="tab-name"]')
+const field = () =>
+  host.querySelector<HTMLInputElement>('input[name="tab-name"]')
 /** Writes a name into the field, then presses a key. */
 const write = async (name: string, key: string) => {
   const input = field()
@@ -279,7 +280,13 @@ const write = async (name: string, key: string) => {
 
 it('marks unsaved work before who has the tab, and says it in words', async () => {
   page.tabs = [
-    { id: 'a', title: 'notes.md', detail: 'docs', unsaved: true, mark: 'agent' },
+    {
+      id: 'a',
+      title: 'notes.md',
+      detail: 'docs',
+      unsaved: true,
+      mark: 'agent',
+    },
   ]
   await show([PAGES[1]])
   expect(host.querySelector('[data-tab-mark="unsaved"]')).not.toBeNull()

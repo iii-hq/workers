@@ -53,13 +53,21 @@ it('marks the tab the page in front shows', () => {
 })
 
 it('moves a tab among those of its page', () => {
-  expect(rowMove(row, 1, 2)).toEqual({ page: 'web', lentId: 'a', beforeId: 'c' })
+  expect(rowMove(row, 1, 2)).toEqual({
+    page: 'web',
+    lentId: 'a',
+    beforeId: 'c',
+  })
   expect(rowMove(row, 1, 3)).toEqual({
     page: 'web',
     lentId: 'a',
     beforeId: null,
   })
-  expect(rowMove(row, 3, 1)).toEqual({ page: 'web', lentId: 'c', beforeId: 'a' })
+  expect(rowMove(row, 3, 1)).toEqual({
+    page: 'web',
+    lentId: 'c',
+    beforeId: 'a',
+  })
   expect(rowMove(row, 2, 2)).toBeNull()
 })
 

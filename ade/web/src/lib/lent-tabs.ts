@@ -43,10 +43,7 @@ function shownTab(tab: LentTab): LentTab {
   }
 }
 
-export function rowTabs(
-  pages: readonly PaneTab[],
-  lent: LentByPage,
-): RowTab[] {
+export function rowTabs(pages: readonly PaneTab[], lent: LentByPage): RowTab[] {
   return pages.flatMap((page): RowTab[] => {
     const seen = new Set<string>()
     const tabs = (lent.get(page.id)?.tabs ?? []).filter(({ id }) => {

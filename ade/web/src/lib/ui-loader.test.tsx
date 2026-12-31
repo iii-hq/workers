@@ -840,9 +840,7 @@ describe('injectable page configuration metadata', () => {
       op: 'sync',
       assets: [{ path: 'browser/page.js', kind: 'script', hash: 'one' }],
     })
-    await vi.waitFor(() =>
-      expect(getExtPage('without-settings')).toBeDefined(),
-    )
+    await vi.waitFor(() => expect(getExtPage('without-settings')).toBeDefined())
     for (const id of ['with-settings', 'without-settings']) {
       const Page = getExtPage(id)?.render
       if (!Page) throw new Error(`${id} was not registered`)

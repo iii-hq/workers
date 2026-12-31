@@ -98,8 +98,7 @@ export function ExtPage({
     page !== undefined,
   )
   const lendTabs = useMemo(
-    () =>
-      onLendTabs && ((tabs: LentTabs | null) => onLendTabs(paneId, tabs)),
+    () => onLendTabs && ((tabs: LentTabs | null) => onLendTabs(paneId, tabs)),
     [onLendTabs, paneId],
   )
   // The same function at every draw, for a page that names it in an effect.
