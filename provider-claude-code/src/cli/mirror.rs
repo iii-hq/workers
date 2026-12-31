@@ -117,6 +117,7 @@ impl Worker {
     /// One read of the transcript; false when reading it failed (a missing
     /// transcript has nothing to read).
     async fn poll_inner(self: &Arc<Self>, id: &str) -> bool {
+        self.follow_move(id);
         let Some(file) = self.jsonl_path(id) else {
             return true;
         };
@@ -257,6 +258,7 @@ impl Worker {
             // Claude Code's name for the session, written again now and then.
             Some("last-prompt") => self.note_prompt(id, entry["lastPrompt"].as_str()),
             Some("ai-title") => self.queue_name(id, entry["aiTitle"].as_str()),
+            Some("continued-in") => self.on_continued_in(id, entry).await,
             _ => {}
         }
     }

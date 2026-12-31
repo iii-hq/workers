@@ -373,6 +373,39 @@ A background session stops by itself after about an hour without use; the
 next message starts it again on the same conversation. Deleting the
 conversation in the Chat stops and removes its background session.
 
+### A session that began in a terminal
+
+The ADE's **Import conversations** continues a Claude Code session in the Chat
+(**Continue in Claude Code**), through `claude-code::harness::adopt`
+(internal). The conversation opens with the session's earlier messages, drawn
+as the Chat draws its own: the replies, the calls with their results, and what
+was typed in the terminal, with the time of each; its sub-agents open as child
+conversations. What `/rewind` took back is left out, and so are pictures.
+
+```json
+{"session_id": "s_…", "agent_session_id": "<Claude Code's session id>", "cwd": "/home/me/projects/app", "history": true}
+{"status": "adopted", "history": "loaded", "messages": 42, "commands": 118, "first_message": "Fix the login"}
+{"status": "refused", "reason": "in_use", "message": "Another chat already continues this Claude Code session."}
+```
+
+The first message from the Chat starts Claude Code on that session with the
+Chat's settings (its model, cards, streaming and permission mode, whatever mode
+the terminal was in). From then on it is as a conversation that began in the
+Chat. Where the session is until then decides how it goes on:
+
+| the session is | until the first message | the first message |
+| --- | --- | --- |
+| closed | | resumes it, the same session |
+| open in a terminal | what happens there shows in the Chat, with a turn for each prompt; Stop has to be pressed there | goes on in a copy, since two Claude Codes on one session lose messages; the terminal keeps the original, which the Chat no longer shows |
+| sent to the background with `/bg`, before the import or after | as above | resumes it, the same conversation |
+
+The Chat says so when it opens a session that a terminal has, and when it goes
+on in a copy. One session continues in one conversation: another import of it is
+refused (`in_use`), also when the Chat began it. The other reasons are
+`invalid_id`, `no_folder` (its folder is gone), `cannot_resume` (no messages of
+it here) and `started` (the conversation ran already). Deleting a conversation
+that sent nothing yet leaves the session as it is.
+
 ### iii functions in a session
 
 A session can call iii functions from its shell with the `iii` command line

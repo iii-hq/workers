@@ -141,6 +141,22 @@ pub fn read(file: &Path, ctx: &LabelCtx) -> std::io::Result<History> {
     Ok(out)
 }
 
+/// Whether something was said in the transcript `file`, by the person or
+/// Claude.
+pub fn has_messages(file: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(file) else {
+        return false;
+    };
+    std::io::BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
+        .any(|entry| {
+            matches!(entry["type"].as_str(), Some("user" | "assistant"))
+                && entry["isSidechain"] != true
+        })
+}
+
 /// What the Chat shows of `entry`, as `mirror.rs` reads it live.
 fn said(kind: &str, entry: &Value, ctx: &LabelCtx) -> Option<Said> {
     match kind {
@@ -405,7 +421,12 @@ mod tests {
     }
 
     fn user(uuid: &str, parent: Option<&str>, text: &str) -> Value {
-        entry("user", uuid, parent, json!({ "role": "user", "content": text }))
+        entry(
+            "user",
+            uuid,
+            parent,
+            json!({ "role": "user", "content": text }),
+        )
     }
 
     fn assistant(uuid: &str, parent: &str, message: &str, blocks: Value) -> Value {
@@ -461,10 +482,20 @@ mod tests {
     fn a_turn_reads_as_it_is_mirrored_live() {
         let h = read_lines(&[
             user("u1", None, "List  the\nfiles"),
-            assistant("a1", "u1", "m1", json!([{ "type": "text", "text": "Looking." }])),
+            assistant(
+                "a1",
+                "u1",
+                "m1",
+                json!([{ "type": "text", "text": "Looking." }]),
+            ),
             assistant("a2", "a1", "m1", json!([bash("t1")])),
             result("r1", "a2", "t1", "README.md"),
-            assistant("a3", "r1", "m2", json!([{ "type": "text", "text": "One file." }])),
+            assistant(
+                "a3",
+                "r1",
+                "m2",
+                json!([{ "type": "text", "text": "One file." }]),
+            ),
         ]);
         assert_eq!(
             short(&h),
@@ -496,7 +527,12 @@ mod tests {
             assistant("a2", "a1", "m1", json!([bash("t2")])),
             result("r1", "a1", "t1", "one"),
             result("r2", "a2", "t2", "two"),
-            assistant("a3", "r2", "m2", json!([{ "type": "text", "text": "Done." }])),
+            assistant(
+                "a3",
+                "r2",
+                "m2",
+                json!([{ "type": "text", "text": "Done." }]),
+            ),
         ]);
         assert_eq!(
             short(&h),
@@ -515,7 +551,12 @@ mod tests {
     fn what_a_rewind_left_behind_is_not_shown() {
         let h = read_lines(&[
             user("u1", None, "First"),
-            assistant("a1", "u1", "m1", json!([{ "type": "text", "text": "Yes." }])),
+            assistant(
+                "a1",
+                "u1",
+                "m1",
+                json!([{ "type": "text", "text": "Yes." }]),
+            ),
             user("u2", Some("a1"), "Wrong way"),
             assistant("a2", "u2", "m2", json!([bash("t1")])),
             result("r1", "a2", "t1", "gone"),
@@ -534,7 +575,12 @@ mod tests {
         for before in ["a1", "missing"] {
             let h = read_lines(&[
                 user("u1", None, "First"),
-                assistant("a1", "u1", "m1", json!([{ "type": "text", "text": "Yes." }])),
+                assistant(
+                    "a1",
+                    "u1",
+                    "m1",
+                    json!([{ "type": "text", "text": "Yes." }]),
+                ),
                 json!({
                     "type": "system", "subtype": "compact_boundary", "uuid": "c1",
                     "parentUuid": null, "logicalParentUuid": before,
@@ -577,10 +623,22 @@ mod tests {
         let h = read_lines(&[
             user("u1", None, "Start"),
             meta,
-            user("n2", Some("n1"), "<command-name>/model</command-name>\n<command-args>opus</command-args>"),
-            user("n3", Some("n2"), "<local-command-stdout>Set model to Opus</local-command-stdout>"),
+            user(
+                "n2",
+                Some("n1"),
+                "<command-name>/model</command-name>\n<command-args>opus</command-args>",
+            ),
+            user(
+                "n3",
+                Some("n2"),
+                "<local-command-stdout>Set model to Opus</local-command-stdout>",
+            ),
             user("n4", Some("n3"), "<bash-input>git status</bash-input>"),
-            user("n5", Some("n4"), "<bash-stdout>clean\ntree</bash-stdout><bash-stderr></bash-stderr>"),
+            user(
+                "n5",
+                Some("n4"),
+                "<bash-stdout>clean\ntree</bash-stdout><bash-stderr></bash-stderr>",
+            ),
             user("n6", Some("n5"), "[Request interrupted by user]"),
             queued,
             told,
@@ -624,7 +682,11 @@ mod tests {
         let moved = json!({ "type": "continued-in", "continuedInSessionId": "s2" });
         let h = read_lines(&[user("u1", None, "Hi"), moved.clone()]);
         assert_eq!(h.continued_in.as_deref(), Some("s2"));
-        let h = read_lines(&[user("u1", None, "Hi"), moved, user("u2", Some("u1"), "Back")]);
+        let h = read_lines(&[
+            user("u1", None, "Hi"),
+            moved,
+            user("u2", Some("u1"), "Back"),
+        ]);
         assert_eq!(h.continued_in, None);
     }
 }

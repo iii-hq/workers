@@ -35,6 +35,12 @@ pub const STEER_DESC: &str = "Internal: a message sent while a Chat turn runs, t
      Code at once so its model reads it at its next step (chat-harnesses H24); refused, the \
      harness queues it for after the turn.";
 
+pub const ADOPT_ID: &str = "claude-code::harness::adopt";
+pub const ADOPT_DESC: &str = "Internal: binds a new Chat conversation to a session of Claude \
+     Code's own on this computer, which its next message resumes; until then the conversation \
+     shows what happens in it. With `history`, its earlier messages are written into the \
+     conversation first.";
+
 pub const MODELS_ID: &str = "claude-code::harness::models";
 pub const MODELS_DESC: &str = "Internal: Claude Code's models and efforts for the Chat's pickers.";
 
@@ -612,6 +618,66 @@ pub struct AnswerResponse {
     pub delivered: bool,
 }
 
+/// The session a new conversation continues.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AdoptRequest {
+    pub session_id: String,
+    /// Claude Code's own session id.
+    pub agent_session_id: String,
+    /// The folder the session was started in, where the conversation resumes
+    /// it.
+    pub cwd: String,
+    /// Write the session's earlier messages into the conversation, when it
+    /// has no message yet.
+    #[serde(default)]
+    pub history: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AdoptResponse {
+    Adopted {
+        /// Only when `history` was asked for.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        history: Option<AdoptHistory>,
+        /// The person's and Claude's messages written.
+        messages: usize,
+        /// The results of commands and other calls written.
+        commands: usize,
+        /// The person's first message, on one line.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        first_message: Option<String>,
+    },
+    Refused {
+        reason: AdoptRefusal,
+        /// Why, for the person.
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptHistory {
+    Loaded,
+    /// The conversation had messages already.
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptRefusal {
+    /// Not a Claude Code session id.
+    InvalidId,
+    /// The folder is not there.
+    NoFolder,
+    /// Claude Code has no messages of it here.
+    CannotResume,
+    /// The conversation ran already.
+    Started,
+    /// Another conversation continues the session.
+    InUse,
+}
+
 /// `harness::harnesses::models`' rows: one provider row (`claude-code`,
 /// with the person's default model and effort) and its models.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -936,6 +1002,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<CancelRequest, CancelResponse>(CANCEL_ID, CANCEL_DESC),
         spec::<AnswerRequest, AnswerResponse>(ANSWER_ID, ANSWER_DESC),
         spec::<SteerRequest, SteerResponse>(STEER_ID, STEER_DESC),
+        spec::<AdoptRequest, AdoptResponse>(ADOPT_ID, ADOPT_DESC),
         spec::<NoInput, ModelList>(MODELS_ID, MODELS_DESC),
         spec::<NoInput, CommandList>(COMMANDS_ID, COMMANDS_DESC),
         spec::<SessionDeleted, ()>(ON_SESSION_DELETED_ID, ON_SESSION_DELETED_DESC),

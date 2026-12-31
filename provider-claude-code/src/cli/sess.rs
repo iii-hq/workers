@@ -639,6 +639,10 @@ pub struct Sess {
     pub named: crate::cli::named::Named,
     /// The attachments saved for it, while they are as they were saved.
     pub copies: Vec<crate::cli::attachments::SavedCopy>,
+    /// The Claude session `/bg` moved this one to in the person's terminal,
+    /// while nothing was said there: [`Self::claude_session_id`] has the
+    /// conversation until then, and [`Self::bg`] is this one's (`adopt.rs`).
+    pub moved_to: Option<String>,
 }
 
 impl Sess {
@@ -732,6 +736,7 @@ impl Sess {
             early_failure: None,
             named: Default::default(),
             copies: Vec::new(),
+            moved_to: None,
             term_card: None,
             held: None,
             held_look: None,
@@ -749,6 +754,15 @@ impl Sess {
             term_missed: 0,
             dialog_since: None,
         }
+    }
+
+    /// Its transcript is another now, which starts with the conversation so
+    /// far: read from the start, skipping what was handled.
+    pub fn read_from_the_start(&mut self) {
+        self.offset = 0;
+        self.partial.clear();
+        self.tail_bytes = None;
+        self.floor = self.last_ts.clone();
     }
 
     /// The name used in logs.
@@ -888,6 +902,9 @@ pub struct SavedSession {
     /// [`Sess::copies`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copies: Vec<crate::cli::attachments::SavedCopy>,
+    /// [`Sess::moved_to`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

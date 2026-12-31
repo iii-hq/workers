@@ -323,10 +323,8 @@ impl Worker {
 /// or the terminal: no hidden text, and none of Claude Code's sign-in words
 /// (`accounts.rs`).
 pub(crate) fn notice_data(message: &str) -> Value {
-    let message = crate::cli::labels::sanitize(
-        &crate::cli::accounts::without_sign_in_words(message),
-        true,
-    );
+    let message =
+        crate::cli::labels::sanitize(&crate::cli::accounts::without_sign_in_words(message), true);
     json!({ "reason": "info", "message": message })
 }
 

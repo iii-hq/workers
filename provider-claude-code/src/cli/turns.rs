@@ -515,6 +515,8 @@ impl Worker {
         // A session started before the skip setting: what its transcript
         // says, read once (`skip.rs`).
         self.settle_skip_seen(id).await;
+        // Something said in the session `/bg` moved it to: that one goes on.
+        self.follow_move(id);
         let Some((bg_id, claude, started, launch, cwd, folder, delegated)) = self.with(id, |s| {
             (
                 s.bg.clone(),
@@ -528,6 +530,9 @@ impl Worker {
         }) else {
             return Err(EnsureError::Failed("conversation gone".into()));
         };
+        // A session that began outside the Chat, started by the worker for the
+        // first time (`adopt.rs`).
+        let adopted = claude.is_some() && launch.is_none();
         let limited = self.with(id, |s| s.limited) == Some(true);
         // Neither runs without permission questions, whatever the turn says.
         let asks = delegated || limited;
@@ -1035,10 +1040,11 @@ impl Worker {
             effort.as_deref(),
             skipping,
         );
-        // The mode the remaining rules give, after a removed mode rule:
+        // The mode the remaining rules give, after a removed mode rule, or in
+        // place of the one a session that began in a terminal was left in:
         // never beside a mode the flags name already, nor beside the skip
         // flag (Claude Code then runs in bypass whatever the mode says).
-        if !fits_mode
+        if (!fits_mode || adopted)
             && !crate::cli::skip::in_flags(&flags)
             && !flags
                 .iter()
@@ -1103,9 +1109,9 @@ impl Worker {
         // daemon forgets it first, and the same session then continues with
         // the new flags, under the same id, as after a move. One `claude rm`
         // must not forget (it may still run, or has a worktree of its own)
-        // is copied, a new id.
-        if !fits_start
-            && fits_folder
+        // is copied, a new id. So too for a background session the person
+        // started, which the worker starts for the first time.
+        if ((!fits_start && fits_folder) || (adopted && !moving))
             && has_transcript
             && let Some(bg_id) = &bg_id
         {
@@ -1144,6 +1150,10 @@ impl Worker {
                 "the harness could not write the conversation's Claude Code settings ({error:#})"
             )));
         }
+        // Open in a terminal of the person's: Claude Code starts a copy.
+        let in_terminal = claude.as_deref().is_some_and(|claude| {
+            crate::cli::adopt::open_in_terminal(&config.config_dir, claude).is_some()
+        });
         // Sub-agents last written before this start ran in the process that
         // is gone (stopped above, or ended by itself).
         let launched_at = std::time::SystemTime::now();
@@ -1202,13 +1212,9 @@ impl Worker {
             });
             s.restart_held_told = false;
             s.move_held_told = None;
+            s.moved_to = None;
             if copy {
-                // The copy's transcript starts with the conversation so far:
-                // read it from the start, skipping what was handled.
-                s.offset = 0;
-                s.partial.clear();
-                s.tail_bytes = None;
-                s.floor = s.last_ts.clone();
+                s.read_from_the_start();
             }
         });
         if kept.is_none() {
@@ -1285,7 +1291,11 @@ impl Worker {
             (Some(_), true) => self.moved_label(id, was_in_use.as_deref()).await,
             _ => None,
         };
-        let line = if claude.is_none() {
+        let line = if in_terminal && (copy || moving) {
+            format!(
+                "This session is still open in a terminal, so Claude Code goes on here in a copy of it ({how}); what happens in that terminal no longer shows here. To open this one in a terminal: {attach}"
+            )
+        } else if claude.is_none() || (adopted && !running) {
             format!(
                 "Claude Code is running in the background ({how}). To open the same terminal: {attach}"
             )
@@ -2970,6 +2980,10 @@ impl Worker {
         });
         self.save_state();
         let me = self.clone();
+        if self.pane(&id).is_none() && self.followed_in_terminal(&id).is_some() {
+            let (me, id) = (self.clone(), id.clone());
+            tokio::spawn(async move { me.notice(&id, crate::cli::adopt::STOP_THERE).await });
+        }
         let dropped = self.forget_behind(&id, "stopped");
         if dropped > 0 {
             let (me, id) = (self.clone(), id.clone());
@@ -3286,7 +3300,15 @@ impl Worker {
                                 continue;
                             }
                         },
-                        None => false,
+                        // Followed where the person has it open.
+                        None => match self.followed_in_terminal(&id) {
+                            Some(said) => {
+                                self.look_in_terminal(&id, &turn, last_activity, &said)
+                                    .await;
+                                continue;
+                            }
+                            None => false,
+                        },
                     };
                     match (alive, &bg_id) {
                         (true, Some(b)) => match self.attach(&id, b).await {
@@ -3330,8 +3352,7 @@ impl Worker {
                 continue;
             }
             // Idle on two checks in a row: a session that just closed a dialog has not written its transcript yet.
-            let look = self.with(&id, |s| look_idle(s.turn.as_mut(), &turn.id, now_ms()));
-            if look != Some(IdleLook::Again) {
+            if !self.idle_twice(&id, &turn.id) {
                 continue;
             }
             tracing::info!(turn = %turn.id, "turn ended: the session sits idle at its prompt");
@@ -3340,6 +3361,12 @@ impl Worker {
             self.end_turn_of(&id, Some(&turn.id), "completed", json!({}), false)
                 .await;
         }
+    }
+
+    /// Whether the session sat idle on the last look at its turn `turn_id`
+    /// too; this look counts.
+    pub(crate) fn idle_twice(&self, id: &str, turn_id: &str) -> bool {
+        self.with(id, |s| look_idle(s.turn.as_mut(), turn_id, now_ms())) == Some(IdleLook::Again)
     }
 
     /// After a restart, the turns the harness still runs for this worker's
@@ -3432,7 +3459,7 @@ impl Worker {
                 Some(b) => bg::find(&self.claude_config(&id), b)
                     .await
                     .map(|row| row.is_some()),
-                None => Ok(false),
+                None => Ok(self.followed_in_terminal(&id).is_some()),
             };
             match running {
                 Ok(false) => {
@@ -3550,7 +3577,8 @@ impl Worker {
                     }
                 }
                 let config = self.config.on(s.config_dir.as_deref());
-                let running = s.bg.as_ref().map(|bg| Left {
+                // One the person started, and the Chat only followed, stays.
+                let running = s.bg.as_ref().filter(|_| s.is_ours()).map(|bg| Left {
                     folder: config.config_dir.clone(),
                     bg: bg.clone(),
                 });

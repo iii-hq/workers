@@ -4,6 +4,13 @@
 
 ### Added
 
+- **A Claude Code session from a terminal goes on in the Chat.** The new
+  `claude-code::harness::adopt` (internal, called by the ADE's import) opens a
+  conversation with the session's earlier messages, drawn as the Chat's own, and
+  its next message resumes the session with the Chat's settings. One that is
+  still open in a terminal is followed as it goes: `/bg` there hands the same
+  session over, and a message from the Chat before that goes on in a copy. One
+  session continues in one conversation. Needs the ADE that offers it.
 - **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
   that Claude Code doesn't open is saved as the picture the app made of it, when the
   message has one, with that picture's extension.

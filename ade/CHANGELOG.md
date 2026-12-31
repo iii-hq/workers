@@ -75,6 +75,11 @@
 
 ### Added
 
+- **A Claude Code history continues in Claude Code.** Import conversations offers **Continue in
+  Claude Code**, on by default, when `provider-claude-code` can take a session over. The chat opens
+  with the whole history, reasoning and sub-agents included, and works as one that began in the
+  console. A session still open in a terminal shows in the chat as it goes; type `/bg` there to go
+  on with that same session from the chat. Turn the box off to import a copy, as before.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
