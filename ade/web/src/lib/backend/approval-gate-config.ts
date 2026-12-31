@@ -23,6 +23,7 @@ interface StructuredRule {
   function?: string
   action?: string
   modes?: string[]
+  args?: JsonValue
 }
 
 /** Accept only the three supported policy modes before applying stored deployment defaults. */
@@ -35,7 +36,20 @@ function asRulesArray(value: JsonValue | undefined): JsonValue[] {
   return Array.isArray(value) ? value : []
 }
 
-/** Extract auto-mode trust globs from mode-scoped allow rules. */
+const RULE_KEYS = ['function', 'action', 'rule_id', 'modes', 'args']
+
+/** Whether a rule allows a function whatever its arguments, as an allowlist
+ *  entry does. The gate reads `args` null or empty as no limit; one with a key
+ *  or `args` the gate cannot read may be a limit, so it does not count. */
+function takesAnyArgs(rule: StructuredRule): boolean {
+  return (
+    Object.keys(rule).every((key) => RULE_KEYS.includes(key)) &&
+    JSON.stringify(rule.args ?? {}) === '{}'
+  )
+}
+
+/** Extract auto-mode trust globs from mode-scoped allow rules. One with
+ *  argument limits is not trust in the whole function and is left out. */
 export function autoAllowSeedFromRules(rules: JsonValue[]): string[] {
   const out: string[] = []
   for (const entry of rules) {
@@ -43,7 +57,7 @@ export function autoAllowSeedFromRules(rules: JsonValue[]): string[] {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const rule = entry as StructuredRule
     if (rule.action !== 'allow') continue
-    if (!rule.modes?.includes('auto')) continue
+    if (!rule.modes?.includes('auto') || !takesAnyArgs(rule)) continue
     if (typeof rule.function === 'string' && rule.function.length > 0) {
       out.push(rule.function)
     }
@@ -108,13 +122,14 @@ export async function loadApprovalGateConfig(): Promise<ApprovalGateConfigView> 
   }
 }
 
-/** Replace only auto-exclusive allow rules, preserving manual, shared-mode and deny policies. */
+/** Replace only auto-exclusive allow rules, preserving manual, shared-mode and deny policies
+ *  and, as written, rules with argument limits. */
 function withoutAutoSeedRules(rules: JsonValue[]): JsonValue[] {
   return rules.filter((entry) => {
     if (typeof entry === 'string') return true
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return true
     const rule = entry as StructuredRule
-    if (rule.action !== 'allow') return true
+    if (rule.action !== 'allow' || !takesAnyArgs(rule)) return true
     return !(rule.modes?.length === 1 && rule.modes[0] === 'auto')
   })
 }

@@ -654,7 +654,7 @@ pub(crate) mod tests {
         match error {
             EnsureError::Refused(reason) => (true, reason),
             EnsureError::Failed(reason) => (false, reason),
-            EnsureError::NotTrusted => panic!("not trusted"),
+            EnsureError::NotTrusted(said) => panic!("not trusted: {said}"),
             EnsureError::Behind => panic!("behind a card"),
             EnsureError::SignInHeld(_) | EnsureError::Stopped | EnsureError::SignInEnded(_) => {
                 panic!("a restart on a sign-in")

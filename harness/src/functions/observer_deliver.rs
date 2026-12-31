@@ -45,6 +45,7 @@ use crate::deps::Deps;
 use crate::policy::CompiledPolicy;
 use crate::subscriptions::fired;
 use crate::types::message::AgentMessage;
+use crate::types::turn::{FunctionPolicy, TurnOptions};
 
 pub const DELIVER_ID: &str = "harness::observer::deliver";
 pub const DELIVER_DESC: &str = "Internal target of every observer an agent created with harness::observe: evaluates the \
@@ -720,6 +721,64 @@ fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Make `payload` what a call that `session_id`'s agent set up sends to
+/// `target` now, with nobody there to ask, or say why the call does not run:
+/// the conversation's limits, its folder, and the approval gate on the payload
+/// as it goes out. What an observer calls and a post-turn validator go through
+/// here. `turn` is the session's, `now` the policy it has by now, and `advice`
+/// what the agent reads when the gate refuses.
+pub(crate) async fn as_agents_call(
+    deps: &Deps,
+    session_id: &str,
+    turn: Option<&TurnOptions>,
+    now: Option<&FunctionPolicy>,
+    target: &str,
+    payload: &mut Value,
+    advice: &str,
+) -> Result<(), String> {
+    use crate::functions::observe::{COMPOSE_ADD_ID, approval_allows, with_job_owner};
+    if payload.is_null() {
+        *payload = json!({});
+    }
+    // Functions take their fields by name.
+    if payload.is_array() {
+        return Err(format!(
+            "{target} was not called: what it is given may not be a list. Give it an object \
+             with its fields by name."
+        ));
+    }
+    // A starting scaffold runs compose::add inside the ide, which nobody asks
+    // about there.
+    let starts = crate::call::scaffold_starts(target, payload);
+    for function in std::iter::once(target).chain(starts.then_some(COMPOSE_ADD_ID)) {
+        crate::limits::still_runs(now, function, payload)?;
+    }
+    let limited = now.is_some_and(FunctionPolicy::asks);
+    let grants = if turn.is_some() {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        crate::filesystem_grants::roots(&deps.iii, session_id, timeout)
+            .await
+            .map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
+    };
+    let root = turn.and_then(TurnOptions::filesystem_root);
+    let boundary = deps.filesystem_boundary(target, turn).await;
+    *payload = crate::filesystem_scope::inject(target, payload.take(), root, &grants, boundary);
+    // The payload is the agent's, and a job shows in its session's Chat.
+    if target == "shell::exec_bg" {
+        *payload = with_job_owner(payload, session_id, None);
+    }
+    // Argument-constrained approval rules must see the payload that will
+    // actually run, after event projection and trusted filesystem stamping.
+    approval_allows(deps, target, session_id, payload, limited, advice).await?;
+    if starts {
+        let nothing = json!({});
+        approval_allows(deps, COMPOSE_ADD_ID, session_id, &nothing, limited, advice).await?;
+    }
+    Ok(())
+}
+
 /// A mechanical reaction: any ordinary function, checked against the
 /// capability the binding froze at registration. Returns the payload as
 /// finally dispatched (or as far as it got before the failure) so the fired
@@ -751,72 +810,24 @@ async fn call_target(
         return (payload, Err(reason));
     }
     let now = match &turn {
-        Some(record) => Ok(record.options.functions.clone()),
+        Some(record) => record.options.functions.clone(),
         // Never run, or run by another harness.
-        None => crate::limits::by_now(deps, binding).await,
+        None => match crate::limits::by_now(deps, binding).await {
+            Ok(now) => now,
+            Err(e) => return (payload, Err(e)),
+        },
     };
-    // A starting scaffold runs compose::add inside the ide, which nobody asks
-    // about there.
-    let starts = crate::call::scaffold_starts(target, &payload);
-    let also = starts.then_some(crate::functions::observe::COMPOSE_ADD_ID);
-    let runs = now.and_then(|now| {
-        for function in std::iter::once(target).chain(also) {
-            crate::limits::still_runs(now.as_ref(), function, &payload)?;
-        }
-        Ok(now.is_some_and(|now| now.asks()))
-    });
-    let limited = match runs {
-        Ok(limited) => limited,
-        Err(e) => return (payload, Err(e)),
-    };
-    let grants = if turn.is_some() {
-        match crate::filesystem_grants::roots(
-            &deps.iii,
-            &binding.owner.session_id,
-            cfg.session_timeout_ms,
-        )
-        .await
-        {
-            Ok(grants) => grants,
-            Err(e) => return (payload, Err(e.to_string())),
-        }
-    } else {
-        Vec::new()
-    };
-    let root = turn
-        .as_ref()
-        .and_then(|record| record.options.filesystem_root());
-    payload = crate::filesystem_scope::inject(
-        target,
-        payload,
-        root,
-        &grants,
-        deps.filesystem_boundary(target, turn.as_ref().map(|record| &record.options))
-            .await,
-    );
-    // Argument-constrained approval rules must see the payload that will
-    // actually run, after event projection and trusted filesystem stamping.
-    if let Err(e) = crate::functions::observe::approval_allows_unattended(
+    let allowed = as_agents_call(
         deps,
-        target,
         &binding.owner.session_id,
-        &payload,
-        limited,
+        turn.as_ref().map(|record| &record.options),
+        now.as_ref(),
+        target,
+        &mut payload,
+        crate::functions::observe::OBSERVER_ADVICE,
     )
-    .await
-    {
-        return (payload, Err(e));
-    }
-    if starts
-        && let Err(e) = crate::functions::observe::approval_allows_unattended(
-            deps,
-            crate::functions::observe::COMPOSE_ADD_ID,
-            &binding.owner.session_id,
-            &serde_json::json!({}),
-            limited,
-        )
-        .await
-    {
+    .await;
+    if let Err(e) = allowed {
         return (payload, Err(e));
     }
     // AWAITED, not fire-and-forget. A void dispatch reports success the moment
@@ -1296,6 +1307,38 @@ mod tests {
             let ran = fake.calls_to(scaffold).len() > before;
             assert_eq!(ran, runs, "{allow:?} {start}: {outcome:?}");
         }
+    }
+
+    // Prevents: a job in another conversation's Chat, put there by the payload
+    // an agent gave its observer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_an_observer_starts_is_its_owner_s() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        let fake = Fake::with_conversation().await;
+        // Known, and with it that there is no gate to ask.
+        let exec_bg = crate::clients::engine::FunctionDescriptor {
+            function_id: "shell::exec_bg".into(),
+            namespace: "default".into(),
+            description: None,
+            parameters: None,
+        };
+        crate::discovery::apply(&fake.deps.functions, vec![exec_bg]).await;
+        let policy = json!({ "allow": ["shell::exec_bg"] });
+        let mut record = main_record();
+        record.options.functions = serde_json::from_value(policy.clone()).unwrap();
+        fake.put_turn(&record).await;
+        let binding = serde_json::from_value(json!({
+            "id": "b_1", "created_at": 0, "capability": policy,
+            "owner": { "session_id": MAIN }, "target": { "function_id": "shell::exec_bg" },
+        }))
+        .unwrap();
+        let payload = json!({ "command": "sleep", "session_id": "s_other",
+            "function_call_id": "call_9" });
+        let (_, outcome) = call_target(&fake.deps, &binding, "shell::exec_bg", payload).await;
+        let sent = fake.calls_to("shell::exec_bg");
+        assert_eq!(sent.len(), 1, "{outcome:?}");
+        assert_eq!(sent[0]["session_id"], MAIN);
+        assert!(sent[0].get("function_call_id").is_none(), "{}", sent[0]);
     }
 
     // Prevents: a chat that its own call wakes, to call the same again, for as

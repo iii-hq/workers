@@ -175,7 +175,12 @@ pub fn set_plan(
     let same = match &current {
         None => next.is_empty(),
         Some(known) if known.is_empty() && next.is_empty() => true,
-        Some(known) => *known == next && known.by == actor && known.session_id == session_id,
+        Some(known) => {
+            *known == next
+                && known.by == actor
+                && known.owner == crate::members::owner_of(actor)
+                && known.session_id == session_id
+        }
     };
     if same {
         return Ok(Some((id, false)));
@@ -206,8 +211,8 @@ pub fn set_criterion(
     let id = ticket.id.clone();
     let mut list = ticket.criteria.clone();
     // A call that says nobody may be an agent's: only one that says a person makes it goes without a proof.
-    let a_person =
-        trimmed(actor).as_deref() == Some("user") && crate::session_links::caller().is_none();
+    let a_person = trimmed(actor).is_some_and(|actor| crate::members::is_person(&actor))
+        && crate::session_links::caller().is_none();
     let actor = &actor_or_user(actor);
     let (place, changed) = criteria::mark(&mut list, criterion, met, proof, !a_person, actor, at)?;
     let marked = list[place].clone();
