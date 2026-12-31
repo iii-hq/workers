@@ -36,6 +36,7 @@ use tokio::time::Instant;
 use crate::config::SharedConfig;
 use crate::events::{Emitter, EventKind};
 use crate::functions::field::Edit;
+use crate::session::holds::Leave;
 use crate::session::{Session, Tab, now_ms};
 
 pub mod ask;
@@ -300,18 +301,28 @@ struct Found {
 }
 
 /// What waits for its turn at the field.
+/// `leave`: none for a person's.
 enum Work {
     Edit {
         viewer: String,
         field: String,
         edits: Vec<Edit>,
+        leave: Option<Leave>,
         done: Done,
     },
     Step {
         field: Option<String>,
         way: i32,
+        leave: Option<Leave>,
         done: Done,
     },
+}
+
+fn whose(leave: &Option<Leave>) -> By {
+    match leave {
+        Some(_) => By::Agent,
+        None => By::Person,
+    }
 }
 
 enum Done {
@@ -419,14 +430,14 @@ impl Fields {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Somebody who watches touched the page or pressed a key.
-    pub fn person_acted(&self) {
-        self.person_at.store(now_ms(), Ordering::Relaxed);
-    }
-
-    /// An agent acts on the page.
-    pub fn agent_acted(&self) {
-        self.agent_at.store(now_ms(), Ordering::Relaxed);
+    /// Somebody who watches touched the page or pressed a key, or an agent acts
+    /// on it.
+    pub fn acted(&self, by: By) {
+        match by {
+            By::Person => self.person_at.store(now_ms(), Ordering::Relaxed),
+            By::Agent => self.agent_at.store(now_ms(), Ordering::Relaxed),
+            By::Page => {}
+        }
     }
 
     fn who(&self) -> By {
@@ -1074,34 +1085,37 @@ impl Fields {
         edits: Vec<Edit>,
         applied: Box<dyn FnOnce() + Send>,
     ) {
-        self.person_acted();
+        self.acted(By::Person);
         let work = Work::Edit {
             viewer,
             field,
             edits,
+            leave: None,
             done: Done::Host(applied),
         };
         // Without room for it, it is sent again. The host hears nothing then,
         // and holds what follows as for one that is late.
-        let _ = self.queue(work);
+        self.queue(work);
     }
 
-    fn queue(&self, work: Work) -> Result<(), Work> {
+    /// False without room for it.
+    fn queue(&self, work: Work) -> bool {
         if self.waiting.fetch_add(1, Ordering::Relaxed) >= MAX_WAITING {
             self.waiting.fetch_sub(1, Ordering::Relaxed);
-            return Err(work);
+            return false;
         }
-        self.work.send(work).map_err(|refused| refused.0)
+        self.work.send(work).is_ok()
     }
 
     async fn wait_for(&self, work: impl FnOnce(Done) -> Work) -> Result<(), String> {
         let (done, applied) = oneshot::channel();
-        self.queue(work(Done::Answer(done)))
-            .map_err(|_| "too many edits wait for the page")?;
+        if !self.queue(work(Done::Answer(done))) {
+            return Err("too many edits wait for the page".to_string());
+        }
         applied.await.map_err(|_| "the page closed".to_string())
     }
 
-    async fn apply(self: &Arc<Self>, viewer: &str, field: &str, edits: Vec<Edit>) {
+    async fn apply(self: &Arc<Self>, viewer: &str, field: &str, edits: Vec<Edit>, by: By) {
         let edits: Vec<Edit> = {
             let mut inner = self.lock();
             if inner.taken.len() >= MAX_VIEWERS && !inner.taken.contains_key(viewer) {
@@ -1128,7 +1142,7 @@ impl Fields {
         };
         // A key is the browser's to press; what is between two goes at once.
         for run in edits.chunk_by(|a, b| a.is_text() && b.is_text()) {
-            let refused = self.apply_run(viewer, field, run).await;
+            let refused = self.apply_run(viewer, field, run, by).await;
             let mut inner = self.lock();
             if let Some(taken) = inner.taken.get_mut(viewer) {
                 let numbers = run.iter().filter_map(|edit| edit.n);
@@ -1152,7 +1166,13 @@ impl Fields {
     }
 
     /// The numbers of the edits the field did not take.
-    async fn apply_run(self: &Arc<Self>, viewer: &str, field: &str, run: &[Edit]) -> Vec<u64> {
+    async fn apply_run(
+        self: &Arc<Self>,
+        viewer: &str,
+        field: &str,
+        run: &[Edit],
+        by: By,
+    ) -> Vec<u64> {
         let all = || run.iter().filter_map(|edit| edit.n).collect::<Vec<_>>();
         let (doc, edits) = {
             let inner = self.lock();
@@ -1181,7 +1201,7 @@ impl Fields {
             (doc.clone(), edits)
         };
         if let Some(way) = run[0].step {
-            return match self.walk(Some(field), way).await {
+            return match self.walk(Some(field), way, by).await {
                 Ok(()) => Vec::new(),
                 Err(_) => all(),
             };
@@ -1238,7 +1258,7 @@ impl Fields {
 
     /// Move the focus to the next (1) or the previous (-1) field, or take it
     /// away (0).
-    async fn walk(self: &Arc<Self>, field: Option<&str>, way: i32) -> Result<(), String> {
+    async fn walk(self: &Arc<Self>, field: Option<&str>, way: i32, by: By) -> Result<(), String> {
         let path = {
             let inner = self.lock();
             let found = self.find(&inner).ok();
@@ -1255,7 +1275,7 @@ impl Fields {
             found.map(|found| found.path).or_else(root)
         };
         let mut path = path.ok_or("the page has no script yet")?;
-        self.person_acted();
+        self.acted(by);
         if way == 0 {
             for (doc, _) in path.iter().rev() {
                 self.ask(doc, json!({ "way": 0 })).await?;
@@ -1426,17 +1446,19 @@ impl Session {
         viewer: String,
         field: String,
         edits: Vec<Edit>,
+        leave: Option<Leave>,
     ) -> Result<FieldEvent, String> {
         if !self.has_fields() {
             return Ok(self.tab.asleep(Some(&viewer), &edits));
         }
         self.field_asked(Some(&viewer));
         self.watch_fields(emitter).await?;
-        self.fields.person_acted();
+        self.fields.acted(whose(&leave));
         let edit = |done| Work::Edit {
             viewer,
             field,
             edits,
+            leave,
             done,
         };
         self.fields.wait_for(edit).await?;
@@ -1450,13 +1472,19 @@ impl Session {
         viewer: Option<&str>,
         field: Option<String>,
         way: i32,
+        leave: Option<Leave>,
     ) -> Result<FieldEvent, String> {
         if !self.has_fields() {
             return Ok(self.tab.no_field());
         }
         self.field_asked(viewer);
         self.watch_fields(emitter).await?;
-        let step = |done| Work::Step { field, way, done };
+        let step = |done| Work::Step {
+            field,
+            way,
+            leave,
+            done,
+        };
         self.fields.wait_for(step).await?;
         Ok(self.settled_field().await)
     }
@@ -1576,18 +1604,31 @@ async fn listen(
     let apply = tokio::spawn(async move {
         while let Some(work) = todo.recv().await {
             fields.waiting.fetch_sub(1, Ordering::Relaxed);
+            let (Work::Edit { leave, .. } | Work::Step { leave, .. }) = &work;
+            // An agent's, and a person came before it. Who waits hears of it.
+            if leave.as_ref().is_some_and(|leave| !leave.is_good()) {
+                continue;
+            }
             match work {
                 Work::Edit {
                     viewer,
                     field,
                     edits,
+                    leave,
                     done,
                 } => {
-                    fields.apply(&viewer, &field, edits).await;
+                    let by = whose(&leave);
+                    fields.apply(&viewer, &field, edits, by).await;
                     done.done();
                 }
-                Work::Step { field, way, done } => {
-                    if let Err(error) = fields.walk(field.as_deref(), way).await {
+                Work::Step {
+                    field,
+                    way,
+                    leave,
+                    done,
+                } => {
+                    let by = whose(&leave);
+                    if let Err(error) = fields.walk(field.as_deref(), way, by).await {
                         tracing::debug!(%error, "the focus did not move");
                     }
                     done.done();
