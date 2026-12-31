@@ -9,7 +9,7 @@ import {
   stripControls,
   tabTitle,
   toUrl,
-  webAddress,
+  typedAs,
   webUrl,
 } from '../src/address'
 
@@ -30,7 +30,7 @@ describe('reading a URL', () => {
     expect(displayUrl('https://example.com/')).toBe('example.com/')
     expect(displayUrl('http://localhost:3000/x?y=1')).toBe('localhost:3000/x?y=1')
     expect(displayUrl('about:blank')).toBe('')
-    expect(displayUrl('chrome-error://chromewebdata/')).toBe('chrome-error://chromewebdata/')
+    expect(displayUrl('chrome-error://chromewebdata/')).toBe('')
   })
 
   it('takes the host without credentials, lower case', () => {
@@ -56,6 +56,12 @@ describe('reading a URL', () => {
     expect(tabTitle(undefined, '')).toBe('New tab')
   })
 })
+
+/** Where a typed address goes; null when it is no address. */
+const webAddress = (typed: unknown) => {
+  const t = typedAs(typed)
+  return t?.kind === 'address' ? t.url : null
+}
 
 describe('the web-address gate (D10)', () => {
   it('opens http(s) with a well-formed host, the scheme added by the web rule', () => {
@@ -85,6 +91,25 @@ describe('the web-address gate (D10)', () => {
     ]) {
       expect(webAddress(typed), typed).toBeNull()
     }
+  })
+
+  it('tells words to search for from an address that opens nothing here', () => {
+    const kind = (typed: string) => typedAs(typed)?.kind
+    for (const words of ['desk lamp', 'lamp', 'python:how to use @dataclass', '10:30', 'react@19.0.0', 'what is a.b c'])
+      expect(kind(words), words).toBe('search')
+    expect(typedAs('desk lamp & more')).toEqual({
+      kind: 'search',
+      url: 'https://duckduckgo.com/?q=desk%20lamp%20%26%20more',
+    })
+    for (const refused of [
+      'file:///etc/hosts',
+      'FILE:///x y',
+      'javascript:alert(1)',
+      'data:text/html,<b>a b</b>',
+      'ftp://a b',
+    ])
+      expect(kind(refused), refused).toBe('refused')
+    expect(typedAs('   ')).toBeNull()
   })
 
   it('strips control characters and bidi controls first', () => {
