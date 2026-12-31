@@ -228,6 +228,13 @@ function ProjectRow({
           aria-label={`name for ${project.path}`}
           value={draftName}
           onChange={(event) => onDraftNameChange(event.target.value)}
+          onKeyDown={(event) => {
+            // Out of the field, not out of the whole menu.
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+            event.preventDefault()
+            event.stopPropagation()
+            onCancelRename()
+          }}
           className="min-w-0 flex-1 rounded-sm border border-input bg-transparent px-2 py-1.5 font-inter text-base text-ink outline-none dark:bg-input/30 focus-visible:ring-3 focus-visible:ring-ring/50 md:py-1 md:text-sm"
         />
         <Button
@@ -399,7 +406,8 @@ export function DirectoryPicker({
     setView('projects')
     setQuery('')
     // A new name somebody wrote and didn't save is still there.
-    if (projectName === renamedFrom) setRenamingPath(null)
+    const written = projectName.trim()
+    if (written === '' || written === renamedFrom.trim()) setRenamingPath(null)
     setError(externalError ?? null)
     setOpen(true)
     void refreshProjects()

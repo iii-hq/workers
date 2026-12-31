@@ -59,7 +59,7 @@ import { BranchName } from './BranchName'
 import { BranchPage } from './BranchPage'
 import type { BranchContext, BranchRef, GitWindowRequest } from './branch-menu'
 import { type Beside, besideOf, Flyout, useHoverIntent } from './flyout'
-import { draftFor, keptDraft, type MergeDraft } from './merge-draft'
+import type { MergeDraft } from './merge-draft'
 import { basename } from './paths'
 import { useWorktreeOps, type WorktreesPage } from './use-worktree-ops'
 import {
@@ -359,7 +359,7 @@ export const WorktreeMenu = memo(function WorktreeMenu({
     if (!next) return
     setQuery('')
     setCreating(false)
-    setMerging(keptDraft)
+    setMerging(null)
     setPanel(null)
     setTopForm(null)
     setUnseen(false)
@@ -946,7 +946,7 @@ export const WorktreeMenu = memo(function WorktreeMenu({
   }
   const openBranchMerge = (branch: string) => {
     const key = `branch:${branch}`
-    setMerging(draftFor(key))
+    setMerging({ path: key, squash: true, message: '' })
     void ops
       .branchMergeMessage(branch)
       .then((message) =>
@@ -954,7 +954,7 @@ export const WorktreeMenu = memo(function WorktreeMenu({
       )
   }
   const openMerge = (wt: Worktree) => {
-    setMerging(draftFor(wt.path))
+    setMerging({ path: wt.path, squash: true, message: '' })
     void ops
       .mergeMessage(wt)
       .then((message) =>
