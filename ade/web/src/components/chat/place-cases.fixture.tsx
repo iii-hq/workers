@@ -20,6 +20,10 @@ export interface EditorDriver {
   undo(dom: HTMLElement): void
   redo(dom: HTMLElement): void
   selectAll(dom: HTMLElement): void
+  /** As a press on it does. */
+  selectChip(dom: HTMLElement): void
+  /** `see [chip] now` once ` it` was said with the chip selected. */
+  saidOnChip: string
   /** Nest the list item the caret is in, where the box has that. */
   nest?(dom: HTMLElement): void
   /** Make what is selected bold, where the box has that. */
@@ -703,6 +707,16 @@ export function describePlaces(
       })
       await put(place, ' it')
       expect(draft()).toBe('see  it now')
+    })
+
+    it('leaves a file alone that is selected', async () => {
+      drafts.set('one', 'see  now')
+      await show(chat('one', { initialAttachments: [{ ...plan, offset: 4 }] }))
+      await run(() => driver.selectChip(box()))
+      await put(await hold(), ' it')
+      expect(draft()).toBe(driver.saidOnChip)
+      const { before, after } = (await hold()).around()
+      expect(before + after).toContain('\uFFFC')
     })
 
     it('stays in its list item', async () => {

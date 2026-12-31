@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import type { Editor } from '@tiptap/core'
-import { TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { describePlaces, type EditorDriver } from '../../place-cases.fixture'
 import { RichComposerFromProps } from './like-classic/props.fixture'
+import { COMPOSER_ATTACHMENT_NODE } from './nodes'
 
 // ProseMirror measures the caret; jsdom has no layout.
 const nowhere = new DOMRect()
@@ -69,6 +70,15 @@ const driver: EditorDriver = {
     view.dispatch(state.tr.addMark(from, to, state.schema.marks.bold.create()))
   },
   selectAll: (dom) => editorOf(dom).commands.selectAll(),
+  selectChip(dom) {
+    const { state, view } = editorOf(dom)
+    view.focus()
+    state.doc.descendants((node, at) => {
+      if (node.type.name !== COMPOSER_ATTACHMENT_NODE) return
+      view.dispatch(state.tr.setSelection(NodeSelection.create(state.doc, at)))
+    })
+  },
+  saidOnChip: 'see  it now',
 }
 
 describePlaces(RichComposerFromProps as never, driver)
