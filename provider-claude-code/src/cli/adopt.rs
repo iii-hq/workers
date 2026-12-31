@@ -125,7 +125,8 @@ pub(crate) fn open_in_terminal(folder: &Path, claude: &str) -> Option<Value> {
         .flatten()
         .filter_map(|entry| peer::session_file(&entry.path()))
         .find(|said| {
-            said["kind"] != "bg"
+            // A record that does not say what it is may be the daemon's.
+            said["kind"].as_str().is_some_and(|kind| kind != "bg")
                 && peer::session_id(said) == Some(claude)
                 && said["pid"]
                     .as_u64()
@@ -987,6 +988,28 @@ esac
                 .iter()
                 .any(|(function, _)| function == "session::append-many")
         );
+    }
+
+    // Prevents: a conversation of the Chat's own whose record says nothing of
+    // what it runs in (or that the daemon runs it) told that it is open in a
+    // terminal, and that it goes on in a copy.
+    #[test]
+    fn only_a_record_that_says_so_is_a_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let claude = "0b1c2d3e-0000-4000-8000-000000000000";
+        let open = |kind: Value| {
+            let mut said = json!({ "pid": std::process::id(), "sessionId": claude });
+            if !kind.is_null() {
+                said["kind"] = kind;
+            }
+            std::fs::write(sessions.join("1.json"), said.to_string()).unwrap();
+            open_in_terminal(dir.path(), claude).is_some()
+        };
+        assert!(open(json!("interactive")));
+        assert!(!open(json!("bg")));
+        assert!(!open(Value::Null));
     }
 
     // Prevents: a history out of order around its notices, and a batch the
