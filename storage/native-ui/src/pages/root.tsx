@@ -21,6 +21,7 @@ import { problemOf } from '../problem'
 import { Notice, Trouble } from '../ui'
 import { CoversView } from './covers'
 import { Bring, Switch } from './header'
+import { PlainView } from './plain'
 import { WallView } from './wall'
 
 /** What to ask an agent for when nothing was ever put here: the words are written in a new conversation, not sent. */
@@ -44,7 +45,7 @@ export function RootPage() {
   const nobody = () => bucketsFailed()
   const slow = createMemo(() => wall.buckets().filter((b) => b.state === 'reading' && b.all === false))
   const failedAll = () => wall.buckets().length > 0 && wall.buckets().every((b) => b.state === 'failed')
-  const showsBuckets = () => reading() === 'buckets' || wall.off() || failedAll()
+  const showsBuckets = () => reading() === 'buckets' || failedAll()
   const again = () => {
     void readBuckets()
     void wall.again()
@@ -123,6 +124,9 @@ export function RootPage() {
                 </Row>
               }
             />
+          </Match>
+          <Match when={wall.off()}>
+            <PlainView />
           </Match>
           <Match when={showsBuckets()}>
             <CoversView files={faces.files()} known={faces.buckets()} onAgain={again} />

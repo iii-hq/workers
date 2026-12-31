@@ -118,7 +118,7 @@ function CoverView(props: { of: Cover; piece: Piece; onChanged(): void }) {
     const why = failed()
     if (why) return why
     if (c().known?.state === 'reading' && !files()) return 'Reading…'
-    // A worker that can't say what arrived last knows of no number either.
+    // Just added: the next answer says how many.
     if (!c().known) return c().bucket ? serviceOf(c().bucket as Bucket) : ''
     if (!files()) return 'No files yet'
     // A narrow cover has no room for the whole sentence.

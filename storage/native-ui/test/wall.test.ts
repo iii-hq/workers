@@ -186,10 +186,12 @@ describe('without', () => {
   it.each([
     { code: 'LATEST_OFF', message: 'off' },
     { code: 'function_not_found', message: 'Function not found' },
-  ])('the newest files ($code): the buckets', async (why) => {
+  ])('the newest files ($code): a plain list of the buckets', async (why) => {
     const { h } = await shop({ fails: { latestObjects: why } })
     await h.mount('root')
-    expect(h.prop('cover-acme-media', 'a11yLabel')).toBe('acme-media, This engine’s disk')
+    expect(h.items('buckets')[0]).toMatchObject({ key: 'acme-media', about: 'This engine’s disk' })
+    await h.itemPress('buckets', 'acme-media')
+    expect(h.deck.at(-1)).toMatchObject({ name: 'folder', params: { bucket: 'acme-media', prefix: '' } })
   })
 
   it('a worker: it says so, and offers nothing that fails', async () => {
