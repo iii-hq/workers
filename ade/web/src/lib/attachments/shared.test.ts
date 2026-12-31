@@ -107,7 +107,7 @@ describe('attachedFileBlock', () => {
 
   it('leaves every other text as it is, after the notes and a blank line', () => {
     const text =
-      'a < b\n</div> Array<AttachedFile> <attached> <\\/attached-file>'
+      'a < b\n</div> Array<AttachedFile> <attached> <\\/attached-file> <attached-files> </attached-file-list>'
     expect(
       attachedFileBlock(['path="a.md"', 'size="9"'], ['One.', 'Two.'], text),
     ).toBe(

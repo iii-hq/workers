@@ -132,7 +132,11 @@ export function attachedFileBlock(
   content: string,
 ): string {
   const preamble = notes.length > 0 ? `${notes.join(' ')}\n\n` : ''
-  const text = content.replace(/<(?=\s*(?:\/\s*)?attached-file)/gi, '<\\')
+  // A longer name, such as `<attached-files>`, is another tag.
+  const text = content.replace(
+    /<(?=\s*(?:\/\s*)?attached-file(?![\w.:-]))/gi,
+    '<\\',
+  )
   return `${ATTACHED_FILE_PREFIX}${attrs.join(' ')}>\n${preamble}${text}\n</attached-file>`
 }
 
