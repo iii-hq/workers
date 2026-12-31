@@ -62,8 +62,9 @@ describe('the menu of a conversation', () => {
   const buttons = (o: OnConversation) => conversationButtons(o).map((a) => a.button?.(o))
 
   it('of a channel, of the one everyone is in, and of a direct message', () => {
-    expect(ids(conversationMenu(on({})))).toEqual(['star section notifications link', 'leave'])
-    expect(ids(conversationMenu(on({ unread: 2 })))).toEqual(['read star section notifications link', 'leave'])
+    expect(ids(conversationMenu(on({})))).toEqual(['star section notifications link', 'rename leave'])
+    expect(ids(conversationMenu(on({ unread: 2 })))).toEqual(['read star section notifications link', 'rename leave'])
+    expect(ids(conversationMenu(on({ archived: true })))).toEqual(['star section notifications link'])
     for (const c of [{ main: true }, { kind: 'direct' as const }]) {
       expect(ids(conversationMenu(on(c)))).toEqual(['star section notifications link'])
       expect(buttons(on(c))).toEqual([])

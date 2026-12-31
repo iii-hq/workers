@@ -11,6 +11,7 @@ import {
   List,
   LogOut,
   MailCheck,
+  PenLine,
   Pin,
   Star,
 } from '@iii-workers/icons'
@@ -26,6 +27,8 @@ export interface OnConversation {
   confirm(options: ConfirmOptions): Promise<boolean>
   /** Asks for the name of a section that is made around the conversation. */
   newSection(): void
+  /** Asks for another name of the channel. */
+  rename(): void
   /** The person is not in it any more. */
   left(): void
   /** The menu of the conversation on screen, and not of its row in the list. */
@@ -135,6 +138,15 @@ export const CONVERSATION_ACTIONS: readonly ConversationAction[] = [
     when: () => true,
     run: ({ conversation: c, screen: { act, model } }) =>
       act(async () => copyText((await model.call<{ link: string }>('message::link', { conversation: c.id })).link)),
+  },
+  {
+    id: 'rename',
+    label: () => 'Rename channel',
+    icon: () => PenLine,
+    group: 'end',
+    when: (on) => ownChannel(on) && !on.conversation.archived,
+    waits: (on) => !on.screen.status.online,
+    run: (on) => on.rename(),
   },
   {
     id: 'leave',

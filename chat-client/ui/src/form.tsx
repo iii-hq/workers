@@ -1,7 +1,7 @@
 /** What the dialogs of the chat share: one thing to send, and what went wrong said over the buttons. */
 
-import { Button, Dialog, DialogContent, DialogDescription, DialogTitle } from '@iii-dev/console-ui'
-import { type FormEvent, type ReactNode, useId, useState } from 'react'
+import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, useConfirm } from '@iii-dev/console-ui'
+import { type FormEvent, type KeyboardEvent, type ReactNode, useId, useState } from 'react'
 import { say } from './say'
 
 export function useSubmit(onDone: () => void) {
@@ -24,6 +24,31 @@ export function useSubmit(onDone: () => void) {
     }
   }
   return { busy, error, submit }
+}
+
+/**
+ * For a form that stands in a panel and in no dialog: Escape ends it, and not the panel around it. What was changed in
+ * it is asked for first. Draw `dialog` beside the form.
+ */
+export function useEscape(changed: boolean, onEnd: () => void) {
+  const { confirm, dialog } = useConfirm()
+  const onKeyDown = async (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return
+    e.preventDefault()
+    // The question that comes up would take the same key for an answer.
+    e.stopPropagation()
+    const field = e.target as HTMLElement
+    const ends =
+      !changed ||
+      (await confirm({
+        title: 'Discard what you changed?',
+        confirmLabel: 'Discard',
+        cancelLabel: 'Go on editing',
+      }))
+    if (ends) onEnd()
+    else field.focus()
+  }
+  return { onKeyDown, dialog }
 }
 
 export function Foot({
