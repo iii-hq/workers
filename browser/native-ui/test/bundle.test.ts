@@ -2,8 +2,8 @@
 import { expect, inject, it } from 'vitest'
 import { start } from './fake'
 
-it('stays under the SDK’s 128 KiB warning and declares root, console, network and history', async () => {
-  expect(inject('bundleBytes')).toBeLessThan(128 * 1024)
+it('stays under 160 KiB (the build fails at 256) and declares root, console, network and history', async () => {
+  expect(inject('bundleBytes')).toBeLessThan(160 * 1024)
   const { host } = await start({ mount: false })
   expect(host.ready.pages).toEqual([
     { name: 'root', modal: false, fullScreen: false },

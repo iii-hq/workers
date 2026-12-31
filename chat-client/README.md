@@ -1,0 +1,116 @@
+# chat-client
+
+`chat-client` is your team's chat on your machine: channels, direct messages,
+threads, reactions, files, mentions and search, as a page of the ADE and as a
+native app in the iii app. It connects to the engine that
+[`chat-server`](https://github.com/iii-hq/workers/tree/main/chat-server) runs on.
+Private channels and direct messages are encrypted on your machines, so only the
+people in them can read them. What you write without a connection goes out when
+there is one.
+
+## Install
+
+```bash
+iii call compose::add worker=chat-client
+```
+
+Install it on each machine you work on. Compose starts it with
+[`identity`](https://github.com/iii-hq/workers/tree/main/identity), which holds
+your place on the team, and
+[`secrets`](https://github.com/iii-hq/workers/tree/main/secrets), which holds
+this machine's keys.
+
+## Quickstart
+
+Open **Team chat** in the ADE, or in the iii app. When your team is on a
+computer of iii cloud and you are signed in on this machine with an account that
+may open it, the team is listed: press **Join**. Otherwise paste the invite that
+an admin gave you. Save the recovery code it shows: with your machines lost, it
+is the only way back to your private messages.
+
+Only computers of the iii cloud teams you accepted to be in are asked. Each says
+itself whether you are on its chat, and one that says so opens without a question.
+
+To bring others, press **+** and **Invite people** in the iii app, which hands
+over how to come in, or copy the **team link** under **Team** in the ADE. It is
+one for everybody, with the team's address and no secret, on a team that takes
+accounts (see
+[`identity`](https://github.com/iii-hq/workers/tree/main/identity)). It opens the
+ADE at `http://localhost:3113`; with yours somewhere else, or in the iii app,
+paste it where Team chat asks for an invite.
+
+Your agents can use the chat, too:
+
+```bash
+iii call chat-client::message::send conversation='#general' text='The release is out'
+iii call chat-client::message::send conversation='@bia' text='Can you look at it?'
+iii call chat-client::message::search query=release
+```
+
+An agent writes as you, and the message is marked as an agent's. Reading and
+sending wait for your approval, unless its session may do everything: what an
+agent reads goes to its model. Your machines, your keys and your recovery code
+are refused to agents in any session. A program you let run commands on this
+machine, though, can do here what you can.
+
+### Your other machines
+
+Sign in with the same account on the other machine and open Team chat: it knows
+you, and your channels are there. Who came with an invite makes one for the other
+machine under **Your machines**, in the ADE, and pastes it in Team chat there.
+
+Until you let the new machine in, it shows the open channels, which the whole
+team can read, and how many private conversations wait. Nothing can be written
+from it. It shows a code; the one you are on shows the same code and lets it in,
+with your earlier private messages. The recovery code does that, too. A machine
+that leaves the team by itself is taken off your list by your next machine that
+connects.
+
+You remove a machine under **Your machines**. It deletes its copy the next time
+it connects, and when it comes back it reads nothing until it is let in, nor can
+it start over in your name. This goes by its place on the team: with a new sign-in
+to your account, or a new invite, it is a new machine again and reads the open
+channels. If you lost a machine, end its sign-in to your account as well. On a
+team with invites, have an admin remove you, and come back with a new invite.
+
+Your machines tell you when another one asks to come in, or came in elsewhere.
+If one that asks is not yours, press **Not mine**: it cannot ask again, nor start
+over in your name. If one that came in is not yours, remove it.
+
+### Is it really them?
+
+Each two people have a number, on the person's page. When both see the same,
+nobody is in between, not even the server. If somebody's key changes, private
+messages to them stop until you accept the new one: ask them first, in person or
+on a call.
+
+## Configuration
+
+```yaml
+data_path: data/chat-client   # this machine's copy, readable by its user only
+server: ""                    # which team to open when this machine is on several, host[:port]
+```
+
+- This machine's copy is not encrypted on the disk. Use your system's disk
+  encryption.
+- Search in private messages looks through this machine's copy only.
+- A browser keeps a message on its own disk only while it cannot reach this
+  machine, and drops it once this worker has it.
+
+## Event functions
+
+`chat-client::on-event` says what changed. Observe it with `{ "types": [...] }`
+to hear only some:
+
+| `type` | When |
+|---|---|
+| `arrived` | A message for you: a direct one, one that names you, one in your thread |
+| `messages` | Messages are new or changed; `gone` lists the ones that were taken away |
+| `reload` | Many changed at once: read the conversation again (`*`: all of them) |
+| `lists` | Conversations, unread counts, people or waiting machines changed |
+| `typing` | Somebody is writing |
+| `machine` | A machine of yours asks to come in (`waiting`), or came in from elsewhere |
+| `status` | The connection, or where this machine stands, changed |
+
+The events carry the text of private messages, so observe them only from workers
+you trust with it.
