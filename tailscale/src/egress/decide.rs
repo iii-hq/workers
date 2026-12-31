@@ -60,8 +60,13 @@ pub struct Status {
     pub version: String,
     /// The node's own host name; empty when the daemon does not say.
     pub hostname: String,
+    /// The tailnet requires its nodes to send logs (network flow logs).
+    pub needs_logs: bool,
     pub peers: Vec<Peer>,
 }
+
+/// What the control server gives the node of a tailnet with network flow logs on.
+const FLOW_LOGS: &str = "https://tailscale.com/cap/data-plane-audit-logs";
 
 pub fn parse_status(value: &Value) -> Status {
     let text = |v: &Value, field: &str| {
@@ -95,6 +100,9 @@ pub fn parse_status(value: &Value) -> Status {
     Status {
         backend_state: text(value, "BackendState"),
         version: text(value, "Version"),
+        needs_logs: value
+            .pointer("/Self/CapMap")
+            .is_some_and(|given| given.get(FLOW_LOGS).is_some()),
         hostname: value
             .get("Self")
             .map(|node| text(node, "HostName"))
@@ -248,6 +256,7 @@ mod tests {
             backend_state: "Running".into(),
             version: String::new(),
             hostname: String::new(),
+            needs_logs: false,
             peers: peers
                 .iter()
                 .map(|(name, online, in_use)| Peer {

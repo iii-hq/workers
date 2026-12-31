@@ -121,7 +121,8 @@ async fn a_change_keeps_every_setting_it_does_not_name() {
     expected = before;
 
     // A field the call names is replaced, whatever was stored there; the others still are not.
-    let named = json!({"route": "home", "exit_nodes": ["office-router"], "hostname": "office"});
+    // What the engine adds to a call is no reason to refuse it.
+    let named = json!({"route": "home", "exit_nodes": ["office-router"], "hostname": "office", "_caller_worker_id": "x"});
     routes::set(&rig.egress, serde_json::from_value(named).unwrap())
         .await
         .unwrap();
@@ -236,6 +237,10 @@ async fn a_change_that_does_not_fit_saves_nothing() {
         (
             json!({"route": "a", "exit_nodes": ["x"], "socks5_port": 1056}),
             "used by",
+        ),
+        (
+            json!({"route": "a", "exit_nodes": ["x"], "loked": true}),
+            "`loked`",
         ),
     ] {
         let error = refused(input).await;

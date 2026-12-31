@@ -90,6 +90,8 @@ async fn run(cli: Cli) -> Result<()> {
         return Ok(());
     }
 
+    guard::confined_ports().map_err(anyhow::Error::msg)?;
+
     let iii = Arc::new(register_worker(
         &cli.url,
         InitOptions {

@@ -23,6 +23,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::confine::Only;
 use super::connect;
 use super::listeners::Kind;
 
@@ -288,9 +289,10 @@ impl Gate {
     }
 }
 
-/// Where a connection to a route's port goes: its leave to pass the route's gate, and the
-/// daemon's own proxy port behind it. `None` while the gate is closed or the route has no daemon.
-pub type Upstream = Arc<dyn Fn() -> Option<(Admission, u16)> + Send + Sync>;
+/// Where a connection to a route's port goes: its leave to pass the route's gate, the daemon's
+/// own proxy port behind it, and what may be asked for there. `None` while the gate is closed or
+/// the route has no daemon.
+pub type Upstream = Arc<dyn Fn() -> Option<(Admission, u16, Only)> + Send + Sync>;
 
 /// Forwards each connection to the daemon's own proxy while the route's gate is open; refuses
 /// it otherwise (no daemon yet, or the route down), and cuts it when the gate closes. The
@@ -311,25 +313,28 @@ pub async fn serve(listener: TcpListener, kind: Kind, upstream: Upstream) {
                 continue;
             }
         };
-        let Some((admission, inner_port)) = upstream() else {
+        let Some((admission, inner_port, only)) = upstream() else {
             drop(client);
             continue;
         };
-        connections.spawn(forward(client, kind, inner_port, admission));
+        connections.spawn(forward(client, kind, inner_port, only, admission));
     }
 }
 
 /// Passes one connection on to the daemon's proxy at `inner_port` while its `admission` holds,
 /// and cuts it when that ends. A SOCKS5 connection the daemon leaves unanswered gets a second one
 /// ([`connect::carry`]).
-async fn forward(client: TcpStream, kind: Kind, inner_port: u16, admission: Admission) {
+async fn forward(client: TcpStream, kind: Kind, inner_port: u16, only: Only, admission: Admission) {
     let still = admission.clone();
     let carried = async move {
         match kind {
             Kind::Socks5 => {
-                let open = || still.holds();
-                connect::carry(client, inner_port, connect::SECOND_AFTER, open).await
+                // A confined route's daemon is asked nothing once its confinement no longer holds.
+                let open = || still.holds() && only.stands();
+                connect::carry(client, inner_port, connect::SECOND_AFTER, &only, open).await
             }
+            // What it is asked for is not read, so nothing passes where that has to be.
+            Kind::Http if only.strict() => Ok(()),
             Kind::Http => pipe(client, inner_port, &still).await,
         }
     };
@@ -598,6 +603,7 @@ mod tests {
             client,
             Kind::Http,
             address.port(),
+            Only::default(),
             gate.admit().unwrap(),
         ));
         tokio::time::sleep(short).await;
@@ -741,9 +747,10 @@ mod tests {
         let (client, _) = route.accept().await.unwrap();
         // Without what cuts the connection, which may run too late.
         let after = Duration::from_millis(500);
-        let carried = tokio::spawn(connect::carry(client, port, after, move || {
-            admission.holds()
-        }));
+        let carried = tokio::spawn(async move {
+            let only = Only::default();
+            connect::carry(client, port, after, &only, || admission.holds()).await
+        });
         caller.write_all(&[5, 1, 0]).await.unwrap();
         caller.read_exact(&mut [0; 2]).await.unwrap();
         caller

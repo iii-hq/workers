@@ -12,6 +12,8 @@
 //!   over that one. The other is closed without having carried a byte of it. After a failure it is
 //!   thrown away.
 //! - Both go to the same daemon, and the second starts only while the route's gate is open.
+//! - A route that names what may be asked for ([`Only`]) has every request read first. One that is
+//!   not allowed is refused here, and the daemon never sees it.
 //! - A failure of the first ends the wait. A destination that cannot be reached is reported as
 //!   soon as without the second.
 //!
@@ -26,6 +28,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
+use super::confine::Only;
+
 /// How long the first connection goes unanswered before the second starts: usually longer than an
 /// exit node far away takes, and early enough for the second to stand before the first gives up.
 pub const SECOND_AFTER: Duration = Duration::from_secs(1);
@@ -37,12 +41,18 @@ const DRAIN: Duration = Duration::from_secs(1);
 /// Accepts this side without authentication, which is what the daemon's proxy does.
 const ACCEPTED: [u8; 2] = [5, 0];
 
+/// "Connection not allowed by ruleset" and "Command not supported" (RFC 1928, section 6).
+const NOT_ALLOWED: u8 = 2;
+const NOT_SUPPORTED: u8 = 7;
+
 /// Carries `client` to the daemon's SOCKS5 proxy at `inner_port` until either ends. `open` says
-/// whether the route's gate is open. Whatever is not a plain `CONNECT` is passed on as it comes.
+/// whether the route's gate is open. Whatever is not a plain `CONNECT` is passed on as it comes,
+/// unless the route says what `only` may be asked for: then it is refused.
 pub async fn carry(
     mut client: TcpStream,
     inner_port: u16,
     after: Duration,
+    only: &Only,
     open: impl Fn() -> bool,
 ) -> io::Result<()> {
     let client = &mut client;
@@ -53,6 +63,9 @@ pub async fn carry(
     }
     let mut greeting = vec![0; 2];
     client.read_exact(&mut greeting).await?;
+    if greeting[0] != 5 && only.strict() {
+        return Ok(());
+    }
     let methods = usize::from(greeting[1]);
     if greeting[0] == 5 {
         extend(client, &mut greeting, methods).await?;
@@ -65,9 +78,19 @@ pub async fn carry(
     first.read_exact(&mut method).await?;
     client.write_all(&method).await?;
     if method != ACCEPTED {
+        if only.strict() {
+            return Ok(());
+        }
         return pass_on(client, &mut first).await;
     }
     let (request, plain) = read_request(client).await?;
+    if let Some(refusal) = refusal(&request, plain, only) {
+        return fail(client, &[5, refusal, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+    }
+    // The gate has closed with it: the client sees what it sees at any closed gate.
+    if !only.stands() {
+        return Ok(());
+    }
     first.write_all(&request).await?;
     if !plain {
         return pass_on(client, &mut first).await;
@@ -94,13 +117,33 @@ pub async fn carry(
             first = first => first?,
         }
     };
-    client.write_all(&reply).await?;
     if reply[1] != 0 {
-        client.shutdown().await?;
-        let _ = timeout(DRAIN, tokio::io::copy(client, &mut tokio::io::sink())).await;
-        return Ok(());
+        return fail(client, &reply).await;
     }
+    client.write_all(&reply).await?;
     pass_on(client, &mut inner).await
+}
+
+/// Why a request may not be passed on, as the answer to it says it; `None`: it may. A `plain` one
+/// is a `CONNECT` read to its end, which its port ends.
+fn refusal(request: &[u8], plain: bool, only: &Only) -> Option<u8> {
+    if !only.strict() {
+        return None;
+    }
+    match request {
+        [.., high, low] if plain => {
+            (!only.allows(u16::from_be_bytes([*high, *low]))).then_some(NOT_ALLOWED)
+        }
+        _ => Some(NOT_SUPPORTED),
+    }
+}
+
+/// Gives the client an answer that ends its connection.
+async fn fail(client: &mut TcpStream, reply: &[u8]) -> io::Result<()> {
+    client.write_all(reply).await?;
+    client.shutdown().await?;
+    let _ = timeout(DRAIN, tokio::io::copy(client, &mut tokio::io::sink())).await;
+    Ok(())
 }
 
 async fn pass_on(client: &mut TcpStream, inner: &mut TcpStream) -> io::Result<()> {
@@ -278,13 +321,22 @@ mod tests {
 
     /// A client whose connection is carried to the daemon at `inner_port` while `open`.
     async fn client(inner_port: u16, open: impl Fn() -> bool + Send + Sync + 'static) -> TcpStream {
+        client_of(inner_port, Only::default(), open).await
+    }
+
+    /// The same, on a route whose callers may ask for `only` this.
+    async fn client_of(
+        inner_port: u16,
+        only: Only,
+        open: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> TcpStream {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap())
             .await
             .unwrap();
         let (served, _) = listener.accept().await.unwrap();
         tokio::spawn(async move {
-            let _ = carry(served, inner_port, SOON, open).await;
+            let _ = carry(served, inner_port, SOON, &only, open).await;
         });
         client
     }
@@ -294,6 +346,47 @@ mod tests {
         greet(&mut client).await;
         client.write_all(REQUEST).await.unwrap();
         client
+    }
+
+    /// A route that lets its callers ask for port 443, over TCP.
+    fn https() -> Only {
+        let route = crate::egress::config::RouteConfig {
+            ports: vec![443],
+            ..Default::default()
+        };
+        Only::of(&route, None)
+    }
+
+    #[tokio::test]
+    async fn what_a_route_does_not_allow_never_reaches_the_daemon() {
+        let refused: [(&[u8], u8); 4] = [
+            // Another port, by name and by address.
+            (b"\x05\x01\x00\x03\x0bexample.com\x00\x50", NOT_ALLOWED),
+            (&[5, 1, 0, 1, 192, 0, 2, 1, 0, 80], NOT_ALLOWED),
+            // UDP, to the port it allows for TCP.
+            (&[5, 3, 0, 1, 0, 0, 0, 0, 1, 0xbb], NOT_SUPPORTED),
+            (&[5, 2, 0, 1, 192, 0, 2, 1, 1, 0xbb], NOT_SUPPORTED),
+        ];
+        for (request, code) in refused {
+            let (port, seen) = daemon(&[(AtOnce, STANDS)]).await;
+            let mut client = client_of(port, https(), || true).await;
+            greet(&mut client).await;
+            client.write_all(request).await.unwrap();
+            assert_eq!(reply(&mut client).await[..2], [5, code], "{request:?}");
+            drop(client);
+            let sent = seen.until(|sent| sent.first().is_some_and(|(_, ended)| *ended));
+            assert_eq!(sent.await, [(Vec::new(), true)], "{request:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_a_route_allows_is_carried_as_ever() {
+        let (port, seen) = daemon(&[(AtOnce, STANDS)]).await;
+        let mut client = client_of(port, https(), || true).await;
+        greet(&mut client).await;
+        client.write_all(REQUEST).await.unwrap();
+        assert_eq!(reply(&mut client).await, STANDS);
+        seen.until(|sent| sent[0].0 == REQUEST).await;
     }
 
     async fn greet(client: &mut TcpStream) {

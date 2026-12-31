@@ -10,11 +10,13 @@
 //! started, before its exit node takes effect, is never reachable through the
 //! gate. Two things can still leave directly: name lookups, when the exit node offers no DNS, and
 //! what is sent in the moment between a node stopping, its exit node withdrawing its routes, or
-//! someone else changing its exit node, and the daemon saying so ([`gate`]). The
+//! someone else changing its exit node, and the daemon saying so ([`gate`]). Neither can on a
+//! confined route ([`confine`]). The
 //! gate's ports are the worker's from the
 //! moment the route is defined ([`listeners`]), so no other local process can take them first.
 
 pub mod config;
+mod confine;
 mod connect;
 mod daemon;
 pub mod decide;
@@ -38,9 +40,10 @@ use tokio::process::Command;
 use tokio::task::JoinHandle;
 
 use self::config::RouteConfig;
-use self::decide::{OnlineSince, Status, choose, parse_status};
+use self::confine::{Confinement, Only, Trouble};
 use self::gate::{Gate, Upstream};
 use self::listeners::{Kind, Listeners, Listening};
+use crate::api::{Api, EngineCall};
 use crate::api::{Api, EngineCall};
 use crate::config::{SharedConfig, WorkerConfig};
 
@@ -54,6 +57,10 @@ pub struct RouteState {
     /// The route's own `tailscaled` runs (it starts nothing while its node has no state yet and
     /// its auth key is missing).
     pub daemon: bool,
+    /// That daemon cannot connect past its exit node, whatever state its node is in: it runs under
+    /// the kernel's rules (`confined` in the route's settings). Those can still change unless the
+    /// route is `locked`.
+    pub confined: bool,
     /// Why the route is not up.
     pub reason: Option<String>,
     /// The route's SOCKS5 proxy (`socks5h`: the route's node resolves names, through the exit
@@ -164,6 +171,8 @@ struct ByHand {
 struct Runtime {
     config: RouteConfig,
     child: Option<daemon::Daemon>,
+    /// What keeps the daemon of a confined route from connecting past its exit node.
+    confinement: Option<Confinement>,
     /// The daemon's own SOCKS5 port, behind the gate; picked at each start.
     inner_port: u16,
     /// The daemon's own HTTP proxy port, behind the HTTP gate.
@@ -186,6 +195,8 @@ struct Runtime {
     last_login: Option<(Instant, Result<(), String>)>,
     /// How long after that it may try again.
     login_again: Duration,
+    /// When a confined route's stopped node was last started again.
+    last_up: Option<Instant>,
     /// The node has been seen signed in ([`JOINED`] is written).
     joined: bool,
     /// The node has the host name the route's settings give it.
@@ -236,6 +247,7 @@ struct Behind {
     gate: Arc<Gate>,
     socks5: u16,
     http: Option<u16>,
+    only: Only,
 }
 
 pub struct Egress {
@@ -260,7 +272,7 @@ pub struct Egress {
     /// each other.
     saving: tokio::sync::Mutex<()>,
     /// Starts a pass now, after the settings changed.
-    wake: tokio::sync::Notify,
+    wake: Arc<tokio::sync::Notify>,
     /// Held for the whole of a pass, so [`Egress::shutdown`] knows when one under way has ended.
     passes: tokio::sync::Mutex<()>,
     /// Set by [`Egress::shutdown`]: a pass under way ends at its next wait, and no pass runs and
@@ -338,7 +350,7 @@ impl Egress {
             daemons: Mutex::new(std::collections::HashSet::new()),
             listeners: Listeners::default(),
             saving: tokio::sync::Mutex::new(()),
-            wake: tokio::sync::Notify::new(),
+            wake: Arc::default(),
             passes: tokio::sync::Mutex::new(()),
             stopping: tokio::sync::watch::channel(false).0,
             looping: Mutex::new(None),
@@ -363,7 +375,7 @@ impl Egress {
                 Kind::Socks5 => Some(behind.socks5),
                 Kind::Http => behind.http,
             }?;
-            Some((behind.gate.admit()?, port))
+            Some((behind.gate.admit()?, port, behind.only.clone()))
         })
     }
 
@@ -558,6 +570,7 @@ impl Egress {
                     // Its daemon and its ports are gone by now.
                     state.went_down();
                     state.daemon = false;
+                    state.confined = false;
                     state.listening.socks = false;
                     state.listening.http = state.listening.http.map(|_| false);
                     state.reason = Some("the route was removed".to_string());
@@ -573,6 +586,7 @@ impl Egress {
                 {
                     // Its daemon went with its runtime.
                     state.daemon = false;
+                    state.confined = false;
                     state.went_down();
                     state.reason =
                         Some("the route's settings changed; it is starting again".to_string());
@@ -582,6 +596,11 @@ impl Egress {
         }
         for (name, route) in &settings.egress.routes {
             if !runtimes.contains_key(name) {
+                if let Some(other) = route.unknown() {
+                    let reason = format!("`{other}` is not a setting of an egress route");
+                    self.publish(name, route, None, false, Some(reason), Hint::default());
+                    continue;
+                }
                 // A route whose ports are not all the worker's never opens; a later pass binds
                 // them again.
                 if let Some(reason) = self.listeners.failure(name) {
@@ -692,12 +711,14 @@ impl Egress {
                 gate: gate.clone(),
                 socks5: 0,
                 http: None,
+                only: Only::of(route, None),
             },
         );
         let tasks = vec![tokio::spawn(gate::watch_bus(socket, gate.clone()))];
         Ok(Runtime {
             config: route.clone(),
             child: None,
+            confinement: None,
             inner_port: 0,
             inner_http_port: None,
             dir,
@@ -712,6 +733,7 @@ impl Egress {
             failures: 0,
             last_login: None,
             login_again: SIGN_IN_AGAIN,
+            last_up: None,
             joined: false,
             named: false,
             online_since: OnlineSince::new(),
@@ -729,6 +751,13 @@ impl Egress {
             runtime.online_since.clear();
             return self.publish(name, &route, None, false, Some(reason), Hint::default());
         }
+        let folder = dir.clone();
+        if let Err(error) = blocking(move || trim_log(&folder))
+            .await
+            .and_then(|done| done.map_err(|error| error.to_string()))
+        {
+            tracing::warn!(route = name, %error, "could not shorten the route's log");
+        }
         let socket = dir.join("tailscaled.sock");
         let status = match cli(settings, &socket, &["status", "--json"]).await {
             Ok(text) => serde_json::from_str::<Value>(&text)
@@ -739,6 +768,26 @@ impl Egress {
                 .map(|v| parse_status(&v))
                 .unwrap_or_default(),
         };
+        if route.confined {
+            let (folder, wanted) = (dir.clone(), status.needs_logs);
+            let running = status.backend_state == "Running";
+            let noted = blocking(move || note_logs(&folder, wanted, running)).await;
+            // The daemon notes that it is to stop, and does so at some later moment. Said at once,
+            // somebody can still connect the two. Once stopped it hears no more of the tailnet, so
+            // only starting it tells whether logs are still required.
+            let started = match status.backend_state.as_str() {
+                "Stopped" if noted.unwrap_or(false) => {
+                    Some(self.start_node(settings, &socket, name, runtime).await)
+                }
+                _ => None,
+            };
+            if status.needs_logs || started.is_some() {
+                let reason = started.filter(|_| !status.needs_logs);
+                let reason = reason.unwrap_or_else(|| NEEDS_LOGS.to_string());
+                let held = self.last_exit(name);
+                return self.publish(name, &route, held, false, Some(reason), Hint::default());
+            }
+        }
         if status.backend_state != "Running" {
             // Closed before anything else: a node that is not running, or one signing in again
             // (which leaves it with no exit node until the next pass), dials directly.
@@ -1047,6 +1096,27 @@ impl Egress {
         dir: &Path,
         runtime: &mut Runtime,
     ) -> Result<(), String> {
+        let trouble = match &runtime.confinement {
+            Some(confinement) => confinement.trouble().await,
+            None => None,
+        };
+        match trouble {
+            Some(Trouble::Broken(reason)) => {
+                runtime.gate.close();
+                self.daemons.lock().unwrap().remove(name);
+                daemon::stop_all(runtime.child.take().into_iter().collect()).await;
+                runtime.confinement = None;
+                tracing::warn!(route = name, %reason, "a confined route's daemon starts again");
+                let reason = Some(format!("{reason}; the route's daemon starts again"));
+                let route = runtime.config.clone();
+                // Said, and then done in this pass. The next ones come soon, to see it up again.
+                let held = self.last_exit(name);
+                self.publish(name, &route, held, false, reason, Hint::default());
+                self.hurry();
+            }
+            Some(Trouble::Unsure(reason)) => return Err(reason),
+            None => {}
+        }
         if let Some(child) = runtime.child.as_mut() {
             match child.try_wait() {
                 Ok(None) => return Ok(()),
@@ -1083,7 +1153,7 @@ impl Egress {
             std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(folder.join("tailscaled.log"))
+                .open(folder.join(LOG))
                 .map_err(|error| format!("the route's log: {error}"))
         })
         .await??;
@@ -1094,9 +1164,30 @@ impl Egress {
             0 => None,
             _ => Some(free_port().map_err(no_port)?),
         };
+        // The last daemon's, if there was one, ends here with its proxy.
+        runtime.confinement = None;
+        if runtime.config.confined {
+            let mut taken = runtime.config.ports.clone();
+            let page = self.settings().egress.check_port();
+            if let Some(port) = page.filter(|port| !taken.is_empty() && !taken.contains(port)) {
+                return Err(format!(
+                    "the check page is on port {port}, which the confined route may not reach"
+                ));
+            }
+            taken.extend(page);
+            let confinement = Confinement::prepare(
+                dir.to_path_buf(),
+                taken,
+                runtime.gate.clone(),
+                self.wake.clone(),
+            )
+            .await?;
+            runtime.confinement = Some(confinement);
+        }
         if let Some(behind) = self.gates.lock().unwrap().get_mut(name) {
             behind.socks5 = runtime.inner_port;
             behind.http = runtime.inner_http_port;
+            behind.only = Only::of(&runtime.config, runtime.confinement.as_ref());
         }
         let mut command = Command::new(&runtime.binary);
         command
@@ -1113,9 +1204,20 @@ impl Egress {
                     .inner_http_port
                     .map(|port| format!("--outbound-http-proxy-listen=127.0.0.1:{port}")),
             )
+            // A confined daemon cannot reach the server it would send its logs to. Without this it
+            // keeps up to 50 MB of them for later.
+            .args(
+                runtime
+                    .confinement
+                    .is_some()
+                    .then_some("--no-logs-no-support"),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log);
+        if let Some(confinement) = &mut runtime.confinement {
+            confinement.apply(&mut command)?;
+        }
         // Not `kill_on_drop`: a dropped [`daemon::Daemon`] kills its daemon itself.
         let child = self.spawner.spawn(dir, command).await.map_err(|error| {
             runtime.failures += 1;
@@ -1172,6 +1274,56 @@ impl Egress {
         }
     }
 
+    /// The exit node the route last had, for a state that is about something else.
+    fn last_exit(&self, name: &str) -> Option<ExitNodeState> {
+        let states = self.states.read().unwrap();
+        states.get(name).map(|state| ExitNodeState {
+            name: state.exit_node.name.clone(),
+            online: false,
+            in_use: false,
+        })
+    }
+
+    /// Runs a pass every two seconds for a minute, for a route that lost its daemon to its
+    /// confinement: it is closed for everybody until its new one is seen working, however seldom
+    /// passes run.
+    fn hurry(&self) {
+        let wake = self.wake.clone();
+        tokio::spawn(async move {
+            for _ in 0..30 {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                wake.notify_one();
+            }
+        });
+    }
+
+    /// Starts a confined route's node again, at most once a minute, and says how that stands.
+    /// Tailscale leaves it stopped after the tailnet required logs of it ([`note_logs`]). It is
+    /// still signed in, so it needs no key. Without an exit node it could connect directly, which
+    /// the confinement prevents.
+    async fn start_node(
+        &self,
+        settings: &WorkerConfig,
+        socket: &Path,
+        name: &str,
+        runtime: &mut Runtime,
+    ) -> String {
+        let now = Instant::now();
+        if runtime.last_up.is_none_or(|at| now - at >= RESTART_NODE) {
+            runtime.last_up = Some(now);
+            runtime.last_set = None;
+            runtime.probe.passed_through = None;
+            let hostname = format!("--hostname={}", runtime.config.node_hostname(name));
+            let mut up = vec!["up"];
+            up.extend(node_flags(&hostname));
+            if let Err(error) = cli(settings, socket, &up).await {
+                let error = crate::api::secrets::scrub(&error);
+                return format!("the route's node is stopped and could not be started: {error}");
+            }
+        }
+        "the route's node was stopped; it is starting again".to_string()
+    }
+
     /// Signs in with the route's auth key, or with one made for this sign-in alone.
     async fn sign_in_now(
         &self,
@@ -1225,23 +1377,11 @@ impl Egress {
         })
         .await?
         .map_err(|error| format!("the route's key file: {error}"))?;
-        let hostname = route.node_hostname(name);
-        let result = cli(
-            settings,
-            socket,
-            &[
-                "up",
-                // Every setting `up` does not name goes back to its default, as `up` requires
-                // once the worker has set the exit node; the next pass sets it again.
-                "--reset",
-                &format!("--auth-key=file:{}", key_file.0.display()),
-                &format!("--hostname={hostname}"),
-                "--accept-dns=true",
-                "--accept-routes=false",
-                "--shields-up",
-            ],
-        )
-        .await;
+        let hostname = format!("--hostname={}", route.node_hostname(name));
+        let key = format!("--auth-key=file:{}", key_file.0.display());
+        let mut up = vec!["up", key.as_str()];
+        up.extend(node_flags(&hostname));
+        let result = cli(settings, socket, &up).await;
         drop(key_file);
         result.map(|_| ()).map_err(|error| {
             format!(
@@ -1314,10 +1454,13 @@ impl Egress {
             Some(_) if hint.outside => Cause::Outside,
             Some(p) => p.cause,
         };
+        let daemon = self.daemons.lock().unwrap().contains(name);
         let next = RouteState {
             route: name.to_string(),
             up,
-            daemon: self.daemons.lock().unwrap().contains(name),
+            daemon,
+            // A confined route's daemon runs in no other way.
+            confined: daemon && route.confined,
             reason,
             proxy: proxy_url(route.socks5_port),
             http_proxy: (route.http_port != 0)
@@ -1469,6 +1612,65 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|error| format!("a pass's file work failed: {error}"))
+}
+
+/// What `up` is told of a route's node. Every setting it does not name goes back to its default, as
+/// `up` requires once the worker has set the exit node; the next pass sets that again.
+fn node_flags(hostname: &str) -> [&str; 5] {
+    [
+        "--reset",
+        hostname,
+        "--accept-dns=true",
+        "--accept-routes=false",
+        "--shields-up",
+    ]
+}
+
+/// How long a stopped node of a confined route has to start before it is told to again.
+const RESTART_NODE: Duration = Duration::from_secs(60);
+
+/// There while the tailnet has required logs of a confined route's node and the node has not run
+/// without that since. A node found stopped meanwhile was stopped by that; any other by somebody.
+const LOGS_REQUIRED: &str = "logs-required";
+
+/// Keeps [`LOGS_REQUIRED`] in the route's folder as its node reports, and says whether it is there.
+fn note_logs(dir: &Path, required: bool, running: bool) -> bool {
+    let file = dir.join(LOGS_REQUIRED);
+    if required {
+        if !file.exists()
+            && let Err(error) = std::fs::write(&file, "")
+        {
+            tracing::warn!(%error, "a route's folder cannot be written");
+        }
+        return true;
+    }
+    if running {
+        let _ = std::fs::remove_file(&file);
+    }
+    file.exists()
+}
+
+/// Why a confined route stays down on such a tailnet.
+const NEEDS_LOGS: &str = "the tailnet requires its nodes to send logs (network flow logs), which a confined route's node cannot: switch them off for this tailnet";
+
+/// The daemon's own log, in the route's folder, and the part of it kept when it grew too long.
+const LOG: &str = "tailscaled.log";
+const OLDER_LOG: &str = "tailscaled.log.old";
+/// How long [`LOG`] may grow, in bytes.
+const LOG_MOST: u64 = 10 * 1024 * 1024;
+
+/// Moves the daemon's log aside once it is too long, over what was moved before. The daemon goes on
+/// writing to the same file, at its end wherever that is.
+fn trim_log(dir: &Path) -> std::io::Result<()> {
+    let log = dir.join(LOG);
+    if std::fs::metadata(&log)?.len() <= LOG_MOST {
+        return Ok(());
+    }
+    std::fs::copy(&log, dir.join(OLDER_LOG))?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&log)?
+        .set_len(0)
 }
 
 /// Whether a Unix socket can have this path: the system takes about a hundred bytes.

@@ -6,7 +6,7 @@
 //! picks up any other. A route's auth key is named by reference, never passed, or made by the
 //! worker with the route's tag.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,8 @@ pub struct RouteSummary {
     pub exit_nodes: Vec<String>,
     /// What the route does while its exit node is down.
     pub on_down: OnDown,
-    /// The worker keeps the route as it is until it restarts.
+    /// The worker keeps the route's settings as they are until it restarts. What keeps its node
+    /// from connecting past the exit node is `confined`.
     pub locked: bool,
     /// The route's SOCKS5 proxy on loopback (`socks5h`).
     pub proxy: String,
@@ -96,6 +97,10 @@ pub struct SetInput {
     /// route's own.
     #[serde(default)]
     pub tag: Option<String>,
+    /// Whatever else a call names. The engine adds fields of its own, which start with `_`.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub others: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -227,6 +232,12 @@ pub(super) fn unlocked(
 }
 
 pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, String> {
+    // Whoever asks for a confined route here must not get an open one without a word.
+    if let Some(other) = input.others.keys().find(|name| !name.starts_with('_')) {
+        return Err(format!(
+            "invalid_request: `{other}` is not a field of this function (`confined`, `ports` and `locked` are set in the worker's settings); nothing was changed"
+        ));
+    }
     let name = input.route.trim().to_string();
     if !valid_route_name(&name) {
         return Err(format!(

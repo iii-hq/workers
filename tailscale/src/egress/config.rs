@@ -81,14 +81,27 @@ pub struct RouteConfig {
     pub tag: String,
     /// Host name of the route's node on the tailnet. Empty: `iii-egress-<route>`.
     pub hostname: String,
+    /// Keep the route's node from ever connecting past its exit node, whatever state it is in:
+    /// the kernel lets it open TCP connections to Tailscale's control server and relays only.
+    /// Needs Linux 6.7 or newer with Landlock; elsewhere the route stays down. Its callers may
+    /// ask for TCP only, and it has no HTTP proxy. Its settings can still change: `locked` keeps
+    /// those.
+    pub confined: bool,
+    /// Destination ports the route's callers may ask for, over TCP only. Empty: any.
+    pub ports: Vec<u16>,
     /// Addresses `egress::verify` must see. Empty: the check page must see one of the exit
     /// node's public endpoints, as the route's own node reports them.
     pub expect_addresses: Vec<String>,
     /// Keep the route as it is until the worker restarts, whoever changes the settings meanwhile:
     /// for a site that must never see another address. `tailscale_binary` and everything else
     /// under `egress` but the other routes stay too. Taking the lock off counts from the next
-    /// start.
+    /// start. It does not keep the node behind its exit node: `confined` does.
     pub locked: bool,
+    /// Whatever else the settings name here. It keeps the route down ([`Self::unknown`]): a
+    /// misspelled `confined`, `ports` or `locked` would leave it open without a word.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub others: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for RouteConfig {
@@ -105,8 +118,11 @@ impl Default for RouteConfig {
             auth_key: String::new(),
             tag: String::new(),
             hostname: String::new(),
+            confined: false,
+            ports: Vec::new(),
             expect_addresses: Vec::new(),
             locked: false,
+            others: BTreeMap::new(),
         }
     }
 }
@@ -129,6 +145,24 @@ fn valid_tag(tag: &str) -> bool {
 }
 
 impl RouteConfig {
+    /// The name of a setting a route does not have. One that is off (0, `false`, empty) asks for
+    /// nothing, and an earlier build of this worker stored some that way.
+    pub fn unknown(&self) -> Option<&str> {
+        use serde_json::Value;
+        let off = |value: &Value| match value {
+            Value::Null => true,
+            Value::Bool(on) => !on,
+            Value::Number(number) => number.as_f64() == Some(0.0),
+            Value::String(text) => text.is_empty(),
+            Value::Array(list) => list.is_empty(),
+            Value::Object(map) => map.is_empty(),
+        };
+        let mut others = self.others.iter();
+        others
+            .find(|(_, value)| !off(value))
+            .map(|(name, _)| name.as_str())
+    }
+
     /// The host name of the node of the route `name` on the tailnet.
     pub fn node_hostname(&self, name: &str) -> String {
         if self.hostname.is_empty() {
@@ -188,6 +222,23 @@ impl EgressConfig {
             if route.http_port != 0 && !ports.insert(route.http_port) {
                 return Err(format!("{at}.http_port is used by another port of a route"));
             }
+            // What an HTTP proxy is asked for is not read, so nothing could be refused there.
+            if route.http_port != 0 && (route.confined || !route.ports.is_empty()) {
+                return Err(format!(
+                    "{at}.http_port must be 0 on a route that is confined or names its ports"
+                ));
+            }
+            if route.ports.contains(&0) {
+                return Err(format!("{at}.ports must be 1 to 65535"));
+            }
+            if !route.ports.is_empty()
+                && let Some(port) = self.check_port()
+                && !route.ports.contains(&port)
+            {
+                return Err(format!(
+                    "{at}.ports must hold {port}, the port of egress.check_url"
+                ));
+            }
             if route.switch_back_minutes > MAX_SWITCH_BACK_MINUTES {
                 return Err(format!(
                     "{at}.switch_back_minutes must be {MAX_SWITCH_BACK_MINUTES} at most"
@@ -236,6 +287,13 @@ impl EgressConfig {
             }
         }
         Ok(())
+    }
+
+    /// The port of the check page, when there is one.
+    pub fn check_port(&self) -> Option<u16> {
+        url::Url::parse(&self.check_url)
+            .ok()?
+            .port_or_known_default()
     }
 
     /// The folder that holds each route's own.
@@ -382,6 +440,28 @@ mod tests {
         assert!(!error.contains("SECRET"), "{error}");
         let error = with("tag:egress", "secret://HOME_KEY").unwrap_err();
         assert!(error.contains("not both"), "{error}");
+    }
+
+    #[test]
+    fn a_setting_a_route_does_not_have_counts_only_when_it_asks_for_something() {
+        use serde_json::json;
+        let unknown = |value: serde_json::Value| {
+            let route: RouteConfig = serde_json::from_value(json!({ "loked": value })).unwrap();
+            route.unknown().map(str::to_string)
+        };
+        for off in [
+            json!(null),
+            json!(false),
+            json!(0),
+            json!(""),
+            json!([]),
+            json!({}),
+        ] {
+            assert_eq!(unknown(off.clone()), None, "{off}");
+        }
+        for on in [json!(true), json!(443), json!("yes"), json!([443])] {
+            assert_eq!(unknown(on.clone()).as_deref(), Some("loked"), "{on}");
+        }
     }
 
     #[test]

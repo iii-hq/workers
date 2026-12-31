@@ -80,6 +80,9 @@ unless `serve::reset` is called with `confirm=true`.
 - Before sending through an egress route, call `egress::status` and stop when
   `up` is false. `routes::set` takes the name of the secret that holds the
   auth key, never the key.
+- Two settings hold an egress route: `locked` keeps its settings as they are
+  until the worker restarts, and `confined` (Linux) keeps its node from
+  connecting past its exit node. Either can be on without the other.
 - An answer starting with `refused:` comes from the operator's `node_guard`
   setting or a locked egress route, and holds for every caller: report it, do
   not look for another way.
@@ -167,5 +170,6 @@ iii.observe(
 The event carries the route's whole state (`get function info` has its shape)
 and follows a change at the worker's next check, usually within
 `egress.check_seconds`. The route's proxy refuses connections while the route
-is down. What can still leave directly: name lookups, when the exit node offers
-no DNS, and what is sent before the route's daemon reports a change.
+is down. What can still leave directly, on a route that is not `confined` in the
+settings: name lookups, when the exit node offers no DNS, and what is sent
+before the route's daemon reports a change.

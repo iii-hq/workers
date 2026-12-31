@@ -1702,6 +1702,7 @@ version = "0.2.10"
 dependencies = [
  "anyhow",
  "arc-swap",
+ "base64 0.22.1",
  "clap",
  "futures-util",
  "iii-console-ui",
