@@ -6,6 +6,7 @@ import {
   createMemo,
   createSignal,
   EmptyState,
+  For,
   iii,
   Match,
   Page,
@@ -21,6 +22,13 @@ import { Notice, Trouble } from '../ui'
 import { CoversView } from './covers'
 import { Bring, Switch } from './header'
 import { WallView } from './wall'
+
+/** What to ask an agent for when nothing was ever put here: the words are written in a new conversation, not sent. */
+const ASKS: readonly { label: string; text: string }[] = [
+  { label: 'A postcard', text: 'Make me a postcard of a place you like, as a picture, and keep it in Storage.' },
+  { label: 'Tonight’s sky', text: 'Draw tonight’s sky, as a picture, and keep it in Storage.' },
+  { label: 'My week as a PDF', text: 'Put my week on one page, as a PDF, and keep it in Storage.' },
+]
 
 /** The reading the page was left on, for as long as the VM lives: a new start opens on Latest. */
 const [reading, setReading] = createSignal<'latest' | 'buckets'>('latest')
@@ -131,7 +139,21 @@ export function RootPage() {
                   testTag="no-file"
                   icon="image"
                   title="Nothing here yet"
-                  description="Files your agents make land here."
+                  description="Files your agents make land here. Ask for one:"
+                  actions={
+                    <Row gap={8} wrap>
+                      <For each={ASKS}>
+                        {(ask, i) => (
+                          <Button
+                            testTag={`ask-${i()}`}
+                            onPress={() => void iii.chat.start(ask.text).catch(iii.reportError)}
+                          >
+                            {ask.label}
+                          </Button>
+                        )}
+                      </For>
+                    </Row>
+                  }
                 />
               }
             />

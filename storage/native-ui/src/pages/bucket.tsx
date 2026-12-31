@@ -32,7 +32,7 @@ export function BucketPage(props: { page: PageRef }) {
   const known = createMemo(() => wall.buckets().find((b) => b.bucket === name))
   const problem = createMemo(() => {
     const error = known()?.state === 'failed' ? known()?.error : wall.failure()
-    return error ? problemOf(error, name) : null
+    return error ? problemOf({ stage: bucketOf(name)?.error_stage, ...error }, name) : null
   })
   const about = () => {
     const b = bucketOf(name)

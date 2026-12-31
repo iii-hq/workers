@@ -1,6 +1,7 @@
 /** A cover for each bucket, the one with the newest file first, and "Another bucket" last. */
 import {
   Box,
+  Button,
   Column,
   createEffect,
   createMemo,
@@ -23,7 +24,7 @@ import { faceRead, wantFaces } from '../faces'
 import { buckets, readBuckets } from '../latest'
 import { covers, inside, type Piece } from '../layout'
 import { type Nest, nest } from '../nest'
-import { problemOf } from '../problem'
+import { type Problem, problemOf } from '../problem'
 import { type Tile, tileOf } from '../tile'
 import { FaceView, gap, isWide, Label, tall, unit } from '../ui'
 import { countOf } from '../words'
@@ -103,14 +104,13 @@ function Files(props: { files: readonly Latest[]; cover: Piece; height: number }
 function CoverView(props: { of: Cover; piece: Piece; onChanged(): void }) {
   const c = () => props.of
   const height = () => tall(props.piece[3])
-  const failed = () => {
-    const error = c().known?.error
+  const problem = createMemo((): Problem | null => {
+    const known = c().known
     const b = c().bucket
-    if (error && c().known?.state === 'failed') return problemOf(error, c().name).title
-    return b?.error
-      ? problemOf({ code: 'BUCKET_UNAVAILABLE', message: b.error, stage: b.error_stage }, c().name).title
-      : null
-  }
+    if (known?.error && known.state === 'failed') return problemOf({ stage: b?.error_stage, ...known.error }, c().name)
+    return b?.error ? problemOf({ code: 'BUCKET_UNAVAILABLE', message: b.error, stage: b.error_stage }, c().name) : null
+  })
+  const failed = () => problem()?.title ?? null
   const files = () => c().known?.files ?? 0
   const all = () => c().known?.all !== false
   const at = () => (failed() || !files() ? undefined : c().known?.latest_at)
@@ -128,7 +128,7 @@ function CoverView(props: { of: Cover; piece: Piece; onChanged(): void }) {
       <Show
         when={!failed() && c().files.length > 0}
         fallback={
-          <Column height={height()} width={-1} align="center" justify="center">
+          <Column height={height()} width={-1} align="center" justify="center" visible={!failed()}>
             <Icon name={(c().bucket?.display?.icon ?? 'hard-drive') as IconName} size={28} />
           </Column>
         }
@@ -155,6 +155,29 @@ function CoverView(props: { of: Cover; piece: Piece; onChanged(): void }) {
         onPress={() => openBucket(c().name)}
         onLongPress={() => void bucketMenu(null, c().name, props.onChanged)}
       />
+      <Show when={problem()}>
+        {(why) => (
+          <Column height={height() - 62} width={-1} padding={14} gap={12} align="start">
+            <Text role="small" tone="secondary" maxLines={Math.max(1, Math.floor((height() - 62 - 72) / 18))}>
+              {why().words}
+            </Text>
+            <Row gap={8} wrap>
+              <Button
+                testTag={`edit-${c().name}`}
+                small
+                icon="pencil"
+                visible={why().remedies.includes('edit')}
+                onPress={() => void iii.nav.push('editor', { name: c().name }).then(props.onChanged)}
+              >
+                Edit bucket
+              </Button>
+              <Button testTag={`again-${c().name}`} small icon="refresh-cw" onPress={() => props.onChanged()}>
+                Try again
+              </Button>
+            </Row>
+          </Column>
+        )}
+      </Show>
     </Box>
   )
 }

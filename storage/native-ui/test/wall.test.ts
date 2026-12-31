@@ -178,6 +178,9 @@ describe('without', () => {
     const { h } = await shop({ files: [] })
     await h.mount('root')
     expect(h.prop('no-file', 'title')).toBe('Nothing here yet')
+    // What to ask an agent for goes to a new conversation, where the person sends it.
+    await h.press('ask-2')
+    expect(h.chats).toEqual([{ text: 'Put my week on one page, as a PDF, and keep it in Storage.' }])
   })
 
   it.each([
@@ -252,12 +255,33 @@ describe('Buckets', () => {
   })
 
   it('says why a bucket has no pictures', async () => {
-    const { h } = await shop({
+    const { h, s } = await shop({
       known: [{ bucket: 'reports', state: 'failed', error: { code: 'PROVIDER_AUTH_FAILED', message: 'denied' } }],
     })
     await h.mount('root')
     await h.select('reading', 1)
     expect(h.prop('cover-reports', 'a11yLabel')).toBe('reports, The provider refused the bucket’s credentials')
+    expect(h.findAll({ type: 'Text' }).map((t) => t.props?.text)).toContain('denied')
+    await h.press('edit-reports')
+    expect(h.deck.at(-1)).toMatchObject({ name: 'editor', params: { name: 'reports' } })
+    await h.back()
+    const before = s.asked.length
+    await h.press('again-reports')
+    expect(s.asked.slice(before).find((a) => a.fn === 'latestObjects')?.ask).toMatchObject({ refresh: true })
+  })
+
+  it('says at which step a bucket fails, which only its configuration knows', async () => {
+    const { h } = await shop({
+      buckets: [bucket('reports', { error: 'ACME_ID isn’t there', error_stage: 'secrets' })],
+      known: [{ bucket: 'reports', state: 'failed', error: { code: 'BUCKET_UNAVAILABLE', message: 'no key' } }],
+      files: [],
+    })
+    // Every bucket failed, so the page opens on them.
+    await h.mount('root')
+    expect(h.prop('cover-reports', 'a11yLabel')).toBe('reports, The bucket’s secrets didn’t resolve')
+    await h.press('cover-reports')
+    expect(h.deck.at(-1)).toMatchObject({ name: 'bucket' })
+    expect(h.prop('problem', 'title')).toBe('The bucket’s secrets didn’t resolve')
   })
 
   it('asks before it lets one go', async () => {
