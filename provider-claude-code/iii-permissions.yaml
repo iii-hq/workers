@@ -10,6 +10,9 @@ rules:
   - '!provider::claude-code::refresh_models'
   - '!provider::claude-code::on_router_ready'
   - '!provider::claude-code::count_tokens'
+  # Runs Anthropic's installer on the person's computer: it is the person who
+  # asks for that, from their apps. Its status is theirs too.
+  - '!provider::claude-code::install*'
   # The Chat harness `claude-code` (src/cli): the harness worker drives its
   # turns, cards and models; its session::on-deleted observer is engine
   # dispatch; `claude-code::sessions::list` is the person's list of its
