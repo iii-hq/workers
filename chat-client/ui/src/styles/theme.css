@@ -27,6 +27,15 @@
   --color-tc-hue-purple: #bb8ffe;
   --color-tc-hue-indigo: #94a0fe;
   --color-tc-on-hue: #0a0a0a;
+  /* Four of them behind a glyph of their own, for the workers that something can be taken from. */
+  --color-tc-wash-blue: light-dark(#dcecfa, #182a3d);
+  --color-tc-wash-lime: light-dark(#eaeedc, #242d0b);
+  --color-tc-wash-fuchsia: light-dark(#f4e5f4, #351f36);
+  --color-tc-wash-indigo: light-dark(#e9eafc, #24263d);
+  --color-tc-glyph-blue: light-dark(#067ad9, #62adff);
+  --color-tc-glyph-lime: light-dark(#688602, #94ba2f);
+  --color-tc-glyph-fuchsia: light-dark(#af46b3, #dd81e0);
+  --color-tc-glyph-indigo: light-dark(#6166e6, #94a0fe);
 
   --color-tc-bar: light-dark(#f5f5f5, #171717);
   --color-tc-second: light-dark(#262626, #d4d4d4);
@@ -110,9 +119,18 @@
   --radius-tc-bar: 11px;
   --radius-tc-card: 12px;
   --radius-tc-chip: 15px;
+  --radius-tc-field: 16px;
 
   /* One round of the three dots of who is writing. */
   --tc-writing: 1s;
+  /* A question that is being made: a choice grows, a figure drops on it, and hops while it waits. */
+  --tc-grow: 0.7s;
+  --tc-drop: 0.55s;
+  --tc-hop: 0.8s;
+  --tc-step: 0.16s;
+  --tc-spring: cubic-bezier(0.3, 1.4, 0.5, 1);
+  /* One beat of the dot that says a recording runs. */
+  --tc-beat: 1.4s;
 
   --shadow-tc-menu: 0 18px 48px light-dark(rgb(0 0 0 / 0.18), rgb(0 0 0 / 0.7));
   --shadow-floating: var(--shadow-tc-menu), 0 0 0 1px var(--color-popover-edge);
@@ -121,5 +139,6 @@
     0 0 0 1px light-dark(#dedede, transparent), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 0.05)),
     0 1px 2px light-dark(transparent, rgb(0 0 0 / 0.4)), 0 12px 30px -14px light-dark(rgb(0 0 0 / 0.18), transparent),
     0 16px 36px -14px light-dark(transparent, rgb(0 0 0 / 0.6));
+  --shadow-tc-chosen: 0 0 0 2px var(--color-panel-raised), 0 0 0 4px var(--color-ink);
   --shadow-tc-field-focus: inset 0 0 0 1px var(--color-tc-field-edge), 0 16px 36px -14px rgb(0 0 0 / 0.4);
 }

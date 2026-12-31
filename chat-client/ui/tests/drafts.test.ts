@@ -304,3 +304,51 @@ describe('a draft on two machines', () => {
     expect([text(), saved.length]).toEqual(['', 2])
   })
 })
+
+describe('a question and cards in a draft', () => {
+  const ask = { question: 'When?', options: ['Thu ', 'Fri'], several: false, count: false }
+  const thing = { kind: 'ticket', id: 'WEB-31' } as never
+
+  it('go with the words, and the next message begins without them', async () => {
+    const { getDraft, hasDraft, sendDraft, setDraft } = await load()
+    setDraft('c', (d) => ({ ...d, ask, things: [thing], also: true }))
+    expect(hasDraft('c')).toBe(true)
+    expect(sendDraft(model as never, 'c', 'c', 'r')).toBe(true)
+    expect(model.send).toHaveBeenCalledWith({
+      conversation: 'c',
+      thread: 'r',
+      also: true,
+      text: '',
+      files: [],
+      ask: { ...ask, options: ['Thu', 'Fri'] },
+      things: [thing],
+    })
+    expect(getDraft('c')).toMatchObject({ ask: null, askOf: null, things: [], also: false })
+    expect(hasDraft('c')).toBe(false)
+  })
+
+  it('do not go while the question lacks something', async () => {
+    const { getDraft, sendDraft, setDraft } = await load()
+    setDraft('c', (d) => ({ ...d, text: 'Look', ask: { ...ask, options: ['Thu', ''] } }))
+    expect(sendDraft(model as never, 'c', 'c', undefined)).toBe(false)
+    expect(model.send).not.toHaveBeenCalled()
+    expect(getDraft('c').text).toBe('Look')
+  })
+
+  it('are there after a reload, and what is no question is not', async () => {
+    const before = await load()
+    before.setDraft('c', (d) => ({ ...d, ask, askOf: { text: 'Thu or Fri?', left: '' }, things: [thing] }))
+    before.setDraft('d', (d) => ({ ...d, text: 'x', ask: { question: 3 } as never, things: [{}] as never }))
+    const { getDraft } = await load()
+    expect(getDraft('c')).toMatchObject({ ask, askOf: { text: 'Thu or Fri?' }, things: [thing] })
+    expect(getDraft('d')).toMatchObject({ text: 'x', ask: null, things: [] })
+  })
+
+  it('leave a message that is changed meanwhile as it is', async () => {
+    const { getDraft, sendDraft, setDraft } = await load()
+    const editing = { message: { id: 'm', said: 'a' } as never, text: 'b' }
+    setDraft('c', (d) => ({ ...d, text: 'x', editing }))
+    expect(sendDraft(model as never, 'c', 'c', undefined)).toBe(true)
+    expect(getDraft('c').editing).toEqual(editing)
+  })
+})

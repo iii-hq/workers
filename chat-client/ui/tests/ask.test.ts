@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import type { PersonRef, Question } from '../src/api'
-import { asked, changed, choicesIn, figureOf, hueOfOption, ready, settled, standing, withOption } from '../src/ask'
+import {
+  asked,
+  askingOf,
+  changed,
+  choicesIn,
+  figureOf,
+  hueOfOption,
+  leftOver,
+  ready,
+  settled,
+  standing,
+  tidy,
+  withOption,
+} from '../src/ask'
 
 const read = (text: string, names: string[] = []) => {
   const found = choicesIn(text, names)
@@ -144,4 +157,35 @@ describe('the line under a question', () => {
     expect(settled(question({ asked: 2, answered: 2 }))).toBe(true)
     expect(settled(question({ answered: 2 }))).toBe(false)
   })
+})
+
+describe('what stays in the field when a question is made of it', () => {
+  const names = ['bia', 'Dani Rocha', 'dani']
+  const left = (text: string) => {
+    const found = choicesIn(text, names)
+    if (!found) throw new Error('no choices')
+    return leftOver(text, names, found)
+  }
+
+  it('is who was named, and what else was said', () => {
+    expect(left('@bia @Dani Rocha when do we meet, Thursday or Friday?')).toBe('@bia @Dani Rocha')
+    expect(left('@bia when do we meet? Thursday or Friday? I have both free.')).toBe('@bia I have both free.')
+    expect(left('The studio is booked. @bia Thursday or Friday?')).toBe('@bia The studio is booked.')
+    expect(left('First line.\n\nThursday or Friday?\n\nLast line.')).toBe('First line.\n\nLast line.')
+    expect(left('Thursday or Friday?')).toBe('')
+  })
+
+  it('names nobody twice, and takes no address for a name', () => {
+    expect(left('@bia, @bia: when do we meet, Thursday or Friday?')).toBe('@bia')
+    expect(left('Do we write to a@example.com or b@example.com?')).toBe('')
+  })
+})
+
+it('goes without the spaces around its words, and comes back as it was asked', () => {
+  const asking = { question: ' When? ', options: ['Thu ', ' Fri'], several: true, count: false }
+  expect(tidy(asking)).toEqual({ question: 'When?', options: ['Thu', 'Fri'], several: true, count: false })
+  const option = (text: string) => ({ text, mine: true, my_number: null, people: [], total: 0 })
+  const ask = { ...tidy(asking), options: ['Thu', 'Fri'].map(option), waiting: [], asked: 0, answered: 1 }
+  expect(askingOf({ ask })).toEqual(tidy(asking))
+  expect(askingOf({ ask: null })).toBeNull()
 })

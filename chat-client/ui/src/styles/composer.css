@@ -50,6 +50,7 @@
 }
 [data-iii-ui="chat-client"] .tc-composer__box {
   position: relative;
+  display: flow-root;
   border-radius: var(--radius-2xl);
   background: var(--color-tc-field);
   box-shadow: var(--shadow-tc-field);
@@ -132,8 +133,9 @@
 }
 [data-iii-ui="chat-client"] .tc-look [data-as~="name"] {
   border-radius: var(--radius-tc-code);
-  background: var(--color-surface-selected);
-  box-shadow: 0 0 0 2px var(--color-surface-selected);
+  background: var(--color-tc-teal-wash);
+  box-shadow: 0 0 0 2px var(--color-tc-teal-wash);
+  color: var(--color-tc-teal-words);
 }
 [data-iii-ui="chat-client"] .tc-look [data-as~="quote"] {
   color: var(--color-ink-faint);

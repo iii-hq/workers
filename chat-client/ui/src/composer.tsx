@@ -1,8 +1,10 @@
 import { Button, useConfirm } from '@iii-dev/console-ui'
 import { ArrowUp, AtSign, CaseSensitive, Check, CircleAlert, Plus } from '@iii-workers/icons'
-import { type Ref, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlsoToChannel } from './also'
 import type { Conversation, Message, Ran } from './api'
+import { type Asking, ready as askable, choicesIn, leftOver } from './ask'
+import { AskingCard, Making, Offer } from './asking'
 import { useGoes } from './bits'
 import { beginsCommand, commandLine, readCommand, saidIn } from './commands'
 import { asksBefore, type Choice, choicesFor, wordAt } from './complete'
@@ -13,6 +15,7 @@ import {
   addFile,
   type Draft,
   getDraft,
+  goesAlong,
   lengthOf,
   MAX_TEXT,
   placeDraft,
@@ -34,6 +37,7 @@ import { useNames } from './rich'
 import { say } from './say'
 import { useScreen } from './screen'
 import { GoesOut, SendLater } from './send-later'
+import { shortNames } from './short'
 import { sizeOf } from './size'
 import { useCommands } from './use-commands'
 import { uuid } from './uuid'
@@ -45,7 +49,10 @@ export interface ComposerHandle {
 
 /** Opens a message for change in the composer of its conversation or thread. */
 export const editMessage = (key: string, message: Message | null) =>
-  setDraft(key, (d) => ({ ...d, editing: message && { message, text: message.text } }))
+  setDraft(key, (d) => ({ ...d, editing: message && { message, text: message.said } }))
+
+/** How long a question is made, for who sees it. */
+const MAKING = 1_500
 
 /** Inside a block of code that was begun and not ended, Enter is a new line. */
 const inCode = (before: string) => (before.match(/^\s*(?:```|~~~)/gm)?.length ?? 0) % 2 === 1
@@ -83,6 +90,9 @@ export function Composer({
   const [chosen, setChosen] = useState(0)
   const [hidden, setHidden] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  /** The choices that the person does not want to be asked about, as they are written. */
+  const [refused, setRefused] = useState<string | null>(null)
+  const [making, setMaking] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const words = useRef<HTMLDivElement>(null)
@@ -92,6 +102,8 @@ export function Composer({
   const update = (change: (draft: Draft) => Draft) => setDraft(key, change)
   const setText = (next: string) => {
     setAnswer(null)
+    // Another message: what was not wanted for the last one may be for this.
+    if (!next) setRefused(null)
     update((d) => (d.editing ? { ...d, editing: { ...d.editing, text: next } } : { ...d, text: next }))
   }
   const edit = (message: Message | null) => editMessage(key, message)
@@ -156,7 +168,9 @@ export function Composer({
   const broken = !editing && draft.files.some((f) => f.error)
   const stuck =
     draft.files.length > 1 || text.trim() ? 'Take out what is marked, and the rest can go' : 'This file cannot go'
-  const mayBeCommand = !editing && beginsCommand(text)
+  const { ask } = draft
+  // With a question or a card it is a message, whatever it begins with.
+  const mayBeCommand = !editing && !ask && draft.things.length === 0 && beginsCommand(text)
   const length = lengthOf(mayBeCommand ? saidIn(text) : text)
   const tooLong = length > MAX_TEXT
   const left = MAX_TEXT - length
@@ -168,7 +182,12 @@ export function Composer({
     ? false
     : editing
       ? (editing.text.trim() !== '' || editing.message.forward !== null) && !saving
-      : (text.trim() !== '' || draft.files.length > 0) && !broken && !draft.sending && !saving && whole
+      : (text.trim() !== '' || goesAlong(draft)) &&
+        !broken &&
+        !draft.sending &&
+        !saving &&
+        whole &&
+        (!ask || (askable(ask) && !making))
 
   /** Whoever tells many people at once is asked before. */
   const mayTell = async () => {
@@ -223,7 +242,7 @@ export function Composer({
     if (!ready && (!asText || tooLong)) return
     if (editing) {
       const { message, text } = editing
-      if (text.trim() !== message.text.trim()) {
+      if (text.trim() !== message.said.trim()) {
         setSaving(true)
         const saved = await act(() => model.call('message::edit', { message: message.id, text: text.trim() }))
         setSaving(false)
@@ -274,6 +293,40 @@ export function Composer({
       <Choices at={at} choices={choices} id={key} mark={word.mark} onAt={setChosen} onChoose={choose} />
     ) : null
 
+  /* a question of what is written, that is answered by pressing */
+
+  const called = useMemo(
+    () => people.flatMap((p) => [p.name, p.display_name, shortNames(people).get(p.name) ?? p.display_name]),
+    [people],
+  )
+  const choice = useMemo(
+    () => (editing || ask || mayBeCommand ? null : choicesIn(text, called)),
+    [editing, ask, mayBeCommand, text, called],
+  )
+  const offers = choice && !open && refused !== choice.options.join('\n') ? choice : null
+  const make = (asking: Asking) => {
+    const left = leftOver(text, called, asking)
+    update((d) => ({ ...d, ask: asking, askOf: { text: d.text, left } }))
+    place(left ? `${left} ` : '', left ? left.length + 1 : 0)
+    // Without motion there is nothing to wait for.
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    setMaking(true)
+  }
+  useEffect(() => {
+    if (!making) return
+    const timer = setTimeout(() => setMaking(false), MAKING)
+    return () => clearTimeout(timer)
+  }, [making])
+  const changeAsk = (change: (asking: Asking) => Asking) => update((d) => (d.ask ? { ...d, ask: change(d.ask) } : d))
+  /** The words it was made of come back, unless others were written since. */
+  const dropAsk = () => {
+    const { askOf } = getDraft(key)
+    update((d) => ({ ...d, ask: null, askOf: null }))
+    if (!askOf || text.trim() !== askOf.left) return field.current?.focus()
+    setRefused(choicesIn(askOf.text, called)?.options.join('\n') ?? null)
+    place(askOf.text, askOf.text.length)
+  }
+
   const mention = () => {
     const before = text.slice(0, caret)
     const put = /[^\s(]$/.test(before) ? ' @' : '@'
@@ -315,11 +368,13 @@ export function Composer({
   }
 
   const where = conversation.kind === 'direct' ? conversation.title : `#${conversation.title}`
-  const placeholder = thread
-    ? 'Reply in the thread'
-    : conversation.kind === 'direct' && conversation.people.length === 1
-      ? 'Write a note to yourself'
-      : `Message ${where}`
+  const placeholder = ask
+    ? 'Say something with it'
+    : thread
+      ? 'Reply in the thread'
+      : conversation.kind === 'direct' && conversation.people.length === 1
+        ? 'Write a note to yourself'
+        : `Message ${where}`
   // A finger's Enter is a new line, as in every other app; the button sends.
   const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 
@@ -374,6 +429,19 @@ export function Composer({
               </Button>
             </div>
           ) : null}
+          {ask && !editing ? (
+            making ? (
+              <Making asking={ask} />
+            ) : (
+              <AskingCard
+                asking={ask}
+                onChange={changeAsk}
+                onDone={() => field.current?.focus()}
+                onDrop={dropAsk}
+                short={narrow || !!thread}
+              />
+            )
+          ) : null}
           <div className="tc-words" data-look={look ? '' : undefined}>
             {look ? <Words look={look} ref={words} /> : null}
             <textarea
@@ -418,6 +486,14 @@ export function Composer({
                     setHidden(word && `${word.start}${word.mark}`)
                     return
                   }
+                }
+                if (offers && !e.shiftKey && (e.key === 'Tab' || e.key === 'Escape')) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  if (e.key === 'Tab') make(offers)
+                  // From here on Tab leaves the field again.
+                  else setRefused(offers.options.join('\n'))
+                  return
                 }
                 const mod = e.metaKey || e.ctrlKey
                 const { selectionStart: from, selectionEnd: to } = e.currentTarget
@@ -483,13 +559,17 @@ export function Composer({
               }}
             />
           ) : null}
+          {offers ? <Offer asking={offers} keys={!touch} onMake={() => make(offers)} /> : null}
+          <p className="tc-unseen" role="status">
+            {offers && !touch ? 'Tab makes it something they can press, Escape goes on writing' : null}
+          </p>
           {/* It is red in the row of files; who can not see that is told, and Send says it, too. */}
           <p className="tc-unseen" role="status">
             {broken ? stuck : null}
           </p>
           {formatting ? <FormatRow on={marks} onPress={mark} /> : null}
           {/* A choice about what is written: it comes with the first words. */}
-          {thread && !editing && (text || draft.files.length > 0 || draft.also) ? (
+          {thread && !editing && (text || goesAlong(draft) || draft.also) ? (
             <AlsoToChannel conversation={conversation} thread={thread} />
           ) : null}
           <div className="tc-composer__bar">
@@ -553,9 +633,7 @@ export function Composer({
                 <span>Enter for a new line, the button sends</span>
               ) : null}
             </span>
-            {editing ? null : (
-              <SendLater enabled={ready && !mayBeCommand && draft.files.length === 0} onChoose={sendLater} />
-            )}
+            {editing ? null : <SendLater enabled={ready && !mayBeCommand && !goesAlong(draft)} onChoose={sendLater} />}
             <button
               aria-label={editing ? 'Save' : 'Send'}
               className="tc-tool tc-tool--send"

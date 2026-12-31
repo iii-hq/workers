@@ -25,6 +25,7 @@ import { barOf, labelOf, type MessageAction, type MessageActions, menuOf, type O
 import { sameDay } from './order'
 import { plain } from './plain'
 import { Previews } from './previews'
+import { QuestionCard } from './question'
 import { RemindMenu } from './remind'
 import { Line, Text } from './rich'
 import { useScreen } from './screen'
@@ -177,11 +178,12 @@ export const MessageRow = memo(function MessageRow({
             {m.forward ? <ForwardQuote message={m} /> : null}
             {m.me ? (
               <div className="tc-text tc-text--me">
-                {name} <Line text={m.text} /> {marks}
+                {name} <Line text={m.said} /> {marks}
               </div>
-            ) : (m.forward?.note ?? m.text) ? (
-              <Text text={m.forward?.note ?? m.text} />
+            ) : (m.forward?.note ?? m.said) ? (
+              <Text text={m.forward?.note ?? m.said} />
             ) : null}
+            <QuestionCard canWrite={canWrite} message={m} />
             <Files message={m} />
             <Previews canWrite={canWrite} message={m} />
           </>

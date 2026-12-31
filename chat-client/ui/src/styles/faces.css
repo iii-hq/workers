@@ -29,40 +29,41 @@
 [data-iii-ui="chat-client"] :is(.tc-beside, .tc-nav) .tc-avatar__letters {
   font-size: 11px;
 }
-[data-iii-ui="chat-client"] .tc-avatar[data-hue="blue"] {
+/* One of the twelve, for whatever stands in it: a face, a choice, a card. */
+[data-iii-ui="chat-client"] [data-hue="blue"] {
   --tc-hue: var(--color-tc-hue-blue);
 }
-[data-iii-ui="chat-client"] .tc-avatar[data-hue="cyan"] {
+[data-iii-ui="chat-client"] [data-hue="cyan"] {
   --tc-hue: var(--color-tc-hue-cyan);
 }
-[data-iii-ui="chat-client"] .tc-avatar[data-hue="teal"] {
+[data-iii-ui="chat-client"] [data-hue="teal"] {
   --tc-hue: var(--color-tc-hue-teal);
 }
-[data-iii-ui="chat-client"] .tc-avatar[data-hue="green"] {
+[data-iii-ui="chat-client"] [data-hue="green"] {
   --tc-hue: var(--color-tc-hue-green);
 }
-[data-iii-ui="chat-client"] .tc-avatar[data-hue="lime"] {
+[data-iii-ui="chat-client"] [data-hue="lime"] {
   --tc-hue: var(--color-tc-hue-lime);
 }
-[data-iii-ui="chat-client"] .tc-avatar[data-hue="yellow"] {
+[data-iii-ui="chat-client"] [data-hue="yellow"] {
   --tc-hue: var(--color-tc-hue-yellow);
 }
-[data-iii-ui="chat-client"] .tc-avatar[data-hue="orange"] {
+[data-iii-ui="chat-client"] [data-hue="orange"] {
   --tc-hue: var(--color-tc-hue-orange);
 }
-[data-iii-ui="chat-client"] .tc-avatar[data-hue="red"] {
+[data-iii-ui="chat-client"] [data-hue="red"] {
   --tc-hue: var(--color-tc-hue-red);
 }
-[data-iii-ui="chat-client"] .tc-avatar[data-hue="pink"] {
+[data-iii-ui="chat-client"] [data-hue="pink"] {
   --tc-hue: var(--color-tc-hue-pink);
 }
-[data-iii-ui="chat-client"] .tc-avatar[data-hue="fuchsia"] {
+[data-iii-ui="chat-client"] [data-hue="fuchsia"] {
   --tc-hue: var(--color-tc-hue-fuchsia);
 }
-[data-iii-ui="chat-client"] .tc-avatar[data-hue="purple"] {
+[data-iii-ui="chat-client"] [data-hue="purple"] {
   --tc-hue: var(--color-tc-hue-purple);
 }
-[data-iii-ui="chat-client"] .tc-avatar[data-hue="indigo"] {
+[data-iii-ui="chat-client"] [data-hue="indigo"] {
   --tc-hue: var(--color-tc-hue-indigo);
 }
 [data-iii-ui="chat-client"] :is(.tc-avatar, .tc-agent)[data-face="sm"] {

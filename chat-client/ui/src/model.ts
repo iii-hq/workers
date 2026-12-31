@@ -6,6 +6,7 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { errorCode } from '@iii-dev/console-ui/format'
 import { useCallback, useSyncExternalStore } from 'react'
+import type { Press } from './answers'
 import type {
   Ask,
   ChatEvent,
@@ -21,11 +22,15 @@ import type {
   Prefs,
   Scheduled,
   Section,
+  Spoken,
   Status,
   TeamEmoji,
+  Thing,
+  ThingKind,
   ThreadItem,
 } from './api'
 import { inside, inTheList, onlyLooks, touches } from './api'
+import type { Asking } from './ask'
 import { readingDrafts, saveDrafts, savesDrafts, takeDrafts } from './drafts'
 import { paint } from './hue'
 import { lastSeq, merge, withEvent, withNewer } from './order'
@@ -833,9 +838,23 @@ export class ChatModel {
     also?: boolean
     text: string
     files: FileInfo[]
+    ask?: Asking
+    things?: readonly Thing[]
+    voice?: Spoken
   }): void {
     this.#put({ ...content, id: uuid(), as: this.#as(), at: Date.now() })
     void this.#send()
+  }
+
+  /** Chooses in a question, or takes it back. What came of it is on screen when this is done. */
+  async answer(m: Message, { option, on, number }: Press): Promise<void> {
+    const { message } = await this.call<{ message: Message | null }>('message::answer', {
+      message: m.id,
+      option,
+      on,
+      ...(on && number !== undefined ? { number } : {}),
+    })
+    if (message) this.#take({ type: 'messages', conversation: m.conversation, messages: [message], gone: [] })
   }
 
   #put(out: Outbound): void {
@@ -859,7 +878,7 @@ export class ChatModel {
     for (;;) {
       const out = [...this.#outbox.values()].find((o) => !o.error && o.as === this.#as())
       if (!out) break
-      const { id, conversation, thread, also, text } = out
+      const { id, conversation, thread, also, text, ask, things, voice } = out
       const files = out.files.map((f) => f.id)
       try {
         const { message } = await this.call<{ message: Message | null }>('message::send', {
@@ -869,6 +888,9 @@ export class ChatModel {
           files,
           ...(thread ? { thread } : {}),
           ...(also ? { also } : {}),
+          ...(ask ? { ask } : {}),
+          ...(things?.length ? { things } : {}),
+          ...(voice ? { voice } : {}),
         })
         this.#taken(id)
         this.#take({ type: 'messages', conversation, messages: message ? [message] : [], gone: message ? [] : [id] })

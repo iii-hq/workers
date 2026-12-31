@@ -116,6 +116,47 @@ export function asked(text: string, names: readonly string[] = []): Asking {
   return { question: capital(question), options: ['Yes', 'No'], several: false, count: false }
 }
 
+/** The names of a sentence, as they were written: "@bia @caio". */
+function namesOf(sentence: string, names: readonly string[]): string[] {
+  const found: string[] = []
+  const all = [...names].sort((a, b) => b.length - a.length)
+  for (let at = sentence.indexOf('@'); at >= 0; at = sentence.indexOf('@', at)) {
+    const after = sentence.slice(at + 1)
+    const name = all.find((name) => after.startsWith(name)) ?? /^[^\s,;:!?]*/.exec(after)?.[0] ?? ''
+    if (name && !/\S/.test(sentence[at - 1] ?? ' ')) found.push(`@${name}`)
+    at += 1 + name.length
+  }
+  return found
+}
+
+/**
+ * What stays in the field when a question is made of what is written there: whom it names, and what else was said. Only
+ * the sentences that the question was read from are gone, for the card has them.
+ */
+export function leftOver(text: string, names: readonly string[], asking: Asking): string {
+  const asks = asking.question.toLowerCase()
+  const isOf = (sentence: string) => {
+    const bare = withoutNames(sentence, names)
+    if (!bare || asks.includes(bare.toLowerCase())) return true
+    const found = choicesIn(bare, [], true)
+    return !!found && found.options.join('\n') === asking.options.join('\n')
+  }
+  const people: string[] = []
+  const lines = text.split('\n').map((line) => {
+    const said = sentences(line).filter((sentence) => {
+      if (!isOf(sentence)) return true
+      people.push(...namesOf(sentence, names))
+      return false
+    })
+    return said.join(' ')
+  })
+  const rest = lines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return [[...new Set(people)].join(' '), rest].filter(Boolean).join(' ')
+}
+
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
 /** One more to choose, when there is room for it. */
@@ -141,6 +182,22 @@ export function ready({ question, options }: Asking): boolean {
     )
   )
 }
+
+/** As it is sent: without the spaces that were left around the words. */
+export const tidy = (asking: Asking): Asking => ({
+  ...asking,
+  question: asking.question.trim(),
+  options: asking.options.map((option) => option.trim()),
+})
+
+/** The question of a message that comes back to the field. */
+export const askingOf = ({ ask }: { ask: Question | null }): Asking | null =>
+  ask && {
+    question: ask.question,
+    options: ask.options.map((option) => option.text),
+    several: ask.several,
+    count: ask.count,
+  }
 
 /** What "Say what to change" does: "add Tuesday", "without Friday", "how many", "several"; a longer one is the question. */
 export function changed(asking: Asking, words: string): Asking {

@@ -36,6 +36,7 @@ import {
   useState,
 } from 'react'
 import type { Conversation as ConversationInfo, Message, PersonRef } from './api'
+import { askingOf } from './ask'
 import { canWriteIn } from './away'
 import { ActButton, Avatar, namesOf, Tile, useGoes } from './bits'
 import { BookmarksBar, BookmarksRefused } from './bookmarks'
@@ -43,7 +44,7 @@ import { Composer, type ComposerHandle, editMessage } from './composer'
 import { ConversationMenu, useConversationMenu } from './conversation-menu'
 import { Glyph } from './custom'
 import { DayLine } from './days'
-import { setDraft, useDraft } from './drafts'
+import { MOST_THINGS, setDraft, useDraft } from './drafts'
 import { leftOf, NEAR_END, type Stands, standsAt, unfolds } from './end'
 import { ForwardDialog, WentTo } from './forward'
 import { Head, HeadButton } from './head'
@@ -72,12 +73,17 @@ export function useActions(thread: string | null, focus: () => void, onUnread?: 
     const both: MessageActions = {
       react: (m, emoji, on) => void act(() => model.call('message::react', { message: m.id, emoji, on })),
       // Of what was passed on only the note is one's own.
-      edit: (m) => editMessage(thread ?? m.conversation, m.forward ? { ...m, text: m.forward.note } : m),
+      edit: (m) => editMessage(thread ?? m.conversation, m.forward ? { ...m, said: m.forward.note } : m),
       takeBack: async (m, again) => {
         const taken = await act(() => model.discard(m))
         if (!taken || !again) return
-        // Before what was begun since.
-        setDraft(thread ?? m.conversation, (d) => ({ ...d, text: d.text ? `${m.text}\n\n${d.text}` : m.text }))
+        // Before what was begun since, which goes without a question when it has one of its own.
+        setDraft(thread ?? m.conversation, (d) => ({
+          ...d,
+          text: [m.said, d.text].filter(Boolean).join('\n\n'),
+          ask: d.ask ?? askingOf(m),
+          things: [...m.things, ...d.things].slice(0, MOST_THINGS),
+        }))
         focus()
       },
       remove: async (m) => {
@@ -389,6 +395,11 @@ export function Conversation({
     const [outer, content] = [list.current, inner.current]
     if (!outer || !content) return
     const watch = new ResizeObserver(() => {
+      // All of it is on screen: that is its end, too, though nobody scrolled there.
+      if (outer.scrollHeight <= outer.clientHeight && !view.current.more) {
+        view.current.stick = true
+        setAtEnd(true)
+      }
       if (view.current.stick) outer.scrollTop = outer.scrollHeight
       else if (leftOf(outer) >= NEAR_END) setAtEnd(false)
       view.current.height = outer.scrollHeight
