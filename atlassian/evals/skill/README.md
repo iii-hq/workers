@@ -35,14 +35,15 @@ allows those without asking isn't used.
 |---|---|
 | `--worker` | the built `atlassian` program; needed for a run |
 | `-n`, `--url` | `default`, and `III_URL` or else the local engine |
-| `--model`, `--provider` | `codex/gpt-6.2-sol`, `openai-codex`. Name them with a result |
+| `--model`, `--provider` | `claude-haiku-5-5`, `anthropic`: the pinned model. Name another one with its result |
 | `--runs`, `--rate` | 5 sessions a case, of which 0.8 must pass |
 | `--only` | every case; else ids with commas between them |
 | `--timeout` | 600 seconds a session |
 | `--out` | `./atlassian-skill-eval`, a transcript a session. Take a new folder for each run, and don't commit it |
 | `--grade DIR` | grades the transcripts of an earlier run again, without an engine |
 
-It exits 1 when a case fails. Ctrl-C ends and deletes the running session, and keeps the transcripts so far.
+A session that broke off, at a limit or when its time was over, is shown apart. It counts as failed and says nothing
+about the model. The exit code is 1 when a case fails. Ctrl-C ends and deletes the running session, and keeps the transcripts so far.
 
 ## What passes
 

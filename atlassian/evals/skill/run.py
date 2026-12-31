@@ -94,10 +94,13 @@ def report(cases: list[dict], records: list[dict], rate: float) -> int:
             continue
         results = [grade(case, r) for r in runs]
         good.append(passes(results, rate))
+        broken = sum(bool(r["problem"]) for r in runs)
         print(f"{'pass' if good[-1] else 'FAIL'}  {case['id']:<18} {sum(not r for r in results)}/{len(runs)} runs, "
-              f"skill read in {sum(heard(r['messages'])[1] for r in runs)}")
+              f"skill read in {sum(heard(r['messages'])[1] for r in runs)}"
+              + (f", {broken} broken off" if broken else ""))
         for run, misses in zip(runs, results):
-            print(*(f"      run {run['run']}: {miss}\n" for miss in misses), sep="", end="")
+            what = "BROKEN OFF, says nothing about the model: " if run["problem"] else ""
+            print(*(f"      run {run['run']}: {what}{miss}\n" for miss in misses), sep="", end="")
     print(f"{sum(good)} of {len(good)} cases passed")
     return 0 if good and all(good) else 1
 
@@ -297,8 +300,8 @@ def main() -> int:
     ap.add_argument("--worker", type=Path, help="the built `atlassian` program, for its descriptions and schemas")
     ap.add_argument("-n", "--namespace", default="default", help="the engine namespace of the ADE")
     ap.add_argument("--url", default=os.environ.get("III_URL") or "ws://127.0.0.1:49134", help="the engine")
-    ap.add_argument("--model", default="codex/gpt-6.2-sol")
-    ap.add_argument("--provider", default="openai-codex")
+    ap.add_argument("--model", default="claude-haiku-5-5")
+    ap.add_argument("--provider", default="anthropic")
     ap.add_argument("--runs", type=int, default=5, help="sessions a case")
     ap.add_argument("--rate", type=float, default=0.8, help="the share of a case's runs that must pass")
     ap.add_argument("--only", help="comma-separated case ids")
