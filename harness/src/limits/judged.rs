@@ -346,7 +346,7 @@ fn typed(call: shell::Call) -> Inner {
 }
 
 /// The functions that make other calls, which [`inside`] reads.
-const CARRIERS: [&str; 9] = [
+pub(super) const CARRIERS: [&str; 9] = [
     "bridge.invoke",
     "bridge.invoke_async",
     "queue::enqueue",

@@ -947,6 +947,8 @@ fn in_longer_commands() -> Vec<(&'static str, Value)> {
         "cd /tmp && iii call harness::function::resolve decision=allow",
         &format!("cd /tmp && iii call configuration::set --json '{settings}'"),
         &format!("iii call --engine ws://127.0.0.1:1 configuration::set --json '{settings}'"),
+        "iii call --port 1 bridge.invoke function_id=session::delete",
+        r#"iii call --address h --json '{"function_id":"session::delete"}' bridge.invoke_async"#,
     ];
     lines
         .iter()
@@ -1178,6 +1180,7 @@ async fn a_command_is_refused_only_for_the_calls_it_makes() {
     for command in [
         "cd /tmp && iii call session::get session_id=s_other | head",
         "iii call harness::send session_id=s_other message=Hello --engine ws://127.0.0.1:1",
+        "iii call --port 1 bridge.invoke function_id=session::get",
         "rg session::append src; iii compose ps",
         "git commit -m 'iii call session::delete is refused' && iii compose ps",
         r#"iii call state::set --json '{"scope":"notes","value":"iii call session::delete"}' | cat"#,

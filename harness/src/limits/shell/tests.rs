@@ -551,6 +551,10 @@ fn the_calls_of_a_line_are_read_wherever_they_stand() {
         two.iter().map(|call| call.0.as_str()).collect::<Vec<_>>(),
         ["a::b", "c::d"]
     );
+    // A function that calls another may have a name with no `::`.
+    let bridged = made("iii call --port 1 bridge.invoke function_id=a::b");
+    let given = json!({ "function_id": "a::b" });
+    assert_eq!(bridged, [("bridge.invoke".to_string(), given)]);
     // `::1` is an address, and any of its forms may stand before the function.
     assert!(
         made("iii call --address 0::1 a::b")

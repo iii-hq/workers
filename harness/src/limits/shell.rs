@@ -11,6 +11,8 @@
 
 use serde_json::{Map, Value};
 
+use super::judged::CARRIERS;
+
 mod does;
 mod line;
 mod opened;
@@ -153,7 +155,9 @@ fn loosely(args: &[&str]) -> Vec<Call> {
         });
     let pair = |arg: &&&str| !arg.starts_with('-') && arg.contains('=') && Some(**arg) != json;
     let pairs: Vec<String> = args.iter().filter(pair).map(ToString::to_string).collect();
-    let ids = args.iter().filter(|arg| plain(arg) && arg.contains("::"));
+    // The bridge's own functions have no `::`.
+    let id = |arg: &&&str| plain(arg) && (arg.contains("::") || CARRIERS.contains(*arg));
+    let ids = args.iter().filter(id);
     ids.map(|id| Call {
         function_id: id.to_string(),
         namespace: None,
