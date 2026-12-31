@@ -375,6 +375,9 @@ describe('withoutSecrets', () => {
   it.each([
     ["API_KEY='hunt er2…", 'API_KEY=•••'],
     ["curl -u 'me:hunter2…", "curl -u 'me:•••"],
+    // … where the key may be the name
+    ['curl -u hunter2hunter2hunt…', 'curl -u •••'],
+    ['curl -u hunter2hunter2:x-oaut…', 'curl -u •••:x-oaut…'],
     [
       'curl -H "Authorization: Bearer hunter2…',
       'curl -H "Authorization: Bearer •••',

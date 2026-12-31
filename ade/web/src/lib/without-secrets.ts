@@ -206,15 +206,25 @@ export function withoutSecrets(text: string, name = ''): string {
     if (!/\bcurl\b/.test(before(match.index))) continue
     const [start, end] = valueAfter(match)
     const colon = line.indexOf(':', start)
-    if (colon < 0 || colon >= end) continue
+    const cut = line.slice(start, end).endsWith('…')
+    if (colon < 0 || colon >= end) {
+      // Cut off before its colon: the name may be the key.
+      if (cut) hide(start, end)
+      continue
+    }
     const { quote, from } = levelAt(colon)
     const quoted = levelsAt(colon).length > levelsAt(start).length
     const to =
       quoted && line.slice(colon, end).endsWith(quote)
         ? end - quote.length
         : end
-    // `-u KEY:` signs in with the key as the name.
-    if (new RegExp(`^${NO_PASSWORD}$`).test(line.slice(colon + 1, to)))
+    // `-u KEY:` signs in with the key as the name, also when the word that
+    // says so was cut off.
+    const password = line.slice(colon + 1, to)
+    if (
+      new RegExp(`^${NO_PASSWORD}$`).test(password) ||
+      (cut && 'x-oauth-basic'.startsWith(password.slice(0, -1)))
+    )
       hide(quoted ? from : start, colon)
     else hide(colon + 1, to)
   }
