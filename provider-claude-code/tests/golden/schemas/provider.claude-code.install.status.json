@@ -1,0 +1,99 @@
+{
+  "description": "Where provider::claude-code::install is: idle (nothing ran since the worker started), running with when it began, succeeded with the path and version, or failed with one sentence and the installer's last lines. For one read: to follow an install, observe provider::claude-code::install::on-changed.",
+  "function_id": "provider::claude-code::install::status",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "InstallRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "InstallState": {
+        "oneOf": [
+          {
+            "description": "No install ran since the worker started.",
+            "enum": [
+              "idle"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An install is going on.",
+            "enum": [
+              "running"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Claude Code is on this computer.",
+            "enum": [
+              "succeeded"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It could not be installed.",
+            "enum": [
+              "failed"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "Where an install is. `provider::claude-code::install` and its `::status` answer this, and its `::on-changed` is called with it.",
+    "properties": {
+      "error": {
+        "description": "Why it failed, one sentence for people.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "log": {
+        "description": "Empty unless the state is `failed`: the last lines the installer printed.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "path": {
+        "description": "Where `claude` is, once the state is `succeeded`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "started_at_ms": {
+        "description": "When the running install began, in epoch milliseconds. Null unless the state is `running`.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "state": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/InstallState"
+          }
+        ],
+        "description": "`idle` also answers a worker that restarted mid-install."
+      },
+      "version": {
+        "description": "The first line of `claude --version`, once the state is `succeeded`. Null when it could not be read.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "log",
+      "state"
+    ],
+    "title": "InstallStatus",
+    "type": "object"
+  }
+}

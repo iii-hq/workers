@@ -1,10 +1,54 @@
 /** The open tab (design §8.2-§8.4): the live view's props, the address bar, loading, history, menus, handoff. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
-import { describe, expect, it } from 'vitest'
-import { callsOf, exists, FakeBrowser, shown, start, subsOf, TABS, tabObserver } from './fake'
+import { expect, it } from 'vitest'
+import {
+  always,
+  callsOf,
+  choose,
+  crossTab,
+  eachApp,
+  exists,
+  FakeBrowser,
+  type FakeTab,
+  ids,
+  menu,
+  openTab,
+  shown,
+  start,
+  subsOf,
+  TABS,
+  tabObserver,
+} from './fake'
 
-/** The RemoteScreen wire of the browser, as design §6.7 writes it. */
+const props = (host: TestHost, tag: string) => host.find(tag).props ?? {}
+
+/** The RemoteScreen wire of the browser, as design §6.7 and the live view's contract write it. */
 const WIRE = {
+  stream: {
+    start: {
+      fn: 'browser::stream::start',
+      args: {
+        session_id: '$session',
+        viewer_id: '$viewer',
+        scale: '$scale',
+        lease_ms: 20000,
+        screen_width: '$sw',
+        screen_height: '$sh',
+      },
+      renewMs: 6000,
+    },
+    answer: { fn: 'browser::stream::answer', args: { session_id: '$session', viewer_id: '$viewer', sdp: '$sdp' } },
+    renew: {
+      fn: 'browser::stream::renew',
+      args: { session_id: '$session', viewer_id: '$viewer', scale: '$scale', lease_ms: 20000 },
+    },
+    stop: { fn: 'browser::stream::stop', args: { session_id: '$session', viewer_id: '$viewer' } },
+  },
+  pull: {
+    fn: 'browser::frame',
+    args: { session_id: '$session', viewer_id: '$viewer', since_frame: '$seq', wait_ms: 10000 },
+    window: 2,
+  },
   frames: { fn: 'browser::on-frame-event', args: { session_id: '$session' } },
   seed: { fn: 'browser::frame', args: { session_id: '$session', since_frame: '$seq' } },
   start: {
@@ -16,6 +60,7 @@ const WIRE = {
   resize: {
     fn: 'browser::resize',
     args: {
+      by: 'person',
       session_id: '$session',
       width: '$w',
       height: '$h',
@@ -26,9 +71,34 @@ const WIRE = {
     debounceMs: 180,
     minChangeDp: 4,
   },
+  field: {
+    events: { fn: 'browser::on-field-event', args: { session_id: '$session' } },
+    read: { fn: 'browser::field::get', args: { session_id: '$session', viewer_id: '$viewer' } },
+    edit: {
+      fn: 'browser::field::edit',
+      args: { by: 'person', session_id: '$session', viewer_id: '$viewer', field: '$field', secret_edits: '$edits' },
+    },
+    step: {
+      fn: 'browser::field::step',
+      args: { by: 'person', session_id: '$session', viewer_id: '$viewer', field: '$field', step: '$step' },
+    },
+  },
+  ask: {
+    events: { fn: 'browser::on-ask-event', args: { session_id: '$session' } },
+    read: { fn: 'browser::ask::get', args: { by: 'person', session_id: '$session' } },
+    answer: {
+      fn: 'browser::ask::answer',
+      args: { by: 'person', session_id: '$session', ask_id: '$ask', secret_answer: '$answer' },
+    },
+    file: {
+      fn: 'browser::ask::file',
+      args: { by: 'person', session_id: '$session', ask_id: '$ask', secret_file: '$file' },
+    },
+  },
   input: {
     fn: 'browser::act',
     tap: {
+      by: 'person',
       session_id: '$session',
       action: 'click',
       x: '$x',
@@ -38,6 +108,7 @@ const WIRE = {
       ghost_cursor: false,
     },
     scroll: {
+      by: 'person',
       session_id: '$session',
       action: 'scroll',
       x: '$x',
@@ -46,40 +117,49 @@ const WIRE = {
       delta_y: '$dy',
       ghost_cursor: false,
     },
-    type: { session_id: '$session', action: 'type', text: '$text' },
-    key: { session_id: '$session', action: 'press', key: '$key' },
+    type: { by: 'person', session_id: '$session', action: 'type', text: '$text', ghost_cursor: false },
+    key: { by: 'person', session_id: '$session', action: 'press', key: '$key', ghost_cursor: false },
   },
-}
-
-/** Answers the action menus in order. */
-function answers(...list: number[]) {
-  return { actionMenu: () => list.shift() ?? -1 }
 }
 
 async function opened(id = 't1', options: Parameters<typeof start>[0] = {}) {
   const started = await start({ tabs: TABS, ...options })
-  await started.host.itemPress('tabs', id)
+  await openTab(started.host, id)
   return started
 }
 
 const loading = (host: TestHost) => host.find('loading').props?.visible !== false
 
-describe('the live view', () => {
+/** What the line under the page says, and what of its kind it is. */
+function line(host: TestHost, tag: string) {
+  expect(exists(host, tag)).toBe(true)
+  return { title: host.find('line-title').props?.text, sub: host.findAll('line-sub')[0]?.props?.text }
+}
+
+/** An address as the bar shows it: the Dock has room for its site alone. */
+const pill = (grid: boolean, address: string) => (grid ? address.split('/')[0] : address)
+
+eachApp('the live view', ({ grid }) => {
   it('opens the tab in a RemoteScreen with the browser wire, as a phone', async () => {
     const { host } = await opened('t1')
     const screen = host.find('screen').props ?? {}
-    expect(screen).toMatchObject({ session: 't1', placeholder: 'Loading…', weight: 1 })
+    expect(screen).toMatchObject({ session: 't1', placeholder: 'Loading…' })
+    // The Dock's foot is not the page's.
+    expect(screen.foot).toBe(grid ? 64 : undefined)
     expect(screen.wire).toEqual(WIRE)
     expect(screen.mobile ?? true).toBe(true)
     expect(screen.mode ?? 'interact').toBe('interact')
     expect(screen.enabled ?? true).toBe(true)
     expect(screen.keyboard ?? false).toBe(false)
-    expect(screen.events).toEqual(['longPress', 'frame', 'error', 'keyboard', 'ready'])
-    expect(host.find('tab').props).toMatchObject({
-      title: 'Example Domain',
-      subtitle: 'example.com',
-      subtitleMono: true,
-    })
+    expect(screen.events).toEqual(['longPress', 'frame', 'error', 'keyboard', 'ready', ...(grid ? ['drag'] : [])])
+    if (grid) expect(host.find('address').props?.text).toBe('example.com')
+    else {
+      expect(host.find('tab').props).toMatchObject({
+        title: 'Example Domain',
+        subtitle: 'example.com',
+        subtitleMono: true,
+      })
+    }
     // The page's zoom is read when the tab is awake.
     expect(callsOf(host, 'browser::zoom')).toEqual([{ session_id: 't1', action: 'read' }])
   })
@@ -87,21 +167,25 @@ describe('the live view', () => {
   it('a sleeping tab says it is waking; a read-only one is only watched', async () => {
     const { host } = await start({
       tabs: [...TABS, { session_id: 'ro', url: 'https://docs.example/', title: 'Docs', read_only: true }],
+      ui: choose(null),
     })
-    await host.itemPress('tabs', 't2')
+    await openTab(host, 't2')
     expect(host.find('screen').props).toMatchObject({ session: 't2', placeholder: 'Waking the tab…' })
     expect(callsOf(host, 'browser::zoom')).toEqual([])
-    await host.itemPress('tabs', 'ro')
+    await openTab(host, 'ro')
     expect(host.find('screen').props).toMatchObject({ session: 'ro', mode: 'view' })
-    expect(host.find('keyboard').props?.visible).toBe(false)
+    if (!grid) return expect(host.find('keyboard').props?.visible).toBe(false)
+    await host.press('tab-menu')
+    expect(exists(host, 'more-zoom')).toBe(true)
+    for (const tag of ['more-type', 'more-phone']) expect(exists(host, tag)).toBe(false)
   })
 
   it('a stopped live view says why, and Retry turns it off and on', async () => {
     const { host } = await opened('t1')
     await host.emit('screen', 'error', ['the screencast could not start'])
-    expect(host.find('view-error').props).toMatchObject({
-      headline: 'The live view stopped',
-      detail: 'the screencast could not start',
+    expect(line(host, 'view-error')).toEqual({
+      title: 'The live view stopped',
+      sub: 'the screencast could not start',
     })
     await host.press('view-retry')
     expect(host.find('screen').props?.enabled).toBe(false)
@@ -110,21 +194,23 @@ describe('the live view', () => {
     expect(exists(host, 'view-error')).toBe(false)
   })
 
-  it('the page keyboard: the bar button, the view closing it, the bar hidden meanwhile on compact', async () => {
-    const { host } = await opened('t1')
-    await host.press('keyboard')
+  it('the page keyboard: its button, the view closing it, the bar out of its way under a page', async () => {
+    const { host } = await opened('t1', { ui: choose('Type into the page') })
+    if (grid) await menu(host, 'Type into the page')
+    else await host.press('keyboard')
     expect(host.find('screen').props?.keyboard).toBe(true)
-    expect(host.find('bars').props?.visible).toBe(false)
+    // Over the page, the bar is behind the keyboard, as the page's foot is.
+    expect(host.find('bars').props?.visible ?? true).toBe(grid)
     await host.emit('screen', 'keyboard', [false])
     expect(host.find('screen').props?.keyboard).toBe(false)
     expect(host.find('bars').props?.visible ?? true).toBe(true)
   })
 
   it('a long press on the page: right-click, type here, copy the URL', async () => {
-    const { host } = await opened('t1', { ui: answers(0, 1, 2) })
+    const { host } = await opened('t1', { ui: choose('Right-click here', 'Type here', 'Copy the address') })
     await host.emit('screen', 'longPress', [120, 340])
     expect(host.menus.at(-1)).toMatchObject({
-      actions: [{ label: 'Right-click here' }, { label: 'Type here' }, { label: 'Copy page URL' }],
+      actions: [{ label: 'Right-click here' }, { label: 'Type here' }, { label: 'Copy the address' }],
     })
     expect(callsOf(host, 'browser::act')).toEqual([
       { session_id: 't1', action: 'click', x: 120, y: 340, button: 'right' },
@@ -143,10 +229,10 @@ describe('the live view', () => {
   })
 })
 
-describe('the address bar', () => {
+eachApp('the address bar', ({ grid }) => {
   it('shows the address without its scheme, with the lock on https', async () => {
     const { host } = await opened('t1')
-    expect(host.find('address').props).toMatchObject({ text: 'example.com/', icon: 'lock' })
+    expect(host.find('address').props).toMatchObject({ text: pill(grid, 'example.com/'), icon: 'lock' })
     expect(host.findAll('address-field')).toEqual([])
   })
 
@@ -161,20 +247,23 @@ describe('the address bar', () => {
     const call = host.requests.find((r) => r.args.fn === 'browser::navigate')
     expect(call?.args.timeoutMs).toBe(45_000)
     expect(loading(host)).toBe(true)
-    expect(host.find('address').props?.text).toBe('iii.dev/docs')
+    expect(host.find('address').props?.text).toBe(pill(grid, 'iii.dev/docs'))
     fake.release('browser::navigate')
     await host.settle()
     expect(loading(host)).toBe(false)
-    expect(host.find('tab').props).toMatchObject({ title: 'Loaded page', subtitle: 'iii.dev' })
+    if (!grid) expect(host.find('tab').props).toMatchObject({ title: 'Loaded page', subtitle: 'iii.dev' })
   })
 
-  it('takes URLs only, like the web bar: a local host gets http, the rest https', async () => {
+  it('reads an address as the web bar does (a local host gets http, the rest https), and words as a search', async () => {
     const { host } = await opened('t1')
     for (const [typed, url] of [
       ['localhost:3000/app', 'http://localhost:3000/app'],
       ['192.168.1.20', 'http://192.168.1.20'],
       ['HTTPS://Example.org/A', 'HTTPS://Example.org/A'],
       ['  example.org ', 'https://example.org'],
+      ['shop.acme.example:8080', 'https://shop.acme.example:8080'],
+      ['desk lamp & shade', 'https://duckduckgo.com/?q=desk%20lamp%20%26%20shade'],
+      ['lamp', 'https://duckduckgo.com/?q=lamp'],
     ]) {
       await host.press('address')
       await host.type('address-field', typed)
@@ -193,7 +282,17 @@ describe('the address bar', () => {
       expect(exists(host, 'address')).toBe(true)
     }
     expect(callsOf(host, 'browser::navigate')).toEqual([])
-    expect(host.find('address').props?.text).toBe('example.com/')
+    expect(host.find('address').props?.text).toBe(pill(grid, 'example.com/'))
+  })
+
+  it('sends nothing of what is typed before the person goes', async () => {
+    const { host } = await opened('t1')
+    await host.press('address')
+    const before = host.requests.length
+    await host.type('address-field', 'desk')
+    await host.type('address-field', 'desk lamp')
+    await host.tick(5000)
+    expect(host.requests.length).toBe(before)
   })
 
   it('Cancel, or the field losing focus, goes back to the pill without navigating', async () => {
@@ -221,10 +320,9 @@ describe('the address bar', () => {
     await host.press('address')
     await host.type('address-field', 'nope.invalid')
     await host.submit('address-field')
-    expect(host.find('load-error').props).toMatchObject({
-      variant: 'alert',
-      headline: "Couldn't load nope.invalid",
-      detail: 'net::ERR_NAME_NOT_RESOLVED',
+    expect(line(host, 'load-error')).toEqual({
+      title: "Couldn't load nope.invalid",
+      sub: 'net::ERR_NAME_NOT_RESOLVED',
     })
     expect(host.find('address').props?.text).toBe('nope.invalid')
     fail = false
@@ -234,7 +332,18 @@ describe('the address bar', () => {
       'https://nope.invalid',
     ])
     expect(exists(host, 'load-error')).toBe(false)
-    expect(host.find('tab').props?.title).toBe('Back up')
+    if (!grid) expect(host.find('tab').props?.title).toBe('Back up')
+  })
+
+  it('a page that did not load can be put aside', async () => {
+    const fake = new FakeBrowser(TABS)
+    fake.overrides['browser::navigate'] = (p) => ({ ok: false, url: p.url, error: 'net::ERR_ABORTED' })
+    const { host } = await opened('t1', { fake })
+    await host.press('address')
+    await host.type('address-field', 'nope.invalid')
+    await host.submit('address-field')
+    await host.press('load-dismiss')
+    expect(exists(host, 'load-error')).toBe(false)
   })
 
   it('an address the worker refuses (origin policy) is a toast in words', async () => {
@@ -252,29 +361,30 @@ describe('the address bar', () => {
       text: "origin 'https://blocked.example' is denied by origin_policies",
       kind: 'error',
     })
-    expect(host.find('address').props?.text).toBe('example.com/')
+    expect(host.find('address').props?.text).toBe(pill(grid, 'example.com/'))
     expect(loading(host)).toBe(false)
   })
 
   it('back and forward wait as a spinner; nothing to move to says so', async () => {
     const fake = new FakeBrowser(TABS)
-    const { host } = await opened('t1', { fake })
+    const { host } = await opened('t1', { fake, ui: always('Forward') })
+    const forward = () => (grid ? menu(host, 'Forward') : host.press('forward'))
     fake.hold('browser::history')
     await host.press('back')
     expect(exists(host, 'back')).toBe(false)
     expect(exists(host, 'back-busy')).toBe(true)
-    expect(host.find('forward').props?.enabled).toBe(false)
+    if (!grid) expect(host.find('forward').props?.enabled).toBe(false)
     fake.release('browser::history', { ok: true, url: 'https://example.com/', moved: false })
     await host.settle()
     expect(exists(host, 'back')).toBe(true)
     expect(host.toasts.at(-1)).toEqual({ text: 'No earlier page', kind: 'info' })
     fake.overrides['browser::history'] = () => ({ ok: true, url: 'https://example.com/', moved: false })
-    await host.press('forward')
+    await forward()
     expect(host.toasts.at(-1)).toEqual({ text: 'No later page', kind: 'info' })
     fake.overrides['browser::history'] = () => ({ ok: true, url: 'https://example.com/next', moved: true })
-    await host.press('forward')
+    await forward()
     expect(host.toasts).toHaveLength(2)
-    expect(host.find('address').props?.text).toBe('example.com/next')
+    expect(host.find('address').props?.text).toBe(pill(grid, 'example.com/next'))
     expect(callsOf(host, 'browser::history').map((p) => p.action)).toEqual(['back', 'forward', 'forward'])
   })
 
@@ -285,7 +395,7 @@ describe('the address bar', () => {
     expect(exists(host, 'back-busy')).toBe(true)
     await host.tick(45_000)
     expect(exists(host, 'back')).toBe(true)
-    expect(host.find('forward').props?.enabled ?? true).toBe(true)
+    expect(host.find('back').props?.enabled ?? true).toBe(true)
     expect(host.toasts.at(-1)).toEqual({ text: "The engine didn't answer in time", kind: 'error' })
 
     fake.hold('browser::navigate')
@@ -305,28 +415,27 @@ describe('the address bar', () => {
     expect(timeouts.every((t) => typeof t === 'number')).toBe(true)
   })
 
-  it('moves between the bottom (compact) and the top (wide) as one node, keeping a half-typed address', async () => {
+  it('goes with the page as the window is folded and unfolded, keeping a half-typed address', async () => {
     const { host } = await opened('t1')
-    const bottom = () => host.find('tab').slots?.bottom ?? []
-    const top = () => host.find('bars-top').slots?.children ?? []
-    expect(bottom().map((n) => n.props?.testTag)).toEqual(['bars'])
-    expect(top()).toEqual([])
     await host.press('address')
     await host.type('address-field', 'half typed')
     const field = host.find('address-field').id
-    const from = host.ops.length
-    await host.env({ windowClass: 'wide' })
-    expect(bottom()).toEqual([])
-    expect(top().map((n) => n.props?.testTag)).toEqual(['bars'])
-    expect(host.find('address-field')).toMatchObject({ id: field, props: { value: 'half typed' } })
-    expect(host.ops.slice(from).some((e) => e[0] === 6)).toBe(false)
-    await host.env({ windowClass: 'compact' })
-    expect(bottom().map((n) => n.props?.testTag)).toEqual(['bars'])
-    expect(host.find('address-field')).toMatchObject({ id: field, props: { value: 'half typed' } })
+    const screen = host.find('screen').id
+    for (const windowClass of ['wide', 'compact', 'wide'] as const) {
+      const from = host.ops.length
+      await host.env({ windowClass })
+      expect(host.findAll('address-field')).toHaveLength(1)
+      expect(host.find('address-field')).toMatchObject({ id: field, props: { value: 'half typed' } })
+      // The page is the same one: its picture doesn't begin again.
+      expect(host.find('screen').id).toBe(screen)
+      const destroyed = host.ops.slice(from).filter((e) => e[0] === 6)
+      expect(destroyed.flat()).not.toContain(field)
+      if (!grid) expect((host.find('bars-top').slots?.children ?? []).length).toBe(windowClass === 'wide' ? 1 : 0)
+    }
   })
 })
 
-describe('loading without a loading event', () => {
+eachApp('loading without a loading event', ({ grid }) => {
   it('a navigation the page made shows the bar until the next title, or 3 s', async () => {
     const { host } = await opened('t1')
     expect(loading(host)).toBe(false)
@@ -336,7 +445,7 @@ describe('loading without a loading event', () => {
       timestamp: 1,
     })
     expect(loading(host)).toBe(true)
-    expect(host.find('address').props?.text).toBe('example.com/clicked')
+    expect(host.find('address').props?.text).toBe(pill(grid, 'example.com/clicked'))
     await host.emitObserved('browser::on-session-updated', {
       session_id: 't1',
       active: true,
@@ -345,7 +454,7 @@ describe('loading without a loading event', () => {
       timestamp: 2,
     })
     expect(loading(host)).toBe(false)
-    expect(host.find('tab').props?.title).toBe('Clicked')
+    if (!grid) expect(host.find('tab').props?.title).toBe('Clicked')
 
     await host.emitObserved('browser::on-navigated', {
       session_id: 't1',
@@ -366,7 +475,7 @@ describe('loading without a loading event', () => {
   })
 })
 
-describe('the mobile user agent (design §9.3)', () => {
+eachApp('the mobile user agent (design §9.3)', () => {
   it('reloads once when the host says the resize changed the mode', async () => {
     const { host } = await opened('t1')
     await host.emit('screen', 'frame', [412, 780, true])
@@ -385,18 +494,122 @@ describe('the mobile user agent (design §9.3)', () => {
     expect(callsOf(host, 'browser::history')).toHaveLength(1)
   })
 
-  it('never reloads a blank new tab, nor one already the size of the view', async () => {
+  it('never reloads the page of an agent for being looked at: what it wrote there would go', async () => {
+    const conversation = { id: 'c1', name: 'Checkout redesign' }
+    const tabs: FakeTab[] = [
+      ...TABS,
+      { session_id: 'has', url: 'https://shop.acme.example/checkout', holder: { kind: 'agent', conversation } },
+      { session_id: 'asks', url: 'https://admin.acme.example/', holder: { kind: 'asked', conversation } },
+      { session_id: 'did', url: 'https://shop.acme.example/pay', conversation, holder: null },
+      { session_id: 'slept', url: 'https://shop.acme.example/lamp', conversation, active: false },
+      { session_id: 'came', url: 'https://shop.acme.example/desk', conversation, active: false },
+      {
+        session_id: 'dozed',
+        url: 'https://shop.acme.example/size',
+        conversation,
+        active: false,
+        holder: { kind: 'agent', conversation },
+      },
+    ]
+    const { host } = await start({ tabs })
+    for (const id of ['has', 'asks', 'did']) {
+      await openTab(host, id)
+      await host.emit('screen', 'frame', [412, 780, true])
+      expect(callsOf(host, 'browser::history')).toEqual([])
+    }
+    // Nor one that slept while an agent had it: it may have gone on there by now.
+    await openTab(host, 'dozed')
+    await host.emit('screen', 'frame', [412, 780, true])
+    expect(callsOf(host, 'browser::history')).toEqual([])
+    // And once that agent is gone, what it did there is still not loaded away.
+    await host.emitObserved('browser::on-session-updated', {
+      session_id: 'dozed',
+      active: true,
+      holder: null,
+      timestamp: 1,
+    })
+    await host.emit('screen', 'frame', [780, 412, true])
+    expect(callsOf(host, 'browser::history')).toEqual([])
+    // Nor one that an agent came to and left while its first picture was on the way.
+    await openTab(host, 'came')
+    for (const holder of [{ kind: 'agent', conversation, since: 1 }, null])
+      await host.emitObserved('browser::on-session-updated', { session_id: 'came', active: true, holder, timestamp: 1 })
+    await host.emit('screen', 'frame', [412, 780, true])
+    expect(callsOf(host, 'browser::history')).toEqual([])
+    // One that slept loads its page anew: nothing is there to lose.
+    await openTab(host, 'slept')
+    await host.emit('screen', 'frame', [412, 780, true])
+    expect(callsOf(host, 'browser::history')).toEqual([{ session_id: 'slept', action: 'reload' }])
+    // Once it has its size, what an agent does there counts again.
+    await host.emit('screen', 'frame', [412, 780, true])
+    expect(callsOf(host, 'browser::history')).toHaveLength(1)
+  })
+
+  it('a new tab goes to its address once it has its size, so its page loads once', async () => {
     const { host } = await start({ tabs: TABS })
     await host.press('new-tab')
+    await host.type('new-tab-field', 'shop.acme.example')
+    await host.submit('new-tab-field')
+    expect(callsOf(host, 'browser::navigate')).toEqual([])
+    expect(loading(host)).toBe(true)
+    await host.emit('screen', 'frame', [412, 780, true])
+    expect(callsOf(host, 'browser::navigate')).toEqual([{ session_id: 'n1', url: 'https://shop.acme.example' }])
+    expect(callsOf(host, 'browser::history')).toEqual([])
+    // Where the iii app doesn't say it, it goes all the same.
+    await host.press('new-tab')
+    await host.type('new-tab-field', 'admin.acme.example')
+    await host.submit('new-tab-field')
+    await host.tick(1500)
+    expect(callsOf(host, 'browser::navigate')).toHaveLength(2)
+  })
+
+  it('nor one that an agent had as it slept, and left before the first picture', async () => {
+    const conversation = { id: 'c1', name: 'Checkout redesign' }
+    const holder = { kind: 'agent', conversation, since: 1 }
+    const TAB: FakeTab = { session_id: 's1', url: 'https://shop.acme.example/checkout', conversation }
+    const ways: [string, FakeTab, (host: TestHost, fake: FakeBrowser) => Promise<unknown>][] = [
+      ['as it is opened', { ...TAB, active: false, holder }, async () => {}],
+      ['as it falls asleep', { ...TAB, holder }, (host) => tell(host, { active: false })],
+      [
+        'as a list says',
+        { ...TAB, active: false },
+        async (host, fake) => {
+          fake.tabs[0].holder = holder
+          await host.emitObserved('browser::on-session-stopped', { session_id: 's9', reason: 'closed', timestamp: 1 })
+          await host.tick(150)
+        },
+      ],
+      // A conversation alone has nothing there.
+      ['by nobody', { ...TAB, active: false }, async () => {}],
+    ]
+    const tell = (host: TestHost, now: object) =>
+      host.emitObserved('browser::on-session-updated', { session_id: 's1', timestamp: 1, ...now })
+    for (const [way, tab, sleeps] of ways) {
+      const fake = new FakeBrowser([tab])
+      const { host } = await start({ fake })
+      // What the app knew as it opened the tab: no list tells it of the agent again.
+      if (way !== 'as a list says') fake.hold('browser::sessions::list')
+      await openTab(host, 's1')
+      if (tab.active !== false) await host.emit('screen', 'frame', [412, 780, false])
+      await sleeps(host, fake)
+      await tell(host, { active: true, holder: null })
+      await host.emit('screen', 'frame', [412, 780, true])
+      expect([way, callsOf(host, 'browser::history').length]).toEqual([way, way === 'by nobody' ? 1 : 0])
+    }
+  })
+
+  it('never reloads a blank tab, nor one already the size of the view', async () => {
+    const { host } = await start({ tabs: [...TABS, { session_id: 'b', url: 'about:blank' }] })
+    await openTab(host, 'b')
     await host.emit('screen', 'frame', [1280, 800])
     await host.emit('screen', 'frame', [412, 780])
-    await host.itemPress('tabs', 't1')
+    await openTab(host, 't1')
     await host.emit('screen', 'frame', [412, 780])
     expect(callsOf(host, 'browser::history')).toEqual([])
   })
 })
 
-describe('a mode change during a navigation of the app', () => {
+eachApp('a mode change during a navigation of the app', () => {
   const reloads = (host: TestHost, id: string) =>
     callsOf(host, 'browser::history').filter((p) => p.session_id === id && p.action === 'reload')
 
@@ -449,7 +662,7 @@ describe('a mode change during a navigation of the app', () => {
   it('never reloads a blank page, even when its navigation was refused', async () => {
     const fake = new FakeBrowser([{ session_id: 'b', url: 'about:blank' }])
     const { host } = await start({ fake })
-    await host.itemPress('tabs', 'b')
+    await openTab(host, 'b')
     await host.emit('screen', 'frame', [412, 780, true])
     expect(reloads(host, 'b')).toEqual([])
 
@@ -461,14 +674,14 @@ describe('a mode change during a navigation of the app', () => {
     fake.waiting('browser::navigate')[0].reject(new Error("origin 'https://blocked.example' is denied"))
     await host.settle()
     expect(host.toasts.at(-1)).toEqual({ text: "origin 'https://blocked.example' is denied", kind: 'error' })
-    expect(host.find('address').props?.text).toBe('Type an address')
+    expect(host.find('address').props?.text).toBe('Search or type an address')
     expect(reloads(host, 'b')).toEqual([])
   })
 
   it('drops the reload when the tab closes before the navigation settles', async () => {
     const { host, fake } = await navigating('t1', 'iii.dev')
     await host.emit('screen', 'frame', [412, 780, true])
-    await host.itemPress('tabs', 't1', 'tab-close')
+    await crossTab(host, 't1')
     fake.release('browser::navigate')
     await host.settle()
     expect(reloads(host, 't1')).toEqual([])
@@ -484,45 +697,74 @@ describe('a mode change during a navigation of the app', () => {
   })
 })
 
-describe('the page menu', () => {
+eachApp('the page menu', ({ grid }) => {
   const MENU = [
     'Find in page',
     'Zoom in',
     'Zoom out',
     'Actual size',
-    'Screenshot',
+    'Picture',
+    'Record',
+    'Show the site as a computer',
+    'What went wrong',
     'Console',
     'Network',
-    'History',
-    'Copy URL',
-    'Share URL',
+    'Where this tab was',
+    'Copy the address',
+    'Share the address',
     'Open in browser',
-    'Clear site data…',
+    'Forget this site…',
     'Close tab',
   ]
 
   it('lists the v0 actions, the zoom level as a hint', async () => {
-    const { host } = await opened('t1', { ui: answers(-1) })
+    const { host } = await opened('t1', { ui: choose(null) })
     await host.press('tab-menu')
-    const menu = host.menus.at(-1) as {
+    if (grid) {
+      expect(host.menus).toEqual([])
+      expect(props(host, 'more').open).toBe(true)
+      expect(props(host, 'more-title').text).toBe('Example Domain')
+      expect(props(host, 'zoom-reset').text).toBe('100%')
+      const titles = host.findAll({ type: 'ListRow' }).map((n) => n.props?.title)
+      expect(titles).toEqual([
+        'What went wrong',
+        'Where this tab was',
+        'Forward',
+        'Show the site as',
+        'Zoom',
+        'Type into the page',
+        'Open in browser',
+        'Forget this site',
+        'Close tab',
+      ])
+      for (const tag of ['reload', 'find', 'picture', 'record', 'copy', 'share']) {
+        expect(exists(host, `more-${tag}`)).toBe(true)
+      }
+      return
+    }
+    const listed = host.menus.at(-1) as {
       title: string
       actions: { label: string; hint?: string; destructive?: boolean }[]
     }
-    expect(menu.title).toBe('Example Domain')
-    expect(menu.actions.map((a) => a.label)).toEqual(MENU)
-    expect(menu.actions[3].hint).toBe('100%')
-    expect(menu.actions[11].destructive).toBe(true)
+    expect(listed.title).toBe('Example Domain')
+    expect(listed.actions.map((a) => a.label)).toEqual(MENU)
+    expect(listed.actions.find((a) => a.label === 'Actual size')?.hint).toBe('100%')
+    expect(listed.actions.filter((a) => a.destructive).map((a) => a.label)).toEqual(['Forget this site…'])
   })
 
   it('zooms, and applies the zoom again after each navigation', async () => {
-    const { host } = await opened('t1', { ui: answers(1, 1, -1, 3) })
+    const { host } = await opened('t1', { ui: choose('Zoom in', 'Zoom in', null, 'Actual size') })
+    await menu(host, 'Zoom in')
+    await menu(host, 'Zoom in')
     await host.press('tab-menu')
-    await host.press('tab-menu')
-    await host.press('tab-menu')
-    expect((host.menus.at(-1) as { actions: { hint?: string }[] }).actions[3].hint).toBe('125%')
+    if (grid) expect(props(host, 'zoom-reset').text).toBe('125%')
+    else {
+      const { actions } = host.menus.at(-1) as { actions: { label: string; hint?: string }[] }
+      expect(actions.find((a) => a.label === 'Actual size')?.hint).toBe('125%')
+    }
     await host.emitObserved('browser::on-navigated', { session_id: 't1', url: 'https://example.com/b', timestamp: 1 })
     expect(callsOf(host, 'browser::zoom').at(-1)).toEqual({ session_id: 't1', action: 'set', level: 125 })
-    await host.press('tab-menu')
+    await menu(host, 'Actual size')
     expect(callsOf(host, 'browser::zoom').at(-1)).toEqual({ session_id: 't1', action: 'reset' })
     const before = callsOf(host, 'browser::zoom').length
     await host.emitObserved('browser::on-navigated', { session_id: 't1', url: 'https://example.com/c', timestamp: 2 })
@@ -530,8 +772,8 @@ describe('the page menu', () => {
   })
 
   it('find in page takes the bar: search after a pause, next, previous, close', async () => {
-    const { host } = await opened('t1', { ui: answers(0) })
-    await host.press('tab-menu')
+    const { host } = await opened('t1', { ui: choose('Find in page') })
+    await menu(host, 'Find in page')
     expect(exists(host, 'address-bar')).toBe(false)
     expect(host.find('find-field').props).toMatchObject({ autofocus: true, keyboard: 'search' })
     await host.type('find-field', 'domain')
@@ -549,84 +791,133 @@ describe('the page menu', () => {
   })
 
   it('a screenshot is shared or saved to Downloads', async () => {
-    const { host } = await opened('t1', { ui: answers(4, 0, 4, 1) })
-    await host.press('tab-menu')
+    const { host } = await opened('t1', { ui: choose('Picture', 'Share', 'Picture', 'Save to Downloads') })
+    await menu(host, 'Picture')
     expect(callsOf(host, 'browser::screenshot')).toEqual([{ session_id: 't1', format: 'png' }])
     expect(host.menus.at(-1)).toMatchObject({
-      title: 'Screenshot',
+      title: 'Picture',
       actions: [{ label: 'Share' }, { label: 'Save to Downloads' }],
     })
     expect(host.shared.at(-1)).toMatchObject({ data: 'iVBORw0KGgo=', mime: 'image/png' })
     expect(String((host.shared.at(-1) as { filename: string }).filename)).toMatch(
       /^screenshot-example\.com-\d{8}-\d{6}\.png$/,
     )
-    await host.press('tab-menu')
+    await menu(host, 'Picture')
     expect(host.saved).toHaveLength(1)
     expect(host.toasts.at(-1)?.text).toMatch(/^Saved to Downloads\/iii\/screenshot-example\.com-/)
   })
 
+  it.each([
+    ['cancelled', []],
+    ['failed', ['The disk is full']],
+  ])('a picture that the person gives up saving is nothing that happened, a failed one is told: %s', async (code, says) => {
+    const { host } = await opened('t1', { ui: choose('Picture', 'Save to Downloads') })
+    // The iii app asks where to; it answers with this in place of a path.
+    host.saved.push = () => {
+      void host.fail(host.requests.at(-1)?.reqId as number, code, 'The disk is full')
+      return 0
+    }
+    await menu(host, 'Picture')
+    expect(host.requests.some((r) => r.method === 'saveFile')).toBe(true)
+    expect(host.toasts.map((t) => t.text)).toEqual(says)
+  })
+
+  it('a picture that is there after the person went elsewhere opens nothing over that', async () => {
+    const { host, fake } = await opened('t1', { ui: choose('Picture', 'Console', 'Picture', 'Share') })
+    fake.hold('browser::screenshot')
+    await menu(host, 'Picture')
+    await menu(host, 'Console')
+    const menus = host.menus.length
+    await fake.release('browser::screenshot')
+    await host.settle()
+    expect(host.menus).toHaveLength(menus)
+    expect(host.toasts.at(-1)?.text).toBe('You left the page before its picture was there')
+    await host.back()
+    await menu(host, 'Picture')
+    expect(host.shared).toHaveLength(1)
+  })
+
+  it('no other site is forgotten than the one that was asked about', async () => {
+    let meanwhile: () => unknown = () => {}
+    const confirm = async () => {
+      await meanwhile()
+      return true
+    }
+    const { host } = await opened('t1', { ui: { ...always('Forget this site…'), confirm } })
+    const goes = (url: string) => () =>
+      host.emitObserved('browser::on-navigated', { session_id: 't1', url, timestamp: 1 })
+    meanwhile = goes('https://paylane.example/')
+    await menu(host, 'Forget this site…')
+    expect(callsOf(host, 'browser::clear-data')).toEqual([])
+    expect(host.toasts.at(-1)?.text).toBe('The page changed meanwhile')
+    // Another page of the same site is what was asked about.
+    meanwhile = goes('https://paylane.example/docs')
+    await menu(host, 'Forget this site…')
+    expect(callsOf(host, 'browser::clear-data')).toHaveLength(1)
+  })
+
   it('clearing site data asks first (destructive), then reloads', async () => {
     let ok = false
-    const { host } = await opened('t1', { ui: { actionMenu: () => 11, confirm: () => ok } })
-    await host.press('tab-menu')
+    const { host } = await opened('t1', { ui: { ...always('Forget this site…'), confirm: () => ok } })
+    await menu(host, 'Forget this site…')
     expect(host.dialogs.at(-1)).toEqual({
       kind: 'confirm',
-      title: 'Clear data for example.com?',
-      message: 'Cookies, cache and storage of this site.',
-      confirm: 'Clear',
+      title: 'Forget example.com?',
+      message: 'Its cookies, its cache and its storage go, and so does your sign-in there.',
+      confirm: 'Forget',
       destructive: true,
     })
     expect(callsOf(host, 'browser::clear-data')).toEqual([])
     ok = true
-    await host.press('tab-menu')
+    await menu(host, 'Forget this site…')
     expect(callsOf(host, 'browser::clear-data')).toEqual([
       { session_id: 't1', cookies: true, cache: true, storage: true },
     ])
-    expect(host.toasts.at(-1)?.text).toBe('Cleared cookies, cache, storage')
+    expect(host.toasts.at(-1)?.text).toBe('Forgot its cookies, cache, storage')
     expect(callsOf(host, 'browser::history')).toEqual([{ session_id: 't1', action: 'reload' }])
   })
 
   it('copies, shares and opens the URL outside; a blank page has nothing to open', async () => {
-    const { host } = await opened('t1', { ui: answers(8, 9, 10) })
-    await host.press('tab-menu')
-    await host.press('tab-menu')
-    await host.press('tab-menu')
+    const { host } = await opened('t1', { ui: choose('Copy the address', 'Share the address', 'Open in browser') })
+    await menu(host, 'Copy the address')
+    await menu(host, 'Share the address')
+    await menu(host, 'Open in browser')
     expect(host.clipboard).toEqual(['https://example.com/'])
     expect(host.shared).toEqual([{ text: 'https://example.com/', title: 'Example Domain' }])
     expect(host.opened).toEqual(['https://example.com/'])
 
-    const blank = await start({ tabs: [{ session_id: 'b', url: 'about:blank' }], ui: answers(10) })
-    await blank.host.itemPress('tabs', 'b')
-    await blank.host.press('tab-menu')
+    const blank = await start({ tabs: [{ session_id: 'b', url: 'about:blank' }], ui: choose('Open in browser') })
+    await openTab(blank.host, 'b')
+    await menu(blank.host, 'Open in browser')
     expect(blank.host.opened).toEqual([])
     expect(blank.host.toasts.at(-1)?.text).toBe("This page can't open outside the engine's browser")
   })
 
   it('Console, Network and History open as cards of the tab; a visit picked navigates', async () => {
-    const { host, fake } = await opened('t1', { ui: answers(5, 6, 7) })
-    await host.press('tab-menu')
+    const { host, fake } = await opened('t1', { ui: choose('Console', 'Network', 'Where this tab was') })
+    await menu(host, 'Console')
     expect(host.deck.at(-1)).toMatchObject({ name: 'console', params: { session: 't1' } })
     await host.back()
-    await host.press('tab-menu')
+    await menu(host, 'Network')
     expect(host.deck.at(-1)).toMatchObject({ name: 'network', params: { session: 't1' } })
     await host.back()
     fake.visits = [{ url: 'https://example.com/old', title: 'Old', timestamp: 1 }]
-    await host.press('tab-menu')
+    await menu(host, 'Where this tab was')
     expect(host.deck.at(-1)).toMatchObject({ name: 'history', params: { session: 't1' } })
     await host.itemPress('history-list', '1|https://example.com/old')
     expect(host.deck.map((c) => c.name)).toEqual(['root'])
     expect(callsOf(host, 'browser::navigate')).toEqual([{ session_id: 't1', url: 'https://example.com/old' }])
   })
 
-  it('Close tab closes it and opens the neighbour', async () => {
-    const { host } = await opened('t1', { ui: answers(12) })
-    await host.press('tab-menu')
+  it('Close tab closes it and opens the next that is awake', async () => {
+    const { host } = await opened('t1', { ui: choose('Close tab') })
+    await menu(host, 'Close tab')
     expect(callsOf(host, 'browser::sessions::stop')).toEqual([{ session_id: 't1' }])
-    expect(host.find('screen').props?.session).toBe('t2')
+    expect(host.find('screen').props?.session).toBe('t3')
   })
 })
 
-describe('handoff and closed tabs', () => {
+eachApp('handoff and closed tabs', () => {
   it('a handoff for the open tab shows the banner until I’m done or resolved', async () => {
     const { host } = await opened('t1')
     expect(subsOf(host, 'browser::on-handoff-requested')).toEqual([tabObserver('t1')])
@@ -637,11 +928,7 @@ describe('handoff and closed tabs', () => {
       instructions: 'Sign in, then tap I’m done.',
       timestamp: 1,
     })
-    expect(host.find('handoff').props).toMatchObject({
-      variant: 'warn',
-      headline: 'The agent needs you',
-      detail: 'Sign in, then tap I’m done.',
-    })
+    expect(line(host, 'handoff')).toEqual({ title: 'Sign in, then tap I’m done.', sub: 'An agent waits for you' })
     await host.press('handoff-done')
     expect(callsOf(host, 'browser::handoff::confirm')).toEqual([{ session_id: 't1', handoff_id: 'h1' }])
     expect(exists(host, 'handoff')).toBe(false)
@@ -664,7 +951,7 @@ describe('handoff and closed tabs', () => {
       },
     ])
     const { host } = await opened('t1', { fake })
-    expect(host.find('handoff').props).toMatchObject({ detail: 'Sign in here' })
+    expect(line(host, 'handoff').title).toBe('Sign in here')
     await host.press('handoff-done')
     expect(callsOf(host, 'browser::handoff::confirm')).toEqual([{ session_id: 't1', handoff_id: 'h1' }])
   })
@@ -675,13 +962,13 @@ describe('handoff and closed tabs', () => {
     fake.tabs[0].handoffs = [
       { handoff_id: 'h1', instructions: 'Sign in here', confirm_label: 'Continue', timestamp: 1 },
     ]
-    await host.itemPress('tabs', 't1')
+    await openTab(host, 't1')
     await host.settle()
-    expect(host.find('handoff').props).toMatchObject({ detail: 'Sign in here' })
+    expect(line(host, 'handoff').title).toBe('Sign in here')
     // Over by the time the tab opens again.
     await host.emit('tabs-split', 'dismiss')
     fake.tabs[0].handoffs = []
-    await host.itemPress('tabs', 't1')
+    await openTab(host, 't1')
     await host.settle()
     expect(exists(host, 'handoff')).toBe(false)
   })
@@ -818,8 +1105,21 @@ describe('handoff and closed tabs', () => {
     expect(host.find('tab-closed').props?.title).toBe('This tab was closed (it crashed)')
     expect(exists(host, 'screen')).toBe(false)
     expect(shown(host, 'bars')).toBe(false)
-    expect(host.find('tab-menu').props?.visible).toBe(false)
+    expect(shown(host, 'tab-menu')).toBe(false)
     await host.press('back-to-tabs')
     expect(host.find('tabs-split').props?.showDetail ?? false).toBe(false)
+  })
+
+  it('a page that crashed opens again, in a tab of its own', async () => {
+    const { host, fake } = await opened('t3')
+    fake.tabs = fake.tabs.filter((t) => t.session_id !== 't3')
+    await host.emitObserved('browser::on-session-stopped', { session_id: 't3', reason: 'crashed', timestamp: 1 })
+    await host.press('open-again')
+    // As incognito as the one it was.
+    expect(callsOf(host, 'browser::sessions::start')).toEqual([{ incognito: true, preview: false }])
+    expect(host.find('screen').props?.session).toBe('n1')
+    await host.tick(1500)
+    expect(callsOf(host, 'browser::navigate')).toEqual([{ session_id: 'n1', url: 'https://github.com/login' }])
+    expect(ids(host)).toContain('n1')
   })
 })
