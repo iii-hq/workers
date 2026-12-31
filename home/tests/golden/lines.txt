@@ -175,6 +175,7 @@ claude-code::background::list  asks
 claude-code::background::on-changed  asks
 claude-code::background::read  asks
 claude-code::background::stop  asks
+claude-code::harness::adopt  asks
 claude-code::harness::answer  asks
 claude-code::harness::cancel  asks
 claude-code::harness::commands  asks
@@ -191,6 +192,9 @@ claude-code::permissions::remove  each time
 claude-code::permissions::retry-relay  asks
 claude-code::sessions::list  asks
 claude-code::terminal::needs  asks
+claude-code::terminals::list  asks
+claude-code::terminals::on-changed  asks
+claude-code::terminals::set  asks
 code-runner::inject-guidance  each time
 code-runner::register_function  each time
 code-runner::run  each time

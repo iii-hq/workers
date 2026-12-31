@@ -11,7 +11,11 @@ import {
 } from '../written-texts'
 
 vi.mock('../writing-scope', () => ({ writingScope: async () => ['repo:ada/app'] }))
-vi.mock('../git', () => ({ gitChanges: vi.fn(), READ_ONLY: '--no-optional-locks' }))
+vi.mock('../git', () => ({
+  gitChanges: vi.fn(),
+  IN_ENGLISH: { LANGUAGE: 'C' },
+  READ_ONLY: '--no-optional-locks',
+}))
 vi.mock('../git-log', () => ({
   gitDescribeChanges: vi.fn(async () => 'DIFF'),
   gitStashFiles: async () => [{ path: 'login.ts', status: 'modified' }],

@@ -1,6 +1,7 @@
 /** The links that stand over a conversation, for everyone in it. */
 import {
   Button,
+  Card,
   Chip,
   Column,
   createEffect,
@@ -43,10 +44,70 @@ function open(url: string): unknown {
   return /^https?:/i.test(url) ? openLink(url) : copy(url, 'Link copied. It opens in the ADE.')
 }
 
-/** As much of a title as a chip has room for. */
-function cut(title: string): string {
+/** As much of a title as there is room for: in a chip, 24 letters. */
+function cut(title: string, most = 24): string {
   const letters = [...title]
-  return letters.length > 24 ? `${letters.slice(0, 23).join('').trimEnd()}…` : title
+  return letters.length > most
+    ? `${letters
+        .slice(0, most - 1)
+        .join('')
+        .trimEnd()}…`
+    : title
+}
+
+/** The first of them by name, each in a line: what can be done about them stays in sight under it. */
+function someOf(links: readonly Bookmark[]): string[] {
+  const more = links.length - 3
+  return [...links.slice(0, 3).map((b) => cut(b.title, 48)), ...(more > 0 ? [`And ${more} more`] : [])]
+}
+
+/** A change that went out later and was not taken: why, and the links that were typed, until the person puts it away. */
+const Refused = (props: { conversation: Conversation }) => {
+  const c = () => props.conversation
+  const links = () => c().bookmarks_refused?.links ?? []
+  return (
+    <Show when={c().bookmarks_refused}>
+      <Column padding={[8, 12]}>
+        <Card testTag="bookmarks-refused" tone="warning" padding={[10, 12]} gap={8}>
+          <Text role="strong">Your change to the bookmarks was not saved</Text>
+          <Text
+            testTag="bookmarks-why"
+            role="small"
+            tone="secondary"
+            text={[c().bookmarks_refused?.reason, ...someOf(links())].join('\n')}
+          />
+          <Row gap={8}>
+            <Button
+              testTag="copy-refused"
+              small
+              icon="copy"
+              visible={links().length > 0}
+              onPress={() =>
+                void act(() =>
+                  copy(
+                    links()
+                      .map((b) => b.url)
+                      .join('\n'),
+                    links().length > 1 ? 'Links copied' : 'Link copied',
+                  ),
+                )
+              }
+            >
+              {links().length > 1 ? 'Copy links' : 'Copy link'}
+            </Button>
+            <Button
+              testTag="put-away"
+              small
+              kind="ghost"
+              onPress={() => void act(() => set(c(), c().bookmarks, c().bookmarks), `put away ${c().id}`)}
+            >
+              Put away
+            </Button>
+          </Row>
+        </Card>
+      </Column>
+    </Show>
+  )
 }
 
 /** `bar` stands over the messages, where there are some, and `sheet` once in the page; `add` asks for a new one. */
@@ -86,32 +147,39 @@ export function useBookmarks(of: () => Conversation | undefined): {
   return {
     add: () => ask({ bookmark: null }),
     bar: () => (
-      <Show when={of()?.bookmarks.length ? of() : undefined} keyed={false}>
-        {(c) => (
-          <Scroll testTag="bookmarks" axis="horizontal" padding={[8, 12]}>
-            <Row gap={8} align="center">
-              <For each={c().bookmarks}>
-                {(b, i) => (
-                  <Chip
-                    testTag={`bookmark-${i()}`}
-                    icon={readLink(b.url) ? 'hash' : 'link'}
-                    text={cut(b.title)}
-                    a11yLabel={b.title}
-                    onPress={() => void act(async () => open(b.url))}
-                    onLongPress={() => void hold(c(), b)}
-                  />
-                )}
-              </For>
-              <IconButton
-                testTag="add-bookmark"
-                icon="plus"
-                label="Add a bookmark"
-                size={32}
-                visible={canAdd(c())}
-                onPress={() => ask({ bookmark: null })}
-              />
-            </Row>
-          </Scroll>
+      <Show when={of()} keyed={false}>
+        {(there) => (
+          <Column>
+            <Show when={there().bookmarks.length ? there() : undefined} keyed={false}>
+              {(c) => (
+                <Scroll testTag="bookmarks" axis="horizontal" padding={[8, 12]}>
+                  <Row gap={8} align="center">
+                    <For each={c().bookmarks}>
+                      {(b, i) => (
+                        <Chip
+                          testTag={`bookmark-${i()}`}
+                          icon={readLink(b.url) ? 'hash' : 'link'}
+                          text={cut(b.title)}
+                          a11yLabel={b.title}
+                          onPress={() => void act(async () => open(b.url))}
+                          onLongPress={() => void hold(c(), b)}
+                        />
+                      )}
+                    </For>
+                    <IconButton
+                      testTag="add-bookmark"
+                      icon="plus"
+                      label="Add a bookmark"
+                      size={32}
+                      visible={canAdd(c())}
+                      onPress={() => ask({ bookmark: null })}
+                    />
+                  </Row>
+                </Scroll>
+              )}
+            </Show>
+            <Refused conversation={there()} />
+          </Column>
         )}
       </Show>
     ),

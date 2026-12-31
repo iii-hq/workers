@@ -70,6 +70,8 @@ export const MessageRow = memo(function MessageRow({
   const touch = matchMedia('(pointer: coarse)').matches
   const on: OnMessage = { message: m, canWrite, touch, actions, pick, screen }
   const react = canWrite && !m.deleted
+  const reacted = (emoji: string) => m.reactions.some((r) => r.emoji === emoji && r.mine)
+  const toggle = (emoji: string) => actions.react(m, emoji, !reacted(emoji))
   const inThread = !actions.reply
   const { status } = people.find((p) => p.name === m.person.name) ?? {}
   const who = m.app ? m.app.name : m.person.display_name
@@ -249,10 +251,24 @@ export const MessageRow = memo(function MessageRow({
       </div>
       {sent ? (
         <div className="tc-message__tools">
+          {react && !touch
+            ? QUICK.slice(0, 3).map((emoji) => (
+                <button
+                  aria-label={`React with ${emojiLabel(emoji, FEW)}`}
+                  aria-pressed={reacted(emoji)}
+                  className="tc-tool tc-tool--quick"
+                  key={emoji}
+                  onClick={() => toggle(emoji)}
+                  type="button"
+                >
+                  {emoji}
+                </button>
+              ))
+            : null}
           {react ? (
             <EmojiPicker
               onOpenChange={setPicking}
-              onPick={(emoji) => actions.react(m, emoji, !m.reactions.some((r) => r.emoji === emoji && r.mine))}
+              onPick={toggle}
               open={picking}
               trigger={
                 <button
@@ -269,7 +285,7 @@ export const MessageRow = memo(function MessageRow({
           {barOf(on).map((a) => {
             const Icon = a.icon(m)
             return (
-              <IconButton aria-pressed={a.on?.(m)} key={a.id} label={labelOf(a, m)} onClick={() => a.run(on)} size="sm">
+              <IconButton key={a.id} label={labelOf(a, m)} onClick={() => a.run(on)} size="sm">
                 <Icon size={16} />
               </IconButton>
             )
@@ -287,7 +303,7 @@ export const MessageRow = memo(function MessageRow({
                     <DropdownMenuItem
                       aria-label={`React with ${emojiLabel(emoji, FEW)}`}
                       key={emoji}
-                      onSelect={() => actions.react(m, emoji, !m.reactions.some((r) => r.emoji === emoji && r.mine))}
+                      onSelect={() => toggle(emoji)}
                     >
                       {emoji}
                     </DropdownMenuItem>

@@ -326,7 +326,7 @@ async fn bookmarks_are_everybodys_and_who_changes_an_old_list_is_told() {
 }
 
 #[tokio::test]
-async fn bookmarks_the_server_refuses_leave_nothing_behind() {
+async fn bookmarks_the_server_refuses_are_told_until_they_are_put_away() {
     let hub = Hub::new();
     let (ana, _) = hub.person("ana").await;
     let (bia, _) = hub.person("bia").await;
@@ -342,8 +342,7 @@ async fn bookmarks_the_server_refuses_leave_nothing_behind() {
     // Offline, it waits; the channel is archived meanwhile.
     away(&ana).await;
     let plan = [bookmark("", "https://example.com/plan")];
-    let waits = ana.session.set_bookmarks(&design, &plan, None).unwrap();
-    let waits = waits.unwrap();
+    ana.session.set_bookmarks(&design, &plan, None).unwrap();
     let there = |device: &Device| device.session.bookmarks(&design).unwrap();
     assert_eq!(there(&ana)[0].title, "example.com/plan");
     bia.session
@@ -353,6 +352,29 @@ async fn bookmarks_the_server_refuses_leave_nothing_behind() {
     back(&ana).await;
     ana.session.send_waiting().await.unwrap();
     assert!(there(&ana).is_empty() && there(&bia).is_empty());
+    // Nobody waits for the answer any more: it says why, and has the link that was typed.
+    let told = |device: &Device| {
+        let shown = listed(device).into_iter().find(|c| c.id == design);
+        shown.unwrap().bookmarks_refused
+    };
+    let refused = told(&ana).unwrap();
+    assert_eq!(refused.links[0].url, plan[0].url);
+    assert!(refused.reason.contains("archived"), "{}", refused.reason);
+    assert_eq!(told(&bia), None);
+    // The list as it is, set again, puts it away, though nothing can be written there.
+    let same = ana.session.set_bookmarks(&design, &[], Some(&[]));
+    assert_eq!((same.unwrap(), told(&ana)), (None, None));
+    assert_eq!(ana.count("SELECT count(*) FROM outbox"), 0);
+
+    // Who still waits for the answer has it, and only once.
+    let old = channel(&ana, "old", "").await;
+    bia.hear().await;
+    for op in [Op::Join, Op::Archive] {
+        bia.session.change_conversation(&old, op).await.unwrap();
+    }
+    let waits = ana.session.set_bookmarks(&old, &plan, None);
+    let waits = waits.unwrap().unwrap();
+    ana.session.send_waiting().await.unwrap();
     let refused = ana.session.bookmarks_refused(&waits).unwrap().unwrap();
     assert_eq!(refused.code, "NOT_ALLOWED");
     assert_eq!(ana.count("SELECT count(*) FROM outbox"), 0);

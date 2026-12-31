@@ -295,7 +295,7 @@ it('keeps a failed row selected, with its sentence, after Import more', async ()
   )
 })
 
-it('never offers to continue a Claude Code history, not even in an acp-claude harness', async () => {
+function withClaudeHistory() {
   const claudeHistory = { ...history, source: 'claude-code' }
   mocks.call.mockImplementation(async (id) => {
     if (id === 'ade::conversations::discover')
@@ -318,6 +318,42 @@ it('never offers to continue a Claude Code history, not even in an acp-claude ha
       }
     throw new Error(`unexpected ${id}`)
   })
+}
+
+it('continues a Claude Code history in Claude Code, and says what an open terminal does', async () => {
+  withClaudeHistory()
+  setChatCapabilitiesForTests({
+    harnesses: true,
+    adoptHarnesses: ['claude-code'],
+  })
+  setHarnessCatalogForTests({
+    default: 'iii',
+    harnesses: [
+      BUILT_IN_HARNESS,
+      {
+        id: 'claude-code',
+        name: 'Claude Code',
+        description: '',
+        worker: 'provider-claude-code',
+        state: 'ready',
+        capabilities: ALL_HARNESS_CAPABILITIES,
+      },
+    ],
+  })
+  await openDialog()
+  await pickSource('Claude Code')
+  const said = document.querySelector('[role="dialog"]')?.textContent
+  expect(said).toContain('type /bg there first')
+  expect(said).not.toContain('Close the session where it is open first.')
+  await click(rowBox())
+  await click(button('Import 1 chat'))
+  expect(imports()).toEqual([
+    { source: 'claude-code', id: history.id, continue_in: 'claude-code' },
+  ])
+})
+
+it('never offers to continue a Claude Code history in an acp-claude harness', async () => {
+  withClaudeHistory()
   // `acp-claude` is now whatever ACP agent a person put under the key `claude`.
   setChatCapabilitiesForTests({
     harnesses: true,
