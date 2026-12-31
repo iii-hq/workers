@@ -1158,7 +1158,7 @@ the `openai` backend with an empty `api_key`.
 
 | Function | What it does |
 | --- | --- |
-| `voice::transcribe` | A WAV file (path or base64) to text with segments. |
+| `voice::transcribe` | A recording (path or base64) to text with segments: WAV, M4A, MP3, FLAC, or Opus in OGG or WebM. |
 | `voice::dictation::prepare` | Loads the local model ahead of a dictation, so its first words don't wait. |
 | `voice::dictation::start` / `push` / `stop` / `list` | Live sessions. `stop` returns the cleaned `text` plus `raw_text` and `cleanup_model` when the clean-up changed it. |
 | `voice::cleanup` | The clean-up of a dictation, for [a text you already have](#a-text-you-already-have). |
@@ -1421,9 +1421,14 @@ page observes `voice::on-choice`, `voice::on-model-progress` and
   produce final transcripts in 25 European languages, including Portuguese.
   Whisper and remote backends offer additional transcription languages. Piper
   reading voices cover the languages listed in the catalog.
-- `voice::transcribe` decodes WAV only. The Voice page takes what the browser can
-  play (M4A from a phone, MP3, OGG) and sends it as WAV. Elsewhere convert it
-  first, for example `ffmpeg -i in.m4a -ac 1 -ar 16000 out.wav`.
+- `voice::transcribe` reads WAV, M4A (AAC-LC or Apple Lossless), MP3, FLAC, and
+  Opus in OGG, WebM or MP4, compressed ones up to 3 hours. It refuses HE-AAC,
+  Vorbis and WMA with `unreadable_sound`: convert those first, for example
+  `ffmpeg -i in.wma -ac 1 -ar 16000 out.wav`. The Voice page has the browser read
+  what the worker can't.
+- A recording that breaks off, as when a phone's battery ran out, is transcribed up
+  to there. `duration_secs` says how far that is. An M4A that breaks off has no
+  index and can't be read.
 - Every read-aloud backend returns audio to the requesting browser; nothing
   plays on the worker machine. Local synthesis returns a complete WAV, not a stream.
 - Prebuilt binaries cover macOS (Intel and Apple silicon), Windows x64 (MSVC), and

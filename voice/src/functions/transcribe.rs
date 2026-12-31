@@ -4,15 +4,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{AppState, agreed_to};
-use crate::audio;
 use crate::config::SttBackend;
 use crate::engine::Segment;
 use crate::problem::Side;
+use crate::sound_file;
 
 pub const ID: &str = "voice::transcribe";
-pub const DESC: &str = "Transcribe a WAV file to text with timestamped segments. Pass a path on the \
-                        worker's host or the file itself as base64 (up to max_audio_bytes). Any \
-                        sample rate and channel count; the audio is downmixed and resampled.";
+pub const DESC: &str = "Transcribe a recording to text with timestamped segments: WAV, M4A, MP3, FLAC, or \
+                        Opus in OGG or WebM. Pass a path on the worker's host or the file itself as \
+                        base64 (up to max_audio_bytes). A compressed one can be 3 hours long.";
 
 /// Path-based reads are bounded too, so a stray multi-gigabyte file cannot
 /// take the worker down.
@@ -20,10 +20,10 @@ const MAX_PATH_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Request {
-    /// Path of a WAV file on the machine running the worker.
+    /// Path of a recording on the machine running the worker.
     #[serde(default)]
     pub path: Option<String>,
-    /// The WAV file itself, base64.
+    /// The recording itself, base64.
     #[serde(default)]
     pub audio_base64: Option<String>,
     /// Language of the speech, as a BCP-47 tag: it picks the installed model
@@ -57,7 +57,9 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
             return Err("pass either path or audio_base64, not both".to_string());
         }
         (None, None) => {
-            return Err("pass a WAV file: path (on the worker's host) or audio_base64".to_string());
+            return Err(
+                "pass a recording: path (on the worker's host) or audio_base64".to_string(),
+            );
         }
         (Some(path), None) => read_path(path).await?,
         (None, Some(b64)) => {
@@ -84,7 +86,7 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
             decoded
         }
     };
-    let decoded = tokio::task::spawn_blocking(move || audio::decode_wav(&bytes))
+    let decoded = tokio::task::spawn_blocking(move || sound_file::decode(bytes))
         .await
         .map_err(|e| format!("decode task failed: {e}"))??;
     if decoded.samples.is_empty() {

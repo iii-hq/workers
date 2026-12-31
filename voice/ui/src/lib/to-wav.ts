@@ -1,8 +1,7 @@
 /**
- * A sound file as the worker takes it. `voice::transcribe` reads WAV; a phone
- * records M4A, and a chat app sends OGG. The browser can play those, so it
- * reads them here, and what leaves the page is a 16 kHz mono WAV. A WAV goes
- * as it is.
+ * A sound file that the worker can't read. `voice::transcribe` takes the usual
+ * kinds as they are and refuses the others. The browser may play one of those,
+ * so it reads it here, and a 16 kHz mono WAV goes to the worker.
  */
 
 import { resampleTo16kMonoInt16 } from './capture'
@@ -10,24 +9,10 @@ import { resampleTo16kMonoInt16 } from './capture'
 const RATE = 16000
 const HEADER_BYTES = 44
 /** What is left to do with a file that is too much for the browser. */
-export const PATH_INSTEAD = "Put a WAV of it on the worker's machine and enter its path."
+export const PATH_INSTEAD = "Put it on the worker's machine and enter its path."
 
 /** What the file dialog offers. A dropped file is judged by what is in it. */
 export const ACCEPTED = 'audio/*,.wav,.m4a,.mp3,.ogg,.opus,.webm,.flac,.aac'
-
-/** Whether the bytes are a WAV that the worker reads, whatever the file is
-    called: plain samples (1), floats (3), or either with a longer header. */
-export function isWav(bytes: Uint8Array): boolean {
-  const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4))
-  if (bytes.length < HEADER_BYTES || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return false
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  let at = 12
-  while (at + 10 <= bytes.length && tag(at) !== 'fmt ') {
-    const length = view.getUint32(at + 4, true)
-    at += 8 + length + (length % 2)
-  }
-  return at + 10 <= bytes.length && [1, 3, 0xfffe].includes(view.getUint16(at + 8, true))
-}
 
 /** 16-bit mono samples at 16 kHz as a WAV file. */
 export function wavOf(samples: Int16Array): Uint8Array<ArrayBuffer> {
@@ -67,13 +52,11 @@ function mono(sound: AudioBuffer): Float32Array {
 /** `file` as a WAV of at most `maxBytes`. Rejects with a sentence for the
     person when it can't be read or is longer. */
 export async function toWav(file: File, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> {
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  if (isWav(bytes)) return bytes
   let sound: AudioBuffer
   try {
     // An offline context plays nothing, asks for nothing, and resamples what
     // it decodes to its own rate.
-    sound = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(bytes.buffer)
+    sound = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await file.arrayBuffer())
   } catch {
     throw new Error(`This browser can't read the sound in ${file.name}. Save it as WAV, M4A or MP3 and try again.`)
   }

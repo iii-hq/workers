@@ -18,9 +18,12 @@ The optional Vulkan accelerator (and CUDA accelerator on Windows) downloads the 
 | ONNX Runtime | MIT | https://github.com/microsoft/onnxruntime | Model inference |
 | whisper-rs and whisper-rs-sys | Unlicense | https://codeberg.org/tazz4843/whisper-rs | Rust bindings for embedded Whisper |
 | whisper.cpp and ggml | MIT | https://github.com/ggml-org/whisper.cpp | CPU transcription and tensor operations |
+| Symphonia (`symphonia` and the `symphonia-*` crates it brings) | MPL-2.0 | https://github.com/pdeljanov/Symphonia | Reading M4A, MP3 and FLAC, and the OGG and WebM containers. Used unchanged; its source is at that address and on crates.io |
+| `symphonia-adapter-libopus` | MIT or Apache-2.0 | https://github.com/aschey/symphonia-adapters | Hands Symphonia's packets to libopus |
+| libopus, with the `opusic-sys` bindings | BSD-3-Clause | https://opus-codec.org, https://github.com/DoumanAsh/opusic-sys | Reading Opus |
 | simple-sentencepiece (`ssentencepiece_core`) | Apache-2.0 | https://github.com/pkufool/simple-sentencepiece | Token handling |
 
-Every Rust crate the worker depends on is under a permissive license (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0, Unlicense or a choice that includes one of those). Run `cargo metadata` in `voice/` for the license metadata.
+Except for Symphonia (above), every Rust crate the worker depends on is under a permissive license (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0, Unlicense or a choice that includes one of those). Run `cargo metadata` in `voice/` for the license metadata.
 
 ## Models downloaded at run time
 
