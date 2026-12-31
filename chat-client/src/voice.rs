@@ -864,7 +864,8 @@ mod tests {
     fn whom_the_person_has_to_say_yes_to_is_read_from_the_refusal() {
         let refusal = |told: Value| Error::Remote {
             code: "invocation_failed".into(),
-            message: told.to_string(),
+            // As it arrives here from a worker that is written with the SDK.
+            message: Error::Handler(told.to_string()).to_string(),
             stacktrace: None,
         };
         let told = json!({ "code": "not_agreed", "message": "ElevenLabs listens now.", "for": "listening",

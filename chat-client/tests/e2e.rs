@@ -2004,11 +2004,7 @@ async fn a_voice_message_is_heard_on_another_machine_and_an_agent_only_offers() 
                 "for": "listening", "service": { "id": "elevenlabs", "name": "ElevenLabs" },
                 "ways_out": ["agree", "choose"],
             });
-            return Err(Error::Remote {
-                code: "invocation_failed".into(),
-                message: refusal.to_string(),
-                stacktrace: None,
-            });
+            return Err(Error::Handler(refusal.to_string()));
         }
         Ok(json!({ "session_id": "d-1", "model": "small", "sample_rate": 16000, "live_words": true }))
     });
@@ -2018,11 +2014,8 @@ async fn a_voice_message_is_heard_on_another_machine_and_an_agent_only_offers() 
     let hears = Arc::new(Mutex::new(Some("The money is in the blue folder.")));
     let text = hears.clone();
     worker.stand_in(&ana, "voice::dictation::stop", move |_| {
-        let text = text.lock().unwrap().ok_or_else(|| Error::Remote {
-            code: "invocation_failed".into(),
-            message: "it broke".into(),
-            stacktrace: None,
-        })?;
+        let text = *text.lock().unwrap();
+        let text = text.ok_or_else(|| Error::Handler("it broke".into()))?;
         Ok(json!({ "session_id": "d-1", "text": text, "segments": [], "duration_secs": 2.0,
             "cleanup_problem": { "code": "not_agreed", "message": "These are your words as you said them." } }))
     });

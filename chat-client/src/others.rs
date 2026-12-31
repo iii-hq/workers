@@ -60,9 +60,14 @@ fn listed(answer: &Value) -> impl Iterator<Item = String> + '_ {
     rows.filter_map(|row| row["function_id"].as_str().map(str::to_owned))
 }
 
-/// Some workers write a JSON object with a `code` and a `message` as the message of an error.
+/// Some workers write a JSON object with a `code` and a `message` as the message of an error. The SDK puts words of its
+/// own before it: `handler error: {…}`.
 pub(crate) fn inside(message: &str) -> Value {
-    serde_json::from_str(message).unwrap_or(Value::Null)
+    let object = message.find('{').zip(message.rfind('}'));
+    object
+        .and_then(|(from, to)| message.get(from..=to))
+        .and_then(|object| serde_json::from_str(object).ok())
+        .unwrap_or(Value::Null)
 }
 
 /// What another worker said went wrong.
@@ -82,7 +87,12 @@ pub(crate) fn problem(worker: &str, error: Error) -> ChatError {
     }
     let inside = inside(&message);
     let text = |field: &str| inside[field].as_str().map(str::to_owned);
-    let said = text("message").or_else(|| text("error")).unwrap_or(message);
+    let said = text("message")
+        .or_else(|| text("error"))
+        .unwrap_or_else(|| {
+            let bare = message.strip_prefix("handler error: ");
+            bare.unwrap_or(&message).to_owned()
+        });
     ChatError::new(
         text("code").unwrap_or(code),
         format!("{worker}: {}", line(&said, 300)),
@@ -186,6 +196,16 @@ mod tests {
             (error.code.as_str(), error.message.as_str()),
             ("no_model", "Voice: No model is installed.")
         );
+        // The SDK of the worker puts words of its own before them.
+        for (theirs, code, said) in [
+            (inside, "no_model", "Voice: No model is installed."),
+            ("It is {away}", "invocation_failed", "Voice: It is {away}"),
+        ] {
+            let theirs = Error::Handler(theirs.into()).to_string();
+            assert!(theirs.starts_with("handler error: "));
+            let error = problem("Voice", remote("invocation_failed", &theirs));
+            assert_eq!((error.code.as_str(), error.message.as_str()), (code, said));
+        }
     }
 
     #[test]
