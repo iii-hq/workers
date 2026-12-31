@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-chat-server"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "The team chat's server for iii: keeps channels, direct messages and files on one engine, and takes calls only from machines of the team"
 license = "Apache-2.0"
