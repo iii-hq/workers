@@ -579,15 +579,15 @@ export function TabPage(props: TabPageProps) {
   const copyPart = async (h: Held, what: 'text' | 'code') => {
     const ours = what === 'code' ? codeOf(h) : h.text
     // The page tells its words as it shows them, line by line.
-    const asked = what === 'code' && ours ? '' : await browser.evaluate(tab.id, copyOf(h, what)).catch(() => '')
-    const all = (typeof asked === 'string' && asked) || ours
+    const asked = what === 'code' && ours ? '' : await browser.textOf(tab.id, copyOf(h, what)).catch(() => '')
+    const all = asked || ours
     if (all) await copyText(all, what === 'code' ? 'Its HTML is copied' : 'Copied')
     else iii.ui.toast("It couldn't be copied whole", 'error')
   }
 
   const openLink = async (h: Held) => {
-    const url = await browser.evaluate(tab.id, linkOf(h))
-    if (typeof url !== 'string' || !url) iii.ui.toast('There is no link there')
+    const url = await browser.textOf(tab.id, linkOf(h))
+    if (!url) iii.ui.toast('There is no link there')
     else if (!isWebUrl(url)) iii.ui.toast(NOT_WEB, 'error')
     else await openAt(url, sessionOf(tab.id)?.incognito === true, tab)
   }

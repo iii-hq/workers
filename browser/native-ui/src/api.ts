@@ -593,14 +593,15 @@ export const browser = {
     call<{ entries?: unknown }>('wrong::read', { session_id: session }).then((r) => wrongsOf(r?.entries)),
   wrongDetail: (session: string, id: number) =>
     call<unknown>('wrong::detail', { session_id: session, id }).then(detailOf),
-  evaluate: (session: string, expression: string) =>
-    call<{ ok?: boolean; value?: unknown }>('evaluate', {
+  /** The text that `expression` is in the page. The engine's traces keep answers, but for what is named `secret…`. */
+  textOf: (session: string, expression: string) =>
+    call<{ ok?: boolean; value?: { secret_text?: unknown } }>('evaluate', {
       session_id: session,
-      expression,
+      expression: `({ secret_text: ${expression} })`,
       timeout_ms: PAGE_TIMEOUT_MS,
     }).then((r) => {
       if (r?.ok === false) throw new Error("The page didn't answer")
-      return r?.value
+      return text(r?.value?.secret_text) ?? ''
     }),
   /** Asks what is at a point of the page: {@link EVENT.picked} says it, but not of which point. One at a time. */
   pick: (session: string, x: number, y: number) =>

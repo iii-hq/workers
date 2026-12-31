@@ -117,7 +117,7 @@ describe('in words', () => {
   it('tells an agent what and where, the first twelve, and how many more', () => {
     const rows = Array.from({ length: 20 }, (_, i) => of({ ...orders, id: i, path: `/api/${i}` }))
     const text = toFix(ORDERS.url, 's1', rows, 31)
-    expect(text).toMatch(/^31 things went wrong on https:\/\/shop\.acme\.example\/orders \(browser tab s1\):\n\n- /)
+    expect(text).toMatch(/^31 things went wrong on `https:\/\/shop\.acme\.example\/orders` \(browser tab s1\):\n\n- /)
     expect(text.match(/^- `/gm)).toHaveLength(12)
     expect(text).toContain('GET shop.acme.example/api/0')
     expect(text).toContain('- and 19 more')
@@ -373,7 +373,7 @@ describe('to have it fixed', () => {
     expect(host.chats).toHaveLength(1)
     const { session, text: said } = host.chats[0] as { session: string; text: string }
     expect(session).toBe('c1')
-    expect(said).toContain('3 things went wrong on https://shop.acme.example/orders')
+    expect(said).toContain('3 things went wrong on `https://shop.acme.example/orders`')
     expect(isOpen(host, 'wrong')).toBe(false)
     expect(host.clipboard).toEqual([])
   })

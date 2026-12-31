@@ -120,5 +120,5 @@ export function toFix(url: string, tab: string, rows: readonly Wrong[], count: n
     return `- ${[title, sub, request, answer, at, quoted(w.text ?? '')].filter(Boolean).join(' · ')}`
   })
   if (count > lines.length) lines.push(`- and ${count - lines.length} more`)
-  return `${counted(count)} on ${addressOf(url)} (browser tab ${tab}):\n\n${lines.join('\n')}\n\nFind out why, and fix it.`
+  return `${counted(count)} on ${quoted(addressOf(url))} (browser tab ${tab}):\n\n${lines.join('\n')}\n\nFind out why, and fix it.`
 }

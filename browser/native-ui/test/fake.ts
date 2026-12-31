@@ -248,8 +248,9 @@ export class FakeBrowser {
         return { ok: true }
       }
       case 'browser::evaluate':
-        if (p.expression.includes("closest('a[href]')")) return { ok: true, value: this.link }
-        return { ok: true, value: this.whole[p.expression.includes('innerText') ? 'text' : 'code'] }
+        if (!p.expression.startsWith('({ secret_text: ')) return { ok: true, value: null }
+        if (p.expression.includes("closest('a[href]')")) return { ok: true, value: { secret_text: this.link } }
+        return { ok: true, value: { secret_text: this.whole[p.expression.includes('innerText') ? 'text' : 'code'] } }
       case 'browser::recording::start': {
         if (!this.ffmpeg) throw new HostError('invocation_failed', 'ffmpeg was not found on this machine')
         const id = `rec-${this.next++}`
