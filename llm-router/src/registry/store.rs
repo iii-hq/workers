@@ -194,6 +194,15 @@ impl RegistryStore {
         }
     }
 
+    /// For tests without an engine: every write succeeds and stays here.
+    #[cfg(test)]
+    pub fn in_memory() -> Self {
+        Self {
+            persist_result: Some(Ok(())),
+            ..Self::new(IIIClient::new("ws://unused.invalid"))
+        }
+    }
+
     pub async fn load(&self) -> Result<(), Error> {
         // No iii-state worker on this engine (the registry-publish flow boots
         // against a bare `workers: []` engine to collect the interface):

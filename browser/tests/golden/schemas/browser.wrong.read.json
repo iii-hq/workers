@@ -1,0 +1,218 @@
+{
+  "function_id": "browser::wrong::read",
+  "description": "Internal: what went wrong on the page a tab shows since it was opened, for a person who looks at it: failed requests, and what its scripts threw or reported, each once, the latest first. Neither wakes a sleeping tab nor keeps one awake. Agents use browser::network::read and browser::console::read. Not an agent function.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "WrongReadInput",
+    "type": "object",
+    "required": [
+      "session_id"
+    ],
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "WrongReadOutput",
+    "type": "object",
+    "required": [
+      "entries"
+    ],
+    "properties": {
+      "entries": {
+        "description": "The latest first, 50 at most. None while the tab sleeps: what it opens when it wakes is a new page.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/Wrong"
+        }
+      }
+    },
+    "definitions": {
+      "Kind": {
+        "description": "What happened.",
+        "oneOf": [
+          {
+            "description": "A server answered a request with a 4xx or a 5xx: `status`.",
+            "type": "string",
+            "enum": [
+              "answered"
+            ]
+          },
+          {
+            "description": "A request got no answer that the page may use: `error`.",
+            "type": "string",
+            "enum": [
+              "unreachable"
+            ]
+          },
+          {
+            "description": "A script threw, and nothing caught it.",
+            "type": "string",
+            "enum": [
+              "threw"
+            ]
+          },
+          {
+            "description": "The page called `console.error`, or Chromium wrote an error of its own on the page's console: what a page's rules or another site's stopped.",
+            "type": "string",
+            "enum": [
+              "logged"
+            ]
+          }
+        ]
+      },
+      "Of": {
+        "description": "What a request was for.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "picture",
+              "style",
+              "script",
+              "font",
+              "other"
+            ]
+          },
+          {
+            "description": "The page itself.",
+            "type": "string",
+            "enum": [
+              "page"
+            ]
+          },
+          {
+            "description": "A page in the page.",
+            "type": "string",
+            "enum": [
+              "frame"
+            ]
+          },
+          {
+            "description": "Sound, video and its subtitles.",
+            "type": "string",
+            "enum": [
+              "media"
+            ]
+          },
+          {
+            "description": "What a script asked for.",
+            "type": "string",
+            "enum": [
+              "data"
+            ]
+          }
+        ]
+      },
+      "Wrong": {
+        "description": "One thing that went wrong, however often. What changes from one time to the next is of the last one.",
+        "type": "object",
+        "required": [
+          "first",
+          "id",
+          "kind",
+          "last",
+          "times"
+        ],
+        "properties": {
+          "error": {
+            "description": "Chromium's word for why there is no answer, such as `ERR_NAME_NOT_RESOLVED`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "first": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "host": {
+            "description": "Who was asked, or where the script is from, with the port if it is no usual one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "For `browser::wrong::detail`. No row of this or another page had it before.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "kind": {
+            "$ref": "#/definitions/Kind"
+          },
+          "last": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "line": {
+            "description": "Of the script, from 1.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "method": {
+            "description": "Of a request.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "of": {
+            "description": "What the request was for.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Of"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "description": "Of the request, without its query, or of the script.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secret_text": {
+            "description": "The first line of what was thrown or reported, 200 characters at most.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "What the server said. Of an `unreachable`, that it began to answer.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "times": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "took_ms": {
+            "description": "From the request to its answer, or to when it was given up.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        }
+      }
+    }
+  }
+}

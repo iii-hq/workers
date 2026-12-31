@@ -15,7 +15,6 @@ import {
 } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { buildTiptapContent } from '@/lib/composer-editor/from-markdown'
-import { renumberFollowingItems } from '@/lib/composer-editor/list-commands'
 import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
 import { MARKDOWN_SOURCE_MARK } from '@/lib/composer-editor/rich-text'
 import { findComposerTokens } from '@/lib/composer-editor/tokens'
@@ -28,7 +27,7 @@ import {
 } from './code-position'
 import { type DraftChip, insertChips, withChips } from './draft'
 import { hasAncestor } from './input-rules'
-import { listToPaste } from './paste-list'
+import { listToPaste, pasteList } from './paste-list'
 
 /** The plain text of a paste or drop. A leading BOM is not content. */
 export function pastedText(data: Pick<DataTransfer, 'getData'>): string {
@@ -167,19 +166,7 @@ export function insertDraftText(
     .command(collapseShownMarkdownSource)
     .command(({ tr }) => {
       if (list) {
-        // Open edges join the first item to the caret's item, the last to the rest of it.
-        const $at = tr.selection.$from
-        const listPos = $at.before(-2)
-        const node = schema.nodeFromJSON(list)
-        tr.replaceSelection(Slice.maxOpen(Fragment.from(node)))
-        if (node.type.name === 'orderedList') {
-          renumberFollowingItems(
-            tr,
-            listPos,
-            $at.index(-2),
-            String($at.node(-1).attrs.marker),
-          )
-        }
+        pasteList(tr, list)
         return true
       }
       if (code) {

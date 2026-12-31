@@ -14,6 +14,7 @@ import {
 } from '@/lib/attachments/draft-attachments'
 import {
   attachmentsFromFiles,
+  foldersNotice,
   splitOversized,
 } from '@/lib/attachments/from-files'
 import { withOwnNames } from '@/lib/attachments/names'
@@ -402,8 +403,11 @@ export function useDraftState(
       const sends = waitsForFiles.current !== null
       const whole = take(found ?? []) !== false
       waitsForFiles.current = null
+      const gone = found === null || found.includes(null)
+      // Neither does a send go without them that was held for the chat before.
+      if ((gone || !whole) && waiting.current?.own) setWaiting(null)
       if (!whole) return
-      if (found === null || found.includes(null)) {
+      if (gone) {
         setNotice('A file is gone. Attach it again, or send without it.')
       } else if (sends && arriving.current > 0) {
         waitsForFiles.current = textRef.current
@@ -413,7 +417,7 @@ export function useDraftState(
         submitRef.current()
       }
     },
-    [editorRef],
+    [editorRef, setWaiting],
   )
   const submitRef = useRef(submit)
   submitRef.current = submit
@@ -421,16 +425,27 @@ export function useDraftState(
   // Read at once, but put in one after the other, in the order they were added.
   const lastAttach = useRef(Promise.resolve())
   const attachFiles = useCallback(
-    (picked: File[]): Promise<void> => {
-      if (picked.length === 0) return Promise.resolve()
+    (picked: File[], folders: readonly string[] = []): Promise<void> => {
+      const left = foldersNotice(folders)
+      if (picked.length === 0) {
+        if (left === null) return Promise.resolve()
+        // In turn as well, or the files before it would take its notice away.
+        const say = () => setNotice(left)
+        lastAttach.current = lastAttach.current.then(say, say)
+        return lastAttach.current
+      }
       const read = attachmentsFromFiles(picked).catch(() => [null])
       const inTurn = lastAttach.current.then(
         () => read,
         () => read,
       )
-      lastAttach.current = receive<Attachment>(inTurn, (found) =>
-        attach(found.filter((file) => file !== null)),
-      )
+      lastAttach.current = receive<Attachment>(inTurn, (found) => {
+        const whole = attach(found.filter((file) => file !== null))
+        if (left === null) return whole
+        // Behind what the attach says about files that are too big.
+        setNotice((said) => (whole || said === null ? left : `${said} ${left}`))
+        return false
+      })
       return lastAttach.current
     },
     [attach, receive],
