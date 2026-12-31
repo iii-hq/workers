@@ -347,27 +347,31 @@ describe('what holds in the end', () => {
     expect([record.mode, shown()]).toEqual(['full', 'full'])
   })
 
-  it('takes a rule the gate did not save off the screen, also when it is away', async () => {
+  it('takes rules the gate did not save off the screen, also when it is away', async () => {
     watchApprovalState('s', () => {})
     await answers()
     const rules = () =>
       approvalStateOf('s').settings.always_allow.map((e) => e.function_id)
-    const there = rules()
+    const add = (function_id: string) =>
+      changeAllowlist(
+        's',
+        (s) => ({
+          ...s,
+          always_allow: [
+            ...s.always_allow,
+            { function_id, granted_at: 1, granted_by: 'user_click' },
+          ],
+        }),
+        () => Promise.reject(new Error('away')),
+      )
     hold = () => {}
-    const change = changeAllowlist(
-      's',
-      (s) => ({
-        ...s,
-        always_allow: [
-          ...s.always_allow,
-          { function_id: 'shell::rm', granted_at: 1, granted_by: 'user_click' },
-        ],
-      }),
-      () => Promise.reject(new Error('away')),
-    )
-    expect(rules()).toEqual([...there, 'shell::rm'])
-    await expect(change).rejects.toThrow('away')
-    expect(rules()).toEqual(there)
+    const both = Promise.allSettled([add('shell::rm'), add('shell::mv')])
+    expect(rules()).toEqual(['shell::rm', 'shell::mv'])
+    expect((await both).map(({ status }) => status)).toEqual([
+      'rejected',
+      'rejected',
+    ])
+    expect(rules()).toEqual([])
   })
 
   it('says what it read to whoever starts a chat without a view', async () => {
