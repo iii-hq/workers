@@ -46,11 +46,14 @@ fn native_ui() -> NativeUi {
 const SCREENS_ENV: &str = "III_STORAGE_SCREENS";
 
 /// The descriptor of the pages in work: the only place that gives it an app.
+/// It takes the place of the iii app's own Storage: an app that can't draw it
+/// keeps that one, and has the message.
 #[cfg(debug_assertions)]
 fn screens() -> NativeUi {
     native_ui()
         .app("Storage", "hard-drive", "Buckets and files on this engine.")
         .catalog(10)
+        .replaces("storage")
         .watch_env(SCREENS_ENV)
 }
 
@@ -77,6 +80,7 @@ mod tests {
         assert_eq!(meta["internal"], true);
         let ui = &meta["native_ui"];
         assert!(ui.get("app").is_none());
+        assert_eq!(ui["v"], 1);
         assert_eq!(ui["bundle"]["path"], BUNDLE_PATH);
         assert_eq!(ui["bundle"]["hash"], iii_native_ui::sha256_hex(BUNDLE));
         assert_eq!(ui["messages"].as_array().unwrap().len(), 1);
@@ -90,7 +94,8 @@ mod tests {
     fn only_the_switch_gives_it_an_app() {
         let ui = &screens().metadata()["native_ui"];
         assert_eq!(ui["app"]["title"], "Storage");
-        assert_eq!(ui["v"], 1);
+        assert_eq!(ui["v"], 2);
+        assert_eq!(ui["replaces"], "storage");
         assert_eq!(ui["messages"].as_array().unwrap().len(), 1);
     }
 

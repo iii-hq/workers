@@ -28,17 +28,20 @@ export interface Tile {
   code: string
   coded: boolean
   barred: boolean
-  b0: Bar
-  b1: Bar
-  b2: Bar
-  b3: Bar
-  b4: Bar
-  b5: Bar
+  /** The rows of a table: in an item only when it has them, because a wall sends them again with every other piece. */
+  b0?: Bar
+  b1?: Bar
+  b2?: Bar
+  b3?: Bar
+  b4?: Bar
+  b5?: Bar
   /** "+48": it stands for older ones of its folder. */
   folds: boolean
   more: string
   folder: string
 }
+
+export const BARS = ['b0', 'b1', 'b2', 'b3', 'b4', 'b5'] as const
 
 export const NOTHING: Tile = {
   on: false,
@@ -59,12 +62,6 @@ export const NOTHING: Tile = {
   code: '',
   coded: false,
   barred: false,
-  b0: NO_BAR,
-  b1: NO_BAR,
-  b2: NO_BAR,
-  b3: NO_BAR,
-  b4: NO_BAR,
-  b5: NO_BAR,
   folds: false,
   more: '',
   folder: '',
@@ -103,12 +100,7 @@ export function tileOf(f: Latest, w: number, px: number, edge: 320 | 640 | 1280,
     code: face?.code ? cutLines(face.code, Math.max(12, Math.floor((px - 28) / 6.7))) : '',
     coded: !!face?.code,
     barred: bars.length > 0,
-    b0: bars[0] ?? NO_BAR,
-    b1: bars[1] ?? NO_BAR,
-    b2: bars[2] ?? NO_BAR,
-    b3: bars[3] ?? NO_BAR,
-    b4: bars[4] ?? NO_BAR,
-    b5: bars[5] ?? NO_BAR,
+    ...(bars.length ? Object.fromEntries(BARS.map((b, i) => [b, bars[i] ?? NO_BAR])) : {}),
     folds: !!f.rest,
     more: f.rest ? more(f.rest.files) : '',
     folder,

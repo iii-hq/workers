@@ -17,9 +17,9 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import type { Band as BandItem } from './bands'
-import { BAR, colour, SHADE } from './face'
+import { BAR, type Bar, colour, NO_BAR, SHADE } from './face'
 import type { Problem, Remedy } from './problem'
-import type { Tile } from './tile'
+import { BARS, type Tile } from './tile'
 
 /** Wide is a page of 600 or more; a host that doesn't say is taken for a plain phone or a plain computer. */
 export const room = (): number => iii.env.width || (iii.env.windowClass === 'wide' ? 1280 : 390)
@@ -40,22 +40,24 @@ const Fill = (props: { of: Prop<string>; height: number; visible?: Prop<boolean>
   <Image src={props.of} fit="cover" width={-1} height={props.height} visible={props.visible ?? true} />
 )
 
-const BARS = ['b0', 'b1', 'b2', 'b3', 'b4', 'b5'] as const
 /** As many rows of a table as fit in `height`. */
 const Bars = (props: { of: Bound<Tile> | Tile; visible: Prop<boolean>; height: number; tall: boolean }) => (
   <Column visible={props.visible} gap={props.tall ? 10 : 6} width={-1}>
-    {BARS.slice(0, Math.max(1, Math.floor((props.height - 22) / (props.tall ? 26 : 22)))).map((b) => (
-      <Row visible={props.of[b].on} gap={8} align="center" width={-1}>
-        <Text role="small" text={props.of[b].word} maxLines={1} weight={2} width={0} />
-        <Row weight={3} width={0} gap={6} align="center">
-          <Column weight={props.of[b].share} width={0}>
-            <Image src={BAR} fit="cover" width={-1} height={props.tall ? 14 : 9} />
-          </Column>
-          <Text role="small" text={props.of[b].value} maxLines={1} />
-          <Column weight={props.of[b].rest} width={0} />
+    {BARS.slice(0, Math.max(1, Math.floor((props.height - 22) / (props.tall ? 26 : 22)))).map((b) => {
+      const bar = (props.of[b] ?? NO_BAR) as Bar
+      return (
+        <Row visible={bar.on} gap={8} align="center" width={-1}>
+          <Text role="small" text={bar.word} maxLines={1} weight={2} width={0} />
+          <Row weight={3} width={0} gap={6} align="center">
+            <Column weight={bar.share} width={0}>
+              <Image src={BAR} fit="cover" width={-1} height={props.tall ? 14 : 9} />
+            </Column>
+            <Text role="small" text={bar.value} maxLines={1} />
+            <Column weight={bar.rest} width={0} />
+          </Row>
         </Row>
-      </Row>
-    ))}
+      )
+    })}
   </Column>
 )
 
