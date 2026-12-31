@@ -1446,7 +1446,8 @@ fn parse_mutations(value: &Value) -> HookMutations {
             muts.append_messages = arr.clone();
         }
         muts.arguments = m.get("arguments").cloned();
-        match serde_json::from_value(m["content"].clone()) {
+        let content = m.get("content").cloned();
+        match content.map(serde_json::from_value).transpose() {
             Ok(content) => muts.content = content,
             Err(_) => muts.content_unreadable = true,
         }
@@ -2617,6 +2618,7 @@ mod tests {
         let failed = Err(format!("hook mask failed on {RAW}"));
         let unreadable =
             Ok(json!({ "decision": "continue", "mutations": { "content": "unreadable" } }));
+        let null = Ok(json!({ "decision": "continue", "mutations": { "content": null } }));
         for (answer, fail_closed, withheld) in [
             (&denied, true, true),
             (&denied, false, true),
@@ -2626,6 +2628,8 @@ mod tests {
             (&failed, false, false),
             (&unreadable, true, true),
             (&unreadable, false, false),
+            (&null, true, true),
+            (&null, false, false),
         ] {
             let case = format!("{answer:?}, fail_closed: {fail_closed}");
             let invoker = Scripted::new(&[("mask", answer.clone())]);
