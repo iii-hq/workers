@@ -15,7 +15,7 @@ import { readWorkerColors } from './read-worker-colors'
 const dusk = {
   id: 'dusk',
   title: 'Dusk',
-  look: { dark: { colors: { background: '#101820', primary: 'gold' } } },
+  look: { dark: { colors: { background: '#101820', primary: '#d4af37' } } },
 }
 const read = (offer: object) =>
   readWorkerColors(offer as typeof dusk, 'looks', 'looks/page.js')
@@ -88,6 +88,7 @@ describe('what a worker offers', () => {
       { ...dusk, look: { dark: { colors: { nonsense: '#000' } } } },
       { ...dusk, look: { dark: { colors: { background: 'url(//x.y)' } } } },
       { ...dusk, look: { dark: { colors: { background: 'var(--x)' } } } },
+      { ...dusk, look: { dark: { colors: { background: 'gold' } } } },
       { ...dusk, look: { dark: { colors: ['#000'] } } },
       { ...dusk, look: { dark: dusk.look.dark, code: {} } },
       {
@@ -129,7 +130,7 @@ describe('what a worker offers', () => {
         'looks/dusk': {
           id: 'looks/dusk',
           name: 'Dusk',
-          dark: { colors: { background: 'url(//x.y)', primary: 'gold' } },
+          dark: { colors: { background: 'url(//x.y)', primary: '#d4af37' } },
         },
       }),
     )

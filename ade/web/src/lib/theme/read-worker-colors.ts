@@ -18,7 +18,7 @@ function readColors(
   return Object.fromEntries(
     Object.entries(raw).map(([name, one]) => {
       const color = plainColor(one)
-      if (color === null) throw new Error(`${CALL}: ${name} is no plain color`)
+      if (color === null) throw new Error(`${CALL}: ${name} is #rrggbb or oklch(L C H)`)
       return [name, color]
     }),
   )

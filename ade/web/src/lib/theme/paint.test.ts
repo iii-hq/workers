@@ -9,7 +9,7 @@ import {
   writeAppearance,
 } from '../appearance-prefs'
 import { SHARED_STORAGE_KEYS } from '../engine-storage'
-import { chooseThemes, subscribeColors } from './colors'
+import { chooseThemes, chosenTheme, subscribeColors } from './colors'
 import { PAINT_KEY } from './paint'
 import { ROLES } from './palette'
 
@@ -79,7 +79,7 @@ describe('painting a theme', () => {
   it("falls back to iii's own look for a theme that is gone, and keeps the choice", () => {
     chooseThemes({ dark: 'deleted-one' })
     expect(painted()).toEqual(nothing)
-    expect(localStorage.getItem('iii-appearance')).toContain('deleted-one')
+    expect(chosenTheme('dark')).toBe('deleted-one')
   })
 
   it('follows the contrast setting', () => {
