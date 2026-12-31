@@ -65,6 +65,9 @@ interface ListPosition {
 }
 const LIST_TOP: ListPosition = { cursor: null, loaded: LIST_PAGE_LIMIT }
 let listPositions: readonly ListPosition[] = LIST_PARTS.map(() => LIST_TOP)
+/** The newest read of the list's top: only that one says where Load more goes
+ * on, an older one may answer after it. */
+let listReads = 0
 
 /** While older conversations are left, counts made from the list are lower
  * bounds ("12+"). */
@@ -183,7 +186,10 @@ export async function listSessions(
     keepPosition?: boolean
   } = {},
 ): Promise<SessionMeta[]> {
-  const place = options.keepPosition ? () => {} : setListPositions
+  const read = options.keepPosition ? null : ++listReads
+  const place = (positions: readonly ListPosition[]) => {
+    if (read === listReads) setListPositions(positions)
+  }
   const recent = await readSessionPage()
   // The whole store fits on one page: there is nothing else to read.
   if (!recent.next) {
@@ -199,10 +205,29 @@ export async function listSessions(
   const [beside, ...parts] = await Promise.all([
     crowded ? readSessionPage({ kinds: people }) : null,
     ...LIST_PARTS.map((kinds, part) =>
-      // `loaded` is read each time: Load more may finish during this.
       readConversations(kinds, null, () => listPositions[part].loaded),
     ),
   ])
+  // Load more may have finished during this, also for a part that was read by
+  // then: that one is read on as far.
+  const isBehind = ({ next, sessions }: (typeof parts)[number], part: number) =>
+    next !== null && sessions.length < listPositions[part].loaded
+  for (
+    let part = parts.findIndex(isBehind);
+    part !== -1;
+    part = parts.findIndex(isBehind)
+  ) {
+    const { sessions, next } = parts[part]
+    const more = await readConversations(
+      LIST_PARTS[part],
+      next,
+      () => listPositions[part].loaded - sessions.length,
+    )
+    parts[part] = {
+      sessions: [...sessions, ...more.sessions],
+      next: more.next,
+    }
+  }
   place(
     parts.map(({ next, sessions }) => ({
       cursor: next,
@@ -224,12 +249,15 @@ export async function loadMoreSessions(): Promise<SessionMeta[]> {
         : readConversations(kinds, cursor, () => LIST_PAGE_LIMIT)
     }),
   )
-  setListPositions(
-    pages.map(({ next, sessions }, part) => ({
-      cursor: next,
-      loaded: listPositions[part].loaded + sessions.length,
-    })),
-  )
+  // The list was read from its top meanwhile: Load more goes on from there, or
+  // it would skip what is new between the two.
+  if (from === listPositions)
+    setListPositions(
+      pages.map(({ next, sessions }, part) => ({
+        cursor: next,
+        loaded: from[part].loaded + sessions.length,
+      })),
+    )
   return eachOnce(pages)
 }
 

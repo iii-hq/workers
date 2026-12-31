@@ -21,18 +21,17 @@ const chat = (id: string): Conversation => ({
   updatedAt: 1,
 })
 
-function render(
-  hasMore: boolean,
-  unread: string[] = [],
-  readingUnread = false,
-) {
+function render(isListRead = true, unread: string[] = [], reading = false) {
   act(() =>
     root.render(
       <TooltipProvider>
         <ConversationSidebar
           conversations={[chat('listed')]}
-          onLoadMore={hasMore ? async () => {} : undefined}
-          single={{ read, unread, readingUnread, readUnread }}
+          single={
+            isListRead
+              ? { read, unread, readingUnread: reading, readUnread }
+              : undefined
+          }
           activeId={null}
           onSelect={vi.fn()}
           onRename={vi.fn()}
@@ -56,12 +55,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('asks for a pinned chat past the end of the list', () => {
-  render(true)
+it('asks for a pinned chat the list does not hold, with no older page left too', () => {
+  render()
   expect(read).toHaveBeenCalledWith(['old'])
 })
 
-it('asks for nothing once every chat is listed', () => {
+it('asks for nothing until the list was read', () => {
   render(false)
   expect(read).not.toHaveBeenCalled()
 })

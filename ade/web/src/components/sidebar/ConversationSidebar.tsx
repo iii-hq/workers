@@ -186,7 +186,7 @@ interface ConversationSidebarProps {
   onSelect: (id: string) => void
   /** Add the next page of older chats; absent once every chat is listed. */
   onLoadMore?: () => Promise<void>
-  /** Reads the pinned chats that older pages would bring. */
+  /** Reads the pinned chats the list doesn't hold; absent until it was read. */
   single?: SingleConversations
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
@@ -764,13 +764,12 @@ export function ConversationSidebar({
     () => new Map([...held, ...conversations].map((c) => [c.id, c])),
     [held, conversations],
   )
-  /* Pinned chats show however old they are, so the ones past the end of the
-     list are read by themselves. */
-  const hasOlder = onLoadMore !== undefined
+  /* Pinned chats show however old they are, so the ones the list doesn't hold
+     are read by themselves. Also when no older page is left: a side chat that
+     was kept is on none. */
   useEffect(() => {
-    if (hasOlder)
-      single?.read([...savedPinned].filter((id) => !byId.has(id)))
-  }, [hasOlder, single, savedPinned, byId])
+    single?.read([...savedPinned].filter((id) => !byId.has(id)))
+  }, [single, savedPinned, byId])
   const unreadPinned = (single?.unread ?? []).filter(
     (id) => savedPinned.has(id) && !byId.has(id),
   ).length
@@ -874,9 +873,9 @@ export function ConversationSidebar({
   const archiveOpen =
     canArchiveInEngine && !isFolded({ key: ARCHIVED_GROUP_KEY, archived: true })
   useEffect(() => {
-    if (archiveOpen && hasOlder)
+    if (archiveOpen)
       single?.read([...archivedChats].filter((id) => !byId.has(id)))
-  }, [archiveOpen, hasOlder, single, archivedChats, byId])
+  }, [archiveOpen, single, archivedChats, byId])
 
   const filedShown = filedHere.shown
   /* The section's end stays once it was used: the keyboard keeps its place when
