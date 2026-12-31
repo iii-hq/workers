@@ -173,12 +173,12 @@ pub fn beside(piece: &str) -> bool {
 fn without_beside(piece: &str) -> &str {
     let mut words = piece;
     for head in [HOOK_NOTE, SAID_ALOUD] {
-        let starts = words.match_indices('\n').map(|(at, _)| at);
+        let mut starts = words.match_indices('\n').map(|(at, _)| at);
         let block = |at: &usize| {
             let line = words[at + 1..].lines().next().unwrap_or_default();
             line.starts_with(head) && line.trim_end().ends_with(']')
         };
-        if let Some(at) = starts.filter(block).next_back() {
+        if let Some(at) = starts.rfind(block) {
             words = &words[..at];
         }
     }
