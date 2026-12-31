@@ -64,22 +64,16 @@ const hostName = (host: string) =>
     .replace(/:\d+$/, '')
     .replace(/^ssh\.(github\.com)$/, '$1')
 
-/** What `git remote -v` prints: a name, an address and `(fetch)` or `(push)`. */
-export function remotePlaces(printed: string): RemotePlace[] {
-  return printed.split('\n').flatMap((line) => {
-    const address = line.split(/\s+/)[1] ?? ''
-    // git@host:owner/name.git
-    const short = /^(?:[^@/]+@)?([^:/]+):(?!\/)(.+)$/.exec(address)
-    const url = !short && URL.canParse(address) ? new URL(address) : null
-    const host = hostName(short?.[1] ?? url?.hostname ?? '')
-    const path = (short?.[2] ?? url?.pathname ?? '')
-      .replace(/^\/+|\/+$/g, '')
-      .replace(/\.git$/, '')
-      .toLowerCase()
-    if (!host || !path.includes('/')) return []
-    return [{ host: host.includes('.') ? host : null, path }]
-  })
+/** A remote as the `ide` worker tells it (`shell::scm::repository`). */
+export interface Remote {
+  repository: string
+  host: string
 }
+
+export const remotePlace = ({ repository, host }: Remote): RemotePlace => ({
+  host: host.includes('.') ? hostName(host) : null,
+  path: repository.toLowerCase(),
+})
 
 export const isPlace = (
   { host, path }: RemotePlace,

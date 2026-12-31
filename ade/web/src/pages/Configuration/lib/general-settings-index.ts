@@ -189,7 +189,8 @@ const REPOSITORY_FIELDS: SettingsSearchField[] = [
     key: 'agent-credits',
     label: 'Remove agent credits when merging',
     trail: ['Repositories'],
-    description: 'What agents write about themselves in merge messages.',
+    description:
+      'What agents write about themselves, when you merge in the console.',
     keywords: ['co-author', 'claude', 'codex', 'squash', 'commit message'],
     anchor: A.agentCredits,
   },

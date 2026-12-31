@@ -153,7 +153,7 @@ export function RepositoriesSection({
           id={GENERAL_ANCHOR.agentCredits}
           layout="inline"
           label="Remove agent credits when merging"
-          description="Takes the lines agents put about themselves out of merge and squash messages, also with auto-merge. People stay as co-authors. Not in merge queues, nor in commits that are there already."
+          description="When you merge in the console, it takes the lines agents put about themselves out of merge and squash messages, also with auto-merge. People stay as co-authors. Not in merge queues, nor in commits that are there already."
           reset={
             settings.remove_agent_credits
               ? undefined

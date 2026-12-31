@@ -10,14 +10,17 @@ import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import {
   isPlace,
   ownSettings,
+  type Remote,
   type RemotePlace,
   type RepositorySettings,
-  remotePlaces,
+  remotePlace,
   repositorySettings,
 } from '@/lib/repository-settings'
 
 /** A slow disk doesn't hold up a merge for long. */
 const TIMEOUT_MS = 4_000
+/** The `ide` worker gives git 4 seconds. */
+const REMOTES_MS = 5_000
 /** Repositories looked for below a folder that is none itself. */
 const MOST_BELOW = 40
 
@@ -41,22 +44,37 @@ async function printed(
   }
 }
 
+/**
+ * Where the remotes of a folder lead: nowhere also without a repository. An
+ * `ide` worker that doesn't tell all of them tells `origin`. Fails when git
+ * can't say.
+ */
+async function remotesIn(
+  client: IiiClient,
+  path: string,
+): Promise<RemotePlace[]> {
+  try {
+    const { repository, host, remotes } = await client.call<{
+      repository: string | null
+      host: string | null
+      remotes?: Remote[]
+    }>('shell::scm::repository', { path }, { timeoutMs: REMOTES_MS })
+    const origin = repository && host ? [{ repository, host }] : []
+    return (remotes ?? origin).map(remotePlace)
+  } catch (error) {
+    // Gone or closed, which it doesn't tell apart: a command there does.
+    if (/\bS211\b/.test(errText(error))) return []
+    throw error
+  }
+}
+
 /** Where the remotes of a folder lead, or those of the checkouts in it. */
 async function placesIn(
   client: IiiClient,
   folder: string,
 ): Promise<RemotePlace[]> {
-  const remotes = (cwd: string) =>
-    // fsmonitor off: a repository's own config must not run a hook here.
-    printed(client, cwd, 'git', [
-      '--no-optional-locks',
-      '-c',
-      'core.fsmonitor=false',
-      'remote',
-      '-v',
-    ])
-  const own = await remotes(folder)
-  if (own !== null) return remotePlaces(own)
+  const own = await remotesIn(client, folder)
+  if (own.length > 0) return own
   const below = await printed(client, folder, 'find', [
     '.',
     '-maxdepth',
@@ -72,18 +90,20 @@ async function placesIn(
     '-prune',
     '-print',
   ])
-  const checkouts = (below ?? '')
-    .split('\n')
-    .filter(Boolean)
+  const found = (below ?? '').split('\n').filter(Boolean)
+  // It is a repository itself whose remotes lead nowhere: what is in it, such as
+  // a submodule, isn't the project's.
+  if (found.includes('./.git')) return []
+  const checkouts = found
     .slice(0, MOST_BELOW)
     .map(
       (path) =>
         `${folder}/${path.replace(/^\.\//, '').replace(/\/?\.git$/, '')}`,
     )
-  const each = await Promise.allSettled(checkouts.map(remotes))
-  return each.flatMap((one) =>
-    one.status === 'fulfilled' && one.value ? remotePlaces(one.value) : [],
+  const each = await Promise.allSettled(
+    checkouts.map((path) => remotesIn(client, path)),
   )
+  return each.flatMap((one) => (one.status === 'fulfilled' ? one.value : []))
 }
 
 interface Found {

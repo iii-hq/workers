@@ -92,8 +92,8 @@
   came since, and the text of a report. It is there where the service has some.
 - **The code of a pull request comes back where you left it**: all commits together and each one
   alone have a line of their own, also after another pull request was open.
-- **Agent credits are removed when merging.** "Co-authored-by: Claude" and "Generated with …" no longer
-  end up in merge and squash messages; people stay as co-authors. The page of a pull request shows the
+- **Agent credits are removed when you merge in the console.** "Co-authored-by: Claude" and
+  "Generated with …" no longer end up in merge and squash messages; people stay as co-authors. The page of a pull request shows the
   message before you merge. On by default, in Settings under "Repositories", or per project.
 - **The code of a pull request without its tests.** "Hide test files" in the Code tab leaves out
   tests, mocks and fixtures and says how many; one with an open conversation stays. The files come in

@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import {
   isPlace,
   ownSettings,
-  remotePlaces,
+  remotePlace,
   repositorySettings,
 } from './repository-settings'
 
@@ -30,31 +30,15 @@ it('reads what it knows, and offers nothing on a harness without them', () => {
 
 it('knows the place a remote leads to, however it is written', () => {
   const tide = { host: 'github.com', scope: 'Quay/Tide' }
-  const leads = (address: string, of = tide) =>
-    remotePlaces(`origin\t${address} (fetch)\n`).some((one) => isPlace(one, of))
-  for (const address of [
-    'git@github.com:Quay/Tide.git',
-    'https://github.com/quay/tide',
-    'https://mira@github.com/quay/tide.git/',
-    'ssh://git@github.com:22/quay/tide.git',
-    'ssh://git@ssh.github.com:443/quay/tide.git',
-    // A name from somebody's SSH configuration.
-    'git@github-work:quay/tide.git',
-  ])
-    expect([address, leads(address)]).toEqual([address, true])
-  for (const address of [
-    'git@lab.example:quay/tide.git',
-    'git@github.com:quay/ferry.git',
-    '/srv/git/tide.git',
-    '',
-  ])
-    expect([address, leads(address)]).toEqual([address, false])
+  const leads = (host: string, repository: string, of = tide) =>
+    isPlace(remotePlace({ host, repository }), of)
+  expect(leads('github.com', 'quay/TIDE')).toBe(true)
+  // The other door GitHub has for SSH.
+  expect(leads('ssh.github.com', 'quay/tide')).toBe(true)
+  // A name from somebody's SSH configuration.
+  expect(leads('github-work', 'quay/tide')).toBe(true)
+  expect(leads('lab.example', 'quay/tide')).toBe(false)
+  expect(leads('github.com', 'quay/ferry')).toBe(false)
   const own = { host: 'git.example:8443', scope: 'team/apps/web' }
-  expect(leads('https://git.example:8443/team/apps/web.git', own)).toBe(true)
-  // The fork and what it was made from.
-  expect(
-    remotePlaces(
-      'origin\tgit@github.com:mira/tide.git (fetch)\nupstream\thttps://github.com/quay/tide (fetch)\n',
-    ).map(({ path }) => path),
-  ).toEqual(['mira/tide', 'quay/tide'])
+  expect(leads('git.example', 'team/apps/web', own)).toBe(true)
 })
