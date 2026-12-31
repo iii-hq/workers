@@ -8,6 +8,7 @@ use tokio::sync::oneshot;
 use crate::cli::config::{NS, PROVIDER};
 use crate::cli::ended::{Call, Ended};
 use crate::cli::hooks::Abort;
+use crate::cli::iii_hooks::Heard;
 use crate::cli::permission::{self, Decision, Place, Request};
 use crate::cli::sess::{CardAnswer, Pending, Sess};
 use crate::cli::turns::card_answer_json;
@@ -1110,9 +1111,22 @@ impl Worker {
             req.suggestions.clear();
             req.here = Some(limits["choice"].clone()).filter(Value::is_object);
         }
+        // No rule of the person's stands for a hook that had to agree.
+        let heard = self.heard(id, event);
+        let gone = heard == Heard::Missing;
+        if gone {
+            req.suggestions.clear();
+            req.here = Some(crate::cli::iii_hooks::without_it());
+            req.hook_missing = true;
+        }
         if limits.is_none()
+            && !gone
             && let Some((text, mut entries)) = self.rearm_rule(id, &req.suggestions, &tool, file)
         {
+            if let Some(reason) = self.hooks_after_yes(id, event, heard, false).await {
+                let message = Some(reason);
+                return Some(permission::hook_output(&Decision::Deny { message }, &[]));
+            }
             entries.extend(self.undo_entries(id));
             tracing::info!(%tool, rule = %text, "allowed by a conversation rule, armed again");
             return Some(permission::hook_output(&Decision::AllowOnce, &entries));
@@ -1139,7 +1153,7 @@ impl Worker {
                 }),
             )
             .await?;
-        let decision = if answer.cancelled {
+        let mut decision = if answer.cancelled {
             Decision::Cancelled {
                 stopped: answer.stopped,
             }
@@ -1149,9 +1163,19 @@ impl Worker {
                 &req.suggestions,
             )
         };
+        let here =
+            !answer.cancelled && permission::chose_here(&request, &card_answer_json(&answer));
+        if decision.allows()
+            && let Some(reason) = self.hooks_after_yes(id, event, heard, gone && here).await
+        {
+            decision = Decision::Deny {
+                message: Some(reason),
+            };
+        }
         if let Some(limits) = &limits
-            && !answer.cancelled
-            && permission::chose_here(&request, &card_answer_json(&answer))
+            && here
+            && !gone
+            && decision.allows()
         {
             self.allow_here(id, limits).await;
         }

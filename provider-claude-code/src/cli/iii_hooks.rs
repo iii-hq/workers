@@ -14,6 +14,10 @@
 //! refused, also in one the harness has not answered for yet. Such a call first
 //! waits for a harness that restarts ([`BACK`]).
 //!
+//! Where a hook had to agree and none has to any more, the person is asked, on
+//! Claude Code's own permission card, whether the call goes on without it, or
+//! the whole chat does. Until they say so, the chat stays one that needs it.
+//!
 //! A call that ended is told to the harness too, once its result is in Claude
 //! Code's transcript, while the chat's turn says that a hook hears of it
 //! ([`Worker::tell_ended`]). Nothing waits for that.
@@ -78,6 +82,9 @@ const UNREACHABLE: &str = "iii's hooks could not be asked about this call, and o
 agree to it. Try again in a moment.";
 const UNKNOWN: &str = "iii's hooks could not be asked about this call, and it is not known yet \
 whether one of them must agree to it. Try again in a moment.";
+/// What the card says where the hook that had to agree is gone.
+pub const GONE: &str = "A hook of iii had to agree to this chat's calls and isn't there any more.";
+const ASKED_NEXT: &str = "Try again: the person is asked whether to go on without it.";
 
 /// Where [`Known`] is kept for the hook command.
 pub fn known_file(socket: &Path) -> PathBuf {
@@ -190,10 +197,14 @@ fn asks_about(event: &Value) -> bool {
 }
 
 fn refusal(reason: &str) -> Value {
+    decided("deny", reason)
+}
+
+fn decided(decision: &str, reason: &str) -> Value {
     json!({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
+            "permissionDecision": decision,
             "permissionDecisionReason": reason,
         },
     })
@@ -201,6 +212,48 @@ fn refusal(reason: &str) -> Value {
 
 pub fn refuses(answer: &Value) -> bool {
     answer["hookSpecificOutput"]["permissionDecision"] == "deny"
+}
+
+/// What iii's hooks come to for a call.
+#[derive(Debug, PartialEq)]
+enum Said {
+    GoesOn,
+    Refused(String),
+    /// None refuses it, and one that had to agree is gone: the person decides.
+    Gone,
+}
+
+/// A call at the gate, where a hook has to agree.
+#[derive(Debug, Clone)]
+pub struct Gated {
+    tool: String,
+    input: Value,
+    agent: Option<String>,
+    /// The hooks let it go on; else the one that had to agree was gone.
+    agreed: bool,
+}
+
+/// What the hooks said of a call Claude Code asks permission for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Heard {
+    /// They let it go on, or none has to agree.
+    Yes,
+    /// Not known: this worker was not there, or Claude Code changed the call.
+    Unsure,
+    /// The hook that has to agree was gone.
+    Missing,
+}
+
+/// The card's choice to go on without the hook for the rest of the chat.
+pub fn without_it() -> Value {
+    json!({
+        "id": "without_hook", "label": "Go on without the hook", "kind": "allow_always",
+        "scope": "session",
+        "rule": {
+            "text": "without the hook",
+            "plain": "This chat's later calls too, until a hook has to agree again",
+        },
+    })
 }
 
 /// Why iii's hooks refuse the call, from the harness's answer.
@@ -237,16 +290,22 @@ impl Worker {
         if !asks_about(event) || own.as_ref().is_some_and(refuses) {
             return own;
         }
-        let refused = tokio::select! {
-            refused = self.ask_iii_hooks(id, event, &abort) => refused,
+        let waits = event[WAITS] == true;
+        if waits {
+            abort.wait_longer();
+        }
+        let said = tokio::select! {
+            said = self.ask_iii_hooks(id, event, waits, waits) => said,
             // Claude Code took the call back.
             () = abort.wait() => return None,
         };
         // Once more: the hooks took their time, and a Stop may have come. It
         // ends the turn; after a hook's refusal Claude goes on.
         let own = self.gate(id, event);
-        match refused {
-            Some(reason) if !own.as_ref().is_some_and(refuses) => {
+        self.note_gated(id, event, &said);
+        match said {
+            Said::Gone if !own.as_ref().is_some_and(refuses) => Some(decided("ask", GONE)),
+            Said::Refused(reason) if !own.as_ref().is_some_and(refuses) => {
                 if let Some(call) = event["tool_use_id"].as_str() {
                     self.with(id, |s| s.refused.insert(call.to_string()));
                 }
@@ -343,14 +402,98 @@ impl Worker {
         self.known.refuses(chat).map(refusal)
     }
 
-    /// Why the call is refused, if a hook refuses it, or nobody can be asked
-    /// and the harness has not said that none has to agree.
+    /// Keeps what the hooks `said` of the call in `event`, where one has to
+    /// agree: Claude Code may ask permission for it later, when the hook is
+    /// back, or another call was judged since.
+    fn note_gated(&self, id: &str, event: &Value, said: &Said) {
+        let call = event["tool_use_id"].as_str();
+        let call = call.or_else(|| event[crate::cli::hooks::REQUEST_ID].as_str());
+        let agreed = match said {
+            Said::Gone => false,
+            Said::GoesOn if self.known.refuses(id) == Some(UNREACHABLE) => true,
+            Said::GoesOn | Said::Refused(_) => return,
+        };
+        let gated = Gated {
+            tool: event["tool_name"].as_str().unwrap_or_default().into(),
+            input: event["tool_input"].clone(),
+            agent: event["agent_id"].as_str().map(str::to_string),
+            agreed,
+        };
+        let call = call.unwrap_or_default().to_string();
+        self.with(id, |s| s.gated.insert(call, gated));
+    }
+
+    /// What the hooks said of the call the PermissionRequest `event` is about.
+    /// It doesn't name its call: of equal ones the worst counts, and a call
+    /// Claude Code changed since is measured by its tool's others.
+    pub(crate) fn heard(&self, id: &str, event: &Value) -> Heard {
+        let chat = self.asks_in(id);
+        if self.known.refuses(&chat) != Some(UNREACHABLE) {
+            return Heard::Yes;
+        }
+        let heard = self.with(&chat, |s| {
+            let calls = s.gated.newest(usize::MAX).into_iter();
+            let of_tool = calls.map(|(_, gated)| gated).filter(|gated| {
+                event["tool_name"] == gated.tool.as_str()
+                    && event["agent_id"].as_str() == gated.agent.as_deref()
+            });
+            let (equal, others): (Vec<_>, Vec<_>) =
+                of_tool.partition(|gated| gated.input == event["tool_input"]);
+            let missing = |calls: &[&Gated]| calls.iter().any(|gated| !gated.agreed);
+            if equal.is_empty() {
+                match missing(&others) {
+                    true => Heard::Missing,
+                    false => Heard::Unsure,
+                }
+            } else if missing(&equal) {
+                Heard::Missing
+            } else {
+                Heard::Yes
+            }
+        });
+        heard.unwrap_or(Heard::Unsure)
+    }
+
+    /// The person, or a rule of theirs, lets the call in `event` go on, of
+    /// which the hooks had not said so (`heard`): they are asked again, and one
+    /// that is back decides after all. `stays`: the rest of the chat goes on
+    /// without it too. Why the call is refused, if it is.
+    pub(crate) async fn hooks_after_yes(
+        self: &Arc<Self>,
+        id: &str,
+        event: &Value,
+        heard: Heard,
+        stays: bool,
+    ) -> Option<String> {
+        if heard == Heard::Yes {
+            return None;
+        }
+        let chat = self.asks_in(id);
+        match self.ask_iii_hooks(&chat, event, true, false).await {
+            Said::Refused(reason) => Some(reason),
+            // The card did not say that the hook is gone.
+            Said::Gone if heard == Heard::Unsure => Some(format!("{GONE} {ASKED_NEXT}")),
+            Said::Gone => {
+                if stays {
+                    self.known.set(&chat, false);
+                }
+                None
+            }
+            Said::GoesOn => None,
+        }
+    }
+
+    /// What the hooks say of the call in `event`. It is refused, too, when
+    /// nobody can be asked and the harness has not said that none has to agree.
+    /// `long`: its hook command can wait for hooks that think. `waits`: also
+    /// for a harness, or a hook, that may just be starting again.
     async fn ask_iii_hooks(
         self: &Arc<Self>,
         id: &str,
         event: &Value,
-        abort: &Abort,
-    ) -> Option<String> {
+        long: bool,
+        waits: bool,
+    ) -> Said {
         let tool = event["tool_name"].as_str().unwrap_or_default();
         let call_id = event["tool_use_id"]
             .as_str()
@@ -370,8 +513,7 @@ impl Worker {
                 request["subagent"]["name"] = json!(name);
             }
         }
-        let timeout = if event[WAITS] == true {
-            abort.wait_longer();
+        let timeout = if long {
             REPORT_TIMEOUT
         } else {
             SHORT_REPORT_TIMEOUT
@@ -381,10 +523,10 @@ impl Worker {
         let now = Instant::now();
         let last = self.known.refuses(id);
         // Where no hook has to agree, nobody waits for a harness that restarts.
-        let waits = event[WAITS] == true && last.is_some();
+        let waits = waits && last.is_some();
         let back_by = if waits { now + BACK } else { now };
-        let agreed = waits && last == Some(UNREACHABLE);
-        let report = self.report(request, now + timeout, back_by, agreed);
+        let agreed = last == Some(UNREACHABLE);
+        let report = self.report(request, now + timeout, back_by, waits && agreed);
         let answer = tokio::select! {
             biased;
             () = self.engine_away() => Err(anyhow::anyhow!("the engine is away")),
@@ -394,16 +536,25 @@ impl Worker {
         };
         match answer {
             Ok(Some(answer)) => {
-                self.known.set(id, answer["must_answer"] == true);
-                refused(&answer)
+                let must_agree = answer["must_answer"] == true;
+                let gone = agreed && !must_agree;
+                if !gone {
+                    self.known.set(id, must_agree);
+                }
+                match refused(&answer) {
+                    Some(reason) => Said::Refused(reason),
+                    None if gone => Said::Gone,
+                    None => Said::GoesOn,
+                }
             }
-            // It knows no hooks for other agents' chats. Not kept: the next
-            // one may.
-            Ok(None) => None,
+            // It knows no hooks for other agents' chats, also none that had to
+            // agree before. Not kept: the next one may.
+            Ok(None) if agreed => Said::Gone,
+            Ok(None) => Said::GoesOn,
             Err(error) => {
                 let why = self.known.refuses(id);
                 tracing::warn!(session = %id, %tool, %error, refused = why.is_some(), "iii's hooks could not be asked about a call");
-                why.map(str::to_string)
+                why.map_or(Said::GoesOn, |why| Said::Refused(why.to_string()))
             }
         }
     }

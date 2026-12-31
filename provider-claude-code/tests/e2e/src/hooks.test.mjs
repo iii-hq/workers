@@ -20,6 +20,9 @@ const others = []
 const heard = []
 /** Runs while the first one thinks. */
 let meanwhile = async () => {}
+/** Its observer, and what sets it up again. */
+let check
+let observeCheck
 
 const ran = (file) => existsSync(path.join(stack.project, file))
 const chat = async () => JSON.stringify(await stack.call('session::messages', { session_id: CHAT }))
@@ -67,7 +70,8 @@ before(async () => {
   const ended = { function_id: 'harness::hook::on-post-call', args: { harnesses: ['claude-code'] } }
   stack.iii.observe(ended, 'rules::heard')
   const point = 'harness::hook::on-pre-call'
-  stack.iii.observe({ function_id: point, args: { harnesses: ['claude-code'], timeout_ms: 20_000 } }, 'rules::check')
+  observeCheck = () => stack.iii.observe({ function_id: point, args: { harnesses: ['claude-code'], timeout_ms: 20_000 } }, 'rules::check')
+  check = observeCheck()
   stack.iii.observe({ function_id: point }, 'rules::iii-only')
   await until('the hooks', async () => {
     const { hooks } = await stack.call('harness::hooks::list', {})
@@ -145,6 +149,31 @@ step('a call that comes as the harness restarts waits for it, and runs', async (
     return status.turn_id === turn_id && status.status !== 'running'
   })
   assert.ok(!(await chat()).includes('could not be asked'))
+})
+
+// Claude Code's own rules allow every `touch` here, so the card is the hook's.
+step('once the hook is gone, the person decides', async () => {
+  const observers = async () => {
+    const { hooks } = await stack.call('harness::hooks::list', {})
+    return hooks.find((hook) => hook.point === 'pre_call').observers.length
+  }
+  const before = await observers()
+  await check.dispose()
+  await until('the hook is gone', async () => (await observers()) < before)
+  await send('RUN touch without THEN touch without-too')
+  const card = await until('the card', async () => {
+    const { entries } = await stack.call('harness::ask::list', { session_id: CHAT })
+    return entries.find((entry) => entry.state === 'open')
+  }, 60)
+  assert.ok(!ran('without'))
+  assert.match(card.questions[0].question, /isn't there any more/)
+  const answers = [{ header: 'Permission', choice: 'Go on without the hook' }]
+  await stack.call('harness::ask::answer', { session_id: CHAT, question_id: card.question_id, answers, by: { channel: 'chat' } })
+  await until('both commands run', () => ran('without') && ran('without-too'), 60)
+  check = observeCheck()
+  await until('the hook is back', async () => (await observers()) >= before)
+  await turn('RUN touch pushed-again')
+  assert.ok(!ran('pushed-again'))
 })
 
 // The first call loses its answer as the harness goes. For the second one the

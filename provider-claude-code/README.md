@@ -1496,6 +1496,14 @@ gate asks `harness::hook::report`, and the harness asks the observers of
   answered yet. The worker keeps what it was told in `hook.hooks.json` beside the
   socket, for the hook command to read while it is away; a missing entry, or a
   file that cannot be read, refuses.
+- Where a hook had to agree to a conversation's calls and none has to any more
+  (its worker stopped, or somebody took it out), the call waits up to 5 seconds
+  for it. Then a permission card asks, in every permission mode and whatever
+  the rules allow: Allow once, Go on without the hook (the conversation's later
+  calls too, until one has to agree again) or Deny. A command that deletes or
+  overwrites offers no "Go on without the hook". When the hook is back before
+  the person answers in the Chat, it decides after all. An answer given in
+  Claude Code's terminal counts as it is.
 - A harness older than `harness::hook::report` lets calls go on while the engine
   shows that it runs in the worker's namespace. It is asked anew with every call.
   Such a harness has never said that no hook has to agree, so while it, this
