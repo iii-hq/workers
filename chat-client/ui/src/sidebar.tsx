@@ -660,6 +660,14 @@ export function Sidebar({
       className="tc-nav"
       collapsedActions={
         <>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <IconButton label="You, the team and the list" size="sm">
+                <MessageSquare size={18} />
+              </IconButton>
+            </DropdownMenuTrigger>
+            {team.beside}
+          </DropdownMenu>
           <IconButton label="Search" onClick={onSearch} size="sm">
             <Search size={18} />
           </IconButton>

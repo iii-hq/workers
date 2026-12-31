@@ -24,7 +24,7 @@ import {
   SlidersHorizontal,
   Users,
 } from '@iii-workers/icons'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ComponentProps, type ReactNode, useEffect, useState } from 'react'
 import type { AboutPerson, Moment, Person } from './api'
 import { Glyph } from './custom'
 import { Smile } from './icons'
@@ -111,11 +111,16 @@ function OwnItems({ away, onAsk }: { away: boolean; onAsk: (what: 'status' | 'pa
   )
 }
 
-function Items({ away, onAsk, onHide }: Hiding & { away: boolean; onAsk: (what: 'status' | 'pause') => void }) {
+function Items({
+  away,
+  onAsk,
+  onHide,
+  ...menu
+}: Hiding & { away: boolean; onAsk: (what: 'status' | 'pause') => void } & ComponentProps<typeof Menu>) {
   const { status, show, create, narrow, outside, letIn } = useScreen()
   const { show: which, sort } = useListOptions()
   return (
-    <Menu align="start" className="tc-menu--list" sideOffset={24}>
+    <Menu align="start" className="tc-menu--list" sideOffset={24} {...menu}>
       {status.team?.host ? (
         <DropdownMenuGroup>
           <DropdownMenuLabel>{status.team.host}'s team</DropdownMenuLabel>
@@ -197,7 +202,13 @@ function Items({ away, onAsk, onHide }: Hiding & { away: boolean; onAsk: (what: 
 }
 
 /** For the header of the list: the line under the team's name, the menu, and the dialogs it opens, to be drawn beside. */
-export function useTeamMenu({ onHide }: Hiding): { sub: ReactNode; items: ReactNode; dialogs: ReactNode } {
+export function useTeamMenu({ onHide }: Hiding): {
+  sub: ReactNode
+  items: ReactNode
+  /** The same menu, beside the narrow column that is left of a list that was put away. */
+  beside: ReactNode
+  dialogs: ReactNode
+} {
   const { model, status, me, outside } = useScreen()
   const away = useChat(model, (s) => s.prefs?.away ?? false)
   const known = status.can.people
@@ -228,6 +239,7 @@ export function useTeamMenu({ onHide }: Hiding): { sub: ReactNode; items: ReactN
         from
       ),
     items: <Items away={away} onAsk={setDialog} onHide={onHide} />,
+    beside: <Items away={away} onAsk={setDialog} side="right" sideOffset={8} />,
     dialogs: (
       <>
         {dialog === 'status' && me ? (

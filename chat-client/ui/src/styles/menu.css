@@ -24,7 +24,8 @@
   margin-right: -34px;
 }
 /* From the name in a header: it begins where the header does, under the tile. */
-[data-iii-ui="chat-client"] .tc-menu--list {
+/* Under the glyph, and not under the words that open it. */
+[data-iii-ui="chat-client"] .tc-menu--list:not([data-side="right"]) {
   margin-left: -38px;
 }
 [data-iii-ui="chat-client"] .tc-menu--talk {

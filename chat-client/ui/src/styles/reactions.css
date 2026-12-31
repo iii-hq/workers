@@ -44,6 +44,7 @@
 }
 [data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-reaction {
   height: 32px;
+  border-radius: var(--radius-tc-chip);
 }
 [data-iii-ui="chat-client"] .tc-replies {
   display: flex;
