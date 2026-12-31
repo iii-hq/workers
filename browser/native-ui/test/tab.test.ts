@@ -11,6 +11,7 @@ import {
   FakeBrowser,
   type FakeTab,
   ids,
+  menu,
   openTab,
   shown,
   start,
@@ -18,6 +19,8 @@ import {
   TABS,
   tabObserver,
 } from './fake'
+
+const props = (host: TestHost, tag: string) => host.find(tag).props ?? {}
 
 /** The RemoteScreen wire of the browser, as design §6.7 and the live view's contract write it. */
 const WIRE = {
@@ -173,8 +176,8 @@ eachApp('the live view', ({ grid }) => {
     expect(host.find('screen').props).toMatchObject({ session: 'ro', mode: 'view' })
     if (!grid) return expect(host.find('keyboard').props?.visible).toBe(false)
     await host.press('tab-menu')
-    const { actions } = host.menus.at(-1) as { actions: { label: string }[] }
-    expect(actions.map((a) => a.label)).not.toContain('Type into the page')
+    expect(exists(host, 'more-zoom')).toBe(true)
+    for (const tag of ['more-type', 'more-phone']) expect(exists(host, tag)).toBe(false)
   })
 
   it('a stopped live view says why, and Retry turns it off and on', async () => {
@@ -193,7 +196,8 @@ eachApp('the live view', ({ grid }) => {
 
   it('the page keyboard: its button, the view closing it, the bar out of its way under a page', async () => {
     const { host } = await opened('t1', { ui: choose('Type into the page') })
-    await host.press(grid ? 'tab-menu' : 'keyboard')
+    if (grid) await menu(host, 'Type into the page')
+    else await host.press('keyboard')
     expect(host.find('screen').props?.keyboard).toBe(true)
     // Over the page, the bar is behind the keyboard, as the page's foot is.
     expect(host.find('bars').props?.visible ?? true).toBe(grid)
@@ -203,10 +207,10 @@ eachApp('the live view', ({ grid }) => {
   })
 
   it('a long press on the page: right-click, type here, copy the URL', async () => {
-    const { host } = await opened('t1', { ui: choose('Right-click here', 'Type here', 'Copy page URL') })
+    const { host } = await opened('t1', { ui: choose('Right-click here', 'Type here', 'Copy the address') })
     await host.emit('screen', 'longPress', [120, 340])
     expect(host.menus.at(-1)).toMatchObject({
-      actions: [{ label: 'Right-click here' }, { label: 'Type here' }, { label: 'Copy page URL' }],
+      actions: [{ label: 'Right-click here' }, { label: 'Type here' }, { label: 'Copy the address' }],
     })
     expect(callsOf(host, 'browser::act')).toEqual([
       { session_id: 't1', action: 'click', x: 120, y: 340, button: 'right' },
@@ -364,7 +368,7 @@ eachApp('the address bar', ({ grid }) => {
   it('back and forward wait as a spinner; nothing to move to says so', async () => {
     const fake = new FakeBrowser(TABS)
     const { host } = await opened('t1', { fake, ui: always('Forward') })
-    const forward = () => host.press(grid ? 'tab-menu' : 'forward')
+    const forward = () => (grid ? menu(host, 'Forward') : host.press('forward'))
     fake.hold('browser::history')
     await host.press('back')
     expect(exists(host, 'back')).toBe(false)
@@ -559,6 +563,41 @@ eachApp('the mobile user agent (design §9.3)', () => {
     expect(callsOf(host, 'browser::navigate')).toHaveLength(2)
   })
 
+  it('nor one that an agent had as it slept, and left before the first picture', async () => {
+    const conversation = { id: 'c1', name: 'Checkout redesign' }
+    const holder = { kind: 'agent', conversation, since: 1 }
+    const TAB: FakeTab = { session_id: 's1', url: 'https://shop.acme.example/checkout', conversation }
+    const ways: [string, FakeTab, (host: TestHost, fake: FakeBrowser) => Promise<unknown>][] = [
+      ['as it is opened', { ...TAB, active: false, holder }, async () => {}],
+      ['as it falls asleep', { ...TAB, holder }, (host) => tell(host, { active: false })],
+      [
+        'as a list says',
+        { ...TAB, active: false },
+        async (host, fake) => {
+          fake.tabs[0].holder = holder
+          await host.emitObserved('browser::on-session-stopped', { session_id: 's9', reason: 'closed', timestamp: 1 })
+          await host.tick(150)
+        },
+      ],
+      // A conversation alone has nothing there.
+      ['by nobody', { ...TAB, active: false }, async () => {}],
+    ]
+    const tell = (host: TestHost, now: object) =>
+      host.emitObserved('browser::on-session-updated', { session_id: 's1', timestamp: 1, ...now })
+    for (const [way, tab, sleeps] of ways) {
+      const fake = new FakeBrowser([tab])
+      const { host } = await start({ fake })
+      // What the app knew as it opened the tab: no list tells it of the agent again.
+      if (way !== 'as a list says') fake.hold('browser::sessions::list')
+      await openTab(host, 's1')
+      if (tab.active !== false) await host.emit('screen', 'frame', [412, 780, false])
+      await sleeps(host, fake)
+      await tell(host, { active: true, holder: null })
+      await host.emit('screen', 'frame', [412, 780, true])
+      expect([way, callsOf(host, 'browser::history').length]).toEqual([way, way === 'by nobody' ? 1 : 0])
+    }
+  })
+
   it('never reloads a blank tab, nor one already the size of the view', async () => {
     const { host } = await start({ tabs: [...TABS, { session_id: 'b', url: 'about:blank' }] })
     await openTab(host, 'b')
@@ -664,42 +703,68 @@ eachApp('the page menu', ({ grid }) => {
     'Zoom in',
     'Zoom out',
     'Actual size',
-    'Screenshot',
+    'Picture',
+    'Record',
+    'Show the site as a computer',
+    'What went wrong',
     'Console',
     'Network',
-    'History',
-    'Copy URL',
-    'Share URL',
+    'Where this tab was',
+    'Copy the address',
+    'Share the address',
     'Open in browser',
-    'Clear site data…',
+    'Forget this site…',
     'Close tab',
   ]
 
   it('lists the v0 actions, the zoom level as a hint', async () => {
     const { host } = await opened('t1', { ui: choose(null) })
     await host.press('tab-menu')
-    const menu = host.menus.at(-1) as {
+    if (grid) {
+      expect(host.menus).toEqual([])
+      expect(props(host, 'more').open).toBe(true)
+      expect(props(host, 'more-title').text).toBe('Example Domain')
+      expect(props(host, 'zoom-reset').text).toBe('100%')
+      const titles = host.findAll({ type: 'ListRow' }).map((n) => n.props?.title)
+      expect(titles).toEqual([
+        'What went wrong',
+        'Where this tab was',
+        'Forward',
+        'Show the site as',
+        'Zoom',
+        'Type into the page',
+        'Open in browser',
+        'Forget this site',
+        'Close tab',
+      ])
+      for (const tag of ['reload', 'find', 'picture', 'record', 'copy', 'share']) {
+        expect(exists(host, `more-${tag}`)).toBe(true)
+      }
+      return
+    }
+    const listed = host.menus.at(-1) as {
       title: string
       actions: { label: string; hint?: string; destructive?: boolean }[]
     }
-    expect(menu.title).toBe('Example Domain')
-    // What the Dock has no room for comes before the rest.
-    const labels = menu.actions.map((a) => a.label)
-    expect(labels).toEqual(grid ? ['Forward', 'Reload', 'Type into the page', ...MENU] : MENU)
-    expect(menu.actions.find((a) => a.label === 'Actual size')?.hint).toBe('100%')
-    expect(menu.actions.filter((a) => a.destructive).map((a) => a.label)).toEqual(['Clear site data…'])
+    expect(listed.title).toBe('Example Domain')
+    expect(listed.actions.map((a) => a.label)).toEqual(MENU)
+    expect(listed.actions.find((a) => a.label === 'Actual size')?.hint).toBe('100%')
+    expect(listed.actions.filter((a) => a.destructive).map((a) => a.label)).toEqual(['Forget this site…'])
   })
 
   it('zooms, and applies the zoom again after each navigation', async () => {
     const { host } = await opened('t1', { ui: choose('Zoom in', 'Zoom in', null, 'Actual size') })
+    await menu(host, 'Zoom in')
+    await menu(host, 'Zoom in')
     await host.press('tab-menu')
-    await host.press('tab-menu')
-    await host.press('tab-menu')
-    const { actions } = host.menus.at(-1) as { actions: { label: string; hint?: string }[] }
-    expect(actions.find((a) => a.label === 'Actual size')?.hint).toBe('125%')
+    if (grid) expect(props(host, 'zoom-reset').text).toBe('125%')
+    else {
+      const { actions } = host.menus.at(-1) as { actions: { label: string; hint?: string }[] }
+      expect(actions.find((a) => a.label === 'Actual size')?.hint).toBe('125%')
+    }
     await host.emitObserved('browser::on-navigated', { session_id: 't1', url: 'https://example.com/b', timestamp: 1 })
     expect(callsOf(host, 'browser::zoom').at(-1)).toEqual({ session_id: 't1', action: 'set', level: 125 })
-    await host.press('tab-menu')
+    await menu(host, 'Actual size')
     expect(callsOf(host, 'browser::zoom').at(-1)).toEqual({ session_id: 't1', action: 'reset' })
     const before = callsOf(host, 'browser::zoom').length
     await host.emitObserved('browser::on-navigated', { session_id: 't1', url: 'https://example.com/c', timestamp: 2 })
@@ -708,7 +773,7 @@ eachApp('the page menu', ({ grid }) => {
 
   it('find in page takes the bar: search after a pause, next, previous, close', async () => {
     const { host } = await opened('t1', { ui: choose('Find in page') })
-    await host.press('tab-menu')
+    await menu(host, 'Find in page')
     expect(exists(host, 'address-bar')).toBe(false)
     expect(host.find('find-field').props).toMatchObject({ autofocus: true, keyboard: 'search' })
     await host.type('find-field', 'domain')
@@ -726,69 +791,118 @@ eachApp('the page menu', ({ grid }) => {
   })
 
   it('a screenshot is shared or saved to Downloads', async () => {
-    const { host } = await opened('t1', { ui: choose('Screenshot', 'Share', 'Screenshot', 'Save to Downloads') })
-    await host.press('tab-menu')
+    const { host } = await opened('t1', { ui: choose('Picture', 'Share', 'Picture', 'Save to Downloads') })
+    await menu(host, 'Picture')
     expect(callsOf(host, 'browser::screenshot')).toEqual([{ session_id: 't1', format: 'png' }])
     expect(host.menus.at(-1)).toMatchObject({
-      title: 'Screenshot',
+      title: 'Picture',
       actions: [{ label: 'Share' }, { label: 'Save to Downloads' }],
     })
     expect(host.shared.at(-1)).toMatchObject({ data: 'iVBORw0KGgo=', mime: 'image/png' })
     expect(String((host.shared.at(-1) as { filename: string }).filename)).toMatch(
       /^screenshot-example\.com-\d{8}-\d{6}\.png$/,
     )
-    await host.press('tab-menu')
+    await menu(host, 'Picture')
     expect(host.saved).toHaveLength(1)
     expect(host.toasts.at(-1)?.text).toMatch(/^Saved to Downloads\/iii\/screenshot-example\.com-/)
   })
 
+  it.each([
+    ['cancelled', []],
+    ['failed', ['The disk is full']],
+  ])('a picture that the person gives up saving is nothing that happened, a failed one is told: %s', async (code, says) => {
+    const { host } = await opened('t1', { ui: choose('Picture', 'Save to Downloads') })
+    // The iii app asks where to; it answers with this in place of a path.
+    host.saved.push = () => {
+      void host.fail(host.requests.at(-1)?.reqId as number, code, 'The disk is full')
+      return 0
+    }
+    await menu(host, 'Picture')
+    expect(host.requests.some((r) => r.method === 'saveFile')).toBe(true)
+    expect(host.toasts.map((t) => t.text)).toEqual(says)
+  })
+
+  it('a picture that is there after the person went elsewhere opens nothing over that', async () => {
+    const { host, fake } = await opened('t1', { ui: choose('Picture', 'Console', 'Picture', 'Share') })
+    fake.hold('browser::screenshot')
+    await menu(host, 'Picture')
+    await menu(host, 'Console')
+    const menus = host.menus.length
+    await fake.release('browser::screenshot')
+    await host.settle()
+    expect(host.menus).toHaveLength(menus)
+    expect(host.toasts.at(-1)?.text).toBe('You left the page before its picture was there')
+    await host.back()
+    await menu(host, 'Picture')
+    expect(host.shared).toHaveLength(1)
+  })
+
+  it('no other site is forgotten than the one that was asked about', async () => {
+    let meanwhile: () => unknown = () => {}
+    const confirm = async () => {
+      await meanwhile()
+      return true
+    }
+    const { host } = await opened('t1', { ui: { ...always('Forget this site…'), confirm } })
+    const goes = (url: string) => () =>
+      host.emitObserved('browser::on-navigated', { session_id: 't1', url, timestamp: 1 })
+    meanwhile = goes('https://paylane.example/')
+    await menu(host, 'Forget this site…')
+    expect(callsOf(host, 'browser::clear-data')).toEqual([])
+    expect(host.toasts.at(-1)?.text).toBe('The page changed meanwhile')
+    // Another page of the same site is what was asked about.
+    meanwhile = goes('https://paylane.example/docs')
+    await menu(host, 'Forget this site…')
+    expect(callsOf(host, 'browser::clear-data')).toHaveLength(1)
+  })
+
   it('clearing site data asks first (destructive), then reloads', async () => {
     let ok = false
-    const { host } = await opened('t1', { ui: { ...always('Clear site data…'), confirm: () => ok } })
-    await host.press('tab-menu')
+    const { host } = await opened('t1', { ui: { ...always('Forget this site…'), confirm: () => ok } })
+    await menu(host, 'Forget this site…')
     expect(host.dialogs.at(-1)).toEqual({
       kind: 'confirm',
-      title: 'Clear data for example.com?',
-      message: 'Cookies, cache and storage of this site.',
-      confirm: 'Clear',
+      title: 'Forget example.com?',
+      message: 'Its cookies, its cache and its storage go, and so does your sign-in there.',
+      confirm: 'Forget',
       destructive: true,
     })
     expect(callsOf(host, 'browser::clear-data')).toEqual([])
     ok = true
-    await host.press('tab-menu')
+    await menu(host, 'Forget this site…')
     expect(callsOf(host, 'browser::clear-data')).toEqual([
       { session_id: 't1', cookies: true, cache: true, storage: true },
     ])
-    expect(host.toasts.at(-1)?.text).toBe('Cleared cookies, cache, storage')
+    expect(host.toasts.at(-1)?.text).toBe('Forgot its cookies, cache, storage')
     expect(callsOf(host, 'browser::history')).toEqual([{ session_id: 't1', action: 'reload' }])
   })
 
   it('copies, shares and opens the URL outside; a blank page has nothing to open', async () => {
-    const { host } = await opened('t1', { ui: choose('Copy URL', 'Share URL', 'Open in browser') })
-    await host.press('tab-menu')
-    await host.press('tab-menu')
-    await host.press('tab-menu')
+    const { host } = await opened('t1', { ui: choose('Copy the address', 'Share the address', 'Open in browser') })
+    await menu(host, 'Copy the address')
+    await menu(host, 'Share the address')
+    await menu(host, 'Open in browser')
     expect(host.clipboard).toEqual(['https://example.com/'])
     expect(host.shared).toEqual([{ text: 'https://example.com/', title: 'Example Domain' }])
     expect(host.opened).toEqual(['https://example.com/'])
 
     const blank = await start({ tabs: [{ session_id: 'b', url: 'about:blank' }], ui: choose('Open in browser') })
     await openTab(blank.host, 'b')
-    await blank.host.press('tab-menu')
+    await menu(blank.host, 'Open in browser')
     expect(blank.host.opened).toEqual([])
     expect(blank.host.toasts.at(-1)?.text).toBe("This page can't open outside the engine's browser")
   })
 
   it('Console, Network and History open as cards of the tab; a visit picked navigates', async () => {
-    const { host, fake } = await opened('t1', { ui: choose('Console', 'Network', 'History') })
-    await host.press('tab-menu')
+    const { host, fake } = await opened('t1', { ui: choose('Console', 'Network', 'Where this tab was') })
+    await menu(host, 'Console')
     expect(host.deck.at(-1)).toMatchObject({ name: 'console', params: { session: 't1' } })
     await host.back()
-    await host.press('tab-menu')
+    await menu(host, 'Network')
     expect(host.deck.at(-1)).toMatchObject({ name: 'network', params: { session: 't1' } })
     await host.back()
     fake.visits = [{ url: 'https://example.com/old', title: 'Old', timestamp: 1 }]
-    await host.press('tab-menu')
+    await menu(host, 'Where this tab was')
     expect(host.deck.at(-1)).toMatchObject({ name: 'history', params: { session: 't1' } })
     await host.itemPress('history-list', '1|https://example.com/old')
     expect(host.deck.map((c) => c.name)).toEqual(['root'])
@@ -797,7 +911,7 @@ eachApp('the page menu', ({ grid }) => {
 
   it('Close tab closes it and opens the next that is awake', async () => {
     const { host } = await opened('t1', { ui: choose('Close tab') })
-    await host.press('tab-menu')
+    await menu(host, 'Close tab')
     expect(callsOf(host, 'browser::sessions::stop')).toEqual([{ session_id: 't1' }])
     expect(host.find('screen').props?.session).toBe('t3')
   })

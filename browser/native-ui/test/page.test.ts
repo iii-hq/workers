@@ -8,6 +8,7 @@ import {
   exists,
   FakeBrowser,
   type FakeTab,
+  menu,
   openTab,
   start,
   subsOf,
@@ -422,7 +423,7 @@ describe('the Dock', () => {
     await updated(host, { asks: 0 })
     await host.emitObserved('browser::on-handoff-resolved', { session_id: 's1', handoff_id: 'h1' })
     await host.drag('screen', 'down')
-    await host.press('tab-menu')
+    await menu(host, 'Find in page')
     await host.drag('screen', 'up')
     expect(exists(host, 'find-bar')).toBe(true)
   })

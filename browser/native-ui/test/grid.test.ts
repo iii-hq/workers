@@ -179,6 +179,25 @@ describe('an event that comes before the read', () => {
   })
 })
 
+describe('an event during a read', () => {
+  it('is newer than the read in what it says, and in nothing else', async () => {
+    const holder = { kind: 'agent', conversation: CHECKOUT, since: 1 }
+    const { host, fake } = await start({ tabs: [SHOP[1], { ...SHOP[0], holder, asks: 1 }] })
+    await updated(host, 's1', { title: 'Where should it go?' })
+    expect(ids(host)).toEqual(['s1', 's2'])
+    Object.assign(fake.tabs[1], { holder: null, title: 'Thank you' })
+    const answer = await slowRead(host, fake)
+    // Two of them, and each has its own.
+    await updated(host, 's1', { asks: 0 })
+    const url = 'https://paylane.example/paid'
+    await host.emitObserved('browser::on-navigated', { session_id: 's1', url, timestamp: 1 })
+    await answer()
+    expect(ids(host)).toEqual(['s2', 's1'])
+    expect(props(host, 'title:s1').text).toBe('Thank you')
+    expect(who(host, 's1')).toBe('paylane.example')
+  })
+})
+
 describe('Undo', () => {
   /** A host whose toasts wait for `answer`. */
   async function closing(tabs = SHOP) {
@@ -213,6 +232,32 @@ describe('Undo', () => {
     await host.tick(20_000)
     expect(ids(host)).toEqual(['s1', 's2', 's3', 's4'])
     expect(callsOf(host, 'browser::sessions::stop')).toEqual([])
+  })
+
+  it('brings each of two back beside the neighbours it had, in whichever order', async () => {
+    const four = ['a', 'b', 'c', 'd'].map((id) => ({ session_id: id, url: `https://shop.acme.example/${id}` }))
+    const all = four.map((t) => t.session_id)
+    for (const first of all)
+      for (const second of all)
+        for (const back of [
+          [0, 1],
+          [1, 0],
+        ]) {
+          if (first === second) continue
+          const undo: ((_: boolean) => void)[] = []
+          const fake = new FakeBrowser(four)
+          const ui = { toast: () => new Promise<boolean>((done) => undo.push(done)) }
+          const { host } = await start({ fake, ui })
+          await host.press(`close:${first}`)
+          await host.press(`close:${second}`)
+          // No read puts them right.
+          fake.hold('browser::sessions::list')
+          for (const which of back) {
+            undo[which](true)
+            await host.settle()
+          }
+          expect([first, second, back, ids(host)]).toEqual([first, second, back, all])
+        }
   })
 
   it('it comes back as it is by then, by what was heard of it and by what was read', async () => {
