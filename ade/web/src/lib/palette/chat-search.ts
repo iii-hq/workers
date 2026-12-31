@@ -53,7 +53,9 @@ function isLowSurrogate(unit: number): boolean {
  * the pull request or the branch. A title hit marks its title instead.
  */
 function reason(hit: SessionSearchHit): PaletteEntry['snippet'] {
-  if (hit.snippet) return focusSnippet(hit.snippet.text, hit.snippet.ranges)
+  // A message that is only an address has no words to show.
+  if (hit.snippet?.text)
+    return focusSnippet(hit.snippet.text, hit.snippet.ranges)
   const pr = hit.pull_request
   const text = pr ? `${pr.repo}#${pr.number}` : hit.branch
   return text ? { text, ranges: [] } : undefined
