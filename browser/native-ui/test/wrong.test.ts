@@ -108,6 +108,8 @@ describe('in words', () => {
     expect(text).toContain('GET shop.acme.example/api/0')
     expect(text).toContain('- and 19 more')
     expect(text).toMatch(/fix it\.$/)
+    // Some addresses hold a whole page, and the Chat takes 32,000 characters.
+    expect(toFix(`data:text/html,${'x'.repeat(40_000)}`, 's1', rows, 31).length).toBeLessThan(4000)
   })
 })
 

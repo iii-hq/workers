@@ -54,3 +54,9 @@ function clean(message: string): string {
   }
   return text.replace(/^(Error|IiiError):\s*/, '')
 }
+
+export const short = (text: string, most: number): string =>
+  text.length > most ? `${text.slice(0, most).trimEnd()}…` : text
+
+/** Of an address that goes to the Chat, which takes 32,000 characters: some hold a whole page. */
+export const MOST_URL = 1000

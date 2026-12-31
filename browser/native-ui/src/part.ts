@@ -1,6 +1,7 @@
 /** A part of a page that a person held: what to call it, where it is, and what an agent is told of it. */
 
 import type { Picked } from './api'
+import { MOST_URL, short } from './format'
 
 export interface Held {
   name: string
@@ -27,8 +28,6 @@ const KINDS: Record<string, string> = {
   textarea: 'A field',
   select: 'A list to choose from',
 }
-
-const short = (text: string, most: number) => (text.length > most ? `${text.slice(0, most).trimEnd()}…` : text)
 
 /** More tags than these in it: it is a place with things in it, whose words together say nothing. */
 const MANY = 4
@@ -64,7 +63,7 @@ export function markOf(held: Held, width: number, height: number): [number, numb
 
 /** What goes to the Chat: what is held, and what the person wants of it. */
 export function toChange(url: string, tab: string, held: Held, wish: string): string {
-  const what = `On ${url} (browser tab ${tab}), “${held.name}” (${held.selector})`
+  const what = `On ${short(url, MOST_URL)} (browser tab ${tab}), “${held.name}” (${held.selector})`
   return `${what}:\n\n${wish || 'Change this: '}${held.html ? `\n\nIts HTML: ${short(held.html, 600)}` : ''}`
 }
 

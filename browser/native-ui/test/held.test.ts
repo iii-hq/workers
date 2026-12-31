@@ -87,6 +87,8 @@ it('what goes to the Chat says where, what, and what is wanted', () => {
     /^On https:\/\/shop\.acme\.example\/lamp \(browser tab s1\), “Desk lamp, brass” \(h2\):\n\nMake it bigger\n\nIts HTML: <h2>x+…$/,
   )
   expect(text.length).toBeLessThan(800)
+  // Some addresses hold a whole page, and the Chat takes 32,000 characters.
+  expect(toChange(`data:text/html,${'x'.repeat(40_000)}`, 's1', h, 'Make it bigger').length).toBeLessThan(2000)
 })
 
 describe('the link that is held', () => {

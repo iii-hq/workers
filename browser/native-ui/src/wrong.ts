@@ -6,6 +6,7 @@
 
 import { hostOf } from './address'
 import type { Wrong, WrongDetail } from './api'
+import { MOST_URL, short } from './format'
 
 /** A file's name, for whoever made the page; the path whole where it ends in none. */
 const fileOf = (path = ''): string => {
@@ -111,5 +112,5 @@ export function toFix(url: string, tab: string, rows: readonly Wrong[], count: n
     return `- ${[title, sub, request, w.status && !sub?.includes(String(w.status)) ? String(w.status) : w.error, at, text].filter(Boolean).join(' · ')}`
   })
   if (count > lines.length) lines.push(`- and ${count - lines.length} more`)
-  return `${counted(count)} on ${url} (browser tab ${tab}):\n\n${lines.join('\n')}\n\nFind out why, and fix it.`
+  return `${counted(count)} on ${short(url, MOST_URL)} (browser tab ${tab}):\n\n${lines.join('\n')}\n\nFind out why, and fix it.`
 }
