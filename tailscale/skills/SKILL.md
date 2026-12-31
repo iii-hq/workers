@@ -76,7 +76,8 @@ unless `serve::reset` is called with `confirm=true`.
 - Tag, route, DNS, user and settings changes can cut devices off, the person's
   own included.
 - An answer starting with `refused:` comes from the operator's `node_guard`
-  setting and holds for every caller: report it, do not look for another way.
+  setting and holds for every caller: report it, with the mistake in that
+  setting if it names one, and do not look for another way.
 
 ## Functions
 

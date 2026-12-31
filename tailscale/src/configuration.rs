@@ -26,7 +26,7 @@ const CONFIG_TIMEOUT_MS: u64 = 5_000;
 const CONFIG_RETRIES: u32 = 3;
 
 /// Refresh the schema and initialize only an entry whose stored value is absent or null.
-pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
+pub async fn register_config(iii: &IIIClient, seed: Option<Value>) -> Result<(), String> {
     let mut payload = json!({
         "id": config_id(),
         "name": "Tailscale",
@@ -39,7 +39,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     // unconditionally: `configuration::ensure` installs it atomically ONLY
     // against an absent/null entry, so a stored operator/Compose override is
     // preserved without a client-side read-then-register race.
-    payload["initial_value"] = seed.cloned().unwrap_or_default().to_json();
+    payload["initial_value"] = seed.unwrap_or_else(|| WorkerConfig::default().to_json());
     ensure_configuration(iii, payload).await
 }
 
