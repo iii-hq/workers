@@ -3,7 +3,8 @@
  * throws the recording away, one rounded track with a red recording dot,
  * the live waveform and the time spoken so far, then a blue check (the
  * Send button's shape and colour) that stops and puts the text in the
- * message box. The cross sits at the far left, away from the mic: a second
+ * message box. Where the console lends its Send, that stands beside it: one
+ * press stops, writes and sends. The cross sits at the far left, away from the mic: a second
  * tap where the mic was lands on the track, which finishes like the check
  * (what a person tapping the mic again expects), never on Discard. It lies
  * over the toolbar (the console makes the toolbar its containing block)
@@ -14,10 +15,10 @@
  */
 
 import { IconButton } from '@iii-dev/console-ui'
-import { Check, X } from '@iii-workers/icons'
+import { ArrowUp, Check, X } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
-import type { DictationController, DictationStatus } from '../lib/dictation'
-import { deepActiveElement, dictationStartedByTouch, editableTarget, takeFocusOnTouch } from '../lib/focus-target'
+import { type DictationController, type DictationStatus, useDictation } from '../lib/dictation'
+import { deepActiveElement, dictationStartedByTouch, editableTarget, isTouchPointer, takeFocusOnTouch } from '../lib/focus-target'
 import { formatClock } from '../lib/format'
 import { LiveWaveform } from '../lib/live-waveform'
 
@@ -26,17 +27,23 @@ export function RecordingBar({
   status,
   holding,
   onDone,
+  onSend,
   onCancel,
 }: {
   controller: DictationController
   status: DictationStatus
   holding: boolean
   onDone: () => void
+  /** Finish, and send the message with the words in it. */
+  onSend?: () => void
   onCancel: () => void
 }) {
   const elapsed = useListeningClock(status)
+  const { state: { silence } } = useDictation(controller)
   const doneRef = useRef<HTMLButtonElement>(null)
   const stopping = status === 'stopping'
+  /** Send was pressed: it is what waits for the words, not Finish. */
+  const [sent, setSent] = useState(false)
 
   // A click on the mic leaves focus on a control now under the bar: carry it to Done.
   // When a finger started it, the composer's editor can still hold focus with the
@@ -52,7 +59,11 @@ export function RecordingBar({
   }, [])
 
   return (
-    <div className="voice-recording-bar" data-status={status} data-holding={holding || undefined} role="group" aria-label="Dictation">
+    // The caret, or the button a finger pressed, keeps the focus. The row around it cancels every
+    // press for that, which costs a tap its click in WebKit: a finger's press stays in here.
+    <div className="voice-recording-bar" data-status={status} data-holding={holding || undefined} role="group" aria-label="Dictation"
+      onPointerDown={(event) => { if (isTouchPointer(event)) event.stopPropagation() }}
+      onMouseDown={(event) => event.preventDefault()}>
       <IconButton
         label="Cancel dictation"
         tooltip="Discard"
@@ -72,13 +83,15 @@ export function RecordingBar({
         }}
       >
         <span className="voice-recording-dot" aria-hidden="true" />
-        <LiveWaveform
-          className="voice-recording-wave"
-          active={status === 'listening'}
-          processing={stopping}
-          getAnalyser={controller.getAnalyser}
-          fadeWidth={32}
-        />
+        {silence && !stopping ? <span className="voice-recording-silence" role="alert">{silence}</span> : (
+          <LiveWaveform
+            className="voice-recording-wave"
+            active={status === 'listening'}
+            processing={stopping}
+            getAnalyser={controller.getAnalyser}
+            fadeWidth={32}
+          />
+        )}
         <span className="voice-recording-time" aria-label={`${Math.floor(elapsed)} seconds`}>
           {formatClock(elapsed)}
         </span>
@@ -88,8 +101,8 @@ export function RecordingBar({
         label="Finish dictation"
         tooltip={stopping ? 'Finishing' : 'Insert the text'}
         tooltipSide="top"
-        className={['voice-recording-done', stopping ? 'is-stopping' : ''].filter(Boolean).join(' ')}
-        aria-busy={stopping || undefined}
+        className={['voice-recording-done', onSend || sent ? 'is-quiet' : '', stopping && !sent ? 'is-stopping' : ''].filter(Boolean).join(' ')}
+        aria-busy={(stopping && !sent) || undefined}
         onPointerDown={takeFocusOnTouch}
         onClick={() => {
           if (!stopping) onDone()
@@ -97,6 +110,23 @@ export function RecordingBar({
       >
         <Check />
       </IconButton>
+      {onSend || sent ? (
+        <IconButton
+          label="Send with what you said"
+          tooltip={stopping ? 'Finishing' : 'Finish and send'}
+          tooltipSide="top"
+          className={['voice-recording-done', stopping ? (sent ? 'is-stopping' : 'is-quiet') : ''].filter(Boolean).join(' ')}
+          aria-busy={(stopping && sent) || undefined}
+          onPointerDown={takeFocusOnTouch}
+          onClick={() => {
+            if (stopping || !onSend) return
+            setSent(true)
+            onSend()
+          }}
+        >
+          <ArrowUp />
+        </IconButton>
+      ) : null}
     </div>
   )
 }

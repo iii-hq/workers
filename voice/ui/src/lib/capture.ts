@@ -10,6 +10,8 @@
  * protocol, which keeps it host-independent and easy to unit test.
  */
 
+import { type MicSilence, watchMicrophone } from './mic-watch'
+
 const WORKLET_NAME = 'voice-capture-processor'
 const BATCH_MS = 100
 
@@ -192,9 +194,13 @@ export interface CaptureChunk {
 
 export interface StartCaptureOptions {
   onChunk: (chunk: CaptureChunk) => void
+  /** The microphone hears nothing any more, or does again. */
+  onSilence?: (silence: MicSilence | null) => void
 }
 
-const FLUSH_TIMEOUT_MS = 300
+/** How long the last sound may take to come, in turns: a page that is stuck when one is over still gets what waits before the next. */
+const FLUSH_TURNS = 3
+const FLUSH_TURN_MS = 100
 
 export interface CaptureHandle {
   /** A tap on the microphone for meters such as the dictation waveform; it feeds nothing else. */
@@ -213,9 +219,10 @@ export async function startCapture(options: StartCaptureOptions): Promise<Captur
   let stream: MediaStream
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      // The browser's own gain control first (it acts on the analog input
-      // level where it can); `applyAutoGain` lifts what is still quiet.
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      // Not the browser's gain control: Chrome's turns the computer's own
+      // input volume down for a loud voice and leaves it there, for every
+      // other app too. `applyAutoGain` changes only this copy of the sound.
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false },
     })
   } catch (err) {
     audioContext.close().catch(() => {})
@@ -264,7 +271,11 @@ async function wireNodes(
     source.connect(node)
     flush = () =>
       new Promise<void>((resolve) => {
-        const timer = window.setTimeout(resolve, FLUSH_TIMEOUT_MS)
+        let timer: number
+        const wait = (turns: number) => {
+          timer = window.setTimeout(() => (turns > 1 ? wait(turns - 1) : resolve()), FLUSH_TURN_MS)
+        }
+        wait(FLUSH_TURNS)
         flushed = () => {
           window.clearTimeout(timer)
           resolve()
@@ -309,12 +320,20 @@ async function wireNodes(
     }
   }
 
+  const heard = new Float32Array(analyser.fftSize)
+  const hasSound = () => {
+    analyser.getFloatTimeDomainData(heard)
+    return heard.some((sample) => sample !== 0)
+  }
+  const unwatch = watchMicrophone(stream.getAudioTracks()[0], audioContext, hasSound,
+    (silence) => options.onSilence?.(silence))
   let stopped = false
   return {
     analyser,
     stop: async () => {
       if (stopped) return
       stopped = true
+      unwatch()
       await flush()
       teardown()
       source.disconnect()

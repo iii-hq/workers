@@ -18,6 +18,8 @@ import { DEFAULT_DICTATION_KEY, type DictationKeyId, dictationKeyLabel } from '.
 import { useDictation } from './dictation'
 import { startOrExplain } from './mic-help'
 import { releaseEndsPushToTalk } from './press'
+import { type Around, fit } from './fit'
+import { type DraftPlace, type PlacedWords, setPressedMic } from './held-place'
 import {
   deepActiveElement,
   editableTarget,
@@ -171,6 +173,7 @@ export function MicButton({
   phase,
   level = 0,
   shortcut,
+  disabled = false,
 }: {
   pointer: MicPointer
   className: string
@@ -180,8 +183,11 @@ export function MicButton({
   level?: number
   /** Key label shown in the idle tooltip. */
   shortcut?: string
+  /** The running dictation is another box's. */
+  disabled?: boolean
 }) {
-  const { listening, errorFlash } = pointer
+  const { errorFlash } = pointer
+  const listening = pointer.listening && !disabled
   const state = phase ?? (listening ? 'listening' : 'idle')
   const classes = [className, listening ? 'listening' : '', `is-${state}`].filter(Boolean).join(' ')
   const idleTip = shortcut ? `Dictate · ${shortcut}` : 'Dictate'
@@ -193,11 +199,15 @@ export function MicButton({
       tooltip={tip}
       title={errorFlash ?? undefined}
       aria-pressed={listening}
+      disabled={disabled}
       style={{ '--voice-level': level } as React.CSSProperties}
       className={classes}
       onPointerDown={(event?: React.PointerEvent) => {
         // Remember how a dictation that starts on this press was started.
-        if (state === 'idle' || state === 'error') setDictationStartedByTouch(isTouchPointer(event))
+        if (state === 'idle' || state === 'error') {
+          setDictationStartedByTouch(isTouchPointer(event))
+          setPressedMic(event?.currentTarget ?? null)
+        }
         takeFocusOnTouch(event)
         pointer.onPointerDown()
       }}
@@ -208,7 +218,17 @@ export function MicButton({
       // browser synthesizes after the tap would then land on the composer and
       // open the keyboard. Suppress that ghost click.
       onTouchEnd={(event: React.TouchEvent) => event.preventDefault()}
-      onClick={(event: React.MouseEvent) => event.stopPropagation()}
+      onClick={(event: React.MouseEvent) => {
+        event.stopPropagation()
+        // The keyboard and a screen reader press without a pointer.
+        if (event.detail !== 0) return
+        if (state === 'idle' || state === 'error') {
+          setDictationStartedByTouch(false)
+          setPressedMic(event.currentTarget)
+        }
+        pointer.onPointerDown()
+        pointer.onPointerUp()
+      }}
       onContextMenu={(event: { preventDefault(): void }) => event.preventDefault()}
     >
       <Mic />
@@ -218,28 +238,53 @@ export function MicButton({
 
 /**
  * Hand finished dictation over. Like Wispr Flow it is typed into the field
- * you were in (`target`, captured when dictation began, else whatever has
- * focus now): the IDE's editor or terminal, a search box. The chat composer,
- * or no field at all, goes through `host.chat.compose`; the clipboard is the
- * last resort.
+ * you were in (`target`, captured when dictation began; whatever has focus now
+ * where nobody looked then, or the field is gone): the IDE's editor or terminal,
+ * a search box. In a chat's draft it goes to the `place` marked as dictation
+ * began, fitted to the words around it; a console that marks none gets it
+ * through `host.chat.compose`. The clipboard is the last resort.
  */
 export async function deliverTranscript(
-  host: { chat?: { compose?: (draft: { text?: string }) => void } },
+  host: { chat?: { compose?: (draft: { text?: string; sessionId?: string }) => unknown } },
   text: string,
   target?: HTMLElement | null,
   /** Told where the text stands now, for what may still be done with it there. */
   onTyped?: (where: 'field' | 'composer', field: HTMLElement | null) => void,
+  /** The chat it is for, and no other one. */
+  sessionId?: string,
+  /** The place marked for it, which is in one chat's draft already. */
+  draft?: {
+    place: DraftPlace
+    heard: string
+    lost?(): void
+    /** Told once the words stand in a box, and what was around them. */
+    placed?(words: PlacedWords, around: Around): void
+  } | null,
 ): Promise<'field' | 'composer' | 'clipboard' | 'failed'> {
   // This dictation is over: the next one records how it starts.
   const touch = dictationStartedByTouch()
   setDictationStartedByTouch(false)
-  const field = target?.isConnected ? target : editableTarget(deepActiveElement())
+  if (draft) {
+    const around = draft.place.around()
+    const { heard, lost, placed } = draft
+    if (draft.place.insert(fit(text, around), {
+      heard,
+      ...(lost ? { lost } : {}),
+      ...(placed ? { placed: (words: PlacedWords) => placed(words, around) } : {}),
+    })) {
+      if (touch) releaseComposerFocus()
+      return 'composer'
+    }
+    // Its chat is gone or did not take them: no other one gets the words.
+    return (await copyText(text)) ? 'clipboard' : 'failed'
+  }
+  // Without a field it is for the message box, also when a search has the focus by now; so it is for a chat that was named.
+  const field = target === null || target?.isConnected ? target : sessionId ? null : editableTarget(deepActiveElement())
   if (field && !isChatComposer(field) && typeInto(field, text)) {
     onTyped?.('field', field)
     return 'field'
   }
-  if (host.chat?.compose) {
-    host.chat.compose({ text: `${text} ` })
+  if (host.chat?.compose && host.chat.compose({ text: `${text} `, ...(sessionId ? { sessionId } : {}) }) !== 'unavailable') {
     onTyped?.('composer', null)
     if (touch) releaseComposerFocus()
     return 'composer'

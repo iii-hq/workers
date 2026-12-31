@@ -67,6 +67,12 @@ import {
   onComposerInsert,
   registerComposer,
 } from '@/lib/composer-insert'
+import {
+  flushPlaces,
+  registerPlaceKeeper,
+  type SavedPlace,
+} from '@/lib/composer-place'
+import { ComposerSendingContext } from '@/lib/composer-send'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
@@ -93,6 +99,7 @@ import type {
 import type {
   ComposerControlProps,
   ComposerControlRegistration,
+  ComposerSending,
 } from '@/types/injectable-ui'
 import { AttachmentButton } from './AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
@@ -131,6 +138,7 @@ import {
   $fillPromptWithChips,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
+import { holdLexicalPlace } from './lexical/place'
 import { effortOptionsFor, ModelPicker } from './ModelPicker'
 import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
 import {
@@ -977,6 +985,33 @@ export function Composer({
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
 
+  // A dictation in this composer: its words belong to the message that is sent.
+  const finishFirstRef = useRef<(() => Promise<boolean>) | null>(null)
+  const finishingRef = useRef(false)
+  const sendRef = useRef<() => void>(() => {})
+  const submitRef = useRef<() => void>(() => {})
+  const mountedRef = useRef(false)
+  useLayoutEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const openSessionRef = useRef(sessionId)
+  openSessionRef.current = sessionId
+  const sending = useMemo<ComposerSending>(
+    () => ({
+      send: () => sendRef.current(),
+      finishFirst(finish) {
+        finishFirstRef.current = finish
+        return () => {
+          if (finishFirstRef.current === finish) finishFirstRef.current = null
+        }
+      },
+    }),
+    [],
+  )
+
   // Before the effects that send: a send that is off must not go out in the
   // same moment the chat can send again.
   const dropped = useRef(dropHeld)
@@ -989,6 +1024,7 @@ export function Composer({
     onHeldDropped?.(failed ? 'failed' : 'blocked')
   }, [dropHeld, submitDisabled, holdSubmit, onHeldDropped, setPending])
 
+  // The draft as it stands. A person's own send goes through `handleSend`.
   const handleSubmit = useCallback(() => {
     if (submitDisabled) {
       // A block that ends by itself, like a chat still loading: the send is
@@ -1064,6 +1100,38 @@ export function Composer({
     updateAttachments,
     setPending,
   ])
+
+  const handleSend = useCallback(() => {
+    // The words of the send before this one are still on their way.
+    if (finishingRef.current) return
+    const finish = finishFirstRef.current
+    if (!finish) {
+      submitRef.current()
+      return
+    }
+    finishFirstRef.current = null
+    finishingRef.current = true
+    const session = openSessionRef.current
+    void finish()
+      .catch(() => false)
+      .then((done) =>
+        // The editor takes the words in before this runs.
+        setTimeout(() => {
+          finishingRef.current = false
+          // Left meanwhile: the words are in the stored draft by now, and the
+          // one this composer still has is without them.
+          if (!mountedRef.current || openSessionRef.current !== session) return
+          if (done) submitRef.current()
+        }, 0),
+      )
+  }, [])
+  submitRef.current = handleSubmit
+  sendRef.current = handleSend
+  const actionsWithSend = composerActions ? (
+    <ComposerSendingContext.Provider value={sending}>
+      {composerActions}
+    </ComposerSendingContext.Provider>
+  ) : null
 
   // A draft whose send was decided before the chat opened goes the moment
   // the composer can send it — with a model, or the send would be refused
@@ -1338,6 +1406,31 @@ export function Composer({
     () => (externalInput ? registerComposer(composerId, sessionId) : undefined),
     [composerId, externalInput, sessionId],
   )
+  // Text that comes later (dictation) goes where the caret was, see
+  // `lib/composer-place`. A side chat has a mic as well, so it keeps places
+  // too, though no page may write into it.
+  useEffect(() => {
+    const hold = (saved?: SavedPlace | null) =>
+      lexicalEditorRef.current
+        ? holdLexicalPlace(lexicalEditorRef.current, saved)
+        : null
+    return registerPlaceKeeper(composerId, {
+      chatId: sessionId,
+      element: () => lexicalEditorRef.current?.getRootElement() ?? null,
+      hold: () => hold(),
+      holdAt: hold,
+      text: () =>
+        lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ?? null,
+      subject: () => browseIdRef.current,
+      focus: () => lexicalEditorRef.current?.focus(),
+    })
+  }, [composerId, sessionId])
+  // Once a queued message left the editor, the draft takes what waited for it.
+  useEffect(() => {
+    if (browseId !== null) return
+    const later = setTimeout(() => flushPlaces(composerId))
+    return () => clearTimeout(later)
+  }, [browseId, composerId])
   useEffect(
     () =>
       externalInput
@@ -1543,7 +1636,7 @@ export function Composer({
               whileTap={reduceMotion ? undefined : 'pressed'}
               variants={actionPressVariants}
               transition={actionPressSpring}
-              onClick={handleSubmit}
+              onClick={handleSend}
               disabled={inputDisabled || (submitBlocked && !holdSubmit)}
               aria-busy={waits || undefined}
               aria-label={
@@ -1587,7 +1680,7 @@ export function Composer({
           if (browseIdRef.current === null) onTextChange?.(text)
           if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
-        onSubmit={handleSubmit}
+        onSubmit={handleSend}
         clearToken={clearToken}
         placeholder={
           blocked
@@ -1795,7 +1888,7 @@ export function Composer({
                 {composerActions ? (
                   <div className="flex shrink-0 items-center">
                     <ComposerActionsSlot layout="narrow">
-                      {composerActions}
+                      {actionsWithSend}
                     </ComposerActionsSlot>
                   </div>
                 ) : null}
@@ -1926,7 +2019,7 @@ export function Composer({
                 />
               )}
               <ComposerActionsSlot layout="wide">
-                {composerActions}
+                {actionsWithSend}
               </ComposerActionsSlot>
               {/* ONE action button. Mid-stream the slot shows Stop, but the moment
  the composer holds queueable content (text or attachments) it

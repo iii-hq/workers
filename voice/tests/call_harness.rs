@@ -323,7 +323,7 @@ async fn talk() -> Talk {
 /// and, for a worker of before, the two in one.
 fn start(agreed: &Value) -> Value {
     let mut start = json!({ "session_id": SIDE_CHAT, "output_function_id": APP,
-        "language": "pt-BR", "agreed": agreed });
+        "language": "pt-BR", "agreed": agreed, "from": { "device": { "form": "phone" } } });
     if agreed.is_object() {
         let sides = ["listening", "reading"].iter();
         let ids = sides.filter_map(|side| agreed[side].as_array()).flatten();
@@ -392,6 +392,12 @@ async fn a_cut_does_not_say_stopped_while_the_turn_still_runs() {
     talk.harness.seen.lock().unwrap().running = Some("t_1".into());
     talk.microphone.says_something(&talk.harness).await;
     talk.harness.words(0).await;
+    // The words are told before they are sent.
+    let sent = talk
+        .harness
+        .until("the message", |seen| seen.sent.first().cloned());
+    let from = sent.await["options"]["from"].clone();
+    assert_eq!(from, json!({ "device": { "form": "phone" } }));
     let app = &talk.microphone.call;
     let call = json!({ "call_id": app["call_id"], "call_token": app["call_token"] });
     let answer = talk.harness.call("voice::call::cut", call.clone()).await;
