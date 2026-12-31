@@ -613,6 +613,7 @@ export function ModelPicker({
   const pickerTrigger = (
     <Pressable
       ref={triggerRef}
+      data-model-trigger
       aria-label={
         loading
           ? 'model (loading catalog)'
