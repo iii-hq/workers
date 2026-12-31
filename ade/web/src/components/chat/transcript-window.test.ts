@@ -141,8 +141,10 @@ describe('isLiveRow', () => {
   })
 
   it('pins a batch holding an ask card, answered or not', () => {
-    const ask = call('c', { functionId: 'harness::ask' })
-    expect(liveOf(groupRow('g', [call('done'), ask]))).toBe(true)
+    for (const functionId of ['harness::ask', 'harness::ask::secret']) {
+      const ask = call('c', { functionId })
+      expect(liveOf(groupRow('g', [call('done'), ask]))).toBe(true)
+    }
   })
 
   it('lets a settled batch and settled prose leave the window', () => {

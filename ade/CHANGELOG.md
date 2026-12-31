@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Added
+
+- **A pasted API key stays out of the message.** A key pasted into the draft, alone or as
+  `NAME=value`, one per line, becomes a chip above it. "Keep out of the chat" puts only its name into
+  the message. When the agent asks for that secret with `harness::ask::secret`, the card shows the
+  command and has the key filled in; Save stays the person's. The key is only in the memory of that
+  browser tab: a chip until you decide, a kept key for up to an hour. A reload forgets both, and the
+  card then asks for it. "Paste as is" and ⌘⇧V / Ctrl+Shift+V put the key into the draft as before. For chats with iii's own agent,
+  where the harness has `harness::ask::secret` and `secrets` has `secrets::once::set`.
+- **Add a secret to a message on purpose.** `/secret` in the message box opens a dialog for a value of
+  any kind and its name. It goes the way of a pasted key: only the name is in the message, and the
+  card of `harness::ask::secret` has the value filled in.
+- **Secrets are found with `$`, like skills.** In the new message box `$` also lists the secrets this
+  chat keeps and those you have saved, by name, with "Add a secret…" as the last row. A saved one
+  says where it is kept, and what you do when the agent asks: approve it on the card, or type it there
+  where it can't be handed out. In the message and in what was sent, a secret
+  shows as a chip with its name; what the agent reads stays the same sentence. The new message box now
+  also catches a pasted key, as the usual one does.
+
 ### Changed
 
 - **A story preview has an origin of its own**, as has every page a worker serves under `/ui-files`.
@@ -25,6 +44,18 @@
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
+- **The `/` menu lists everything at once, best match first.** In a chat with Claude Code, Codex or
+  another agent it has the agent's own commands and your skills; before, it had only the first. The
+  exact name comes first, then names that start with what you typed, a word inside a name, a part of
+  one, a close spelling, and descriptions last; accents don't matter, and what can't run now is at
+  the end. Enter takes a command whose name has what you typed; a close spelling only once you move
+  to it, so a path such as `/tmp` stays a path. Behind other words it offers what works there, your
+  skills and `/model`. It opens with what it already knows, says when nothing
+  matches or a list could not be loaded, and a list that lands late no longer moves the highlighted
+  row. A skill in a draft from before a reload is attached again instead of going out as bare words.
+  Each skill says where it comes from: this project, you, a worker or a kit (needs an
+  iii-directory whose rows have `source`). `/Compact` works like `/compact`, and `/compact` with
+  files attached keeps them and says why it did not run.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
@@ -65,6 +96,10 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
+- **A key is no longer stored while the console can't read who may use it.** It wrote the key for the
+  asking worker alone then, and the others lost it without a word. Now it writes nothing and says why.
+- The `/ws` proxy adds the same token to `secrets::once::set`, which saves a value one worker may
+  read once.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
@@ -75,18 +110,44 @@
 
 ### Added
 
+- **The private card a person opened has its row in the chat** (`secret_card`), and
+  a worker's call renderer can put something under a call's row, folded or open
+  (`metadata.display: 'beside'`).
+- **Every open console says when a saved secret went to a worker for one command**, until
+  somebody dismisses it, also after a reload (`secrets::once::on-handed-out` and
+  `secrets::once::handed-out`). A provider's key says when that last was.
+- **A chat that waits for a secret says so.** The harness's private card for a key or a password
+  (`harness::ask::secret`) counts as a question: the chat reads "waiting for your answer", the
+  notice above the composer names it and jumps to it, and the card stays open while you scroll, with
+  what you typed in it. Once its time is up it no longer counts.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **A chat whose agent goes on beside its question reads as working.** A card with
+  `keep_working` no longer makes it say "waiting for your answer" while the agent works.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **`/side` and `/model`.** `/side why is it red?` opens a new side chat, asks there and shows it,
+  while this chat goes on, also in the middle of a reply; files go along, and `/btw` does the same.
+  `/model` opens the model picker, also behind other words, and leaves the draft alone. Where one
+  can't run, the menu shows it greyed with the reason; typed anyway, it says the reason and your
+  words stay in the composer. So far only a chat that iii runs itself can have side chats; an agent
+  that has a `/side` or `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
+  as Claude Code's, which the console doesn't follow; an agent that chooses its model itself keeps its
+  own.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **`#` finds pull requests in the rich text composer,** by number or by words of the title, and
+  writes the address of the one you pick into the text. They are those of the folder's repository on
+  GitHub, in a fork those of `upstream`. That needs the `github` worker, and an `ide` worker that
+  names the repository; without them `#` lists files as before.
+- **The rich text composer's `@` menu finds names with spaces** too, as today's does: `@Fix login`
+  stays open as long as a found name contains it, and in ordinary prose Enter sends.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -97,6 +158,11 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **The message box's menus open as fast with hundreds of skills.** Past 50 rows only those near the
+  view are drawn, and the highlighted one. In both message boxes.
+- **Drag a chat from the chat list into a message.** Dropped anywhere on another chat, it becomes the
+  same `@session` chip the `@` menu makes, where the caret is. Pinned chats and a project's chats
+  are still rearranged by dragging them within the list.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -115,8 +181,26 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **A menu row that is cut off shows in full** on a card beside the rich text composer's menus, for
+  the row you are on. Not on a touch screen, where it would cover the others.
+- **Workers bring commands of their own.** A function with a `command` in its metadata is in the
+  `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
+  the command and answers with words for the composer, which you send yourself, or a line in the
+  chat. When iii, the chat's agent or another worker has the same name, it is written
+  `/worker:name`. How to add one: the skill `ade/commands`.
+- **The rich text composer's `/` menu is today's** (Settings, Chat, "Rich text composer"): the same
+  list, the same order, workers' commands, `/side` and `/model` included.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **A new message box to try: Settings › Chat › "Rich text composer".** It shows headings, lists,
+  bold and code as you write, instead of their Markdown. It's off by default and set per browser. Both
+  boxes keep the same draft, so an unsent message and its files stay when you switch. If it can't be
+  loaded, the usual one takes over and says so. A build starts everybody on it with
+  `VITE_ADE_COMPOSER=rich`; a choice made in Settings wins.
+- **`$` and `:` for skills, in the rich text composer.** `$` lists your skills alone and puts in the
+  one you pick, as `/skill:` does; prices such as `$5` open nothing. `:` puts the text of a skill
+  into the message, for you to change before it goes out. Enter waits while it is read, and if you
+  write on meanwhile your words stay as they are.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -206,9 +290,16 @@
 - **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
   chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
   chat picked before is still being read.
+- **The composer's `@` menu finds names with spaces.** It closed at the first space, so `@Fix login`
+  could not find a chat, a ticket or a file by its whole name. It now stays open as long as a found
+  name contains what was typed; in ordinary prose it closes and Enter sends, as before.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **A folder dropped on a chat says that it can't be attached.** It became a chip like a file's, but
+  its content couldn't be read. Files dropped with it are attached as before.
 - The context pane names a sub-agent once when its title is its display name.
+- **A draft that is only a file stays when you press ↑ or Edit a queued message.** Without words
+  it counted as empty, and the queued message took its place.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
@@ -263,6 +354,8 @@
   apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
   wrong order until a reload, because the chat listed them as their events arrived. It now follows
   the stored order.
+- **A file you take out of a draft and bring back with an undo arrives.** Taking it out had deleted
+  its stored copy, and the message then pointed at a file that was gone. It is stored again now.
 - **A direct call's card shows its description again.** An `agent_call` model sometimes calls
   the target by its own name with the wrapper's arguments (`coder::read-file` with
   `{description, payload}`); transcripts written before the harness recorded such a call as

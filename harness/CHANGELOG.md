@@ -4,6 +4,12 @@
 
 ### Added
 
+- **The person can enter a secret for a command that failed without one.**
+  `harness::ask::secret-for {session_id, function_call_id}` opens the private card
+  for a `shell::exec` call whose result says which credential it lacked
+  (`missing_secrets`, from `ide`), without the agent asking. The harness reads the
+  command and the variables from the chat and refuses what doesn't fit. The agent is
+  told when the value is saved, and nothing otherwise.
 - **The Chat shows what an iii agent left running** (chat-activity D8). iii's
   row of `harness::harnesses::list` says `capabilities.background: true`, and
   `iii::background::list|read|stop|on-changed` (internal) give the commands of
@@ -20,6 +26,25 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **A sub-agent's question goes to its parent agent first.** The agent that
+  spawned it answers with `harness::ask::reply-to-child` when the answer
+  follows from the task, or passes the question to the person. Its answer is
+  marked as an agent's (`origin.parent_answer`), so a handoff, memory and search
+  don't take it for the person's. Questions about
+  access, publishing, money and data always go to the person, and so does one that
+  doesn't name its class (`about.class`). An entry that
+  waits for the parent carries `waits_on: "agent"`; `harness::on-ask` fires,
+  and `expires_in_min` begins, when the person is asked.
+- **Sub-agents can ask.** `harness::ask` no longer refuses a sub-agent. While
+  its question is open the sub-agent does not count as finished, so its parent
+  gets no empty report; the answer goes on with it, and its real end is
+  reported. Stopping either of them closes the question. The entry names the
+  session it was started from (`parent_session_id`).
+  Before going back to an earlier harness, answer or dismiss every open question
+  of a sub-agent: that harness can't close its card, and deleting the chat there
+  doesn't finish. One its parent agent answered is missing from that harness's
+  lists, and its entry stays when the chat is deleted there. Starting this
+  version again puts both right.
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.
@@ -399,6 +424,19 @@
   run on it. Errors are one JSON object with a `code`. The event is a hint to read again, carries no link or code, and has the
   harness observe `tmux::on-changed` only while something observes it. A row of
   `harness::harnesses::list` names its family in `account_family`.
+- **A private card for a secret.** The card of `harness::ask::secret` shows who
+  asks and in what words, the one command the value is for, its folder and the
+  variable each value goes into. The page gives what is typed straight to the
+  `secrets` worker and tells the harness only that it is saved. The value is for
+  one use, within an hour. The agent isn't shown it. But it can change what the
+  command runs, and the command, or another one the agent runs meanwhile, can
+  show it the value; the card says so. A key of several lines keeps its line
+  breaks, and a known kind of key pasted into the message while the card is open
+  goes into the card. A key the person kept out of the message is filled in by
+  itself when a hidden field has its name, and the card says so. A secret the
+  person has saved under that name can be chosen instead: only its name is sent,
+  and the command gets its value once. The card is T3 Code's; its notice is in
+  `NOTICE`.
 - `harness::accounts::*` serves every family a worker holds (harness-hub F3, F4): a worker with
   `<prefix>::accounts::describe` is found by it, and its families are listed, signed in, changed
   and removed through its own functions. Today those are `codex` (provider-openai-codex) and
@@ -414,10 +452,27 @@
   family id; `harness::projects::update` takes `accounts` for it.
 - A `client_ref` answers its sign-in while `sign_in::status` does, also one that ended; with
   another account or shape it is `invalid_input`.
+- **An option of a question can carry a preview.** `harness::ask` and
+  `harness::ask::open` take `preview` on an option: markdown of up to 4,000
+  characters that a client may show under it. The entry carries it while the
+  question is open, the result details for good.
+  Before going back to an earlier harness, answer or dismiss every open question
+  with a preview: that harness can't close its card, and deleting the chat there
+  doesn't finish. Starting this version again puts it right.
 - A sign-in with `make_default` whose account didn't become the default ends `done` with the
   problem `default_unchanged` and why; `result.default` is what tmux says, or said last.
 - `harness::accounts::resolve` answers the default account for a pin whose account is gone.
 - A turn on an account whose removal tmux never answered says that tmux isn't answering.
+- **An answer can carry files.** A row of `harness::ask::answer`'s `answers`
+  takes `attachments`, the `image` and `file` blocks of a user message; they
+  arrive as blocks of the message the answer becomes. A harness worker says
+  `takes_files: true` in `harness::ask::open` when its agent gets them; without
+  it an answer with files is refused and the card stays open.
+  Before going back to an earlier harness, answer or dismiss every open question
+  of another harness's agent that takes files (`takes_files` on its entry): that
+  harness can't close a card with a field it doesn't know. A question answered
+  with files is missing from its lists, and its entry stays when the chat is
+  deleted there. Starting this version again puts both right.
 - Permissions: agents may call those three reads; sign-ins, `set_default`, pins, edits, removals
   and rules need the person's approval, as `tmux::accounts::*` do; `resolve` is denied.
 - Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat
@@ -653,6 +708,20 @@
   the Needs-you index without anyone writing again.
 - A worker's relay state set while its card's answer was in delivery left the card
   `answering`: the close now keeps it.
+- **A question can leave the agent working.** `harness::ask` takes
+  `keep_working: true`: the turn goes on, and the answer joins it or starts a
+  new one. The entry and the result details carry it. A chat message with a line
+  for each question of such a card closes only the open card it fits best; when
+  two fit alike, all stay open. A turn that finishes with a question still open
+  now reads `awaiting answer`, and withdrawing the last open question clears
+  that. What the model reads about an ask now says, for each mode, whether its
+  turn ends. The entry keeps when its answer was given
+  (`answered_at`), so a Stop pressed after it still holds when the delivery is
+  late, for an hour and until the harness restarts.
+  Before going back to an earlier harness, answer or dismiss every open question
+  with `keep_working`, and let a given answer arrive: that harness can't close
+  such a card, deleting the chat there doesn't finish, and neither does its start
+  while an answer is under way. Starting this version again puts it right.
 - The 120 s watch of an `applying` relay could be lost: an older `harness::ask::relay` call
   finishing after a newer one cancelled the newer one's watch, and a watch whose state read
   failed gave up. A card's relay write and its watch now go one at a time (boot recovery reads
@@ -738,6 +807,23 @@
 - Agents cannot call `claude-code::*` (provider-claude-code's Chat harness: the observer
   that ends a conversation's background session, the list of its terminals), whatever a
   policy says, as for `acp-client::*`; fp and code-runner refuse them too.
+- **An agent can ask for a secret that one command needs.**
+  `harness::ask::secret {label, reason, command, fields, url?, timeout_min?,
+  keep_working?}` opens a card; what the user types goes to the `secrets` worker
+  and the agent gets a `secret://` reference for that exact `shell::exec` call.
+  The agent isn't given the value; the command can still show it.
+  `harness::ask::answer` takes `secret: {saved: true}`, which the harness checks
+  with the `secrets` worker, and refuses any other answer to such a card.
+  The entry carries the card as `secret`, without its command and
+  the id to save under: the console asks for those with
+  `harness::ask::secret-card {session_id, question_id}` while the card is open.
+  The card closes when its chat is stopped, archived or deleted, or after
+  `timeout_min`. Needs a `secrets` worker with `secrets::once::*` and a
+  `shell::exec` with `secret_env`.
+  Before going back to an earlier harness, save or decline every open card for a
+  secret: that harness can't close a card with a field it doesn't know, and
+  deleting the chat there doesn't finish. Starting this version again puts it
+  right.
 - A harness names its icon in `<namespace>::harness::describe`: `mark`, the id of a
   provider mark the apps carry (`claude-code`), and `icon_svg`, its own monochrome `<svg>`
   (at most 32 KiB, llm-router's rule for a provider's). `harness::harnesses::list` passes
@@ -800,6 +886,10 @@
   the first answer was overwritten. When its storage failed, the turn ended as
   failed. The write is tried again for about a minute now. It and the write of a
   function's result are also tried again when the store went away during the call.
+- **A question card of a later harness can be closed.** After going back to an earlier
+  harness, a card with a field that one doesn't know stayed open whatever the person
+  chose, and deleting its chat never finished. The harness now compares what it can
+  read of the card. Fields it doesn't know are lost with the next change to the card.
 - A reply cut at the model's output limit before it made a call or wrote any text (only
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less
@@ -810,6 +900,18 @@
   reply cut after it wrote text still ends the turn on that text. After a reply kept beside
   `harness::set-description`, a next step cut this way also goes on instead of ending on
   the kept reply, which is still the result if the turn then ends with no text.
+- **A question card without a stored entry is answered once.** Its answer went
+  through the chat's composer. While the chat could not send, the card opened
+  again after three seconds and a second click queued a second answer; both
+  went out later. `harness::ask::answer` now takes such a question too: with
+  the new, optional `turn_id` it finds the question in the conversation, and
+  the first answer wins, in every tab.
+- **An old message closes only the card that must have sent it.** A question from
+  before entries were kept can be answered by a message that names no card. Where
+  another card could have sent it as well, the question stays open now, instead
+  of its answer being refused and lost. `harness::ask::settle` refuses to record a
+  dismissal once the question's answer is given or on its way (`already answered
+  by …`).
 - **A new worker's functions are there at once.** The harness reads the engine's
   functions again when a worker announces itself, with every schema, and when
   functions change. When the first was slow and ended last, it put the older

@@ -2275,7 +2275,7 @@ function FunctionCallGroup({
         ? (renderer.tryRenderRunning ?? renderer.tryRender)(call)
         : renderer.tryRender(call)
     })
-    return rendered?.renderer.metadata?.display === true
+    return Boolean(rendered?.renderer.metadata?.display)
   })
   const collapsedKeyValues = collapsedItems.map(timelineActivityPresentationKey)
   const collapsedKeySignature = collapsedKeyValues.join('\u0000')

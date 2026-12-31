@@ -256,6 +256,24 @@ describe('needs-you catch-up', () => {
     )
   })
 
+  it('leaves out a question its parent agent is still asked', () => {
+    const asked = {
+      session_id: 'child-1',
+      question_id: 'question-1',
+      turn_id: 'turn-1',
+      waits_on: 'agent' as const,
+      questions: [{ header: 'Scope', question: 'Which part?', options: [] }],
+      about: { class: 'scope' as const },
+      asked_at: 20,
+      on_expiry: 'block' as const,
+      state: 'open' as const,
+    }
+
+    expect(mergeControlPlaneQuestions([asked], [])).toEqual([])
+    const settled = mergeControlPlaneQuestions([{ ...asked, state: 'answered' }], [])
+    expect(settled.map((question) => question.key)).toEqual(['child-1/question-1'])
+  })
+
   it('can reconcile one session through the shared ask fetcher', async () => {
     const call = vi.fn(async () => ({ entries: [] })) as IiiClient['call']
 

@@ -4,8 +4,7 @@
 // agent). Exit 1 when it is addressed anywhere else.
 //
 //   CARD_CHAT='ui test for the question card' OTHER_CHAT='explain this project' \
-//     node chat-routing.mjs            # the branch as served
-//   BEFORE=1 node chat-routing.mjs     # baseline: the card without its sessionId
+//     node chat-routing.mjs
 //
 // Found 2026-11-16: answers landed in whichever chat was used last.
 
@@ -14,7 +13,6 @@ import {
   launch,
   openChat,
   panels,
-  patchBundle,
   restoreLayout,
   shot,
   snapshotLayout,
@@ -25,13 +23,10 @@ import {
 const FORM = 'form[aria-label="Questions from the agent"]'
 const CARD_CHAT = process.env.CARD_CHAT ?? 'ui test for the question card'
 const OTHER_CHAT = process.env.OTHER_CHAT ?? 'explain this project in easy language'
-const tag = process.env.BEFORE ? 'before' : 'after'
+const tag = 'after'
 
 const { browser, page, problems } = await launch()
-const sends = await captureCalls(page, ['harness::send', 'harness::ask::settle'])
-if (process.env.BEFORE) {
-  await patchBundle(page, 'harness', (js) => js.replace(/,sessionId:[\w$]+\.sessionId\}/, '}'))
-}
+const sends = await captureCalls(page, ['harness::send', 'harness::ask::answer'])
 await page.goto(BASE)
 await page.waitForTimeout(4000)
 const layout = await snapshotLayout(page)
@@ -51,12 +46,11 @@ try {
   await card.getByRole('button', { name: 'Send' }).click()
   await page.waitForTimeout(2500)
   await shot(page, `chat-routing-${tag}-2`)
-  const send = sends.find((s) => s.function_id === 'harness::send')
-  if (!send) throw new Error('no harness::send left the page')
-  console.log('send ->', send.data?.session_id, JSON.stringify(send.data?.message))
-  // Pane B must not show the answer as a new user bubble.
-  const leaked = await paneB.getByText('(skipped)', { exact: false }).count()
-  verdict = leaked > 0 ? 'FAIL: answer shown in the other chat' : 'PASS'
+  const send = sends.find((s) => s.function_id === 'harness::ask::answer')
+  if (!send) throw new Error('no harness::ask::answer left the page')
+  console.log('answer ->', send.data?.session_id, JSON.stringify(send.data?.answers))
+  const chatA = await paneA.locator('[data-chat-session-id]').first().getAttribute('data-chat-session-id')
+  verdict = send.data?.session_id === chatA ? 'PASS' : `FAIL: the card of ${chatA} answered elsewhere`
 } catch (e) {
   verdict = `SKIPPED: ${e.message.split('\n')[0]}`
   await shot(page, `chat-routing-${tag}-error`)

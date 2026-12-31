@@ -2321,6 +2321,14 @@ async fn a_second_open_of_a_question_id_is_a_retry_or_refused() {
         Some("ask.question_id_taken"),
         "{other}"
     );
+    let mut with_files = open("Run ls");
+    with_files.request.ask.takes_files = true;
+    let with_files = ask_open(&stack.deps, with_files).await.unwrap_err();
+    assert_eq!(
+        with_files.rejected_code().as_deref(),
+        Some("ask.question_id_taken"),
+        "the card that is there takes none: {with_files}"
+    );
     let entries = cards(&stack).await;
     assert_eq!(entries.len(), 1);
     assert_eq!(

@@ -24,6 +24,7 @@ pub mod functions;
 pub mod keys;
 pub mod manager;
 pub mod names;
+pub mod once;
 pub mod secret;
 pub mod store;
 pub mod vault;

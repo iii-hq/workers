@@ -372,9 +372,13 @@ async fn main() -> Result<()> {
                  after the command exits, or until `timeout_ms` if that process keeps writing. \
                  Put the program in \
                  `command` (string) and arguments in `args` (string[]), never argv in \
-                 `command`. Host-only cwd/env/stdin reject S210 on a sandbox target. Errors \
-                 return { code, message }; common: S216 host exec error, S300 VM boot failed, \
-                 S200 in-VM failure.",
+                 `command`. When the command needs a password, key or token you weren't given, call \
+                 harness::ask::secret instead of asking in the chat, unless the user doesn't want \
+                 to be asked; the reference you get goes \
+                 into `secret_env`, and you never see the value. Host-only cwd/env/secret_env/stdin \
+                 reject S210 on a sandbox target. Errors return { code, message }; common: S216 host exec \
+                 error, S223 a secret could not be read, S300 VM boot failed, S200 in-VM \
+                 failure.",
             ),
         );
     }
@@ -700,12 +704,14 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
                     let folder = functions::workspace::handle_validate(folder, cfg)
                         .await
                         .map_err(Error::from)?;
-                    functions::repository::repository(std::path::Path::new(&folder.path)).await
+                    let folder = std::path::Path::new(&folder.path);
+                    functions::repository::repository(folder, req.upstream).await
                 })
             })
             .description(
                 "Console-only: the repository of the folder `path`, as `owner/name` of its git \
-                 remote `origin`, and the host it is on. Returns { repository, host }, both null \
+                 remote `origin`, or `upstream` with `upstream: true`, and the host it is on. \
+                 Returns { repository, host }, both null \
                  without one. The remote's address is never returned, because it can hold a \
                  password. GIT_FAILED: git couldn't be asked.",
             )

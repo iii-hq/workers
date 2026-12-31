@@ -208,6 +208,10 @@ export function mergeControlPlaneQuestions(
   }
   for (const harness of asks) {
     const key = questionKey(harness.session_id, harness.question_id)
+    if (harness.waits_on && open(harness.state)) {
+      merged.delete(key)
+      continue
+    }
     const board = merged.get(key)
     merged.set(key, {
       ...board,

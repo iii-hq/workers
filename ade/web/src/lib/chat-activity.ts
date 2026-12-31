@@ -55,8 +55,18 @@ export function waitingOnObserverText(observers: number): string {
     : `Waiting on ${observers} observers`
 }
 
-/** The function id of the agent's question card. */
-const ASK_FUNCTION_ID = 'harness::ask'
+/** The calls that show the person a card to answer: questions, and the
+ *  private card for a secret. */
+const CARD_FUNCTION_IDS: ReadonlySet<string> = new Set([
+  'harness::ask',
+  'harness::ask::secret',
+])
+
+/** Whether a call to this function shows a card the person answers. */
+export function isQuestionCardFunction(functionId: string): boolean {
+  return CARD_FUNCTION_IDS.has(functionId)
+}
+
 /** `details.status` of an ask the harness accepted and showed. */
 const ASK_AWAITING_STATUS = 'awaiting_answer'
 
@@ -64,21 +74,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** The details of an accepted `harness::ask` result (`{ content, details:
+/** The details of an accepted question card's result (`{ content, details:
  *  { status, question_id, … } }`), or `null`. */
 function acceptedAskDetails(message: Message): Record<string, unknown> | null {
   if (message.role !== 'function-call') return null
-  if (message.functionId !== ASK_FUNCTION_ID || message.running) return null
+  if (!isQuestionCardFunction(message.functionId) || message.running)
+    return null
   const { output } = message
   if (!isRecord(output) || 'error' in output) return null
   const details = Array.isArray(output.content) ? output.details : output
   return isRecord(details) && details.status === ASK_AWAITING_STATUS
     ? details
     : null
-}
-
-function isAcceptedAsk(message: Message): boolean {
-  return acceptedAskDetails(message) !== null
 }
 
 /** One question card in the transcript: its row and the harness's id for it. */
@@ -100,6 +107,10 @@ export interface QuestionCardRef {
 }
 
 function firstQuestion(details: Record<string, unknown>) {
+  // A secret's card asks for one thing, by its label.
+  if (isRecord(details.secret) && typeof details.secret.label === 'string') {
+    return { count: 1, header: 'Secret', question: details.secret.label }
+  }
   const questions = Array.isArray(details.questions) ? details.questions : []
   const first = questions[0]
   return {
@@ -145,7 +156,8 @@ export function questionCardsIn(
 /**
  * Whether the transcript ends on the agent's question: the latest call is an
  * accepted `harness::ask` and nothing the person (or an observer) said came
- * after it. Only the model's closing words and reasoning may follow. The
+ * after it. Only the model's closing words and reasoning may follow. An
+ * agent that goes on without the answer (`keep_working`) ends on none. The
  * card is up from here on, while the turn may still be winding down (an
  * agent such as claude-code finishes its own step after the ask), before
  * the harness projects `awaiting answer`.
@@ -155,7 +167,8 @@ export function endsOnQuestion(messages: readonly Message[]): boolean {
     const message = messages[index]
     if (message.role === 'assistant' || message.role === 'thought') continue
     if (message.role === 'system' && message.kind !== 'observer-fired') continue
-    return isAcceptedAsk(message)
+    const ask = acceptedAskDetails(message)
+    return ask !== null && ask.keep_working !== true
   }
   return false
 }

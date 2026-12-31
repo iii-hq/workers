@@ -38,6 +38,7 @@ use crate::clients::EngineClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::policy::CompiledPolicy;
+use crate::stack::boxed;
 use crate::subscriptions;
 use crate::types::content::ContentBlock;
 use crate::types::model::AgentFunction;
@@ -566,6 +567,8 @@ pub fn is_harness_control(function_id: &str) -> bool {
         crate::functions::SEND_ID
             | crate::functions::SPAWN_ID
             | crate::functions::ASK_ID
+            | crate::ask_secret::ID
+            | crate::ask_store::parent::REPLY_ID
             | crate::description::SET_DESCRIPTION_ID
             | crate::agent_extend::EXTEND_ID
             | crate::todo::TODO_ID
@@ -673,6 +676,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             crate::handoff::HANDOFF_PREFIX,
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
+            // For the console and the harness.
+            "secrets::once::",
+            crate::ask_store::SECRET_CARD_ID,
+            // The person opens this card, never an agent.
+            crate::ask_secret::failed_call::ID,
             // A call that is charged by the minute, and the person's yes to it.
             "voice::talk::",
         ]
@@ -794,7 +802,11 @@ async fn intercept_send(
     request: crate::functions::send::SendRequest,
     caller_session_id: &str,
 ) -> ResultData {
-    match crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true).await {
+    match boxed(|| {
+        crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true)
+    })
+    .await
+    {
         Ok(response) => match serde_json::to_value(response) {
             Ok(value) => call::normalized_result(value),
             Err(error) => call::invocation_error_result(
@@ -3378,6 +3390,11 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        crate::ask_store::SECRET_CARD_ID,
+        crate::ask_secret::failed_call::ID,
+        "secrets::once::set",
+        "secrets::once::status",
+        "secrets::once::forget",
         "harness::ask::answer",
         "harness::ask::settle",
         "kanban::question::answer",

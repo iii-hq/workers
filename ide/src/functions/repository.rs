@@ -22,11 +22,14 @@ const TIMEOUT: Duration = Duration::from_secs(4);
 pub struct RepositoryRequest {
     /// Absolute path of a folder.
     pub path: String,
+    /// Ask for the remote `upstream`, which a fork has, instead of `origin`.
+    #[serde(default)]
+    pub upstream: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
 pub struct RepositoryResponse {
-    /// `owner/name` of the remote `origin`, with every group for GitLab. Null
+    /// `owner/name` of the asked remote, with every group for GitLab. Null
     /// without such a remote, or when it is a folder.
     pub repository: Option<String>,
     /// Where it is, in small letters and without a port, like `github.com`. An
@@ -34,26 +37,25 @@ pub struct RepositoryResponse {
     pub host: Option<String>,
 }
 
-pub async fn repository(folder: &Path) -> Result<RepositoryResponse, Error> {
-    let address = tokio::time::timeout(TIMEOUT, address(folder))
+pub async fn repository(folder: &Path, upstream: bool) -> Result<RepositoryResponse, Error> {
+    let remote = if upstream { "upstream" } else { "origin" };
+    let address = tokio::time::timeout(TIMEOUT, address(folder, remote))
         .await
         .map_err(|_| fail(CODE_GIT_FAILED, "git took too long"))??;
     let (host, repository) = address.as_deref().and_then(repository_of).unzip();
     Ok(RepositoryResponse { repository, host })
 }
 
-/// The address of `origin`, with a short form from `url.<base>.insteadOf`
+/// The address of `remote`, with a short form from `url.<base>.insteadOf`
 /// written out. None when there is no such remote.
-async fn address(folder: &Path) -> Result<Option<String>, Error> {
+async fn address(folder: &Path, remote: &str) -> Result<Option<String>, Error> {
     // This one tells apart that there is no remote and that git failed, also
     // for a folder that is in no repository.
-    if git(folder, &["config", "--get", "remote.origin.url"], 1)
-        .await?
-        .is_none()
-    {
+    let key = format!("remote.{remote}.url");
+    if git(folder, &["config", "--get", &key], 1).await?.is_none() {
         return Ok(None);
     }
-    git(folder, &["remote", "get-url", "origin"], 2).await
+    git(folder, &["remote", "get-url", remote], 2).await
 }
 
 /// What git prints, or None when it ends with the code that means "not there".
@@ -220,23 +222,32 @@ mod tests {
             assert!(done.success());
         };
         git(&["init", "-q"]);
-        let none = repository(dir.path()).await.unwrap();
+        let none = repository(dir.path(), false).await.unwrap();
         assert_eq!((none.repository, none.host), (None, None));
         let address = "https://ada:made-up-password@github.com/ada/app.git";
         git(&["remote", "add", "origin", address]);
-        let answer = serde_json::to_string(&repository(dir.path()).await.unwrap()).unwrap();
+        let answer = serde_json::to_string(&repository(dir.path(), false).await.unwrap()).unwrap();
         assert_eq!(answer, r#"{"repository":"ada/app","host":"github.com"}"#);
         // A short form is written out, as git itself does it before it connects.
         git(&["remote", "set-url", "origin", "gh:ada/shop"]);
         let base = "url.https://ada:made-up-password@github.com/.insteadOf";
         git(&["config", base, "gh:"]);
-        let answer = serde_json::to_string(&repository(dir.path()).await.unwrap()).unwrap();
+        let answer = serde_json::to_string(&repository(dir.path(), false).await.unwrap()).unwrap();
         assert_eq!(answer, r#"{"repository":"ada/shop","host":"github.com"}"#);
+        // The project a fork comes from is asked for by itself.
+        let none = repository(dir.path(), true).await.unwrap();
+        assert_eq!((none.repository, none.host), (None, None));
+        let address = "https://ada:made-up-password@github.com/acme/shop.git";
+        git(&["remote", "add", "upstream", address]);
+        let answer = serde_json::to_string(&repository(dir.path(), true).await.unwrap()).unwrap();
+        assert_eq!(answer, r#"{"repository":"acme/shop","host":"github.com"}"#);
     }
 
     #[tokio::test]
     async fn a_folder_that_is_gone_is_a_failure_and_not_no_repository() {
-        let error = repository(Path::new("/nowhere/at/all")).await.unwrap_err();
+        let error = repository(Path::new("/nowhere/at/all"), false)
+            .await
+            .unwrap_err();
         assert!(matches!(error, Error::Remote { code, .. } if code == CODE_GIT_FAILED));
     }
 }

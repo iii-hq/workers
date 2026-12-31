@@ -3,6 +3,7 @@
 import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { questionCardsIn } from '@/lib/chat-activity'
 import type { Message } from '@/types/chat'
 import { MessageList } from './MessageList'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
@@ -107,6 +108,17 @@ describe('waiting question cards out of view', () => {
     await act(() => reported?.jumps.next())
     const card = container.querySelector('[data-message-id="fc_ask"]')
     expect(card?.contains(document.activeElement)).toBe(true)
+  })
+
+  it('jumps to a card for a secret as to a question', async () => {
+    layout(-900)
+    const secret = { ...ask, functionId: 'harness::ask::secret' } as Message
+    const [card] = questionCardsIn([secret, reply])
+    await render([card.messageId], [secret, reply])
+    expect(reported?.count).toBe(1)
+    await act(() => reported?.jumps.next())
+    const row = container.querySelector('[data-message-id="fc_ask"]')
+    expect(row?.contains(document.activeElement)).toBe(true)
   })
 
   it('reports nothing once the card scrolls into view', async () => {

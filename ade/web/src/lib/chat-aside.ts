@@ -1004,16 +1004,22 @@ type Call = IiiClient['call']
 /** `owner/name` of the folder's repository on GitHub. The `ide` worker says
  *  which it is, so the page never has the remote's own address; an older one
  *  can't, and then no repository is shown. */
-async function githubRepository(
+export async function githubRepository(
   call: Call,
   cwd: string,
+  /** Of the project a fork comes from; an older worker says `origin`'s. */
+  upstream = false,
 ): Promise<string | null> {
-  const origin = await call<{
+  const remote = await call<{
     repository: string | null
     host?: string | null
-  }>('shell::scm::repository', { path: cwd }, { timeoutMs: 5_000 })
-  return origin.host === 'github.com'
-    ? (origin.repository?.toLowerCase() ?? null)
+  }>(
+    'shell::scm::repository',
+    upstream ? { path: cwd, upstream } : { path: cwd },
+    { timeoutMs: 5_000 },
+  )
+  return remote.host === 'github.com'
+    ? (remote.repository?.toLowerCase() ?? null)
     : null
 }
 
@@ -1111,7 +1117,9 @@ export function isDefaultBranch(branch: string): boolean {
   return DEFAULT_BRANCHES.has(branch)
 }
 
-export function prState(pr: GhPullRequest): PullRequestState {
+export function prState(
+  pr: Pick<GhPullRequest, 'state' | 'isDraft'>,
+): PullRequestState {
   const state = pr.state.toUpperCase()
   if (state === 'MERGED') return 'merged'
   if (state === 'CLOSED') return 'closed'
