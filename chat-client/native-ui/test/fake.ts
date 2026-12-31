@@ -1,6 +1,6 @@
 /** A chat-client worker with two people, for the pages to talk to. */
 import { createTestHost, HostError } from '@iii-dev/native-ui/testing'
-import { inject } from 'vitest'
+import { expect, inject, onTestFinished } from 'vitest'
 import type {
   AboutPerson,
   Ask,
@@ -471,6 +471,8 @@ export async function open(
       ...Object.entries(more).map(([name, answer]) => does(name, answer)),
     ]) as never,
   })
+  // What the app says went wrong in the page itself: it draws on, with what it had.
+  onTestFinished(() => expect(host.logs.filter((l) => l.level === 'error')).toEqual([]))
   await host.mount('root')
   await host.tick(20)
   // The rows that only the app counts, to know that the end is in view.

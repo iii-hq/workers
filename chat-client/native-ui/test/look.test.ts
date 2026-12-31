@@ -246,11 +246,29 @@ describe('a thread beside its conversation', () => {
   })
 })
 
+test('a window is narrow for a moment before its list is folded away, and the messages stay', async () => {
+  const w = world()
+  const options = ['Thu 15:00', 'Fri 10:00', 'Monday'].map((text) => ({
+    ...{ text, mine: false, my_number: null, people: [], total: 0 },
+  }))
+  const ask = { question: 'When?', several: false, count: false, options, waiting: [], asked: 0, answered: 0 }
+  w.messages = [message('a', 1, '', { ask }), message('b', 2, 'Here')]
+  const { host } = await open(w)
+  await into(host)
+  await wide(host, 1440)
+  for (const width of [700, 462, 330, 1440]) {
+    await host.env({ width })
+    await host.tick(20)
+    expect([width, host.keys('messages')]).toEqual([width, ['a', 'new', 'b']])
+  }
+  expect(host.logs.filter((l) => l.level === 'error')).toEqual([])
+})
+
 test('the search over a conversation looks through that one', async () => {
   const { host, did } = await open(
     world(),
     {},
-    { 'message::search': () => ({ hits: [], messages: 0, files: 0, more: false }) },
+    { 'message::search': () => ({ hits: [], next: null, total: 0, filters: [], incomplete: false }) },
   )
   await into(host)
   await press(host, 'search-here')
