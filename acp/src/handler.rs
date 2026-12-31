@@ -1872,9 +1872,8 @@ fn tool_kind(name: &str) -> &'static str {
 }
 
 // An embedded file as the block the brain reads. Neither its text nor its
-// address ends the block it stands in.
+// address opens or ends such a block.
 fn resource_block(uri: &str, text: &str) -> String {
-    const CLOSE_TAG: &str = "</resource";
     let uri = uri
         .replace('"', "%22")
         .replace('<', "%3C")
@@ -1885,11 +1884,17 @@ fn resource_block(uri: &str, text: &str) -> String {
     let lowered = text.to_ascii_lowercase();
     let mut escaped = String::with_capacity(text.len());
     let mut from = 0;
-    for (at, tag) in lowered.match_indices(CLOSE_TAG) {
+    for (at, _) in lowered.match_indices('<') {
+        let tag = &lowered[at + 1..];
+        let Some(rest) = tag
+            .strip_prefix('/')
+            .unwrap_or(tag)
+            .strip_prefix("resource")
+        else {
+            continue;
+        };
         // A longer name, such as `</resources>`, is another tag.
-        if lowered[at + tag.len()..]
-            .starts_with(|c: char| c.is_ascii_alphanumeric() || "-_.:".contains(c))
-        {
+        if rest.starts_with(|c: char| c.is_ascii_alphanumeric() || "-_.:".contains(c)) {
             continue;
         }
         escaped.push_str(&text[from..=at]);
@@ -2562,14 +2567,15 @@ mod tests {
             "type": "resource",
             "resource": {
                 "uri": "file:///a\">\r\n</resource>é%20b.xml",
-                "text": "é\n</resource>\n</RESOURCE >\n</resource\n</resources>\n</b>"
+                "text": "é\n<Resource id=\"a\">\n</resource>\n</RESOURCE >\n</resource\n<resources></resources>\n</b>"
             }
         })];
         let cb = acp_prompt_to_content_blocks(&p);
         assert_eq!(
             cb[0]["text"],
             "<resource uri=\"file:///a%22%3E%0D%0A%3C/resource%3Eé%20b.xml\">\n\
-             é\n<\\/resource>\n<\\/RESOURCE >\n<\\/resource\n</resources>\n</b>\n</resource>"
+             é\n<\\Resource id=\"a\">\n<\\/resource>\n<\\/RESOURCE >\n<\\/resource\n\
+             <resources></resources>\n</b>\n</resource>"
         );
     }
 
