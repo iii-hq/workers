@@ -1,6 +1,6 @@
 /**
  * The suggested next prompt (`harness::next-prompt`): what the person might
- * write after a reply, predicted by the small writing model.
+ * write after a reply, predicted by the router's small model.
  *
  * The harness asks once per reply and gives every client the same answer. A
  * page asks only for a chat somebody looks at, once per reply too, and a chat
@@ -10,14 +10,14 @@ import { getIiiClient } from '@/lib/iii-client'
 import type { AssistantMessage, Conversation } from '@/types/chat'
 
 export const NEXT_PROMPT_FUNCTION_ID = 'harness::next-prompt'
-/** Outwaits the harness, which waits for the `writing` worker. */
+/** Outwaits the harness, which waits for the router. */
 const TIMEOUT_MS = 130_000
 /** The harness has none for an older reply. */
 const FRESH_MS = 60 * 60 * 1_000
 
 export const NEXT_PROMPT_TITLE = 'Suggest the next prompt'
 export const NEXT_PROMPT_DESCRIPTION =
-  'After a reply, an open chat shows what you might write next; Tab takes it. For that the end of the chat goes to the small model of the Writing page, whose provider can be another one than the chat’s.'
+  'After a reply, an open chat shows what you might write next; Tab takes it. For that the end of the chat goes to a small model, whose provider can be another one than the chat’s.'
 
 /** Whether it is on; null on a harness that has none, whose switch hides. */
 export function parseNextPromptSetting(
