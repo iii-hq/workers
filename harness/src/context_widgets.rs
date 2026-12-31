@@ -9,11 +9,17 @@
 //! leaves out who knows nothing, and asks for one conversation again only
 //! after [`Timings::again`]. Who is slow doesn't hold up the others: past
 //! [`Timings::first`] the answer goes out without it, and
-//! `harness::on-context-widgets-changed` follows when it says something.
+//! `harness::on-context-widgets-changed` follows when it says something. The
+//! same goes for the list of who declares one: what was read last serves while
+//! it is read again.
+//!
+//! No worker takes the place of the others: [`EACH`] widgets of one count, and
+//! past [`MOST`] in all the third of each goes first, then the second.
 //!
 //! The workers' events are observed only while that event is.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -22,6 +28,7 @@ use iii_sdk::{IIIClient, Observer, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use tokio::sync::watch;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -48,6 +55,8 @@ const LIST_FUNCTIONS_MS: u64 = 5_000;
 const DECLARED_FOR: Duration = Duration::from_secs(60);
 /// Widgets asked for one conversation.
 const MOST: usize = 32;
+/// Those of one worker, the first it declares.
+const EACH: usize = 3;
 /// catalog.json of the native UI: `limits.maxContextBytes`, `maxContextLineChars`.
 const MAX_ANSWER_BYTES: usize = 32 * 1024;
 const MAX_LINE_CHARS: usize = 120;
@@ -65,6 +74,8 @@ pub struct Timings {
     pub first: Duration,
     /// Changes closer together than this are told once.
     pub settle: Duration,
+    /// The same for the registry's: workers come and go several at a time.
+    pub registry: Duration,
 }
 
 impl Default for Timings {
@@ -74,6 +85,7 @@ impl Default for Timings {
             within: Duration::from_secs(2),
             first: Duration::from_millis(600),
             settle: Duration::from_millis(100),
+            registry: Duration::from_millis(400),
         }
     }
 }
@@ -91,7 +103,7 @@ pub struct ContextWidgetsRequest {
 pub struct Pip {
     pub done: u64,
     pub all: u64,
-    /// The same as a sentence.
+    /// The same as a sentence, one line of 120 characters at most.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }
@@ -144,7 +156,7 @@ struct Declared {
 /// worker and in each one's order. A function that isn't the worker's own is
 /// never asked: the harness would call it in its own name.
 fn declared_in(list: &Value, namespace: &str) -> Vec<Declared> {
-    let mut found = Vec::new();
+    let mut found: BTreeMap<&str, Vec<Declared>> = BTreeMap::new();
     let rows = list["functions"].as_array().into_iter().flatten();
     for row in rows {
         let id = row["function_id"].as_str().unwrap_or_default();
@@ -169,7 +181,12 @@ fn declared_in(list: &Value, namespace: &str) -> Vec<Declared> {
             else {
                 continue;
             };
-            found.push(Declared {
+            let of_this = found.entry(ns).or_default();
+            if of_this.len() == EACH {
+                tracing::debug!(ns, "only its first {EACH} widgets for the Context count");
+                break;
+            }
+            of_this.push(Declared {
                 ns: ns.to_string(),
                 widget: name.to_string(),
                 of,
@@ -177,23 +194,70 @@ fn declared_in(list: &Value, namespace: &str) -> Vec<Declared> {
             });
         }
     }
-    // Stable, so each worker's widgets stay in the order it gave them.
-    found.sort_by(|a, b| a.ns.cmp(&b.ns));
-    found.truncate(MOST);
-    found
+    // Room for one of each worker first, then for a second.
+    let mut room = MOST;
+    let mut places: BTreeMap<&str, usize> = BTreeMap::new();
+    for round in 0..EACH {
+        for (ns, widgets) in &found {
+            if widgets.len() > round && room > 0 {
+                *places.entry(ns).or_default() += 1;
+                room -= 1;
+            }
+        }
+    }
+    let kept = |(ns, widgets): (&str, Vec<Declared>)| {
+        let places = places.get(ns).copied().unwrap_or_default();
+        widgets.into_iter().take(places)
+    };
+    found.into_iter().flat_map(kept).collect()
 }
 
-/// What the workers declare now; the last that was read when it can't be.
-async fn declared(deps: &Deps) -> Arc<Vec<Declared>> {
+/// What was read of the workers last.
+struct Known {
+    version: u64,
+    at: Instant,
+    widgets: Arc<Vec<Declared>>,
+}
+
+/// What the workers declare, for an answer that waits `wait` at most: only
+/// while nothing is known. What was read before serves meanwhile, and who it
+/// was given to is told when the reading says another thing.
+async fn declared(deps: &Deps, wait: Duration) -> Arc<Vec<Declared>> {
     let hub = &deps.context_widgets;
-    let version = *crate::discovery::subscribe_changes().borrow();
-    let mut known = hub.0.declared.lock().await;
-    if let Some(known) = known.as_ref()
-        && known.version == version
-        && known.at.elapsed() < DECLARED_FOR
-    {
-        return known.widgets.clone();
+    if hub.is_old() {
+        let reading = hub.reading(|| read(deps.clone()));
+        if hub.known_widgets().is_none() && over(reading, wait).await.is_none() {
+            hub.0.missed.store(true, Ordering::SeqCst);
+        }
     }
+    hub.known_widgets().unwrap_or_default()
+}
+
+/// The same for who can wait for it to be read.
+async fn declared_now(deps: &Deps) -> Arc<Vec<Declared>> {
+    let hub = &deps.context_widgets;
+    // One that is on its way may have begun before the change.
+    for _ in 0..2 {
+        if !hub.is_old() {
+            break;
+        }
+        over(
+            hub.reading(|| read(deps.clone())),
+            2 * Duration::from_millis(LIST_FUNCTIONS_MS),
+        )
+        .await;
+    }
+    hub.known_widgets().unwrap_or_default()
+}
+
+/// Wait for a reading: its sender goes when it is over.
+async fn over(mut reading: watch::Receiver<()>, wait: Duration) -> Option<()> {
+    let ended = tokio::time::timeout(wait, async { while reading.changed().await.is_ok() {} });
+    ended.await.ok()
+}
+
+async fn read(deps: Deps) {
+    let version = deps.context_widgets.registry_now();
     let listed = deps.iii.call(CallRequest {
         function_id: LIST_FUNCTIONS.into(),
         payload: json!({ "include_internal": true, "search": NATIVE_UI }),
@@ -203,28 +267,15 @@ async fn declared(deps: &Deps) -> Arc<Vec<Declared>> {
     match listed.await {
         Ok(list) => {
             let widgets = declared_in(&list, &crate::clients::engine::own_namespace());
-            let widgets = Arc::new(widgets);
-            *known = Some(Known {
-                version,
-                at: Instant::now(),
-                widgets: widgets.clone(),
-            });
-            widgets
+            if deps.context_widgets.learn(version, widgets) {
+                changed(&deps, None, When::Again);
+            }
         }
+        // What was read before stands.
         Err(error) => {
             tracing::warn!(%error, "which workers have a widget for the Context could not be read");
-            known
-                .as_ref()
-                .map(|known| known.widgets.clone())
-                .unwrap_or_default()
         }
     }
-}
-
-struct Known {
-    version: u64,
-    at: Instant,
-    widgets: Arc<Vec<Declared>>,
 }
 
 // ── one answer ──
@@ -256,13 +307,16 @@ fn widget_of(declared: &Declared, answer: Value) -> Option<ContextWidget> {
         refuse("it isn't { params, line }");
         return None;
     };
-    let line = answer.line.trim();
-    if line.is_empty() || line.chars().count() > MAX_LINE_CHARS || line.contains('\n') {
+    let Some(line) = one_line(&answer.line) else {
         refuse("its line isn't one of 1 to 120 characters");
         return None;
-    }
+    };
     let pip = answer.pip.and_then(|pip| serde_json::from_value(pip).ok());
     let pip = pip.filter(|pip: &Pip| pip.all > 0 && pip.done <= pip.all);
+    let pip = pip.map(|pip| Pip {
+        text: pip.text.as_deref().and_then(one_line).map(str::to_string),
+        ..pip
+    });
     Some(ContextWidget {
         ns: declared.ns.clone(),
         widget: declared.widget.clone(),
@@ -271,6 +325,13 @@ fn widget_of(declared: &Declared, answer: Value) -> Option<ContextWidget> {
         quiet: answer.quiet.unwrap_or(false),
         pip,
     })
+}
+
+/// A text that has one line's room.
+fn one_line(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let fits = !text.is_empty() && text.chars().count() <= MAX_LINE_CHARS && !text.contains('\n');
+    fits.then_some(text)
 }
 
 /// One worker asked in one round.
@@ -362,12 +423,31 @@ struct Told {
     used: Instant,
 }
 
-#[derive(Default)]
 struct Inner {
     timings: Timings,
-    declared: tokio::sync::Mutex<Option<Known>>,
+    /// Another number, another list of functions.
+    registry: watch::Receiver<u64>,
+    declared: Mutex<Option<Known>>,
+    /// The reading of what they declare: on its way while its sender is there.
+    reading: Mutex<Option<watch::Receiver<()>>>,
+    /// An answer went out before anything was known.
+    missed: AtomicBool,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     following: tokio::sync::Mutex<Option<Following>>,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            timings: Timings::default(),
+            registry: crate::discovery::subscribe_changes(),
+            declared: Mutex::default(),
+            reading: Mutex::default(),
+            missed: AtomicBool::default(),
+            sessions: Mutex::default(),
+            following: tokio::sync::Mutex::default(),
+        }
+    }
 }
 
 /// What is observed while the harness's event is.
@@ -386,6 +466,64 @@ impl Hub {
             timings,
             ..Inner::default()
         }))
+    }
+
+    fn declared(&self) -> MutexGuard<'_, Option<Known>> {
+        self.0.declared.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn known_widgets(&self) -> Option<Arc<Vec<Declared>>> {
+        self.declared().as_ref().map(|known| known.widgets.clone())
+    }
+
+    fn registry_now(&self) -> u64 {
+        *self.0.registry.borrow()
+    }
+
+    /// Whether what is known has to be read again.
+    fn is_old(&self) -> bool {
+        let version = self.registry_now();
+        !(self.declared().as_ref())
+            .is_some_and(|known| known.version == version && known.at.elapsed() < DECLARED_FOR)
+    }
+
+    /// The reading that is on its way, else the one that `begin` is.
+    fn reading<F>(&self, begin: impl FnOnce() -> F) -> watch::Receiver<()>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let mut slot = self.0.reading.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(reading) = slot
+            .as_ref()
+            .filter(|reading| reading.has_changed().is_ok())
+        {
+            return reading.clone();
+        }
+        let (over, reading) = watch::channel(());
+        let work = begin();
+        tokio::spawn(async move {
+            work.await;
+            drop(over);
+        });
+        *slot = Some(reading.clone());
+        reading
+    }
+
+    /// Keep what was read; whether somebody has an answer that it changes.
+    fn learn(&self, version: u64, widgets: Vec<Declared>) -> bool {
+        let known = Known {
+            version,
+            at: Instant::now(),
+            widgets: Arc::new(widgets),
+        };
+        let mut declared = self.declared();
+        let missed = self.0.missed.swap(false, Ordering::SeqCst);
+        let other = match declared.as_ref() {
+            Some(before) => before.widgets != known.widgets,
+            None => missed && !known.widgets.is_empty(),
+        };
+        *declared = Some(known);
+        other
     }
 
     fn sessions(&self) -> MutexGuard<'_, HashMap<String, Arc<Session>>> {
@@ -451,7 +589,8 @@ pub async fn list(
     {
         return Ok(round.said());
     }
-    let declared = declared(deps).await;
+    let began = Instant::now();
+    let declared = declared(deps, timings.first).await;
     let round = Arc::new(Round::new(&declared, last.as_deref()));
     *last = Some(round.clone());
     session.told().last = Some(round.at);
@@ -472,7 +611,8 @@ pub async fn list(
             changed(&deps, Some(&session_id), When::Now);
         }
     });
-    let _ = tokio::time::timeout(timings.first, is_whole).await;
+    let left = timings.first.saturating_sub(began.elapsed());
+    let _ = tokio::time::timeout(left, is_whole).await;
     let said = round.said();
     let _ = given.send(said.clone());
     Ok(said)
@@ -604,24 +744,18 @@ async fn leave(kept: Kept) {
     }
 }
 
-/// Look who declares what each time the registry changes, and tell when it is
-/// another list: a worker came, left or was updated.
+/// Look who declares what each time the registry changes: a worker came, left
+/// or was updated. The reading tells when it is another list.
 async fn look_around(deps: Deps) {
-    let mut registry = crate::discovery::subscribe_changes();
-    let mut before: Option<Arc<Vec<Declared>>> = None;
+    let mut registry = deps.context_widgets.0.registry.clone();
     loop {
         registry.mark_unchanged();
-        let now = declared(&deps).await;
+        let now = declared_now(&deps).await;
         observe_all(&deps, &now).await;
-        if before
-            .replace(now.clone())
-            .is_some_and(|before| before != now)
-        {
-            changed(&deps, None, When::Again);
-        }
         if registry.changed().await.is_err() {
             return;
         }
+        tokio::time::sleep(deps.context_widgets.0.timings.registry).await;
     }
 }
 

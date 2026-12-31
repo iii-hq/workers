@@ -1617,13 +1617,17 @@ declares a widget with the place `context` in its `<ns>::native-ui` metadata
 if it has one, the event that says that the answer changed. The harness asks
 each one with `{ session_id }`, at most once in 2 s for a conversation; `null`
 is not listed, and neither is an answer that breaks the limits (an object of at
-most 32 KiB in `params`, a `line` of 1 to 120 characters). Nobody waits for a
-slow worker: the answer comes after 600 ms at the latest, with what the late
-one said last, and the event follows when it does answer. After 2 s it is left
-out, as one that fails is. `harness::on-context-widgets-changed { session_id }`
-(internal; observe it) says to ask again: a worker's own event, one that came
-or went, or a late answer. The workers' events are only followed while somebody
-observes this one. Which of them show, and in which order, is the person's
+most 32 KiB in `params`, a `line` of 1 to 120 characters; a `pip.text` over the
+same 120 is dropped). Three widgets of a worker count, the first it declares,
+and 32 in all: past that every worker has one before any has a second. Nobody
+waits for a slow worker: the answer comes after 600 ms at the latest, with what
+the late one said last, and the event follows when it does answer. The same goes
+for the list of workers, which is read again when one comes or goes: what was
+known serves meanwhile. After 2 s a worker is left out, as one that fails is.
+`harness::on-context-widgets-changed { session_id }` (internal; observe it) says
+to ask again: a worker's own event, one that came or went, or a late answer. The
+workers' events are only followed while somebody observes this one. Agents can't
+call it: it answers for any conversation. Which of them show, and in which order, is the person's
 choice, kept by the `home` worker.
 
 **Context pane.** `harness::context-items { session_id }` answers what a

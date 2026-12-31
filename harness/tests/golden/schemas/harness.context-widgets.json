@@ -74,7 +74,7 @@
             "type": "integer"
           },
           "text": {
-            "description": "The same as a sentence.",
+            "description": "The same as a sentence, one line of 120 characters at most.",
             "type": [
               "string",
               "null"

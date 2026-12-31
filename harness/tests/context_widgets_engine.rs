@@ -27,6 +27,7 @@ const QUICK: Timings = Timings {
     within: Duration::from_millis(700),
     first: Duration::from_millis(250),
     settle: Duration::from_millis(30),
+    registry: Duration::from_millis(50),
 };
 
 fn short(ms: u64) -> Duration {
