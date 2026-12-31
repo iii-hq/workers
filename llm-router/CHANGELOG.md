@@ -16,6 +16,11 @@
   get a text of a kind in the `scope` you send, in order, `chosen_model` and
   `model_chosen` the person's own choice, and `automatic_model` the one that
   writes without a choice. `defaults` is what the kind's worker brings.
+- **Emails, chat messages, calendar invitations, tickets and release notes** are
+  kinds of text without another worker: `email`, `message`, `invitation`,
+  `ticket` and `release-notes`. A running worker that brings one of these ids
+  replaces it. `router::draft` takes `answering`, a text by somebody else that
+  this one answers, and keeps it apart from the person's own words.
 - **The model `small` in `router::complete`.** Without a `provider` it is the
   first usable model of the new setting `small_models` (with `local_only`, the
   first on this machine), or `router/no_model`. Without the setting a built-in

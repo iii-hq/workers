@@ -13,6 +13,13 @@
       }
     },
     "properties": {
+      "answering": {
+        "description": "A text by somebody else that this one answers. It is kept apart from the material, which alone is the person speaking.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "change": {
         "anyOf": [
           {
