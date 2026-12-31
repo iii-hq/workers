@@ -96,8 +96,10 @@ export function ForwardPage() {
   }
   /** Where it was said first, for who passes on what was passed on. */
   const where = () => {
-    const title = m?.forward ? m.forward.title : secret() ? null : `#${from()?.title ?? ''}`
-    return title === null ? 'from a private conversation' : `from ${title}`
+    if (m?.forward) return m.forward.title === null ? 'from a private conversation' : `from ${m.forward.title}`
+    const c = from()
+    if (!c || c.kind === 'direct') return 'from a private conversation'
+    return c.kind === 'open' ? `from #${c.title}` : `from #${c.title}, private`
   }
   const words = () => {
     if (!m) return ''

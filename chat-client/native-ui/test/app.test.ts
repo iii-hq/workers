@@ -577,6 +577,20 @@ describe('what a message carries', () => {
     expect(host.keys('replies')).toContain('r2')
   })
 
+  test('long code is cut until the person asks for all of it', async () => {
+    const w = world()
+    const code = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join('\n')
+    w.messages = [message('a', 1, `short:\n\`\`\`\n${code(20)}\n\`\`\`\nlong:\n\`\`\`\n${code(64)}\n\`\`\`\nend`)]
+    const { host } = await general(w)
+    const text = () => (host.items('messages')[0] as { text: string }).text
+    expect(host.items('messages')[0]).toMatchObject({ fold: 'Show all 64 lines', hasFold: true })
+    expect(text().match(/line 20/g)).toHaveLength(1)
+    expect(text()).toMatch(/line 16\n…\n```\nend/)
+    await host.itemPress('messages', 'a', { testTag: 'unfold' })
+    expect(host.items('messages')[0]).toMatchObject({ hasFold: false })
+    expect(text()).toContain('line 64')
+  })
+
   test('who gave a reaction is told by a long press', async () => {
     const w = world()
     w.messages = [message('a', 1, 'done', { reactions: [{ emoji: '🎉', mine: true, people: [ana, caio] }] })]
@@ -677,7 +691,7 @@ describe('passing a message on', () => {
     const w = world()
     w.messages = [message('s', 1, 'between us', { conversation: 'secret' })]
     const { host, did } = await forward(w, 'secret')
-    expect(host.prop('forward-from', 'text')).toBe('from a private conversation')
+    expect(host.prop('forward-from', 'text')).toBe('from #secret, private')
     await host.press('to-dm')
     expect(host.findAll('everyone-reads')).toHaveLength(0)
     await host.press('to-general')

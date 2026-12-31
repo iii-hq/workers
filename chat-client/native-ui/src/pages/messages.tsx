@@ -74,6 +74,9 @@ export function Messages(props: {
     if (iii.env.visible) void askDays(messages.map((m) => m.at))
     askLinks(messages.flatMap((m) => [m.text, m.forward?.text ?? '']))
   })
+  /** The messages whose long code is shown to the end. */
+  const [whole, setWhole] = createSignal<ReadonlySet<string>>(new Set())
+  const unfold = (row: MessageRow) => setWhole((now) => new Set(now).add(row.key))
   /** A thread of today needs no line that says so. */
   const dated = () => !props.thread || props.talk.messages().some((m) => past(m.at))
   createEffect(() =>
@@ -85,6 +88,7 @@ export function Messages(props: {
         day: dated() ? dayOf : () => undefined,
         status: (name) => people().find((p) => p.name === name)?.status?.emoji ?? '',
         writable: props.writable,
+        whole: (id) => whole().has(id),
       }),
     ),
   )
@@ -302,6 +306,7 @@ export function Messages(props: {
         text={p.row.text}
         onLink={itemHandler((_: MessageRow, href: string) => openLink(href))}
       />
+      <Button testTag="unfold" visible={p.row.hasFold} small kind="ghost" text={p.row.fold} onPress={unfold} />
       <PassedOn of={p.row.passed} />
       <Image
         testTag="photo"

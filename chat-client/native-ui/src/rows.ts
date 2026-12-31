@@ -80,6 +80,9 @@ export interface Row {
   card2: Card
   text: string
   hasText: boolean
+  /** "Show all 64 lines", where code in it is cut. */
+  fold: string
+  hasFold: boolean
   picture: HostFile | null
   aspect: number
   width: number
@@ -155,6 +158,33 @@ export function markdown(text: string): string {
     .join('\n')
 }
 
+/** A block of code with more lines than this is cut, as in the ADE's page. */
+const LONG = 20
+const CUT = 16
+
+/** The words with their long blocks of code cut, and how many lines the longest of these has: 0 when all is there. */
+export function folded(text: string): [string, number] {
+  const out: string[] = []
+  let block: string[] | null = null
+  let longest = 0
+  const close = (code: string[]) => {
+    if (code.length > LONG) {
+      longest = Math.max(longest, code.length)
+      out.push(...code.slice(0, CUT), '…')
+    } else out.push(...code)
+  }
+  for (const line of text.split('\n')) {
+    if (/^\s*```/.test(line)) {
+      if (block) close(block)
+      block = block ? null : []
+      out.push(line)
+    } else if (block) block.push(line)
+    else out.push(line)
+  }
+  if (block) close(block)
+  return [out.join('\n'), longest]
+}
+
 function note(m: Message): [string, IconName, Tone] {
   if (m.error) return [`Not sent: ${m.error}`, 'circle-alert', 'danger']
   if (m.sending) return ['Waiting to be sent', 'clock', 'muted']
@@ -184,6 +214,8 @@ export interface Around {
   status(name: string): string
   /** The person may write here. */
   writable: boolean
+  /** The person asked for all of its code. */
+  whole(message: string): boolean
 }
 
 const passed = (m: Message): Passed => {
@@ -235,10 +267,12 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
       mine: m.mine && around.writable && m.seq > 0,
     }
   }
-  const [words, noteIcon, noteTone] = note(m)
+  const [told, noteIcon, noteTone] = note(m)
   const who = m.app?.name ?? m.person.display_name
   const does = m.me && !m.deleted
-  const said = withLinks(markdown(m.forward?.note ?? m.text))
+  const words = m.forward?.note ?? m.text
+  const [cut, lines] = around.whole(m.id) || m.deleted ? [words, 0] : folded(words)
+  const said = withLinks(markdown(cut))
   const text = m.deleted
     ? '_This message was deleted_'
     : does
@@ -279,6 +313,8 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     card2: card(2),
     text,
     hasText: text !== '',
+    fold: lines ? `Show all ${lines} lines` : '',
+    hasFold: lines > 0,
     picture: picture ? hostFile(m.id, picture.id) : null,
     aspect,
     width: Math.round(Math.min(WIDEST, TALLEST * aspect)),
@@ -302,10 +338,10 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     hasReplier1: (answered?.people.length ?? 0) > 1,
     fresh: answered?.unread ? `${answered.unread} new` : '',
     hasFresh: !!answered?.unread,
-    note: words,
+    note: told,
     noteIcon,
     noteTone,
-    hasNote: words !== '',
+    hasNote: told !== '',
     failed: !!m.error,
   }
 }
@@ -326,6 +362,7 @@ const NOWHERE: Around = {
   day: () => undefined,
   status: () => '',
   writable: false,
+  whole: () => true,
 }
 
 /** A line across the messages. */
