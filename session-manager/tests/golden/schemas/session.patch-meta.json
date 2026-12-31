@@ -10,6 +10,13 @@
           "null"
         ]
       },
+      "expected_title": {
+        "description": "Write only while the session still has this title. When it has another, nothing is written and `meta` is the session as it is: for a title made from an earlier one, which must not undo a rename.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       },

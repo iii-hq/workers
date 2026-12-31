@@ -390,6 +390,7 @@ harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks
 harness::needs-you::list  asks
+harness::next-prompt  asks
 harness::observe  each time
 harness::observers::dispose  asks
 harness::observers::list  read
@@ -404,10 +405,10 @@ harness::projects::delete  never
 harness::projects::list  read
 harness::projects::update  never
 harness::projects::upsert  never
+harness::regenerate-title  asks
 harness::retry  each time
 harness::send  never
 harness::session-tree  asks
-harness::set-description  asks
 harness::side-chat::close  never
 harness::side-chat::consult  never
 harness::side-chat::digest  never

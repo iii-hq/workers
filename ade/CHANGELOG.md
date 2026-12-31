@@ -65,6 +65,15 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
+- **Chats have no description any more.** Conversation details no longer edits one, its recent ones
+  or "Let the agent keep it up to date", and the command palette shows and searches a chat's name
+  only. Names work as before, and a chat that has a description keeps it in the store, unread.
+  "Session descriptions" stays in Settings only on a harness that still writes them, to turn that
+  off.
+- **Chat names come from the harness.** The console no longer asks the chat's own model for a
+  heading. It shows the first words, marked as provisional (`title_by: "client"`), until the
+  harness names the chat with a small model. With an older harness a new chat is named after its
+  first turn.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
@@ -78,11 +87,13 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
+  reads the whole chat and writes its name again. It keeps the name when that still fits, and says
+  so. While a name is being written, the first one of a new chat included, a light runs over it in
+  every open window. Needs a harness with `harness::regenerate-title`.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
@@ -185,6 +196,10 @@
   "unparseable url". The ADE's log no longer has the SDK's "iii connected" line, the debug lines of
   its telemetry connection or the trace lines of the WebSocket handshake, which repeat the address;
   the ADE's lines at the start name the engine.
+- **What a page of the console observes goes to that page alone.** The functions a page registers
+  for its own updates, such as the output of a terminal, a file watch or a chat, can no longer be
+  observed by another worker, a script or an agent (`NOT_OBSERVABLE`). The page receives them as
+  before. The ADE sees to it for every page, on this computer's engine and on a saved one.
 - **The auto-mode allowlist in Settings lists only functions allowed whatever their arguments.** An
   approval rule with argument limits stays a rule: it isn't ticked there or added to new chats as
   trust, and saving the default mode or the allowlist leaves it as it was written.

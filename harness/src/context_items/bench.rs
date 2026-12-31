@@ -169,8 +169,8 @@ fn summary(id: &str, parent: Option<&str>, index: usize, updated_at: i64) -> Ses
     SessionSummary {
         session_id: id.into(),
         title: format!("perf {id}"),
-        description: String::new(),
         status: Some("idle".into()),
+        status_reason: None,
         metadata: Some(metadata),
         message_count: 0,
         created_at: 1,

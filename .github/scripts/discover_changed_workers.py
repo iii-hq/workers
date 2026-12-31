@@ -146,6 +146,8 @@ SHARED_TEST_SUPPORT = {
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
     # The rules ide brings for its texts, as the router's weekly run has them.
     "llm-router/tests/writing_prompts/kinds/ide.json": ("ide",),
+    # The instructions of the suggested next message, which that run tries as they are.
+    "harness/prompts/next-prompt.txt": ("llm-router",),
     # approval-gate, fp, opengantry (a Node test) and workflow each have a test that
     # reads the root file; fp's uses the approval gate's matcher, and fp/Cargo.lock locks
     # the gate's dependencies.

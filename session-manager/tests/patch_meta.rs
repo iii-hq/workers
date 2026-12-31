@@ -48,6 +48,7 @@ async fn concurrent_patches_of_different_keys_all_land() {
                     set: Some(map(json!({ format!("k{index}"): index }))),
                     unset: None,
                     touch: None,
+                    expected_title: None,
                 })
                 .await
                 .map(|(_, events)| events.len())
@@ -65,6 +66,7 @@ async fn concurrent_patches_of_different_keys_all_land() {
             set: None,
             unset: None,
             touch: None,
+            expected_title: None,
         })
         .await
         .unwrap();
@@ -91,6 +93,7 @@ async fn two_racing_patches_of_one_key_leave_one_whole_value() {
         set: Some(map(json!({ "description_history": value }))),
         unset: None,
         touch: None,
+        expected_title: None,
     };
     let (a, b) = tokio::join!(
         service.patch_meta(patch(json!([{ "text": "a" }]))),
@@ -106,6 +109,7 @@ async fn two_racing_patches_of_one_key_leave_one_whole_value() {
             set: None,
             unset: None,
             touch: None,
+            expected_title: None,
         })
         .await
         .unwrap();
@@ -131,6 +135,7 @@ async fn touch_false_keeps_updated_at_and_still_emits_once() {
         set: Some(map(json!({ "project_id": project }))),
         unset: None,
         touch,
+        expected_title: None,
     };
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let (quiet, events) = service
@@ -159,5 +164,36 @@ async fn touch_false_keeps_updated_at_and_still_emits_once() {
         touched.meta.updated_at > before,
         "the default bumps updated_at"
     );
+    assert_eq!(events.len(), 1);
+}
+
+/// A title made from an earlier one is written only while that one stands: a
+/// rename in between wins, and nothing of the patch lands.
+#[tokio::test]
+async fn a_patch_for_another_title_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path());
+    let (created, _) = service
+        .create(CreateRequest {
+            title: Some("Renamed".into()),
+            ..CreateRequest::default()
+        })
+        .await
+        .unwrap();
+    let patch = |expected: &str| PatchMetaRequest {
+        session_id: created.session_id.clone(),
+        title: Some("Written".into()),
+        description: None,
+        set: Some(map(json!({ "title_by": "harness" }))),
+        unset: None,
+        touch: None,
+        expected_title: Some(expected.into()),
+    };
+    let (kept, events) = service.patch_meta(patch("Before")).await.unwrap();
+    assert_eq!(kept.meta.title, "Renamed");
+    assert_eq!(kept.meta.metadata, created.meta.metadata);
+    assert!(events.is_empty());
+    let (written, events) = service.patch_meta(patch("Renamed")).await.unwrap();
+    assert_eq!(written.meta.title, "Written");
     assert_eq!(events.len(), 1);
 }

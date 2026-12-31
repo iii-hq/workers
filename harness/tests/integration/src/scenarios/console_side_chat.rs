@@ -18,9 +18,9 @@
 //! conversation, and exactly two generations ran.
 
 use super::ScenarioDriver;
-use super::dsl::{Model, Scenario, Send};
+use super::dsl::{Model, Scenario, Send, TODO};
 use super::side_chat_same_prefix::{
-    MESSAGE, SET_DESCRIPTION, conversation_generation, side_chat_generation, verify_side_chat,
+    MESSAGE, conversation_generation, side_chat_generation, verify_side_chat,
 };
 use crate::fixtures::ScenarioFixture;
 
@@ -40,7 +40,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     .send(
         Send::message(MESSAGE)
             .idempotency_key("{{run_id}}:ui-007")
-            .allow_id(SET_DESCRIPTION),
+            .allow_id(TODO),
     )
     .generation(conversation_generation())
     .generation(side_chat_generation())

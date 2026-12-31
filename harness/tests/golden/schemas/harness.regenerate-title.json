@@ -1,0 +1,55 @@
+{
+  "function_id": "harness::regenerate-title",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "RegenerateTitleRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Status": {
+        "oneOf": [
+          {
+            "enum": [
+              "renamed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The title still fits.",
+            "enum": [
+              "unchanged"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Someone renamed the conversation meanwhile; that name stays.",
+            "enum": [
+              "superseded"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "status": {
+        "$ref": "#/definitions/Status"
+      }
+    },
+    "required": [
+      "status"
+    ],
+    "title": "RegenerateTitleResponse",
+    "type": "object"
+  }
+}
