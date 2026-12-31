@@ -77,9 +77,8 @@
   chat of another agent's chat says "Same as its chat". A click leads to the setting that decides,
   the project's or the general one, or to the workers page, and the tooltip says which.
 - **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
-  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
-  also where a narrow composer on a desktop shows nothing else: a shield for Manual, one
-  with a check for Auto, a crossed-out one for Full.
+  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own:
+  a shield for Manual, one with a check for Auto, a crossed-out one for Full.
 - **Folder and branch leave the composer once a chat has started.** The row above the message box is
   there while you choose them, and goes with your first message. It comes back when that message
   was refused, and when the folder can't be reached. A chat keeps the folder it was

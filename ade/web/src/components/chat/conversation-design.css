@@ -920,7 +920,8 @@
    choice stays in each trigger's accessible name. The widths are the row's
    own, 20px less than the composer's 760 at most, for a row with every
    control in it. Order: the judge, the ACP agent's mode, the agent and the
-   memory, the permissions, then what the model's button says beside the name.
+   memory, the permissions' icon, then what the model's button says beside the
+   name.
    The judge worker's own rule folds its picker at 36rem, too late for a full
    row. */
 @container (max-width: 48rem) {
@@ -973,8 +974,7 @@
   }
 }
 
-/* The word before the memory's goes first, then its name, the permissions'
-   last. */
+/* The word before the memory's goes first, then its name. */
 @container (max-width: 48rem) {
   .composer-fold[data-fold="memory"] [data-memory-word] {
     display: none;
@@ -989,23 +989,16 @@
 }
 
 @container (max-width: 30rem) {
-  /* Auto's settings are in Settings too; the model's name needs the room. */
+  /* Auto and Full keep their word at any width: it decides whether the agent
+     asks. Their icon and Auto's gear go (the allowlist stays in Settings). */
   .composer-fold[data-fold="permissions"] .composer-fold-extra,
   .composer-desktop-toolbar
     .composer-fold[data-fold="permissions"]
-    [data-slot="select-chevron"] {
+    [data-slot="select-chevron"],
+  .composer-desktop-toolbar
+    .composer-fold[data-fold="permissions"]:not([data-quiet])
+    [data-slot="select-leading"] {
     display: none;
-  }
-
-  /* Said by a screen reader still, as below. */
-  .composer-desktop-toolbar .composer-fold[data-fold="permissions"]
-    [data-slot="select-label"] {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
   }
 }
 

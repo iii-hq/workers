@@ -57,6 +57,7 @@ for (const [width, full] of [
   [660, true],
   [600, true],
   [520, true],
+  [430, true],
 ] as const) {
   const what = full ? 'with a memory and Auto' : 'at its defaults'
   test(`the model's name is whole in a composer of ${width} px, ${what}`, async ({
@@ -91,14 +92,19 @@ for (const [width, full] of [
   })
 }
 
-test("Auto's settings give way to the model's name in a narrow composer", async ({
+test("a narrow composer keeps the word Auto, not its settings' button", async ({
   page,
 }) => {
-  const gear = page.locator(
-    '.composer-desktop-toolbar [data-auto-allowlist]:visible',
-  )
+  const row = page.locator('.composer-desktop-toolbar')
+  const gear = row.locator('[data-auto-allowlist]:visible')
   await show(page, 760, true)
   await expect(gear).toHaveCount(1)
   await show(page, 430, true)
   await expect(gear).toHaveCount(0)
+  // Prevents: an agent that asks less, told by an icon alone.
+  const word = row.locator(
+    '[data-fold="permissions"] [data-slot="select-label"]',
+  )
+  await expect(word).toHaveText('Auto')
+  expect((await word.boundingBox())?.width).toBeGreaterThan(20)
 })
