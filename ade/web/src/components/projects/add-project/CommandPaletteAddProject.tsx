@@ -93,7 +93,7 @@ export function PickerRowContent(props: {
         >
           {props.title}
           {props.beside && props.description ? (
-            <span className="max-w-[45%] min-w-0 shrink-0 truncate text-xs text-muted-foreground">
+            <span className="min-w-1/4 flex-1 truncate text-xs text-muted-foreground">
               {props.description}
             </span>
           ) : null}
