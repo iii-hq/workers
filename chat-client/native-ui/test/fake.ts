@@ -115,6 +115,7 @@ export const person = (of: { name: string; display_name: string }, more: Partial
   avatar_url: null,
   me: of.name === 'ana',
   admin: false,
+  joined_at: null,
   active: true,
   in_chat: true,
   key_changed: false,

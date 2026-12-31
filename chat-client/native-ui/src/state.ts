@@ -1,8 +1,10 @@
 import { batch, createEffect, createRoot, createSignal, iii, on, onCleanup } from '@iii-dev/native-ui'
+import { paint } from '../../ui/src/hue'
 import { lastWins, oneAtATime } from '../../ui/src/reads'
 import type { Ask, ChatEvent, Conversation, Level, Machine, Person, Section, Status, ThreadItem } from './api'
 import { act, call, hear, heard, inside, inTheList, onlyLooks, say, silent, touches } from './api'
 import { forgetFiles } from './attached'
+import { setPainted } from './face'
 import { readListOptions } from './list-options'
 import { readPrefs, showPrefs, used } from './own'
 import { tellReminders } from './reminded'
@@ -119,7 +121,9 @@ export const readLists = oneAtATime(() =>
     ])
     return () => {
       showListed(c)
-      setPeople(list<Person>(p.people))
+      const team = list<Person>(p.people)
+      if (paint(team)) setPainted((n) => n + 1)
+      setPeople(team)
       setMachines(list<Machine>(m.machines))
       setWaiting(list<Ask>(m.waiting))
       setThreads(list<ThreadItem>(t.threads))

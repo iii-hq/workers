@@ -39,6 +39,8 @@ pub struct PersonView {
     pub avatar_url: Option<String>,
     pub me: bool,
     pub admin: bool,
+    /// When they joined the team. None for its host, who was there before anybody.
+    pub joined_at: Option<String>,
     /// False once they left the team.
     pub active: bool,
     /// They opened the chat at least once; private messages need that.
@@ -347,6 +349,7 @@ fn member(core: &Core, member: &Member, now: i64) -> PersonView {
         avatar_url: member.avatar_url.clone(),
         me: member.name == core.me,
         admin: member.admin,
+        joined_at: member.joined_at.clone(),
         active: member.active,
         in_chat: known.is_some(),
         key_changed: known.is_some_and(|p| p.changed),

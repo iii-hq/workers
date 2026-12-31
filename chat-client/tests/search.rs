@@ -55,6 +55,7 @@ async fn words_and_filters() {
         display_name: shown.into(),
         active: true,
         ..Member::default()
+        joined_at: None,
     };
     let team = [
         member("ana", "Ana Souza"),
@@ -372,6 +373,7 @@ async fn a_name_typed_in_full_is_of_one_person() {
         display_name: shown.into(),
         active: true,
         ..Member::default()
+        joined_at: None,
     });
     hub.service.set_team(team.to_vec()).unwrap();
     let (ana, _) = hub.person("ana").await;

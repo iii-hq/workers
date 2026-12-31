@@ -331,6 +331,7 @@ async fn what_changed_meanwhile_counts() {
         display_name: name.into(),
         active: name != "caio",
         ..Member::default()
+        joined_at: None,
     };
     let team = ["ana", "bia", "caio", "dani"].map(member).to_vec();
     hub.service.set_team(team).unwrap();

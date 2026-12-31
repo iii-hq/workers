@@ -229,6 +229,7 @@ async fn a_name_typed_in_full_is_the_person() {
         display_name: display_name.into(),
         active: true,
         ..Member::default()
+        joined_at: None,
     };
     let team = [
         ("ana", "Ana Souza"),

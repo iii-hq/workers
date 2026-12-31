@@ -9,6 +9,8 @@ export interface Person extends PersonRef {
   avatar_url: string | null
   me: boolean
   admin: boolean
+  /** When they joined the team. Null for its host, who was there before anybody. */
+  joined_at: string | null
   /** False once they left the team. */
   active: boolean
   /** They opened the chat once; private messages need that. */

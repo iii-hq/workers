@@ -204,6 +204,9 @@ pub struct Member {
     pub active: bool,
     #[serde(default)]
     pub admin: bool,
+    /// When they joined the team. None for its host, who was there before anybody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

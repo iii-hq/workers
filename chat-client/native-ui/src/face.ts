@@ -165,6 +165,9 @@ function mayDraw(): boolean {
   return left > 0
 }
 
+/** Goes up when the team has its colours: what was drawn before that is drawn again. */
+export const [painted, setPainted] = createSignal(0)
+
 const colourOf = (name: string) => [1, 3, 5].map((i) => Number.parseInt(HUES[hueOf(name)].slice(i, i + 2), 16))
 const between = (a: readonly number[], b: readonly number[], part: number) =>
   a.map((from, i) => Math.round(from + (b[i] - from) * part))
@@ -181,9 +184,10 @@ const TALL: Record<number, number> = { 28: 11, 32: 12, 36: 12, 40: 13, 64: 22 }
 
 /** Somebody's face at this size, for `Avatar`. Null: the app draws its own, for a name in other letters. */
 export function faceOf({ name, display_name }: PersonRef, size: number): string | null {
+  painted()
   const full = colourOf(name)
-  const key = `${size} ${name} ${display_name}`
-  if (!TALL[size] || (!made.has(key) && !mayDraw())) return once(name, () => png(SIDE, [full]))
+  const key = `${size} ${full} ${display_name}`
+  if (!TALL[size] || (!made.has(key) && !mayDraw())) return once(String(full), () => png(SIDE, [full]))
   return once(key, () => {
     const cover = written(initials(display_name), (TALL[size] / size) * SIDE)
     return (
@@ -198,15 +202,18 @@ export function faceOf({ name, display_name }: PersonRef, size: number): string 
 }
 
 /** A face of 20 without letters, or two and the second over the first: 20 wide, or 28. */
-export const pairOf = (first: string, second?: string): string | null =>
-  once(`${first} ${second}`, () => {
+export function pairOf(first: string, second?: string): string | null {
+  painted()
+  const colours = [colourOf(first), colourOf(second ?? first)]
+  return once(`${colours.join()} ${!!second}`, () => {
     const [step, over] = [SIDE / (second ? 28 : 20), second ? 18 : 99]
-    return png(Math.round(20 * step), [[0, 0, 0, 0], colourOf(first), colourOf(second ?? first)], (x, y) => {
+    return png(Math.round(20 * step), [[0, 0, 0, 0], ...colours], (x, y) => {
       // The one below ends where the ring of the other would begin.
       const from = (middle: number) => Math.hypot((x + 0.5) / step - middle, (y + 0.5) / step - 10)
       return from(over) < 10 ? 2 : from(10) < 10 && from(over) > 12 ? 1 : 0
     })
   })
+}
 
 /** The digits of a count in black, for a round of 20. */
 export const digitsOf = (count: number): string | null =>

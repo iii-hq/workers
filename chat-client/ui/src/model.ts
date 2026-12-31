@@ -27,6 +27,7 @@ import type {
 } from './api'
 import { inside, inTheList, onlyLooks, touches } from './api'
 import { readingDrafts, saveDrafts, savesDrafts, takeDrafts } from './drafts'
+import { paint } from './hue'
 import { lastSeq, merge, withEvent, withNewer } from './order'
 import { Leaving, takenOut } from './out'
 import { asMessage, drop, keep, later, load, type Outbound } from './outbox'
@@ -502,6 +503,7 @@ export class ChatModel {
         this.call<{ machines: Machine[]; waiting: Ask[] }>('machine::list'),
         this.call<{ threads: ThreadItem[] }>('thread::list'),
       ])
+      paint(people.people)
       return { ...conversations, ...people, ...machines, mine: threads }
     }),
   )

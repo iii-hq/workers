@@ -157,6 +157,7 @@ fn the_data_of_the_first_release_opens_with_everything_in_it() {
                 name: "ana".into(),
                 active: true,
                 ..Member::default()
+                joined_at: None,
             }])
             .unwrap();
         let caller = Caller {
