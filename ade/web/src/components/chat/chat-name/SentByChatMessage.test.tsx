@@ -276,6 +276,25 @@ describe('a message another chat sent', () => {
   })
 })
 
+// Prevents: what something else sent, standing in the chat as the person's own.
+it('names no one when the console cannot read who sent it', async () => {
+  const message: Message = {
+    id: 'theirs',
+    role: 'user',
+    content: TEXT,
+    sender: { kind: 'unknown' },
+    createdAt: 2,
+  }
+  await render({ messages: [messages[0] as Message, message] })
+  const own = container.querySelector<HTMLElement>(
+    '[data-message-role="sent-by-unknown"]',
+  )
+  expect(own?.querySelector('h3')?.textContent).toBe('From an unknown sender')
+  expect(own?.querySelector('button[aria-expanded]')?.textContent).toContain(
+    'Unknown sender',
+  )
+})
+
 describe('a message a worker sent by itself', () => {
   const from = (sender: UserMessage['sender']): Message[] => [
     messages[0] as Message,

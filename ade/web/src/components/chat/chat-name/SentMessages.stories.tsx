@@ -34,6 +34,9 @@ const messages: Message[] = [
     worker: 'slack',
     name: 'digest',
   }),
+  sent('unknown', 'Something this console has no name for.', {
+    kind: 'unknown',
+  }),
 ]
 
 const meta: Meta<typeof MessageList> = {
@@ -49,7 +52,7 @@ const meta: Meta<typeof MessageList> = {
 }
 export default meta
 
-/** A person's own message, then another chat's, a schedule's, a workflow's and a worker's. */
+/** A person's own message, then another chat's, a schedule's, a workflow's, a worker's and an unknown one's. */
 export const EachKind: StoryObj<typeof MessageList> = {
   render: () => (
     <div className="flex h-110 w-180 max-w-full flex-col bg-background">

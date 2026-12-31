@@ -68,18 +68,20 @@ describe('parseMessageSender', () => {
     })
   })
 
-  it('ignores a kind it does not know, and anything malformed', () => {
+  // Prevents: what something else sent, drawn as the person's own words.
+  it('says that it cannot read a kind it does not know, or a malformed one', () => {
     for (const raw of [
-      undefined,
-      null,
       'cron',
+      false,
       { kind: 'guest', worker: 'x', name: 'x' },
       { kind: 'schedule' },
       { kind: 'schedule', worker: ' ' },
       { kind: 'session', worker: 'cron' },
       { worker: 'cron' },
     ])
-      expect(parseMessageSender(raw)).toBeNull()
+      expect(parseMessageSender(raw)).toEqual({ kind: 'unknown' })
+    for (const none of [undefined, null])
+      expect(parseMessageSender(none)).toBeNull()
   })
 
   it('never reads a worker as the chat that stopped a run', () => {
@@ -104,13 +106,13 @@ describe('the sender of a user message', () => {
     )
   })
 
-  it('is absent when none is known', () => {
+  it('is absent only when the entry names none', () => {
     const [plain] = transcriptToMessages([item()])
     expect(plain).not.toHaveProperty('sender')
     const [other] = transcriptToMessages([
       item({ sender: { kind: 'guest', name: 'x' } }),
     ])
-    expect(other).not.toHaveProperty('sender')
+    expect(other).toHaveProperty('sender', { kind: 'unknown' })
   })
 
   it('survives an update that does not name it', () => {

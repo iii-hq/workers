@@ -56,6 +56,7 @@ function senderHeading(sender: MessageSender): string {
     const title = sender.title ? `${JSON.stringify(sender.title)} ` : ''
     return `## From chat ${title}(\`${sender.sessionId}\`)`
   }
+  if (sender.kind === 'unknown') return '## From an unknown sender'
   if (sender.kind === 'worker')
     return `## From the worker ${JSON.stringify(sender.worker)}${sender.name ? `, ${JSON.stringify(sender.name)}` : ''}`
   return `## From ${sender.name ? `the ${sender.kind} ${JSON.stringify(sender.name)}` : `a ${sender.kind}`}`

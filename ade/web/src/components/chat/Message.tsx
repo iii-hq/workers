@@ -76,6 +76,7 @@ import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
 import {
   SentByChatMessage,
+  SentByUnknownMessage,
   SentByWorkerMessage,
 } from './chat-name/SentByChatMessage'
 import { TurnStoppedRow } from './chat-name/TurnStoppedRow'
@@ -243,6 +244,14 @@ function MessageBody({
             <SentByChatMessage
               message={message}
               sender={message.sender}
+              sessionId={sessionId}
+              folds={messageFolds}
+              onFold={onMessageFold}
+              revealed={revealed}
+            />
+          ) : message.sender.kind === 'unknown' ? (
+            <SentByUnknownMessage
+              message={message}
               sessionId={sessionId}
               folds={messageFolds}
               onFold={onMessageFold}

@@ -22,7 +22,12 @@ export interface WorkerSender {
   id?: string
 }
 
-export type MessageSender = ChatSender | WorkerSender
+/** Something else, of a kind this console does not know, or malformed. */
+export interface UnknownSender {
+  kind: 'unknown'
+}
+
+export type MessageSender = ChatSender | WorkerSender | UnknownSender
 
 const WORKER_KINDS: readonly unknown[] = ['schedule', 'workflow', 'worker']
 
@@ -30,15 +35,17 @@ const text = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined
 
 /**
- * Who sent a message. Null for a kind this console does not know, and for
- * anything malformed: such a message is drawn as a person's own.
+ * Who sent a message. Null only when it names no sender: one this console
+ * cannot read still says that the message is not the person's.
  */
 export function parseMessageSender(raw: unknown): MessageSender | null {
+  if (raw === undefined || raw === null) return null
   const chat = parseChatSender(raw)
-  if (chat || !raw || typeof raw !== 'object') return chat
+  if (chat) return chat
+  if (typeof raw !== 'object') return { kind: 'unknown' }
   const { kind, worker, name, id } = raw as Record<string, unknown>
   const by = text(worker)
-  if (!WORKER_KINDS.includes(kind) || !by) return null
+  if (!WORKER_KINDS.includes(kind) || !by) return { kind: 'unknown' }
   const [named, known] = [text(name), text(id)]
   return {
     kind: kind as WorkerSender['kind'],
@@ -49,8 +56,10 @@ export function parseMessageSender(raw: unknown): MessageSender | null {
 }
 
 /** What kind of sender it is, for text that must not carry a sender's own words. */
-export const senderKind = (sender: MessageSender): string =>
-  sender.kind === 'session' ? 'Another chat' : `A ${sender.kind}`
+export const senderKind = (sender: MessageSender): string => {
+  if (sender.kind === 'session') return 'Another chat'
+  return sender.kind === 'unknown' ? 'An unknown sender' : `A ${sender.kind}`
+}
 
 /** Null for a kind this console does not know, and for anything malformed. */
 export function parseChatSender(raw: unknown): ChatSender | null {

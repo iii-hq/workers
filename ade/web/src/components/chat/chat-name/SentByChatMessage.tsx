@@ -7,6 +7,7 @@
 import {
   Blocks,
   CalendarClock,
+  CircleHelp,
   type LucideIcon,
   MessagesSquare,
   Workflow,
@@ -191,6 +192,21 @@ export function SentByWorkerMessage({
   )
 }
 
+/** A message whose sender this console cannot read: it says so, and never
+ *  passes for the person's own. */
+export function SentByUnknownMessage(props: SentMessageProps) {
+  return (
+    <SentMessage
+      {...props}
+      sentBy="unknown"
+      icon={CircleHelp}
+      label="Unknown sender"
+      heading="From an unknown sender"
+      fitLabel
+    />
+  )
+}
+
 /**
  * Messages no person sent fold to one line, so the person's own messages
  * stay easy to find. Folded, the text stays in the page as `until-found`:
@@ -211,7 +227,7 @@ function SentMessage({
   onFold,
   revealed = false,
 }: SentMessageProps & {
-  sentBy: 'chat' | 'worker'
+  sentBy: 'chat' | 'worker' | 'unknown'
   icon: LucideIcon
   /** Who sent it, on the row. */
   label: string
