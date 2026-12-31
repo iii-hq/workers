@@ -1,18 +1,18 @@
 /**
  * The pull requests of the chat's repository, for the composer's `#` menu.
  *
- * The repository is the one `gh` would take in the folder: its `upstream` on
- * GitHub before its `origin`, so a fork offers the pull requests it works on.
- * Its open pull requests are one `github::pr::list` call (one run of `gh`),
- * kept for a minute and filtered here, so typing asks for nothing. A number
- * that is not among them is one `github::pr::view`.
+ * The repository is the folder's `origin`, as the `ide` worker names it: the
+ * page never has the remote's own address, which can hold a password. Its open
+ * pull requests are one `github::pr::list` call (one run of `gh`), kept for a
+ * minute and filtered here, so typing asks for nothing. A number that is not
+ * among them is one `github::pr::view`.
  */
 
 import { type CallFn, callOr } from '@/lib/attachments/shared'
 import {
   type GhPullRequest,
+  githubRepository,
   type PullRequestState,
-  parseGithubRemote,
   parsePullRequestUrl,
   prState,
 } from '@/lib/chat-aside'
@@ -77,30 +77,6 @@ function cached<T>(
   return answer
 }
 
-async function readRepo(
-  call: CallFn,
-  workingDir: string,
-): Promise<string | null> {
-  const out = (await call('shell::exec', {
-    command: 'git',
-    args: ['remote', '-v'],
-    cwd: workingDir,
-    timeout_ms: 15_000,
-  })) as { exit_code?: number | null; stdout?: string } | null
-  if (out?.exit_code !== 0) return null
-  const remotes = new Map<string, string>()
-  for (const line of (out.stdout ?? '').split('\n')) {
-    const [, name, url] = /^(\S+)\t(.+) \(fetch\)/.exec(line) ?? []
-    const repo = url && parseGithubRemote(url)
-    if (name && repo) remotes.set(name, repo)
-  }
-  for (const name of ['upstream', 'github', 'origin']) {
-    const repo = remotes.get(name)
-    if (repo) return repo
-  }
-  return null
-}
-
 /**
  * One pull request as `gh` prints it. The address goes into the message, so
  * it is rebuilt from its checked parts; one that is not this pull request's
@@ -139,12 +115,14 @@ export function createPullRequestSearch(
   invoke?: CallFn,
 ): PullRequestSearch {
   const call = callOr(invoke)
+  const typed = <T>(functionId: string, payload: unknown) =>
+    call(functionId, payload as Record<string, unknown>) as Promise<T>
   const inRepo = async <T>(
     what: string,
     ask: (repo: string) => Promise<T | null>,
   ): Promise<T | null> => {
     const repo = await cached(`repo\n${workingDir}`, () =>
-      readRepo(call, workingDir),
+      githubRepository(typed, workingDir),
     )
     return repo ? cached(`${what}\n${repo}`, () => ask(repo)) : null
   }

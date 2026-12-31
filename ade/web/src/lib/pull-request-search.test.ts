@@ -34,20 +34,19 @@ function pull(number: number, title = `Change ${number}`): PullRequestHit {
   }
 }
 
-/** A remote as `git remote -v` prints it. */
-const fetched = (name: string, url: string) =>
-  `${name}\t${url} (fetch)\n${name}\t${url} (push)\n`
+const REPOSITORY = 'shell::scm::repository'
+const NOWHERE = { repository: null, host: null }
 
-/** The engine: git's remotes, and the github worker. */
+/** The engine: the `ide` worker, which names the repository, and `github`. */
 function engine(
   github: (functionId: string) => unknown,
-  remotes: { exit_code: number; stdout: string } = {
-    exit_code: 0,
-    stdout: fetched('origin', 'git@github.com:o/r.git'),
+  origin: { repository: string | null; host?: string | null } = {
+    repository: 'O/r',
+    host: 'github.com',
   },
 ) {
   return vi.fn(async (functionId: string, _payload: unknown) =>
-    functionId === 'shell::exec' ? remotes : github(functionId),
+    functionId === REPOSITORY ? origin : github(functionId),
   )
 }
 
@@ -145,15 +144,7 @@ describe('createPullRequestSearch', () => {
     }))
     expect(await createPullRequestSearch('/w', call).list()).toEqual([pull(5)])
     expect(call.mock.calls).toEqual([
-      [
-        'shell::exec',
-        {
-          command: 'git',
-          args: ['remote', '-v'],
-          cwd: '/w',
-          timeout_ms: 15_000,
-        },
-      ],
+      [REPOSITORY, { path: '/w' }],
       [PULL_REQUEST_LIST_ID, { repo: 'o/r', limit: PULL_REQUEST_LIMIT }],
     ])
   })
@@ -169,7 +160,7 @@ describe('createPullRequestSearch', () => {
     await createPullRequestSearch('/w', call).list()
     expect((await search.find(9))?.state).toBe('merged')
     await search.find(9)
-    expect(asked('shell::exec')).toBe(1)
+    expect(asked(REPOSITORY)).toBe(1)
     expect(asked(PULL_REQUEST_LIST_ID)).toBe(1)
     expect(asked(PULL_REQUEST_VIEW_ID)).toBe(1)
     vi.advanceTimersByTime(61_000)
@@ -178,33 +169,19 @@ describe('createPullRequestSearch', () => {
   })
 
   it('has nothing without a repository on GitHub', async () => {
-    for (const remotes of [
-      { exit_code: 128, stdout: '' },
-      { exit_code: 0, stdout: '' },
-      { exit_code: 0, stdout: fetched('origin', 'https://gitlab.com/o/r.git') },
+    for (const origin of [
+      NOWHERE,
+      { repository: 'o/r', host: 'gitlab.com' },
+      // An `ide` worker from before it named the host.
+      { repository: 'o/r' },
     ]) {
       __resetPullRequestCacheForTests()
-      const call = engine(() => ({ value: [row(5)] }), remotes)
+      const call = engine(() => ({ value: [row(5)] }), origin)
       const search = createPullRequestSearch('/w', call)
       expect(await search.list()).toBeNull()
       expect(await search.find(5)).toBeNull()
       expect(call).toHaveBeenCalledTimes(1)
     }
-  })
-
-  // Prevents: a fork's own list, which is empty, instead of the project's.
-  it("takes a fork's upstream before its origin", async () => {
-    const call = engine(() => ({ value: [] }), {
-      exit_code: 0,
-      stdout:
-        fetched('origin', 'git@github.com:me/r.git') +
-        fetched('upstream', 'https://github.com/o/r.git'),
-    })
-    await createPullRequestSearch('/w', call).list()
-    expect(call).toHaveBeenLastCalledWith(
-      PULL_REQUEST_LIST_ID,
-      expect.objectContaining({ repo: 'o/r' }),
-    )
   })
 
   it('answers a failure with nothing', async () => {

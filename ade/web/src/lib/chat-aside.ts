@@ -1004,7 +1004,7 @@ type Call = IiiClient['call']
 /** `owner/name` of the folder's repository on GitHub. The `ide` worker says
  *  which it is, so the page never has the remote's own address; an older one
  *  can't, and then no repository is shown. */
-async function githubRepository(
+export async function githubRepository(
   call: Call,
   cwd: string,
 ): Promise<string | null> {
