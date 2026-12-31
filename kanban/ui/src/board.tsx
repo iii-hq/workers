@@ -24,7 +24,9 @@ import {
   applyRead,
   applyWrite,
   buildSwimlanes,
+  cardClock,
   coerceGroup,
+  columnNames,
   dropRefusal,
   flattenLanes,
   fullIndex,
@@ -816,11 +818,9 @@ export const BoardPage = withBoards(function BoardPage({
     return filtering ? `${visibleCards(column).length} of ${total}` : String(total)
   }
 
-  // What a card shows of the columns and of the time. Every write makes a new list of columns and reads the clock
-  // again; handed to the cards as they are, each write would redraw all of them.
-  const columnNames = JSON.stringify(columns.map(({ id, label }) => ({ id, label })))
-  const cardColumns = useMemo<Column[]>(() => JSON.parse(columnNames), [columnNames])
-  const cardNow = Math.floor(ctx.now / 60_000) * 60_000
+  const names = columnNames(columns)
+  const cardColumns = useMemo<Column[]>(() => JSON.parse(names), [names])
+  const cardNow = cardClock(ctx.now)
 
   // Everything below up to the swimlane props keeps its identity while a card is dragged over the board, so the
   // memoised cards, cells and swimlanes are only redrawn where the drop target moves.

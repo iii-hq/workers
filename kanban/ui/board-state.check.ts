@@ -1,12 +1,15 @@
 // Self-check for src/board-state.ts: `node board-state.check.ts` (Node 24 strips types).
 import assert from 'node:assert/strict'
+import { formatRelative } from '@iii-dev/console-ui/format'
 import {
   applyRead,
   applyWrite,
   buildSwimlanes,
   CELL_LIMIT,
+  cardClock,
   cellWindow,
   coerceGroup,
+  columnNames,
   dropRefusal,
   dropResurrected,
   flattenLanes,
@@ -67,6 +70,19 @@ const lane = (data: BoardData, id: string) =>
     .tickets.map((t) => `${t.id}${t.order}`)
     .join(' ')
 const fresh = (): Tombstones => new Map()
+
+// a write leaves what every other card gets alone: the memoised cards on the board stand still
+{
+  const before = board({ todo: [tk('a', 'todo', 1, 1), tk('b', 'todo', 2, 1)], done: [tk('c', 'done', 1, 1)] })
+  const after = applyWrite(before, tk('a', 'todo', 1, 2, false, { title: 'new' }), fresh())
+  assert.notEqual(after.columns, before.columns)
+  assert.equal(columnNames(after.columns), columnNames(before.columns), 'the same columns by name')
+  assert.equal(after.columns[0].tickets[1], before.columns[0].tickets[1], 'the ticket beside it is the same object')
+  assert.equal(after.columns[1].tickets[0], before.columns[1].tickets[0], 'and so is one in another column')
+  const now = Date.UTC(2026, 9, 14, 10, 0, 7)
+  assert.equal(cardClock(now), cardClock(now + 52_000), 'the clock of the cards goes by the minute')
+  assert.equal(formatRelative(now, cardClock(now)), 'just now', 'a change of this minute is not in the future')
+}
 
 // insertion by the server's `order`: gaps left by deletes are kept, not renumbered
 {
