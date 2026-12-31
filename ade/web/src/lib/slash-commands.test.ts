@@ -35,11 +35,25 @@ describe('fetchHarnessCommands', () => {
       ],
     })
     expect(await fetchHarnessCommands('acp-codex')).toEqual([
-      { command: '/review', description: 'Review the changes', text: true },
+      {
+        command: '/review',
+        description: 'Review the changes',
+        text: true,
+        hint: 'x',
+      },
       { command: '/init', description: '', text: true },
     ])
     expect(call).toHaveBeenCalledWith('harness::harnesses::commands', {
       harness: 'acp-codex',
+    })
+  })
+
+  it("names the chat's folder, for its project's commands", async () => {
+    call.mockResolvedValueOnce({ commands: [] })
+    await fetchHarnessCommands('claude-code', '/home/me/app')
+    expect(call).toHaveBeenLastCalledWith('harness::harnesses::commands', {
+      harness: 'claude-code',
+      cwd: '/home/me/app',
     })
   })
 

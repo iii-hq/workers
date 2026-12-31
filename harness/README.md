@@ -2706,12 +2706,14 @@ left out. A harness the catalogue does not list is `unknown_harness`
 `harness/dependency`. `harness::send` takes a row's `id` as `model` and its
 `provider` as `provider`.
 
-`harness::harnesses::commands { harness? }` (internal; `iii` when omitted)
+`harness::harnesses::commands { harness?, cwd? }` (internal; `iii` when omitted)
 answers the slash commands of the harness's own agent, for the Chat's `/` menu:
 `{ harness, commands: [{ name, description, input_hint? }] }`, names without the
 `/`. `iii` lists none: its menu is the Chat's own skills and `/compact`. Another
-harness answers `<namespace>::harness::commands {}` with `{ commands }`; one
-whose worker registers no such function lists none. A row without a `name` is
+harness answers `<namespace>::harness::commands { cwd? }` with `{ commands }`;
+one whose worker registers no such function lists none. `cwd` is the
+conversation's folder: Claude Code lists the skills and commands of its project
+with it. A row without a `name` is
 left out. Errors are those of `harness::harnesses::models`. A message that
 starts with `/<name>` sends the command to the harness's agent.
 

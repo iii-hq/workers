@@ -75,6 +75,11 @@
 
 ### Added
 
+- **The `/` menu of a Claude Code chat has the project's skills and commands.** Those in `.claude/skills`
+  and `.claude/commands` of the chat's folder, up to the repository's root, come first; until now only
+  the person's own and Claude Code's showed. A command that takes something says what (`<brief>`) behind
+  its name. Needs the harness and provider-claude-code of the same release; with older ones the menu is
+  as before.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.

@@ -4,6 +4,12 @@
 
 ### Added
 
+- **The Chat's `/` menu lists the project's skills and commands.**
+  `claude-code::harness::commands` takes the conversation's folder (`cwd`) and answers first what
+  Claude Code reads there: `.claude/skills` and `.claude/commands` up to the repository's root, and
+  the main checkout's in a worktree that has none. They are read from the disk, so a new one shows
+  the next time the menu opens, and no hook of the project runs for it. A skill's description
+  written over several lines (`description: >-`) is read whole, the person's own too.
 - **An `iii call` from Claude Code says whose conversation it is for.** Some functions take
   the caller's own conversation and say so in their metadata (`caller_session_field`), such
   as `kanban`'s writes: Claude Code no longer has to remember to give it. The worker puts it

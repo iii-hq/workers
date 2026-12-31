@@ -1,10 +1,20 @@
 {
-  "description": "Internal: the slash commands the Chat can send to Claude Code (its own that work from the Chat, and the person's skills and commands), names without the slash.",
+  "description": "Internal: the slash commands the Chat can send to Claude Code (its own that work from the Chat, the person's skills and commands and, first, those of the project in cwd), names without the slash.",
   "function_id": "claude-code::harness::commands",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "description": "No input.",
-    "title": "NoInput",
+    "description": "Whose commands to list beside Claude Code's own and the person's.",
+    "properties": {
+      "cwd": {
+        "default": null,
+        "description": "The conversation's folder: its project's skills and commands are listed too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "CommandsRequest",
     "type": "object"
   },
   "response_schema": {
