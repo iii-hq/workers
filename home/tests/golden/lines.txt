@@ -127,6 +127,8 @@ browser::styles::write  each time
 browser::tabs::list  each time
 browser::to-markdown  each time
 browser::upload  each time
+browser::wrong::detail  each time
+browser::wrong::read  each time
 browser::xpath  each time
 browser::zoom  each time
 canvas::agents  asks
