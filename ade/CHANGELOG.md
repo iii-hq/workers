@@ -234,8 +234,8 @@
   `worktrees` and an IDE worker with `shell::worktree::create`.
 - **A new chat's worktree is made while you write.** Two seconds after the first letter the console
   begins with it, so in most cases it is ready when you send. Pick another folder, delete the chat or
-  leave it unsent for ten minutes, and it is removed again. The project's scripts still wait for the
-  message. Needs an IDE worker with `shell::worktree::remove`.
+  leave it unsent for ten minutes, and it is removed again. Needs an IDE worker with
+  `shell::worktree::remove`.
 - **A reload no longer loses a new chat's first message.** While the chat was starting, its files
   uploaded or the harness had not answered yet, the message was only on the page. It is now kept
   with its files, and is back in the composer after the reload unless the harness has it already.
