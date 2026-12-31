@@ -77,6 +77,9 @@
   own data waited behind it. It now asks for the few functions it needs. The whole list is read
   when somebody opens the `@` menu or the palette, and once for the Traces pane, after the page has
   loaded.
+- **A command in a terminal no longer makes every open console read the list of workers nine times.**
+  Each `iii call` is a worker that comes for a moment and goes. The console now reads that list once
+  for all its parts, and waits until the coming and going has settled.
 
 ### Added
 
