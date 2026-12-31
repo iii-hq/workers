@@ -345,11 +345,18 @@ async fn a_store_that_is_away_for_a_moment_loses_nothing() {
     stack.data.lock().unwrap().fail_scope = Some(SCOPE);
     recover(&deps).await;
     assert!(
-        waiting(&deps, "s1", &turn, TurnStatus::Failed).await.is_err(),
+        waiting(&deps, "s1", &turn, TurnStatus::Failed)
+            .await
+            .is_err(),
         "not: it is over"
     );
     stack.data.lock().unwrap().fail_scope = None;
-    assert!(waiting(&deps, "s1", &turn, TurnStatus::Failed).await.unwrap().is_some());
+    assert!(
+        waiting(&deps, "s1", &turn, TurnStatus::Failed)
+            .await
+            .unwrap()
+            .is_some()
+    );
     recover(&deps).await;
     assert!(
         !deps.limit_waits.has("s2"),
