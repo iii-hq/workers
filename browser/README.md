@@ -603,27 +603,30 @@ busy machine loses repeated pictures, never seconds. There is no sound.
   conversation: { id, name } }`, or `{ kind: "person" }` when one of the worker's
   own screens did. The worker knows it from the call itself, as it knows [who has
   a page](#who-has-a-page). `requested_by` is what the caller wrote there.
-- **Taps are drawn.** Where a click or a tap lands, a disc with a dark ring shows
-  in the film for 0.6 s: an agent's, and a person's by video or by pictures. It
-  is drawn on the picture that goes to ffmpeg, so the page, the live view, the
-  thumbnails and the still have nothing of it, and a film without a tap costs
-  nothing more. A drag, a scroll, a pinch and a key leave no mark, nor does a
-  click in a browser window of the person's own, which the worker does not see.
-  `taps_drawn: true` says so from the start; it turns false when a picture could
-  not be drawn on, and the film goes on without marks.
+- **Taps are drawn.** Where a click or a tap lands, a disc with a dark ring
+  shows in the film for 0.6 s: an agent's and, in a recording that a person
+  began, a person's, by video or by pictures. It is drawn on the picture that
+  goes to ffmpeg, so the page, the live view, the thumbnails and the still have
+  nothing of it, and a film without a tap costs nothing more. A drag, a scroll,
+  a pinch and a key leave no mark, nor does a click in a browser window of the
+  person's own, which the worker does not see. `taps_drawn: true` says so from
+  the start; it turns false when a picture could not be drawn on, and the film
+  goes on without marks.
 - **`moments`** in `browser::recording::get` are what was done on the page and
-  when, for the marks under a player: `[{ at_ms, kind, text }]`, in the order of
-  the film. An agent's steps are there by the words of `browser::steps`, but for
-  looks and waits, each where it began. A person's presses are `kind: "tap"`,
-  "Pressed", and those within a second of each other are one. There are 200 at the
-  most; past that, of the two that are the closest one goes. They are kept with
-  the recording, as its title and its address are, so they outlive the tab. Of an
-  incognito tab, whose recording has neither, they name nothing of the page:
-  "Wrote in a field", "Opened a page".
-- **What a person presses for themselves is not told.** A recording that an agent
-  began has no mark and no moment of a person's taps while they [have the page](#who-has-a-page) or
-  were asked for something there, nor for two seconds after: on a keypad that a
-  page draws, the marks would tell a PIN. A person's own recording has them all.
+  when, for the marks under a player: `[{ at_ms, kind, text }]`, in the order
+  of the film. An agent's steps are there by the words of `browser::steps`, but
+  for looks and waits, each where it began. A person's presses, in a recording
+  that a person began, are `kind: "tap"`, "Pressed", and those within a second
+  of each other are one. There are 200 at the most; past that, of the two that
+  are the closest one goes. They are kept with the recording, as its title and
+  its address are, so they outlive the tab. Of an incognito tab, whose
+  recording has neither, they name nothing of the page: "Wrote in a field",
+  "Opened a page".
+- **An agent's recording never tells what a person presses:** no mark and no
+  moment, whoever has the page. On a keypad that a page draws they would tell a
+  PIN, which the page itself never shows. To show an agent something, a person
+  records it themselves, and that video has all of it. A call that comes from a
+  conversation is its agent's, also when it says `by: "person"`.
 - **Format.** `mp4` (H.264, the default, its index at the front so a player
   starts before the whole file came) or `webm` (VP9, which not every phone
   plays). `format` names it, or else the ending of `path`; a path that ends in

@@ -202,7 +202,6 @@ fn plan(format: Format, path: Option<PathBuf>) -> Plan {
             kind: StarterKind::Person,
             conversation: None,
         },
-        hides: None,
     }
 }
 
@@ -508,6 +507,28 @@ fn tell(recording: &Recording, doing: Doing) {
     }
 }
 
+/// Not even while nobody has the page: a hold ends by itself, and a PIN is typed on.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_person_presses_is_not_in_the_film_of_an_agent() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let of_agent = Plan {
+        by: Starter::Agent(None),
+        ..plan(Format::Mp4, None)
+    };
+    let recording = start(&library, &ffmpeg, of_agent, &page).await;
+    sleep(Duration::from_millis(500)).await;
+    let film = recording.marks.upgrade().unwrap();
+    film.press(By::Person, Spot::new(0.25, 0.25, (640.0, 480.0)).unwrap());
+    drop(film);
+    sleep(Duration::from_millis(700)).await;
+    let info = recording.stop(true).await.expect("a whole video");
+    assert!(close(colour(&info.path, 0.8, 159, 119), PAGE));
+    assert_eq!(library.moments(&info.recording_id), []);
+}
+
 /// They are on disk while it is filmed, for a worker that ends then, and in the
 /// record of the video, which another worker reads.
 #[tokio::test(flavor = "multi_thread")]
@@ -544,6 +565,14 @@ async fn what_was_done_on_the_page_is_kept_with_its_film() {
         (MomentKind::Tap, "Pressed"),
     ];
     assert_eq!(told, expected);
+    // A later worker's, which this one can't tell, costs it no recording.
+    let record = first.dir().join(format!("{id}.json"));
+    let later = on_disk().replace("\"tap\"", "\"stare\"");
+    let later = later.replace("\"at_ms\"", "\"with\": 1, \"at_ms\"");
+    std::fs::write(record, later).unwrap();
+    let (next, _) = library_with(&dir, WorkerConfig::default());
+    assert!(next.get(&id).is_ok());
+    assert_eq!(next.moments(&id), moments[..1]);
     for (moment, at) in moments.iter().zip([1_000, 2_000]) {
         assert!((at - 100..at + 400).contains(&moment.at_ms), "{moment:?}");
     }

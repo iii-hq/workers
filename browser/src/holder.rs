@@ -31,9 +31,6 @@ const ASKED: Duration = Duration::from_secs(10 * 60);
 /// A tab whose time is over (`ttl_ms`) stays this long after a person's hold of
 /// it: whoever gets it back has something to do there.
 const BACK: Duration = Duration::from_secs(2 * 60);
-/// What a person pressed comes to the worker this long after they gave the page
-/// back, at the most.
-const LATE: Duration = Duration::from_secs(2);
 /// What is over is remembered for the agent that asks later: so many, and this
 /// long.
 const MAX_ENDED: usize = 200;
@@ -564,14 +561,6 @@ impl Holds {
 
     pub fn is_held(&self, tab: &str) -> bool {
         self.pages.get(tab).is_some_and(|page| page.hold.is_some())
-    }
-
-    /// Whether what a person presses there now may be of the time that they have the
-    /// page, or were asked for something there.
-    pub fn is_a_persons(&self, tab: &str, now: Now) -> bool {
-        let is_late = |back: Instant| now.at.saturating_duration_since(back) < LATE;
-        let page = self.pages.get(tab);
-        page.is_some_and(|page| page.hold.is_some() || page.back.is_some_and(is_late))
     }
 
     /// How long a tab stays whose time is over. None: until the person who has it,

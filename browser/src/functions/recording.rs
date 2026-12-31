@@ -26,9 +26,8 @@ pub const RECORDING_START_DESC: &str = "Record a tab's page to a video (mp4, or 
      watches it. Without `path` the worker keeps the video until somebody decides about it \
      (browser::recording::list, read, keep, delete). Pictures only, no sound; a tab resized \
      meanwhile is fitted into the first size. Where a click or a tap lands is drawn into the \
-     video, never into the page; what a person presses while they have the page, or were asked \
-     for something there, is not drawn when an agent records. Needs ffmpeg: browser::doctor \
-     says beforehand (`recording_available`).";
+     video, never into the page, but for what a person presses while an agent records. Needs \
+     ffmpeg: browser::doctor says beforehand (`recording_available`).";
 pub const RECORDING_STOP_ID: &str = "browser::recording::stop";
 pub const RECORDING_STOP_DESC: &str = "Stop a tab's recording, wait for its video, and return it: id, absolute path, length and \
      pictures in the file. An error when there is no whole video, with ffmpeg's own words and \
@@ -40,7 +39,8 @@ pub const RECORDING_LIST_DESC: &str = "The recordings the worker knows, newest f
      length so far. `session_id` keeps one tab's.";
 pub const RECORDING_GET_ID: &str = "browser::recording::get";
 pub const RECORDING_GET_DESC: &str = "One recording by its id, with its still as a data URI when it has one, and `moments`: what \
-     was done on the page and when in the video, an agent's steps and a person's presses.";
+     was done on the page and when in the video, an agent's steps and, when a person recorded \
+     it, their presses.";
 pub const RECORDING_READ_ID: &str = "browser::recording::read";
 pub const RECORDING_READ_DESC: &str = "Bytes of a recording's video by range, base64, at most 768 KiB a call; `size` is the whole \
      file's. The shape the iii app's Video and Image take as a file ({ fn, payload, key }). \
@@ -84,7 +84,8 @@ pub struct RecordingStartOutput {
     pub height: u32,
     /// Who began it, as the worker knows them.
     pub started_by: Option<StartedBy>,
-    /// Where somebody presses the page is drawn into the film for a moment.
+    /// Where the page is pressed is drawn into the film for a moment: by a person only
+    /// in a recording that a person began.
     pub taps_drawn: bool,
 }
 
@@ -135,7 +136,8 @@ pub struct RecordingGetOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poster: Option<String>,
     /// What was done on the page while it was filmed, in the order of the film: the
-    /// steps of agents, and where a person pressed. At most 200.
+    /// steps of agents and, in a recording that a person began, that they pressed. At
+    /// most 200.
     pub moments: Vec<Moment>,
 }
 

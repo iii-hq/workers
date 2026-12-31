@@ -24,7 +24,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use super::encoder::{Ffmpeg, Filmed, Format, modified_ms};
-use super::moments::{Moment, Moments};
+use super::moments::{self, Moment, Moments};
 use super::starter::{StartedBy, Starter};
 use crate::config::{SharedConfig, WorkerConfig};
 use crate::events::{Emitter, EventKind, RecordingChange, RecordingChangedEvent};
@@ -111,8 +111,9 @@ pub struct RecordingInfo {
     /// worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<StartedBy>,
-    /// Where somebody presses the page is drawn into the film for a moment. False
-    /// for one of an older worker, and once that failed in the middle of it.
+    /// Where the page is pressed is drawn into the film for a moment: by a person only
+    /// in a recording that a person began. False for one of an older worker, and once
+    /// that failed in the middle of it.
     #[serde(default)]
     pub taps_drawn: bool,
     pub started_ms: i64,
@@ -195,7 +196,11 @@ struct Record<Info> {
     asked_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cut: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "moments::known"
+    )]
     moments: Vec<Moment>,
 }
 

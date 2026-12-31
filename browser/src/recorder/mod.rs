@@ -38,7 +38,7 @@ use crate::events::RecordingChange;
 use crate::session::{LatestFrame, Session, Sessions, jpeg_size, now_ms};
 use encoder::{Ffmpeg, Format, Size, finish_budget};
 use library::{Library, Outcome, RecordingInfo, RecordingState, Running};
-use marks::{Hides, Marked, Marks};
+use marks::{Marked, Marks};
 use moments::Moments;
 use starter::{StartedBy, Starter};
 
@@ -86,8 +86,6 @@ pub struct Plan {
     pub by: Starter,
     /// The same for whoever reads the recording.
     pub started_by: StartedBy,
-    /// When what a person presses is not to be seen in the film.
-    pub hides: Option<Hides>,
 }
 
 /// A recording under way. Dropping it stops it.
@@ -182,7 +180,11 @@ impl Recording {
             });
         }
 
-        let marks = Marks::new(plan.hides, moments.clone());
+        // An agent's film never tells what a person presses, whoever has the page: on a
+        // keypad that the page draws it may be a PIN, which the page itself never shows.
+        // To show an agent something, they record it themselves.
+        let tells_of_a_person = plan.by == Starter::Person;
+        let marks = Marks::new(tells_of_a_person, moments.clone());
         let is_told = Arc::downgrade(&marks);
         let mut feed = Marked::new(feed, marks, {
             let (library, id) = (library.clone(), id.clone());
@@ -441,7 +443,6 @@ impl Sessions {
             requested_by,
             by: by.clone(),
             started_by: self.shown_starter(by),
-            hides: self.hides(session, by),
         };
         let recording =
             Recording::start(self.recordings.clone(), ffmpeg, plan, frames, released).await;
@@ -458,20 +459,6 @@ impl Sessions {
         drop(slot);
         self.learn_starter(&info);
         Ok(info)
-    }
-
-    /// An agent's film does not tell what a person presses while they have the page
-    /// or were asked for something there: on a keypad that the page draws, that may
-    /// be a PIN, which the page itself never shows.
-    fn hides(self: &Arc<Self>, session: &Session, by: &Starter) -> Option<Hides> {
-        if *by == Starter::Person {
-            return None;
-        }
-        let (sessions, tab) = (Arc::downgrade(self), session.id.clone());
-        Some(Box::new(move || {
-            let sessions = sessions.upgrade();
-            sessions.is_none_or(|sessions| sessions.is_a_persons(&tab))
-        }))
     }
 
     /// Stop a tab's recording and wait for its video. One that ended because

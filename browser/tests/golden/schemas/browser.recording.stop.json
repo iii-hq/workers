@@ -253,7 +253,7 @@
             "$ref": "#/definitions/RecordingState"
           },
           "taps_drawn": {
-            "description": "Where somebody presses the page is drawn into the film for a moment. False for one of an older worker, and once that failed in the middle of it.",
+            "description": "Where the page is pressed is drawn into the film for a moment: by a person only in a recording that a person began. False for one of an older worker, and once that failed in the middle of it.",
             "default": false,
             "type": "boolean"
           },

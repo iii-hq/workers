@@ -1,6 +1,6 @@
 {
   "function_id": "browser::recording::get",
-  "description": "One recording by its id, with its still as a data URI when it has one, and `moments`: what was done on the page and when in the video, an agent's steps and a person's presses.",
+  "description": "One recording by its id, with its still as a data URI when it has one, and `moments`: what was done on the page and when in the video, an agent's steps and, when a person recorded it, their presses.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "RecordingGetInput",
@@ -24,7 +24,7 @@
     ],
     "properties": {
       "moments": {
-        "description": "What was done on the page while it was filmed, in the order of the film: the steps of agents, and where a person pressed. At most 200.",
+        "description": "What was done on the page while it was filmed, in the order of the film: the steps of agents and, in a recording that a person began, that they pressed. At most 200.",
         "type": "array",
         "items": {
           "$ref": "#/definitions/Moment"
@@ -295,7 +295,7 @@
             "$ref": "#/definitions/RecordingState"
           },
           "taps_drawn": {
-            "description": "Where somebody presses the page is drawn into the film for a moment. False for one of an older worker, and once that failed in the middle of it.",
+            "description": "Where the page is pressed is drawn into the film for a moment: by a person only in a recording that a person began. False for one of an older worker, and once that failed in the middle of it.",
             "default": false,
             "type": "boolean"
           },

@@ -98,7 +98,9 @@ async fn a_tap_is_in_the_film_and_nowhere_else() {
         let page = format!(
             "<!doctype html>{viewport}<body style='margin:0;background:#fff'>\
              <iframe id=frame src='{}' width=200 height=100 style='display:block;border:0;margin:200px 0 0 40px'>\
-             </iframe><div style='height:3000px'></div>{HEARS}",
+             </iframe><button id=spot style='position:absolute;left:250px;top:300px;width:60px;height:40px;\
+             border:0;background:#fff;color:#fff'>Buy</button><div style='height:3000px'></div>{HEARS}\
+             <script>addEventListener('click', (e) => {{ window.clicked = e }}, true)</script>",
             other_site(&frame)
         );
         let (id, watcher) = phone_by_video(&client, &serve_html(page.leak())).await;
@@ -107,7 +109,8 @@ async fn a_tap_is_in_the_film_and_nowhere_else() {
         let zoom = evaluate(&client, &id, "visualViewport.scale").await;
         let zoom = zoom.as_f64().expect("a number");
         let session = json!({ "session_id": id });
-        let started = call(&client, "browser::recording::start", session.clone()).await;
+        let start = json!({ "session_id": id, "by": "person" });
+        let started = call(&client, "browser::recording::start", start).await;
         let began = Instant::now();
         assert_eq!(started["taps_drawn"], true, "{started}");
         sleep(Duration::from_millis(500)).await;
@@ -153,6 +156,37 @@ async fn a_tap_is_in_the_film_and_nowhere_else() {
             done.push((by.to_string(), at, Some((200.0 * zoom, 420.0 * zoom))));
             sleep(Duration::from_millis(900)).await;
         }
+        // And in those of a page that two fingers made larger, and moved in that.
+        if zoom == 1.0 {
+            let pinch = "send('s', [[1, 180, 330], [2, 220, 370]], 0); for (let i = 1; i <= 10; i++) { await wait(16);\
+                send('m', [[1, 180 - i * 5, 330 - i * 5], [2, 220 + i * 5, 370 + i * 5]], i * 16) } await wait(150); send('e', [], 330)";
+            move_fingers(&client, &watcher, pinch).await;
+            let is_in = "visualViewport.scale > 1.2 && visualViewport.offsetTop > 20";
+            wait_for(&client, &id, is_in).await;
+            sleep(Duration::from_millis(900)).await;
+            let elements = call(&client, "browser::elements", session.clone()).await;
+            let mut elements = elements["elements"].as_array().expect("elements").iter();
+            let button = elements.find(|element| element["label"] == "Buy");
+            let button = button.expect("a button")["ref"].clone();
+            // Below the frame, wherever the page was scrolled to before.
+            for mut act in [json!({ "x": 60, "y": 300 }), json!({ "ref": button })] {
+                let place = act.to_string();
+                act["session_id"] = json!(id);
+                act["action"] = json!("click");
+                let at = began.elapsed().as_secs_f64();
+                evaluate(&client, &id, "window.clicked = null; true").await;
+                let acted = call(&client, "browser::act", act).await;
+                assert_eq!(acted["ok"], true, "{acted}");
+                wait_for(&client, &id, "!!window.clicked").await;
+                let shown = "(() => { const { scale, offsetLeft, offsetTop } = visualViewport;\
+                    const by = (x, y) => [(x - offsetLeft) * scale, (y - offsetTop) * scale];\
+                    return by(clicked.clientX, clicked.clientY) })()";
+                let shown = evaluate(&client, &id, shown).await;
+                let side = |i: usize| shown[i].as_f64().expect("a number");
+                done.push((place, at, Some((side(0), side(1)))));
+                sleep(Duration::from_millis(900)).await;
+            }
+        }
         let stopped = call(&client, "browser::recording::stop", session.clone()).await;
         assert_eq!(stopped["recording"]["taps_drawn"], true, "{stopped}");
         let heard = evaluate(
@@ -184,8 +218,9 @@ async fn a_tap_is_in_the_film_and_nowhere_else() {
     client.shutdown_async().await;
 }
 
-/// An agent's film does not tell what a person presses while the page is theirs,
-/// or a moment after. And it is the agent's: who stops it takes it from nobody.
+/// An agent's film does not tell what a person presses, whoever has the page, and
+/// is not a person's by saying so. And it is the agent's: who stops it takes it from
+/// nobody.
 #[tokio::test]
 async fn an_agents_film_is_its_own_and_keeps_what_a_person_presses_to_themselves() {
     let Some(mut shop) = Shop::new().await else {
@@ -195,46 +230,39 @@ async fn an_agents_film_is_its_own_and_keeps_what_a_person_presses_to_themselves
     if !has_ffmpeg() {
         return;
     }
-    let white =
-        "<!doctype html><body style='margin:0;background:#fff'><div style='height:900px'></div>";
+    let white = "<!doctype html><body style='margin:0;background:#fff'><div style='height:900px'></div>\
+        <script>window.clicks = 0; addEventListener('click', () => clicks++)</script>";
     shop.id = open(&shop.client, &serve_html(white)).await;
+    let watcher = open(&shop.client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": shop.id, "viewer_id": "desk", "scale": 1 });
+    watch(&shop.client, &watcher, &viewer).await;
+    wait_for(&shop.client, &watcher, "window.ch?.readyState === 'open'").await;
     let mut told = shop.hears("browser::on-recording-changed").await;
     let agent = Agent(&shop, "s_1");
     let by_agent = json!({ "kind": "agent", "conversation": { "id": "s_1" } });
     let by_person = json!({ "kind": "person" });
     let click = |x: u32, y: u32| json!({ "action": "click", "x": x, "y": y });
 
-    let started = agent.calls("browser::recording::start", json!({})).await;
+    let says_person = json!({ "by": "person" });
+    let started = agent.calls("browser::recording::start", says_person).await;
     let began = Instant::now();
     assert_eq!(started["started_by"], by_agent, "{started}");
     assert_eq!(told.recv().await.unwrap()["started_by"], by_agent);
-    let mut done = Vec::new();
-    let press = async |x, y, shows, done: &mut Vec<_>| {
-        done.push((
-            began.elapsed().as_secs_f64(),
-            (f64::from(x), f64::from(y)),
-            shows,
-        ));
-        shop.person("browser::act", click(x, y)).await;
-        sleep(Duration::from_millis(900)).await;
-    };
     sleep(Duration::from_millis(300)).await;
-    press(100, 100, true, &mut done).await;
+    // While nobody has the page, by pictures and by video, and while it is theirs.
+    shop.person("browser::act", click(100, 100)).await;
+    let mouse = "for (const t of ['d', 'u']) ch.send(JSON.stringify({ t, x: 200, y: 100,\
+        b: t === 'd' ? 1 : 0, button: 0, c: 1 }))";
+    move_fingers(&shop.client, &watcher, mouse).await;
+    wait_for(&shop.client, &shop.id, "clicks === 2").await;
     shop.take().await;
-    press(200, 100, false, &mut done).await;
+    shop.person("browser::act", click(300, 100)).await;
     shop.give_back().await;
-    press(300, 100, false, &mut done).await;
-    sleep(Duration::from_millis(1_500)).await;
-    press(400, 100, true, &mut done).await;
-    let ask = json!({ "instructions": "Type your PIN", "timeout_ms": 400 });
-    let asked = agent.calls("browser::handoff", ask).await;
-    press(100, 200, false, &mut done).await;
-    let confirmed = json!({ "handoff_id": asked["handoff_id"] });
-    shop.person("browser::handoff::confirm", confirmed).await;
-    sleep(Duration::from_millis(2_100)).await;
-    done.push((began.elapsed().as_secs_f64(), (200.0, 200.0), true));
+    sleep(Duration::from_millis(900)).await;
+    let at = began.elapsed().as_secs_f64();
     agent.calls("browser::act", click(200, 200)).await;
     sleep(Duration::from_millis(900)).await;
+    wait_for(&shop.client, &shop.id, "clicks === 4").await;
 
     // The person stops it, and begins one of their own.
     let first = shop.person("browser::recording::stop", json!({})).await;
@@ -243,27 +271,22 @@ async fn an_agents_film_is_its_own_and_keeps_what_a_person_presses_to_themselves
     let get = json!({ "recording_id": first["recording"]["recording_id"] });
     let got = call(&shop.client, "browser::recording::get", get).await;
     let moments = got["moments"].as_array().expect("moments");
+    // `evaluate` of the test itself is an agent's too.
+    let moments: Vec<_> = moments
+        .iter()
+        .filter(|one| one["kind"] != "script")
+        .collect();
     let words: Vec<_> = moments
         .iter()
         .map(|one| one["text"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        words,
-        ["Pressed", "Pressed", "Pressed on the page"],
-        "{got}"
-    );
-    let shown = done.iter().filter(|(_, _, shows)| *shows);
-    for (moment, (at, _, _)) in moments.iter().zip(shown) {
-        let late = moment["at_ms"].as_f64().unwrap() / 1_000.0 - at;
-        assert!((-0.1..0.6).contains(&late), "{moment} at {at}");
-    }
+    assert_eq!(words, ["Pressed on the page"], "{got}");
+    let late = moments[0]["at_ms"].as_f64().unwrap() / 1_000.0 - at;
+    assert!((-0.1..0.6).contains(&late), "{got} at {at}");
     let film = Film::of(&first["recording"]);
-    for (at, place, shows) in done {
-        match shows {
-            true => film.is_marked(at, place),
-            false => assert_eq!(film.marks(at), [], "{place:?}"),
-        }
-    }
+    let before = film.pictures.iter().take((at * 15.0) as usize);
+    assert_eq!(before.filter_map(|picture| film.mark(picture)).count(), 0);
+    film.is_marked(at, (200.0, 200.0));
     let again = shop.person("browser::recording::stop", json!({})).await;
     assert_eq!(again["ok"], false, "{again}");
     let started = shop.person("browser::recording::start", json!({})).await;

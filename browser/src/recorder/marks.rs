@@ -110,21 +110,18 @@ struct State {
     fails: bool,
 }
 
-/// Says whether what a person presses now is not for this film.
-pub type Hides = Box<dyn Fn() -> bool + Send + Sync>;
-
 /// What a film is told of while it is made.
 pub struct Marks {
-    hides: Option<Hides>,
+    tells_of_a_person: bool,
     pub moments: Arc<Moments>,
     state: Mutex<State>,
 }
 
 impl Marks {
-    /// `hides`: None when all that is pressed shows.
-    pub fn new(hides: Option<Hides>, moments: Arc<Moments>) -> Arc<Self> {
+    /// `tells_of_a_person`: also of what a person presses, and not of agents alone.
+    pub fn new(tells_of_a_person: bool, moments: Arc<Moments>) -> Arc<Self> {
         Arc::new(Self {
-            hides,
+            tells_of_a_person,
             moments,
             state: Mutex::new(State {
                 taps: Vec::new(),
@@ -140,7 +137,7 @@ impl Marks {
     /// The page is pressed there now.
     pub fn press(&self, by: By, spot: Spot) {
         if by == By::Person {
-            if self.hides.as_ref().is_some_and(|hides| hides()) {
+            if !self.tells_of_a_person {
                 return;
             }
             self.moments.tap(Instant::now());
@@ -271,7 +268,8 @@ impl Tab {
 
 impl Session {
     /// Somebody presses the page there now, in the pixels that CDP takes: they are
-    /// the page's, and it shows them larger or smaller as it is zoomed.
+    /// the page's, which shows them larger or smaller as it is zoomed, and count from
+    /// the corner of what is seen of it.
     pub fn is_pressed(&self, by: By, x: f64, y: f64) {
         self.film_shows(by, |page, zoom| (x * zoom / page.0, y * zoom / page.1));
     }
@@ -332,8 +330,8 @@ mod tests {
     }
 
     impl Filmed {
-        fn with(hides: Option<Hides>) -> Self {
-            let marks = Marks::new(hides, moments());
+        fn new() -> Self {
+            let marks = Marks::new(true, moments());
             let failed = Arc::new(AtomicUsize::new(0));
             let count = failed.clone();
             let fails = move || {
@@ -373,7 +371,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_mark_shows_for_a_moment_on_light_and_on_dark_pages() {
         for (page, middle, ring) in [(255, 255, 79), (0, 115, 15)] {
-            let mut filmed = Filmed::with(None);
+            let mut filmed = Filmed::new();
             let picture = page_of(page, PAGE);
             assert_eq!(filmed.shows(&picture).await, picture, "nobody pressed");
             filmed.press(0.5, 0.25);
@@ -394,7 +392,7 @@ mod tests {
     /// ffmpeg may not take a picture for longer than a mark shows.
     #[tokio::test(start_paused = true)]
     async fn a_mark_that_had_to_wait_shows_as_long() {
-        let mut filmed = Filmed::with(None);
+        let mut filmed = Filmed::new();
         let picture = page_of(255, PAGE);
         filmed.press(0.5, 0.5);
         tokio::time::advance(SHOWS * 5).await;
@@ -405,7 +403,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_mark_is_of_the_page_as_it_was_pressed() {
-        let mut filmed = Filmed::with(None);
+        let mut filmed = Filmed::new();
         filmed.press(0.5, 0.5);
         // Sharper, and turned round.
         let sharp = page_of(255, (PAGE.0 * 2.0, PAGE.1 * 2.0));
@@ -419,7 +417,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_picture_that_cannot_be_drawn_on_ends_the_marks_and_not_the_film() {
-        let mut filmed = Filmed::with(None);
+        let mut filmed = Filmed::new();
         filmed.press(0.5, 0.5);
         assert_eq!(filmed.shows(b"no picture").await, b"no picture");
         filmed.press(0.2, 0.2);
@@ -430,26 +428,21 @@ mod tests {
     }
 
     #[test]
-    fn what_a_person_presses_can_be_kept_out_of_a_film() {
-        let shown = |marks: &Marks| marks.showing(Instant::now()).len();
-        let hides = Marks::new(Some(Box::new(|| true)), moments());
-        hides.press(By::Person, spot(0.5, 0.5));
-        assert_eq!(shown(&hides), 0);
-        hides.press(By::Agent, spot(0.5, 0.5));
-        assert_eq!(shown(&hides), 1);
-        // And an agent's press is told by its step.
-        assert_eq!(hides.moments.all(), []);
-        for hides in [None, Some(Box::new(|| false) as Hides)] {
-            let marks = Marks::new(hides, moments());
+    fn what_a_person_presses_is_in_their_own_film_alone() {
+        for (tells, times) in [(true, 1), (false, 0)] {
+            let marks = Marks::new(tells, moments());
+            let shown = || marks.showing(Instant::now()).len();
             marks.press(By::Person, spot(0.5, 0.5));
-            assert_eq!(shown(&marks), 1);
-            assert_eq!(marks.moments.all().len(), 1);
+            assert_eq!((shown(), marks.moments.all().len()), (times, times));
+            // An agent's press is told by its step.
+            marks.press(By::Agent, spot(0.2, 0.2));
+            assert_eq!((shown(), marks.moments.all().len()), (times + 1, times));
         }
     }
 
     #[test]
     fn a_double_click_is_one_mark_and_many_fingers_are_not_endless() {
-        let marks = Marks::new(None, moments());
+        let marks = Marks::new(true, moments());
         let shown = || marks.showing(Instant::now()).len();
         marks.press(By::Agent, spot(0.5, 0.5));
         marks.press(By::Agent, spot(0.51, 0.505));

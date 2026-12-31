@@ -7,7 +7,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::steps::{Step, StepKind};
@@ -66,6 +67,15 @@ pub struct Moment {
     /// In English, for the person who watches: the words of an agent's step, or
     /// `Pressed`. Never what was typed or chosen.
     pub text: String,
+}
+
+/// Those of a record that this worker knows. A later one may write others, and
+/// the recording is no less there.
+pub(super) fn known<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Moment>, D::Error> {
+    let moments = Vec::<Value>::deserialize(from)?.into_iter();
+    Ok(moments
+        .filter_map(|one| serde_json::from_value(one).ok())
+        .collect())
 }
 
 struct State {
