@@ -63,6 +63,20 @@ it.each([
   },
 )
 
+// Prevents: "Skips prompts" in a chat that asks, until the harness has said
+// so, or for good when it can't be asked.
+it.each([
+  ['default', true, 'Claude Code decides'],
+  [null, true, 'Claude Code decides'],
+  ['default', false, 'Claude Code asks'],
+  ['bypassPermissions', true, 'Skips prompts'],
+])(
+  'not known whether it is held to asking, mode %s, skip setting %s: %s',
+  (mode, skips, label) => {
+    expect(claudeCodePermissions(mode, skips, null, null).label).toBe(label)
+  },
+)
+
 describe('where a click leads', () => {
   const project = (mode: unknown) => ({
     id: 'p_1',

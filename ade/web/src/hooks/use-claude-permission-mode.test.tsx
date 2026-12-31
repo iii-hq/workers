@@ -32,7 +32,7 @@ import { useClaudePermissionMode } from './use-claude-permission-mode'
 
 let root: Root
 let mode: string | null
-let limited: boolean
+let limited: boolean | null
 let card = () => {}
 const onAskChanged = (_id: string, onEvent: () => void) => {
   card = onEvent
@@ -52,7 +52,7 @@ beforeEach(async () => {
   vi.useFakeTimers()
   engine.call.mockReset()
   engine.limits.mockReset()
-  engine.limits.mockRejectedValue(new Error('an older harness'))
+  engine.limits.mockRejectedValue({ code: 'function_not_found' })
   reports('default')
   root = createRoot(document.createElement('div'))
 })
@@ -127,8 +127,11 @@ it('says whether the harness holds the chat to asking, and keeps it', async () =
   await show('s_1', 'later')
   await later()
   expect(limited).toBe(true)
+  // Of another chat it isn't known, and a read that failed doesn't say it.
   await show('s_2')
   await later()
+  expect(limited).toBeNull()
+  await show(null)
   expect(limited).toBe(false)
 })
 

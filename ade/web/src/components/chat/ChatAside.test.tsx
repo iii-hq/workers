@@ -466,6 +466,28 @@ describe('ChatAside on a phone', () => {
     expect(shown).toHaveBeenCalledTimes(1)
   })
 
+  // Prevents: a menu left open over the chat, its drawer gone.
+  it('closes on a swipe across it, not across what it has opened', () => {
+    mocks.ctx = makeCtx([main, fork])
+    const onSheetOpenChange = vi.fn()
+    extra = { onSheetOpenChange }
+    render()
+    const swipe = (over: Element | null | undefined) =>
+      act(() => {
+        for (const [type, clientX] of [
+          ['pointerdown', 40],
+          ['pointerup', 200],
+        ] as const) {
+          over?.dispatchEvent(new MouseEvent(type, { clientX, bubbles: true }))
+        }
+      })
+    act(() => button('Side chat options')?.click())
+    swipe(button('Discard side chat…'))
+    expect(onSheetOpenChange).not.toHaveBeenCalled()
+    swipe(document.querySelector('[data-side-panel-phone]'))
+    expect(onSheetOpenChange).toHaveBeenCalledWith(false)
+  })
+
   it('closes on its shortcut, though portaled out of the chat pane', () => {
     mocks.ctx = makeCtx([main])
     const onSheetOpenChange = vi.fn()

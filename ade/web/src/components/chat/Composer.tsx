@@ -1718,6 +1718,7 @@ export function Composer({
                   locked={workingDirLocked}
                   // Out of sight it takes no request, now or once it is back.
                   disabled={optionsDisabled || workingDirPending || !showTray}
+                  hidden={!showTray}
                   openRequest={
                     folderRequest?.part === 'folder'
                       ? folderRequest.seq

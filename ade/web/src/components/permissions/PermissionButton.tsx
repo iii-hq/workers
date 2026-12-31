@@ -6,7 +6,7 @@ import {
   ShieldQuestion,
 } from '@iii-workers/icons'
 import type { ComponentType } from 'react'
-import { Button } from '@/components/shadcn/button'
+import { IconButton } from '@/components/ui/IconButton'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { PermissionNote } from '@/lib/chat-permissions'
 import { PermissionNoteIcon } from './PermissionNotePill'
@@ -43,14 +43,13 @@ export function PermissionButton({
   const ModeIcon = mode === null ? ShieldQuestion : PERMISSION_MODE_ICONS[mode]
   const label = note?.label ?? (mode === null ? 'loading' : MODE_LABELS[mode])
   return (
-    <Button
+    <IconButton
       variant="quiet"
-      size="icon"
       className="shrink-0"
       // Like "+" beside it: a tap leaves the caret, and the keyboard, alone.
       onPointerDown={(event) => event.preventDefault()}
       onClick={onOpen}
-      aria-label={`Permissions: ${label}`}
+      label={`Permissions: ${label}`}
       data-permission-button=""
     >
       {note ? (
@@ -58,6 +57,6 @@ export function PermissionButton({
       ) : (
         <ModeIcon aria-hidden className="size-4" />
       )}
-    </Button>
+    </IconButton>
   )
 }
