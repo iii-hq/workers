@@ -53,10 +53,18 @@ export function MentionRow({ icon, name, detail, quiet }: MentionRowProps) {
 }
 
 /**
- * A `/` menu row: the slug in 14px ink, its description trailing in muted
- * ink and giving way to the ellipsis first.
+ * A `/` menu row: the slug in 14px ink, what to type after it (`hint`), and
+ * its description trailing in muted ink and giving way to the ellipsis first.
  */
-export function SlashRow({ name, detail }: { name: string; detail?: string }) {
+export function SlashRow({
+  name,
+  hint,
+  detail,
+}: {
+  name: string
+  hint?: string
+  detail?: string
+}) {
   return (
     <>
       <span
@@ -68,6 +76,11 @@ export function SlashRow({ name, detail }: { name: string; detail?: string }) {
       <span className="min-w-0 max-w-[45%] shrink-0 truncate font-inter text-sm font-medium text-foreground">
         {name}
       </span>
+      {hint ? (
+        <span className="max-w-[25%] shrink-0 truncate font-mono text-xs text-muted-foreground">
+          {hint}
+        </span>
+      ) : null}
       {detail ? (
         <span className="min-w-0 flex-1 truncate font-inter text-sm text-muted-foreground">
           {detail}

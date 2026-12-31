@@ -3,6 +3,14 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "cwd": {
+        "default": null,
+        "description": "The conversation's folder, for the commands of its project. Omit for a conversation without one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "harness": {
         "default": null,
         "description": "The harness whose slash commands to list, an id of `harness::harnesses::list`. Omit for `iii`.",

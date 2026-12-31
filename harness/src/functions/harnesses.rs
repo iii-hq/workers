@@ -82,7 +82,8 @@ pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat convers
 pub const COMMANDS_ID: &str = "harness::harnesses::commands";
 pub const COMMANDS_DESC: &str = "Internal control-plane: the slash commands a Chat conversation in a \
      harness can send, { harness, commands: [{ name, description, input_hint? }] }, names without the \
-     `/`. Takes { harness? } (default iii). iii lists none (its `/` menu is the Chat's own skills and \
+     `/`. Takes { harness?, cwd? } (default iii); with the conversation's folder in `cwd` a harness \
+     can list its project's too. iii lists none (its `/` menu is the Chat's own skills and \
      /compact); another harness answers `<namespace>::harness::commands`, and one whose worker registers \
      no such function lists none. A message that starts with `/<name>` sends the command to the harness.";
 
@@ -738,6 +739,10 @@ pub struct HarnessCommandsRequest {
     /// `harness::harnesses::list`. Omit for `iii`.
     #[serde(default)]
     pub harness: Option<String>,
+    /// The conversation's folder, for the commands of its project. Omit for
+    /// a conversation without one.
+    #[serde(default)]
+    pub cwd: Option<String>,
 }
 
 /// A slash command of a harness's own agent.
@@ -825,7 +830,7 @@ pub async fn models(
         .strip_suffix(DESCRIBE_SUFFIX)
         .unwrap_or(&function_id);
     let models_fn = format!("{namespace}{MODELS_SUFFIX}");
-    let answer = call_for_models(deps, &models_fn).await?;
+    let answer = call_for_models(deps, &models_fn, json!({})).await?;
     Ok(model_list(
         harness,
         answer.get("providers"),
@@ -859,8 +864,17 @@ pub async fn commands(
     let Some(commands_fn) = commands_function(&snapshot, &function_id) else {
         return Ok(command_list(harness, None, &function_id));
     };
-    let answer = call_for_models(deps, &commands_fn).await?;
+    let answer = call_for_models(deps, &commands_fn, commands_payload(request.cwd)).await?;
     Ok(command_list(harness, answer.get("commands"), &commands_fn))
+}
+
+/// What a harness is asked for its commands: `{ cwd }`, or `{}` for a
+/// conversation without a folder.
+fn commands_payload(cwd: Option<String>) -> Value {
+    match cwd.filter(|cwd| !cwd.trim().is_empty()) {
+        Some(cwd) => json!({ "cwd": cwd }),
+        None => json!({}),
+    }
 }
 
 /// `<namespace>::harness::commands` of the describe function `describe_fn`,
@@ -888,8 +902,8 @@ pub fn command_list(
 /// through.
 async fn router_models(deps: &Deps) -> Result<HarnessModelsResponse, HarnessError> {
     let (providers, models) = tokio::join!(
-        call_for_models(deps, ROUTER_PROVIDER_LIST),
-        call_for_models(deps, ROUTER_MODELS_LIST),
+        call_for_models(deps, ROUTER_PROVIDER_LIST, json!({})),
+        call_for_models(deps, ROUTER_MODELS_LIST, json!({})),
     );
     let (providers, models) = (providers?, models?);
     Ok(model_list(
@@ -900,10 +914,14 @@ async fn router_models(deps: &Deps) -> Result<HarnessModelsResponse, HarnessErro
     ))
 }
 
-async fn call_for_models(deps: &Deps, function_id: &str) -> Result<Value, HarnessError> {
+async fn call_for_models(
+    deps: &Deps,
+    function_id: &str,
+    payload: Value,
+) -> Result<Value, HarnessError> {
     let call = deps.iii.call(CallRequest {
         function_id: function_id.to_string(),
-        payload: json!({}),
+        payload,
         action: None,
         timeout_ms: Some(MODELS_TIMEOUT_MS),
     });
@@ -1806,11 +1824,21 @@ mod tests {
         assert_eq!(commands_function(&with, "acp-y::harness::describe"), None);
     }
 
+    #[test]
+    fn a_harness_is_told_the_folder_when_there_is_one() {
+        assert_eq!(
+            commands_payload(Some("/home/me/app".into())),
+            json!({ "cwd": "/home/me/app" })
+        );
+        assert_eq!(commands_payload(Some("  ".into())), json!({}));
+        assert_eq!(commands_payload(None), json!({}));
+    }
+
     #[tokio::test]
     async fn iii_lists_no_commands_without_asking_anyone() {
         let deps = crate::functions::observe::tests::disconnected_deps();
         for harness in [None, Some("iii".to_string()), Some("  ".to_string())] {
-            let list = commands(&deps, HarnessCommandsRequest { harness })
+            let list = commands(&deps, HarnessCommandsRequest { harness, cwd: None })
                 .await
                 .unwrap();
             assert_eq!(list.harness, "iii");
@@ -1820,6 +1848,7 @@ mod tests {
             &deps,
             HarnessCommandsRequest {
                 harness: Some("a::b".into()),
+                cwd: None,
             },
         )
         .await;

@@ -40,8 +40,8 @@ pub const MODELS_DESC: &str = "Internal: Claude Code's models and efforts for th
 
 pub const COMMANDS_ID: &str = "claude-code::harness::commands";
 pub const COMMANDS_DESC: &str = "Internal: the slash commands the Chat can send to Claude Code \
-     (its own that work from the Chat, and the person's skills and commands), names without the \
-     slash.";
+     (its own that work from the Chat, the person's skills and commands and, first, those of the \
+     project in cwd), names without the slash.";
 
 pub const ON_SESSION_DELETED_ID: &str = "claude-code::on-session-deleted";
 pub const ON_SESSION_DELETED_DESC: &str = "Internal: a Chat conversation was deleted \
@@ -415,6 +415,15 @@ pub mod permissions_shape {
 /// No input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct NoInput {}
+
+/// Whose commands to list beside Claude Code's own and the person's.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct CommandsRequest {
+    /// The conversation's folder: its project's skills and commands are
+    /// listed too.
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
 
 /// The harness's catalogue entry.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -937,7 +946,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<AnswerRequest, AnswerResponse>(ANSWER_ID, ANSWER_DESC),
         spec::<SteerRequest, SteerResponse>(STEER_ID, STEER_DESC),
         spec::<NoInput, ModelList>(MODELS_ID, MODELS_DESC),
-        spec::<NoInput, CommandList>(COMMANDS_ID, COMMANDS_DESC),
+        spec::<CommandsRequest, CommandList>(COMMANDS_ID, COMMANDS_DESC),
         spec::<SessionDeleted, ()>(ON_SESSION_DELETED_ID, ON_SESSION_DELETED_DESC),
         spec::<NoInput, SessionList>(SESSIONS_LIST_ID, SESSIONS_LIST_DESC),
         spec::<BackgroundListRequest, background_shape::ListAnswer>(

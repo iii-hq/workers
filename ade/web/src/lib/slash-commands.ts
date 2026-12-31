@@ -15,6 +15,8 @@ export interface SlashCommand {
   description: string
   /** Picked as plain text, not a pill: the harness's agent reads it. */
   text?: boolean
+  /** What to type after the command ("<brief>"), when it takes something. */
+  hint?: string
 }
 
 /** A harness's own slash commands, `{ harness, commands: [{ name, description, input_hint? }] }`. */
@@ -22,24 +24,33 @@ export const HARNESS_COMMANDS_FN = 'harness::harnesses::commands'
 
 /**
  * The `/` entries of a harness's own agent. An engine or harness without the
- * list answers none.
+ * list answers none. `cwd`: the chat's folder, for the skills and commands of
+ * its project; a harness that does not know it lists the rest.
  */
 export async function fetchHarnessCommands(
   harness: string,
+  cwd?: string,
 ): Promise<SlashCommand[]> {
   const client = await getIiiClient()
   const res = await client.call<{ commands?: unknown }>(HARNESS_COMMANDS_FN, {
     harness,
+    ...(cwd ? { cwd } : {}),
   })
   if (!Array.isArray(res?.commands)) return []
   return res.commands.flatMap((row: unknown) => {
-    const { name, description } = (row ?? {}) as Record<string, unknown>
+    const { name, description, input_hint } = (row ?? {}) as Record<
+      string,
+      unknown
+    >
     if (typeof name !== 'string' || !name) return []
     return [
       {
         command: `/${name}`,
         description: typeof description === 'string' ? description : '',
         text: true,
+        ...(typeof input_hint === 'string' && input_hint
+          ? { hint: input_hint }
+          : {}),
       },
     ]
   })

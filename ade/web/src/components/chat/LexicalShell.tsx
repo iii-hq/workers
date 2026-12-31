@@ -920,6 +920,7 @@ export function LexicalShell({
           frameRef={menuFrameRef}
           compact={slashCompact}
           harness={slashHarness}
+          workingDir={mentionContext?.working_dir}
         />
         <FunctionMentionTransformPlugin />
         <FileMentionTransformPlugin />

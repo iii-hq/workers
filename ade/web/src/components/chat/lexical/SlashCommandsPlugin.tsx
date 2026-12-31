@@ -56,6 +56,8 @@ interface SlashCommandsPluginProps {
   compact?: boolean
   /** The chat's harness: one other than iii lists its own commands instead of the skills. */
   harness?: string
+  /** The chat's folder: another harness lists its project's commands too. */
+  workingDir?: string
 }
 
 /* `/` after a start-of-line, whitespace or `(` — the same boundary as `@`
@@ -88,6 +90,7 @@ export function SlashCommandsPlugin({
   frameRef,
   compact = true,
   harness,
+  workingDir,
 }: SlashCommandsPluginProps = {}) {
   const [query, setQuery] = useState<string | null>(null)
 
@@ -97,33 +100,36 @@ export function SlashCommandsPlugin({
  commands are plain text that never expands. A failed or absent source
  degrades to built-ins only. */
   const own = harness && harness !== DEFAULT_HARNESS_ID ? harness : null
-  const ownRef = useRef(own)
-  ownRef.current = own
+  // The skills are the same in every folder.
+  const folder = own ? workingDir : undefined
+  const source = JSON.stringify([own, folder])
+  const sourceRef = useRef({ source, own, folder })
+  sourceRef.current = { source, own, folder }
   const [dynamic, setDynamic] = useState<SlashCommand[] | null>(null)
-  // The list a switch of harness left behind is another agent's.
+  // The list a switch of harness or folder left behind is another agent's.
   // biome-ignore lint/correctness/useExhaustiveDependencies: clears on a change of source only.
-  useEffect(() => setDynamic(null), [own])
-  /* The source being fetched (null: the skills), so a switch of harness
- starts its own fetch. */
-  const loadingRef = useRef<string | null | undefined>(undefined)
+  useEffect(() => setDynamic(null), [source])
+  /* The source being fetched, so a switch of harness or folder starts its
+ own fetch. */
+  const loadingRef = useRef<string | undefined>(undefined)
   const loadDynamic = useCallback(async () => {
-    const from = ownRef.current
-    if (loadingRef.current === from) return
-    loadingRef.current = from
+    const from = sourceRef.current
+    if (loadingRef.current === from.source) return
+    loadingRef.current = from.source
     try {
-      const entries = from
-        ? await fetchHarnessCommands(from).catch(() => [])
+      const entries = from.own
+        ? await fetchHarnessCommands(from.own, from.folder).catch(() => [])
         : (await listSkills(await getIiiClient()).catch(() => [])).map((s) => ({
             command: `/skill:${s.id}`,
             description: s.description || s.title,
           }))
-      if (ownRef.current !== from) return
+      if (sourceRef.current.source !== from.source) return
       setDynamic(entries)
-      if (!from) setDynamicSlashEntries(entries)
+      if (!from.own) setDynamicSlashEntries(entries)
     } catch {
       /* No client: keep whatever list the last open produced. */
     } finally {
-      if (loadingRef.current === from) loadingRef.current = undefined
+      if (loadingRef.current === from.source) loadingRef.current = undefined
     }
   }, [])
 
@@ -231,6 +237,7 @@ export function SlashCommandsPlugin({
             renderOption={(opt) => (
               <SlashRow
                 name={slashCommandLabel(opt.entry.command)}
+                hint={opt.entry.hint}
                 detail={opt.entry.description}
               />
             )}

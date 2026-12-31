@@ -4,6 +4,12 @@
 
 ### Added
 
+- **The Chat's `/` menu lists the project's skills and commands.**
+  `claude-code::harness::commands` takes the conversation's folder (`cwd`) and answers first what
+  Claude Code reads there: `.claude/skills` and `.claude/commands` up to the repository's root, and
+  the main checkout's in a worktree that has none. They are read from the disk, so a new one shows
+  the next time the menu opens, and no hook of the project runs for it. A skill's description
+  written over several lines (`description: >-`) is read whole, the person's own too.
 - **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
   that Claude Code doesn't open is saved as the picture the app made of it, when the
   message has one, with that picture's extension.

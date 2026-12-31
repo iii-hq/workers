@@ -981,7 +981,7 @@ fn register(worker: &Arc<Worker>) {
     iii.register_function(
         surface::COMMANDS_ID,
         typed(
-            RegisterFunction::new_async(move |_: Value| {
+            RegisterFunction::new_async(move |request: surface::CommandsRequest| {
                 let w = w.clone();
                 async move {
                     let env = crate::cli::config::clean_env(&w.config);
@@ -990,6 +990,7 @@ fn register(worker: &Arc<Worker>) {
                             &w.config.config_dir,
                             &w.config.claude_bin,
                             &env,
+                            request.cwd.map(std::path::PathBuf::from),
                         )
                         .await,
                     )

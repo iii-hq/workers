@@ -321,19 +321,21 @@ const LEFT_OUT: &[&str] = &[
     "ultrareview", "compact", "workflow-launch-exec", "__remote-workflow", "run-skill-generator",
 ];
 
-/// `name`, `description` and `argument-hint` from a Markdown file's front matter.
+/// What the list needs of a Markdown file's front matter.
 #[derive(Debug, Default, PartialEq)]
 struct FrontMatter {
     name: Option<String>,
     description: Option<String>,
     argument_hint: Option<String>,
+    /// `user-invocable: false`: for the model alone, no `/` command.
+    model_only: bool,
 }
 
 static FRONT_MATTER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A---\r?\n((?s:.)*?)\r?\n---").unwrap());
 static FRONT_FIELD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"\A(name|description|argument-hint):{s}*({d}*)\z",
+        r"\A(name|description|argument-hint|user-invocable):{s}*({d}*)\z",
         s = js::SPACE,
         d = js::DOT
     ))
@@ -349,10 +351,24 @@ fn front_matter(file: &Path) -> FrontMatter {
     let Some(m) = FRONT_MATTER.captures(&text) else {
         return out;
     };
-    for line in js::lines(&m[1]) {
+    let mut lines = js::lines(&m[1]).into_iter().peekable();
+    while let Some(line) = lines.next() {
         let Some(field) = FRONT_FIELD.captures(line) else {
             continue;
         };
+        // `description: >-`: the text is in the indented lines below, one line here.
+        if matches!(js::trim(&field[2]), ">" | ">-" | ">+" | "|" | "|-" | "|+") {
+            let mut text = Vec::new();
+            while let Some(line) =
+                lines.next_if(|l| l.starts_with([' ', '\t']) || js::trim(l).is_empty())
+            {
+                text.extend(Some(js::trim(line)).filter(|l| !l.is_empty()));
+            }
+            if &field[1] == "description" {
+                out.description = Some(text.join(" "));
+            }
+            continue;
+        }
         // One quote off each end, then the spaces: `"a b" ` keeps its last quote, as in the JS.
         let value = &field[2];
         let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
@@ -361,6 +377,9 @@ fn front_matter(file: &Path) -> FrontMatter {
         match &field[1] {
             "name" => out.name = value,
             "description" => out.description = value,
+            "user-invocable" => {
+                out.model_only = value.is_some_and(|v| v.eq_ignore_ascii_case("false"));
+            }
             _ => out.argument_hint = value,
         }
     }
@@ -640,14 +659,142 @@ impl List {
         }
         self.commands.push(command);
     }
+
+    /// The project's, before the others: few, and the ones the folder is
+    /// about. A name that is already here stays as it is, the person's skill
+    /// before the project's as in Claude Code.
+    fn put_first(&mut self, project: Vec<ProjectCommand>) {
+        let others = std::mem::take(&mut self.commands);
+        for ProjectCommand { name, meta } in project {
+            let description = meta.description.filter(|d| !d.is_empty());
+            self.add(
+                &name,
+                Some(description.as_deref().unwrap_or("From this project")),
+                meta.argument_hint.as_deref(),
+            );
+        }
+        self.commands.extend(others);
+    }
 }
 
-/// `<ns>::harness::commands`: the built-in ones above, then Claude Code's
-/// skills, the commands of the person's plugins and the person's own
-/// (`~/.claude/commands`), as Claude Code itself lists them. `env` is the
-/// whole environment of the `claude` run.
-pub async fn command_list(config_dir: &Path, claude_bin: &Path, env: &[(String, String)]) -> Value {
-    command_list_within(config_dir, claude_bin, env, NAMES_TIMEOUT).await
+/// `<ns>::harness::commands`: the skills and commands of the project in
+/// `cwd`, the built-in ones above, then Claude Code's skills, the commands of
+/// the person's plugins and the person's own (`~/.claude/commands`), as Claude
+/// Code itself lists them. `env` is the whole environment of the `claude` run.
+pub async fn command_list(
+    config_dir: &Path,
+    claude_bin: &Path,
+    env: &[(String, String)],
+    cwd: Option<PathBuf>,
+) -> Value {
+    let home = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "HOME")
+        .map(|(_, home)| PathBuf::from(home));
+    let config = config_dir.to_path_buf();
+    // Off the async threads: the folder can be on a disk that answers slowly.
+    let project = tokio::task::spawn_blocking(move || {
+        cwd.map(|cwd| project_commands(&cwd, &config, home.as_deref()))
+            .unwrap_or_default()
+    });
+    let (mut list, project) = tokio::join!(
+        command_list_within(config_dir, claude_bin, env, NAMES_TIMEOUT),
+        project
+    );
+    list.put_first(project.unwrap_or_default());
+    json!({ "commands": list.commands })
+}
+
+/// A skill or command of the conversation's project.
+struct ProjectCommand {
+    name: String,
+    meta: FrontMatter,
+}
+
+/// The skills and commands Claude Code reads in `cwd` beside the person's
+/// (measured on 2.1.358): `.claude/skills/<name>/SKILL.md`, named by its
+/// folder, and `.claude/commands/**/<name>.md`, of `cwd` and each folder above
+/// it up to the repository's root, or up to the person's home outside of one.
+/// The nearest of a name counts, and a skill before a command. A worktree
+/// whose root has no `skills` (or no `commands`) uses the main checkout's.
+///
+/// Read from the disk: `claude` run in `cwd` for its own list would run the
+/// project's hooks before the person has sent anything there.
+fn project_commands(cwd: &Path, config_dir: &Path, home: Option<&Path>) -> Vec<ProjectCommand> {
+    if !cwd.is_absolute() {
+        return Vec::new();
+    }
+    let personal = fs::canonicalize(config_dir).ok();
+    let mut folders = Vec::new();
+    let mut main = None;
+    for dir in cwd.ancestors().take_while(|dir| Some(*dir) != home) {
+        folders.push(dir.join(".claude"));
+        if dir.join(".git").exists() {
+            main = main_checkout(dir).map(|main| main.join(".claude"));
+            break;
+        }
+    }
+    let of_kind = |kind: &str| -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = folders.iter().map(|dir| dir.join(kind)).collect();
+        if let (Some(root), Some(main)) = (dirs.last_mut(), &main)
+            && !root.is_dir()
+        {
+            *root = main.join(kind);
+        }
+        dirs.retain(|dir| {
+            personal.is_none() || dir.parent().and_then(|d| fs::canonicalize(d).ok()) != personal
+        });
+        dirs
+    };
+    let mut found = Vec::new();
+    for dir in of_kind("skills") {
+        for (name, _) in sorted_entries(&dir) {
+            let file = dir.join(&name).join("SKILL.md");
+            if file.is_file() {
+                let meta = front_matter(&file);
+                found.push(ProjectCommand { name, meta });
+            }
+        }
+    }
+    for dir in of_kind("commands") {
+        commands_under(&dir, "", COMMAND_DEPTH, &mut found);
+    }
+    // A name with a space cannot be typed as a command.
+    found.retain(|c| !c.meta.model_only && !c.name.contains(char::is_whitespace));
+    found
+}
+
+/// How deep a command's subfolders are read: a link to a folder above ends here.
+const COMMAND_DEPTH: usize = 4;
+
+/// The commands in `dir`, those of its subfolders named `git:push`.
+fn commands_under(dir: &Path, prefix: &str, depth: usize, found: &mut Vec<ProjectCommand>) {
+    for (entry, _) in sorted_entries(dir) {
+        let path = dir.join(&entry);
+        if path.is_dir() {
+            if depth > 1 {
+                commands_under(&path, &format!("{prefix}{entry}:"), depth - 1, found);
+            }
+        } else if let Some(name) = entry.strip_suffix(".md") {
+            found.push(ProjectCommand {
+                name: format!("{prefix}{name}"),
+                meta: front_matter(&path),
+            });
+        }
+    }
+}
+
+/// The main checkout of the worktree at `root`, whose `.git` is a file:
+/// `gitdir: <main>/.git/worktrees/<name>`. None for a main checkout, nor for a
+/// submodule (`.git/modules/<name>`).
+fn main_checkout(root: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(root.join(".git")).ok()?;
+    let gitdir = root.join(text.trim().strip_prefix("gitdir:")?.trim());
+    let git = gitdir
+        .parent()
+        .filter(|dir| dir.ends_with(".git/worktrees"))?;
+    Some(git.parent()?.parent()?.to_path_buf())
 }
 
 async fn command_list_within(
@@ -655,7 +802,7 @@ async fn command_list_within(
     claude_bin: &Path,
     env: &[(String, String)],
     limit: Duration,
-) -> Value {
+) -> List {
     let mut list = List {
         commands: Vec::new(),
         seen: HashSet::new(),
@@ -699,7 +846,7 @@ async fn command_list_within(
                 );
             }
         }
-        return json!({ "commands": list.commands });
+        return list;
     }
     // Claude Code did not answer: the person's skills and commands from disk.
     for (name, kind) in sorted_entries(&config_dir.join("skills")) {
@@ -727,7 +874,7 @@ async fn command_list_within(
             meta.argument_hint.as_deref(),
         );
     }
-    json!({ "commands": list.commands })
+    list
 }
 
 /// A folder's entries in byte order, as Node's `readdirSync` lists them; none when it cannot be read.
@@ -866,8 +1013,9 @@ mod tests {
         }
 
         async fn list(&self, bin: &Path, limit: Duration) -> Vec<Value> {
-            let out = command_list_within(&self.cfg(), bin, &self.env(), limit).await;
-            let commands = out["commands"].as_array().unwrap().clone();
+            let commands = command_list_within(&self.cfg(), bin, &self.env(), limit)
+                .await
+                .commands;
             let names: Vec<&str> = commands[..BUILT_IN.len()]
                 .iter()
                 .map(|c| c["name"].as_str().unwrap())
@@ -1205,7 +1353,8 @@ mod tests {
             FrontMatter {
                 name: some("x"),
                 description: some("Does x'"),
-                argument_hint: some("<a>")
+                argument_hint: some("<a>"),
+                model_only: false,
             }
         );
         assert_eq!(
@@ -1463,6 +1612,143 @@ mod tests {
         );
     }
 
+    /// The project's commands in `cwd`: `(name, description, hint)`.
+    fn project(f: &Fixture, cwd: &Path) -> Vec<(String, String, String)> {
+        project_commands(cwd, &f.cfg(), Some(&f.home()))
+            .into_iter()
+            .map(|c| {
+                (
+                    c.name,
+                    c.meta.description.unwrap_or_default(),
+                    c.meta.argument_hint.unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    fn names(f: &Fixture, cwd: &Path) -> Vec<String> {
+        project(f, cwd).into_iter().map(|(name, ..)| name).collect()
+    }
+
+    // What Claude Code 2.1.358 lists in the same folders.
+    #[test]
+    fn a_projects_skills_and_commands_are_those_claude_code_reads() {
+        let f = Fixture::new("project");
+        let top = f.dir.0.join("top");
+        let repo = top.join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        write(
+            &repo.join(".claude/skills/dir-name/SKILL.md"),
+            "---\nname: other-name\ndescription: >-\n  Over two\n  lines\nargument-hint: <pr>\n---\n",
+        );
+        write(&repo.join(".claude/skills/bare/SKILL.md"), "just text\n");
+        write(
+            &repo.join(".claude/skills/hidden/SKILL.md"),
+            "---\ndescription: x\nuser-invocable: false\n---\n",
+        );
+        write(&repo.join(".claude/skills/group/nested/SKILL.md"), "x");
+        write(&repo.join(".claude/skills/a space/SKILL.md"), "x");
+        write(
+            &repo.join(".claude/commands/git/push.md"),
+            "---\ndescription: Pushes\n---\n",
+        );
+        write(&repo.join(".claude/commands/notes.txt"), "x");
+        write(&repo.join("sub/.claude/skills/near/SKILL.md"), "x");
+        write(&repo.join("sub/deep/.claude/skills/below/SKILL.md"), "x");
+        write(&top.join(".claude/skills/outside/SKILL.md"), "x");
+
+        assert_eq!(
+            project(&f, &repo),
+            [
+                ("bare", "", ""),
+                ("dir-name", "Over two lines", "<pr>"),
+                ("git:push", "Pushes", ""),
+            ]
+            .map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))
+        );
+        assert_eq!(
+            names(&f, &repo.join("sub")),
+            ["near", "bare", "dir-name", "git:push"]
+        );
+        // Outside of a repository: every folder above, up to the home.
+        assert_eq!(names(&f, &top), ["outside"]);
+        assert!(names(&f, Path::new("repo")).is_empty());
+        assert!(names(&f, &f.dir.0.join("gone")).is_empty());
+    }
+
+    #[test]
+    fn the_persons_own_folder_is_not_a_project() {
+        let f = Fixture::new("project-home");
+        write(&f.home().join(".claude/skills/mine/SKILL.md"), "x");
+        write(&f.home().join("app/.claude/skills/apps/SKILL.md"), "x");
+        assert!(names(&f, &f.home()).is_empty());
+        assert_eq!(names(&f, &f.home().join("app")), ["apps"]);
+        // Nor where the home is not known.
+        let config = f.home().join(".claude");
+        let found = project_commands(&f.home().join("app"), &config, None);
+        let found: Vec<_> = found.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(found, ["apps"]);
+    }
+
+    #[test]
+    fn a_worktree_uses_the_main_checkouts_where_it_has_none() {
+        let f = Fixture::new("project-worktree");
+        let repo = f.dir.0.join("repo");
+        let tree = f.dir.0.join("tree");
+        fs::create_dir_all(repo.join(".git/worktrees/tree")).unwrap();
+        write(&repo.join(".claude/skills/main-skill/SKILL.md"), "x");
+        write(&repo.join(".claude/commands/main-command.md"), "x");
+        let gitdir = repo.join(".git/worktrees/tree");
+        write(
+            &tree.join(".git"),
+            &format!("gitdir: {}\n", gitdir.display()),
+        );
+        assert_eq!(names(&f, &tree), ["main-skill", "main-command"]);
+        write(&tree.join(".claude/skills/own/SKILL.md"), "x");
+        assert_eq!(names(&f, &tree), ["own", "main-command"]);
+
+        // A submodule's `.git` is a file too, and its parent is another project.
+        let sub = repo.join("sub");
+        write(&sub.join(".git"), "gitdir: ../.git/modules/sub\n");
+        assert!(names(&f, &sub).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_projects_commands_come_first_and_each_name_once() {
+        let f = Fixture::new("project-first");
+        let bin = f.claude(&format!("echo '{INIT}'"));
+        let repo = f.dir.0.join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        for (name, text) in [
+            ("qa", "---\ndescription: Tests the branch\n---\n"),
+            ("untold", "x"),
+            // The person's, Claude Code's own and one that is not for the Chat.
+            ("alpha", "---\ndescription: The project's\n---\n"),
+            ("context", "x"),
+            ("model", "x"),
+        ] {
+            write(&repo.join(format!(".claude/skills/{name}/SKILL.md")), text);
+        }
+        write(&repo.join(".claude/commands/qa.md"), "x");
+        let list = |cwd| {
+            let (cfg, bin, env) = (f.cfg(), bin.clone(), f.env());
+            async move {
+                let out = command_list(&cfg, &bin, &env, cwd).await;
+                out["commands"].as_array().unwrap().clone()
+            }
+        };
+        let without = list(None).await;
+        let with = list(Some(repo)).await;
+        assert_eq!(
+            with[..2],
+            [
+                json!({ "name": "qa", "description": "Tests the branch" }),
+                json!({ "name": "untold", "description": "From this project" }),
+            ]
+        );
+        assert_eq!(with[2..], without[..]);
+    }
+
     #[test]
     fn command_list_can_run_on_any_thread() {
         fn send<T: Send>(_: &T) {}
@@ -1471,6 +1757,7 @@ mod tests {
             Path::new("/nonexistent"),
             Path::new("/nonexistent"),
             &env,
+            None,
         ));
     }
 }

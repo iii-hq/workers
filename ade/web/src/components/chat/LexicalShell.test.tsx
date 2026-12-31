@@ -97,12 +97,15 @@ async function renderComposer({
   functionEntries,
   slashCompact,
   slashHarness,
+  workingDir,
 }: {
   disabled?: boolean
   /** Offer `/compact` in the `/` menu; the shell's default (yes) when absent. */
   slashCompact?: boolean
   /** The chat's harness; iii when absent. */
   slashHarness?: string
+  /** The chat's folder; none when absent. */
+  workingDir?: string
   content?: () => void
   /** The `@` menu's catalog; none by default. */
   functionEntries?: FunctionEntry[]
@@ -124,6 +127,7 @@ async function renderComposer({
         functionEntries={functionEntries}
         slashCompact={slashCompact}
         slashHarness={slashHarness}
+        mentionContext={workingDir ? { working_dir: workingDir } : undefined}
         initialContent={(instance) => {
           editor = instance
           content()
@@ -603,7 +607,7 @@ describe('composer keyboard submission with a typeahead', () => {
         content: () => $paragraph('/rev'),
       })
       await settle()
-      expect(harnessCommands).toHaveBeenCalledWith('acp-codex')
+      expect(harnessCommands).toHaveBeenCalledWith('acp-codex', undefined)
       expect(document.body.textContent).toContain('Review the changes')
       await pressEnter(editable, {})
       await settle()
@@ -616,6 +620,55 @@ describe('composer keyboard submission with a typeahead', () => {
           .map((n) => n.getType()),
       )
       expect(types).not.toContain('slash-command')
+    })
+
+    it("asks for the commands of the chat's folder, and again for another", async () => {
+      harnessCommands.mockImplementation(async (_harness, folder) => [
+        {
+          command: '/review',
+          description: `from ${folder}`,
+          text: true,
+          hint: '<pr>',
+        },
+      ])
+      const { editor, onSubmit, onChange } = await renderComposer({
+        slashHarness: 'claude-code',
+        workingDir: '/a',
+        content: () => $paragraph('/rev'),
+      })
+      await settle()
+      expect(document.body.textContent).toContain('from /a')
+      expect(document.body.textContent).toContain('<pr>')
+
+      // The same composer, its chat moved to another folder.
+      await act(async () => {
+        root.render(
+          <LexicalShell
+            clearToken={0}
+            onChange={onChange}
+            onSubmit={onSubmit}
+            slashHarness="claude-code"
+            mentionContext={{ working_dir: '/b' }}
+          />,
+        )
+      })
+      await settle()
+      expect(document.body.textContent).not.toContain('from /a')
+
+      for (const text of ['', '/rev']) {
+        await act(async () => {
+          editor.update(
+            () => {
+              $getRoot().clear()
+              $paragraph(text)
+              $getRoot().selectEnd()
+            },
+            { discrete: true },
+          )
+        })
+        await settle()
+      }
+      expect(document.body.textContent).toContain('from /b')
     })
 
     it("offers the agent's own /compact where iii's is not", async () => {

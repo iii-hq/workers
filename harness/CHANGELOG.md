@@ -4,6 +4,9 @@
 
 ### Added
 
+- **`harness::harnesses::commands` takes the conversation's folder** (`cwd`, optional) and
+  gives it to the harness, `<namespace>::harness::commands { cwd? }`, which can then list the
+  commands of its project too.
 - **The Chat shows what an iii agent left running** (chat-activity D8). iii's
   row of `harness::harnesses::list` says `capabilities.background: true`, and
   `iii::background::list|read|stop|on-changed` (internal) give the commands of

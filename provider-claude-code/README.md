@@ -311,6 +311,9 @@ What the Chat gets:
   the terminal is never erased.
 - **Slash commands** Claude Code runs from a prompt work from the Chat; a command
   that only opens a screen (such as `/status`) comes back as that screen's text.
+  The Chat's `/` menu lists the skills and commands of the conversation's project
+  first (`.claude/skills` and `.claude/commands`, from its folder up to the
+  repository's root), read from the disk each time the menu opens.
 - **A message that starts with `!`** runs in the shell, with no question asked,
   and what it printed comes before Claude's reply, in a block of code. It comes
   once the command is over, errors with the rest, with colours left out. A very
