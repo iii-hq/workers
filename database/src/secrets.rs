@@ -117,21 +117,47 @@ pub fn parse_ref(value: &str) -> Option<Result<SecretRef, SecretError>> {
 }
 
 /// A resolved value. `Debug` never prints it and dropping it overwrites it.
-pub struct SecretValue(String);
+#[derive(Clone, PartialEq)]
+pub struct SecretValue {
+    value: String,
+    /// The server a person typed it for, when it comes from a private form.
+    /// It goes there and to no other ([`crate::connector::Material`]).
+    typed_for: Option<String>,
+}
 
 impl SecretValue {
     pub fn new(value: String) -> Self {
-        Self(value)
+        Self {
+            value,
+            typed_for: None,
+        }
+    }
+
+    /// What `secrets::resolve` answers. A form's value comes with all of its
+    /// fields, and one that does not say its server goes to none.
+    pub fn from_answer(answer: Value) -> Option<Self> {
+        let Value::Object(mut answer) = answer else {
+            return None;
+        };
+        // Moved out instead of copied.
+        let value = match answer.remove("value")? {
+            Value::String(value) if !value.is_empty() => value,
+            _ => return None,
+        };
+        let typed_for = answer
+            .get("fields")
+            .filter(|fields| !fields.is_null())
+            .map(|fields| fields["server"].as_str().unwrap_or_default().to_owned());
+        Some(Self { value, typed_for })
     }
 
     pub fn expose(&self) -> &str {
-        &self.0
+        &self.value
     }
-}
 
-impl Clone for SecretValue {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
+    /// The server it was typed for, `None` for a value that is no form's.
+    pub fn typed_for(&self) -> Option<&str> {
+        self.typed_for.as_deref()
     }
 }
 
@@ -141,15 +167,9 @@ impl std::fmt::Debug for SecretValue {
     }
 }
 
-impl PartialEq for SecretValue {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-
 impl Drop for SecretValue {
     fn drop(&mut self) {
-        drop(SecretBytes(std::mem::take(&mut self.0).into_bytes()));
+        drop(SecretBytes(std::mem::take(&mut self.value).into_bytes()));
     }
 }
 
@@ -275,14 +295,8 @@ pub fn bus_fetch(iii: Arc<IIIClient>) -> Fetch {
                 })
                 .await
                 .map_err(|e| SecretError::from_bus(&e))?;
-            // Move the value out instead of copying it.
-            match response {
-                Value::Object(mut fields) => match fields.remove("value") {
-                    Some(Value::String(value)) if !value.is_empty() => Ok(SecretValue::new(value)),
-                    _ => Err(SecretError::Failed("malformed_response".into())),
-                },
-                _ => Err(SecretError::Failed("malformed_response".into())),
-            }
+            SecretValue::from_answer(response)
+                .ok_or_else(|| SecretError::Failed("malformed_response".into()))
         })
     })
 }

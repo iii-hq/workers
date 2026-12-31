@@ -59,7 +59,9 @@ yours, says which server the password goes to, and the person corrects it:
   "fields": [ { "id": "server", "suggested": "db.acme.example" }, { "id": "database", "suggested": "shop" } ] }
 ```
 
-That is `secrets::form::ask`. A MySQL server is `mysql://db.acme.example`. The form tries
+That is `secrets::form::ask`. A MySQL server is `mysql://db.acme.example`. A `name` that is
+already a connection's password has that connection's server: leave `server` out to
+have the password typed again, and take another name for another server. The form tries
 the connection before it keeps anything. When it is filled, call
 `database::addPrivateConnection { ref: "secret://shop-db", name: "shop" }` and
 use `db: "shop"`.

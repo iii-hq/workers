@@ -783,6 +783,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "url",

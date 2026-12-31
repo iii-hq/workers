@@ -54,6 +54,9 @@ pub struct FormRecord {
     pub fields: Vec<Field>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
+    /// The worker's function that says what already uses the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound: Option<String>,
     pub keep: Keep,
     pub keep_options: Vec<Keep>,
     #[serde(default)]
@@ -367,8 +370,10 @@ mod tests {
                 find_at: None,
                 suggested: None,
                 destination: false,
+                fixed_by: None,
             }],
             check: None,
+            bound: None,
             keep: Keep::UntilRemoved,
             keep_options: ALL_KEEPS.to_vec(),
             commands: false,

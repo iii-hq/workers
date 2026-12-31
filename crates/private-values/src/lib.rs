@@ -56,6 +56,19 @@ pub fn wants(mut checks: Value, fields: Value) -> Value {
     checks
 }
 
+/// Metadata of the function that says what already uses a name, for a worker
+/// that has [`wants`]. It is called with `{ name }` before anybody types and
+/// answers what of the form is not to be changed, and whose it is:
+/// `{ by: "shop", fields: { server: "db.acme.example" } }`. The form shows it
+/// as it is, so a password never says that it goes to one server and goes to
+/// another. `{}` is a name nobody uses, and `{ refused }` says, in one line,
+/// why no form can have it.
+///
+/// The worker holds to it as well: it is the one that sends the value.
+pub fn binds() -> Value {
+    json!({ PRIVATE_VALUES: { "bound": true } })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +80,7 @@ mod tests {
             checks(&["conversation"]),
             json!({ "private_values": { "check": true, "keep": ["conversation"] } })
         );
+        assert_eq!(binds(), json!({ "private_values": { "bound": true } }));
         let key = json!([{ "id": "key", "label": "Secret key", "kind": "secret" }]);
         assert_eq!(
             wants(checks(&["once"]), key.clone()),

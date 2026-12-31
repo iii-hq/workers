@@ -19,6 +19,9 @@ struct World {
     undeclared: StdMutex<bool>,
     /// The fields `payments` declares.
     fields: StdMutex<Option<Value>>,
+    /// What `payments::finds` says already uses a name. `Null`: it does not
+    /// answer. Without one, `payments` has no such function.
+    bound: StdMutex<Option<Value>>,
     /// The connections under the name `payments`: id, and since when.
     connections: StdMutex<Vec<(&'static str, i64)>>,
 }
@@ -59,6 +62,10 @@ impl Caller for World {
                         ),
                         function("todo::list", "todo", json!({})),
                     ];
+                    if self.bound.lock().unwrap().is_some() {
+                        let bound = json!({ "private_values": { "bound": true } });
+                        functions.push(function("payments::finds", "payments", bound));
+                    }
                     if let Some(worker) = payload["worker"].as_str() {
                         functions.retain(|f| f["worker_name"] == worker);
                     }
@@ -77,6 +84,15 @@ impl Caller for World {
                         workers.push(worker("payments", id, *at));
                     }
                     Ok(json!({ "workers": workers }))
+                }
+                "payments::finds" => {
+                    assert_eq!(payload.as_object().unwrap().len(), 1, "only the name");
+                    let bound = self.bound.lock().unwrap().clone().unwrap_or_default();
+                    match bound {
+                        Value::Null => Err(iii_sdk::errors::Error::Timeout),
+                        bound if payload["name"] == "quay" => Ok(bound),
+                        _ => Ok(json!({})),
+                    }
                 }
                 "payments::check" => {
                     self.asked.lock().unwrap().push(payload.clone());
@@ -723,6 +739,7 @@ fn the_value_of_a_form_is_its_key() {
         find_at: None,
         suggested: None,
         destination: false,
+        fixed_by: None,
     };
     let values: Values =
         serde_json::from_value(json!({ "user": "acme", "password": KEY })).unwrap();
@@ -950,6 +967,135 @@ async fn a_worker_with_fields_of_its_own_is_asked_with_those() {
     *fx.world.fields.lock().unwrap() =
         Some(json!([{ "id": "password", "label": "Password", "kind": "text" }]));
     assert_eq!(code(fx.ask(json!({})).await), form_codes::READER_NOT_READY);
+}
+
+/// A form with a server that `payments` declares, whose name may be of a
+/// connection it already has.
+fn with_a_server(server: Value) -> Fixture {
+    let fx = Fixture::new();
+    *fx.world.fields.lock().unwrap() = Some(json!([
+        { "id": "server", "label": "Server", "kind": "text", "destination": true },
+        { "id": "password", "label": "Password", "kind": "secret" },
+    ]));
+    *fx.world.bound.lock().unwrap() = Some(server);
+    fx
+}
+
+fn server_of(form: &FormView) -> (Option<&str>, Option<&str>) {
+    let field = &form.fields[0];
+    (field.suggested.as_deref(), field.fixed_by.as_deref())
+}
+
+/// The connection of the name has a server, and the password goes there: the
+/// form says it before anybody types, and takes no other.
+#[tokio::test]
+async fn a_form_never_says_another_server_than_the_one_its_name_has() {
+    let shop = json!({ "by": "shop", "fields": { "server": "db.acme.example" } });
+    let fx = with_a_server(shop.clone());
+    let there = (Some("db.acme.example"), Some("shop"));
+    let suggests = |server: &str| json!({ "fields": [{ "id": "server", "suggested": server }] });
+    let refused = fx.ask(suggests("db.new.example")).await.unwrap_err();
+    assert_eq!(refused.code, form_codes::NAME_TAKEN);
+    assert!(
+        refused
+            .message
+            .contains("shop, whose server is `db.acme.example`"),
+        "{}",
+        refused.message
+    );
+    // A name nobody uses has whatever the agent suggests.
+    let mut other = suggests("db.new.example");
+    other["name"] = json!("new");
+    let other = fx.ask(other).await.unwrap();
+    assert_eq!(server_of(&other), (Some("db.new.example"), None));
+    // Said by nobody but the worker: neither by an agent nor in its fields.
+    let request = json!({ "id": "server", "fixed_by": "shop" });
+    assert!(serde_json::from_value::<crate::form::AskedField>(request).is_err());
+
+    let form = fx.ask(json!({ "fields": [] })).await.unwrap();
+    assert_eq!(server_of(&form), there);
+    let added = Added {
+        reader: "payments".into(),
+        name: "quay".into(),
+        title: None,
+        fields: None,
+    };
+    assert_eq!(server_of(&fx.forms.add(added).await.unwrap().0), there);
+
+    let typed = |server: &str| json!({ "server": server, "password": KEY });
+    let (answer, _) = fx.fill(&form, typed("db.new.example"), None).await.unwrap();
+    let refused = answer.refused.unwrap();
+    assert_eq!(answer.state, FormState::Waiting);
+    assert_eq!(refused.field.as_deref(), Some("server"));
+    assert!(!refused.by_reader && refused.message.starts_with("shop already uses"));
+    assert_eq!(fx.world.asked.lock().unwrap().len(), 0, "nobody saw it");
+    assert_eq!(
+        code(fx.forms.resolve("quay", Some("payments")).await.map(|_| ())),
+        codes::SECRET_NOT_FOUND
+    );
+    let (answer, _) = fx
+        .fill(&form, typed(" db.acme.example "), None)
+        .await
+        .unwrap();
+    assert_eq!(answer.state, FormState::Filled);
+
+    // The same when it is given again, also where the connection moved.
+    let moved = json!({ "by": "shop", "fields": { "server": "db.moved.example" } });
+    *fx.world.bound.lock().unwrap() = Some(moved);
+    let kept = fx.forms.get(&form.form_id).await.unwrap().0.unwrap();
+    assert_eq!(server_of(&kept), (Some("db.moved.example"), Some("shop")));
+    let (answer, _) = fx
+        .fill(&kept, typed("db.acme.example"), None)
+        .await
+        .unwrap();
+    assert!(answer.refused.is_some());
+    // And free again once the connection is gone.
+    *fx.world.bound.lock().unwrap() = Some(json!({}));
+    let kept = fx.forms.get(&form.form_id).await.unwrap().0.unwrap();
+    assert_eq!(server_of(&kept), (None, None));
+    let (answer, _) = fx.fill(&kept, typed("db.new.example"), None).await.unwrap();
+    assert_eq!(answer.refused, None);
+}
+
+/// A connection made while the form waits, and a worker that says nothing or
+/// nonsense: then nobody can say where a password goes.
+#[tokio::test]
+async fn nothing_is_typed_while_nobody_can_say_where_it_goes() {
+    let fx = with_a_server(json!({}));
+    let form = fx.ask(json!({ "fields": [] })).await.unwrap();
+    assert_eq!(server_of(&form), (None, None));
+    let typed = json!({ "server": "db.new.example", "password": KEY });
+    let shop = json!({ "by": "shop", "fields": { "server": "db.acme.example" } });
+    *fx.world.bound.lock().unwrap() = Some(shop);
+    let seen = fx.forms.get(&form.form_id).await.unwrap().0.unwrap();
+    assert_eq!(server_of(&seen), (Some("db.acme.example"), Some("shop")));
+    for unclear in [
+        Value::Null,
+        json!("shop"),
+        json!({ "by": "shop", "fields": { "password": "hunter2" } }),
+        json!({ "by": "shop", "fields": { "port": "5432" } }),
+        json!({ "by": "shop", "fields": { "server": "db.\u{0430}cme.example" } }),
+    ] {
+        *fx.world.bound.lock().unwrap() = Some(unclear.clone());
+        let ask = fx.ask(json!({ "fields": [], "session_id": "s2" })).await;
+        assert_eq!(code(ask), form_codes::READER_NOT_READY, "{unclear}");
+        let fill = fx.fill(&form, typed.clone(), None).await;
+        assert_eq!(code(fill), form_codes::READER_NOT_READY, "{unclear}");
+        // What waits is still drawn.
+        assert!(fx.forms.get(&form.form_id).await.unwrap().0.is_some());
+    }
+    let no = json!({ "refused": "shop goes through a tunnel. Use another name." });
+    *fx.world.bound.lock().unwrap() = Some(no);
+    let refused = fx.ask(json!({ "fields": [] })).await.unwrap_err();
+    assert_eq!(refused.code, form_codes::NAME_TAKEN);
+    assert_eq!(
+        refused.message,
+        "shop goes through a tunnel. Use another name."
+    );
+    let (answer, _) = fx.fill(&form, typed, None).await.unwrap();
+    let said = answer.refused.unwrap();
+    assert_eq!((said.field, said.message), (None, refused.message));
+    assert_eq!(fx.world.asked.lock().unwrap().len(), 0, "nobody saw it");
 }
 
 #[tokio::test]

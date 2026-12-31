@@ -351,7 +351,7 @@ const BOUND_FIELDS: [&str; 6] = [
 /// Where a credential field's value is sent: the SSH server for `ssh.*`, the
 /// database (as reached, through its tunnel if any) for the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Destination {
+pub(crate) enum Destination {
     Database {
         driver: crate::config::DriverKind,
         /// Every endpoint the driver would try, from its own parsed settings.
@@ -465,7 +465,7 @@ fn endpoints(db: &crate::config::DatabaseConfig) -> Vec<String> {
     }
 }
 
-fn destination(db: &crate::config::DatabaseConfig, field: &str) -> (Destination, u8) {
+pub(crate) fn destination(db: &crate::config::DatabaseConfig, field: &str) -> (Destination, u8) {
     let ssh_endpoint = db
         .ssh
         .as_ref()
@@ -486,7 +486,7 @@ fn destination(db: &crate::config::DatabaseConfig, field: &str) -> (Destination,
 
 /// A value bound to `stored` may go to `candidate`: the same server (and
 /// tunnel), over TLS no weaker than the stored connection's.
-fn may_send(candidate: &(Destination, u8), stored: &(Destination, u8)) -> bool {
+pub(crate) fn may_send(candidate: &(Destination, u8), stored: &(Destination, u8)) -> bool {
     candidate.0 == stored.0 && candidate.1 >= stored.1
 }
 

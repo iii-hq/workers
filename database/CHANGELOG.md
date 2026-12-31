@@ -20,7 +20,10 @@ Update if you use PostgreSQL.
   (`secrets`). The person types the password, and the server, database and user
   with it. It is tried before it is kept, and stays out of the configuration,
   the answers, the errors and the traces. The agent gives the form's reference
-  and the connection's name, and nothing else.
+  and the connection's name, and nothing else. The password goes to the server on
+  that form and to no other, also when somebody saves or tries another connection
+  with its `secret://NAME`. A form with the name of a connection's password says
+  which connection it is, and cannot say another server.
 
 - `pool.statement_cache` (Postgres, off by default): how many statements each
   connection keeps prepared, so that the server does not parse and plan them for

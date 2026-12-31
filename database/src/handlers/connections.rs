@@ -297,14 +297,26 @@ pub async fn save(state: &AppState, req: SaveConnectionReq) -> Result<SaveConnec
     }
     merge_credentials(&mut entry, req.credentials).map_err(config_error)?;
     redaction::restore_entry(&mut entry, stored.as_ref()).map_err(config_error)?;
-    parse_entry(&req.name, &entry).map_err(config_error)?;
+    let db = parse_entry(&req.name, &entry).map_err(config_error)?;
+    // A password a person typed in a private form for one server is not
+    // written for another, whoever saves the connection.
+    let fresh = state
+        .runtime
+        .secrets
+        .resolve_fresh(crate::connector::references(&db))
+        .await;
+    if let Err(e) = crate::connector::Material::resolve(&db, |key| fresh.get(key).cloned())
+        && e.elsewhere
+    {
+        return Err(config_error(e.message));
+    }
+    drop(fresh);
 
     if let Some(previous) = &req.previous_name
         && previous != &req.name
     {
         databases.remove(previous);
     }
-    let databases_entry = entry.clone();
     databases.insert(req.name.clone(), entry);
     if let Some(obj) = raw.as_object_mut() {
         obj.insert("databases".into(), Value::Object(databases));
@@ -318,16 +330,14 @@ pub async fn save(state: &AppState, req: SaveConnectionReq) -> Result<SaveConnec
 
     // The saved entry's references are read again now: saving right after
     // correcting a secret must not build the pool from a cached value.
-    if let Ok(db) = parse_entry(&req.name, &databases_entry) {
-        state
-            .runtime
-            .secrets
-            .refresh(
-                crate::connector::references(&db),
-                crate::secrets::Refetch::Invalidate,
-            )
-            .await;
-    }
+    state
+        .runtime
+        .secrets
+        .refresh(
+            crate::connector::references(&db),
+            crate::secrets::Refetch::Invalidate,
+        )
+        .await;
     let (error, error_stage) = reload(state, &iii, &req.name).await;
     Ok(SaveConnectionResp {
         name: req.name,

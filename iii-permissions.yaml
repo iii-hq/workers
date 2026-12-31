@@ -290,6 +290,7 @@ rules:
   - '!database::testConnection'
   # The secrets worker tries what a person typed in a private form; an agent
   # adds the connection by its reference (database::addPrivateConnection).
+  - '!database::findPrivateConnection'
   - '!database::checkPrivateConnection'
   - database::addPrivateConnection
   - '!database::mention::search'

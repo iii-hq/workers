@@ -26,6 +26,8 @@ use crate::store::Store;
 
 /// The worker may ask a service on the internet.
 const CHECK_TIMEOUT_MS: u64 = 30_000;
+/// The worker reads its own configuration.
+const BOUND_TIMEOUT_MS: u64 = 5_000;
 /// Forms one conversation, or the person in Settings, may leave waiting.
 const MAX_WAITING: usize = 20;
 /// Deleted conversations this process remembers.
@@ -83,6 +85,16 @@ struct CheckAnswer {
     message: Option<String>,
     #[serde(default)]
     field: Option<String>,
+}
+
+/// What `database::findPrivateConnection` answers: what of the form is not
+/// to be changed, and whose it is.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct BoundAnswer {
+    by: Option<String>,
+    fields: BTreeMap<String, String>,
+    refused: Option<String>,
 }
 
 /// The engine's milliseconds as the forms write a moment.
@@ -209,7 +221,23 @@ impl Forms {
         let title = plain("title", &request.title, MAX_TITLE)?;
         let why = quotable(plain("why", &request.why, MAX_WHY)?);
         let reader = readers::find(&*self.caller, &request.reader).await?;
-        let fields = asked_fields(&reader.fields, request.fields)?;
+        let asked = asked_fields(&reader.fields, request.fields)?;
+        let fields = self
+            .bind(reader.bound.as_deref(), &request.name, &asked)
+            .await?;
+        // The agent has another server in mind, and the person would read
+        // this one.
+        for (asked, field) in asked.iter().zip(&fields) {
+            if let (Some(by), Some(is)) = (&field.fixed_by, &field.suggested)
+                && asked.suggested.as_ref().is_some_and(|asked| asked != is)
+            {
+                let why = format!(
+                    "already belongs to {by}, whose {} is `{is}`",
+                    field.label.to_lowercase()
+                );
+                return Err(taken(&request.name, &why));
+            }
+        }
         let check = match request.check {
             None => reader.check.clone(),
             Some(check) if reader.checks.contains(&check) => Some(check),
@@ -261,8 +289,12 @@ impl Forms {
                 find_at: None,
                 suggested: None,
                 destination: false,
+                fixed_by: None,
             }]
         }))?;
+        let fields = self
+            .bind(reader.bound.as_deref(), &request.name, &fields)
+            .await?;
         let keep = [Keep::UntilRemoved, Keep::Once]
             .into_iter()
             .find(|keep| reader.keep.contains(keep))
@@ -280,6 +312,58 @@ impl Forms {
             commands: false,
         })
         .await
+    }
+
+    /// The fields as the person is to see them: what the worker already has
+    /// under this name is written in them, and stays. So a form never says
+    /// that a password goes to one server when it goes to another.
+    async fn bind(
+        &self,
+        bound: Option<&str>,
+        name: &str,
+        fields: &[Field],
+    ) -> Result<Vec<Field>, SecretsError> {
+        let mut fields = fields.to_vec();
+        for field in fields.iter_mut().filter(|field| field.fixed_by.is_some()) {
+            (field.fixed_by, field.suggested) = (None, None);
+        }
+        let Some(bound) = bound else {
+            return Ok(fields);
+        };
+        let unclear =
+            |why: &str| SecretsError::new(form_codes::READER_NOT_READY, format!("`{bound}` {why}"));
+        let answer: BoundAnswer = self
+            .caller
+            .call(bound, json!({ "name": name }), BOUND_TIMEOUT_MS)
+            .await
+            .ok()
+            .and_then(|answer| serde_json::from_value(answer).ok())
+            .ok_or_else(|| unclear("did not say what already uses this name"))?;
+        if let Some(why) = answer.refused {
+            return Err(SecretsError::new(
+                form_codes::NAME_TAKEN,
+                self.without_values(&why, &Values::new()),
+            ));
+        }
+        let Some(by) = answer.by else {
+            return Ok(fields);
+        };
+        let by: String = by.chars().take(MAX_TITLE).collect();
+        let by = quotable(plain("by", &by, MAX_TITLE)?);
+        for (id, value) in answer.fields {
+            let field = fields
+                .iter_mut()
+                .find(|field| field.id == id && field.kind != FieldKind::Secret)
+                .ok_or_else(|| unclear("wrote a field the form does not have"))?;
+            // Drawn as text, and compared with what comes back.
+            let value = plain("suggested", &value, MAX_WHY)?;
+            if !value.is_ascii() {
+                return Err(unclear("wrote a field that is not plain ASCII"));
+            }
+            field.suggested = Some(value);
+            field.fixed_by = Some(by.clone());
+        }
+        Ok(fields)
     }
 
     async fn open(&self, asked: Opened) -> Result<(FormView, Vec<Notice>), SecretsError> {
@@ -345,6 +429,7 @@ impl Forms {
             name: asked.name,
             fields: asked.fields,
             check: asked.check,
+            bound: asked.reader.bound,
             keep: asked.keep,
             keep_options,
             commands: asked.commands,
@@ -395,10 +480,22 @@ impl Forms {
         {
             notices = self.lapse(&form).await?;
         }
-        let mut state = self.state.lock().await;
-        let book = self.load(&mut state).await?;
-        let view = book.forms.get(form_id).map(|form| book.view(form));
-        Ok((view, notices))
+        let view = {
+            let mut state = self.state.lock().await;
+            let book = self.load(&mut state).await?;
+            let form = book.forms.get(form_id);
+            form.map(|form| (book.view(form), form.bound.clone(), open_to_values(form)))
+        };
+        let Some((mut view, bound, open)) = view else {
+            return Ok((None, notices));
+        };
+        // A connection may have been made, moved or taken away since. When
+        // its worker cannot say, the form has what it said, and asks again
+        // before it takes a value.
+        if open && let Ok(fields) = self.bind(bound.as_deref(), &view.name, &view.fields).await {
+            view.fields = fields;
+        }
+        Ok((Some(view), notices))
     }
 
     /// Whether the worker's name has a connection it had not when the form
@@ -552,6 +649,38 @@ impl Forms {
                 "`{}` does not take that `keep` any more",
                 form.reader
             )));
+        }
+        let bound = self
+            .bind(reader.bound.as_deref(), &form.name, &form.fields)
+            .await;
+        let refused = match bound {
+            Ok(fields) => fields.into_iter().find_map(|field| {
+                let by = field.fixed_by?;
+                let typed = values.get(&field.id).map(SecretString::expose);
+                (typed != field.suggested.as_deref()).then(|| Refusal {
+                    message: format!(
+                        "{by} already uses this name, and its {} stays. Nothing was sent.",
+                        field.label.to_lowercase()
+                    ),
+                    field: Some(field.id),
+                    by_reader: false,
+                })
+            }),
+            Err(error) if error.code == form_codes::NAME_TAKEN => Some(Refusal {
+                message: error.message,
+                field: None,
+                by_reader: false,
+            }),
+            Err(error) => return Err(error),
+        };
+        if refused.is_some() {
+            return Ok((
+                FillResponse {
+                    state: form.state,
+                    refused,
+                },
+                Vec::new(),
+            ));
         }
         // From here on the worker has seen it, whatever it answers.
         self.recognise(form, &values);

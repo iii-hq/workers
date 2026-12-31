@@ -55,6 +55,10 @@ pub enum Stage {
 pub struct ConnectError {
     pub stage: Stage,
     pub message: String,
+    /// The value is there, and a person typed it for another server.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub elsewhere: bool,
 }
 
 impl ConnectError {
@@ -62,6 +66,18 @@ impl ConnectError {
         Self {
             stage,
             message: message.into(),
+            elsewhere: false,
+        }
+    }
+
+    fn elsewhere(field: &str, reference: &str) -> Self {
+        let message = format!(
+            "`{field}`: a person typed {reference} in a private form for another server, and it \
+             goes to that one alone; ask for it again for this server, under a name of its own"
+        );
+        Self {
+            elsewhere: true,
+            ..Self::new(Stage::Secrets, message)
         }
     }
 }
@@ -109,7 +125,8 @@ impl std::fmt::Debug for Material {
 impl Material {
     /// Resolve through `lookup` (a [`crate::secrets::SecretCache`] in the
     /// worker). A reference the cache has not seen yet counts as
-    /// unavailable.
+    /// unavailable. Every connection gets its values here, stored or tried,
+    /// so this is where a password typed for one server stays with it.
     pub fn resolve(
         db: &DatabaseConfig,
         lookup: impl Fn(&str) -> Option<Result<SecretValue, SecretError>>,
@@ -130,6 +147,13 @@ impl Material {
                 Some(Ok(reference)) => {
                     let key = reference.key();
                     match lookup(&key).unwrap_or(Err(SecretError::Unavailable)) {
+                        Ok(value)
+                            if value.typed_for().is_some_and(|server| {
+                                !crate::handlers::private::goes_to(server, db, field)
+                            }) =>
+                        {
+                            return Err(ConnectError::elsewhere(field, &key));
+                        }
                         Ok(value) => Resolved {
                             value,
                             reference: Some(key),

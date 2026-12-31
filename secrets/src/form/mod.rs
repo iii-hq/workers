@@ -120,6 +120,12 @@ pub struct Field {
     /// so, of a field it declares.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub destination: bool,
+    /// What of the worker already uses the form's name: a connection of
+    /// `database`. Then the field is `suggested` and nothing else: it is
+    /// drawn as text, and a form filled with another one is refused. Only
+    /// `secrets` writes this, from what the worker says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_by: Option<String>,
 }
 
 /// A field as an agent asks for it. When the worker declares its own
@@ -638,6 +644,7 @@ pub fn asked_fields(
                 find_at: field.find_at,
                 suggested: field.suggested,
                 destination: false,
+                fixed_by: None,
             })
         });
         return validate_fields(fields.collect::<Result<_, _>>()?);
@@ -720,6 +727,7 @@ pub fn validate_fields(fields: Vec<Field>) -> Result<Vec<Field>, SecretsError> {
             find_at,
             suggested,
             destination: field.destination,
+            fixed_by: None,
         });
     }
     Ok(out)
@@ -805,6 +813,7 @@ mod tests {
             find_at: None,
             suggested: None,
             destination: false,
+            fixed_by: None,
         }
     }
 

@@ -151,6 +151,9 @@ pub async fn build_pools(cfg: &WorkerConfig) -> Result<HashMap<String, Pool>, St
 /// failure, unreadable certificate) gets no pool and an error that
 /// `listDatabases` reports and its calls return; every other connection
 /// keeps working. Never fails as a whole: `cfg` was validated when parsed.
+///
+/// A connection whose secret now holds a password a person typed for another
+/// server keeps the one it had, as long as its own entry is the same.
 pub async fn apply_config(
     state: &AppState,
     cfg: WorkerConfig,
@@ -172,6 +175,14 @@ pub async fn apply_config(
     runtime.secrets.retain(&references);
 
     let current_pools = state.pools.read().await.clone();
+    let as_text = |db: &crate::config::DatabaseConfig| serde_json::to_string(db).ok();
+    let current_entries: HashMap<String, Option<String>> = {
+        let current = state.config.read().await;
+        let databases = current.databases.iter();
+        databases
+            .map(|(name, db)| (name.clone(), as_text(db)))
+            .collect()
+    };
     let previous_errors = runtime.errors();
     let builds = cfg.databases.iter().map(|(name, db)| {
         let runtime = runtime.clone();
@@ -179,8 +190,17 @@ pub async fn apply_config(
             .get(name)
             .cloned()
             .zip(runtime.connector(name));
+        let same_entry = current_entries.get(name) == Some(&as_text(db));
         async move {
-            let material = Material::resolve(db, |key| runtime.secrets.lookup(key))?;
+            let material = match Material::resolve(db, |key| runtime.secrets.lookup(key)) {
+                Ok(material) => material,
+                Err(e) if e.elsewhere && same_entry => {
+                    let kept = current.ok_or_else(|| e.clone())?;
+                    tracing::warn!(db = %name, error = %e.message, "connection keeps the password it had");
+                    return Ok(kept);
+                }
+                Err(e) => return Err(e),
+            };
             let fingerprint = connector::fingerprint(db, &material);
             if let Some((pool, built_from)) = current
                 && built_from.fingerprint == fingerprint

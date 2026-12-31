@@ -290,6 +290,16 @@ function as the `check` only if it declares `check: true` too:
   agent words them. When the secret goes to a server that one of them names,
   give that field `destination: true`: the form then says "The password goes to
   db.example.com" beside the button, whoever wrote it there.
+- `private_values: { bound: true }` on the function that says what a name
+  already stands for, when the worker has something of its own under it, as a
+  connection has a server. It gets `{ name }` before anybody types and answers
+  `{}`, or `{ by, fields: { <field>: "…" } }`: what the form cannot change, and
+  whose it is. The form draws those as text and says "This is the password of
+  “shop”, so it goes to db.example.com". An ask that suggests another one is
+  refused (`NAME_TAKEN`), and so is an answer with another one. `{ refused }`
+  says, in one line, why no form can have the name. The worker is the one that
+  sends the value, so it holds to it as well: `database` never uses a password
+  for another server than the one it was typed for.
 
 A function that says it and can be observed does not count
 (`READER_NOT_READY`).
@@ -351,7 +361,8 @@ iii.register_function("payments::charge", charge, metadata={"private_values": Tr
 ```
 
 Rust: [`crates/private-values`](https://github.com/iii-hq/workers/tree/main/crates/private-values)
-has the metadata (`reads()`, `checks(&["conversation"])`) and `quiet_traces`.
+has the metadata (`reads()`, `checks(&["conversation"])`, `binds()`) and
+`quiet_traces`.
 
 ### What a form does not promise
 
@@ -370,10 +381,16 @@ has the metadata (`reads()`, `checks(&["conversation"])`) and `quiet_traces`.
   4 characters or a common word (`postgres`, `password`).
 - What is cut is missing, and an agent that guesses can see that. An answer
   where one key stands among ten like it, or one number among a hundred, comes
-  back marked `many`, and the harness holds the whole of it back; it also stops
-  showing answers of a conversation after a few that had a key in them. An
-  agent that is patient, or that guesses a name or a street, still can. The marks of erased values are in memory and go when
-  this worker restarts; those of kept ones come back.
+  back marked `many`, and the harness holds the whole of it back. An answer that
+  is held back says something too, so such a list is marked `list` with the key
+  in it or without, and after the first one held back a conversation gets none.
+  What is left is patience. Every list before that one says that the value is
+  not in it, and nine guesses at a time are no list: a number of four digits
+  takes 67 calls at worst, one of six about 670, one word of five thousand about
+  50. A long random key is not found this way. So a short number protects
+  little, and a name or a street can be guessed.
+- The marks of erased values are in memory and go when this worker restarts;
+  those of kept ones come back.
 - A person who types a key in the conversation itself has put it there.
 
 ## Access scope

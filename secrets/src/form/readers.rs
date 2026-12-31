@@ -35,6 +35,10 @@ pub struct Reader {
     #[serde(skip)]
     #[schemars(skip)]
     pub checks: Vec<String>,
+    /// The function that says what already uses a name.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub bound: Option<String>,
     /// How long it can live with a value.
     pub keep: Vec<Keep>,
     /// The fields it wants in a form, when it says.
@@ -50,18 +54,21 @@ pub struct ReadersResponse {
 /// What one function declares.
 struct Declared {
     check: bool,
+    bound: bool,
     keep: Vec<Keep>,
     /// `Err`: fields no form could have.
     fields: Result<Vec<Field>, String>,
 }
 
-/// `true`, or `{ "check": true, "keep": ["until-removed"], "fields": [...] }`.
+/// `true`, or `{ "check": true, "keep": ["until-removed"], "fields": [...] }`,
+/// or `{ "bound": true }`.
 /// Anything else declares nothing.
 fn declared(function: &Value) -> Option<Declared> {
     let said = function.get("metadata")?.get(PRIVATE_VALUES)?;
     match said {
         Value::Bool(true) => Some(Declared {
             check: false,
+            bound: false,
             keep: ALL_KEEPS.to_vec(),
             fields: Ok(Vec::new()),
         }),
@@ -77,6 +84,7 @@ fn declared(function: &Value) -> Option<Declared> {
             });
             Some(Declared {
                 check: said.get("check") == Some(&Value::Bool(true)),
+                bound: said.get("bound") == Some(&Value::Bool(true)),
                 keep,
                 fields,
             })
@@ -113,6 +121,7 @@ fn parse(list: &Value, namespace: &str) -> Vec<Result<Reader, (String, String)>>
                 functions: Vec::new(),
                 check: None,
                 checks: Vec::new(),
+                bound: None,
                 keep: ALL_KEEPS.to_vec(),
                 fields: Vec::new(),
             }));
@@ -140,6 +149,9 @@ fn parse(list: &Value, namespace: &str) -> Vec<Result<Reader, (String, String)>>
             if declared.check {
                 reader.check.get_or_insert_with(|| id.to_owned());
                 reader.checks.push(id.to_owned());
+            }
+            if declared.bound {
+                reader.bound.get_or_insert_with(|| id.to_owned());
             }
             reader.keep.retain(|keep| declared.keep.contains(keep));
             if reader.fields.is_empty() {

@@ -22,6 +22,7 @@ rules:
   # A connection a person described in a private form: only the secrets worker
   # tries it. Adding it takes the form's reference, and connects nowhere but
   # to the server that person typed.
+  - '!database::findPrivateConnection'
   - '!database::checkPrivateConnection'
   - database::addPrivateConnection
   # The chat mention provider is console plumbing; agents read a mentioned
