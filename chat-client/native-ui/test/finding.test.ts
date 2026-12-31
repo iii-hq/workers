@@ -68,6 +68,35 @@ describe('over the list', () => {
     await say({ type: 'reminded', item: later('r', { text: 'Call the printer' }), sound: true })
     expect(host.findAll('later-page')).toHaveLength(1)
   })
+
+  test('reminders that are due at once are told one after another, and none while the app is away', async () => {
+    const answers: ((open: boolean) => void)[] = []
+    const { host, say } = await open(world(), { toast: () => new Promise<boolean>((done) => answers.push(done)) })
+    const told = () => host.toasts.map((t) => t.text)
+    const due = (id: string) =>
+      say({ type: 'reminded', item: later(id, { text: id, reminder: 5, due: true }), sound: true })
+    await due('one')
+    await due('two')
+    // A toast takes the place of the one before it: the second waits until the first is over.
+    expect(told()).toEqual(['Reminder. one'])
+    answers[0](false)
+    await host.tick(20)
+    expect(told()).toEqual(['Reminder. one', 'Reminder. two'])
+    // One that no answer comes for does not hold the others back.
+    await due('three')
+    await host.tick(10_100)
+    expect(told().at(-1)).toBe('Reminder. three')
+    answers[2](false)
+    await host.tick(20)
+
+    await host.env({ visible: false })
+    await due('four')
+    await due('five')
+    expect(told()).toHaveLength(3)
+    await host.env({ visible: true })
+    await host.tick(20)
+    expect(told().slice(3)).toEqual(['2 reminders are due.'])
+  })
 })
 
 /** As the worker reads a query: the filters it knows, with where they stand. */
