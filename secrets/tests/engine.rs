@@ -208,7 +208,7 @@ async fn console_stores_router_resolves_others_are_refused() {
         .unwrap()
         .unwrap();
     assert_eq!(rotated["action"], "rotated");
-    assert_ne!(rotated["fingerprint"], created["fingerprint"]);
+    assert!(created.get("fingerprint").is_none() && rotated.get("fingerprint").is_none());
     let resolved = invoke(
         &router,
         ids::RESOLVE,

@@ -522,6 +522,58 @@ fn every_function_a_line_names_is_found() {
     assert!(named("ls ws://x:1 a:b").is_empty());
 }
 
+#[test]
+fn the_calls_of_a_line_are_read_wherever_they_stand() {
+    let made = |command: &str| -> Vec<(String, serde_json::Value)> {
+        let calls = calls(command).into_iter();
+        calls
+            .map(|call| (call.function_id.clone(), call.payload()))
+            .collect()
+    };
+    let given = |payload: serde_json::Value| vec![("a::b".to_string(), payload)];
+    for (command, payload) in [
+        ("cd /tmp && iii call a::b x=1", json!({ "x": 1 })),
+        ("iii call a::b x=1 | cat > out", json!({ "x": 1 })),
+        ("sudo -u me env X=y iii t a::b 'x=1'", json!({ "x": 1 })),
+        ("sh -c \"cd /; iii call a::b x=1\"", json!({ "x": 1 })),
+        ("iii call a::b --engine ws://h:1 x=1", json!({ "x": 1 })),
+        (
+            "iii call --port 1 a::b --json '{\"x\":\"y=1\"}'",
+            json!({ "x": "y=1" }),
+        ),
+        ("iii call --port 1 --json={} a::b x=1", json!({ "x": 1 })),
+        ("iii t --port 1 a::b x=1", json!({ "x": 1 })),
+        ("iii call a::b $REST", json!({})),
+    ] {
+        assert_eq!(made(command), given(payload), "{command}");
+    }
+    let two = made("iii call a::b; iii call c::d");
+    assert_eq!(
+        two.iter().map(|call| call.0.as_str()).collect::<Vec<_>>(),
+        ["a::b", "c::d"]
+    );
+    // A function that calls another may have a name with no `::`.
+    let bridged = made("iii call --port 1 bridge.invoke function_id=a::b");
+    let given = json!({ "function_id": "a::b" });
+    assert_eq!(bridged, [("bridge.invoke".to_string(), given.clone())]);
+    let bridged = made("iii t --port 1 bridge.invoke function_id=a::b; true");
+    assert_eq!(bridged, [("bridge.invoke".to_string(), given)]);
+    // `::1` is an address, and any of its forms may stand before the function.
+    assert!(
+        made("iii call --address 0::1 a::b")
+            .iter()
+            .any(|call| call.0 == "a::b")
+    );
+    for command in [
+        "echo 'iii call a::b'; iii compose ps",
+        "rg a::b src && iii compose ps",
+        "iii call a::b --help | head",
+        "iii call $WHICH x=1",
+    ] {
+        assert_eq!(made(command), [], "{command}");
+    }
+}
+
 // Prevents: iii run by a shell inside another program, which puts the name in.
 #[test]
 fn a_name_that_another_shell_puts_in_may_be_iii() {
