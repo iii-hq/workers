@@ -404,6 +404,15 @@ export interface Recording {
   words: boolean
   /** Why nobody does, when words were wanted. */
   why: string
+  /** Who would, once this person lets the sound leave this machine for them: `chat-client::voice::agree`. */
+  ask: Writer | null
+}
+
+/** A service that writes down what is said, and is not on this machine. */
+export interface Writer {
+  service: string
+  /** "ElevenLabs" */
+  name: string
 }
 
 /** What `chat-client::voice::end` answers as `voice`, and `chat-client::message::send` takes. */

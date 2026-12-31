@@ -18,7 +18,7 @@ export function Voice({ message, voice }: { message: Message; voice: VoiceMessag
   const { file, seconds, words } = voice
   const { id } = message
   const now = usePlaying(id)
-  useEffect(() => () => player.leave(id), [id])
+  useEffect(() => player.drawn(id), [id])
   const load = useCallback(async () => {
     const blob = await content(model, id, file)
     // It came from somebody else: it is played as a sound, or not at all.

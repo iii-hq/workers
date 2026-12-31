@@ -102,11 +102,14 @@ describe('voice messages', () => {
 
   it('stop with the message', async () => {
     const { audio, player } = setup()
+    const [inConversation, inThread, other] = [player.drawn('a'), player.drawn('a'), player.drawn('b')]
     player.toggle('a', blob)
     await settle()
-    player.leave('b')
-    expect(audio.plays).toBe(true)
-    player.leave('a')
+    other()
+    // The thread is closed, and the message still stands in the conversation.
+    inThread()
+    expect([player.of('a')?.state, audio.plays]).toEqual(['plays', true])
+    inConversation()
     expect([player.of('a'), audio.plays]).toEqual([null, false])
   })
 })

@@ -26,6 +26,8 @@ export class Player {
   #link: string | null = null
   #frame: ReturnType<typeof setInterval> | undefined
   #listeners = new Set<() => void>()
+  /** How often each message is on screen: in its conversation, and in its thread beside it. */
+  #drawn = new Map<string, number>()
 
   constructor(private readonly make: () => Sound = () => new Audio() as Sound) {}
 
@@ -60,9 +62,15 @@ export class Player {
     else void this.#play(id, load, at)
   }
 
-  /** The message is not on screen any more. */
-  leave(id: string): void {
-    if (this.#id === id) this.#stop()
+  /** The message is on screen, until what this gives is called. It goes on for as long as it is anywhere. */
+  drawn(id: string): () => void {
+    this.#drawn.set(id, (this.#drawn.get(id) ?? 0) + 1)
+    return () => {
+      const left = (this.#drawn.get(id) ?? 1) - 1
+      if (left > 0) return void this.#drawn.set(id, left)
+      this.#drawn.delete(id)
+      if (this.#id === id) this.#stop()
+    }
   }
 
   async #play(id: string, load: () => Promise<Blob>, at: number): Promise<void> {

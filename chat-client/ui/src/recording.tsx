@@ -2,7 +2,7 @@
 
 import { uiClasses } from '@iii-dev/console-ui'
 import { ArrowUp, CircleAlert, LoaderCircle, Mic, Trash2 } from '@iii-workers/icons'
-import { useEffect, useRef } from 'react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { noMicrophone } from './microphone'
 import { clock } from './pcm'
 import { MOST_SECONDS, type Recorder, type Take, type Talk } from './recorder'
@@ -26,24 +26,31 @@ export function RecordingField({
   place,
   narrow,
   onUse,
+  children,
 }: {
   take: Take
   recorder: Recorder
   place: string
   narrow: boolean
   onUse: () => void
+  /** What else is said of what goes. */
+  children?: ReactNode
 }) {
   const box = useRef<HTMLDivElement>(null)
   const use = useRef<HTMLButtonElement>(null)
   const said = useRef<HTMLDivElement>(null)
-  const { stage, as, bars, words, deaf, note, seconds } = take
+  const { stage, as, bars, words, deaf, ask, note, seconds } = take
+  const why = useId()
+  const [agrees, setAgrees] = useState(false)
   const ends = stage === 'ends'
   const ready = stage === 'records' || stage === 'kept'
 
-  // The keys work at once: Enter uses it, Escape throws it away. The words come, and nothing is to be typed.
+  // The keys work at once: Enter uses it, Escape throws it away. The words come, and nothing is to be typed. The same
+  // once a question of it was answered: its button is gone then.
+  const asks = ask !== null
   useEffect(() => {
     if (ready) use.current?.focus()
-  }, [ready])
+  }, [ready, asks])
   // Some browsers give a pressed button no focus: Escape would then go to whatever is behind.
   useEffect(() => {
     const press = (e: KeyboardEvent) => {
@@ -80,7 +87,25 @@ export function RecordingField({
           </p>
         ) : null}
         {note ? <p className="tc-rec__note">{note}</p> : null}
-        {deaf ? <p className="tc-rec__note">Your words are not written down. {deaf}</p> : null}
+        {ask ? (
+          <p className="tc-rec__note tc-rec__ask">
+            <span id={why}>To write the words down, the sound goes to {ask.name}.</span>
+            <button
+              className="tc-line__act"
+              disabled={agrees || ends}
+              onClick={async () => {
+                setAgrees(true)
+                await recorder.agree(place)
+                setAgrees(false)
+              }}
+              type="button"
+            >
+              Let it
+            </button>
+          </p>
+        ) : deaf ? (
+          <p className="tc-rec__note">Your words are not written down. {deaf}</p>
+        ) : null}
       </div>
       <p className="tc-unseen" role="status">
         {stage === 'opens'
@@ -91,6 +116,7 @@ export function RecordingField({
               ? 'One moment'
               : note || 'The recording is over'}
       </p>
+      {children}
       <div className="tc-composer__bar">
         <button
           aria-label="Throw it away"
@@ -112,7 +138,14 @@ export function RecordingField({
             <button aria-pressed={as === 'voice'} onClick={() => recorder.as(place, 'voice')} type="button">
               Voice
             </button>
-            <button aria-pressed={as === 'words'} onClick={() => recorder.as(place, 'words')} type="button">
+            <button
+              aria-describedby={ask ? why : undefined}
+              aria-disabled={asks || undefined}
+              aria-pressed={as === 'words'}
+              onClick={() => recorder.as(place, 'words')}
+              title={ask ? `First let the sound go to ${ask.name}` : undefined}
+              type="button"
+            >
               Words
             </button>
           </fieldset>

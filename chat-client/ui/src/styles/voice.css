@@ -36,6 +36,16 @@
   font-size: 14px;
   line-height: 20px;
 }
+[data-iii-ui="chat-client"] .tc-rec__said > .tc-rec__ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+[data-iii-ui="chat-client"] .tc-rec .tc-switches > [aria-disabled] {
+  opacity: 0.45;
+  cursor: default;
+}
 [data-iii-ui="chat-client"] .tc-rec__dot {
   flex: none;
   width: 10px;

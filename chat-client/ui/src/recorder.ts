@@ -1,7 +1,8 @@
 /** What a person says for a message: from the microphone to the worker, one recording for each place in the chat. */
 
+import { errorCode } from '@iii-dev/console-ui/format'
 import { useCallback, useSyncExternalStore } from 'react'
-import type { ChatEvent, Recording, Spoken } from './api'
+import type { ChatEvent, Recording, Spoken, Writer } from './api'
 import { type OpenMicrophone, openMicrophone, whyNoMicrophone } from './microphone'
 import type { ChatModel } from './model'
 import { later } from './outbox'
@@ -22,6 +23,8 @@ export interface Take {
   words: string
   /** Why nobody writes down what is said. Empty while somebody does. */
   deaf: string
+  /** Who would write it down if the person let the sound go there. Until they do there are no words to send. */
+  ask: Writer | null
   /** Why it stopped by itself, or what is odd about it. */
   note: string
 }
@@ -46,9 +49,12 @@ const MOST_AT_ONCE = RATE * 8
 export const COMES_BACK = 8_000
 /** The worker forgets a recording that nobody touches for five minutes: before that it becomes a file. */
 const BECOMES_A_FILE = 4 * 60_000
+/** Sooner when the worker was away: nobody knows when it heard of the recording last. */
+const TRIES_A_FILE = 30_000
 /** After so many seconds without any sound at all something is not right. */
 const TOO_SILENT = 3
 const TRIES = 40
+const NO_WORDS = 'No words were heard. Send it as a voice message, or say it again.'
 
 interface One {
   key: string
@@ -70,6 +76,8 @@ interface One {
   /** Nothing more is taken from the microphone, or for it. */
   shut: boolean
   gone: boolean
+  /** Why the end of it is missing, until the person was told: they thought that all of it goes. */
+  cut: string
   /** Once it is a file: its words are what was heard. */
   spoken: Promise<Spoken> | null
   timer?: ReturnType<typeof setTimeout>
@@ -121,7 +129,7 @@ export class Recorder {
     const one: One = {
       key,
       conversation,
-      take: { stage: 'opens', as: 'voice', seconds: 0, bars: [], words: '', deaf: '', note: '' },
+      take: { stage: 'opens', as: 'voice', seconds: 0, bars: [], words: '', deaf: '', ask: null, note: '' },
       id: null,
       microphone: Promise.resolve({ stop: async () => {} }),
       begun: Promise.resolve(),
@@ -135,10 +143,12 @@ export class Recorder {
       hushed: null,
       shut: false,
       gone: false,
+      cut: '',
       spoken: null,
     }
     this.#ones.set(key, one)
     globalThis.addEventListener?.('pagehide', this.close)
+    globalThis.addEventListener?.('beforeunload', this.#warn)
     this.#tell(key, { take: one.take, thrown: false, wrong: null })
     one.microphone = this.open(
       (sound) => this.#take(one, sound),
@@ -154,7 +164,7 @@ export class Recorder {
       const begun = await this.model.call<Recording>('voice::begin', { conversation, words: true })
       if (one.gone) return void this.model.call('voice::end', { id: begun.id, as: 'drop' }).catch(() => {})
       one.id = begun.id
-      this.#show(one, begun.words ? { deaf: '' } : { deaf: begun.why, as: 'voice' })
+      if (!begun.words) this.#show(one, { ...(begun.ask ? { ask: begun.ask } : { deaf: begun.why }), as: 'voice' })
       void this.#go(one)
     })
     one.begun.catch((error) => this.#fail(one, say(error)))
@@ -162,7 +172,21 @@ export class Recorder {
 
   as(key: string, as: As): void {
     const one = this.#ones.get(key)
-    if (one && one.take.stage !== 'ends') this.#show(one, { as })
+    if (one && one.take.stage !== 'ends' && !(as === 'words' && one.take.ask)) this.#show(one, { as })
+  }
+
+  /** The person lets the sound go to whoever writes the words down, also what was said until now. */
+  async agree(key: string): Promise<void> {
+    const one = this.#ones.get(key)
+    if (!one?.id || !one.take.ask) return
+    const { service } = one.take.ask
+    try {
+      const { words, why } = await this.model.call<Recording>('voice::agree', { id: one.id, service })
+      this.#show(one, { ask: null, deaf: words ? '' : why })
+      this.#tell(key, { wrong: null })
+    } catch (error) {
+      if (!one.gone) this.#tell(key, { wrong: say(error) })
+    }
   }
 
   #take(one: One, sound: Float32Array): void {
@@ -214,15 +238,21 @@ export class Recorder {
         tries = 0
       } catch (error) {
         if (one.gone) return
-        if (!later(error) || ++tries > TRIES) {
-          one.piece = null
-          one.waits = []
-          this.#keep(one, say(error))
-          return
-        }
+        if (!later(error) || ++tries > TRIES) return this.#cut(one, say(error))
         await wait(Math.min(250 * 2 ** tries, 4_000))
       }
     }
+  }
+
+  /** Nothing more of it arrives. What is there stays, and goes nowhere before the person knows that it is not all. */
+  #cut(one: One, why: string): void {
+    one.shut = true
+    one.piece = null
+    one.waits = []
+    const note = `The end of it is missing. ${why}`
+    if (one.take.stage === 'ends') one.cut = note
+    else if (one.take.stage === 'kept') this.#show(one, { note })
+    else this.#keep(one, note)
   }
 
   /** What the worker heard. The engine may bring it in another order. */
@@ -254,8 +284,15 @@ export class Recorder {
     if (one.gone || (one.take.stage !== 'opens' && one.take.stage !== 'records')) return
     this.#show(one, { stage: 'kept', note })
     void this.#hush(one).catch(() => {})
+    this.#fileIn(one, BECOMES_A_FILE)
+  }
+
+  #fileIn(one: One, ms: number): void {
     clearTimeout(one.timer)
-    one.timer = setTimeout(() => void this.#file(one).catch(() => {}), BECOMES_A_FILE)
+    one.timer = setTimeout(
+      () => void this.#file(one).catch((error) => !one.gone && later(error) && this.#fileIn(one, TRIES_A_FILE)),
+      ms,
+    )
   }
 
   /** As a file it stays with the worker for as long as it takes. */
@@ -263,7 +300,12 @@ export class Recorder {
     clearTimeout(one.timer)
     one.spoken ??= this.#hush(one)
       .then(() => this.#end<{ voice: Spoken }>(one, 'voice'))
-      .then(({ voice }) => voice)
+      .then(({ voice }) => {
+        // Its sound is not at hand any more: nobody can write it down now.
+        const { ask } = one.take
+        if (ask) this.#show(one, { ask: null, deaf: `You did not let the sound go to ${ask.name}.` })
+        return voice
+      })
     one.spoken.catch(() => {
       one.spoken = null
     })
@@ -292,16 +334,17 @@ export class Recorder {
     this.#show(one, { stage: 'ends', note: '' })
     this.#tell(key, { wrong: null })
     try {
+      await this.#hush(one)
+      if (one.cut) {
+        const why = one.cut
+        one.cut = ''
+        throw new Error(why)
+      }
       let used: { voice: Spoken } | { text: string }
       if (as === 'voice') used = { voice: await this.#file(one) }
       else if (one.spoken) used = { text: (await one.spoken).words }
-      else {
-        await this.#hush(one)
-        used = await this.#end<{ text: string }>(one, 'words')
-      }
-      if ('text' in used && !used.text) {
-        throw new Error('No words were heard. Send it as a voice message, or say it again.')
-      }
+      else used = await this.#end<{ text: string }>(one, 'words')
+      if ('text' in used && !used.text) throw new Error(NO_WORDS)
       if (one.gone) return null
       this.#forget(one)
       this.#tell(key, SILENT)
@@ -309,7 +352,8 @@ export class Recorder {
     } catch (error) {
       if (one.gone) return null
       this.#show(one, { stage: 'kept' })
-      this.#tell(key, { wrong: say(error) })
+      this.#tell(key, { wrong: errorCode(error) === 'NO_WORDS' ? NO_WORDS : say(error) })
+      if (!one.spoken) this.#fileIn(one, later(error) ? TRIES_A_FILE : BECOMES_A_FILE)
       return null
     }
   }
@@ -334,8 +378,7 @@ export class Recorder {
   bringBack(key: string): void {
     const one = this.#ones.get(key)
     if (!one || !this.of(key).thrown) return
-    clearTimeout(one.timer)
-    one.timer = setTimeout(() => void this.#file(one).catch(() => {}), BECOMES_A_FILE)
+    this.#fileIn(one, BECOMES_A_FILE)
     this.#tell(key, { take: one.take, thrown: false })
   }
 
@@ -351,8 +394,13 @@ export class Recorder {
       this.#tell(key, SILENT)
     } else if (one.take.stage === 'records') {
       this.#keep(one, 'It stopped when you left. Send it, or throw it away.')
-      void this.#file(one).catch(() => {})
+      this.#fileIn(one, 0)
     }
+  }
+
+  /** The browser asks before a page with something said in it is left. */
+  #warn = (event: Event): void => {
+    if ([...this.#talks.values()].some(({ take }) => take?.seconds)) event.preventDefault()
   }
 
   /** The page is closed. Told of it, the worker keeps nothing for it: it takes only a few recordings at once. */
@@ -373,7 +421,9 @@ export class Recorder {
     one.shut = true
     clearTimeout(one.timer)
     if (this.#ones.get(one.key) === one) this.#ones.delete(one.key)
-    if (this.#ones.size === 0) globalThis.removeEventListener?.('pagehide', this.close)
+    if (this.#ones.size > 0) return
+    globalThis.removeEventListener?.('pagehide', this.close)
+    globalThis.removeEventListener?.('beforeunload', this.#warn)
   }
   #drop(one: One | undefined): void {
     if (!one) return

@@ -145,6 +145,98 @@ describe('a recording', () => {
     expect(await voice).toEqual({ voice: spoken })
   })
 
+  it('is whole when no words were heard: it says so, and can go as a voice message', async () => {
+    const { recorder, speak, take, of } = setup({
+      'voice::end': ({ as }: { as: string }) => {
+        if (as === 'words') throw fault('NO_WORDS', 'Nothing was heard.')
+        return { voice: { ...spoken, words: '' } }
+      },
+    })
+    recorder.start('c', 'c')
+    await settle()
+    speak(1)
+    recorder.as('c', 'words')
+    const words = recorder.use('c')
+    await settle()
+    expect(await words).toBeNull()
+    expect(recorder.of('c').wrong).toBe('No words were heard. Send it as a voice message, or say it again.')
+    expect(take()?.stage).toBe('kept')
+    recorder.as('c', 'voice')
+    const voice = recorder.use('c')
+    await settle()
+    expect(await voice).toEqual({ voice: { ...spoken, words: '' } })
+    expect(of('voice::end').map((p) => p.as)).toEqual(['words', 'voice'])
+  })
+
+  it('does not go out without its end as if it was whole: the person hears of it first', async () => {
+    let full = false
+    const { recorder, speak, take, of } = setup({
+      'voice::audio': () => {
+        if (full) throw fault('INVALID', 'Too much.')
+      },
+    })
+    recorder.start('c', 'c')
+    await settle()
+    speak(1)
+    await settle()
+    full = true
+    speak(0.1)
+    const used = recorder.use('c')
+    await settle()
+    expect(await used).toBeNull()
+    expect(of('voice::end')).toEqual([])
+    expect(recorder.of('c').wrong).toBe('The end of it is missing. Too much.')
+    expect(take()?.stage).toBe('kept')
+    // Now they know.
+    const again = recorder.use('c')
+    await settle()
+    expect(await again).toEqual({ voice: spoken })
+  })
+
+  it('says that its end is missing also when it was over already', async () => {
+    let full = false
+    const { recorder, speak, take } = setup({
+      'voice::audio': () => {
+        if (full) throw fault('INVALID', 'Too much.')
+      },
+    })
+    recorder.start('c', 'c')
+    await settle()
+    speak(1)
+    await settle()
+    full = true
+    speak(0.1)
+    recorder.leave('c')
+    await settle()
+    expect(take()).toMatchObject({ stage: 'kept', note: 'The end of it is missing. Too much.' })
+  })
+
+  it('becomes a file soon after it could not be sent, before the worker throws it away', async () => {
+    let away = true
+    const { recorder, speak, of } = setup({
+      'voice::end': () => {
+        if (away) throw fault('TIMEOUT', 'nobody there')
+        return { voice: spoken }
+      },
+    })
+    recorder.start('c', 'c')
+    await settle()
+    speak(2)
+    const used = recorder.use('c')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(await used).toBeNull()
+    // Still away the first time that it is tried by itself.
+    await vi.advanceTimersByTimeAsync(40_000)
+    away = false
+    const before = of('voice::end').length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(of('voice::end')).toHaveLength(before + 1)
+    const again = recorder.use('c')
+    await settle()
+    expect(await again).toEqual({ voice: spoken })
+    expect(of('voice::end')).toHaveLength(before + 1)
+  })
+
   it('asks for its end again when the answer got lost', async () => {
     let times = 0
     const { recorder, speak } = setup({
@@ -182,6 +274,55 @@ describe('the words of it', () => {
     recorder.as('c', 'words')
     await settle()
     expect(take()).toMatchObject({ deaf: 'Voice is not here.', as: 'voice' })
+  })
+})
+
+describe('a service that would write the words down', () => {
+  const ask = { service: 'elevenlabs', name: 'ElevenLabs' }
+  const begun = { 'voice::begin': () => ({ id: 'r1', words: false, why: '', ask }) }
+
+  it('gets the sound only once the person let it, and until then there are no words to choose', async () => {
+    const { recorder, speak, take, of } = setup({ ...begun, 'voice::agree': () => ({ words: true, why: '' }) })
+    recorder.start('c', 'c')
+    await settle()
+    speak(1)
+    await settle()
+    recorder.as('c', 'words')
+    expect(take()).toMatchObject({ stage: 'records', ask, deaf: '', as: 'voice' })
+    expect(of('voice::agree')).toEqual([])
+    await recorder.agree('c')
+    expect(of('voice::agree')).toEqual([{ id: 'r1', service: 'elevenlabs' }])
+    recorder.as('c', 'words')
+    expect(take()).toMatchObject({ ask: null, deaf: '', as: 'words' })
+    recorder.hear({ type: 'voice', id: 'r1', seq: 1, words: 'from the beginning', seconds: 1, level: 1 })
+    expect(take()?.words).toBe('from the beginning')
+  })
+
+  it('says why it writes nothing down all the same, and what went wrong with the yes', async () => {
+    let answer: () => unknown = () => {
+      throw fault('TIMEOUT', 'Nobody there.')
+    }
+    const { recorder, take } = setup({ ...begun, 'voice::agree': () => answer() })
+    recorder.start('c', 'c')
+    await settle()
+    await recorder.agree('c')
+    expect([recorder.of('c').wrong, take()?.ask]).toEqual(['Nobody there.', ask])
+    answer = () => ({ words: false, why: 'ElevenLabs has no key.' })
+    await recorder.agree('c')
+    expect(recorder.of('c')).toMatchObject({ wrong: null, take: { ask: null, deaf: 'ElevenLabs has no key.' } })
+  })
+
+  it('holds nothing up: it goes as a voice message, and as a file nobody can write it down any more', async () => {
+    const { recorder, speak, take } = setup(begun)
+    recorder.start('c', 'c')
+    await settle()
+    speak(1)
+    recorder.leave('c')
+    await settle()
+    expect(take()).toMatchObject({ ask: null, deaf: 'You did not let the sound go to ElevenLabs.' })
+    const used = recorder.use('c')
+    await settle()
+    expect(await used).toEqual({ voice: spoken })
   })
 })
 
@@ -288,6 +429,35 @@ describe('a recording that is thrown away', () => {
     answer({ id: 'r1', words: true, why: '' })
     await settle()
     expect([mic.stopped, of('voice::end')]).toEqual([1, [{ id: 'r1', as: 'drop' }]])
+  })
+
+  it('is asked about before the page is left, as long as there is something in it', async () => {
+    const listeners = new Map<string, (event: Event) => void>()
+    vi.stubGlobal('addEventListener', (name: string, listener: () => void) => listeners.set(name, listener))
+    vi.stubGlobal('removeEventListener', (name: string) => listeners.delete(name))
+    const asks = () => {
+      const event = new Event('beforeunload', { cancelable: true })
+      listeners.get('beforeunload')?.(event)
+      return event.defaultPrevented
+    }
+    const { recorder, speak } = setup()
+    recorder.start('c', 'c')
+    await settle()
+    expect(asks()).toBe(false)
+    speak(2)
+    expect(asks()).toBe(true)
+    recorder.leave('c')
+    expect(asks()).toBe(true)
+    recorder.throwAway('c')
+    expect(asks()).toBe(false)
+    recorder.bringBack('c')
+    expect(asks()).toBe(true)
+    const used = recorder.use('c')
+    await settle()
+    await used
+    expect(asks()).toBe(false)
+    expect(listeners.size).toBe(0)
+    vi.unstubAllGlobals()
   })
 
   it('leaves nothing with the worker when the page is closed', async () => {
