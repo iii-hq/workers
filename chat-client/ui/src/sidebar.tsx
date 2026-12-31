@@ -245,6 +245,8 @@ export function Sidebar({
 
   /** From the search to what it found, and up and down the list. */
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    // What a chip of the search opens is drawn elsewhere, and has arrows of its own.
+    if (!e.currentTarget.contains(e.target as Element)) return
     const inSearch = (e.target as Element).closest('[data-chat-search], .tc-nav__search') !== null
     if (e.altKey || e.metaKey || e.ctrlKey || (e.key === 'Enter' && !inSearch)) return
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return

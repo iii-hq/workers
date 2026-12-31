@@ -3,7 +3,7 @@
 import { Button, Input, Popover, PopoverContent, PopoverTrigger, SearchField } from '@iii-dev/console-ui'
 import { useDebounce } from '@iii-dev/console-ui/hooks'
 import { Clock, Hash, Lock, Users, X } from '@iii-workers/icons'
-import { type KeyboardEvent, type ReactNode, useCallback, useId, useMemo, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useCallback, useId, useMemo, useRef, useState } from 'react'
 import type { Conversation, Filter, Hits as Found, Hit as FoundOne, Person, Sent } from './api'
 import { Avatar, useWhen } from './bits'
 import { Hit } from './hit'
@@ -234,7 +234,13 @@ interface Set {
 }
 
 /** One filter that is set, or one that could be. */
-function FilterChip({ find, filters, chip, filter }: Set & { chip: Chip; filter?: Filter }) {
+function FilterChip({
+  find,
+  filters,
+  chip,
+  filter,
+  onChosen,
+}: Set & { chip: Chip; filter?: Filter; onChosen: () => void }) {
   const [open, setOpen] = useState(false)
   const { query, change } = find
   const choose = (text: string, more = false) => {
@@ -242,7 +248,9 @@ function FilterChip({ find, filters, chip, filter }: Set & { chip: Chip; filter?
     const is = text.slice(0, text.indexOf(':'))
     const same = filters.find((f) => f.is === is) ?? filters.find((f) => f.is === 'on')
     change({ query: put(query, text, more ? same : filter) })
-    if (!more) setOpen(false)
+    if (more) return
+    setOpen(false)
+    onChosen()
   }
   const name = CHIP_NAMES[chip]
   return (
@@ -295,13 +303,19 @@ function SetChip({ filter, find, name, children }: { filter: Filter; find: Find;
 }
 
 function Filters({ find, filters }: Set) {
+  const box = useRef<HTMLDivElement>(null)
+  // The chip that was pressed is drawn anew: one goes on typing.
+  const type = () => {
+    const field = box.current?.closest('.tc-nav')?.querySelector<HTMLInputElement>('[data-chat-search]')
+    setTimeout(() => field?.focus())
+  }
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fieldset is for a form
-    <div aria-label="Filters" className="tc-filters" role="group">
+    <div aria-label="Filters" className="tc-filters" ref={box} role="group">
       {CHIPS.flatMap((chip) => {
         const set = filters.filter((f) => isOf(chip, f))
         return (set.length > 0 ? set : [undefined]).map((filter, i) => (
-          <FilterChip chip={chip} filter={filter} filters={filters} find={find} key={`${chip} ${i}`} />
+          <FilterChip chip={chip} filter={filter} filters={filters} find={find} key={`${chip} ${i}`} onChosen={type} />
         ))
       })}
       {filters.map((f) =>
