@@ -23,6 +23,15 @@ it('reads models as the worker names them', async () => {
   expect(found.models.error).toBeNull()
 })
 
+it('has no projects without a harness, or with an older one', async () => {
+  expect((await find(engine({}))).projects).toBeNull()
+  const old = { projects: [{ path: '/work/atlas', name: 'atlas' }] }
+  expect((await find(engine({ 'harness::projects::list': old }))).projects).toBeNull()
+  const projects = [{ id: 'p1', name: 'Atlas' }]
+  const now = await find(engine({ 'harness::projects::list': { version: 2, projects } }))
+  expect(now.projects?.list).toEqual(projects)
+})
+
 it('says what could not be read', async () => {
   const found = await find(engine({}))
   expect(found.kinds.error).toContain('not found')

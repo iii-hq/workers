@@ -7,6 +7,7 @@ const live = (change: Partial<Live>): Live => ({
   kinds: { list: [], error: null },
   automaticModel: null,
   models: { list: models, error: null },
+  projects: null,
   loading: false,
   refresh: () => {},
   ...change,

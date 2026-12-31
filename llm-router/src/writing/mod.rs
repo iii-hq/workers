@@ -26,7 +26,7 @@ pub use config::WritingConfig;
 use crate::config::state::{ConfigCell, snapshot};
 use draft::DraftResponse;
 use error::WritingError;
-use kinds::{KindsRequest, KindsResponse, Registry};
+use kinds::{KindsRequest, KindsResponse, PlacesRequest, PlacesResponse, Registry};
 use router::Router;
 use title::TitleResponse;
 
@@ -71,6 +71,23 @@ pub fn make_draft<R: Router + 'static>(
                 draft::write(&*router, &kinds, writing, small, &request, now_ms()).await?;
             tracing::info!(kind = %request.kind, model = %written.model, "wrote a draft");
             Ok(written)
+        })
+    }
+}
+
+/// Names only: the entry they stand in has the providers' keys too.
+pub fn make_places(
+    config: ConfigCell,
+) -> impl Fn(PlacesRequest) -> BoxFuture<'static, Result<PlacesResponse, Error>> + Send + Sync + 'static
+{
+    move |_: PlacesRequest| {
+        let config = snapshot(&config);
+        Box::pin(async move {
+            let settings = config.settings();
+            let writing = valid(&settings.writing)?;
+            Ok(PlacesResponse {
+                scopes: writing.scopes.keys().cloned().collect(),
+            })
         })
     }
 }
@@ -163,6 +180,19 @@ mod tests {
                 .kinds
                 .iter()
                 .all(|kind| kind.running && kind.asks.is_none())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_places_are_names_and_nothing_else() {
+        let config = new_config_cell(json!({ "writing": { "scopes": {
+            "repo:ada/app": { "style": "Short" },
+            "account:ada@example.com": { "model": "claude::claude-haiku-5-5" },
+        } } }));
+        let answer = make_places(config)(PlacesRequest {}).await.unwrap();
+        assert_eq!(
+            json!(answer),
+            json!({ "scopes": ["account:ada@example.com", "repo:ada/app"] })
         );
     }
 

@@ -70,6 +70,12 @@ vi.mock('@iii-dev/console-ui', () => {
       </div>
     ),
     SettingsList: Box,
+    Selector: ({ options, onChange }: { options: { value: string; label: string }[]; onChange(next: string): void }) =>
+      options.map((option) => (
+        <button type="button" key={option.value} onClick={() => onChange(option.value)}>
+          Add {option.label}
+        </button>
+      )),
     SettingsRow: ({ label, control }: { label: ReactNode; control?: ReactNode }) => (
       <div>
         {label} {control}
@@ -94,6 +100,7 @@ vi.mock('@iii-dev/console-ui', () => {
 
 const defaults = { instructions: 'Name the subject', template: null, max_chars: 60 }
 const ANSWERS: Record<string, unknown> = {
+  'harness::projects::list': { version: 2, projects: [{ id: 'p1', name: 'Atlas' }] },
   'router::kinds': {
     automatic_model: 'openai::gpt-6-luna',
     complete: true,
@@ -204,12 +211,64 @@ it('says why the description of a kind does not count', async () => {
   expect(page.textContent).toContain('describes it wrongly: unknown field `max_char`. Your settings are kept.')
 })
 
-// Prevents: settings for one repository that vanish because this page has no field for them.
-it('keeps the settings of a scope', async () => {
-  const scopes = { 'repo:ada/app': { style: 'Short' } }
-  const { type, saved } = await show({ writing: { scopes } })
-  await type('style', 'Plain')
-  await type('style', '')
+it('keeps a project open while its only setting is emptied, and saves nothing for it', async () => {
+  const { page, click, type, saved } = await show({ writing: { style: 'Plain' } })
+  await click('Add Atlas')
+  expect(saved()).toEqual({ writing: { style: 'Plain' } })
+  await type('scopes.project:p1.style', 'Formal')
+  expect(saved()).toEqual({
+    writing: { style: 'Plain', scopes: { 'project:p1': { style: 'Formal' } } },
+  })
+  await type('scopes.project:p1.style', '')
+  expect(saved()).toEqual({ writing: { style: 'Plain' } })
+  expect(page.querySelector('[id="scopes.project:p1.style"]')).not.toBeNull()
+  await click('Remove what is different in Atlas')
+  expect(page.querySelector('[id="scopes.project:p1.style"]')).toBeNull()
+  expect(document.activeElement).toBe(page.querySelector('[data-field=scopes]'))
+})
+
+it('adds a repository from its address and changes it', async () => {
+  const { page, click, type, saved } = await show({})
+  const field = page.querySelector<HTMLInputElement>('input[placeholder="owner/name"]')?.id ?? ''
+  await type(field, 'app')
+  await click('Add')
+  expect(page.textContent).toContain('Type its name, such as owner/name.')
+  await type(field, 'https://ada:made-up@github.com/ada/app.git')
+  await click('Add')
+  // Nothing is saved before something is different there.
+  expect(saved()).toEqual({})
+  await type('scopes.repo:ada/app.style', 'Short')
+  expect(saved()).toEqual({ writing: { scopes: { 'repo:ada/app': { style: 'Short' } } } })
+  // Once more: its card opens and takes the focus instead of nothing happening.
+  await click('ada/appRepository')
+  await type(field, 'ada/app')
+  await click('Add')
+  expect(document.activeElement?.textContent).toContain('ada/app')
+  expect(document.activeElement?.closest('[data-open]')?.getAttribute('data-open')).toBe('true')
+  expect(saved()).toEqual({ writing: { scopes: { 'repo:ada/app': { style: 'Short' } } } })
+})
+
+it('changes and removes a place that is no project of the person', async () => {
+  const scopes = { 'repo:o/n': { style: 'Short' }, 'project:p1': { style: 'Formal' }, 'team:blue': { style: 'Loud' } }
+  const { page, click, type, saved } = await show({ writing: { scopes } })
+  expect(page.textContent).toContain('team:blueAnother place')
+  await click('o/nRepository')
+  await type('scopes.repo:o/n.style', 'Shorter')
+  expect(saved()).toMatchObject({ writing: { scopes: { 'repo:o/n': { style: 'Shorter' } } } })
+  await click('Remove what is different in o/n')
+  expect(saved()).toEqual({
+    writing: { scopes: { 'project:p1': { style: 'Formal' }, 'team:blue': { style: 'Loud' } } },
+  })
+})
+
+it('has no projects part without a harness, and takes no project for another place', async () => {
+  const { 'harness::projects::list': _, ...answers } = ANSWERS
+  const scopes = { 'repo:o/n': { style: 'Short' }, 'project:p1': { style: 'Formal' } }
+  const { page, saved } = await show({ writing: { scopes } }, answers)
+  expect(page.textContent).not.toContain('Different in a project')
+  expect(page.textContent).toContain('o/nRepository')
+  expect(page.textContent).not.toContain('project:p1')
+  expect(page.querySelector('[role=alert]')).toBeNull()
   expect(saved()).toEqual({ writing: { scopes } })
 })
 

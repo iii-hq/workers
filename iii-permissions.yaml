@@ -54,6 +54,8 @@ rules:
   # wants it; an agent writes its texts itself.
   - '!router::draft'
   - '!router::title'
+  # The console's window asks it: the names can be accounts and private repositories.
+  - '!router::writing-places'
   - '!router::on_config_changed'
   # Internal: re-reads a rotated or revoked secret:// key and nudges its providers.
   - '!router::on_secret_changed'

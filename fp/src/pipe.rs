@@ -1997,6 +1997,7 @@ pub(crate) mod tests {
             "router::count_tokens",
             "router::draft",
             "router::title",
+            "router::writing-places",
             "router::provider::resolve",
             "router::models::reconcile",
             "router::models::list::x",

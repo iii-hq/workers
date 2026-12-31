@@ -1,6 +1,6 @@
-/** What runs now: the kinds of text and the models. */
+/** What runs now: the kinds of text, the models and the chat projects. */
 import type { ExtensionIii, ModelOption } from '@iii-dev/console-ui'
-import { errorMessage } from '@iii-dev/console-ui/format'
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 
 /** A row of `router::kinds`. */
@@ -31,6 +31,11 @@ function withReasons({ kinds, refused }: KindsAnswer): Kind[] {
   })
 }
 
+export interface Project {
+  id: string
+  name: string
+}
+
 /** A list, and why it could not be read. */
 interface Answer<T> {
   list: T
@@ -42,6 +47,8 @@ export interface Found {
   /** The model that writes while none is chosen. */
   automaticModel: string | null
   models: Answer<ModelOption[]>
+  /** `null` without a harness, or with one from before there were projects. */
+  projects: Answer<Project[]> | null
 }
 
 export interface Live extends Found {
@@ -60,6 +67,7 @@ const SOURCES = [
   'engine::on-functions-changed',
   'router::models::on-changed',
   'router::provider::on-changed',
+  'harness::projects::on-changed',
 ]
 
 function answer<R, T>(result: PromiseSettledResult<R>, read: (value: R) => T[]): Answer<T[]> {
@@ -77,10 +85,15 @@ interface ModelRow {
 }
 
 export async function find(iii: Engine): Promise<Found> {
-  const [kinds, models] = await Promise.allSettled([
+  const [kinds, models, projects] = await Promise.allSettled([
     iii.call<KindsAnswer>('router::kinds', {}, TIMEOUT),
     iii.call<{ models: ModelRow[] }>('router::models::list', {}, TIMEOUT),
+    iii.call<{ version?: number; projects: Project[] }>('harness::projects::list', { version: 2 }, TIMEOUT),
   ])
+  const noProjects =
+    projects.status === 'fulfilled'
+      ? projects.value.version !== 2
+      : errorCode(projects.reason)?.toLowerCase() === 'function_not_found'
   return {
     // An old list would show running kinds as stopped.
     kinds:
@@ -96,6 +109,7 @@ export async function find(iii: Engine): Promise<Found> {
         supportsVision: model.supports_vision ?? undefined,
       })),
     ),
+    projects: noProjects ? null : answer(projects, (value) => value.projects),
   }
 }
 
@@ -103,6 +117,7 @@ const NOTHING_YET: Found = {
   kinds: { list: [], error: null },
   automaticModel: null,
   models: { list: [], error: null },
+  projects: null,
 }
 
 export function useLive(iii: ExtensionIii): Live {

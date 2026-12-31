@@ -11,6 +11,8 @@
 import type { ConfigFormProps, Host, SecretKeyFieldProps } from '@iii-dev/console-ui'
 import { type ComponentType, useEffect, useState } from 'react'
 import { LlmRouterConfigForm, type ProviderCredential } from './src/configuration'
+import { registerPalette } from './src/window/palette'
+import { WriteWindow } from './src/window/WriteWindow'
 import { WritingSections } from './src/writing/form'
 
 /** `router::provider::list` as the form needs it: each provider's key variable and status. */
@@ -65,4 +67,9 @@ export default function setup(host: Host) {
   host.configForms.register('llm-router', (props) => (
     <RouterConfigForm {...props} host={host} secretField={secretField} />
   ))
+  // The window opens from the command palette, so without both there is none.
+  if (host.overlays && host.palette) {
+    host.overlays.register({ id: 'llm-router-write', render: (props) => <WriteWindow host={host} {...props} /> })
+    registerPalette(host)
+  }
 }

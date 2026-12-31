@@ -208,6 +208,16 @@ pub struct KindsRequest {
     pub scope: Option<Vec<String>>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PlacesRequest {}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PlacesResponse {
+    /// The names of the places, as callers send them in `scope`, such as
+    /// `repo:owner/name`.
+    pub scopes: Vec<String>,
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct KindsResponse {
     /// Every kind a running worker brings or the settings name, by id.

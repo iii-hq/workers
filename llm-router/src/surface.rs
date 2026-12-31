@@ -22,7 +22,7 @@ use crate::types::router::{
     UpdateCredentialResponse,
 };
 use crate::writing::draft::{DraftRequest, DraftResponse};
-use crate::writing::kinds::{KindsRequest, KindsResponse};
+use crate::writing::kinds::{KindsRequest, KindsResponse, PlacesRequest, PlacesResponse};
 use crate::writing::title::{TitleRequest, TitleResponse};
 
 // ── function id + description constants — consumed by both register_router and
@@ -82,6 +82,11 @@ pub const KINDS_DESC: &str = "List the kinds of text router::draft knows: those 
      (model_chosen: true and chosen_model: null means that it can't be told now which), and the one \
      that writes while none is chosen. refused names the writing_kind declarations that don't \
      count, and why. complete: false means that the engine didn't answer and the list may be old.";
+
+pub const PLACES_ID: &str = "router::writing-places";
+pub const PLACES_DESC: &str = "Internal: the names of the places that have settings of their own \
+     for texts, such as a repository, a channel or an account, for the console's window that \
+     writes one. Only the names, no setting.";
 
 pub const EMBED_ID: &str = "router::embed";
 pub const EMBED_DESC: &str = "Batch text embeddings through a provider's provider::<id>::embed surface. Names a provider \
@@ -239,6 +244,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<TitleRequest, TitleResponse>(TITLE_ID, TITLE_DESC),
         spec::<DraftRequest, DraftResponse>(DRAFT_ID, DRAFT_DESC),
         spec::<KindsRequest, KindsResponse>(KINDS_ID, KINDS_DESC),
+        spec::<PlacesRequest, PlacesResponse>(PLACES_ID, PLACES_DESC),
         spec::<crate::embed::RouterEmbedRequest, crate::embed::RouterEmbedResponse>(
             EMBED_ID, EMBED_DESC,
         ),

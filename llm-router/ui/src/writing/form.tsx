@@ -15,6 +15,7 @@ import { KindCard } from './kinds'
 import { useLive } from './live'
 import { allKinds, automaticLabel } from './names'
 import { ModelOrder, ORDER } from './order'
+import { Places } from './other-places'
 import { at, defaultOf, errorsIn, exampleOf, put, schemaOf } from './value'
 
 /** Where the settings for texts are in the router's entry. */
@@ -63,7 +64,7 @@ export function WritingSections({
     live,
   }
   const kinds = allKinds(live.kinds.list, value)
-  const problem = live.kinds.error ?? live.models.error
+  const problem = live.kinds.error ?? live.models.error ?? live.projects?.error
   return (
     <div ref={root} className="llmr-txt-form">
       <SettingsSection
@@ -113,6 +114,14 @@ export function WritingSections({
           ? null
           : kinds.map((kind) => <KindCard key={kind.id} {...draft} kind={kind} base={[]} linked={linked} />)}
       </SettingsSection>
+      {/* Before the first answer a project's settings would look like another place's. */}
+      {live.loading ? null : (
+        <Places
+          {...draft}
+          kinds={live.kinds.error ? [] : kinds}
+          projects={live.projects && !live.projects.error ? live.projects.list : null}
+        />
+      )}
       <ModelOrder
         value={entry}
         onChange={onEntry}
