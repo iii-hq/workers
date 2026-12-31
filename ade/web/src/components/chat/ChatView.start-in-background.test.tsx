@@ -354,6 +354,16 @@ describe('to the next chat of the list', () => {
     stayed()
   })
 
+  // Prevents: the next chat on screen, and the message back in the one before.
+  it('stays without a model, because the message comes back', async () => {
+    list('c-new', 'c-below')
+    await show({ ...quiet, model: null })
+    await onward()
+    await background()
+    expect(mocks.stream).not.toHaveBeenCalled()
+    expect(mocks.next).not.toHaveBeenCalled()
+  })
+
   it('stays with a chat that is folded away in the list', async () => {
     list('c-other')
     await show(quiet)

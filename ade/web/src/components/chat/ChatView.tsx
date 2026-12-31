@@ -4314,7 +4314,9 @@ export function ChatView({
       const unread = catalogLoading || modelOptions.length === 0
       const stays =
         command ||
-        (from.draft && (!chat.model || unread)) ||
+        // Without a model the message comes back into this chat.
+        !chat.model ||
+        (from.draft && unread) ||
         // Without its place in a list nobody can say which one is next.
         (to === 'next' && !order?.includes(from.id))
       if (!from.draft || stays || !conversationsCtx || !send) {
