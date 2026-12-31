@@ -234,7 +234,12 @@ async fn only_an_answer_that_broke_off_is_logged() {
     };
     let caller = register_worker(&engine.url, test_init_options());
     caller.register_function("test::answers", RegisterFunction::new_async(answers));
-    call_until(&caller, "test::answers", json!({}), Value::is_string).await;
+    // The engine hears of the function a moment later.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Err(error) = call(&caller, "test::answers", json!({})).await {
+        assert!(Instant::now() < deadline, "{error}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let mut whole = Vec::new();
     for _ in 0..60 {
         let id = call(&caller, "test::answers", json!({})).await.unwrap();
