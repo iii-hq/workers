@@ -173,7 +173,7 @@ import {
 import {
   type DraftContent,
   isDraftIn,
-  newestSent,
+  sentMessages,
 } from '@/lib/unsent-elsewhere'
 import { workingDirScopeNotice } from '@/lib/working-dir'
 import { releaseConsoleClaimIfAny } from '@/lib/worktree-claims'
@@ -301,6 +301,7 @@ export function draftSaveIsRedundant(
   return sameIds(saved.attachmentIds, pending.attachmentIds)
 }
 
+const idsOf = (chips: readonly Attachment[]) => chips.map(({ id }) => id)
 const sameIds = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((id, i) => id === b[i])
 
@@ -2752,6 +2753,16 @@ export function useConversations(
   serverEnabledRef.current = serverEnabled
   /** Save what the store has for a chat now; set further down. */
   const saveDraftNowRef = useRef((_id: string) => {})
+  /** The chats a person wrote in here. What is unsent in any other is only a
+      copy of what the session held when it was read. */
+  const writtenHereRef = useRef(new Set<string>())
+  const noteWritten = useCallback((id: string) => {
+    const isEmpty =
+      !draftTextsRef.current.get(id)?.trim() &&
+      !draftAttachmentsRef.current.get(id)?.length
+    if (isEmpty) writtenHereRef.current.delete(id)
+    else writtenHereRef.current.add(id)
+  }, [])
   const draftSync = useMemo(
     () =>
       createDraftSync({
@@ -2764,12 +2775,14 @@ export function useConversations(
         sent: sentDraftsRef.current,
         failed: unsavedDraftsRef.current,
         places: draftPlacesRef.current,
+        onlyRead: (id) => void writtenHereRef.current.delete(id),
+        tookWords: noteWritten,
         cancel: (id) => {
           if (pendingDraftRef.current?.id === id) pendingDraftRef.current = null
         },
         save: (id) => saveDraftNowRef.current(id),
       }),
-    [patchConversation],
+    [patchConversation, noteWritten],
   )
 
   // A metadata event does not say whether the session's updated_at moved
@@ -2810,14 +2823,12 @@ export function useConversations(
   )
   /** Set where newer drafts are looked for, below. */
   const catchUpRef = useRef<ReturnType<typeof useDraftCatchUp>>(null)
-  /** Set where drafts are saved, below. */
-  const saveDraftAgainRef = useRef((_id: string, _draft: DraftContent) => {})
   /**
-   * Take over what the session holds unsent, once nothing this tab holds is
-   * lost with it: it is in that draft, or another browser sent it. One that
-   * never knew this draft can empty the session's by sending something else;
-   * then the draft here is the last copy, and is saved again. An `open`
-   * composer keeps what is in it either way.
+   * Take over what the session holds unsent. A copy goes with it: over there
+   * it was sent, replaced or deleted. What was written in this tab stays until
+   * it is in another draft there or in a sent message. It is never saved again
+   * from here: the message can still be on its way, and what was sent would
+   * come back. An `open` composer keeps what is in it either way.
    */
   const followServerDraft = useCallback(
     async (id: string, meta: SessionMeta, open: boolean) => {
@@ -2834,15 +2845,14 @@ export function useConversations(
         text: draftFromMeta(meta).draftText ?? '',
         files: (meta.draft_attachments ?? []).map((a) => a.attachment_id),
       }
-      if (!isDraftIn(here, there)) {
-        const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
-        const sent = newestSent(tail.items)
-        // Written on here meanwhile, or no telling what was sent: it stays.
-        if (!sent || savesDraft(id)) return
-        if (!isDraftIn(here, there, sent)) {
-          if (!there.text.trim() && there.files.length === 0)
-            saveDraftAgainRef.current(id, here)
-          return
+      if (writtenHereRef.current.has(id)) {
+        // Still as it was saved from here.
+        if (here.text === there.text && sameIds(here.files, there.files)) return
+        if (!isDraftIn(here, there)) {
+          const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
+          const sent = sentMessages(tail.items)
+          // Written on here meanwhile, or not sent yet: it stays.
+          if (savesDraft(id) || !isDraftIn(here, there, ...sent)) return
         }
       }
       if (open || watchCountsRef.current.has(id)) return
@@ -2850,6 +2860,7 @@ export function useConversations(
       draftAttachmentsRef.current.delete(id)
       loadedDraftFilesRef.current.delete(id)
       lastSavedDraftRef.current.delete(id)
+      writtenHereRef.current.delete(id)
       publishLiveDraft(id, undefined)
       patchConversation(id, (c) => withServerDraft(c, meta))
     },
@@ -4708,6 +4719,7 @@ export function useConversations(
         revisionsRef.current.delete(deletedId)
         draftSync.forgetDraft(deletedId)
         draftUploadChainRef.current.delete(deletedId)
+        writtenHereRef.current.delete(deletedId)
         loadedDraftFilesRef.current.delete(deletedId)
         publishLiveDraft(deletedId, undefined)
         if (pendingSelectIdRef.current === deletedId)
@@ -5313,12 +5325,6 @@ export function useConversations(
     [draftSync, flushDraft],
   )
 
-  saveDraftAgainRef.current = (id, { text, files }) => {
-    // The session's is empty by now, whatever was saved there before.
-    lastSavedDraftRef.current.set(id, { text: '', attachmentIds: [] })
-    queueDraftSave(id, { text, attachmentIds: [...files] })
-  }
-
   const setDraftText = useCallback(
     (id: string, text: string) => {
       noteReadDraft(id)
@@ -5326,9 +5332,11 @@ export function useConversations(
       draftSync.draftChanged(id)
       const conv = conversationsRef.current.find((c) => c.id === id)
       // Before this text is known: it compares what was there with it.
-      if (text !== (draftTextsRef.current.get(id) ?? conv?.draftText ?? ''))
-        catchUpRef.current?.beforeKey(id)
+      const isChanged =
+        text !== (draftTextsRef.current.get(id) ?? conv?.draftText ?? '')
+      if (isChanged) catchUpRef.current?.beforeKey(id)
       draftTextsRef.current.set(id, text)
+      if (isChanged) noteWritten(id)
       // Local drafts have no session yet; their text lives in the ref map so
       // in-tab switches keep it, and in localStorage to outlive the browser.
       // Also right after it got one, until its record was handed over.
@@ -5337,15 +5345,26 @@ export function useConversations(
       publishLiveDraft(id, text)
       if (!serverEnabled) return
       if (!conv || conv.draft) return
+      // A composer also reports a draft it was only filled with.
+      if (!isChanged && !savesDraft(id)) return
       queueDraftSave(id, { text })
     },
-    [serverEnabled, draftSync, noteReadDraft, queueDraftSave, keepUnsentText],
+    [
+      serverEnabled,
+      draftSync,
+      noteReadDraft,
+      noteWritten,
+      savesDraft,
+      queueDraftSave,
+      keepUnsentText,
+    ],
   )
 
   // Words that were still in a chat when it got its session (typed while its
   // first message went out, or left by a send whose answer was lost).
   handToSessionRef.current = async (id, text, files) => {
     if (!serverEnabled) return
+    noteWritten(id)
     if (text) {
       queueDraftSave(id, { text })
       flushDraft()
@@ -5502,6 +5521,7 @@ export function useConversations(
         loadedDraftFilesRef.current.set(id, previous)
       noteReadDraft(id)
       const next = draftAttachmentsRef.current.set(id, attachments)
+      if (!sameIds(idsOf(previous), idsOf(next))) noteWritten(id)
       // The record mirrors the live list so ChatView can hand ids and bytes
       // learned later back to the composer, and so a not-yet-refreshed
       // sidebar row reads the same chips this tab shows.
@@ -5542,6 +5562,7 @@ export function useConversations(
       serverEnabled,
       draftSync,
       noteReadDraft,
+      noteWritten,
       patchConversation,
       storeDraftAttachments,
       queueDraftSave,
@@ -5568,6 +5589,7 @@ export function useConversations(
     draftAttachmentsRef,
     loadedDraftFilesRef,
     draftPlacesRef,
+    writtenHereRef,
     lastSavedDraftRef,
     isSaving: savesDraft,
     setConversations,
