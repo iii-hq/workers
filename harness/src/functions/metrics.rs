@@ -1191,7 +1191,7 @@ impl UsageAccumulator {
             AgentMessage::Assistant(assistant) => {
                 let key = (assistant.provider.clone(), assistant.model.clone());
                 let usage = assistant.usage.as_ref();
-                let own = usage.filter(|_| assistant.agent.is_none());
+                let own = usage.filter(|_| !assistant.by_agent);
                 self.others |= usage.is_some() && own.is_none();
                 self.steps.observe(assistant, usage);
                 let (steps, by_model) = &mut self.reported;

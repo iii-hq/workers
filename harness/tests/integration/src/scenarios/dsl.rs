@@ -1696,7 +1696,7 @@ fn assistant_message(
         usage,
         model: model.id.clone(),
         provider: model.provider.clone(),
-        agent: None,
+        by_agent: false,
         timestamp,
     }
 }

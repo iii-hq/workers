@@ -1267,7 +1267,8 @@ async fn a_foreign_turns_usage_goes_into_the_daily_ledger_once() {
         usage_row(&stack, "s1")["models"],
         json!({ "acp-fake::gpt-5.5": {
             "turns": 1, "input_tokens": 100, "output_tokens": 20,
-            "cache_read_tokens": 300, "cache_write_tokens": 0, "cost_usd": 0.5
+            "cache_read_tokens": 300, "cache_write_tokens": 0, "cost_usd": 0.5,
+            "other_harness": true
         } })
     );
 }
