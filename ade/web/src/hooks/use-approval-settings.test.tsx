@@ -7,6 +7,7 @@ import { loadApprovalGateDefaults } from '@/lib/backend/approval-gate-config'
 import {
   type ApprovalSettings,
   getApprovalSettings,
+  setApprovalMode,
 } from '@/lib/backend/approval-settings'
 import { engineReturned, notConnectedError } from '@/lib/engine-return'
 import { useApprovalSettings } from './use-approval-settings'
@@ -28,6 +29,7 @@ vi.mock('@/lib/backend/approval-gate-config', () => ({
 vi.mock('@/lib/backend/approval-settings', async (orig) => ({
   ...(await orig<typeof import('@/lib/backend/approval-settings')>()),
   getApprovalSettings: vi.fn(async () => base),
+  setApprovalMode: vi.fn(),
   // Never settles: the test observes the optimistic state.
   approveAlways: vi.fn(() => new Promise(() => {})),
 }))
@@ -77,6 +79,40 @@ it('shows a mode changed elsewhere during a break', async () => {
   await act(async () => engineReturned())
   expect(get().settings.mode).toBe('auto')
 })
+
+it.each(['answered', 'still under way'])(
+  'keeps a mode chosen during the read on return, its save %s',
+  async (save) => {
+    const get = await mount()
+    const chosen: ApprovalSettings = { ...base, mode: 'full', mode_set_at: 2 }
+    let saved = () => {}
+    vi.mocked(setApprovalMode).mockReturnValueOnce(
+      new Promise((done) => {
+        saved = () => done(chosen)
+      }),
+    )
+    let read = () => {}
+    vi.mocked(getApprovalSettings).mockReturnValueOnce(
+      new Promise((done) => {
+        read = () => done(base)
+      }),
+    )
+    await act(async () => engineReturned())
+    await act(async () => void get().setMode('full'))
+    // The next read knows of it, and of a tool allowed elsewhere.
+    vi.mocked(getApprovalSettings).mockResolvedValueOnce({
+      ...chosen,
+      always_allow: [
+        { function_id: 'state::list', granted_at: 1, granted_by: 'user_click' },
+      ],
+    })
+    for (const step of save === 'answered' ? [saved, read] : [read, saved]) {
+      await act(async () => step())
+      expect(get().settings.mode).toBe('full')
+    }
+    expect(get().settings.always_allow).toHaveLength(1)
+  },
+)
 
 it('does not seed a loaded session again on return', async () => {
   await mount()

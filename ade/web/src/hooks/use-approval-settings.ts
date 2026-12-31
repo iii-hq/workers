@@ -45,6 +45,22 @@ export function useApprovalSettings(
   const activeRef = useRef(sessionId)
   const [reads, setReads] = useState(0)
   const loadedSession = useRef<string | null>(null)
+  // A read that crosses a change made here can answer with what was before it.
+  const changes = useRef({ begun: 0, open: 0, owesRead: false })
+  const change = useCallback(async (write: () => Promise<ApprovalSettings>) => {
+    const now = changes.current
+    now.begun++
+    now.open++
+    try {
+      return await write()
+    } finally {
+      now.open--
+      if (now.open === 0 && now.owesRead) {
+        now.owesRead = false
+        setReads((n) => n + 1)
+      }
+    }
+  }, [])
   useEffect(() => {
     if (enabled) return onEngineReturned(() => setReads((n) => n + 1))
   }, [enabled])
@@ -65,10 +81,17 @@ export function useApprovalSettings(
       setLoaded(false)
     }
     let cancelled = false
+    const now = changes.current
+    const { begun, open } = now
     void (async () => {
       try {
         const fetched = await getApprovalSettings(sessionId)
         if (cancelled || activeRef.current !== sessionId) return
+        if (refresh && (open > 0 || now.begun !== begun)) {
+          if (now.open > 0) now.owesRead = true
+          else setReads((n) => n + 1)
+          return
+        }
         // First-touch initialization: when the backend has no persisted
         // settings for this session (mode_set_at === 0), seed both the
         // user-level default mode AND the user-level allowlist from
@@ -130,7 +153,7 @@ export function useApprovalSettings(
         return { ...s, mode, mode_set_at: Date.now() }
       })
       try {
-        const next = await setApprovalMode(sessionId, mode)
+        const next = await change(() => setApprovalMode(sessionId, mode))
         if (activeRef.current === sessionId) setSettings(next)
       } catch (err) {
         console.error('[approval-settings] set_mode failed', err)
@@ -139,7 +162,7 @@ export function useApprovalSettings(
         }
       }
     },
-    [sessionId],
+    [sessionId, change],
   )
 
   const addAlwaysAllow = useCallback(
@@ -161,7 +184,9 @@ export function useApprovalSettings(
         }
       })
       try {
-        const next = await rpcAddAlwaysAllow(sessionId, functionId)
+        const next = await change(() =>
+          rpcAddAlwaysAllow(sessionId, functionId),
+        )
         if (activeRef.current === sessionId) setSettings(next)
       } catch (err) {
         console.error('[approval-settings] add_always_allow failed', err)
@@ -170,7 +195,7 @@ export function useApprovalSettings(
         }
       }
     },
-    [sessionId],
+    [sessionId, change],
   )
 
   const removeAlwaysAllow = useCallback(
@@ -186,7 +211,9 @@ export function useApprovalSettings(
         }
       })
       try {
-        const next = await rpcRemoveAlwaysAllow(sessionId, functionId)
+        const next = await change(() =>
+          rpcRemoveAlwaysAllow(sessionId, functionId),
+        )
         if (activeRef.current === sessionId) setSettings(next)
       } catch (err) {
         console.error('[approval-settings] remove_always_allow failed', err)
@@ -195,7 +222,7 @@ export function useApprovalSettings(
         }
       }
     },
-    [sessionId],
+    [sessionId, change],
   )
 
   const approveAlways = useCallback(
@@ -225,7 +252,9 @@ export function useApprovalSettings(
         }
       })
       try {
-        const next = await rpcApproveAlways(sessionId, functionId, namespace)
+        const next = await change(() =>
+          rpcApproveAlways(sessionId, functionId, namespace),
+        )
         if (activeRef.current === sessionId) setSettings(next)
       } catch (err) {
         console.error('[approval-settings] approve_always failed', err)
@@ -235,7 +264,7 @@ export function useApprovalSettings(
         throw err
       }
     },
-    [sessionId],
+    [sessionId, change],
   )
 
   return {
