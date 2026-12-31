@@ -2886,8 +2886,8 @@ These internal functions serve the owning worker:
   answers, notices (not acp-client's `no_resume` and `context_deferred`),
   errors and harness switches; it drops thinking, images and progress. Long
   items keep their head and tail; the items up to the person's first
-  message and the newest that fit `handoff_budget_bytes` (`harness-chat`)
-  are kept. It fails only when the transcript cannot be read.
+  message, their last message and the newest that fit `handoff_budget_bytes`
+  (`harness-chat`) are kept. It fails only when the transcript cannot be read.
 
 An answer's harness is the one that wrote it: the assistant message's
 `agent` names the agent worker that produced it, and is absent on this
