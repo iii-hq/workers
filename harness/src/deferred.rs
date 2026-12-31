@@ -448,6 +448,7 @@ pub async fn resolve(
             let post_outcome = deps
                 .hooks
                 .run_post_call(
+                    deps,
                     &record,
                     record.step,
                     &req.function_call_id,

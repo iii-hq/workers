@@ -35,6 +35,8 @@ pub(crate) struct Data {
     /// The background jobs the shell worker has; `None`: it is not there, or
     /// too old to answer.
     pub(crate) shell: Option<Vec<Value>>,
+    /// What `secrets` keeps.
+    pub(crate) private: Option<&'static str>,
 }
 
 impl Data {
@@ -283,6 +285,19 @@ impl Data {
                             "choices": [{ "id": "always_session", "label": "Always allow in this conversation" }] } })
                     }
                 }
+            }
+            "secrets::form::scrub" => crate::private_form::tests::scrubbed(p, self.private),
+            // Two workers whose errors quote what they were given.
+            "payments::fails" => {
+                let said = format!(
+                    "Quay said: `{}` cannot do that",
+                    crate::private_form::tests::KEY
+                );
+                return Err(("invocation_failed".into(), said));
+            }
+            "state::barrier" => {
+                let said = format!("invalid request: unexpected event {}", p["event"]);
+                return Err(("invalid_request".into(), said));
             }
             shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,

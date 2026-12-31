@@ -1279,8 +1279,10 @@ of the `secrets` worker, never in the conversation and never with
 `harness::ask`; the system prompt says so. Like `harness::ask`, the call is
 answered by the turn loop: it shares the "one per step" rule, needs a person
 (no sub-agent, no JSON output contract), and ends the turn. The harness says
-which conversation asks, whatever the arguments say, and whether the agent can
-run commands on this computer, which the form tells the person.
+which conversation asks and when it began, whatever the arguments say, and
+whether the agent may run commands on this computer, which the form tells the
+person: yes, unless every function the agent has is of a worker known to run
+none (`harness`, `secrets`, `session`, `router`, `context`, `web`).
 
 What the harness keeps is a card, never a value: an ask entry whose
 `question_id` is the form's id, with `deliver_to: harness::private-form` and
@@ -1307,15 +1309,37 @@ Its entry id is `e_form_<form id>` and its origin `{ "notification": true,
 "private_form": { "form_id", "state" } }`, so an app that draws the card can
 leave the line out. Several answers while the agent works are one turn, as for
 any notification. A form that a new one replaced (`withdrawn`) says nothing.
+One whose worker connected again while it waited is `lapsed`: the agent is
+told to ask again.
 
-**What a worker answers** is cleaned before it is stored, sent to the model or
+**What a worker says** is cleaned before it is stored, sent to the model or
 shown: `secrets::form::scrub` cuts every private value it holds, in the
-spellings a program gives it, out of results, errors and observed events, and
-`[private]` is left in its place. In a conversation where a form was filled
-(and in its sub-agents) an answer that `secrets` could not check is held back,
-with `private_value_check_failed`; anywhere else it goes on. A value cut in
-pieces or rewritten is not recognised, and neither is one a hook adds after
-the cleaning.
+spellings a program gives it, and `[private]` is left in its place. Results,
+errors, observed events and what a validator or a condition says are cleaned
+where they come in, and everything passes the same knife once more at the two
+places that lead into a conversation: `clients::session`, which writes it, and
+the hooks' answers. Only two things pass it as they are: what the model itself
+wrote, and what a person sent from an app or said aloud. In a conversation
+where a form was filled (and in its sub-agents) an answer that `secrets` could
+not check is held back, with `private_value_check_failed`; anywhere else it
+goes on. A value cut in pieces
+or rewritten is not recognised, and neither is one that a hook puts in a
+call's `arguments`.
+
+What is cut is missing, and that answers whoever guesses. So an answer in
+which a value stood among many like it is held back whole
+(`private_value_among_many`). A conversation and its sub-agents read five
+different answers with a key or a password cut out of them, and from then on
+every such answer is held back (`private_value_repeated`); the same words
+again count once. The person is told in the conversation. A new form starts the
+count again, and so does a restart. An observer's `filters` and
+`conditions` read the call without the values too: the engine is only given
+the plain equalities and `$exists` of a filter, to spare calls, and the
+harness compares the whole filter with the cleaned call.
+
+While a private value is stored, a worker's error is not in this worker's log,
+and the calls that carry workers' words (`harness::observer::deliver`,
+`harness::function::resolve`, `harness::turn::report`) are never in its traces.
 
 A deleted conversation takes the values that were to stay as long as it did.
 Another harness's agent, `harness::function::call` and anything else outside

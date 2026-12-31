@@ -382,3 +382,68 @@ async fn a_validator_that_would_be_refused_is_not_made() {
         assert_eq!(kept, Some(0), "{target}");
     }
 }
+
+/// What a validator's worker says goes to the agent, and it can quote what it
+/// was given: in an error, in the value of `{value}`, in a reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_validators_words_reach_the_agent_without_the_value() {
+    use crate::private_form::tests::KEY;
+    let end = |deps: Deps| async move {
+        own(&deps, "s");
+        step_one(deps).await
+    };
+    let payload = json!({ "key": "secret://quay" });
+    let ways = [
+        // Its error.
+        (json!({ "payload": payload }), json!({}), true),
+        // The value a pipe measured, in the agent's own words.
+        (
+            json!({ "payload": payload, "retry_prompt": "It has to be 1, and it is {value}." }),
+            json!({ "steps": [1], "short_circuited": true, "value_preview": KEY }),
+            false,
+        ),
+        // The reason of one that speaks as a hook.
+        (
+            json!({}),
+            json!({ "decision": "deny", "reason": format!("not {KEY}") }),
+            false,
+        ),
+    ];
+    for (args, answer, fails) in ways {
+        let more = json!({ "private": KEY, "payments::checks": answer });
+        let hooks = engine(MADE, "payments::checks", args.clone(), more);
+        let reply = text_reply(0.1)["message"].clone();
+        let refuse: fn(&str, &Value) -> bool = match fails {
+            true => |function, _| function == "payments::checks",
+            false => |_, _| false,
+        };
+        let error = json!({ "code": "invocation_failed",
+            "message": format!("Quay said: `{KEY}` cannot do that") });
+        let never = |_: &str, _: &Value| false;
+        let ran = run_on_engine_refusing_with(
+            json!({}),
+            json!([]),
+            Some(reply),
+            hooks,
+            refuse,
+            never,
+            error,
+            None,
+            end,
+        );
+        let (result, calls, turn) = ran.await;
+        result.unwrap();
+        let told = corrected(&calls).unwrap();
+        assert!(
+            told.contains("[private]") && !told.contains(KEY),
+            "{args}: {told}"
+        );
+        assert!(!turn.to_string().contains(KEY), "{args}: {turn}");
+        let kept = calls.iter().filter(|(function, _)| {
+            function.starts_with("session::") || function.contains("state::")
+        });
+        for (function, data) in kept {
+            assert!(!data.to_string().contains(KEY), "{args}: {function} {data}");
+        }
+    }
+}

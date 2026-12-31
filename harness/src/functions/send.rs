@@ -541,7 +541,7 @@ pub(crate) async fn handle_from_invoke(
 
 async fn handle_with_delivery_lock(
     deps: &Deps,
-    req: SendRequest,
+    mut req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     allow_reserved_idempotency_key: bool,
@@ -556,6 +556,15 @@ async fn handle_with_delivery_lock(
         return Err(HarnessError::InvalidRequest(
             "ask: and ask-expiry: idempotency keys are reserved for harness ask delivery".into(),
         ));
+    }
+    // A worker's message, or a script's, can quote what no conversation may
+    // hold. What a person wrote is theirs, and what the agent wrote it knew.
+    let a_workers = channel == DeliveryChannel::Direct
+        && !allow_reserved_idempotency_key
+        && !written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
+    if a_workers {
+        let session_id = req.session_id.clone().unwrap_or_default();
+        req.message = without_private_values(deps, &session_id, req.message).await;
     }
     if asks_the_person(&req) && made_by_an_agent(channel) {
         return Err(HarnessError::rejected(
@@ -617,6 +626,21 @@ async fn handle_with_delivery_lock(
         reasoning: out.reasoning,
         compaction: None,
     })
+}
+
+async fn without_private_values(
+    deps: &Deps,
+    session_id: &str,
+    message: MessageInput,
+) -> MessageInput {
+    use crate::private_form::{clean_message, clean_text};
+    match message {
+        MessageInput::Text(text) => MessageInput::Text(clean_text(deps, session_id, text).await),
+        MessageInput::Message(message) => {
+            let clean = clean_message(deps, session_id, &message).await;
+            MessageInput::Message(clean.map_or(message, Box::new))
+        }
+    }
 }
 
 /// The send brings a policy that asks, which replaces the one its session has.
@@ -1467,6 +1491,10 @@ pub async fn inject(
     entry_id: Option<&str>,
     origin: Option<&Value>,
 ) -> Result<StartOutcome, HarnessError> {
+    // Before it waits in a queue: a notification says what a worker said.
+    let message = crate::private_form::clean_message(deps, session_id, &message)
+        .await
+        .unwrap_or(message);
     if let Some(stored) = deps.session().await.stored(session_id).await? {
         ensure_writable(&stored.metadata, session_id)?;
         if super::harnesses::wanted_harness(None, Some(session_id), Some(&stored))?

@@ -188,7 +188,7 @@ impl Deps {
 
     pub async fn session(&self) -> SessionClient {
         let cfg = self.cfg().await;
-        SessionClient::new(self.iii.clone(), cfg.session_timeout_ms)
+        SessionClient::of(self, cfg.session_timeout_ms)
     }
 
     pub async fn context(&self) -> ContextClient {

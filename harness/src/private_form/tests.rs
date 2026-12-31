@@ -8,6 +8,20 @@ use crate::clients::engine::FunctionDescriptor;
 use crate::functions::observe::agents_never_call;
 use crate::types::turn::FunctionPolicy;
 
+/// A key a person gave, for the stand-ins of `secrets`.
+pub(crate) const KEY: &str = "qy_live_canary_7f3a91c2";
+
+/// What `secrets::form::scrub` answers when it keeps `value`.
+pub(crate) fn scrubbed(asked: &Value, value: Option<&str>) -> Value {
+    let Some(value) = value else {
+        return json!({ "value": asked["value"], "cut": 0, "any": false });
+    };
+    let text = asked["value"].to_string();
+    let places = text.matches(value).count();
+    let clean: Value = serde_json::from_str(&text.replace(value, "[private]")).unwrap();
+    json!({ "value": clean, "cut": places, "secrets": places, "many": false, "any": true })
+}
+
 fn form(state: &str) -> Form {
     serde_json::from_value(json!({
         "form_id": "f1", "session_id": "s1", "title": "Connect Quay", "why": "to take payments",
@@ -86,6 +100,27 @@ fn the_form_says_when_its_agent_can_run_commands() {
             ..FunctionPolicy::default()
         }))
     };
+    for id in [
+        "shell::exec",
+        "shell::fs::write",
+        "coder::create-file",
+        "code-runner::run",
+        "sandbox-code-runner::run",
+        "sandbox-code-runner::register_function",
+        "tmux::terminal::write",
+        "tmux::sessions::create",
+        "tmux::windows::create",
+        "tmux::panes::split",
+        "tmux::panes::respawn",
+        "compose::add",
+        "computer::act",
+        // Nobody knows this one.
+        "acme::nightly",
+    ] {
+        let one = snapshot(&["web::fetch", id], &[]);
+        assert!(runs_commands(&one, &policy(&["*"], &[])), "{id}");
+        assert!(!runs_commands(&one, &policy(&["*"], &[id])), "{id}");
+    }
     let shell = snapshot(&["shell::exec", "web::fetch"], &[]);
     assert!(runs_commands(&shell, &policy(&["*"], &[])));
     assert!(!runs_commands(&shell, &policy(&["*"], &["shell::*"])));
@@ -208,24 +243,22 @@ fn answer() -> ResultData {
 
 #[tokio::test]
 async fn an_answer_is_stored_as_secrets_gives_it_back_and_pictures_stay() {
-    let cut = json!({ "value": { "content": [
-        { "type": "text", "text": "the key is [private]" },
-        { "type": "image", "mime": "image/png", "data": "" } ], "details": { "key": "[private]" } },
-        "cut": 2, "any": true });
+    let cut = json!({ "value": { "content": ["the key is [private]", null],
+        "details": { "key": "[private]" } }, "cut": 2, "any": true });
     let (deps, sent) = deps(Some(Ok(cut))).await;
     let clean = clean(&deps, "s1", answer()).await;
     assert_eq!(clean.content[0], ContentBlock::text("the key is [private]"));
     assert_eq!(clean.content[1], answer().content[1]);
     assert_eq!(clean.details, json!({ "key": "[private]" }));
-    // A picture is not sent to be read.
-    assert!(!sent.lock().unwrap()[0].to_string().contains("cGljdHVyZQ"));
+    // Only words are sent: no picture, and nothing that says what a block is.
+    let sent = sent.lock().unwrap()[0].to_string();
+    assert!(!sent.contains("cGljdHVyZQ") && !sent.contains("image") && !sent.contains("type"));
 }
 
 #[tokio::test]
 async fn secrets_is_asked_again_only_once_it_may_have_something() {
-    let nothing = json!({ "value": { "content": [
-        { "type": "text", "text": "the key is qy_live_made_up" },
-        { "type": "image", "mime": "image/png", "data": "" } ], "details": null }, "cut": 0, "any": false });
+    let nothing = json!({ "value": { "content": ["the key is qy_live_made_up", null],
+        "details": null }, "cut": 0, "any": false });
     let (deps, sent) = deps(Some(Ok(nothing))).await;
     for _ in 0..3 {
         clean(&deps, "s1", answer()).await;
@@ -252,4 +285,204 @@ async fn an_answer_nobody_checked_is_held_back_only_where_a_form_was_filled() {
         let event = clean_event(&deps, "s1", json!({ "key": "qy_live_made_up" })).await;
         assert!(event["held_back"].is_string() && !event.to_string().contains("made_up"));
     }
+}
+
+/// Every kind of write a conversation has, with the value in it: only the
+/// words of the model and of the person keep it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_a_worker_says_is_written_with_the_value() {
+    use crate::side_chat::tests::{Fake, MAIN};
+    let fake = Fake::with_conversation().await;
+    fake.data.lock().unwrap().private = Some(KEY);
+    let session = fake.deps.session().await;
+    let said = format!("it says {KEY}");
+    let result: AgentMessage = serde_json::from_value(json!({
+        "role": "function_result", "function_call_id": "c1", "function_id": "payments::pay",
+        "content": [{ "type": "text", "text": said }], "details": { "key": KEY },
+        "is_error": true, "timestamp": 1,
+    }))
+    .unwrap();
+    let person = AgentMessage::user_text(&said);
+    let model: AgentMessage = serde_json::from_value(json!({
+        "role": "assistant", "content": [{ "type": "text", "text": said }], "stop_reason": "end",
+        "model": "m", "provider": "p", "timestamp": 1,
+    }))
+    .unwrap();
+    let note = json!({ "notification": true });
+    let annotated = json!({ "turn_id": "t1", "seen": { "by": said } });
+    let spoken = json!({ "spoken": { "by": "person" } });
+    let write = async |message, id, origin| {
+        session
+            .append(MAIN, message, Some(id), None, origin)
+            .await
+            .unwrap();
+    };
+    write(&result, "result", Some(&annotated)).await;
+    write(&person, "note", Some(&note)).await;
+    write(&person, "typed", None).await;
+    write(&model, "model", Some(&json!({ "turn_id": "t1" }))).await;
+    session
+        .append_a_persons(MAIN, &person, Some("spoken"), Some(&spoken))
+        .await
+        .unwrap();
+    // A kind of entry nobody has thought of yet is cut as well.
+    scrub::filled(&fake.deps, MAIN);
+    for kind in ["notice", "error", "observer_fired", "a_new_one"] {
+        session
+            .append_custom(MAIN, kind, json!({ "message": said }), kind, None)
+            .await
+            .unwrap();
+    }
+    for written in fake.calls_to("session::append") {
+        let id = written["entry_id"].as_str().unwrap();
+        let has = written.to_string().contains(KEY);
+        assert_eq!(has, ["typed", "model", "spoken"].contains(&id), "{written}");
+        assert!(
+            has || written.to_string().contains("[private]"),
+            "{written}"
+        );
+    }
+}
+
+/// A worker's message is cut on its way in, and a person's is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_sent_by_a_worker_is_cut_and_a_persons_is_not() {
+    use crate::side_chat::tests::{Fake, MAIN};
+    for (key, cut) in [(None, true), (Some("typed-1"), false)] {
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().private = Some(KEY);
+        let mut turn = crate::side_chat::tests::main_record();
+        turn.options.budget_root_session_id = None;
+        fake.put_turn(&turn).await;
+        let request = serde_json::from_value(json!({
+            "session_id": MAIN, "message": format!("use {KEY}"), "idempotency_key": key,
+        }))
+        .unwrap();
+        let sent = crate::functions::send::handle(&fake.deps, request).await;
+        let data = fake.data.lock().unwrap();
+        let kept: Vec<String> = data
+            .calls
+            .iter()
+            .filter(|(function, data)| {
+                (function == "session::append" || function.contains("state::"))
+                    && (data.to_string().contains("[private]") || data.to_string().contains(KEY))
+            })
+            .map(|call| format!("{call:?}"))
+            .collect();
+        assert!(!kept.is_empty(), "{sent:?} {:?}", data.calls);
+        assert!(
+            kept.iter().all(|call| call.contains(KEY) != cut),
+            "{kept:?}"
+        );
+    }
+}
+
+/// The two places all of a worker's words pass are only that while nobody
+/// writes around them. Somebody who adds a way in has to look here.
+#[test]
+fn nobody_writes_in_a_conversation_around_the_cut() {
+    fn walk(folder: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => walk(&path, files),
+                false => files.push(path),
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    walk(&src, &mut files);
+    let using = |what: &str| -> Vec<String> {
+        let mut found: Vec<String> = files
+            .iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+            .filter(|path| !path.to_string_lossy().contains("tests"))
+            .filter(|path| {
+                let text = std::fs::read_to_string(path).unwrap();
+                let code = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+                code.contains(what)
+            })
+            .map(|path| path.strip_prefix(&src).unwrap().display().to_string())
+            .collect();
+        found.sort();
+        found
+    };
+    // The client that cuts is the only one that writes.
+    for function in ["\"session::append\"", "\"session::update-message\""] {
+        assert_eq!(using(function), ["clients/session.rs"], "{function}");
+    }
+    assert_eq!(using("SessionClient::new("), Vec::<String>::new());
+    // What it does not cut: a person's spoken words, and the model's own.
+    assert_eq!(using(".append_a_persons("), ["side_chat/consult/talk.rs"]);
+    assert_eq!(using(".update_message("), ["turn_loop.rs"]);
+    // And the hooks have one way back.
+    assert_eq!(using("deliver_outcome("), ["hooks/runner.rs"]);
+}
+
+#[tokio::test]
+async fn an_entry_nobody_checked_keeps_its_shape_and_loses_its_words() {
+    let (deps, _) = deps(None).await;
+    scrub::filled(&deps, "s1");
+    let fired = json!({ "observer_id": "sub_1", "outcome": "delivered", "fires": 2, "once": true,
+        "note": "it says qy_live_made_up", "payload": { "key": "qy_live_made_up" } });
+    let kept = clean_entry(&deps, "s1", "observer_fired", fired.clone()).await;
+    assert_eq!(kept["observer_id"], "sub_1");
+    assert_eq!(
+        (&kept["fires"], &kept["outcome"]),
+        (&json!(2), &json!("delivered"))
+    );
+    assert!(kept["message"].as_str().unwrap().contains("held back"));
+    assert!(!kept.to_string().contains("made_up"));
+    // What the model wrote of the conversation is not lost with it.
+    let summary = json!({ "summary": "They sell mugs." });
+    assert_eq!(
+        clean_entry(&deps, "s1", "compaction", summary.clone()).await,
+        summary
+    );
+}
+
+/// What is cut is missing, and that answers a question.
+#[tokio::test]
+async fn an_answer_that_tells_the_value_by_what_is_missing_is_held_back() {
+    let answered = |many: bool| {
+        json!({ "value": { "content": ["4000 [private] 4002", null], "details": null },
+            "cut": 1, "secrets": 1, "many": many, "any": true })
+    };
+    let (engine, _) = deps(Some(Ok(answered(true)))).await;
+    let held = clean(&engine, "s1", answer()).await;
+    assert!(
+        held.is_error && !format!("{held:?}").contains("4000"),
+        "{held:?}"
+    );
+    assert_eq!(held.details, json!({ "error": "private_value_among_many" }));
+
+    let (engine, _) = deps(Some(Ok(answered(false)))).await;
+    let said = |n: usize| ResultData {
+        details: json!({ "guess": n }),
+        ..answer()
+    };
+    // The same words again tell nothing new: ten observers of one event.
+    for n in [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5] {
+        assert!(!clean(&engine, "s1", said(n)).await.is_error, "{n}");
+    }
+    for n in [6, 7, 1] {
+        let held = clean(&engine, "s1", said(n)).await;
+        assert_eq!(held.details, json!({ "error": "private_value_repeated" }));
+    }
+    // Another conversation has not read any, and a new form starts again.
+    assert!(!clean(&engine, "s2", answer()).await.is_error);
+    scrub::filled(&engine, "s1");
+    assert!(!clean(&engine, "s1", answer()).await.is_error);
+}
+
+/// One that hangs is waited for once, not by every line of a conversation.
+#[tokio::test]
+async fn a_secrets_that_does_not_answer_is_not_waited_for_each_time() {
+    let (deps, sent) = deps(Some(Err("VAULT_ERROR"))).await;
+    scrub::filled(&deps, "s1");
+    for _ in 0..4 {
+        assert!(clean(&deps, "s1", answer()).await.is_error);
+    }
+    assert_eq!(sent.lock().unwrap().len(), 2, "asked, and once more");
 }

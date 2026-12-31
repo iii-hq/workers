@@ -268,6 +268,7 @@ impl Data {
                 .and_then(|entries| entries.iter().find(|e| e["entry_id"] == p["entry_id"]))
                 .map_or(json!({"entry": null}), |entry| json!({ "entry": entry }))),
             "session::append" if self.fail_append => Err("store unavailable".into()),
+            "secrets::form::scrub" => Ok(json!({ "value": p["value"], "cut": 0, "any": false })),
             "session::append" => {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
                 let entries = self.messages.entry(session.into()).or_default();

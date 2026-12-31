@@ -16,6 +16,7 @@
 
 pub mod compose;
 pub mod expiry;
+pub mod filters;
 pub mod gc;
 pub mod migrate;
 mod store;
@@ -206,7 +207,8 @@ pub struct SourceSpec {
 
 impl SourceSpec {
     /// The observer's source. It captures the call's metadata too, beside the
-    /// default parts: delivery reads the session stamp there.
+    /// default parts: delivery reads the session stamp there. Its filters are
+    /// the part the engine compares ([`filters::engines`]).
     pub fn to_source(&self) -> Source {
         let mut source = Source::function(self.function_id.clone()).capture([
             Capture::Input,
@@ -221,7 +223,7 @@ impl SourceSpec {
             source = source.args(args.clone());
         }
         if let Some(filters) = &self.filters {
-            source = source.filters(filters.clone());
+            source = source.filters(filters::engines(filters).into_owned());
         }
         source
     }

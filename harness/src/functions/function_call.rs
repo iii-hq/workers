@@ -201,6 +201,7 @@ pub async fn handle(
         match deps
             .hooks
             .run_post_call(
+                deps,
                 rec,
                 rec.step,
                 &req.call.id,

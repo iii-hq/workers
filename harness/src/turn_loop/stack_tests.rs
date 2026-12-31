@@ -5059,6 +5059,10 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             let result = match function.as_str() {
                 hook if !hooks[hook].is_null() => hooks[hook].clone(),
                 "engine::workers::register" => json!({"success": true}),
+                // `private`: what `secrets` keeps.
+                "secrets::form::scrub" => {
+                    crate::private_form::tests::scrubbed(&data, hooks["private"].as_str())
+                }
                 // `other_turns`: the turn records of other sessions, by session.
                 "state::get" | "harness::state::get" if data["scope"] == "harness_turn" => {
                     let other = hooks["other_turns"].get(data["key"].as_str().unwrap());

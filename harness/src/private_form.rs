@@ -10,8 +10,8 @@
 //!   and tells the agent in a notification: a state, the `secret://NAME`,
 //!   which fields are there. It follows `secrets::form::on-changed`, and
 //!   [`reconcile`]s at boot, when a worker comes or goes, and each minute.
-//! - [`clean`] has `secrets` cut every private value out of what a worker
-//!   answers, before the answer is stored or read ([`scrub`]).
+//! - [`clean`] and its like have `secrets` cut every private value out of
+//!   what a worker says, before it is stored or read ([`scrub`]).
 //! - [`forget`] tells `secrets` that a conversation was deleted.
 
 mod scrub;
@@ -26,7 +26,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 pub use scrub::Known;
-pub(crate) use scrub::{clean, clean_event};
+pub(crate) use scrub::{
+    clean, clean_entry, clean_event, clean_message, clean_text, clean_value, for_the_log,
+    may_be_kept,
+};
 
 use crate::ask::{AskAbout, AskClass, AskOption, AskQuestion, AskRequest, CardObjects};
 use crate::ask_store::{Entry, Outcome};
@@ -57,16 +60,11 @@ pub const DELIVER_TO: &str = "harness::private-form";
 /// the form.
 pub const NOT_NOW: &str = "Not now";
 
-/// Functions that let an agent run commands on this computer, or drive it.
-const RUN_COMMANDS: [&str; 7] = [
-    "shell::exec",
-    "shell::exec_bg",
-    "code-runner::run",
-    "code-runner::register_function",
-    "tmux::terminal::write",
-    "computer::act",
-    "computer::run",
-];
+/// Workers that are known to give an agent no way to run a command on this
+/// computer. A list of the ones that do would always miss one: a sandbox, a
+/// terminal's new window, a worker added from a file, a file that something
+/// runs later. So any other worker counts as one that may.
+const RUN_NOTHING: [&str; 6] = ["harness", "secrets", "session", "router", "context", "web"];
 
 const NO_PERSON: &str = "A private form needs a person to fill it and none is attached to this \
      turn (sub-agent or structured-output turn); report blocked and say what is missing. Never \
@@ -82,7 +80,7 @@ const NOT_HERE: &str = "A private form can only be asked from a turn of iii's ow
 const WAITING: &str = "The person sees the private form now and your turn ends on it. What they \
      type goes to its worker and stays out of this conversation. A `[notification] private form` \
      message tells you when they answer: `filled` with the `ref` to write wherever that worker \
-     takes the value, `refused` or `not_now`. Do not ask for the value in text.";
+     takes the value, `refused`, `not_now` or `lapsed`. Do not ask for the value in text.";
 
 /// What the harness remembers of private forms, in memory only.
 #[derive(Default, Clone)]
@@ -99,6 +97,11 @@ struct Inner {
     /// The conversations a person filled a form in; `None` until it was read.
     filled: Option<BTreeSet<String>>,
     known: Known,
+    /// Until when nobody waits for `secrets`, which did not answer.
+    silent_until: Option<std::time::Instant>,
+    /// By the conversation a person is in: how often its answers had a key in
+    /// them.
+    shown: BTreeMap<String, scrub::Shown>,
 }
 
 impl Forms {
@@ -224,11 +227,13 @@ async fn get(deps: &Deps, form_id: &str) -> Result<Option<Form>, Failed> {
     serde_json::from_value(form).map_err(|error| Failed::Unreachable(error.to_string()))
 }
 
-/// Whether an agent with this policy can run commands on this computer, by
-/// itself or through an agent of another harness.
+/// Whether an agent with this policy may be able to run commands on this
+/// computer, by itself or through an agent of another harness. `true` when
+/// nobody can tell.
 pub(crate) fn runs_commands(functions: &FunctionsSnapshot, policy: &CompiledPolicy) -> bool {
     let direct = functions.functions.iter().any(|function| {
-        RUN_COMMANDS.contains(&function.function_id.as_str())
+        let worker = function.function_id.split("::").next().unwrap_or_default();
+        !RUN_NOTHING.contains(&worker)
             && policy.offers_in(&function.namespace, &function.function_id)
     });
     direct
@@ -264,11 +269,14 @@ pub(crate) async fn open(
     let mut payload = args.clone();
     let Some(fields) = payload.as_object_mut() else {
         return Ok(crate::ask::refused(
-            "secrets::form::ask takes an object: { title, why, for, name, fields }",
+            "secrets::form::ask takes an object: { title, why, for, name, fields? }",
         ));
     };
     fields.remove("_caller_worker_id");
     fields.insert("session_id".into(), json!(record.session_id));
+    // Without it, a worker that came meanwhile is only told by its name.
+    let created_at = deps.session().await.created_at(&record.session_id).await?;
+    fields.insert("session_created_at_ms".into(), json!(created_at));
     fields.insert("commands".into(), json!(commands));
     let form = match call(deps, ASK_ID, payload).await {
         Ok(asked) => get(deps, asked["form_id"].as_str().unwrap_or_default()).await,
@@ -520,6 +528,7 @@ async fn tell(
 /// Settle every form that waits, read the conversations that have a filled
 /// one, and tell `secrets` of conversations deleted while it was away.
 pub async fn reconcile(deps: &Deps) {
+    scrub::probe(deps).await;
     if deps.private_forms.with(|inner| inner.filled.is_none())
         && let Err(error) = read_entries(deps).await
     {
@@ -594,6 +603,7 @@ pub(crate) async fn forget(deps: &Deps, session_id: &str) {
     }
     deps.private_forms.with(|inner| {
         inner.waiting.retain(|_, session| session != session_id);
+        inner.shown.remove(session_id);
         if let Some(filled) = &mut inner.filled {
             filled.remove(session_id);
         }
@@ -619,7 +629,7 @@ pub fn register(deps: &Arc<Deps>) {
         RegisterFunction::new_async(move |delivered: Delivered<Value>| {
             let deps = target.clone();
             async move {
-                deps.private_forms.with(|inner| inner.known.unsure());
+                deps.private_forms.with(|inner| inner.know(Known::Unsure));
                 if let Some(event) = &delivered.output
                     && let (Some(form_id), Some(session_id)) =
                         (event["form_id"].as_str(), event["session_id"].as_str())
@@ -649,4 +659,4 @@ pub fn register(deps: &Arc<Deps>) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

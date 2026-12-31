@@ -860,6 +860,8 @@ async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> bool {
     match tokio::time::timeout(timeout, call).await {
         Ok(Ok(answer)) => answer.get("delivered") == Some(&Value::Bool(true)),
         Ok(Err(error)) => {
+            let error = error.to_string();
+            let error = crate::private_form::for_the_log(&error);
             tracing::warn!(%function_id, %error, "a worker's question answer failed");
             false
         }

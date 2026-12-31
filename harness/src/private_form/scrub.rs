@@ -1,30 +1,67 @@
-//! What a worker answers in a conversation, with every private value cut out
-//! before the answer is stored, shown to a hook or read by a model.
+//! What a worker says, with every private value cut out before it is stored,
+//! shown to a hook or read by a model.
 //!
 //! `secrets` does the cutting: it alone knows the values. Here is when it is
 //! asked, and what happens when it cannot answer. In a conversation a person
-//! filled a form in, an answer that nobody could check is held back; in any
-//! other it goes on, or a `secrets` that is being updated would stop every
-//! agent.
+//! filled a form in, words that nobody could check are held back; in any other
+//! they go on, or a `secrets` that is being updated would stop every agent.
+//!
+//! A worker's words come into a conversation by many ways: the answer of a
+//! call, an observer's event, an error, the reason a validator gives, a row a
+//! recovery writes. They are cut where they come in, and once more at the two
+//! places all of them pass, so that a way nobody thought of is no way out:
+//!
+//! - the writes of a conversation ([`SessionClient`]), which cut everything
+//!   but the model's own words and a person's;
+//! - what a hook's chain gives back ([`HookRegistry`]), a part of which the
+//!   model reads without it being written.
+//!
+//! [`SessionClient`]: crate::clients::session::SessionClient
+//! [`HookRegistry`]: crate::hooks::HookRegistry
 
 use std::collections::BTreeSet;
+use std::hash::{BuildHasher, RandomState};
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
-use super::{Failed, SCRUB_ID, call};
+use super::{Failed, Inner, SCRUB_ID, call};
 use crate::call::ResultData;
 use crate::deps::Deps;
 use crate::types::content::ContentBlock;
+use crate::types::message::AgentMessage;
 
 /// How long "no private value is stored" is believed. A form filled in this
 /// harness ends it at once.
 const NONE_FOR: Duration = Duration::from_secs(30);
 const RETRY_AFTER: Duration = Duration::from_millis(400);
-const HELD_BACK: &str = "This answer was held back. A person gave a private value in this \
-     conversation, and the `secrets` worker, which cuts such values out of what workers answer, \
-     did not check this one. The call itself may have run. Tell the person that `secrets` does \
-     not answer.";
+/// A `secrets` that hangs would hold up every line of every conversation, each
+/// for as long as a call may take.
+const SILENT_FOR: Duration = Duration::from_secs(5);
+/// How many answers with a key or a password in them a conversation reads
+/// with only the value cut out. Workers do not repeat keys: a run of them is
+/// a worker that does, or an agent that has its guesses repeated. The same
+/// words count once: ten observers of one event tell nothing that one does not.
+const SHOWN: usize = 5;
+
+/// Custom entries with nothing in them but ids and what the model wrote.
+/// Every other kind is cut like a message, a new one too.
+const OWN_ENTRIES: [&str; 4] = [
+    crate::compaction::RECORD,
+    crate::window::RUNTIME_CONTEXT,
+    crate::window::MESSAGE_ORDER,
+    crate::turn_loop::SUPERSEDED_GENERATION,
+];
+
+/// Tells answers apart without keeping them: new in every process.
+static APART: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+/// Whether `secrets` may hold a value, for what cannot wait for its answer:
+/// a line of the log, a trace. Of the process, as they are.
+static MAY_HOLD: AtomicBool = AtomicBool::new(true);
 
 /// Whether `secrets` holds any private value, as it last said.
 #[derive(Debug, Clone, Copy, Default)]
@@ -41,20 +78,125 @@ impl Known {
     pub(super) fn none(&self) -> bool {
         matches!(self, Self::None { at } if at.elapsed() < NONE_FOR)
     }
+}
 
-    pub(super) fn unsure(&mut self) {
-        *self = Self::Unsure;
+impl Inner {
+    pub(super) fn know(&mut self, known: Known) {
+        self.known = known;
+        MAY_HOLD.store(!matches!(known, Known::None { .. }), Ordering::Relaxed);
+    }
+}
+
+/// Why words were held back whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// `secrets` did not check them.
+    Unchecked,
+    /// A private value stood among many like it.
+    Guesses,
+    /// A key or a password was in the answers of this conversation before.
+    Again,
+}
+
+impl Held {
+    /// What stands in their place, for the agent.
+    pub(crate) fn told(self) -> &'static str {
+        match self {
+            Self::Unchecked => {
+                "This answer was held back. A person gave a private value in this conversation, \
+                 and the `secrets` worker, which cuts such values out of what workers answer, did \
+                 not check this one. The call itself may have run. Tell the person that `secrets` \
+                 does not answer."
+            }
+            Self::Guesses => {
+                "This answer was held back: it has a private value among many like it. The call \
+                 itself ran. Ask for less at a time, and use the value by its `secret://NAME`: \
+                 you never need to know it."
+            }
+            Self::Again => {
+                "This answer was held back. The answers in this conversation had a person's key \
+                 or password in them several times, cut out each time, and now they are held back \
+                 whole. The call itself ran, and the person was told. If a worker repeats the key \
+                 in its answers, tell the person which one."
+            }
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::Unchecked => "private_value_check_failed",
+            Self::Guesses => "private_value_among_many",
+            Self::Again => "private_value_repeated",
+        }
+    }
+
+    /// What the person reads in the conversation, the first time.
+    fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::Unchecked => None,
+            Self::Guesses => Some(
+                "A worker's answer had something private of yours among many values like it. \
+                 That can be a long list, or an agent that guesses. The agent did not get it.",
+            ),
+            Self::Again => Some(
+                "Workers keep repeating a key or a password you gave. It was cut out each time. \
+                 From now on the agent does not get those answers at all.",
+            ),
+        }
     }
 }
 
 /// A form was filled in this conversation.
 pub(super) fn filled(deps: &Deps, session_id: &str) {
     deps.private_forms.with(|inner| {
-        inner.known = Known::Some;
+        inner.know(Known::Some);
+        inner.shown.remove(session_id);
         inner
             .filled
             .get_or_insert_default()
             .insert(session_id.to_owned());
+    });
+}
+
+/// A worker's error as the log may have it. Nobody can cut a line of the log
+/// afterwards, so while a private value is stored the error is not in it: the
+/// conversation has it, without the value.
+pub(crate) fn for_the_log(error: &str) -> &str {
+    match may_be_kept() {
+        true => "(not in the log while a private value is stored; the conversation has it)",
+        false => error,
+    }
+}
+
+/// Whether a private value may be stored on this engine.
+pub(crate) fn may_be_kept() -> bool {
+    MAY_HOLD.load(Ordering::Relaxed)
+}
+
+/// Ask whether anything is stored, unless that is known: until somebody asks,
+/// the log has no errors of workers in it.
+pub(super) async fn probe(deps: &Deps) {
+    if deps
+        .private_forms
+        .with(|inner| matches!(inner.known, Known::Some) || inner.known.none())
+    {
+        return;
+    }
+    match call(deps, SCRUB_ID, json!({ "value": null })).await {
+        Ok(answer) => learn(deps, &answer),
+        Err(Failed::Absent) => MAY_HOLD.store(false, Ordering::Relaxed),
+        Err(_) => {}
+    }
+}
+
+fn learn(deps: &Deps, answer: &Value) {
+    let known = match answer["any"] == json!(false) {
+        true => Known::None { at: Instant::now() },
+        false => Known::Some,
+    };
+    deps.private_forms.with(|inner| {
+        inner.know(known);
+        inner.silent_until = None;
     });
 }
 
@@ -79,77 +221,328 @@ async fn given_here(deps: &Deps, session_id: &str) -> bool {
     tree.failed || filled.contains(&tree.root_session_id)
 }
 
-/// `value` without private values; `None` when it must be held back.
-async fn cut(deps: &Deps, session_id: &str, value: Value) -> Option<Value> {
-    if deps.private_forms.with(|inner| inner.known.none()) {
-        return Some(value);
+fn nothing_stored(deps: &Deps) -> bool {
+    deps.private_forms.with(|inner| inner.known.none())
+}
+
+/// `value` without private values, or why it must be held back. Boxed: it is
+/// inside every write of a conversation.
+fn cut<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    value: Value,
+) -> BoxFuture<'a, Result<Value, Held>> {
+    Box::pin(cut_now(deps, session_id, value))
+}
+
+async fn cut_now(deps: &Deps, session_id: &str, value: Value) -> Result<Value, Held> {
+    if nothing_stored(deps) || value.is_null() {
+        return Ok(value);
     }
     let payload = json!({ "value": value });
+    let silent = deps.private_forms.with(|inner| {
+        inner
+            .silent_until
+            .is_some_and(|until| Instant::now() < until)
+    });
     // Sent as a copy: what `secrets` does not take is still here.
-    let mut answer = call(deps, SCRUB_ID, payload.clone()).await;
-    if matches!(answer, Err(Failed::Refused { .. } | Failed::Unreachable(_))) {
+    let mut answer = match silent {
+        true => Err(Failed::Unreachable("it did not answer a moment ago".into())),
+        false => call(deps, SCRUB_ID, payload.clone()).await,
+    };
+    if !silent && matches!(answer, Err(Failed::Refused { .. } | Failed::Unreachable(_))) {
         tokio::time::sleep(RETRY_AFTER).await;
         answer = call(deps, SCRUB_ID, payload.clone()).await;
+        if matches!(answer, Err(Failed::Refused { .. } | Failed::Unreachable(_))) {
+            let until = Instant::now() + SILENT_FOR;
+            deps.private_forms
+                .with(|inner| inner.silent_until = Some(until));
+        }
     }
     match answer {
         Ok(mut answer) if answer.get("value").is_some() => {
-            let any = answer["any"] != json!(false);
-            deps.private_forms.with(|inner| {
-                inner.known = match any {
-                    true => Known::Some,
-                    false => Known::None { at: Instant::now() },
-                };
-            });
-            Some(answer["value"].take())
+            learn(deps, &answer);
+            let secret = answer["secrets"].as_u64().is_some_and(|n| n > 0);
+            let words = secret.then(|| APART.hash_one(payload["value"].to_string()));
+            let many = answer["many"] == json!(true);
+            match guessed(deps, session_id, words, many).await {
+                Some(held) => Err(held),
+                None => Ok(answer["value"].take()),
+            }
         }
         answer => {
             let mut payload = payload;
             let held = given_here(deps, session_id).await;
             if !matches!(answer, Err(Failed::Absent)) {
-                tracing::warn!(%session_id, held, "`secrets` did not check a worker's answer for private values");
+                tracing::warn!(%session_id, held, "`secrets` did not check a worker's words for private values");
             }
-            (!held).then(|| payload["value"].take())
+            match held {
+                true => Err(Held::Unchecked),
+                false => Ok(payload["value"].take()),
+            }
         }
     }
 }
 
-/// A call's result without private values. The pictures in it are not read.
-pub(crate) async fn clean(deps: &Deps, session_id: &str, mut result: ResultData) -> ResultData {
-    if deps.private_forms.with(|inner| inner.known.none()) {
-        return result;
+/// Whether an answer that had a value in it tells too much even without it,
+/// counted over a conversation and its sub-agents. What is cut is missing,
+/// and an agent that has a worker repeat its guesses reads which one it is.
+/// `words`: which answer it is, when a key or a password was in it.
+async fn guessed(deps: &Deps, session_id: &str, words: Option<u64>, many: bool) -> Option<Held> {
+    if words.is_none() && !many {
+        return None;
     }
-    let mut pictures = Vec::new();
-    for block in &mut result.content {
-        if let ContentBlock::Image { data, .. } = block {
-            pictures.push(std::mem::take(data));
+    let root = crate::needs_you::tree(deps, session_id)
+        .await
+        .root_session_id;
+    let (held, first) = deps.private_forms.with(|inner| {
+        let shown = inner.shown.entry(root.clone()).or_default();
+        if let Some(words) = words
+            && shown.answers.len() <= SHOWN
+            && !shown.answers.contains(&words)
+        {
+            shown.answers.push(words);
         }
+        let again = words.is_some() && shown.answers.len() > SHOWN;
+        let held = match (many, again) {
+            (true, _) => Held::Guesses,
+            (_, true) => Held::Again,
+            _ => return (None, false),
+        };
+        let first = !shown.told.contains(&held);
+        if first {
+            shown.told.push(held);
+        }
+        (Some(held), first)
+    });
+    let held = held?;
+    tracing::warn!(%session_id, why = held.code(), "a worker's words were held back: a private value was in them");
+    if first {
+        tell_the_person(deps, session_id, root, held);
     }
-    let sent = json!({ "content": result.content, "details": result.details });
-    let cut = cut(deps, session_id, sent).await.and_then(|mut value| {
-        let mut content: Vec<ContentBlock> =
-            serde_json::from_value(value["content"].take()).ok()?;
-        let mut pictures = pictures.into_iter();
-        for block in &mut content {
-            if let ContentBlock::Image { data, .. } = block {
-                *data = pictures.next()?;
+    Some(held)
+}
+
+/// The answers of one conversation that had a key or a password in them.
+#[derive(Default)]
+pub(super) struct Shown {
+    answers: Vec<u64>,
+    /// What the person was told of.
+    told: Vec<Held>,
+}
+
+/// A row for the person, where it happened and in the conversation they are
+/// in. The model does not read it.
+fn tell_the_person(deps: &Deps, session_id: &str, root: String, held: Held) {
+    let Some(message) = held.notice() else {
+        return;
+    };
+    let deps = deps.clone();
+    let mut sessions = vec![session_id.to_owned()];
+    if root != session_id {
+        sessions.push(root);
+    }
+    let write: BoxFuture<'static, ()> = Box::pin(async move {
+        let session = deps.session().await;
+        for id in sessions {
+            let written = session
+                .append_custom(
+                    &id,
+                    "notice",
+                    json!({ "reason": held.code(), "message": message }),
+                    &format!("e_{}_{id}", held.code()),
+                    None,
+                )
+                .await;
+            if let Err(error) = written {
+                tracing::warn!(session_id = %id, %error, "the person was not told of an answer that was held back");
             }
         }
-        Some(ResultData {
-            content,
-            is_error: result.is_error,
-            details: value["details"].take(),
-        })
     });
-    cut.unwrap_or_else(|| ResultData {
-        content: vec![ContentBlock::text(HELD_BACK)],
-        is_error: true,
-        details: json!({ "error": "private_value_check_failed" }),
-    })
+    tokio::spawn(write);
+}
+
+/// The words in `blocks`, without what says which kind each block is: a
+/// password that is also the name of a kind would take the message apart. A
+/// picture is not read.
+fn words(blocks: &[ContentBlock]) -> Value {
+    blocks
+        .iter()
+        .map(|block| match block {
+            ContentBlock::Text { text } | ContentBlock::Thinking { text, .. } => json!(text),
+            ContentBlock::File { name, .. } => json!(name),
+            ContentBlock::FunctionCall { arguments, .. } => arguments.clone(),
+            ContentBlock::FunctionResult { content, .. } => words(content),
+            ContentBlock::Image { .. } | ContentBlock::RedactedThinking { .. } => Value::Null,
+        })
+        .collect()
+}
+
+/// Put what [`words`] took back where it was. `None`: it does not fit.
+fn put_back(blocks: &mut [ContentBlock], words: Value) -> Option<()> {
+    let Value::Array(words) = words else {
+        return None;
+    };
+    if words.len() != blocks.len() {
+        return None;
+    }
+    for (block, word) in blocks.iter_mut().zip(words) {
+        match (block, word) {
+            (
+                ContentBlock::Text { text } | ContentBlock::Thinking { text, .. },
+                Value::String(word),
+            ) => *text = word,
+            (ContentBlock::File { name, .. }, Value::String(word)) => *name = word,
+            (ContentBlock::FunctionCall { arguments, .. }, word) => *arguments = word,
+            (ContentBlock::FunctionResult { content, .. }, word) => put_back(content, word)?,
+            (ContentBlock::Image { .. } | ContentBlock::RedactedThinking { .. }, _) => {}
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+/// Cut `content` and `details` in place.
+async fn cut_content(
+    deps: &Deps,
+    session_id: &str,
+    content: &mut Vec<ContentBlock>,
+    details: &mut Value,
+) -> Result<(), Held> {
+    let sent = json!({ "content": words(content), "details": details });
+    let cut = cut(deps, session_id, sent).await.and_then(|mut value| {
+        put_back(content, value["content"].take()).ok_or(Held::Unchecked)?;
+        Ok(value["details"].take())
+    });
+    match cut {
+        Ok(cut) => {
+            *details = cut;
+            Ok(())
+        }
+        Err(held) => {
+            *content = vec![ContentBlock::text(held.told())];
+            *details = json!({ "error": held.code() });
+            Err(held)
+        }
+    }
+}
+
+/// A call's result without private values.
+pub(crate) async fn clean(deps: &Deps, session_id: &str, mut result: ResultData) -> ResultData {
+    if nothing_stored(deps) {
+        return result;
+    }
+    let cut = cut_content(deps, session_id, &mut result.content, &mut result.details).await;
+    result.is_error |= cut.is_err();
+    result
+}
+
+/// A message on its way into a conversation, unless it is the model's own:
+/// it knows no value a person did not write to it. `None`: it stays as it is.
+pub(crate) async fn clean_message(
+    deps: &Deps,
+    session_id: &str,
+    message: &AgentMessage,
+) -> Option<AgentMessage> {
+    if nothing_stored(deps) || matches!(message, AgentMessage::Assistant(_)) {
+        return None;
+    }
+    let mut message = message.clone();
+    let mut nothing = Value::Null;
+    let (content, details) = match &mut message {
+        AgentMessage::Assistant(_) => return None,
+        AgentMessage::User(user) => (&mut user.content, &mut nothing),
+        AgentMessage::FunctionResult(result) => (&mut result.content, &mut result.details),
+        AgentMessage::Custom(custom) => (
+            &mut custom.content,
+            custom.details.as_mut().unwrap_or(&mut nothing),
+        ),
+    };
+    let held = cut_content(deps, session_id, content, details)
+        .await
+        .is_err();
+    if let AgentMessage::FunctionResult(result) = &mut message {
+        result.is_error |= held;
+    }
+    Some(message)
+}
+
+/// The data of a custom entry, or of a message's origin. What nobody could
+/// check loses its words and keeps its shape.
+pub(crate) async fn clean_entry(
+    deps: &Deps,
+    session_id: &str,
+    custom_type: &str,
+    data: Value,
+) -> Value {
+    if nothing_stored(deps) || OWN_ENTRIES.contains(&custom_type) {
+        return data;
+    }
+    let shape = without_words(&data);
+    if shape == data {
+        return data;
+    }
+    match cut(deps, session_id, data).await {
+        Ok(data) => data,
+        Err(held) => {
+            let mut shape = shape;
+            if let Some(fields) = shape.as_object_mut() {
+                fields.insert("message".into(), json!(held.told()));
+            }
+            shape
+        }
+    }
+}
+
+/// An entry's numbers, ids and the words this harness chooses from a list.
+fn without_words(data: &Value) -> Value {
+    const CHOSEN: [&str; 9] = [
+        "class",
+        "code",
+        "kind",
+        "outcome",
+        "phase",
+        "retirement_reason",
+        "status",
+        "target",
+        "type",
+    ];
+    let Value::Object(fields) = data else {
+        return Value::Null;
+    };
+    fields
+        .iter()
+        .filter(|(name, value)| match value {
+            Value::String(_) => {
+                *name == "id" || name.ends_with("_id") || CHOSEN.contains(&name.as_str())
+            }
+            other => !other.is_array() && !other.is_object(),
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
+/// One text of a worker's: an error, a reason.
+pub(crate) async fn clean_text(deps: &Deps, session_id: &str, text: String) -> String {
+    match clean_value(deps, session_id, json!(text)).await {
+        Ok(Value::String(text)) => text,
+        Ok(_) => Held::Unchecked.told().into(),
+        Err(held) => held.told().into(),
+    }
+}
+
+/// Anything a worker said, or why it is held back.
+pub(crate) async fn clean_value(
+    deps: &Deps,
+    session_id: &str,
+    value: Value,
+) -> Result<Value, Held> {
+    cut(deps, session_id, value).await
 }
 
 /// An observed event on its way into a conversation, without private values.
 pub(crate) async fn clean_event(deps: &Deps, session_id: &str, event: Value) -> Value {
-    cut(deps, session_id, event)
+    clean_value(deps, session_id, event)
         .await
-        .unwrap_or_else(|| json!({ "held_back": HELD_BACK }))
+        .unwrap_or_else(|held| json!({ "held_back": held.told() }))
 }

@@ -815,7 +815,7 @@ async fn generate_step(
             }
             _ => {}
         }
-        if let Err(reason) = Box::pin(deps.hooks.run_pre_turn(&record, payload.step)).await {
+        if let Err(reason) = Box::pin(deps.hooks.run_pre_turn(deps, &record, payload.step)).await {
             return finalize_failed(
                 deps,
                 &session,
@@ -1324,6 +1324,7 @@ async fn generate_step(
         // grow this frame past a default thread stack in debug builds.
         let (gen_system_prompt, appended, append_sources, gen_annotations) =
             match Box::pin(deps.hooks.run_pre_generate(
+                deps,
                 &record,
                 payload.step,
                 assembled.system_prompt.clone(),
@@ -2050,6 +2051,7 @@ async fn generate_step(
 
     // post_generate hooks: observe only (the message already streamed).
     Box::pin(deps.hooks.run_post_generate(
+        deps,
         &record,
         payload.step,
         serde_json::to_value(&outcome.message).unwrap_or(Value::Null),
@@ -3326,6 +3328,7 @@ async fn finish_step(
             let post_outcome = deps
                 .hooks
                 .run_post_call(
+                    deps,
                     &record,
                     payload.step,
                     &call.id,
@@ -4607,6 +4610,19 @@ async fn finalize_failed(
     public_message: &str,
     failure: FailureInfo<'_>,
 ) -> Result<TurnStepResult, HarnessError> {
+    // What failed it may be a worker's own words: they go into the record, the
+    // event, the telemetry and the conversation.
+    let id = record.session_id.clone();
+    let clean = |text: &str| crate::private_form::clean_text(deps, &id, text.to_owned());
+    let public_message = &*clean(public_message).await;
+    let detail = match failure.detail {
+        Some(detail) => Some(clean(detail).await),
+        None => None,
+    };
+    let failure = FailureInfo {
+        detail: detail.as_deref(),
+        ..failure
+    };
     crate::limits::withdraw_cards(deps, record).await;
     let drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     let cfg = deps.cfg().await;

@@ -101,7 +101,8 @@ pub struct ObserveRequest {
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub args: Value,
     /// Which calls reach this observer, a JSON object of explicit operators
-    /// on the call's fields: `{ "input.scope": { "$eq": "run" } }`.
+    /// on the call's fields: `{ "input.scope": { "$eq": "run" } }`. They
+    /// compare what you may read: a private value is `[private]` to them.
     #[serde(default)]
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub filters: Value,
