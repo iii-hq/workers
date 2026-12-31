@@ -155,6 +155,14 @@ async fn imported_session_start_requires_explicit_runtime_options() {
             }
         }),
     );
+    // What a worker sends is searched for private values before anything else, and is refused
+    // when nobody can say whether one is stored; none is here.
+    sessions.register_function(
+        "secrets::form::scrub",
+        RegisterFunction::new_async(|asked: Value| async move {
+            Ok::<_, iii_sdk::Error>(json!({ "value": asked["value"], "cut": 0, "any": false }))
+        }),
+    );
     // A send first checks the session tree's deletion tombstone, which reads harness state
     // through its private id; nothing is tombstoned here.
     for function_id in ["state::get", "harness::state::get"] {

@@ -1407,6 +1407,11 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         ],
     );
     let window = connect(&url, "iii-desktop-canary").await;
+    until("the engine to know the window's name", || async {
+        let all = call(&app, "engine::workers::list", json!({})).await.ok()?;
+        all.to_string().contains("iii-desktop-canary").then_some(())
+    })
+    .await;
     and_again["idempotency_key"] = json!("typed-once");
     call(&window, "harness::send", and_again).await.unwrap();
     let held = chat.results("state::get", 1).await;
@@ -1439,8 +1444,9 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     );
     plain.quiet().await;
     // The person reads that answers are held back there, and that it is over.
+    let folder = stack.root.join("sessions");
     let reads = |words: &'static str, id: &str| {
-        let file = stack.root.join(format!("sessions/{id}.jsonl"));
+        let file = folder.join(format!("{id}.jsonl"));
         let all = std::fs::read_to_string(file).unwrap_or_default();
         all.matches(words).count()
     };
