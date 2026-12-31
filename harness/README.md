@@ -321,8 +321,12 @@ windows.
 counting events carry them only inside `by_model`, because their totals span
 every model. Beyond those and the counters above, a message carries only a
 fixed failure class: no message text, no prompt, no file path and no function
-id. Sub-agent turns report nothing of their own; their model calls are
-counted through their root session when its turn ends.
+id. A model named by a path or a model file, as llama-server names one started
+with `-m /path/to/model.gguf` and no `--alias`, is reported as `local`; an id
+such as `openai/gpt-5.5` stays as it is, and so does a relative folder with no
+file ending (`models/plans`), which looks the same. Sub-agent turns report
+nothing of their own; their model calls are counted through their root session
+when its turn ends.
 
 - A spawn with only a display parent (`parent_session_id`) is not a root turn.
   Its model calls are counted at the display parent's next root turn. If the
@@ -2886,8 +2890,8 @@ These internal functions serve the owning worker:
   answers, notices (not acp-client's `no_resume` and `context_deferred`),
   errors and harness switches; it drops thinking, images and progress. Long
   items keep their head and tail; the items up to the person's first
-  message and the newest that fit `handoff_budget_bytes` (`harness-chat`)
-  are kept. It fails only when the transcript cannot be read.
+  message, their last message and the newest that fit `handoff_budget_bytes`
+  (`harness-chat`) are kept. It fails only when the transcript cannot be read.
 
 An answer's harness is the one that wrote it: the assistant message's
 `agent` names the agent worker that produced it, and is absent on this

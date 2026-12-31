@@ -1,14 +1,15 @@
-import { Button, IconButton, useConfirm } from '@iii-dev/console-ui'
+import { Button, useConfirm } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { ArrowUp, CaseSensitive, Check, CircleAlert, LoaderCircle, Lock, Paperclip, X } from '@iii-workers/icons'
+import { ArrowUp, AtSign, CaseSensitive, Check, CircleAlert, Plus } from '@iii-workers/icons'
 import { type Ref, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlsoToChannel } from './also'
 import type { Conversation, Message, Ran } from './api'
-import { Avatar, useGoes } from './bits'
-import { beginsCommand, commandLine, readCommand } from './commands'
+import { useGoes } from './bits'
+import { beginsCommand, commandLine, readCommand, saidIn } from './commands'
 import { asksBefore, type Choice, choicesFor, wordAt } from './complete'
+import { Choices, Tray, Uploads, Words } from './composer-parts'
 import { leave } from './conversation-actions'
-import { Custom, useTeamEmoji } from './custom'
+import { useTeamEmoji } from './custom'
 import {
   addFile,
   type Draft,
@@ -25,11 +26,12 @@ import {
 import { emojiNamed, withEmoji } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { useEmoji } from './every-emoji'
-import { FileGlyph } from './files'
 import { format, type Mark, markOfKey, marksAt, newLine, unmarked, type Written, withoutEmpty } from './format'
 import { FormatRow, useFormatting } from './format-row'
 import { Smile } from './icons'
+import { lookOf } from './look'
 import { Paused } from './paused'
+import { useNames } from './rich'
 import { say } from './say'
 import { useScreen } from './screen'
 import { GoesOut, SendLater } from './send-later'
@@ -83,6 +85,9 @@ export function Composer({
   const [saving, setSaving] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
+  const words = useRef<HTMLDivElement>(null)
+  const names = useNames()
+  const look = useMemo(() => lookOf(text, names), [text, names])
 
   const update = (change: (draft: Draft) => Draft) => setDraft(key, change)
   const setText = (next: string) => {
@@ -130,6 +135,7 @@ export function Composer({
     element.style.height = 'auto'
     element.style.height = `${element.scrollHeight}px`
     box.style.minHeight = ''
+    if (words.current) words.current.scrollTop = element.scrollTop
   }, [text])
 
   const addFiles = (files: readonly File[]) => {
@@ -148,9 +154,10 @@ export function Composer({
   useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), addFiles }))
 
   const broken = !editing && draft.files.some((f) => f.error)
-  const length = lengthOf(text)
-  const tooLong = length > MAX_TEXT
   const mayBeCommand = !editing && beginsCommand(text)
+  const length = lengthOf(mayBeCommand ? saidIn(text) : text)
+  const tooLong = length > MAX_TEXT
+  const left = MAX_TEXT - length
   const commands = useCommands(model, conversation.id, mayBeCommand)
   // Before the list is here, the worker says what a line is.
   const line = mayBeCommand && commands ? commandLine(text, commands) : null
@@ -257,6 +264,13 @@ export function Composer({
     setChosen(0)
   }
 
+  const mention = () => {
+    const before = text.slice(0, caret)
+    const put = /[^\s(]$/.test(before) ? ' @' : '@'
+    place(before + put + text.slice(caret), caret + put.length)
+    setHidden(null)
+  }
+
   /* marks around what is written */
 
   const marks = useMemo(
@@ -290,7 +304,6 @@ export function Composer({
     write(format({ text, from, to }, which))
   }
 
-  const secret = conversation.kind !== 'open'
   const where = conversation.kind === 'direct' ? conversation.title : `#${conversation.title}`
   const placeholder = thread
     ? 'Reply…'
@@ -329,30 +342,7 @@ export function Composer({
         </p>
       ) : null}
       <div className="tc-composer">
-        {open ? (
-          <div className="tc-choices" id={`choices-${key}`} role="listbox">
-            {choices.map((choice, i) => (
-              <button
-                aria-selected={i === at}
-                className="tc-choice"
-                data-wide={choice.command ? '' : undefined}
-                id={`choice-${key}-${i}`}
-                key={choice.key}
-                onClick={() => choose(choice)}
-                onMouseDown={(e) => e.preventDefault()}
-                onMouseEnter={() => setChosen(i)}
-                role="option"
-                type="button"
-              >
-                {choice.person ? <Avatar person={choice.person} size="sm" /> : null}
-                {choice.team ? <Custom emoji={choice.team} /> : null}
-                {choice.emoji ? <span className="tc-choice__glyph">{choice.emoji}</span> : null}
-                <span className="tc-choice__label">{choice.label}</span>
-                <span className="tc-choice__hint">{choice.hint}</span>
-              </button>
-            ))}
-          </div>
-        ) : null}
+        {editing ? null : <Tray conversation={conversation} />}
         <form
           className="tc-composer__box"
           data-editing={editing ? '' : undefined}
@@ -361,6 +351,9 @@ export function Composer({
             void send()
           }}
         >
+          {open && word ? (
+            <Choices at={at} choices={choices} id={key} mark={word.mark} onAt={setChosen} onChoose={choose} />
+          ) : null}
           {editing ? (
             <div className="tc-composer__mode">
               <span>Editing your message</span>
@@ -369,39 +362,114 @@ export function Composer({
               </Button>
             </div>
           ) : null}
+          <div className="tc-words" data-look={look ? '' : undefined}>
+            {look ? <Words look={look} ref={words} /> : null}
+            <textarea
+              aria-activedescendant={open ? `choice-${key}-${at}` : undefined}
+              aria-autocomplete="list"
+              aria-controls={open ? `choices-${key}` : undefined}
+              aria-label={placeholder}
+              dir="auto"
+              enterKeyHint={touch ? 'enter' : 'send'}
+              onChange={(e) => {
+                const { value, selectionStart: at } = e.target
+                const name = /(?:^|[\s(]):([\p{L}\p{N}_+-]+):$/u.exec(value.slice(0, at))?.[1]
+                const ours = emoji.some((e) => e.name === name)
+                const letter = name && !ours && value.length > text.length ? emojiNamed(name, known) : undefined
+                if (name && letter) {
+                  const from = at - name.length - 2
+                  place(`${value.slice(0, from)}${letter}${value.slice(at)}`, from + letter.length)
+                  return
+                }
+                setText(value)
+                setCaret(at)
+                setChosen(0)
+                setHidden(null)
+                if (!editing && value.trim() && !beginsCommand(value)) model.typing(conversation.id, thread)
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return
+                if (open) {
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    setChosen((at + (e.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length)
+                    return
+                  }
+                  if (e.key === 'Enter' || e.key === 'Tab') {
+                    e.preventDefault()
+                    choose(choices[at])
+                    return
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    setHidden(word && `${word.start}${word.mark}`)
+                    return
+                  }
+                }
+                const mod = e.metaKey || e.ctrlKey
+                const { selectionStart: from, selectionEnd: to } = e.currentTarget
+                if (
+                  e.key === 'Enter' &&
+                  !e.shiftKey &&
+                  !e.altKey &&
+                  (mod || (!touch && !inCode(text.slice(0, from))))
+                ) {
+                  e.preventDefault()
+                  void send()
+                } else if (e.key === 'Escape' && editing) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  edit(null)
+                } else if (e.key === 'ArrowUp' && !e.altKey && !text && !editing) {
+                  const own = lastOwn()
+                  if (own) {
+                    e.preventDefault()
+                    edit(own)
+                  }
+                } else if (e.key === 'Enter' && !mod && !e.altKey) {
+                  const next = newLine({ text, from, to })
+                  if (!next) return
+                  e.preventDefault()
+                  write(next)
+                } else if (e.key === 'Backspace' && !mod && !e.altKey) {
+                  const bare = unmarked({ text, from, to })
+                  if (!bare) return
+                  e.preventDefault()
+                  write(bare)
+                } else if (mod && !e.altKey) {
+                  const which = markOfKey(e)
+                  if (!which) return
+                  e.preventDefault()
+                  e.stopPropagation()
+                  mark(which)
+                }
+              }}
+              onPaste={(e) => {
+                const files = [...e.clipboardData.files]
+                // An office document puts a picture of its text beside the text.
+                if (files.length === 0 || editing || e.clipboardData.getData('text/plain')) return
+                e.preventDefault()
+                addFiles(files)
+              }}
+              onScroll={(e) => {
+                if (words.current) words.current.scrollTop = e.currentTarget.scrollTop
+              }}
+              onSelect={(e) => setCaret(e.currentTarget.selectionStart, e.currentTarget.selectionEnd)}
+              placeholder={placeholder}
+              ref={field}
+              rows={1}
+              value={text}
+            />
+          </div>
           {!editing && draft.files.length > 0 ? (
-            <ul className="tc-uploads">
-              {draft.files.map((f) => (
-                <li className="tc-upload" data-error={f.error ? '' : undefined} key={f.key}>
-                  {f.error ? (
-                    <CircleAlert size={16} />
-                  ) : f.preview ? (
-                    <img alt="" className="tc-upload__picture" src={f.preview} />
-                  ) : f.added ? (
-                    <FileGlyph file={f} />
-                  ) : (
-                    <LoaderCircle className="iii-ui-spin" size={16} />
-                  )}
-                  <span className="tc-upload__name" title={f.name}>
-                    {f.name}
-                  </span>
-                  <span className="tc-upload__state">
-                    {f.error ?? (f.added ? formatBytes(f.size) : `${Math.round(f.progress * 100)}%`)}
-                  </span>
-                  <IconButton
-                    label={`Take ${f.name} out`}
-                    onClick={() => {
-                      update((d) => ({ ...d, files: d.files.filter((x) => x.key !== f.key), sending: false }))
-                      field.current?.focus()
-                    }}
-                    size="xs"
-                    type="button"
-                  >
-                    <X size={16} />
-                  </IconButton>
-                </li>
-              ))}
-            </ul>
+            <Uploads
+              files={draft.files}
+              onOut={(gone) => {
+                update((d) => ({ ...d, files: d.files.filter((f) => f.key !== gone), sending: false }))
+                field.current?.focus()
+              }}
+            />
           ) : null}
           {broken ? (
             <p className="tc-composer__why" role="status">
@@ -411,95 +479,6 @@ export function Composer({
             </p>
           ) : null}
           {formatting ? <FormatRow on={marks} onPress={mark} /> : null}
-          <textarea
-            aria-activedescendant={open ? `choice-${key}-${at}` : undefined}
-            aria-autocomplete="list"
-            aria-controls={open ? `choices-${key}` : undefined}
-            aria-label={placeholder}
-            dir="auto"
-            enterKeyHint={touch ? 'enter' : 'send'}
-            onChange={(e) => {
-              const { value, selectionStart: at } = e.target
-              const name = /(?:^|[\s(]):([\p{L}\p{N}_+-]+):$/u.exec(value.slice(0, at))?.[1]
-              const ours = emoji.some((e) => e.name === name)
-              const letter = name && !ours && value.length > text.length ? emojiNamed(name, known) : undefined
-              if (name && letter) {
-                const from = at - name.length - 2
-                place(`${value.slice(0, from)}${letter}${value.slice(at)}`, from + letter.length)
-                return
-              }
-              setText(value)
-              setCaret(at)
-              setChosen(0)
-              setHidden(null)
-              if (!editing && value.trim() && !beginsCommand(value)) model.typing(conversation.id, thread)
-            }}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return
-              if (open) {
-                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                  e.preventDefault()
-                  setChosen((at + (e.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length)
-                  return
-                }
-                if (e.key === 'Enter' || e.key === 'Tab') {
-                  e.preventDefault()
-                  choose(choices[at])
-                  return
-                }
-                if (e.key === 'Escape') {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  setHidden(word && `${word.start}${word.mark}`)
-                  return
-                }
-              }
-              const mod = e.metaKey || e.ctrlKey
-              const { selectionStart: from, selectionEnd: to } = e.currentTarget
-              if (e.key === 'Enter' && !e.shiftKey && !e.altKey && (mod || (!touch && !inCode(text.slice(0, from))))) {
-                e.preventDefault()
-                void send()
-              } else if (e.key === 'Escape' && editing) {
-                e.preventDefault()
-                e.stopPropagation()
-                edit(null)
-              } else if (e.key === 'ArrowUp' && !e.altKey && !text && !editing) {
-                const own = lastOwn()
-                if (own) {
-                  e.preventDefault()
-                  edit(own)
-                }
-              } else if (e.key === 'Enter' && !mod && !e.altKey) {
-                const next = newLine({ text, from, to })
-                if (!next) return
-                e.preventDefault()
-                write(next)
-              } else if (e.key === 'Backspace' && !mod && !e.altKey) {
-                const bare = unmarked({ text, from, to })
-                if (!bare) return
-                e.preventDefault()
-                write(bare)
-              } else if (mod && !e.altKey) {
-                const which = markOfKey(e)
-                if (!which) return
-                e.preventDefault()
-                e.stopPropagation()
-                mark(which)
-              }
-            }}
-            onPaste={(e) => {
-              const files = [...e.clipboardData.files]
-              // An office document puts a picture of its text beside the text.
-              if (files.length === 0 || editing || e.clipboardData.getData('text/plain')) return
-              e.preventDefault()
-              addFiles(files)
-            }}
-            onSelect={(e) => setCaret(e.currentTarget.selectionStart, e.currentTarget.selectionEnd)}
-            placeholder={placeholder}
-            ref={field}
-            rows={1}
-            value={text}
-          />
           {thread && !editing ? <AlsoToChannel conversation={conversation} thread={thread} /> : null}
           <div className="tc-composer__bar">
             {editing ? null : (
@@ -514,20 +493,17 @@ export function Composer({
                   ref={picker}
                   type="file"
                 />
-                <IconButton label="Attach files" onClick={() => picker.current?.click()} size="sm" type="button">
-                  <Paperclip size={16} />
-                </IconButton>
+                <button
+                  aria-label="Attach files"
+                  className="tc-tool tc-tool--add"
+                  onClick={() => picker.current?.click()}
+                  title={`Attach files, up to ${formatBytes(status.max_file_bytes)} each`}
+                  type="button"
+                >
+                  <Plus size={16} />
+                </button>
               </>
             )}
-            <EmojiPicker
-              align="start"
-              onPick={(emoji) => place(text.slice(0, caret) + emoji + text.slice(caret), caret + emoji.length)}
-              trigger={
-                <button aria-label="Emoji" className="tc-tool" title="Emoji" type="button">
-                  <Smile size={16} />
-                </button>
-              }
-            />
             <button
               aria-label="Formatting"
               aria-pressed={formatting}
@@ -537,35 +513,43 @@ export function Composer({
               title="Formatting"
               type="button"
             >
-              <CaseSensitive size={16} />
+              <CaseSensitive size={18} />
+            </button>
+            <EmojiPicker
+              align="start"
+              onPick={(emoji) => place(text.slice(0, caret) + emoji + text.slice(caret), caret + emoji.length)}
+              trigger={
+                <button aria-label="Emoji" className="tc-tool" title="Emoji" type="button">
+                  <Smile size={16} />
+                </button>
+              }
+            />
+            <button aria-label="Mention somebody" className="tc-tool" onClick={mention} title="Mention" type="button">
+              <AtSign size={16} />
             </button>
             <span className="tc-composer__hint">
-              {secret ? (
-                <span title="Only the people in this conversation can read it. The server keeps it encrypted.">
-                  <Lock size={16} /> Encrypted
-                </span>
-              ) : null}
               {draft.sending ? (
                 <span role="status">Goes out when the files are there</span>
-              ) : !touch && !narrow && text.trim() && !mayBeCommand ? (
-                <span>
-                  {inCode(text.slice(0, caret))
-                    ? 'Enter for a new line, the button sends'
-                    : 'Shift+Enter for a new line'}
+              ) : left < MAX_TEXT / 5 ? (
+                <span data-over={tooLong || undefined} title={`Of ${MAX_TEXT.toLocaleString()} characters`}>
+                  {left.toLocaleString()} left
                 </span>
+              ) : !touch && !narrow && inCode(text.slice(0, caret)) ? (
+                <span>Enter for a new line, the button sends</span>
               ) : null}
             </span>
-            {!editing && ready && !mayBeCommand && draft.files.length === 0 ? <SendLater onChoose={sendLater} /> : null}
-            <Button
+            {editing ? null : (
+              <SendLater enabled={ready && !mayBeCommand && draft.files.length === 0} onChoose={sendLater} />
+            )}
+            <button
               aria-label={editing ? 'Save' : 'Send'}
+              className="tc-tool tc-tool--send"
               disabled={!ready}
-              size="icon"
               title={editing ? 'Save' : 'Send'}
               type="submit"
-              variant={ready ? 'primary' : 'secondary'}
             >
               {editing ? <Check size={16} /> : <ArrowUp size={16} />}
-            </Button>
+            </button>
           </div>
         </form>
       </div>

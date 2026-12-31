@@ -31,12 +31,13 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
+import { QUICK } from '../../../ui/src/emoji'
 import type { Conversation, Reaction as Given, Message } from '../api'
 import { act, call, silent } from '../api'
 import { askDays, dayOf, past } from '../days'
 import { EmojiSheet } from '../emoji-sheet'
 import { askLinks, openLink, openTo } from '../links'
-import { type Entry, menuOf, moreOf, type OnMessage, wordsOf } from '../message-actions'
+import { type Entry, menuOf, type OnMessage, takesReactions, wordsOf } from '../message-actions'
 import { named, showPerson } from '../names'
 import { cardWidth, LEAD } from '../parts'
 import { ofMessage, useRemind } from '../remind'
@@ -55,6 +56,9 @@ import { me, people } from '../state'
 import type { Talk } from '../talk'
 import { emoji } from '../writing'
 import { openFile, pickFile } from './files'
+
+/** As many as stand beside each other on a small phone, with the button for the others. */
+const FEW = QUICK.slice(0, 5)
 
 /** Where the words of a message begin: under the name, beside the picture of who wrote it. */
 const GAP = 10
@@ -165,30 +169,28 @@ export function Messages(props: {
   }
   /** The reaction whose people are shown. */
   const [given, setGiven] = createSignal<Given | null>(null)
-  /** The message whose further entries are shown. */
-  const [more, setMore] = createSignal<OnMessage | null>(null)
-  const menu = async (row: MessageRow) => {
+  /** The message whose menu is open. */
+  const [chosen, setChosen] = createSignal<OnMessage | null>(null)
+  const menu = (row: MessageRow) => {
     const m = find(row)
     if (!m || m.happened || m.deleted) return
-    const on: OnMessage = {
+    setChosen({
       message: m,
       writable: props.writable,
       thread: props.thread,
-      react: () => setReacting(m),
       reply: () => thread(row),
       edit: () => props.onEdit(m),
       remind: () => remind(ofMessage(m), `${m.person.display_name}: ${named(wordsOf(m)) || (m.files[0]?.name ?? '')}`),
-    }
-    const entries = menuOf(on)
-    const rest = moreOf(on).length > 0
-    const which = await iii.ui.actionMenu(null, {
-      actions: [
-        ...entries.map(({ label, icon, destructive }) => ({ label, icon, ...(destructive ? { destructive } : {}) })),
-        ...(rest ? [{ label: 'More…', icon: 'ellipsis' as const }] : []),
-      ],
     })
-    if (rest && which === entries.length) setMore(on)
-    else await entries[which]?.run()
+  }
+  /** What stands in the menu is read once: a message that changes meanwhile moves nothing under the finger. */
+  const entries = createMemo(() => {
+    const on = chosen()
+    return on ? menuOf(on) : []
+  })
+  const toReact = () => {
+    const on = chosen()
+    return on && takesReactions(on) ? on.message : null
   }
   let choosing = false
   const choose = async (entry: Entry) => {
@@ -196,7 +198,7 @@ export function Messages(props: {
     choosing = true
     // A question comes over the Sheet: it is not closed to ask.
     if (entry.asks) await entry.run()
-    setMore(null)
+    setChosen(null)
     if (!entry.asks) await entry.run()
     choosing = false
   }
@@ -486,10 +488,8 @@ export function Messages(props: {
           (row) => (
             <Column>
               <Spacer size={1} />
-              <Row visible={row.hasLine} gap={10} padding={[14, 0, 2, 0]} align="center">
-                <Divider weight={1} alignSelf="center" />
+              <Row visible={row.hasLine} padding={[14, 0, 2, 0]} justify="center">
                 <Text role="smallStrong" tone={row.lineTone} text={row.line} />
-                <Divider weight={1} alignSelf="center" />
               </Row>
             </Column>
           ),
@@ -513,18 +513,55 @@ export function Messages(props: {
         onPick={(one) => react(reacting(), one)}
         onDismiss={() => setReacting(null)}
       />
-      <Sheet testTag="more" open={more() !== null} title="More" onDismiss={() => setMore(null)}>
+      <Sheet testTag="menu-sheet" open={chosen() !== null} title="Message" onDismiss={() => setChosen(null)}>
         <Column>
-          <For each={more() ? moreOf(more() as OnMessage) : []}>
-            {(entry) => (
-              <ListRow
-                testTag={`more-${entry.id}`}
-                padding={FLUSH}
-                icon={entry.icon}
-                title={entry.label}
-                tone={entry.destructive ? 'danger' : 'default'}
-                onPress={() => void choose(entry)}
-              />
+          <Show when={toReact()}>
+            {(m) => (
+              <Row gap={6} padding={[0, 0, 8, 0]} align="center">
+                <For each={FEW}>
+                  {(emoji) => (
+                    <Chip
+                      testTag={`quick-${emoji}`}
+                      text={emoji}
+                      selected={mine(m(), emoji)}
+                      onPress={() => {
+                        react(m(), emoji)
+                        setChosen(null)
+                      }}
+                    />
+                  )}
+                </For>
+                <Spacer weight={1} />
+                <IconButton
+                  testTag="more-reactions"
+                  icon="heart"
+                  label="More reactions"
+                  size={40}
+                  onPress={() => {
+                    setReacting(m())
+                    setChosen(null)
+                  }}
+                />
+              </Row>
+            )}
+          </Show>
+          <For each={entries()}>
+            {(group, at) => (
+              <>
+                <Divider visible={at() > 0} />
+                <For each={group}>
+                  {(entry) => (
+                    <ListRow
+                      testTag={`menu-${entry.id}`}
+                      padding={FLUSH}
+                      icon={entry.icon}
+                      title={entry.label}
+                      tone={entry.destructive ? 'danger' : 'default'}
+                      onPress={() => void choose(entry)}
+                    />
+                  )}
+                </For>
+              </>
             )}
           </For>
         </Column>
