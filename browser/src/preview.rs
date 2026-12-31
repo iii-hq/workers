@@ -236,7 +236,28 @@ impl Thumb {
 
     /// The page as it is now. False when that is what the last picture shows.
     fn give(&self, tab: &Tab, taken: Taken) -> bool {
+        self.put(self.lock(), tab, taken)
+    }
+
+    /// The same from the painter, which may have held the picture for a while.
+    /// Whoever clears or sweeps has the lock before this, and what they left is
+    /// looked at here, or after it, and drops the picture.
+    fn paint(&self, config: &SharedConfig, tab: &Tab, taken: Taken) -> bool {
         let mut inner = self.lock();
+        // The last picture of a page is not its painter's to change.
+        if inner.leaves {
+            return false;
+        }
+        // The page of now is drawn anew.
+        if is_refused(config, tab, &taken.url) {
+            inner.shown = false;
+            return false;
+        }
+        self.put(inner, tab, taken)
+    }
+
+    /// Kept and handed over under one lock, so that no clearing comes between.
+    fn put(&self, mut inner: MutexGuard<'_, Inner>, tab: &Tab, taken: Taken) -> bool {
         let shown = std::mem::replace(&mut inner.shown, true);
         let size = |picture: &Picture| {
             let page = &picture.metadata;
@@ -252,9 +273,8 @@ impl Thumb {
             return false;
         }
         let picture = number(tab, taken, now_ms());
-        inner.last = Some(picture.clone());
-        drop(inner);
         self.pulls.offer(&picture);
+        inner.last = Some(picture);
         news
     }
 }
@@ -466,6 +486,15 @@ impl Previews {
         thumb.changed.notify_one();
     }
 
+    /// The tab's page is about to go: its painter changes nothing from here on.
+    /// Told while the page is still live: a clearing puts the live ones to sleep,
+    /// and waits for no other.
+    pub fn page_goes(&self, id: &str) {
+        if let Some(thumb) = self.known(id) {
+            thumb.lock().leaves = true;
+        }
+    }
+
     /// The tab goes to sleep: take its last picture while there is a page,
     /// show it, and keep it. `cleared` is from before its page was looked up.
     pub async fn keep(&self, sessions: &Sessions, session: &Session, cleared: u64) {
@@ -481,7 +510,7 @@ impl Previews {
             // One of the page before is not what the tab shows.
             match big.filter(|big| session.screencast_on() && big.url == session.tab.url()) {
                 Some(big) => shrink_apart(big, width).await,
-                None => capture(session, width).await,
+                None => capture(session, width, false).await,
             }
         };
         thumb.lock().leaves = true;
@@ -655,9 +684,8 @@ impl Previews {
             }
         };
         inner.shown = true;
-        inner.last = Some(picture.clone());
-        drop(inner);
         thumb.pulls.offer(&picture);
+        inner.last = Some(picture);
     }
 
     fn path(&self, id: &str) -> PathBuf {
@@ -718,6 +746,11 @@ fn shrink(big: &Picture, width: u32) -> Option<Picture> {
     Some(as_it_is(STANDARD.encode(small)))
 }
 
+/// Whether a picture is of an address that the tab left, and a rule denies.
+fn is_refused(config: &SharedConfig, tab: &Tab, url: &str) -> bool {
+    url != tab.url() && !may_keep(&config.load(), url)
+}
+
 async fn shrink_apart(big: LatestFrame, width: u32) -> Option<Taken> {
     let small = tokio::task::spawn_blocking(move || shrink(&big.frame, width));
     let picture = small.await.ok()??;
@@ -727,13 +760,20 @@ async fn shrink_apart(big: LatestFrame, width: u32) -> Option<Taken> {
     })
 }
 
-/// A picture of the page now, without a screencast.
-async fn capture(session: &Session, width: u32) -> Option<Taken> {
+/// A picture of the page now, without a screencast. With `beside_the_big_one`
+/// at the scale that the browser paints at, and made smaller after. A capture at
+/// another scale makes Chromium keep the page's next change to itself, if it comes
+/// at once, and whoever watches would go on with the page as it was.
+async fn capture(session: &Session, width: u32, beside_the_big_one: bool) -> Option<Taken> {
     let (across, _) = session.viewport();
     let densest = session
         .shared_browser()
         .map_or(1.0, |shared| shared.frame_density);
-    let density = (f64::from(width) / f64::from(across.max(1))).min(densest);
+    let density = if beside_the_big_one {
+        densest
+    } else {
+        (f64::from(width) / f64::from(across.max(1))).min(densest)
+    };
     let captured = {
         // As in `expect_fresh_frame`: no resize in between.
         let _emulation = session.emulation.lock().await;
@@ -781,6 +821,7 @@ impl Sessions {
             inner.shown = false;
         }
         let painter = Painter {
+            config: self.config.clone(),
             big: session.frames.subscribe(),
             session,
             thumb,
@@ -797,14 +838,37 @@ impl Sessions {
             fresh: false,
             unsure: false,
             heard_at: Instant::now(),
-            big_seen: (0, 0),
+            followed: Followed::default(),
             moving: false,
         };
         painter.run().await;
     }
 }
 
+/// The big screencast's last picture that a small one was made of, or in the place
+/// of, and how wide that is.
+#[derive(Default)]
+struct Followed {
+    seq: u64,
+    width: u32,
+}
+
+impl Followed {
+    fn owes(&self, seq: u64, width: u32) -> bool {
+        seq != self.seq || width > self.width
+    }
+
+    /// One that gave no picture is still owed: nothing else may come of a page
+    /// that stands still.
+    fn tried(&mut self, seq: u64, width: u32, gave: bool) {
+        if gave {
+            *self = Self { seq, width };
+        }
+    }
+}
+
 struct Painter {
+    config: SharedConfig,
     session: Arc<Session>,
     thumb: Arc<Thumb>,
     /// The small screencast's pictures. Heard only while it runs: they wait
@@ -836,9 +900,7 @@ struct Painter {
     ended: Option<i64>,
     looked_at: Option<Instant>,
     failures: u32,
-    /// The big screencast's last picture that was looked at, and how wide the
-    /// small one was made of it.
-    big_seen: (u64, u32),
+    followed: Followed,
     moving: bool,
 }
 
@@ -878,9 +940,8 @@ impl Painter {
             Some(_) => 0,
             None => self.failures + 1,
         };
-        // Its last picture is not this one's to change.
-        let taken = taken.filter(|_| !self.thumb.lock().leaves);
-        taken.is_some_and(|taken| self.thumb.give(&self.session.tab, taken))
+        let tab = &self.session.tab;
+        taken.is_some_and(|taken| self.thumb.paint(&self.config, tab, taken))
     }
 
     /// Somebody began to look, and has no picture: on a page that stands still
@@ -900,10 +961,9 @@ impl Painter {
     async fn follow_the_big_one(&mut self, wish: Wish) {
         self.settle();
         self.moving = false;
-        let (seen, width) = self.big_seen;
-        let owes = self.owes() || width < wish.max_width;
         let newest = self.session.newest_frame();
-        if newest.is_none_or(|big| big.seq == seen && !owes) {
+        let owes = |seq| self.owes() || self.followed.owes(seq, wish.max_width);
+        if !newest.is_some_and(|big| owes(big.seq)) {
             tokio::select! {
                 more = self.big.changed() => if more.is_err() {
                     std::future::pending::<()>().await;
@@ -918,9 +978,18 @@ impl Painter {
         }
         // The newest of now, not of before the wait.
         if let Some(big) = self.session.newest_frame() {
-            self.big_seen = (big.seq, wish.max_width);
+            let (seq, width) = (big.seq, wish.max_width);
+            // A page that takes another address and stands still gives no picture
+            // of it by itself.
+            if is_refused(&self.config, &self.session.tab, &big.url) {
+                let picture = self.capture(wish, true).await;
+                self.followed.tried(seq, width, picture.is_some());
+                self.give(picture);
+                return;
+            }
             let waited = now_ms().saturating_sub(big.timestamp).max(0) as u64;
-            let small = shrink_apart(big, wish.max_width).await;
+            let small = shrink_apart(big, width).await;
+            self.followed.tried(seq, width, small.is_some());
             self.give(small);
             self.catch_up(Duration::from_millis(waited), wish);
         }
@@ -975,7 +1044,7 @@ impl Painter {
 
     /// The screencast owes a picture: capture the page instead.
     async fn stand_in(&mut self, wish: Wish) {
-        let picture = self.capture(wish).await;
+        let picture = self.capture(wish, false).await;
         let news = self.give(picture);
         let looked = self.looked_at.unwrap_or_else(Instant::now);
         self.first_by = Some(self.due(wish));
@@ -1024,16 +1093,15 @@ impl Painter {
             return;
         }
         if picture.is_none() {
-            picture = self.capture(wish).await;
+            picture = self.capture(wish, false).await;
         }
         // The same picture twice: it rests.
         self.moving = self.give(picture) || !started;
     }
 
-    async fn capture(&self, wish: Wish) -> Option<Taken> {
-        tokio::time::timeout(CAPTURE_LIMIT, capture(&self.session, wish.max_width))
-            .await
-            .ok()?
+    async fn capture(&self, wish: Wish, beside_the_big_one: bool) -> Option<Taken> {
+        let taking = capture(&self.session, wish.max_width, beside_the_big_one);
+        tokio::time::timeout(CAPTURE_LIMIT, taking).await.ok()?
     }
 
     /// A picture of the small screencast.
@@ -1276,13 +1344,30 @@ mod tests {
             self.1.set_location(url, None);
         }
 
-        /// The tab's painter has a picture of the page as it is.
-        fn paints(&self, height: u32) -> bool {
-            let taken = Taken {
+        /// A picture of the page as it is.
+        fn takes(&self, height: u32) -> Taken {
+            Taken {
                 picture: picture_of(jpeg(340, height), 412.0, 760.0),
                 url: self.1.url(),
-            };
-            self.0.thumb("b1").give(&self.1, taken)
+            }
+        }
+
+        /// The turn of a picture that the tab's painter has.
+        fn shows(&self, taken: Taken) -> bool {
+            self.0.thumb("b1").paint(&self.2, &self.1, taken)
+        }
+
+        fn paints(&self, height: u32) -> bool {
+            self.shows(self.takes(height))
+        }
+
+        /// Whether somebody who asks now is given a picture.
+        async fn has_one_to_give(&self) -> bool {
+            let pulls = &self.0.thumb("b1").pulls;
+            pulls.join("asks");
+            let answer = pulls.pull("asks", None, 0, Duration::ZERO).await;
+            pulls.leave("asks");
+            matches!(answer, Answer::Picture(_))
         }
 
         fn in_memory(&self) -> bool {
@@ -1354,6 +1439,74 @@ mod tests {
         kept.goes("https://other.example/");
         kept.denies("https://shop.example");
         assert!(!kept.in_memory());
+    }
+
+    #[tokio::test]
+    async fn a_picture_that_waited_is_not_shown_when_a_rule_came_for_its_page() {
+        let kept = Kept::new();
+        kept.goes("https://look.example/a");
+        let (first, second) = (kept.takes(100), kept.takes(200));
+        kept.goes("https://shop.example/");
+        assert!(kept.shows(first), "late, and nobody minds");
+        kept.denies("https://look.example");
+        assert!(!kept.in_memory());
+        assert!(!kept.shows(second));
+        assert!(!kept.in_memory() && !kept.has_one_to_give().await);
+        let owes = !kept.0.thumb("b1").lock().shown;
+        assert!(owes, "the page of now is drawn anew");
+        assert!(kept.paints(300));
+        // To look at it while it is open is allowed there too.
+        kept.goes("https://look.example/a");
+        assert!(kept.paints(400) && kept.has_one_to_give().await);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_goes_is_painted_no_more_whoever_cleared_meanwhile() {
+        let kept = Kept::new();
+        let late = kept.takes(100);
+        assert!(kept.paints(200) && kept.has_one_to_give().await);
+        kept.0.page_goes("b1");
+        kept.0.clear().unwrap();
+        assert!(!kept.shows(late));
+        assert!(!kept.in_memory() && !kept.has_one_to_give().await);
+    }
+
+    #[test]
+    fn a_try_that_gives_no_picture_leaves_it_owed() {
+        let mut followed = Followed::default();
+        followed.tried(1, 340, false);
+        assert!(followed.owes(1, 340));
+        followed.tried(1, 340, true);
+        assert!(!followed.owes(1, 340));
+        assert!(followed.owes(2, 340) && followed.owes(1, 680));
+        followed.tried(1, 680, false);
+        assert!(followed.owes(1, 680) && !followed.owes(1, 340));
+        followed.tried(1, 680, true);
+        assert!(!followed.owes(1, 680) && !followed.owes(1, 340));
+    }
+
+    /// Whoever clears finds a picture in both places, or in none.
+    #[tokio::test]
+    async fn a_picture_is_handed_over_before_the_thumbnail_is_let_go() {
+        struct Asks(Arc<Thumb>, AtomicBool);
+        impl std::task::Wake for Asks {
+            fn wake(self: Arc<Self>) {
+                let is_held = self.0.inner.try_lock().is_err();
+                self.1.store(is_held, Ordering::Relaxed);
+            }
+        }
+        let kept = Kept::new();
+        let thumb = kept.0.thumb("b1");
+        thumb.pulls.join("asks");
+        let asks = Arc::new(Asks(thumb.clone(), AtomicBool::new(false)));
+        let waker = asks.clone().into();
+        let mut cx = std::task::Context::from_waker(&waker);
+        let pull = thumb.pulls.pull("asks", None, 0, Duration::from_secs(9));
+        let mut pull = std::pin::pin!(pull);
+        assert!(pull.as_mut().poll(&mut cx).is_pending());
+        assert!(kept.paints(100));
+        assert!(asks.1.load(Ordering::Relaxed));
+        assert!(pull.as_mut().poll(&mut cx).is_ready());
     }
 
     #[test]
