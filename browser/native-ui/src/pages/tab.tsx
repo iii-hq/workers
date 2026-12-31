@@ -49,7 +49,7 @@ import {
 } from '../api'
 import { ask, askWords } from '../chat'
 import { readable, stamp } from '../format'
-import { type Held, heldOf, linkOf, markOf, toChange } from '../part'
+import { codeOf, copyOf, type Held, heldOf, linkOf, markOf, toChange } from '../part'
 import {
   answerHandoff,
   askedOf,
@@ -292,6 +292,10 @@ export function TabPage(props: TabPageProps) {
     setHeld(null)
     setMark(null)
   }
+  // What is told of a part after the person went to another tab is nobody's there.
+  onCleanup(() => {
+    holds++
+  })
   // The mark doesn't follow a page that moves, and a part goes with its page.
   createEffect(on([tab.url, tab.arrivals, tab.closed], letGo, { defer: true }))
   createEffect(
@@ -486,6 +490,16 @@ export function TabPage(props: TabPageProps) {
     iii.ui.toast(said)
   }
 
+  /** All of it or none of it: the worker tells a long part's beginning, and the page has the rest. */
+  const copyPart = async (h: Held, what: 'text' | 'code') => {
+    const ours = what === 'code' ? codeOf(h) : h.text
+    // The page tells its words as it shows them, line by line.
+    const asked = what === 'code' && ours ? '' : await browser.evaluate(tab.id, copyOf(h, what)).catch(() => '')
+    const all = (typeof asked === 'string' && asked) || ours
+    if (all) await copyText(all, what === 'code' ? 'Its HTML is copied' : 'Copied')
+    else iii.ui.toast("It couldn't be copied whole", 'error')
+  }
+
   const openLink = async (h: Held) => {
     const url = await browser.evaluate(tab.id, linkOf(h))
     if (typeof url !== 'string' || !url) iii.ui.toast('There is no link there')
@@ -510,12 +524,15 @@ export function TabPage(props: TabPageProps) {
     ],
   ]
   const addressAct: [MenuAction, () => unknown] = [{ label: 'Copy the address', icon: 'copy' }, copyUrl]
+  /** A menu for what is held, or for the page as it is now: what is chosen in it is not for the page after it. */
   const choose = async (items: [MenuAction, () => unknown][], h?: Held) => {
+    const hold = holds
     const choice = await iii.ui.actionMenu(null, {
       ...(h ? { title: h.name, subtitle: h.selector } : {}),
       actions: items.map(([action]) => action),
     })
-    await run(tab, items[choice]?.[1])
+    if (items[choice] && hold !== holds) iii.ui.toast('The page changed meanwhile')
+    else await run(tab, items[choice]?.[1])
   }
 
   // A long press on the page, at (x, y) in page coordinates.
@@ -543,9 +560,9 @@ export function TabPage(props: TabPageProps) {
     }
     await choose(
       [
-        [{ label: 'Copy', icon: 'copy' }, () => copyText(h.text, 'Copied')],
+        [{ label: 'Copy', icon: 'copy' }, () => copyPart(h, 'text')],
         [{ label: 'Open in a new tab', icon: 'square-plus' }, () => openLink(h)],
-        [{ label: 'Copy its code', icon: 'code' }, () => copyText(h.html, 'Its HTML is copied')],
+        [{ label: 'Copy its code', icon: 'code' }, () => copyPart(h, 'code')],
         [{ label: askWords(tab.id, 'change it'), icon: 'message-circle' }, () => change(h, '')],
         ...pointActs(px, py),
         addressAct,
@@ -592,9 +609,9 @@ export function TabPage(props: TabPageProps) {
           <HeldCard
             tab={tab}
             held={h}
-            onCopy={() => void run(tab, () => copyText(h.text, 'Copied'))}
+            onCopy={() => void run(tab, () => copyPart(h, 'text'))}
             onNewTab={() => void run(tab, () => openLink(h))}
-            onHtml={() => void run(tab, () => copyText(h.html, 'Its HTML is copied'))}
+            onHtml={() => void run(tab, () => copyPart(h, 'code'))}
             onMore={() => void choose([...pointActs(h.x, h.y), addressAct])}
             onAsk={(wish) => void run(tab, () => change(h, wish))}
             onClose={letGo}

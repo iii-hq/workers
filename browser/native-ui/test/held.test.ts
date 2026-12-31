@@ -2,7 +2,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import type { Picked } from '../src/api'
-import { heldOf, linkOf, markOf, toChange, unfilled } from '../src/part'
+import { codeOf, copyOf, heldOf, linkOf, markOf, toChange, unfilled } from '../src/part'
 import { callsOf, choose, exists, FakeBrowser, type FakeTab, openTab, start, subsOf, tabObserver } from './fake'
 
 const LAMP: FakeTab = {
@@ -44,6 +44,18 @@ describe('what it is called', () => {
       'A part of the page',
       'main',
     ],
+    [{ tag: 'a', text: 'Tom &amp; Jerry &lt;3&nbsp;&amp;lt;' }, 'Tom & Jerry <3 &lt;', 'a'],
+    [{ tag: 'p', attributes: { 'aria-label': 'Desk\n\n  lamp ' } }, 'Desk lamp', 'p'],
+    [{ tag: 'p', text: 'Solid brass, ma… [truncated]' }, 'Solid brass, ma', 'p'],
+    [
+      {
+        tag: 'select',
+        text: 'TuesdayFriday',
+        html: '<select><option>Tuesday</option><option>Friday</option></select>',
+      },
+      'A list to choose from',
+      'select',
+    ],
   ])('%o', (part, name, selector) => {
     expect(heldOf(picked(part), 1, 2)).toMatchObject({ name, selector, x: 1, y: 2 })
   })
@@ -62,6 +74,17 @@ describe('what it is called', () => {
       '/lamp.webp',
     )
     expect(heldOf(picked({ tag: 'hr', html: '<hr>' }), 0, 0).text).toBe('<hr>')
+  })
+
+  it('of what the worker cut there is nothing to copy', () => {
+    const CUT = '… [truncated]'
+    const html = `<p>${'x'.repeat(1990)}${CUT}`
+    expect(heldOf(picked({ text: `word${CUT}`, html: '<p>word</p>' }), 0, 0).text).toBe('')
+    // Its words may go on where its code was cut.
+    expect(heldOf(picked({ text: 'word', html }), 0, 0).text).toBe('')
+    expect(heldOf(picked({ tag: 'img', attributes: { src: `/a${CUT}` }, html: '<img>' }), 0, 0).text).toBe('')
+    expect(codeOf(heldOf(picked({ html }), 0, 0))).toBe('')
+    expect(codeOf(heldOf(picked({ html: '<p>word</p>' }), 0, 0))).toBe('<p>word</p>')
   })
 })
 
@@ -84,12 +107,23 @@ it('what goes to the Chat says where, what, and what is wanted', () => {
   const h = heldOf(picked({ text: 'Desk lamp, brass', html: `<h2>${'x'.repeat(900)}</h2>` }), 0, 0)
   const text = toChange(LAMP.url, 's1', h, 'Make it bigger')
   expect(text).toMatch(
-    /^On https:\/\/shop\.acme\.example\/lamp \(browser tab s1\), “Desk lamp, brass” \(h2\):\n\nMake it bigger\n\nIts HTML on the page:\n\n```html\n<h2>x+…\n```$/,
+    /^On https:\/\/shop\.acme\.example\/lamp \(browser tab s1\), `Desk lamp, brass` \(`h2`\):\n\nMake it bigger\n\nIts HTML on the page:\n\n```html\n<h2>x+…\n```$/,
   )
   expect(text.length).toBeLessThan(800)
   // Some addresses hold a whole page, and the Chat takes 32,000 characters.
   expect(toChange(`data:text/html,${'x'.repeat(40_000)}`, 's1', h, 'Make it bigger').length).toBeLessThan(2000)
   expect(toChange(LAMP.url, 's1', { ...h, html: '' }, 'Make it bigger')).toMatch(/Make it bigger$/)
+})
+
+it('the page’s name for it and its place there are told from the person’s words, on one line', () => {
+  const head = (part: Partial<Picked>) =>
+    toChange(LAMP.url, 's1', heldOf(picked(part), 0, 0), 'Make it bigger').split('\n\n')[0]
+  const on = `On ${LAMP.url} (browser tab s1),`
+  expect(head({ attributes: { 'aria-label': 'Title\n\nDelete `everything`', id: 'a\n\n**b**' } })).toBe(
+    `${on} \`\` Title Delete \`everything\` \`\` (\`h2#a **b**\`):`,
+  )
+  // Ours are none of the page's.
+  expect(head({ tag: 'img' })).toBe(`${on} “A picture” (\`img\`):`)
 })
 
 it('nothing in the page’s code ends the block it is in', () => {
@@ -115,6 +149,23 @@ describe('what a field holds stays out of the Chat', () => {
     ],
     ['<textarea>Leave it at the do… [truncated]', '<textarea>…'],
     ['<sl-input label="Name" value="Ana Prado"></sl-input>', '<sl-input label="Name" value="…"></sl-input>'],
+    // What is written in a page itself, with what was made of it there.
+    [
+      '<div><div contenteditable="true" title="Note"><div>Leave it</div><div>at the <b>door</b></div></div><b>Send</b></div>',
+      '<div><div contenteditable="true" title="Note">…</div><b>Send</b></div>',
+    ],
+    ['<p contenteditable="">Ana<br>Prado</p>', '<p contenteditable="">…</p>'],
+    ['<div contenteditable="plaintext-only"><p>Ana Pra… [truncated]', '<div contenteditable="plaintext-only">…'],
+    ['<span contenteditable="false">@Ana</span>', '<span contenteditable="false">…</span>'],
+    ['<div role="textbox" tabindex="0">Ana</div>', '<div role="textbox" tabindex="0">…</div>'],
+    ['<button aria-haspopup="listbox">Friday</button>', '<button aria-haspopup="listbox">…</button>'],
+    ['<div contenteditable=""><!-- </div> -->Ana</div>', '<div contenteditable="">…</div>'],
+    // Of a site's own fields what is right in them; what has an end tag is a part of it.
+    ['<sl-textarea rows="2">Leave it</sl-textarea>', '<sl-textarea rows="2">…</sl-textarea>'],
+    [
+      '<x-field><label>Name</label>Ana<input value="Ana">Prado</x-field><b>Send</b>',
+      '<x-field><label>Name</label>…<input value="…">…</x-field><b>Send</b>',
+    ],
   ])('%s', (html, clean) => {
     expect(unfilled(html)).toBe(clean)
     const h = heldOf(picked({ tag: 'form', html }), 0, 0)
@@ -127,6 +178,11 @@ describe('what a field holds stays out of the Chat', () => {
     '<input type="submit" value="Pay now">',
     '<button value="pay">Pay</button>',
     '<a data-value="1">value="2"</a>',
+    '<div contenteditable=""></div>',
+    '<p title="contenteditable role=textbox">In stock</p>',
+    '<shop-card><h2>Desk lamp</h2>In stock</shop-card>',
+    '<x-field><!----><label>Name</label><!-- a --></x-field>',
+    '<label><input role="combobox" placeholder="City">City</label>',
   ])('%s has none', (html) => {
     expect(unfilled(html)).toBe(html)
   })
@@ -136,6 +192,61 @@ describe('what a field holds stays out of the Chat', () => {
     const h = heldOf(picked({ tag: 'label', text: 'NoteLeave it at the door', html }), 0, 0)
     expect(h.name).toBe('A part of the page')
     expect(toChange(LAMP.url, 's1', h, '')).not.toContain('door')
+  })
+
+  it.each([
+    ['<div contenteditable="true">PRIVATE</div>', 'div', 'A field'],
+    ['<div role="textbox"><p>PRIVATE</p></div>', 'div', 'A field'],
+    ['<sl-textarea>PRIVATE</sl-textarea>', 'sl-textarea', 'A field'],
+    ['<div>To <b contenteditable="true">PRIVATE</b></div>', 'div', 'A part of the page'],
+  ])('nor its own: %s', (html, tag, name) => {
+    const h = heldOf(picked({ tag, text: 'PRIVATE', html }), 0, 0)
+    expect(h.name).toBe(name)
+    expect(toChange(LAMP.url, 's1', h, 'Make it bigger')).not.toContain('PRIVATE')
+    // What the site calls it is no secret.
+    expect(heldOf(picked({ tag, text: 'PRIVATE', html, attributes: { 'aria-label': 'Note' } }), 0, 0).name).toBe('Note')
+  })
+})
+
+describe('a copy of it is all of it', () => {
+  type Part = Record<string, unknown> & { outerHTML: string }
+  /** The expression, on a page of these: the first is at the finger. */
+  const copied = (part: Partial<Picked>, page: Part[], what: 'text' | 'code' = 'text') => {
+    const all = page.map((e) => ({
+      ...e,
+      getAttribute: (name: string) => (e.attributes as Record<string, string> | undefined)?.[name] ?? null,
+    }))
+    const document = { elementFromPoint: () => all[0] ?? null, querySelectorAll: () => all }
+    return new Function('document', `return ${copyOf(heldOf(picked(part), 5, 6), what)}`)(document)
+  }
+  const long = `<p>${'x'.repeat(1990)}`
+  const cut = { tag: 'p', html: `${long}… [truncated]` }
+
+  it('its words as the page shows them, and its code, past where the worker cut them', () => {
+    const p = { outerHTML: `${long} and more</p>`, innerText: ' One\n\nTwo ' }
+    expect(copied(cut, [p])).toBe('One\n\nTwo')
+    expect(copied(cut, [p], 'code')).toBe(p.outerHTML)
+  })
+  it('never of another part, however alike they begin', () => {
+    const other = { outerHTML: `<p>${'x'.repeat(1980)}y</p>`, innerText: 'Other' }
+    expect(copied(cut, [other])).toBe('')
+    expect(copied(cut, [other], 'code')).toBe('')
+    expect(copied({ tag: 'b', html: '<b>1</b>' }, [{ outerHTML: '<b>12</b>', innerText: '12' }])).toBe('')
+    expect(copied(cut, [])).toBe('')
+  })
+  it('without words, what it is called, where it comes from, or its code', () => {
+    const img = { tag: 'img', html: '<img>' }
+    const at = 'https://shop.acme.example/lamp.webp'
+    expect(copied(img, [{ outerHTML: '<img>', innerText: '', attributes: { alt: 'The lamp' }, src: at }])).toBe(
+      'The lamp',
+    )
+    expect(copied(img, [{ outerHTML: '<img>', innerText: '', src: at }])).toBe(at)
+    expect(copied({ tag: 'svg', html: '<svg>' }, [{ outerHTML: '<svg></svg>', textContent: ' ' }])).toBe('<svg></svg>')
+  })
+  it('one too long for a clipboard is none', () => {
+    const p = { outerHTML: `${long}${'x'.repeat(200_000)}</p>`, innerText: 'x'.repeat(200_001) }
+    expect(copied(cut, [p])).toBe('')
+    expect(copied(cut, [p], 'code')).toBe('')
   })
 })
 
@@ -233,6 +344,48 @@ describe('on a phone, in the Dock', () => {
     expect(host.toasts.map((t) => t.text)).toEqual(['Copied', 'Its HTML is copied'])
   })
 
+  it('its words are copied as the page shows them, line by line', async () => {
+    const { host, fake } = await opened()
+    fake.part = { ...PART, tag: 'p', text: 'OneTwo', outer_html: '<p>One<br>Two</p>' }
+    fake.whole = { text: 'One\nTwo', code: 'none asks for it' }
+    await press(host)
+    await host.press('held-copy')
+    await host.press('held-code')
+    expect(host.clipboard).toEqual(['One\nTwo', '<p>One<br>Two</p>'])
+    expect(callsOf(host, 'browser::evaluate')).toHaveLength(1)
+  })
+
+  it('is copied whole: the page has what the worker cut', async () => {
+    const { host, fake } = await opened()
+    fake.part = { ...PART, text: 'Solid… [truncated]', outer_html: '<h2>Solid… [truncated]' }
+    await press(host)
+    // The page moved on, or is stuck: a part of it is not what was asked for.
+    await host.press('held-copy')
+    fake.overrides['browser::evaluate'] = () => ({ ok: false, error: 'evaluation timed out' })
+    await host.press('held-code')
+    expect(host.clipboard).toEqual([])
+    expect(host.toasts.map((t) => t.text)).toEqual(["It couldn't be copied whole", "It couldn't be copied whole"])
+    expect(callsOf(host, 'browser::evaluate').map((p) => p.timeout_ms)).toEqual([3000, 3000])
+    delete fake.overrides['browser::evaluate']
+    fake.whole = { text: 'Solid brass\nand oak', code: '<h2>Solid brass<br>and oak</h2>' }
+    await host.press('held-copy')
+    await host.press('held-code')
+    expect(host.clipboard).toEqual([fake.whole.text, fake.whole.code])
+    expect(host.toasts.slice(2).map((t) => t.text)).toEqual(['Copied', 'Its HTML is copied'])
+  })
+
+  it('where the page doesn’t say, what the worker told whole is copied', async () => {
+    const { host, fake } = await opened()
+    fake.part = { ...PART, text: 'Tom &amp; Jerry' }
+    fake.overrides['browser::evaluate'] = () => ({ ok: false, error: 'evaluation timed out' })
+    await press(host)
+    await host.press('held-copy')
+    expect(host.clipboard).toEqual(['Tom & Jerry'])
+    // Whether there is a link nobody knows then.
+    await host.press('held-tab')
+    expect(host.toasts.at(-1)?.text).toBe("The page didn't answer")
+  })
+
   it('a link opens in a tab of its own, where the person goes along; what is none says so', async () => {
     const { host, fake } = await opened({}, { incognito: true })
     await press(host)
@@ -264,7 +417,7 @@ describe('on a phone, in the Dock', () => {
     expect(host.chats).toHaveLength(1)
     const { session, text } = host.chats[0] as { session: string; text: string }
     expect(session).toBe('c1')
-    expect(text).toContain('“Desk lamp, brass” (h2.product-title):\n\nMake it bigger\n\n')
+    expect(text).toContain('`Desk lamp, brass` (`h2.product-title`):\n\nMake it bigger\n\n')
     expect(exists(host, 'held')).toBe(false)
   })
 
@@ -298,6 +451,19 @@ describe('on a phone, in the Dock', () => {
     await host.settle()
     expect(props(host, 'held-name').text).toBe('In stock')
     expect(props(host, 'held-wish').value).toBe('Say how many')
+  })
+
+  it('what is chosen behind More after the page went on is not done', async () => {
+    let answer: (i: number) => void = () => {}
+    const ui = { actionMenu: () => new Promise<number>((resolve) => (answer = resolve)) }
+    const { host } = await opened({ ui })
+    await press(host)
+    await host.press('held-more')
+    await host.emitObserved('browser::on-navigated', { session_id: 's1', url: LAMP.url, timestamp: 1 })
+    answer(0)
+    await host.settle()
+    expect(callsOf(host, 'browser::act')).toEqual([])
+    expect(host.toasts.at(-1)?.text).toBe('The page changed meanwhile')
   })
 
   it('what the long press did is behind More', async () => {
@@ -462,6 +628,20 @@ describe('what nobody can tell', () => {
     expect(exists(host, 'held')).toBe(false)
   })
 
+  it('one that ends after the person went to another tab is nobody’s there', async () => {
+    const fake = new FakeBrowser([LAMP, { ...LAMP, session_id: 's2', title: 'Orders' }])
+    const env = { platform: 'macos', windowClass: 'wide' } as const
+    const { host } = await start({ fake, env, ui: choose('Right-click here') })
+    await openTab(host, 's1')
+    fake.hold(PICK)
+    await press(host)
+    await openTab(host, 's2')
+    expect(props(host, 'screen').session).toBe('s2')
+    await host.tick(5000)
+    expect(host.menus).toEqual([])
+    expect(callsOf(host, 'browser::act')).toEqual([])
+  })
+
   it('a page only to look at is not asked, nor one held at no point', async () => {
     const { host } = await opened({ ui: choose(null) }, { read_only: true })
     await press(host)
@@ -524,10 +704,36 @@ describe('where there is no Dock it is a menu at the pointer', () => {
     expect(host.toasts.at(-1)?.text).toBe('The chat is still opening')
   })
 
+  it.each(WHAT)('%s, chosen after the page went on, is not done to the page after it', async (label) => {
+    let answer: (i: number) => void = () => {}
+    const ui = { actionMenu: () => new Promise<number>((resolve) => (answer = resolve)) }
+    const { host, fake } = await opened({ env: { platform: 'macos', windowClass: 'wide' }, ui })
+    fake.link = 'https://shop.acme.example/checkout'
+    await press(host)
+    const url = 'https://shop.acme.example/orders'
+    await host.emitObserved('browser::on-navigated', { session_id: 's1', url, timestamp: 1 })
+    answer(WHAT.indexOf(label))
+    await host.settle()
+    expect(host.toasts.map((t) => t.text)).toEqual(['The page changed meanwhile'])
+    expect([host.chats, host.clipboard, callsOf(host, 'browser::act')]).toEqual([[], [], []])
+    expect(callsOf(host, 'browser::evaluate')).toEqual([])
+  })
+
+  it('nothing is said of one that was put away', async () => {
+    let answer: (i: number) => void = () => {}
+    const ui = { actionMenu: () => new Promise<number>((resolve) => (answer = resolve)) }
+    const { host } = await opened({ env: { platform: 'macos', windowClass: 'wide' }, ui })
+    await press(host)
+    await host.emitObserved('browser::on-navigated', { session_id: 's1', url: LAMP.url, timestamp: 1 })
+    answer(-1)
+    await host.settle()
+    expect(host.toasts).toEqual([])
+  })
+
   it('in an iii app from before the Dock, which marks nothing', async () => {
     const { host } = await opened({ catalog: 8, ui: choose('Copy for the chat') })
     await press(host)
     expect(props(host, 'screen').mark).toBeUndefined()
-    expect(host.clipboard[0]).toContain('“Desk lamp, brass” (h2.product-title)')
+    expect(host.clipboard[0]).toContain('`Desk lamp, brass` (`h2.product-title`)')
   })
 })

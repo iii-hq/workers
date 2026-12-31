@@ -46,8 +46,10 @@ export interface Said {
   sub?: string
 }
 
-/** A row in words. */
-export function said(w: Wrong): Said {
+/** A row in words; for the Chat with the page's own, its paths and its files, marked as such. */
+export function said(w: Wrong, inChat = false): Said {
+  const own = (text = '') => (inChat ? quoted(text) : text)
+  const titled = (text = '') => (inChat ? quoted(text) : `“${text}”`)
   const often = times(w.times)
   if (w.kind === 'threw' || w.kind === 'logged') {
     const file = fileOf(w.path) || w.host || (w.path ? 'the page itself' : '')
@@ -64,7 +66,7 @@ export function said(w: Wrong): Said {
     const some = w.status !== undefined || w.error?.startsWith('ERR_BLOCKED_BY_')
     const who = some ? w.path || w.host : w.host || w.path
     return {
-      title: who ? `“${who}” ${some ? "didn't come" : "didn't answer"}` : "Something didn't come",
+      title: who ? `${titled(who)} ${some ? "didn't come" : "didn't answer"}` : "Something didn't come",
       sub: joined(why, often) || undefined,
     }
   }
@@ -72,8 +74,11 @@ export function said(w: Wrong): Said {
   const file = fileOf(w.path)
   const answer = w.status ? `The server answered ${w.status}` : ''
   return missing && w.of !== 'page' && file
-    ? { title: missing, sub: joined(file, often) }
-    : { title: missing || `“${w.path || w.host || 'Something'}” didn't come`, sub: joined(answer, often) || undefined }
+    ? { title: missing, sub: joined(own(file), often) }
+    : {
+        title: missing || `${w.path || w.host ? titled(w.path || w.host) : 'Something'} didn't come`,
+        sub: joined(answer, often) || undefined,
+      }
 }
 
 /** `3 things went wrong`. */
@@ -107,7 +112,7 @@ const TOLD = 12
 export function toFix(url: string, tab: string, rows: readonly Wrong[], count: number): string {
   const lines = rows.slice(0, TOLD).map((w) => {
     const script = w.kind === 'threw' || w.kind === 'logged'
-    const { title, sub } = said(script ? { ...w, text: undefined, host: undefined, path: undefined } : w)
+    const { title, sub } = said(script ? { ...w, text: undefined, host: undefined, path: undefined } : w, true)
     const request = w.method && w.path ? quoted(`${w.method} ${w.host ?? ''}${w.path}`) : ''
     const answer = w.status && !sub?.includes(String(w.status)) ? String(w.status) : w.error
     const file = script ? `${w.host ?? ''}${w.path ?? ''}` : ''
