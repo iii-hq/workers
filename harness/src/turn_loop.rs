@@ -886,7 +886,8 @@ async fn generate_step(
         // validated (live-caught by the validation_chain e2e: a turn that
         // burned its steps mid-loop finalized "completed" with the goal
         // unmet).
-        return (match Box::pin(deps.hooks.run_post_turn(&record, record.step, &text)).await {
+        let validated = deps.hooks.run_post_turn(deps, &record, record.step, &text);
+        return (match Box::pin(validated).await {
             Ok(()) => finalize_completed(deps, &session, &mut record, Some(text)).await,
             Err(deny) => {
                 record.result = Some(text);
@@ -2038,26 +2039,14 @@ async fn generate_step(
     }
 
     // Persist the final assistant message into the streamed entry.
-    let _ = session
-        .update_message(
-            &record.session_id,
-            &assistant_id,
-            &outcome.message.content,
-            outcome.message.usage.as_ref(),
-            Some(outcome.message.stop_reason),
-            false,
-            Some(AgentMessage::now_ms()),
-            Some(&assistant_origin),
-            // The placeholder carries the turn's provider, empty when the
-            // turn named only a model and the router chose: record the one
-            // that served it, so usage and telemetry can name it.
-            record
-                .options
-                .provider
-                .is_none()
-                .then_some(outcome.message.provider.as_str()),
-        )
-        .await?;
+    Box::pin(save_reply(
+        &session,
+        &record,
+        &assistant_id,
+        &outcome.message,
+        &assistant_origin,
+    ))
+    .await?;
 
     // post_generate hooks: observe only (the message already streamed).
     Box::pin(deps.hooks.run_post_generate(
@@ -2114,6 +2103,79 @@ async fn generate_step(
         guard: _guard,
         replayed: false,
     })))
+}
+
+/// Writes the finished reply into its entry, again while the session store is
+/// away for a moment: the reply is billed and nowhere else, and the step's own
+/// retry would generate it anew. Nothing holds the session's lock here, so this
+/// can wait out a restart.
+/// The store replaces the entry's content: written twice it is the same reply,
+/// one revision and one update event later.
+async fn save_reply(
+    session: &SessionClient,
+    record: &TurnRecord,
+    entry_id: &str,
+    reply: &AssistantMessage,
+    origin: &Value,
+) -> Result<(), HarnessError> {
+    /// No new wait begins after it: the last try starts up to 5 s later and may
+    /// last `session_timeout_ms` more.
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+    let finished_at = AgentMessage::now_ms();
+    let started = std::time::Instant::now();
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let written = session
+            .update_message(
+                &record.session_id,
+                entry_id,
+                &reply.content,
+                reply.usage.as_ref(),
+                Some(reply.stop_reason),
+                false,
+                Some(finished_at),
+                Some(origin),
+                // The placeholder carries the turn's provider, empty when the
+                // turn named only a model and the router chose: record the one
+                // that served it, so usage and telemetry can name it.
+                record
+                    .options
+                    .provider
+                    .is_none()
+                    .then_some(reply.provider.as_str()),
+            )
+            .await;
+        match written {
+            Ok(_) => return Ok(()),
+            Err(error) if started.elapsed() < PATIENCE && retryable_reply_write_error(&error) => {
+                tracing::warn!(
+                    session_id = %record.session_id,
+                    turn_id = %record.turn_id,
+                    attempt,
+                    %error,
+                    "the finished reply was not saved; retrying"
+                );
+                tokio::time::sleep(reply_write_wait(attempt)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// The wait after the `attempt`th failed write: 250 ms, doubled up to 5 s.
+fn reply_write_wait(attempt: u32) -> std::time::Duration {
+    let doubled = 250_u64.saturating_mul(1 << attempt.saturating_sub(1).min(8));
+    std::time::Duration::from_millis(doubled.min(5_000))
+}
+
+/// Whether the store may take the reply in a moment: it is away, slow, or its
+/// storage failed (a full disk). An answer about the write itself stays.
+fn retryable_reply_write_error(error: &HarnessError) -> bool {
+    const UPDATE: &str = "session::update-message:";
+    dependency_catching_up(error, UPDATE)
+        || matches!(error, HarnessError::Dependency(message)
+            if message.starts_with(UPDATE) && message.contains("session/storage:"))
 }
 
 /// Custom entry keeping the usage of a generation a regenerated step
@@ -3944,7 +4006,7 @@ async fn complete_validated(
     record: &mut TurnRecord,
     value: Value,
 ) -> Result<TurnStepResult, HarnessError> {
-    match deps.hooks.run_post_turn(record, record.step, &value).await {
+    match Box::pin(deps.hooks.run_post_turn(deps, record, record.step, &value)).await {
         // Both tails contain large async states. Inlining them propagates
         // through the output-contract and dispatch futures, exhausting the
         // SDK thread's debug stack when completion reads or resolves a parent.
@@ -5341,12 +5403,13 @@ async fn append_function_result(
     entry_id: &str,
     origin: &Value,
 ) -> Result<(), HarnessError> {
+    let data = crate::side_chat::consult::mask::result(record, data.clone());
     let message = AgentMessage::FunctionResult(crate::types::message::FunctionResultMessage {
         role: crate::types::message::FunctionResultRoleTag::FunctionResult,
         function_call_id: call.id.clone(),
         function_id: call.function_id.clone(),
-        content: crate::side_chat::consult::mask::result(record, &data.content),
-        details: data.details.clone(),
+        content: data.content,
+        details: data.details,
         is_error: data.is_error,
         timestamp: AgentMessage::now_ms(),
     });
@@ -5387,16 +5450,24 @@ async fn append_function_result(
 }
 
 fn retryable_function_result_append_error(error: &HarnessError) -> bool {
-    let HarnessError::Dependency(message) = error else {
-        return false;
-    };
-    let message = message.to_ascii_lowercase();
     // A timed-out append is retried too: the append is idempotent on
     // `entry_id`, and a slow session store (cold replay of a large transcript)
     // is a dependency catching up, not a broken turn — one timeout finalised a
     // live turn as failed with no retry (Linkly Ch. 7, MOT-4718).
-    message.starts_with("session::append:")
+    dependency_catching_up(error, "session::append:")
+}
+
+/// Whether the call `error` names by its `prefix` failed because its worker is
+/// not registered yet, not connected, slow, or went away during the call (the
+/// engine answers `invocation_stopped`).
+fn dependency_catching_up(error: &HarnessError, prefix: &str) -> bool {
+    let HarnessError::Dependency(message) = error else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    message.starts_with(prefix)
         && (message.contains("function_not_found")
+            || message.contains("invocation_stopped")
             || message.contains("not connected")
             || message.contains("timed out"))
 }
@@ -7478,7 +7549,8 @@ mod tests {
 
     use super::{
         ExposeMode, call_description, cancel_requested, concrete_allowed_tools,
-        count_model_visible, dispatch_unless_stopped, retryable_function_result_append_error,
+        count_model_visible, dispatch_unless_stopped, reply_write_wait,
+        retryable_function_result_append_error, retryable_reply_write_error,
         transient_resume_allowed, turn_step_matches,
     };
 
@@ -9106,6 +9178,12 @@ mod tests {
         assert!(retryable_function_result_append_error(
             &HarnessError::Dependency("session::append: invocation timed out".into())
         ));
+        // The store went away during the append.
+        assert!(retryable_function_result_append_error(
+            &HarnessError::Dependency(
+                "session::append: remote error (invocation_stopped): Invocation stopped".into()
+            )
+        ));
         assert!(!retryable_function_result_append_error(
             &HarnessError::Dependency("session::append: invalid message".into())
         ));
@@ -9117,6 +9195,32 @@ mod tests {
         assert!(!retryable_function_result_append_error(
             &HarnessError::Internal("session::append: function_not_found".into())
         ));
+    }
+
+    #[test]
+    fn a_reply_is_written_again_only_while_the_store_is_away() {
+        let error = |text: &str| {
+            HarnessError::Dependency(format!("session::update-message: remote error {text}"))
+        };
+        for away in [
+            "(function_not_found): Function not found",
+            "(invocation_stopped): Invocation stopped",
+            "(timeout): invocation timed out",
+            "(invocation_failed): handler error: session/storage: No space left on device",
+        ] {
+            assert!(retryable_reply_write_error(&error(away)), "{away}");
+        }
+        for answer in [
+            "(invocation_failed): handler error: session/entry_not_found: entry e_1",
+            "(invocation_failed): handler error: session/invalid_request: too deep",
+        ] {
+            assert!(!retryable_reply_write_error(&error(answer)), "{answer}");
+        }
+        let append = HarnessError::Dependency("session::append: invocation timed out".into());
+        assert!(!retryable_reply_write_error(&append));
+
+        let waits: Vec<u128> = (1..10).map(|n| reply_write_wait(n).as_millis()).collect();
+        assert_eq!(waits, [250, 500, 1000, 2000, 4000, 5000, 5000, 5000, 5000]);
     }
 
     fn queued(message: AgentMessage) -> crate::state::QueuedMessage {
