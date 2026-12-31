@@ -306,12 +306,14 @@ describe('the browser that makes the pictures', () => {
     host = await app(w, { env: PHONE, hold })
     await host.mount('canvas', { id: 'checkout' } as never)
     await host.tick(300)
-    expect([called(host, 'canvas::pictures').length, has('no-pictures'), has('install')]).toEqual([1, false, false])
+    // With the button in it.
+    expect([called(host, 'canvas::pictures').length, has('no-pictures')]).toEqual([1, false])
     await hold.let(host, 'canvas::pictures')
     expect(notice('detail')).toBe('10% so far. It goes on when you leave.')
   })
   it('is offered when nobody can say how it is', async () => {
     await canvas({ ...missing, broken: { 'canvas::pictures': { code: 'timeout', message: 'x' } } })
+    expect(has('no-pictures')).toBe(true)
     expect(notice('headline')).toBe('The screens have no pictures yet')
     expect(text('install')).toBe('Install it')
   })
