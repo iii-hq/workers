@@ -124,6 +124,22 @@ never reserved anywhere; point dev servers at it to avoid port fights.
 read as merged, and `worktree::prune` removes integrated-but-ahead worktrees
 instead of holding them forever.
 
+The calls that look at a worktree run git without the file watcher, hooks,
+filters and merge drivers set up in the repository, and fetch nothing. In a
+partial clone `diffstat` is empty when it needs a file the clone does not
+have. A branch that only merges with a merge driver of the repository's own
+does not read as integrated. A submodule with changes in it counts as one
+unstaged path, unless its `ignore` setting passes them over. A link in the
+place of a submodule is not followed, and submodules more than 16 deep in each
+other fail the status. A file that goes through a filter, as with Git LFS,
+counts as changed once it was written again, even with the same content, until
+an ordinary `git status` has run in the worktree. The names of filters, merge
+drivers and hooks are looked up right before each git call, so one that is
+added in between is not switched off.
+Creating and landing a worktree keep the repository's filters, merge drivers,
+signature program and remotes, but run none of its hooks (`post-checkout`,
+`pre-rebase` and the like).
+
 ### Removal and trash
 
 `worktree::remove` never blocks on a large directory delete: the worktree
@@ -258,7 +274,10 @@ the worktree and `worktree::on-land-blocked` is called with
 resolves in place (its filesystem scope already roots at the worktree),
 finishes with `git rebase --continue`, and reruns `worktree::land`. A rerun
 while the rebase is still unresolved returns `W402`; pass
-`force_restart: true` to abort the rebase, reset, and start the land over.
+`force_restart: true` to abort the rebase, reset, and start the land over. The
+reset leaves submodules as they are, also with `submodule.recurse` set, so one
+with changes in it, or at another commit, blocks the land with `W220` until it
+is put back in place.
 
 ## HTTP endpoints
 

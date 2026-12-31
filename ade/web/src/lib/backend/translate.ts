@@ -61,6 +61,7 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
           pendingApproval: true,
           functionCallId: record.function_call_id,
           sessionId: record.session_id,
+          pendingAt: record.pending_at,
           ...(record.namespace ? { namespace: record.namespace } : {}),
           ...(accessRequest
             ? {

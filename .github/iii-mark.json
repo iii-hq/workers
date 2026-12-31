@@ -3,10 +3,6 @@
     {
       "path": "ade/web/src/lib/iii-mark.ts",
       "import": "lib/iii-mark"
-    },
-    {
-      "path": "packages/native-ui-docs/src/components/logo.tsx",
-      "import": "components/logo"
     }
   ],
   "favicons": {
@@ -16,6 +12,9 @@
       },
       {
         "path": "ade/web/.storybook/public/favicon.svg"
+      },
+      {
+        "path": "packages/native-ui-docs/src/app/icon.svg"
       }
     ],
     "png": [
