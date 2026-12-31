@@ -1626,6 +1626,8 @@ pub struct Session {
     /// The page of a tab that slept is loading again: who acts on it waits,
     /// whoever woke the tab (`Sessions::activate`).
     pub(crate) restoring: tokio::sync::watch::Sender<bool>,
+    /// What the page had when it went to sleep is on its way back into it.
+    resuming: AtomicBool,
     /// Loud policy denial captured by the session navigation gate for the
     /// explicit navigation or execute call currently holding the lock.
     navigation_error: Mutex<Option<String>>,
@@ -3324,6 +3326,7 @@ impl Sessions {
             exec_state: Mutex::new(serde_json::Value::Object(serde_json::Map::new())),
             navigation_lock: tokio::sync::Mutex::new(()),
             restoring: tokio::sync::watch::Sender::new(restores),
+            resuming: AtomicBool::new(false),
             page_navigation: Arc::default(),
             download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),
@@ -3933,6 +3936,7 @@ impl Sessions {
             exec_state: Mutex::new(serde_json::Value::Object(serde_json::Map::new())),
             navigation_lock: tokio::sync::Mutex::new(()),
             restoring: tokio::sync::watch::Sender::new(false),
+            resuming: AtomicBool::new(false),
             page_navigation: Arc::default(),
             download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),

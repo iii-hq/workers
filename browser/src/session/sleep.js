@@ -31,7 +31,8 @@
   addEventListener('input', edit, true);
 
   globalThis.canSleep = () => {
-    if (document.readyState !== 'complete' || location.protocol === 'blob:') return false;
+    // 'interactive' is enough: a page whose last picture never comes stays there.
+    if (document.readyState === 'loading' || location.protocol === 'blob:') return false;
     for (const field of edited) if (hasText(field)) return false;
     const roots = [document];
     for (const root of roots) {

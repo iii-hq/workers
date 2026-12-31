@@ -2,6 +2,7 @@
 //! here is part of TabRecord, event payloads or the session's public state.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use serde::Deserialize;
 
@@ -110,8 +111,10 @@ impl Sessions {
         // The viewer can size and show the page now. Other callers wait
         // through the removal of the one-use script.
         let opened = session.clone();
+        opened.resuming.store(script.is_some(), Ordering::Relaxed);
         tokio::spawn(async move {
             self.restore_page(&opened, &url, turn, script).await;
+            opened.resuming.store(false, Ordering::Relaxed);
             opened.restoring.send_replace(false);
         });
         Ok(session)

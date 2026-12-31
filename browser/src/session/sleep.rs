@@ -168,10 +168,18 @@ impl Ready {
     }
 }
 
+/// It would lose what it had, its address, or the call that waits for it. A page
+/// that has all it had can go on loading for as long as it likes.
+fn is_coming_back(session: &Session) -> bool {
+    let is_waited_for = || session.restoring.receiver_count() > 0;
+    session.resuming.load(Ordering::Relaxed)
+        || (*session.restoring.borrow() && (is_waited_for() || session.tab.url() == "about:blank"))
+}
+
 impl Sessions {
     pub(super) fn busy_for_sleep(&self, session: &Session) -> bool {
         self.is_needed(session)
-            || *session.restoring.borrow()
+            || is_coming_back(session)
             || (session.painting.busy()
                 && super::painting::can_rest(session.kind, session.headless, session.engine()))
             || session.tab.opening.try_lock().is_err()

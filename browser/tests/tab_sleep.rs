@@ -327,3 +327,72 @@ async fn storage_one_byte_over_the_limit_keeps_the_page_and_just_under_returns_w
     assert!(yes(&back, &format!("sessionStorage.getItem('k') === {under}")).await);
     sessions.stop_all().await;
 }
+
+/// A server that answers `/` at once with a page whose picture never comes.
+async fn serve_endless() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+    let listener = listener.expect("bind loopback");
+    let own = listener.local_addr().expect("local addr");
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((mut asked, _)) = listener.accept().await {
+            let mut head = [0u8; 4096];
+            let read = asked.read(&mut head).await.unwrap_or(0);
+            if head[..read].starts_with(b"GET / ") {
+                let page = "<h1>here</h1><img src=/never>";
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{page}",
+                    page.len()
+                );
+                let _ = asked.write_all(answer.as_bytes()).await;
+            }
+            open.push(asked);
+        }
+    });
+    format!("http://{own}/")
+}
+
+/// Such a page is not waited for, neither the first time nor once it was woken.
+/// What it had is, until that is back in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_that_never_finishes_loading_sleeps_again_and_loses_nothing() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (sessions, _) = worker(&scratch, |c| c.default_timeout_ms = 1000);
+    let tab = open(&sessions, None, serve_endless().await).await;
+    let wakes = async || {
+        let back = sessions.activate(&tab.id).await.expect("it wakes");
+        let there = async {
+            let here = "document.querySelector('h1')?.textContent === 'here'";
+            while !back
+                .page
+                .evaluate(here)
+                .await
+                .is_ok_and(|here| here.into_value::<bool>().is_ok_and(|here| here))
+            {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let there = timeout(Duration::from_secs(10), there).await;
+        there.expect("its document comes");
+        back
+    };
+    for _ in 0..2 {
+        sessions.sleep(&tab.id, "idle").await;
+        assert!(sessions.get(&tab.id).is_none(), "nothing holds it");
+        wakes().await;
+    }
+    let back = wakes().await;
+    run(&back, "sessionStorage.setItem('kept', 'yes')").await;
+    sessions.sleep(&tab.id, "idle").await;
+    assert!(sessions.get(&tab.id).is_none());
+
+    let back = wakes().await;
+    sessions.sleep(&tab.id, "idle").await;
+    assert!(sessions.get(&tab.id).is_some(), "it is still coming back");
+    assert!(yes(&back, "sessionStorage.getItem('kept') === 'yes'").await);
+    sessions.stop_all().await;
+}
