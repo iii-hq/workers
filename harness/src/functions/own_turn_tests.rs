@@ -103,16 +103,21 @@ async fn its_turn_runs_on_the_model_it_was_sent_with() {
 }
 
 // Prevents: the person's message held for a usage limit without a try, or carried on where
-// the setting is off, because the turn before it was a schedule's.
+// the setting is off, because the turn before it was a schedule's; and a schedule's that
+// is not, because the one before was the person's or a Stop came.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn its_turn_is_the_persons_whatever_ran_before() {
-    for resumes in [false, true] {
-        let stack = later(&["a"]).await;
-        let mut scheduled = turn(&stack).await;
-        scheduled.options.carry_on = true;
-        crate::state::put_turn(&stack.deps.iii, &scheduled, 1_000)
+async fn its_turn_is_its_senders_whatever_ran_before() {
+    for (resumes, schedules) in [(false, false), (true, false), (false, true), (true, true)] {
+        let stack = later(&[]).await;
+        let mut before = turn(&stack).await;
+        before.options.carry_on = !schedules;
+        crate::state::put_turn(&stack.deps.iii, &before, 1_000)
             .await
             .unwrap();
+        let mut req = request("s", "a", Some("a"), None);
+        let options = req.options.as_mut().unwrap();
+        (options.after_turn, options.carry_on) = (true, Some(schedules));
+        Box::pin(handle_call(&stack.deps, req)).await.unwrap();
         if resumes {
             stopped(&stack).await;
             resumed(&stack).await;
@@ -121,9 +126,12 @@ async fn its_turn_is_the_persons_whatever_ran_before() {
         }
 
         let own = turn(&stack).await;
-        assert_eq!(transcript(&stack).last().unwrap(), "a");
-        assert_ne!(own.turn_id, scheduled.turn_id);
-        assert!(own.asked_now && !own.options.carry_on, "resumes: {resumes}");
+        let case = format!("resumes: {resumes}, a schedule's: {schedules}");
+        assert_eq!(transcript(&stack).last().unwrap(), "a", "{case}");
+        assert_ne!(own.turn_id, before.turn_id, "{case}");
+        assert_eq!(own.options.carry_on, schedules, "{case}");
+        // Whoever presses Resume is there.
+        assert_eq!(own.asked_now, resumes || !schedules, "{case}");
     }
 }
 

@@ -4034,20 +4034,30 @@ fn note_written(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -
     new
 }
 
+/// Which reading of the queue at a turn's end it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sweep {
+    /// Before the turn is stored as over.
+    First,
+    /// Right after that, for what came in between.
+    Second,
+    /// For a turn after the one that ended, with nothing of it.
+    OwnTurn,
+}
+
 /// Finalize drain: a message that parked after the loop's last in-step queue
 /// check still lands in the transcript here. Returns `true` when it delivered a
 /// MODEL-VISIBLE message — the signal that the finalizing turn must reseed
 /// (via [`reseed_after_finalize_drain`]) so something reacts to it. Without the
 /// reseed a parked notification sits unread with no turn to process it, which
 /// strands an autonomous run that ended its turn expecting the fire to notify it.
-/// Never blocks the finalise. `own_turn`: what it delivers begins a turn after the
-/// finished one instead of going on with it.
+/// Never blocks the finalise.
 async fn drain_queued_best_effort(
     deps: &Deps,
     session: &SessionClient,
     record: &mut TurnRecord,
     failure: Option<FailureInfo<'_>>,
-    own_turn: bool,
+    sweep: Sweep,
 ) -> bool {
     let mut rows = Vec::new();
     let dropped_before = record.stopped_at.filter(|_| !record.written_after_stop());
@@ -4062,13 +4072,20 @@ async fn drain_queued_best_effort(
     .await;
     // What the turn answered already asked nothing of the one these start. A second
     // sweep adds to the first.
-    let unanswered = !own_turn && (failure.is_some() || record.continues);
-    record.asked_now &= unanswered || record.status.is_terminal();
+    let unanswered = sweep != Sweep::OwnTurn && (failure.is_some() || record.continues);
+    record.asked_now &= unanswered || sweep == Sweep::Second;
     // Nor did a stopped one, whose message is not carried on. What came after the stop
     // says so itself.
-    let stopped = record.stopped_at.is_some() && !record.status.is_terminal();
+    let stopped = record.stopped_at.is_some() && sweep == Sweep::First;
     record.options.carry_on &= !stopped && (rows.is_empty() || unanswered);
     note_delivered(record, &rows);
+    if sweep == Sweep::OwnTurn {
+        // Whatever Stop came before: they go on because the person let them.
+        record.options.carry_on = rows.iter().any(|row| row.carry_on);
+        record.asked_now = rows
+            .iter()
+            .any(|row| row.written_at.is_some() && !row.carry_on);
+    }
     // Nobody sits in front of a turn that only news starts.
     let news = |row: &crate::state::QueuedMessage| {
         row.channel == Some(crate::functions::send::DeliveryChannel::Notification)
@@ -4503,7 +4520,8 @@ async fn finalize_completed(
     // An answer got through: the chat stands at no usage limit any more, and
     // what waited for that is drained with the rest.
     Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
-    let mut drained_message = drain_queued_best_effort(deps, session, record, None, false).await;
+    let mut drained_message =
+        drain_queued_best_effort(deps, session, record, None, Sweep::First).await;
     record.queue_next = !drained_message && alone::follows(deps, record).await;
     drained_message |= record.queue_next;
     let cfg = deps.cfg().await;
@@ -4521,7 +4539,7 @@ async fn finalize_completed(
     // it, a row enqueued between the first drain and the terminal write would
     // strand — queued against a turn that will never drain again. It runs
     // before the completion event so `terminal` and `continues` count its row.
-    let late = drain_queued_best_effort(deps, session, record, None, false).await;
+    let late = drain_queued_best_effort(deps, session, record, None, Sweep::Second).await;
     if late && (!drained_message || record.queue_next) {
         record.continues = true;
         record.queue_next = false;
@@ -4639,7 +4657,12 @@ async fn known_limit(deps: &Deps, record: &TurnRecord) -> Option<ErrorDetails> {
         account: record.account.as_ref().map(|account| account.id.clone()),
         ..Default::default()
     };
-    crate::limit_wait::known_limit(deps, session_id, ran).await
+    let limit = crate::limit_wait::known_limit(deps, session_id, ran).await?;
+    // Somebody wrote since this step read the queue: held for that limit, they would wait
+    // behind what nobody sits in front of.
+    let queued = readable_queue(deps, session_id).await.unwrap_or_default();
+    let somebodys = |row: &crate::state::QueuedMessage| row.written_at.is_some() && !row.carry_on;
+    (!queued.iter().any(somebodys)).then_some(limit)
 }
 
 /// The failure for an assembly overflow: [`UNKNOWN_MODEL_FAILURE`] only when
@@ -4917,7 +4940,7 @@ async fn finalize_failed(
     // usage limit keeps its queue, and its failure is not the end.
     let waits = Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
     let mut drained_message =
-        drain_queued_best_effort(deps, session, record, Some(failure), false).await;
+        drain_queued_best_effort(deps, session, record, Some(failure), Sweep::First).await;
     record.queue_next = !drained_message && alone::follows(deps, record).await;
     drained_message |= record.queue_next;
     let cfg = deps.cfg().await;
@@ -4938,7 +4961,7 @@ async fn finalize_failed(
     if waits {
         crate::limit_wait::queue::hold(deps, &record.session_id).await;
     }
-    let late = drain_queued_best_effort(deps, session, record, Some(failure), false).await;
+    let late = drain_queued_best_effort(deps, session, record, Some(failure), Sweep::Second).await;
     if late && (!drained_message || record.queue_next) {
         terminal = false;
         record.exchange_finished = false;
@@ -5390,7 +5413,7 @@ pub(crate) async fn finalize_cancelled(
         append_stopped_notice(session, record).await;
     }
     crate::held_queue::hold_at_end(deps, record).await;
-    let drained = drain_queued_best_effort(deps, session, record, None, false).await;
+    let drained = drain_queued_best_effort(deps, session, record, None, Sweep::First).await;
     // A stopped session's children are cancelled with it: no report is coming.
     Box::pin(crate::child_report::drop_own_reports(
         deps,
@@ -5409,7 +5432,7 @@ pub(crate) async fn finalize_cancelled(
     // Second post-terminal sweep (see `finalize_completed`): a row enqueued
     // between the first drain and the terminal write still reaches the
     // transcript, and the same rule says whether it gets a turn.
-    let late = drain_queued_best_effort(deps, session, record, None, false).await;
+    let late = drain_queued_best_effort(deps, session, record, None, Sweep::Second).await;
     if (!record.continues && answers_next(deps, record).await) || (late && record.queue_next) {
         record.continues = true;
         record.queue_next = false;

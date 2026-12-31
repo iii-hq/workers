@@ -189,7 +189,10 @@ async fn a_queued_one_leaves_no_limit_behind() {
     let session_id = "s".to_string();
     crate::limit_wait::dont_wait(
         &stack.deps,
-        crate::limit_wait::DontWaitRequest { session_id },
+        crate::limit_wait::DontWaitRequest {
+            session_id,
+            by: None,
+        },
     )
     .await
     .unwrap();

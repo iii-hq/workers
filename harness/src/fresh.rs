@@ -111,7 +111,12 @@ pub(crate) async fn begin(
     let line_id = line_id(entry_id, bare);
     // Read before the turn is let go. A message that follows has a turn with an end of its own.
     let mut waited = match bare && !crate::stands_alone::is_followed(deps, session_id).await {
-        true => crate::child_report::waited_after(deps, session_id).await,
+        true => crate::child_report::waited_after(deps, session_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(session_id, %error, "could not read whether a cleared chat waited");
+                None
+            }),
         false => None,
     };
     if let Some(ChildTurn::Iii(turn)) = &mut waited {

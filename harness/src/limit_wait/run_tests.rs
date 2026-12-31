@@ -587,6 +587,14 @@ async fn accounts_that_are_away_for_a_moment_are_no_pick() {
     assert_eq!(stack.calls(turn).len(), 4);
 }
 
+/// A person writes into the chat: answers the turn.
+async fn writes(stack: &Stack, session_id: &str) -> String {
+    let sent = json!({ "session_id": session_id, "message": "and now?", "provider": "p",
+        "model": "m", "idempotency_key": uuid::Uuid::new_v4().to_string() });
+    let sent = crate::functions::send::handle_call(&stack.deps, request(sent)).await;
+    sent.unwrap().turn_id
+}
+
 /// The harness went down in a try `by` someone, days before the chat is due.
 async fn went_down_trying(stack: &Stack, by: Trier) {
     store::update(&stack.deps, "s1", |wait| {
@@ -617,7 +625,7 @@ async fn a_try_the_harness_went_down_in_is_over_once_it_is_back() {
     assert_eq!(stack.calls(TURN).len(), 1, "nothing starts by it");
 
     // While the turn runs, in another worker: its end counts, not this.
-    let turn = sends(&stack, "again").await;
+    let turn = writes(&stack, "s1").await;
     went_down_trying(&stack, Trier::Person).await;
     assert!(settle_left(&stack.deps).await);
     assert_eq!(trying().await, Some(Trier::Person));
@@ -1213,13 +1221,7 @@ async fn news_waits_for_a_limit_another_chat_met() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_a_person_asks_for_starts_at_once_all_the_same() {
     let stack = one_at_its_limit_and_one_idle().await;
-    let write = async || {
-        let sent = json!({ "session_id": "s2", "message": "and now?",
-            "provider": "p", "model": "m" });
-        let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
-        sent.unwrap().turn_id
-    };
-    let turn = write().await;
+    let turn = writes(&stack, "s2").await;
     assert_eq!(stack.calls(TURN).len(), 2);
     end(&stack, "s2", &turn, json!({})).await;
 
@@ -1241,7 +1243,7 @@ async fn what_a_person_asks_for_starts_at_once_all_the_same() {
     met_again(&stack).await;
     news(&stack, "e_second").await;
     assert_eq!(stack.calls(TURN).len(), 3);
-    write().await;
+    writes(&stack, "s2").await;
     let turns = stack.calls(TURN);
     assert_eq!(turns.len(), 4, "a message");
     assert_eq!(turns[3]["user_entry_id"], "e_second");
@@ -1532,7 +1534,8 @@ async fn an_undone_switch_restores_the_wait_and_is_checked_at_the_start() {
         stack.data.lock().unwrap().tmux = rule_accounts("main", false, "");
         if last_check {
             // Undone between the look and the start.
-            let _ = start(&stack.deps, "s1").await;
+            let turn_id = stack.record("s1").await.turn_id;
+            let _ = start(&stack.deps, "s1", &turn_id).await;
             assert_eq!(state(&stack).await, Some(WaitState::Waiting));
             store::update(&stack.deps, "s1", |wait| {
                 let mut wait = wait.cloned().unwrap();

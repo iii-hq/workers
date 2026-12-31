@@ -142,6 +142,32 @@ async fn what_no_person_sent_waits_along() {
     assert_eq!(started_with(&stack)[2], "e_fire");
 }
 
+// Prevents: news paused for good with nobody told, because the chat waits by the setting
+// alone, which gives up after its third try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_goes_on_trying_for_what_nobody_sits_in_front_of() {
+    for came_during_the_turn in [true, false] {
+        let stack = agent().await;
+        let turn = start(&stack, "hello").await;
+        if came_during_the_turn {
+            notified(&stack, "e_fire").await;
+        }
+        end(&stack, "s1", &turn, at_limit(0)).await;
+        if !came_during_the_turn {
+            notified(&stack, "e_fire").await;
+        }
+        for _ in 0..5 {
+            let turn = carries_on(&stack).await;
+            end(&stack, "s1", &turn, at_limit(0)).await;
+            assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+            assert_eq!(rows(&stack).await, held(&["e_fire"], HeldFor::Limit));
+        }
+        let turn = carries_on(&stack).await;
+        end(&stack, "s1", &turn, json!({})).await;
+        assert_eq!(started_with(&stack).last().unwrap(), "e_fire");
+    }
+}
+
 // Prevents: a person who knows better than the clock made to wait, and a queue
 // that goes along into the limit when they were wrong.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -295,7 +321,8 @@ async fn a_wait_that_ends_without_an_answer_leaves_the_queue_paused() {
         assert!(editing(&stack, BOTH[1], true).await);
         match way {
             "dont-wait" => {
-                dont_wait(deps, DontWaitRequest { session_id })
+                let by = None;
+                dont_wait(deps, DontWaitRequest { session_id, by })
                     .await
                     .unwrap();
             }

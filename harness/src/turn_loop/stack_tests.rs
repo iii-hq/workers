@@ -3217,7 +3217,8 @@ async fn a_finalize_drain_failing_after_a_notification_still_reseeds() {
                     .unwrap()
                     .unwrap();
             let session = deps.session().await;
-            let reseeds = drain_queued_best_effort(&deps, &session, &mut record, None, false).await;
+            let reseeds =
+                drain_queued_best_effort(&deps, &session, &mut record, None, Sweep::First).await;
             (record.fired_observers, reseeds, queued_entries(&deps).await)
         },
     )

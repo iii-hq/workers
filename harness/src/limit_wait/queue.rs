@@ -1,4 +1,5 @@
-//! What waits in the queue of a chat that stands at its usage limit.
+//! What waits in the queue of a chat that stands at its usage limit, or waits for a
+//! provider that is away or a sign-in ([`HeldFor::Limit`] too).
 //!
 //! While the chat waits, its queue is held for the limit ([`HeldFor::Limit`]),
 //! so nothing of it is started into the same limit. An answer that gets
@@ -16,9 +17,10 @@ use std::collections::HashSet;
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
-use super::{Wait, WaitState, control, store};
+use super::{AskedBy, Wait, WaitState, control, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::send::DeliveryChannel;
 use crate::held_queue::{self, HeldFor};
 use crate::state::QueuedMessage;
 use crate::types::turn::TurnStatus;
@@ -67,11 +69,42 @@ pub(crate) fn hold<'a>(deps: &'a Deps, session_id: &'a str) -> BoxFuture<'a, boo
             held_queue::hold_for_limit(deps, session_id).await,
         );
         let waits = still_waits(deps, session_id).await;
-        if !waits {
+        if waits {
+            wait_for_sends(deps, session_id).await;
+        } else {
             pause(deps, session_id).await;
         }
         waits
     })
+}
+
+/// Nobody sits in front of some of what is held (`options.carry_on`, or news): the chat
+/// waits for those sends too then, and tries as long as it does for them. Else what they
+/// wrote would stay paused once it gives up, and nobody would know.
+async fn wait_for_sends(deps: &Deps, session_id: &str) {
+    let nobodys = |row: &QueuedMessage| {
+        row.held_for == Some(HeldFor::Limit)
+            && (row.carry_on
+                || row.turn_opts.as_ref().is_some_and(|opts| opts.carry_on)
+                || row.channel == Some(DeliveryChannel::Notification))
+    };
+    let marked = async {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
+        if !rows.iter().any(nobodys) {
+            return Ok(());
+        }
+        let by_send = |wait: Option<&Wait>| {
+            Ok(wait.cloned().map(|mut wait| {
+                if wait.shown.state == WaitState::Waiting {
+                    wait.shown.by = AskedBy::Send;
+                }
+                wait
+            }))
+        };
+        store::update(deps, session_id, by_send).await.map(|_| ())
+    };
+    warn(session_id, marked.await);
 }
 
 /// The wait is over and the chat did not carry on: what waited for it goes on
@@ -128,8 +161,11 @@ pub(crate) fn keeps<'a>(
     entry_id: &'a str,
 ) -> BoxFuture<'a, Result<bool, HarnessError>> {
     Box::pin(async move {
-        Ok(still_waits(deps, session_id).await
-            || !held_queue::let_go(deps, session_id, entry_id).await?)
+        if still_waits(deps, session_id).await {
+            wait_for_sends(deps, session_id).await;
+            return Ok(true);
+        }
+        Ok(!held_queue::let_go(deps, session_id, entry_id).await?)
     })
 }
 
@@ -149,6 +185,7 @@ pub(crate) fn may_start<'a>(
         if !persons && store::get(deps, session_id).await?.is_some_and(waits) {
             held_queue::hold_for_limit(deps, session_id).await?;
             if still_waits(deps, session_id).await {
+                wait_for_sends(deps, session_id).await;
                 return Ok(false);
             }
         }
@@ -181,9 +218,9 @@ pub(crate) fn refuse_task(session_id: &str) -> HarnessError {
     HarnessError::rejected(
         "child_waits_for_limit",
         format!(
-            "The sub-agent in session {session_id} waits for its provider's usage limit and carries \
-             on by itself. Its end notifies you: spawn into it again after that. A message sent \
-             with harness::send waits there too."
+            "The sub-agent in session {session_id} waits for its provider (a usage limit, an \
+             outage or a sign-in) and carries on by itself. Its end notifies you: spawn into it \
+             again after that. A message sent with harness::send waits there too."
         ),
         json!({ "session_id": session_id }),
     )

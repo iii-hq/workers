@@ -88,7 +88,7 @@ pub(super) fn go_on<'a>(
                     picks.apply(&mut record.options);
                 }
                 crate::state::put_turn(&deps.iii, record, timeout).await?;
-                if drain_queued_best_effort(deps, &session, record, None, true).await {
+                if drain_queued_best_effort(deps, &session, record, None, Sweep::OwnTurn).await {
                     return reseed_after_finalize_drain(deps, record).await;
                 }
             }

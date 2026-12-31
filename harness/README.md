@@ -2442,8 +2442,8 @@ Should such a choice
 come between the look at the account and a turn's first step in iii's loop,
 the turn fails with `harness.account_changed` and sends nothing.
 
-The queue waits along. While the chat waits, its queued messages keep their
-place, held for the `limit`, and none starts into it; nor does what no person
+The queue waits along. While the chat waits, for its limit, its provider or a sign-in,
+its queued messages keep their place, held for the `limit`, and none starts into it; nor does what no person
 sends then (an observer, another agent, a page), which joins them. A message
 the person writes is tried at once, ahead of the queue. An answer that gets
 through lets the queue go on. A `/clear` that is in the queue by then waits along
@@ -2542,8 +2542,8 @@ Where a usage limit is known, such a message isn't sent into it. This chat or an
 met it on the same model, harness and account, the provider named the time and nobody has
 had an answer there since: then the turn fails with `llm.usage_limit` and that time,
 without a call to the provider, and waits. That is no refusal and uses up no try. What a
-person writes, or asks for again (`harness::retry`), always goes to the provider at once,
-and news that waits before it goes first. In a chat somebody told not to wait
+person writes, or asks for again (`harness::retry`), goes to the provider at once,
+and news that waits before it goes first; only what was in the queue already waits along. In a chat somebody told not to wait
 (`harness::stop`, `dont-wait`) news goes to the provider too, and nothing starts by itself
 should that refuse it. A harness that can't run a failed answer again
 (`retry`) gets every message.
@@ -2554,10 +2554,11 @@ no work is done twice. Nor is one whose failure names no reason
 (`llm.generation_failed`): a prompt that is too long never passes. "Run now" is `harness::retry` too:
 should it fail, the wait goes on, its time unchanged. An account the person picks
 meanwhile is the one it goes on with. `dont-wait { by: "send" }` ends only such a wait.
-What a send asked for counts for the turn that takes its message in. A person's message or
-a notification that comes while the chat waits is answered together with it, so the wait
-goes on should that turn fail too; once there was an answer, or `dont-wait`, they start
-none. A `harness::send` that itself answers with an error leaves no wait behind.
+What a send asked for counts for the turn that takes its message in. A person's message
+that comes while the chat waits is answered together with it, so the wait goes on should
+that turn fail too. News, or another such message, is held behind it and follows the
+answer; the chat then tries as long as such a message does, also when only the setting had
+it wait. After `dont-wait` they start none. A `harness::send` that itself answers with an error leaves no wait behind.
 
 `harness::status` and `harness::on-turn-completed` carry `waiting_for_provider: {
 reason, until_ms, since_ms, tries }` while the chat waits for its provider or a
@@ -3316,7 +3317,7 @@ stays the one it started in. A spawn of this kind is refused,
   not started by this caller as a sub-agent; `child_waits_on_person`
   `{ session_id, harness, open_asks }`: its agent waits on the person's answer
   to a card; `child_waits_for_limit` `{ session_id }`: it waits for its
-  [usage limit](#at-a-usage-limit) and carries on by itself.
+  [usage limit](#at-a-usage-limit), its provider or a sign-in, and carries on by itself.
 - `delegation_outside_turn` `{ harness }`: a direct call of `harness::spawn`
   (a guest's code, a client) names `harness`; only an agent's turn vouches for
   the parent.
