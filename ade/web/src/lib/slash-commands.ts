@@ -35,6 +35,8 @@ export interface SlashCommand {
   anywhere?: boolean
   /** Why it can't run in this chat now: listed, but not to be picked. */
   disabled?: string
+  /** With words behind it, it is a sentence and no command. */
+  alone?: boolean
   /** The chat's agent comes first when it has a command of this name. */
   yields?: boolean
   /** Picked, it acts at once and only its own letters go. */
@@ -72,6 +74,12 @@ export async function fetchHarnessCommands(
 }
 
 export const COMPACT_COMMAND = '/compact'
+export const CLEAR_COMMAND = '/clear'
+
+/** Whether a queued message is the command: the harness takes it in any case. */
+export function isClearCommand(text: string): boolean {
+  return text.trim().toLowerCase() === CLEAR_COMMAND
+}
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   {
@@ -113,7 +121,8 @@ export function parseOwnCommand(
 ): OwnCommand | null {
   const [, name, rest] = /^\s*(\/[\w-]+)(?:\s+([\s\S]*))?$/.exec(text) ?? []
   const entry = commands.find((c) => c.command === name?.toLowerCase())
-  return entry ? { entry, rest: rest ?? '' } : null
+  if (!entry || (entry.alone && rest?.trim())) return null
+  return { entry, rest: rest ?? '' }
 }
 
 /**

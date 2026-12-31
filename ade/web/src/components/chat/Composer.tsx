@@ -83,7 +83,7 @@ import {
 } from '@/lib/keybindings/bindings'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
-import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
+import { sendBinding, useSendKey } from '@/lib/send-key'
 import type { SlashCommand } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import type {

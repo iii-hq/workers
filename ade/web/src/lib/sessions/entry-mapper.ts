@@ -247,6 +247,8 @@ function modelNotice(
   // Under the console's broad policy any worker restart fires it: noise to
   // the person reading the chat. The model still gets the note.
   if (d.kind === 'registry-changed') return []
+  // The notice beside it tells the person the same.
+  if (d.kind === 'fresh-session') return []
   // The list of mention names an agent may write: bookkeeping, every session.
   if (isProvidersNote(d.text)) return []
   const mentions = parseMentionsNote(d.text)
@@ -870,21 +872,26 @@ function compactionMarker(
     summary?: unknown
     tokens_before?: unknown
     timestamp?: unknown
+    cleared?: unknown
   }
   const tokensBefore = typeof d.tokens_before === 'number' ? d.tokens_before : 0
   // Phase 3 (contract C): the record says what fired it, at what size, by
   // which rule, and the whole context before and after. `/compact` and an
   // older record (no `trigger`) read as before (§3.3.5).
   const facts = markedCompaction(parseCompactionFacts(data))
+  const cleared = d.cleared === true
   return {
     id: entryId,
     role: 'system',
     kind: 'compaction',
-    content: facts
-      ? compactionMarkerText(facts)
-      : tokensBefore > 0
-        ? `compacted ${tokensBefore.toLocaleString()} tokens`
-        : 'conversation compacted',
+    content: cleared
+      ? 'New session'
+      : facts
+        ? compactionMarkerText(facts)
+        : tokensBefore > 0
+          ? `compacted ${tokensBefore.toLocaleString()} tokens`
+          : 'conversation compacted',
+    ...(cleared ? { cleared } : {}),
     tone: 'info',
     summaryText: typeof d.summary === 'string' ? d.summary : undefined,
     tokensBefore,

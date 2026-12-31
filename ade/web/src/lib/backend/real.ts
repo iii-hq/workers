@@ -28,6 +28,7 @@ import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { CLEAR_COMMAND } from '@/lib/slash-commands'
 import { SKILL_PREFIX } from '@/lib/slash-search'
 import { whenConnected } from '@/lib/when-connected'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
@@ -47,6 +48,7 @@ import {
   type HarnessImageBlock,
   type HarnessQueuedMessage,
   type HarnessSendRequest,
+  type HarnessSendResponse,
   type HarnessStatusReport,
   type HarnessThinkingLevel,
   isTurnActive,
@@ -1502,6 +1504,31 @@ async function realSendCompactCommand(
   return { queued: waits }
 }
 
+async function realClearSession(
+  sessionId: string,
+  key: string,
+): Promise<boolean> {
+  const client = await getIiiClient()
+  try {
+    const { queued } = await client.call<HarnessSendResponse>(
+      'harness::send',
+      {
+        session_id: sessionId,
+        message: CLEAR_COMMAND,
+        idempotency_key: key,
+        options: { hold_on_restart: true },
+      },
+      // The agent's worker lets go of its session first, as in a switch.
+      { timeoutMs: 60_000 },
+    )
+    return queued === true
+  } catch (err) {
+    // The harness wrote its refusal (`clear_refused`) for the person.
+    const reason = parseProjectError(err)?.message
+    throw reason ? new Error(reason) : toHarnessSendError(err)
+  }
+}
+
 export const realBackend: ChatBackend = {
   id: 'real',
   stream: realStream,
@@ -1537,6 +1564,7 @@ export const realBackend: ChatBackend = {
   stopAndHold: realStopAndHold,
   compactSession: realCompactSession,
   sendCompactCommand: realSendCompactCommand,
+  clearSession: realClearSession,
   switchHarness: realSwitchHarness,
   previewModelSwitch: realPreviewModelSwitch,
 }
