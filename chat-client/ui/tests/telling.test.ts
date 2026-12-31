@@ -131,8 +131,3 @@ describe('unreads', () => {
     expect(summary(1, 1)).toBe('1 new message in 1 conversation')
   })
 })
-
-test('who chose no clock reads the times of the system', () => {
-  expect([twelve('system', true), twelve(undefined, true), twelve('system', false)]).toEqual([true, true, false])
-  expect([twelve('12h', false), twelve('24h', true)]).toEqual([true, false])
-})

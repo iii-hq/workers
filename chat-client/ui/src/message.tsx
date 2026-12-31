@@ -19,15 +19,9 @@ import { QUICK } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { Files } from './files'
 import { Smile } from './icons'
-import { barOf, type MessageAction, type MessageActions, menuOf, type OnMessage, shownAs } from './message-actions'
-import { RemindMenu } from './remind'
+import { barOf, type MessageAction, type MessageActions, menuOf, type OnMessage } from './message-actions'
 import { Text } from './rich'
 import { useScreen } from './screen'
-
-/** The entries of the menu that open more. */
-const SUBS = {
-  remind: ({ message: m }: { message: Message }) => <RemindMenu about={{ message: m.id }} at={m.reminder} />,
-}
 
 const DOUBTS = {
   removed_machine: 'Signed by a machine this person had already removed. It may not be from them.',
@@ -205,20 +199,11 @@ export const MessageRow = memo(function MessageRow({
               }
             />
           ) : null}
-          {barOf(on).map((a) => {
-            const { label, icon: Icon } = shownAs(a, on)
-            return (
-              <IconButton
-                aria-pressed={a.set ? a.set.is(on) : undefined}
-                key={a.id}
-                label={label}
-                onClick={() => a.run(on)}
-                size="sm"
-              >
-                <Icon size={16} />
-              </IconButton>
-            )
-          })}
+          {barOf(on).map((a) => (
+            <IconButton key={a.id} label={a.label} onClick={() => a.run(on)} size="sm">
+              <a.icon size={16} />
+            </IconButton>
+          ))}
           <DropdownMenu onOpenChange={setMenu} open={menu}>
             <DropdownMenuTrigger aria-label="More about this message" className="tc-tool tc-tool--more">
               <Ellipsis size={16} />
@@ -242,14 +227,9 @@ export const MessageRow = memo(function MessageRow({
               {menuOf(on).map((group, i) => (
                 <Fragment key={group[0].group}>
                   {i > 0 ? <DropdownMenuSeparator /> : null}
-                  {group.map((a) => {
-                    const Sub = a.sub && SUBS[a.sub]
-                    return Sub ? (
-                      <Sub key={a.id} message={m} />
-                    ) : (
-                      <Entry action={a} key={a.id} on={on} onDone={() => setMenu(false)} />
-                    )
-                  })}
+                  {group.map((a) => (
+                    <Entry action={a} key={a.id} on={on} onDone={() => setMenu(false)} />
+                  ))}
                 </Fragment>
               ))}
             </DropdownMenuContent>
@@ -263,11 +243,10 @@ export const MessageRow = memo(function MessageRow({
 function Entry({ action: a, on, onDone }: { action: MessageAction; on: OnMessage; onDone: () => void }) {
   const [done, setDone] = useState(false)
   const { done: said } = a
-  const { label, icon: Icon } = shownAs(a, on)
   if (!said) {
     return (
       <DropdownMenuItem onSelect={() => a.run(on)}>
-        <Icon size={16} /> {label}
+        <a.icon size={16} /> {a.label}
       </DropdownMenuItem>
     )
   }
@@ -283,7 +262,7 @@ function Entry({ action: a, on, onDone }: { action: MessageAction; on: OnMessage
         }, 900)
       }}
     >
-      {done ? <Check size={16} /> : <Icon size={16} />} {done ? said : label}
+      {done ? <Check size={16} /> : <a.icon size={16} />} {done ? said : a.label}
     </DropdownMenuItem>
   )
 }

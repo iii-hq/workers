@@ -94,7 +94,3 @@ export function inPlaceOf<T extends { id: string }>(
   })
   return rows
 }
-
-/** Whether times are said with AM and PM. `clock`: '12h', '24h', or 'system' for who chose nothing. */
-export const twelve = (clock: string | undefined, system: boolean): boolean =>
-  clock === '12h' || (clock !== '24h' && system)

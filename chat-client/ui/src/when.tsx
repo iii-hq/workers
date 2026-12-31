@@ -5,9 +5,9 @@ import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Calendar, Clock } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import type { Choices, Moment, Purpose } from './api'
+import { twelveHours } from './clock'
 import { Field, Foot, FormDialog, useSubmit } from './form'
 import { useScreen } from './screen'
-import { twelve } from './telling'
 
 /** Where the person is, and how they read the time: as they chose for the whole console, else as the browser does. */
 export function usePlace() {
@@ -15,7 +15,7 @@ export function usePlace() {
   const { timeZone, hour12 } = Intl.DateTimeFormat(undefined, {
     hour: 'numeric',
   }).resolvedOptions()
-  return { zone: timeZone, hour12: twelve(clock, hour12 === true) }
+  return { zone: timeZone, hour12: twelveHours(clock, hour12) }
 }
 
 export function useChoices(purpose: Purpose): Choices | null {
