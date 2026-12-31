@@ -29,7 +29,8 @@ question.
 - By itself a widget only reads. A function that changes something runs from `onPress`, within 5 seconds of the touch, and
   has the permissions of this conversation: what you would be asked about, the person is asked about. Say what a button
   does on the button. A read that is told to do more, like `fresh: true` of `github::*`, needs the touch too.
-- `iii.call` fails with an `IiiError`: draw its `message`. `said_no` is the person's answer, not a fault.
+- `iii.call` fails with an `IiiError`. With the `code` `said_no` the person answered no: draw things as they were and say
+  nothing. For any other, draw its `message`.
 - A widget has no network, no files, no clipboard and no memory of its own once it is closed. It never asks for a key, a
   password or an address: that is `secrets::form::ask`, which you call.
 

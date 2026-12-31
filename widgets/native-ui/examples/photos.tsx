@@ -1,4 +1,5 @@
 import { Button, Column, createSignal, iii, Progress, Row, Show, Text, useCall, useObserve } from '@iii-dev/native-ui'
+import type { IiiError } from '@iii-dev/native-ui'
 
 interface Move {
   moved: number
@@ -20,7 +21,9 @@ export default function Main() {
     try {
       mutate(paused ? await iii.call<Move>('photos::resume') : await iii.call<Move>('photos::pause'))
     } catch (error) {
-      iii.ui.toast((error as Error).message, 'error')
+      const { code, message } = error as IiiError
+      // `said_no`: the person did, just now.
+      if (code !== 'said_no') iii.ui.toast(message, 'error')
     }
     setBusy(false)
   }

@@ -8,6 +8,8 @@ import { build } from './build.mjs'
 let host: TestHost
 let calls: number
 let message: number
+/** What a function that the person doesn't allow is refused with. */
+const SAID_NO = { outcome: 'refused', code: 'said_no', message: 'The person said no.' }
 /** What the app mounts a widget with, in a conversation. */
 const CALL = { fn: 'widget::call', input: {}, output: null, state: 'done' } as const
 afterEach(() => host?.dispose())
@@ -18,6 +20,7 @@ async function shown(name: string, answers: Record<string, unknown>) {
   const broker = (asked: unknown) => {
     const { fn } = asked as { fn: string }
     calls++
+    if (answers[fn] === SAID_NO) return SAID_NO
     return fn in answers
       ? { outcome: 'done', value: answers[fn] }
       : { outcome: 'refused', code: 'not_allowed', message: 'Not in this conversation.' }
@@ -42,6 +45,17 @@ test('photos: reads, observes, pauses and goes on', async () => {
   expect(host.toasts).toMatchObject([{ text: 'Not in this conversation.' }])
   expect(drawn()).toContain('1,250')
   expect(host.errors).toEqual([])
+})
+
+test('photos: nobody is told of their own no', async () => {
+  await shown('photos', {
+    'photos::progress': { moved: 1240, total: 4900, paused: false },
+    'photos::pause': SAID_NO,
+  })
+  await host.press({ type: 'Button', text: 'Pause' })
+  expect(calls).toBe(2)
+  expect(host.toasts).toEqual([])
+  expect(drawn()).not.toContain('Nothing moves')
 })
 
 test('photos and orders say so when nothing answers', async () => {
