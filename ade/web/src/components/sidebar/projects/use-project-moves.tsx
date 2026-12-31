@@ -6,6 +6,7 @@ import {
   projectOf as projectForPath,
 } from '@/lib/backend/projects'
 import { errText } from '@/lib/errors'
+import { useHarnessCatalog } from '@/lib/harnesses'
 import { tellListFailure, tellStayed } from '@/lib/list-failure'
 import { canChangeProjectFolder, checkedFolder } from '@/lib/project-folder'
 import { offerUndo } from '@/lib/undo-offers'
@@ -75,6 +76,8 @@ export function useProjectMoves({
   useEffect(() => {
     latest.current = { chats, projects, onMove, openChat }
   })
+  // The list has asked for it: this only hears when it changes.
+  const harnesses = useHarnessCatalog(false)
   const moves = useMemo<ProjectMoves>(() => {
     const chatOf = (id: string) =>
       latest.current.chats.find((chat) => chat.id === id)
@@ -211,7 +214,7 @@ export function useProjectMoves({
         onClose={() => setAsked({ ...asked, open: false })}
         projects={projects.filter((project) => !archived(project.id))}
         from={projectOf(target, projects)}
-        canChangeFolder={!!openChat && canChangeProjectFolder(target)}
+        canChangeFolder={!!openChat && canChangeProjectFolder(target, harnesses)}
         onMove={(to, withFolder) =>
           moves.move(asked.chat, to, undefined, withFolder)
         }

@@ -117,7 +117,11 @@ const search = () =>
   dialog()?.querySelector<HTMLInputElement>('input[type="search"]')
 const offered = () =>
   [...(dialog()?.querySelectorAll('ul button') ?? [])].map((b) =>
+    // Without its picture, which may be letters.
     [...b.childNodes]
+      .filter(
+        (n) => !(n instanceof Element && n.matches('[aria-hidden="true"]')),
+      )
       .map((n) => n.textContent)
       .join(' ')
       .trim(),

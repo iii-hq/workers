@@ -4462,7 +4462,7 @@ export function ChatView({
     ],
   )
 
-  const canMoveFolder = canChangeProjectFolder(conversation)
+  const canMoveFolder = canChangeProjectFolder(conversation, harnessCatalog)
   useEffect(
     () =>
       onWorkingDirectoryChangeRequest(({ sessionId, path, from }) => {

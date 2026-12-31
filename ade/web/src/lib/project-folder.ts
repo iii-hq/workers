@@ -2,6 +2,7 @@ import { upsertSavedFolder } from '@/lib/backend/folders'
 import {
   DEFAULT_HARNESS_ID,
   getHarnessCatalog,
+  type HarnessCatalog,
   harnessEntry,
   sessionHarnessId,
 } from '@/lib/harnesses'
@@ -12,7 +13,10 @@ import type { Conversation } from '@/types/chat'
 const held = (meta?: Record<string, unknown>) =>
   meta?.read_only === true || Object.hasOwn(meta ?? {}, 'held_to_folder')
 
-export function canChangeProjectFolder(chat?: Conversation): boolean {
+export function canChangeProjectFolder(
+  chat: Conversation | undefined,
+  harnesses: HarnessCatalog,
+): boolean {
   const metadata = chat?.sessionMetadata
   if (!chat?.workingDir || held(metadata)) return false
   if (
@@ -28,7 +32,7 @@ export function canChangeProjectFolder(chat?: Conversation): boolean {
   return (
     id === DEFAULT_HARNESS_ID ||
     id.startsWith('acp-') ||
-    harnessEntry(getHarnessCatalog(), id).capabilities.follows_folder === true
+    harnessEntry(harnesses, id).capabilities.follows_folder === true
   )
 }
 
@@ -38,7 +42,7 @@ export async function checkedFolder(
   chat: Conversation | undefined,
   now: string,
 ) {
-  if (!chat || !canChangeProjectFolder(chat))
+  if (!chat || !canChangeProjectFolder(chat, getHarnessCatalog()))
     throw new Error("This chat can't change folders.")
   const result = await validateWorkspaceDir(folder)
   if (!result.ok) throw new Error(result.error)
