@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Claude Code is told how to write to another conversation's agent**
+  (`harness::tell`, `harness::peers`), whatever account or harness that one runs
+  in. Needs a harness that has them.
+
 - **A Claude Code session from a terminal goes on in the Chat.** The new
   `claude-code::harness::adopt` (internal, called by the ADE's import) opens a
   conversation with the session's earlier messages, drawn as the Chat's own, and

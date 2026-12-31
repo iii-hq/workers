@@ -204,6 +204,9 @@ impl Data {
             "session::list" if self.working => Ok(
                 json!({"sessions":[{"session_id":"s1","status":"working","harness":self.harness}]}),
             ),
+            "session::list" if p["roots"] == true => {
+                Ok(json!({"sessions": self.sessions.values().collect::<Vec<_>>()}))
+            }
             "session::list" => Ok(json!({"sessions":[]})),
             "session::ensure" if self.sessions.contains_key(session) => {
                 Ok(json!({"created":false,"meta": self.sessions[session]}))

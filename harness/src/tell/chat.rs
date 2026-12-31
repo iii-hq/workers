@@ -1,0 +1,230 @@
+//! What two chats are to each other: may one write to the other, and is the
+//! person asked first.
+
+use crate::clients::session::SessionSummary;
+use crate::deps::Deps;
+use crate::functions::harnesses::III;
+
+/// session-manager's archive mark (`metadata.archived_at`).
+const ARCHIVED_AT: &str = "archived_at";
+const APPROVAL_SETTINGS_TIMEOUT_MS: u64 = 3_000;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Chat {
+    pub session_id: String,
+    pub title: String,
+    pub harness: String,
+    /// None: the chat is in no project.
+    pub project: Option<String>,
+    pub folder: Option<String>,
+    pub working: bool,
+    /// Why nobody writes to it, nor it to others.
+    pub closed: Option<&'static str>,
+}
+
+impl Chat {
+    pub fn of(summary: &SessionSummary) -> Self {
+        let metadata = summary.metadata.as_ref();
+        let get = |key: &str| metadata.and_then(|m| m.get(key));
+        let marked = |key: &str| get(key).is_some_and(|v| !v.is_null());
+        let folder = get(crate::types::turn::FS_SCOPE_KEY)
+            .and_then(|scope| scope.get(crate::types::turn::FS_SCOPE_ROOT_KEY))
+            .and_then(|root| root.as_str())
+            .map(|root| root.trim_end_matches('/'))
+            .filter(|root| !root.is_empty())
+            .map(str::to_string);
+        let closed = if marked("parent_session_id") || marked("spawned_by") {
+            Some("is a sub-agent's: only the agent that started it talks to it")
+        } else if marked(crate::side_chat::SIDE_CHAT_OF) || marked(crate::side_chat::DECISION_KEY) {
+            Some("is a side chat")
+        } else if marked(ARCHIVED_AT) {
+            Some("is archived")
+        } else if metadata.is_some_and(crate::functions::send::is_read_only) {
+            Some("is read-only")
+        } else {
+            None
+        };
+        Self {
+            session_id: summary.session_id.clone(),
+            title: super::visible(&crate::description::one_line(&summary.title, 200)),
+            harness: summary
+                .harness
+                .clone()
+                .filter(|harness| !harness.is_empty())
+                .unwrap_or_else(|| III.to_string()),
+            project: summary
+                .meta_str(crate::projects::METADATA_KEY)
+                .filter(|id| *id != crate::projects::NONE)
+                .map(str::to_string),
+            folder,
+            working: summary.status.as_deref() == Some("working"),
+            closed,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        if self.title.is_empty() {
+            "Untitled conversation"
+        } else {
+            &self.title
+        }
+    }
+
+    pub fn folder_name(&self) -> Option<&str> {
+        self.folder.as_deref()?.rsplit('/').next()
+    }
+
+    /// The same project; for two chats of no project, the same folder.
+    pub fn same_project(&self, other: &Chat) -> bool {
+        match (&self.project, &other.project) {
+            (Some(mine), Some(theirs)) => mine == theirs,
+            (None, None) => self.folder.is_some() && self.folder == other.folder,
+            _ => false,
+        }
+    }
+}
+
+/// Why the person is asked first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    OtherProject,
+    RunsWithoutAsking,
+}
+
+impl Ask {
+    pub fn id(self) -> &'static str {
+        match self {
+            Ask::OtherProject => "other_project",
+            Ask::RunsWithoutAsking => "runs_without_asking",
+        }
+    }
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Ask::OtherProject => {
+                "It comes from another project. If you deliver it, these two conversations can write to each other from now on."
+            }
+            Ask::RunsWithoutAsking => {
+                "This conversation runs without asking you, and the one that wrote asks. If you deliver it, these two can write to each other from now on."
+            }
+        }
+    }
+}
+
+/// Whether `from` asks the person before it writes to `to`, by what is known
+/// of each: `Some(true)` runs everything without asking them.
+pub fn asks(from: &Chat, to: &Chat, from_free: Option<bool>, to_free: Option<bool>) -> Option<Ask> {
+    if !from.same_project(to) {
+        return Some(Ask::OtherProject);
+    }
+    (to_free == Some(true) && from_free != Some(true)).then_some(Ask::RunsWithoutAsking)
+}
+
+/// Whether the agent of `chat` runs everything without asking the person.
+/// None: this harness does not know.
+pub async fn runs_without_asking(deps: &Deps, chat: &Chat) -> Option<bool> {
+    let id = chat.session_id.as_str();
+    if chat.harness == III {
+        if !deps.hooks.approval_gate_bound() {
+            return Some(true);
+        }
+        let call = deps.iii.call(iii_sdk::protocol::CallRequest {
+            function_id: "approval::get-settings".into(),
+            payload: serde_json::json!({ "session_id": id }),
+            action: None,
+            timeout_ms: Some(APPROVAL_SETTINGS_TIMEOUT_MS),
+        });
+        return match call.await {
+            Ok(answer) => Some(answer["settings"]["mode"].as_str()? == "full"),
+            Err(error) => {
+                tracing::warn!(session_id = id, %error, "could not read whether a chat asks before it runs");
+                None
+            }
+        };
+    }
+    if chat.harness != crate::skip_permissions::HARNESS {
+        return None;
+    }
+    // A running turn keeps what it started with.
+    let running = match crate::functions::ext_turn::get_record(deps, id).await {
+        Ok(record) => record.filter(|r| !r.status.is_terminal()),
+        Err(error) => {
+            tracing::warn!(session_id = id, %error, "could not read whether a chat asks before it runs");
+            return None;
+        }
+    };
+    match running.and_then(|r| r.skip_permissions) {
+        Some(skip) => Some(skip.on),
+        None => Some(crate::skip_permissions::resolve(deps, id, None).await.on),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn chat(metadata: serde_json::Value) -> Chat {
+        let summary = json!({ "session_id": "s", "title": "Checkout", "metadata": metadata });
+        Chat::of(&serde_json::from_value(summary).unwrap())
+    }
+
+    #[test]
+    fn a_project_is_the_same_project_or_with_none_the_same_folder() {
+        let in_project =
+            |id: &str, root: &str| chat(json!({ "project_id": id, "fs_scope": { "root": root } }));
+        let shop = in_project("prj_shop", "/work/shop");
+        assert!(shop.same_project(&in_project("prj_shop", "/work/shop-wt")));
+        assert!(!shop.same_project(&in_project("prj_docs", "/work/shop")));
+        assert!(!shop.same_project(&in_project("none", "/work/shop")));
+        let loose = chat(json!({ "fs_scope": { "root": "/work/shop/" } }));
+        assert!(loose.same_project(&in_project("none", "/work/shop")));
+        assert!(!loose.same_project(&in_project("none", "/work")));
+        assert!(
+            !chat(json!({})).same_project(&chat(json!({}))),
+            "no folder says nothing"
+        );
+    }
+
+    #[test]
+    fn the_person_is_asked_for_another_project_and_for_a_chat_that_never_asks() {
+        let shop = chat(json!({ "project_id": "prj_shop" }));
+        let docs = chat(json!({ "project_id": "prj_docs" }));
+        assert_eq!(
+            asks(&shop, &docs, Some(true), Some(false)),
+            Some(Ask::OtherProject)
+        );
+        assert_eq!(
+            asks(&shop, &shop, Some(false), Some(true)),
+            Some(Ask::RunsWithoutAsking)
+        );
+        assert_eq!(
+            asks(&shop, &shop, None, Some(true)),
+            Some(Ask::RunsWithoutAsking)
+        );
+        for (from, to) in [
+            (Some(true), Some(true)),
+            (Some(false), Some(false)),
+            (None, None),
+            (Some(true), None),
+        ] {
+            assert_eq!(asks(&shop, &shop, from, to), None, "{from:?} {to:?}");
+        }
+    }
+
+    #[test]
+    fn nobody_writes_to_a_sub_agent_a_side_chat_an_archived_or_a_read_only_chat() {
+        for metadata in [
+            json!({ "parent_session_id": "p" }),
+            json!({ "side_chat_of": "p" }),
+            json!({ "archived_at": 1 }),
+            json!({ "read_only": true }),
+        ] {
+            assert!(chat(metadata.clone()).closed.is_some(), "{metadata}");
+        }
+        assert_eq!(
+            chat(json!({ "archived_at": null, "project_id": "none" })).closed,
+            None
+        );
+    }
+}

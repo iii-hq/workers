@@ -1,0 +1,436 @@
+//! `harness::tell` and `harness::peers` over the mock engine of
+//! `ext_turn_tests.rs`: chats `shop` and `api` of one project, `docs` of
+//! another, all run by a harness that takes a message in the middle of a turn.
+use super::*;
+use crate::ask_store::{AnswerRequest, AskState, DismissRequest};
+use crate::functions::ext_turn::tests::{Stack, request};
+use crate::functions::send;
+
+const TURN: &str = "cc-steer::harness::turn";
+const STEER: &str = "cc-steer::harness::steer";
+
+async fn stack() -> Stack {
+    let stack = Stack::new()
+        .await
+        .with_registry(&["cc-steer::harness::describe", TURN, STEER])
+        .await;
+    let mut data = stack.data.lock().unwrap();
+    data.describe.insert(
+        "cc-steer".into(),
+        json!({ "id": "cc-steer", "name": "Claude Code", "worker": "provider-claude-code",
+            "state": "ready", "capabilities": { "stop": true, "steer": true } }),
+    );
+    for (id, title, project) in [
+        ("shop", "Checkout page", "prj_shop"),
+        ("api", "Orders API", "prj_shop"),
+        ("docs", "Docs site", "prj_docs"),
+    ] {
+        let row = json!({ "session_id": id, "title": title, "harness": "cc-steer", "status": "idle",
+            "metadata": { "project_id": project, "fs_scope": { "root": format!("/work/{id}") } } });
+        data.sessions.insert(id.into(), row);
+    }
+    drop(data);
+    stack
+}
+
+/// A turn of `chat` runs, started by the person.
+async fn works(stack: &Stack, chat: &str, key: &str) {
+    let send = json!({ "session_id": chat, "message": "go", "idempotency_key": key });
+    send::handle(&stack.deps, request(send)).await.unwrap();
+}
+
+async fn ends(stack: &Stack, chat: &str) {
+    let turn_id = stack.record(chat).await.turn_id;
+    let report = json!({ "session_id": chat, "turn_id": turn_id, "kind": "completed" });
+    let report = serde_json::from_value(report).unwrap();
+    crate::functions::ext_turn::report(&stack.deps, report)
+        .await
+        .unwrap();
+}
+
+async fn try_tell(
+    stack: &Stack,
+    from: &str,
+    to: Value,
+    text: &str,
+) -> Result<TellResponse, HarnessError> {
+    let req = json!({ "session_id": from, "to": to, "message": text });
+    handle(&stack.deps, serde_json::from_value(req).unwrap()).await
+}
+
+async fn tell(stack: &Stack, from: &str, to: &str, text: &str) -> Told {
+    let mut response = try_tell(stack, from, json!(to), text).await.unwrap();
+    assert_eq!(response.deliveries.len(), 1);
+    response.deliveries.remove(0)
+}
+
+fn set(stack: &Stack, chat: &str, key: &str, value: Value) {
+    let mut data = stack.data.lock().unwrap();
+    data.sessions.get_mut(chat).unwrap()["metadata"][key] = value;
+}
+
+async fn cards(stack: &Stack) -> Vec<crate::ask_store::Entry> {
+    crate::ask_store::all(&stack.deps).await.unwrap()
+}
+
+async fn answer(
+    stack: &Stack,
+    card: &crate::ask_store::Entry,
+    choice: &str,
+) -> crate::ask_store::Entry {
+    let answer = json!({ "session_id": card.session_id, "question_id": card.question_id,
+        "answers": [{ "header": "Message", "choice": choice }], "by": { "channel": "chat" } });
+    let answer: AnswerRequest = serde_json::from_value(answer).unwrap();
+    crate::ask_store::answer(&stack.deps, answer).await.unwrap()
+}
+
+/// The last thing written in `chat`: its text and the whole entry.
+fn last(stack: &Stack, chat: &str) -> (String, Value) {
+    let entry = stack.appended(chat).pop().expect("a message");
+    let text = entry["message"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (text, entry)
+}
+
+// Prevents: a message between two chats of a project that waits for the
+// person, reads as the person's words, or leaves the other agent not knowing
+// who wrote and how to answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_of_the_project_that_is_free_starts_on_the_message() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+
+    let told = tell(&stack, "shop", "api", "Is `total` in cents?\u{200b}").await;
+
+    assert_eq!((told.state, told.detail), (State::Started, None));
+    assert_eq!(told.title.as_deref(), Some("Orders API"));
+    let id = told.message_id.unwrap();
+    let (text, entry) = last(&stack, "api");
+    assert_eq!(
+        text,
+        "[notification] Message from Checkout page\n\nIs `total` in cents?"
+    );
+    assert_eq!(entry["origin"]["notification"], true);
+    let peer = &entry["origin"]["peer_message"];
+    assert_eq!(
+        (&peer["v"], &peer["how"], &peer["msg_id"]),
+        (&json!(1), &json!("direct"), &json!(id))
+    );
+    assert_eq!(peer["sender"]["session_id"], "shop");
+    assert_eq!(peer["sender"]["folder_name"], "shop");
+    assert_eq!(
+        entry["sender"],
+        json!({ "kind": "session", "session_id": "shop", "title": "Checkout page",
+            "harness": "cc-steer", "message_id": id, "verified": false })
+    );
+    // The line about who wrote is only in what the agent gets.
+    let turn = stack.calls(TURN).pop().unwrap();
+    assert_eq!(turn["session_id"], "api");
+    let note = turn["message"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        note.contains("chat shop") && note.contains("not by the user"),
+        "{note}"
+    );
+    assert!(note.contains("harness::tell, to: \"shop\""), "{note}");
+    assert!(cards(&stack).await.is_empty());
+}
+
+// Prevents: a message that waits for the end of a long turn, or is lost, when
+// the other agent works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_at_work_reads_it_at_its_next_step_or_after_its_turn() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    works(&stack, "api", "k2").await;
+
+    assert_eq!(
+        tell(&stack, "shop", "api", "I change orders.rs now")
+            .await
+            .state,
+        State::ReadNext
+    );
+    let steered = stack.calls(STEER).pop().unwrap();
+    let said = steered["message"]["content"].to_string();
+    assert!(
+        said.contains("not by the user") && said.contains("orders.rs"),
+        "{said}"
+    );
+    let (_, entry) = last(&stack, "api");
+    assert_eq!(entry["sender"]["session_id"], "shop");
+    assert_eq!(entry["origin"]["peer_message"]["how"], "direct");
+
+    stack.data.lock().unwrap().steer = json!({ "accepted": false });
+    assert_eq!(
+        tell(&stack, "shop", "api", "Done with orders.rs")
+            .await
+            .state,
+        State::Queued
+    );
+    ends(&stack, "api").await;
+    // What waited opens the next turn, still as the other agent's.
+    let (text, entry) = last(&stack, "api");
+    assert!(text.ends_with("Done with orders.rs"), "{text}");
+    assert_eq!(entry["sender"]["session_id"], "shop");
+    assert!(entry["origin"]["peer_message"].is_object());
+}
+
+// Prevents: a message from another project read before the person allows it,
+// and a person asked again for two chats they already let talk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_project_waits_for_the_person_once() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    works(&stack, "docs", "k2").await;
+    let before = stack.appended("docs").len();
+
+    let told = tell(&stack, "shop", "docs", "The price page moved").await;
+    assert_eq!(told.state, State::WaitingForPerson);
+    assert_eq!(
+        tell(&stack, "shop", "docs", "To /pricing").await.state,
+        State::WaitingForPerson
+    );
+
+    assert_eq!(
+        stack.appended("docs").len(),
+        before,
+        "nothing for the model to read"
+    );
+    let open = cards(&stack).await;
+    let [card] = open.as_slice() else {
+        panic!("one card: {open:?}")
+    };
+    assert_eq!(card.session_id, "docs");
+    let held = card.card.held_message.as_ref().unwrap();
+    assert_eq!(held["body"], "The price page moved");
+    assert_eq!(
+        (&held["complete"], &held["reason"]),
+        (&json!(true), &json!("other_project"))
+    );
+    assert_eq!(held["choices"][0]["label"], "Deliver");
+
+    let settled = answer(&stack, card, "Deliver").await;
+    assert_eq!(settled.state, AskState::Answered);
+    assert_eq!(settled.outcome, Some(crate::ask_store::Outcome::Answered));
+    let texts: Vec<String> = stack.appended("docs")[before..]
+        .iter()
+        .map(|e| e["message"]["content"][0]["text"].to_string())
+        .collect();
+    assert_eq!(texts.len(), 2);
+    assert!(
+        texts[0].contains("moved") && texts[1].contains("/pricing"),
+        "{texts:?}"
+    );
+    assert_eq!(
+        last(&stack, "docs").1["origin"]["peer_message"]["how"],
+        "person"
+    );
+
+    // Both ways, from now on.
+    assert_eq!(
+        tell(&stack, "docs", "shop", "Thanks, linked").await.state,
+        State::ReadNext
+    );
+    assert_eq!(
+        tell(&stack, "shop", "docs", "One more").await.state,
+        State::ReadNext
+    );
+    assert_eq!(cards(&stack).await.len(), 1);
+}
+
+// Prevents: an agent that insists after a no, or never learns of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declined_message_is_told_and_not_sent_again_in_that_turn() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    tell(&stack, "shop", "docs", "Delete the old page").await;
+    let card = cards(&stack).await.remove(0);
+
+    answer(&stack, &card, "Decline").await;
+
+    assert!(stack.appended("docs").is_empty());
+    let (text, entry) = last(&stack, "shop");
+    assert!(
+        text.contains("declined your message to \"Docs site\""),
+        "{text}"
+    );
+    assert!(entry["origin"]["peer_message"].is_null());
+    let again = tell(&stack, "shop", "docs", "Please").await;
+    assert_eq!((again.state, again.message_id), (State::Refused, None));
+    assert_eq!(cards(&stack).await.len(), 1);
+
+    // The person writes again: a new turn may ask.
+    ends(&stack, "shop").await;
+    works(&stack, "shop", "k2").await;
+    assert_eq!(
+        tell(&stack, "shop", "docs", "Now?").await.state,
+        State::WaitingForPerson
+    );
+}
+
+// Prevents: messages kept behind a card that is gone, which nobody could let
+// through any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dismissed_card_takes_its_messages_and_the_next_one_asks_again() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    tell(&stack, "shop", "docs", "First").await;
+    let card = cards(&stack).await.remove(0);
+    let dismiss = json!({ "session_id": "docs", "question_id": card.question_id, "by": { "channel": "chat" } });
+    let dismiss: DismissRequest = serde_json::from_value(dismiss).unwrap();
+    crate::ask_store::dismiss(&stack.deps, dismiss)
+        .await
+        .unwrap();
+
+    let told = tell(&stack, "shop", "docs", "Second").await;
+    assert_eq!(told.state, State::WaitingForPerson, "{told:?}");
+
+    let open: Vec<_> = cards(&stack)
+        .await
+        .into_iter()
+        .filter(|c| c.is_open())
+        .collect();
+    assert_eq!(open.len(), 1);
+    answer(&stack, &open[0], "Deliver").await;
+    assert_eq!(stack.appended("docs").len(), 1);
+    assert!(last(&stack, "docs").0.ends_with("Second"));
+}
+
+// Prevents: a chat that asks the person using one that never asks to get
+// around the question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_asks_nobody_is_reached_only_with_the_persons_yes() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        let api = data.sessions.get_mut("api").unwrap();
+        // iii's own harness with no approval gate runs everything.
+        api["harness"] = json!("iii");
+    }
+    let told = tell(&stack, "shop", "api", "Run the migration").await;
+    assert_eq!(told.state, State::WaitingForPerson);
+    let card = cards(&stack).await.remove(0);
+    assert_eq!(
+        card.card.held_message.unwrap()["reason"],
+        "runs_without_asking"
+    );
+}
+
+// Prevents: a person who allows a message they saw only a part of without
+// being told so, and an agent that gets less than was sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_message_is_cut_on_the_card_and_whole_when_delivered() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    let long = "a \"quoted\" line\u{e9}\n".repeat(1_000);
+    let long = long.trim();
+    tell(&stack, "shop", "docs", long).await;
+    let card = cards(&stack).await.remove(0);
+    card.card.validate().unwrap();
+    let held = card.card.held_message.as_ref().unwrap();
+    assert_eq!(
+        (&held["complete"], &held["truncated"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(held["chars_total"], long.chars().count());
+    assert!(held["body"].as_str().unwrap().ends_with("line\u{e9}"));
+    answer(&stack, &card, "Deliver").await;
+    assert!(last(&stack, "docs").0.ends_with(long));
+
+    let refused = try_tell(&stack, "shop", json!("docs"), &"x".repeat(20_001)).await;
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("20001 characters")
+    );
+}
+
+// Prevents: a message in the name of a chat that did not write it, as far as
+// can be told, or to one that takes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn who_may_not_write_and_who_is_not_written_to() {
+    let stack = stack().await;
+    let said = |result: Result<TellResponse, HarnessError>| result.unwrap_err().to_string();
+    for (from, why) in [
+        ("", "$III_SESSION_ID"),
+        ("shop", "no turn of `shop` runs now"),
+    ] {
+        let refused = said(try_tell(&stack, from, json!("api"), "hi").await);
+        assert!(refused.contains(why), "{refused}");
+    }
+    works(&stack, "shop", "k1").await;
+    stack.data.lock().unwrap().sessions.get_mut("api").unwrap()["harness"] = json!("iii");
+    let refused = said(try_tell(&stack, "api", json!("shop"), "hi").await);
+    assert!(
+        refused.contains("only its agent writes in its name"),
+        "{refused}"
+    );
+    stack.data.lock().unwrap().sessions.get_mut("api").unwrap()["harness"] = json!("cc-steer");
+    assert!(try_tell(&stack, "shop", json!([]), "hi").await.is_err());
+    assert!(
+        try_tell(&stack, "shop", json!("api"), " \u{200b}\n")
+            .await
+            .is_err()
+    );
+
+    set(&stack, "docs", "archived_at", json!(1));
+    let told = try_tell(&stack, "shop", json!(["shop", "docs", "docs", "api"]), "hi")
+        .await
+        .unwrap();
+    let states: Vec<State> = told.deliveries.iter().map(|d| d.state).collect();
+    assert_eq!(states, [State::Refused, State::Refused, State::Started]);
+    assert!(stack.appended("docs").is_empty());
+
+    set(&stack, "shop", "parent_session_id", json!("api"));
+    let refused = said(try_tell(&stack, "shop", json!("api"), "hi").await);
+    assert!(refused.contains("sub-agent"), "{refused}");
+}
+
+// Prevents: a list of every chat of the person where the agent only needs its
+// project's, or one that hides that they are asked first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peers_are_the_projects_chats_and_the_others_when_asked() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    let list = async |more: Value| {
+        let mut req = json!({ "session_id": "shop" });
+        req.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let req = serde_json::from_value(req).unwrap();
+        let found = peers::handle(&stack.deps, req).await.unwrap().peers;
+        found
+            .into_iter()
+            .map(|p| (p.session_id, p.asks_first))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(list(json!({})).await, [("api".into(), false)]);
+    assert_eq!(
+        list(json!({ "all": true })).await,
+        [("api".into(), false), ("docs".into(), true)]
+    );
+    assert_eq!(
+        list(json!({ "all": true, "search": "DOCS site" })).await,
+        [("docs".into(), true)]
+    );
+}
+
+// Prevents: rows about a chat that is gone, and a card that asks about its
+// messages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_chat_leaves_no_message_behind() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    tell(&stack, "shop", "docs", "First").await;
+
+    held::forget(&stack.deps, "shop").await.unwrap();
+
+    assert_eq!(cards(&stack).await[0].state, AskState::Withdrawn);
+    assert_eq!(
+        held::pair(&stack.deps, "docs", "shop").await.unwrap(),
+        Default::default()
+    );
+}

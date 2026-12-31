@@ -191,6 +191,9 @@ pub struct SessionSummary {
     /// predates it.
     #[serde(default)]
     pub kind: Option<String>,
+    /// The harness it runs in; `None` or empty: iii's own.
+    #[serde(default)]
+    pub harness: Option<String>,
 }
 
 /// The root sessions [`SessionClient::root_summaries`] reads: session-manager's
@@ -450,17 +453,23 @@ impl SessionClient {
         &self,
         wanted: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, SessionSummary>, HarnessError> {
+        Ok(self
+            .newest_roots()
+            .await?
+            .into_iter()
+            .filter(|summary| wanted.contains(&summary.session_id))
+            .map(|summary| (summary.session_id.clone(), summary))
+            .collect())
+    }
+
+    /// The newest [`ROOT_PAGE`] root sessions, the last updated first.
+    pub async fn newest_roots(&self) -> Result<Vec<SessionSummary>, HarnessError> {
         let payload = json!({ "limit": ROOT_PAGE, "order": "updated_desc", "roots": true });
         let response = self.call("session::list", payload).await?;
         let page: SummaryPage = serde_json::from_value(response).map_err(|error| {
             HarnessError::Dependency(format!("session::list returned a malformed page: {error}"))
         })?;
-        Ok(page
-            .sessions
-            .into_iter()
-            .filter(|summary| wanted.contains(&summary.session_id))
-            .map(|summary| (summary.session_id.clone(), summary))
-            .collect())
+        Ok(page.sessions)
     }
 
     /// Merge `patch` into the session's metadata on the server

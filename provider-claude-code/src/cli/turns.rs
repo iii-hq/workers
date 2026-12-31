@@ -28,6 +28,7 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
 - Name another chat in your reply as @session(id="<its iii session id>"), never by a bare or guessed id: the person sees its title and can open it.
+- Write to the agent of another conversation, when its work touches yours: `iii call harness::tell --json '{"session_id": "<this one's id>", "to": "<its id>", "message": "..."}'`. `iii call harness::peers session_id=<this one's id>` lists the ones you can write to. The reply comes to you as a message in this conversation: never poll for it.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
 Use these only when the person's request is about iii or needs one of its functions.
@@ -4220,6 +4221,14 @@ mod tests {
             III_NOTE
                 .contains(r#"@session(id="<its iii session id>"), never by a bare or guessed id"#)
         );
+    }
+
+    // Prevents: two agents that cannot reach each other and ask the person to
+    // carry their words.
+    #[test]
+    fn the_iii_note_says_how_to_write_to_another_agent() {
+        assert!(III_NOTE.contains(r#"iii call harness::tell --json '{"session_id": "#));
+        assert!(III_NOTE.contains("iii call harness::peers session_id="));
     }
 
     // Prevents: the flag passed twice, which loses the person's text or the note.

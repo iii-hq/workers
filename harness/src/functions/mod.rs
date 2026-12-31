@@ -432,6 +432,20 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "Link the calling session tree's root to a kanban card without replacing other session metadata.",
         |d, r| async move { link_card::handle(&d, r).await },
     );
+    register(
+        iii,
+        deps,
+        crate::tell::TELL_ID,
+        crate::tell::TELL_DESC,
+        |d, r| async move { crate::tell::handle(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        crate::tell::peers::PEERS_ID,
+        crate::tell::peers::PEERS_DESC,
+        |d, r| async move { crate::tell::peers::handle(&d, r).await },
+    );
     // Catalog-visible so the model finds the observe controls; the turn loop
     // intercepts the calls, and these handlers answer direct calls, which
     // name the session they act for.
@@ -1172,10 +1186,12 @@ mod tests {
                 "harness::observe",
                 "harness::observers::dispose",
                 "harness::observers::list",
+                "harness::peers",
                 "harness::session-tree",
                 "harness::set-description",
                 "harness::spawn",
                 "harness::status",
+                "harness::tell",
                 "harness::todo",
                 "harness::unobserve",
             ]
