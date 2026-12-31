@@ -423,9 +423,10 @@ so that what a caller may do never depends on its arguments:
   own chat, anything else is `not_this_chat`, also when only a program that ends
   with it names another chat or none. That counts every process in its group,
   not only those that listen. One whose environment can't be read, often
-  another user's, counts as the chat's when a program that still runs, in the group
-  or at the start of its session, was started by this worker for the chat: nobody
-  gets into a session who wasn't started in it. Otherwise it is `not_this_chat`
+  another user's, counts as the chat's when the program that began its session still
+  runs and was started by this worker for the chat: nobody gets into a session who
+  wasn't started in it. What another one in the group says of itself doesn't count
+  for it. Otherwise it is `not_this_chat`
   too. The chat comes from the harness, in
   the call's metadata, and only on the calls of its own turns. It counts only
   when the harness itself makes the call: the worker asks the engine

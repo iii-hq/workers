@@ -22,7 +22,7 @@
 
 use std::time::Duration;
 
-use iii_processes::{group_members, start_token};
+use iii_processes::{group_members, is_running, start_token};
 use iii_sdk::errors::Error;
 use iii_sdk::protocol::CallRequest;
 use serde_json::{Value, json};
@@ -185,8 +185,9 @@ fn caller_unknown(error: &Error) -> ExecError {
     )
 }
 
-/// A process, told from a later one with its number.
-type Member = (u32, u64);
+/// A process, told from a later one with its number. Without a start, macOS
+/// doesn't let this worker read it: it counts for as long as it runs.
+type Member = (u32, Option<u64>);
 
 /// What a group's number stands for at one moment.
 #[derive(Debug, Default)]
@@ -203,7 +204,9 @@ impl Look {
         tokio::task::spawn_blocking(move || Self {
             members: group_members(group)
                 .into_iter()
-                .filter_map(|pid| Some((pid, start_token(pid)?)))
+                .map(|pid| (pid, start_token(pid)))
+                // One that ended just now has no start either.
+                .filter(|(pid, start)| start.is_some() || is_running(*pid))
                 .collect(),
             // After them: if the number was given away in between, this shows it.
             first_start: start_token(group),
@@ -269,7 +272,7 @@ async fn end(found: &Found, by: StoppedBy) -> Result<StopState, ExecError> {
         number,
         last: Look::at(number).await,
     };
-    if !group.last.members.contains(&(found.pid, found.start)) {
+    if !group.last.members.contains(&(found.pid, Some(found.start))) {
         return Ok(StopState::Gone);
     }
     // Held until it was asked to end, so that its record can say who did that.
@@ -376,8 +379,8 @@ mod tests {
 
     #[test]
     fn a_group_goes_on_until_it_is_empty_or_its_number_is_somebody_elses() {
-        let look = |members: &[Member], first_start| Look {
-            members: members.to_vec(),
+        let look = |members: &[(u32, u64)], first_start| Look {
+            members: members.iter().map(|(pid, at)| (*pid, Some(*at))).collect(),
             first_start,
         };
         let before = look(&[(300, 1), (301, 2)], Some(1));
@@ -396,5 +399,12 @@ mod tests {
         let before = look(&[(301, 2)], None);
         assert!(look(&[(302, 9)], None).goes_on_from(&before));
         assert!(!look(&[(300, 9)], Some(9)).goes_on_from(&before));
+        // One that can't be read is there for as long as it runs.
+        let unread = |first_start| Look {
+            members: vec![(301, None)],
+            first_start,
+        };
+        assert!(unread(None).goes_on_from(&unread(Some(1))));
+        assert!(!look(&[], None).goes_on_from(&unread(Some(1))));
     }
 }

@@ -600,6 +600,21 @@ fn the_command_that_began_the_session_speaks_for_its_groups() {
     }
 }
 
+/// Any program can write the mark for itself: that says nothing about the others.
+#[test]
+fn a_mark_that_a_program_gave_itself_speaks_for_nobody_else() {
+    let mut made = Made::new();
+    made.runs(300, 1, 300, "sh", Some(Env::default()));
+    made.runs(301, 300, 301, "node", Some(started_from("chat")));
+    made.runs(302, 300, 301, "helper", None);
+    made.session.extend([(301, 300), (302, 300)]);
+    made.listens(301, "127.0.0.1", 5173);
+    let table = ProcTable::from_procs(made.procs.clone());
+    let found = found(&table, &made.listeners, &[], &made.roots, &made);
+    assert_eq!(found[0].server.session_id.as_deref(), Some("chat"));
+    assert!(found[0].strangers.unknown);
+}
+
 #[test]
 fn servers_of_one_group_say_that_they_end_together() {
     let mut made = Made::new();

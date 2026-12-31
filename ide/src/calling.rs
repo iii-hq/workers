@@ -21,14 +21,16 @@ pub(crate) fn calling() -> Option<String> {
 }
 
 /// [`calling`], for a function the harness also puts the session on: `stamped`
-/// is its `session_id`, which the harness overwrites, so it goes first. A call
-/// that reaches this worker through another one (a pipe's step) has no stamp.
+/// is its `session_id`. The harness overwrites that only in a turn's own call; in
+/// an observer's or in a pipe's step the agent can write any chat there. So what
+/// the call itself says goes first.
 pub(crate) fn caller(stamped: Option<&str>) -> Option<String> {
-    stamped
-        .map(str::trim)
-        .filter(|session| !session.is_empty())
-        .map(str::to_string)
-        .or_else(calling)
+    calling().or_else(|| {
+        stamped
+            .map(str::trim)
+            .filter(|session| !session.is_empty())
+            .map(str::to_string)
+    })
 }
 
 /// Where the harness names the chat whose OWN turn makes the call
