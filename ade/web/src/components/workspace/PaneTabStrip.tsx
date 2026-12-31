@@ -1,7 +1,19 @@
-import { type LucideIcon, X } from '@iii-workers/icons'
+import {
+  Bot,
+  FileText,
+  Globe,
+  Hand,
+  HatGlasses,
+  LoaderCircle,
+  type LucideIcon,
+  SquareTerminal,
+  User,
+  X,
+} from '@iii-workers/icons'
 import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -11,12 +23,16 @@ import {
 import { IconButton } from '@/components/ui/IconButton'
 import { TAB_LABEL, tabIndexForKey } from '@/components/workspace/TabStrip'
 import { cn } from '@/lib/utils'
+import type { LentTab } from '@/types/injectable-ui'
 
 /** One tab as the strip draws it. */
 export interface PaneTabView {
   id: string
   label: string
   icon: LucideIcon
+  /** A tab its page lends (`lib/lent-tabs.ts`), and the page's own tab. */
+  lent?: LentTab
+  pageTabId?: string
 }
 
 interface PaneTabStripProps {
@@ -26,6 +42,8 @@ interface PaneTabStripProps {
   onClose: (id: string) => void
   /** Move the tab at `from` to `to` (indexes into `tabs`). */
   onMove: (from: number, to: number) => void
+  /** At the end of the row, whatever scrolls. */
+  end?: ReactNode
 }
 
 /** Touch: hold a tab this long to pick it up (movement scrolls instead). */
@@ -53,6 +71,62 @@ interface Drag {
   el: HTMLElement
 }
 
+const GLYPHS: Record<NonNullable<LentTab['glyph']>, LucideIcon> = {
+  globe: Globe,
+  private: HatGlasses,
+  file: FileText,
+  terminal: SquareTerminal,
+}
+
+/** What a tab is: its state, else its picture, else its glyph. */
+function TabIcon({ tab, active }: { tab: PaneTabView; active: boolean }) {
+  const { icon: picture, glyph, state } = tab.lent ?? {}
+  if (state === 'waiting')
+    return <Hand aria-hidden className="size-4 shrink-0 text-warn" />
+  if (state === 'loading')
+    return (
+      <LoaderCircle
+        aria-hidden
+        className="size-4 shrink-0 animate-spin text-ink-faint motion-reduce:animate-none"
+      />
+    )
+  if (picture)
+    return (
+      <img
+        src={picture}
+        alt=""
+        draggable={false}
+        className="size-4 shrink-0 rounded-xs object-contain"
+      />
+    )
+  const Icon = (glyph && GLYPHS[glyph]) ?? tab.icon
+  return (
+    <Icon
+      aria-hidden
+      className={cn(
+        'size-4 shrink-0',
+        active ? 'text-ink-faint' : 'text-ink-ghost',
+      )}
+    />
+  )
+}
+
+/** Who has it. It gives its place to the close while one points at the tab. */
+function TabMark({ mark }: { mark: LentTab['mark'] }) {
+  if (!mark) return null
+  const Icon = mark === 'person' ? User : Bot
+  return (
+    <Icon
+      aria-hidden
+      data-tab-mark={mark}
+      className={cn(
+        'pointer-events-none absolute right-2.5 size-4 group-hover/pane-tab:opacity-0 group-focus-within/pane-tab:opacity-0 pointer-coarse:static',
+        mark === 'agent' ? 'text-accent-ink' : 'text-ink-ghost',
+      )}
+    />
+  )
+}
+
 function prefersReducedMotion(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -78,6 +152,7 @@ export function PaneTabStrip({
   onActivate,
   onClose,
   onMove,
+  end,
 }: PaneTabStripProps) {
   const stripRef = useRef<HTMLDivElement>(null)
   const [edges, setEdges] = useState({ start: false, end: false })
@@ -95,7 +170,7 @@ export function PaneTabStrip({
   const reveal = useCallback((smooth: boolean) => {
     const strip = stripRef.current
     const el = strip?.querySelector<HTMLElement>(
-      `[data-pane-tab-id="${CSS.escape(activeIdRef.current)}"]`,
+      `[data-row-tab="${CSS.escape(activeIdRef.current)}"]`,
     )
     if (!strip || !el || strip.clientWidth === 0) return el ?? null
     const left = el.offsetLeft
@@ -243,8 +318,8 @@ export function PaneTabStrip({
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (dragRef.current) return
     const id = (event.target as HTMLElement).closest<HTMLElement>(
-      '[data-pane-tab-id]',
-    )?.dataset.paneTabId
+      '[data-row-tab]',
+    )?.dataset.rowTab
     const index = tabs.findIndex((tab) => tab.id === id)
     if (!id || index < 0) return
     if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -277,7 +352,7 @@ export function PaneTabStrip({
     edges.start ? `transparent, black ${EDGE_FADE}` : 'black, black'
   }, ${edges.end ? `black calc(100% - ${EDGE_FADE}), transparent` : 'black, black'})`
 
-  return (
+  const strip = (
     <div
       ref={stripRef}
       role="tablist"
@@ -288,7 +363,7 @@ export function PaneTabStrip({
       data-overflow-end={edges.end || undefined}
       onKeyDown={onKeyDown}
       style={{ '--pane-tab-fade': fade } as CSSProperties}
-      className="flex h-control-lg shrink-0 items-stretch overflow-x-auto overflow-y-hidden overscroll-x-contain border-b border-edge bg-sidebar [scrollbar-width:none] [mask-image:var(--pane-tab-fade)] pointer-coarse:h-control-touch [&::-webkit-scrollbar]:hidden"
+      className="flex h-control-lg min-w-0 shrink-0 items-stretch overflow-x-auto overflow-y-hidden overscroll-x-contain border-b border-edge bg-sidebar [scrollbar-width:none] [mask-image:var(--pane-tab-fade)] pointer-coarse:h-control-touch [&::-webkit-scrollbar]:hidden"
     >
       {tabs.map((tab, index) => {
         const active = tab.id === activeId
@@ -302,15 +377,18 @@ export function PaneTabStrip({
           else if (drag.from < index && index <= drag.to) shift = -width
           else if (drag.to <= index && index < drag.from) shift = width
         }
-        const Icon = tab.icon
         return (
           <div
             key={tab.id}
             role="tab"
-            data-pane-tab-id={tab.id}
+            data-row-tab={tab.id}
+            // The page's commands are registered under its own tab.
+            data-pane-tab-id={tab.pageTabId ?? tab.id}
             aria-selected={active}
             tabIndex={active ? 0 : -1}
-            title={tab.label}
+            title={
+              tab.lent?.hint ? `${tab.label}: ${tab.lent.hint}` : tab.label
+            }
             onClick={() => {
               if (suppressClickRef.current) {
                 suppressClickRef.current = false
@@ -409,20 +487,26 @@ export function PaneTabStrip({
               isDragged && 'z-20 cursor-grabbing shadow-floating',
             )}
           >
-            <Icon
-              aria-hidden
+            <TabIcon tab={tab} active={active} />
+            <span
               className={cn(
-                'size-4 shrink-0',
-                active ? 'text-ink-faint' : 'text-ink-ghost',
+                TAB_LABEL,
+                tab.lent?.state === 'asleep' && 'opacity-60',
               )}
-            />
-            <span className={TAB_LABEL}>{tab.label}</span>
+            >
+              {/* A website's title may turn the text around it. */}
+              <bdi>{tab.label}</bdi>
+              {tab.lent?.hint ? (
+                <span className="sr-only">{`, ${tab.lent.hint}`}</span>
+              ) : null}
+            </span>
+            <TabMark mark={tab.lent?.mark} />
             {/* The close shows on the tab on show, and on a pointer over
                 (or focus in) any other; a finger always sees it. */}
             <span
               className={cn(
                 'flex shrink-0',
-                !active &&
+                (!active || tab.lent?.mark) &&
                   'opacity-0 group-hover/pane-tab:opacity-100 group-focus-within/pane-tab:opacity-100 pointer-coarse:opacity-100',
               )}
             >
@@ -442,6 +526,15 @@ export function PaneTabStrip({
           </div>
         )
       })}
+    </div>
+  )
+  if (!end) return strip
+  return (
+    <div className="flex shrink-0">
+      <div className="flex min-w-0 flex-1 flex-col">{strip}</div>
+      <div className="flex shrink-0 items-center gap-1 border-b border-edge bg-sidebar px-1.5">
+        {end}
+      </div>
     </div>
   )
 }

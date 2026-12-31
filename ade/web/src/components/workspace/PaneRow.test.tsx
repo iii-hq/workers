@@ -1,0 +1,219 @@
+// @vitest-environment jsdom
+import { Code, Globe } from '@iii-workers/icons'
+import { act, useEffect, useState } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { registerExtPage } from '@/lib/ui-slots'
+import { ExtPage } from '@/pages/Ext'
+import type { LentTab, PageRenderProps } from '@/types/injectable-ui'
+import { PaneRow, useLentTabs } from './PaneRow'
+
+vi.mock('@/components/workspace/PaneSplitMenu', () => ({
+  PaneSplitMenu: () => <button type="button" aria-label="Split pane" />,
+}))
+
+const PAGES = [
+  { id: 'ide', screen: 'ext:ide' },
+  { id: 'web', screen: 'ext:browser' },
+]
+const OPTIONS = [
+  { value: 'ext:ide', label: 'IDE', icon: Code },
+  { value: 'ext:browser', label: 'Browser', icon: Globe },
+]
+
+/** A page with web pages of its own, as the browser's is. */
+let page: {
+  tabs: LentTab[] | null
+  active: string | null
+  /** What the person answers when the page asks before it closes a tab. */
+  mayClose: boolean
+  moved: unknown[]
+}
+let redraw: () => void
+function Web({ lendTabs }: PageRenderProps) {
+  const [, again] = useState(0)
+  redraw = () => again((n) => n + 1)
+  // At every draw, as a careless page would: the row must not draw it again.
+  useEffect(() => {
+    lendTabs?.({
+      tabs: page.tabs,
+      activeId: page.active,
+      onSelect: (id) => {
+        page.active = id
+        redraw()
+      },
+      onClose: async (id) => {
+        if (!page.mayClose) return false
+        page.tabs = page.tabs?.filter((tab) => tab.id !== id) ?? null
+        redraw()
+        return true
+      },
+      onMove: (...args) => page.moved.push(args),
+      onNew: { label: 'New page', run: () => {} },
+    })
+  })
+  return lendTabs ? null : <header>Browser's own strip</header>
+}
+
+let root: Root
+let host: HTMLElement
+let unregister: () => void
+const onActivate = vi.fn()
+const onClosePage = vi.fn()
+const onClosePane = vi.fn()
+const onMove = vi.fn()
+
+function Panel({ pages, front }: { pages: typeof PAGES; front: string }) {
+  const { lent, lend } = useLentTabs()
+  return (
+    <TooltipProvider>
+      <PaneRow
+        pages={pages}
+        front={front}
+        lent={lent}
+        screenOptions={OPTIONS}
+        extPageTitles={new Map()}
+        onActivate={onActivate}
+        onClosePage={onClosePage}
+        onClosePane={onClosePane}
+        onMove={onMove}
+      />
+      {pages.some(({ id }) => id === 'web') ? (
+        <ExtPage pageId="browser" paneId="web" onLendTabs={lend} />
+      ) : null}
+    </TooltipProvider>
+  )
+}
+const show = (pages = PAGES, front = 'web') =>
+  act(async () => root.render(<Panel pages={pages} front={front} />))
+const tabs = () => [...host.querySelectorAll<HTMLElement>('[role="tab"]')]
+const names = () => tabs().map((tab) => tab.querySelector('bdi')?.textContent)
+const shown = () =>
+  tabs()
+    .find((tab) => tab.getAttribute('aria-selected') === 'true')
+    ?.querySelector('bdi')?.textContent
+const click = (target: Element | null | undefined) =>
+  act(async () => (target as HTMLElement).click())
+const button = (label: string) =>
+  host.querySelector(`button[aria-label="${label}"]`)
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  page = {
+    tabs: [
+      { id: 'a', title: 'Harbor tours' },
+      {
+        id: 'b',
+        title: 'Tide tables',
+        mark: 'agent',
+        hint: 'An agent works here',
+      },
+    ],
+    active: 'a',
+    mayClose: true,
+    moved: [],
+  }
+  unregister = registerExtPage({
+    id: 'browser',
+    title: 'Browser',
+    scope: 'browser',
+    path: 'browser',
+    render: Web,
+  })
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  unregister()
+  host.remove()
+  vi.clearAllMocks()
+  vi.unstubAllGlobals()
+})
+
+it('shows web pages beside the other pages of the panel', async () => {
+  await show()
+  expect(names()).toEqual(['IDE', 'Harbor tours', 'Tide tables'])
+  expect(shown()).toBe('Harbor tours')
+  expect(tabs()[2].title).toBe('Tide tables: An agent works here')
+  expect(tabs()[2].querySelector('[data-tab-mark="agent"]')).not.toBeNull()
+  // The page has no header of its own now.
+  expect(host.textContent).not.toContain('own strip')
+  expect(button('Split pane')).not.toBeNull()
+  await click(button('Close panel'))
+  expect(onClosePane).toHaveBeenCalledOnce()
+})
+
+it('is there for one page alone once that lends, not before', async () => {
+  await show([PAGES[0]], 'ide')
+  expect(host.querySelector('[role="tablist"]')).toBeNull()
+  await show([PAGES[1]])
+  expect(names()).toEqual(['Harbor tours', 'Tide tables'])
+})
+
+it('goes to a web page, also from another page of the panel', async () => {
+  await show()
+  await click(tabs()[2])
+  expect(shown()).toBe('Tide tables')
+  expect(onActivate).not.toHaveBeenCalled()
+  await show(PAGES, 'ide')
+  expect(shown()).toBe('IDE')
+  expect(button('Close panel')).toBeNull()
+  await click(tabs()[1])
+  expect(page.active).toBe('a')
+  expect(onActivate).toHaveBeenCalledExactlyOnceWith('web')
+})
+
+it('closes the page with its last tab, when the person closed that', async () => {
+  await show()
+  await click(button('Close Harbor tours'))
+  expect(names()).toEqual(['IDE', 'Tide tables'])
+  expect(onClosePage).not.toHaveBeenCalled()
+  // The page asks first, and the person keeps it.
+  page.mayClose = false
+  await click(button('Close Tide tables'))
+  expect(names()).toEqual(['IDE', 'Tide tables'])
+  expect(onClosePage).not.toHaveBeenCalled()
+  page.mayClose = true
+  await click(button('Close Tide tables'))
+  expect(onClosePage).toHaveBeenCalledExactlyOnceWith('web')
+})
+
+it('keeps the page when an agent closes its last tab', async () => {
+  await show()
+  page.tabs = []
+  await act(async () => redraw())
+  expect(names()).toEqual(['IDE', 'Browser'])
+  expect(onClosePage).not.toHaveBeenCalled()
+})
+
+it('moves a web page among the others, and all of them with their page', async () => {
+  await show()
+  const key = (target: HTMLElement, name: string) =>
+    act(async () => {
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: name,
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+        }),
+      )
+    })
+  await key(tabs()[1], 'ArrowRight')
+  expect(page.moved).toEqual([['a', null]])
+  await key(tabs()[1], 'ArrowLeft')
+  expect(onMove).toHaveBeenCalledExactlyOnceWith(1, 0)
+})
+
+it('forgets what a page lent when its worker goes', async () => {
+  await show()
+  await act(async () => unregister())
+  expect(names()).toEqual(['IDE', 'Browser'])
+})
+
+it('leaves a page its own strip where there is no row', async () => {
+  await act(async () => root.render(<ExtPage pageId="browser" />))
+  expect(host.textContent).toContain('own strip')
+})

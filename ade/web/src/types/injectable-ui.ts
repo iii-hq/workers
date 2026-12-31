@@ -181,6 +181,47 @@ export interface DecisionChatHandle {
   close(): void
 }
 
+/** A page's own tab as the row of its panel shows it. Data only: the console
+    draws it. */
+export interface LentTab {
+  /** The page's own id for it, unique among the tabs it lends. */
+  id: string
+  /** Shown as plain text. */
+  title: string
+  /** An image as a `data:image/` address of at most 64 KB. Anything else is
+      ignored, and `glyph` shows. */
+  icon?: string
+  /** Shown without an `icon`. Default: the page's own icon. */
+  glyph?: 'globe' | 'private' | 'file' | 'terminal'
+  /** In place of the icon: `loading` a circle, `waiting` a raised hand, for a
+      tab that needs the person. `asleep` is drawn pale. */
+  state?: 'loading' | 'waiting' | 'asleep'
+  /** Who has it, beside the title until the pointer is on the tab. */
+  mark?: 'agent' | 'agent-resting' | 'person'
+  /** What the tooltip and a screen reader add to the title, such as "An agent
+      works here". */
+  hint?: string
+}
+
+export interface LentTabs {
+  /** `null` while the page is still reading them. With none or `null` the row
+      shows the page's own single tab, so there is always a way to the page. */
+  tabs: readonly LentTab[] | null
+  /** The one the page shows. The row marks it while the page is in front. */
+  activeId: string | null
+  /** The person picked one. The console brings the page to the front and keeps
+      the focus where it is: leave both alone. */
+  onSelect(id: string): void
+  /** The person closes one; the page may ask first. Resolves with whether it
+      is closed. If that was the last one, the panel then closes as by its own
+      ×. A list that gets empty in any other way closes nothing. */
+  onClose(id: string): Promise<boolean>
+  /** Dropped before `beforeId`, or last (`null`). Without it they stay put. */
+  onMove?(id: string, beforeId: string | null): void
+  /** What the row's + offers for this page. */
+  onNew?: { label: string; run(): void }
+}
+
 /** Props the host passes to every registered page render component. */
 export interface PageRenderProps {
   panelSide: PanelSide
@@ -245,6 +286,15 @@ export interface PageRenderProps {
    * return its remover. Absent on older consoles; feature-detect.
    */
   commands?: PageCommandsApi
+  /**
+   * Lend the page's tabs to the row of its panel, where they stand beside the
+   * other pages' tabs, or take them back (`null`). The page then draws neither
+   * a strip of its own nor its header: split, expand and close are at the end
+   * of the row. Call it from an effect, at once with `tabs: null` and again
+   * whenever something shown changes; the last call counts. Absent on older
+   * consoles and where no panel is around the page: it draws its own tabs.
+   */
+  lendTabs?: (tabs: LentTabs | null) => void
 }
 
 /** A binding in the console's shortcut syntax: `Mod+S`, `Shift+Enter`, or a

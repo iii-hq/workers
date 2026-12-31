@@ -1,4 +1,3 @@
-import { AppWindow } from '@iii-workers/icons'
 import {
   type CSSProperties,
   Fragment,
@@ -35,7 +34,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
 import { PaneOwner } from '@/components/workspace/PaneOwner'
-import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
+import { PaneRow, useLentTabs } from '@/components/workspace/PaneRow'
 import {
   EdgeAddZone,
   ExpandedPaneBar,
@@ -142,7 +141,6 @@ import {
   MAX_COLUMNS,
   minColumnFraction,
   type ScreenPlacement,
-  screenLabel,
   screensForChat,
   sessionIdForChatScreen,
   swappedPlacement,
@@ -158,7 +156,11 @@ import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsave
 import { ExtPage } from '@/pages/Ext'
 import { TracesV2 } from '@/pages/TracesV2'
 import { Workers } from '@/pages/Workers'
-import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+import type {
+  LentTabs,
+  PageCommandsApi,
+  PanelSide,
+} from '@/types/injectable-ui'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -2165,6 +2167,8 @@ interface ScreenBodyProps {
   chatId: string | null
   /** Close this pane — the standard PageHeader ✕ on screens that carry it. */
   onClose: () => void
+  /** What the page lends to the row, by the id of its own tab. */
+  onLendTabs: (pageTabId: string, tabs: LentTabs | null) => void
 }
 
 /** One workspace-tab column: the page (or chat view) the screen names.
@@ -2177,6 +2181,7 @@ function ScreenBody({
   paneId,
   chatId,
   onClose,
+  onLendTabs,
 }: ScreenBodyProps) {
   // The working dir of the page's chat (the active one when every chat shares
   // the page), forwarded live so ext pages (e.g. the shell explorer) can
@@ -2237,6 +2242,7 @@ function ScreenBody({
         workingDir={pageChat?.workingDir ?? null}
         conversationId={chatId ?? active?.id ?? null}
         ownedByChat={chatId !== null}
+        onLendTabs={onLendTabs}
       />
     )
   }
@@ -2295,23 +2301,19 @@ function PaneScreens({
   const several = entries.length > 1
   const active = entries.find((entry) => entry.screen === screen)
   const closeEntry = (id: string) => (several ? onCloseTab(id) : onClosePane())
+  const { lent, lend } = useLentTabs()
   return (
     <>
-      {several && active ? (
-        <PaneTabStrip
-          tabs={entries.map((entry) => {
-            const option = screenOptions.find(
-              (candidate) => candidate.value === entry.screen,
-            )
-            return {
-              id: entry.id,
-              label: option?.label ?? screenLabel(entry.screen, extPageTitles),
-              icon: option?.icon ?? AppWindow,
-            }
-          })}
-          activeId={active.id}
+      {active ? (
+        <PaneRow
+          pages={entries}
+          front={active.id}
+          lent={lent}
+          screenOptions={screenOptions}
+          extPageTitles={extPageTitles}
           onActivate={onActivate}
-          onClose={closeEntry}
+          onClosePage={closeEntry}
+          onClosePane={onClosePane}
           onMove={onMove}
         />
       ) : null}
@@ -2341,6 +2343,7 @@ function PaneScreens({
                 paneId={entry.id}
                 chatId={tab.paneChats?.[paneId] ?? null}
                 onClose={() => closeEntry(entry.id)}
+                onLendTabs={lend}
               />
             </div>
           )

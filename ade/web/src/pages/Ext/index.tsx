@@ -13,6 +13,7 @@
  * notice says so and opens Engines.
  */
 
+import { useLayoutEffect, useMemo } from 'react'
 import { engineUi } from '@/components/engine/engine-ui'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { PageHeader, PageShell } from '@/components/ui/PageChrome'
@@ -22,7 +23,11 @@ import {
   useWorkerPagesOff,
   WORKER_PAGES_OFF,
 } from '@/lib/ui-slots'
-import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+import type {
+  LentTabs,
+  PageCommandsApi,
+  PanelSide,
+} from '@/types/injectable-ui'
 
 interface ExtPageProps {
   /** The registered page to render. */
@@ -62,6 +67,8 @@ interface ExtPageProps {
   /** Report unsaved work so closing the pane or workspace asks first. */
   setDirty?: (dirty: boolean | string) => void
   commands?: PageCommandsApi
+  /** Where a panel's row can show the page's own tabs. */
+  onLendTabs?: (pageTabId: string, tabs: LentTabs | null) => void
 }
 
 export function ExtPage({
@@ -76,6 +83,7 @@ export function ExtPage({
   ownedByChat = false,
   setDirty,
   commands,
+  onLendTabs,
 }: ExtPageProps) {
   const pages = useExtPages()
   const pagesOff = useWorkerPagesOff()
@@ -87,6 +95,15 @@ export function ExtPage({
     owner,
     page !== undefined,
   )
+  const lendTabs = useMemo(
+    () =>
+      onLendTabs && ((tabs: LentTabs | null) => onLendTabs(paneId, tabs)),
+    [onLendTabs, paneId],
+  )
+  // What a page lends goes with it, also when its worker brings a new one. In
+  // the layout phase: the new one may lend its own in the same commit.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the page is the trigger.
+  useLayoutEffect(() => () => lendTabs?.(null), [lendTabs, page])
 
   if (!page) {
     return (
@@ -127,6 +144,7 @@ export function ExtPage({
         conversationId={conversationId}
         setDirty={setDirty}
         commands={commands}
+        lendTabs={lendTabs}
       />
     </div>
   )
