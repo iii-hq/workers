@@ -22,7 +22,7 @@ describe('what catalogue 10 adds to the schema', () => {
   })
 
   it('names only rules of a message that are there', () => {
-    const named = [...JSON.stringify(catalog).matchAll(/message\.([a-z]+)\b/g)].map(([, key]) => key)
+    const named = [...JSON.stringify(catalog).matchAll(/(?<!vectors\/)message\.([a-z]+)\b/g)].map(([, key]) => key)
     for (const key of named) expect(catalog.message, key).toHaveProperty(key)
   })
 })
@@ -31,7 +31,7 @@ describe('the declaration of a message', () => {
   it('goes in ready: its functions, when it is drawn and the catalogue it needs', async () => {
     const h = await host()
     expect(h.ready.messages).toEqual([
-      { id: 'file', of: ['demo::put', 'demo::finish'], when: 'done', catalog: 10 },
+      { id: 'file', of: ['demo::put', 'demo::finish'], when: 'done', catalog: 10, reads: ['demo::bytes'] },
       { id: 'job', of: ['demo::run'], when: 'started', catalog: 10, reads: ['demo::state'] },
     ])
     // The pages keep running on older apps, and using a Band warns nobody.
@@ -231,6 +231,24 @@ describe('a message that cannot be drawn', () => {
   })
 })
 
+/** An app of these messages, whose views have `pieces`. */
+async function built(messages: string, pieces: string): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), 'native-ui-messages-'))
+  try {
+    const [entry, outfile] = [join(dir, 'app.tsx'), join(dir, 'native.js')]
+    writeFileSync(
+      entry,
+      `import { defineApp, defineMessage, Page, ${pieces} } from '@iii-dev/native-ui'
+       void [${pieces}]
+       defineApp({ catalog: 9, pages: { root: () => <Page title="x" /> }, messages: ${messages} as never })`,
+    )
+    await buildNativeUi({ entry, outfile, ns: 'demo', log: { info() {}, warn() {}, error() {} } })
+    return readFileSync(outfile, 'utf8')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 describe('what a message may ask', () => {
   it('opens an address of its own worker after a touch without a question, and one of the web with it', async () => {
     const asked: unknown[] = []
@@ -251,19 +269,106 @@ describe('what a message may ask', () => {
     expect(h.prop('job', 'text')).toBe('1 jobs idle')
     expect(calls).toEqual([])
     expect(h.errors.map((e) => e.message).join()).toMatch(
-      /demo::keep: a message calls by itself only what its reads names/,
+      /demo::keep: a message or a widget of the Context calls by itself only what its reads names/,
     )
     await h.mountMessage('file', [put('a.png')])
     await h.press('keep')
     expect(calls).toEqual(['keep'])
   })
 
-  it('is not held to that beside a page of its worker, which asks for itself', async () => {
+  it('is not held to that beside a page of its worker: a request doesn’t say which of them asks', async () => {
     const calls: string[] = []
     const h = await host({ calls: { 'demo::state': () => 'idle', 'demo::keep': () => calls.push('keep') } })
-    await h.mount('root')
-    await h.mountMessage('job', [{ fn: 'demo::run', input: { name: 'Nightly' }, state: 'started' }])
+    const page = await h.mount('root')
+    const job = () => h.mountMessage('job', [{ fn: 'demo::run', input: { name: 'Nightly' }, state: 'started' }])
+    await job()
     expect(calls).toEqual(['keep'])
+    // The page closes, and nobody had pressed it: nothing more goes out.
+    await h.unmount(page)
+    await job()
+    expect(calls).toEqual(['keep'])
+  })
+
+  it('what somebody wrote on the page is still saved as it closes', async () => {
+    const calls: string[] = []
+    const h = await host({ calls: { 'demo::state': () => 'idle', 'demo::keep': () => calls.push('keep') } })
+    await h.mountMessage('file', [put('a.png')])
+    const page = await h.mount('root')
+    await h.type('note', 'Two mugs')
+    await h.unmount(page)
+    expect(calls).toEqual(['keep'])
+    // Not what was written long before.
+    const again = await h.mount('root')
+    await h.type('note', 'Two mugs')
+    await h.tick(5_001)
+    await h.unmount(again)
+    expect(calls).toEqual(['keep'])
+  })
+
+  it('copies only what somebody asked for', async () => {
+    const h = await host()
+    await h.mountMessage('file', [put('a.png')])
+    await h.emitObserved('demo::on-copy', {})
+    expect(h.clipboard).toEqual([])
+    expect(h.errors.map((e) => e.message).join()).toMatch(/copies nothing by itself/)
+    await h.press('copy')
+    expect(h.clipboard).toEqual(['a.png'])
+  })
+
+  it('shows by itself only the files of what it declares to read', async () => {
+    const h = await host({ calls: { 'demo::bytes': () => ({ data: 'AA==', size: 1, mime: 'video/mp4' }) } })
+    await h.mountMessage('file', [put('a.mp4')])
+    await expect(h.readFile('video')).resolves.toMatchObject({ size: 1 })
+    const of = async (view: string, reads = '[]') => {
+      const app = await built(
+        `[defineMessage({ id: 'a', of: ['demo::put'], reads: ${reads}, params: () => ({}), text: () => 'x', view: () => ${view} })]`,
+        'Compare, Image, Markdown, RemoteScreen, Video',
+      )
+      const h = await createTestHost({ bundle: app, strict: false })
+      await h.mountMessage('a', [put('a.png')])
+      return h
+    }
+    const cover = `{ fn: 'demo::cover' }`
+    for (const view of [
+      `<Image file={${cover}} />`,
+      `<Video src={${cover}} label="It" />`,
+      `<Compare before={${cover}} after={${cover}} />`,
+      `<Markdown text="![a](a.png)" images={{ 'a.png': { file: ${cover} } }} />`,
+    ]) {
+      expect((await of(view)).violations.join(), view).toMatch(/shows a file of demo::cover: a message or a widget/)
+      expect((await of(view, `['demo::cover']`)).violations, view).toEqual([])
+    }
+    // It waits for its play button.
+    const poster = 'data:image/png;base64,iVBORw0KGgo='
+    const waits = await of(`<Video src={${cover}} label="It" poster="${poster}" />`)
+    expect(waits.violations).toEqual([])
+    await expect(waits.readFile({ type: 'Video' })).rejects.toThrow(/any other waits for a touch/)
+    const live = await of(`<RemoteScreen session="s" wire={{}} />`, `['demo::cover']`)
+    expect(live.violations.join()).toMatch(/RemoteScreen \d+ is in the message "a": it is in none/)
+  })
+
+  it('has the files of the message somebody touched, and not those of the one beside it', async () => {
+    const poster = 'data:image/png;base64,iVBORw0KGgo='
+    const view = `() => {
+      const [{ key }] = useMessage().items()
+      return <Column>
+        <Button testTag={'press-' + key} title="Press" onPress={() => {}} />
+        <Video testTag={'video-' + key} src={{ fn: 'demo::cover' }} label="It" poster="${poster}" />
+      </Column>
+    }`
+    const bundle = await built(
+      `[defineMessage({ id: 'a', of: ['demo::put'], params: (c) => c.input, text: () => 'x', view: ${view} })]`,
+      'Button, Column, useMessage, Video',
+    )
+    const h = await createTestHost({
+      bundle,
+      calls: { 'demo::cover': () => ({ data: 'AA==', size: 1, mime: 'video/mp4' }) },
+    })
+    await h.mountMessage('a', [put('one')])
+    await h.mountMessage('a', [put('two')])
+    await h.press('press-one')
+    await expect(h.readFile('video-one')).resolves.toMatchObject({ size: 1 })
+    await expect(h.readFile('video-two')).rejects.toThrow(/any other waits for a touch/)
   })
 
   it('opens no address of its own long after the touch, nor in an app that knows of none', async () => {
@@ -280,7 +385,9 @@ describe('what a message may ask', () => {
 })
 
 describe('message.json', () => {
-  const { descriptors, folds, heights, crews } = JSON.parse(readFileSync(join(pkg, 'vectors/message.json'), 'utf8'))
+  const { descriptors, folds, heights, crews, rules } = JSON.parse(
+    readFileSync(join(pkg, 'vectors/message.json'), 'utf8'),
+  )
 
   it('never has a second one beside a built-in that asks for a newer app, nor loses its messages for it', () => {
     for (const { name, builtIn, draws, descriptor: d, has } of descriptors) {
@@ -289,6 +396,43 @@ describe('message.json', () => {
       if (beside) expect(has, name).toBe(d.messages ? 'messages' : 'nothing')
     }
     expect(new Set(descriptors.map((c: { has: string }) => c.has))).toEqual(new Set(['all', 'messages', 'nothing']))
+  })
+
+  it('lets nothing out of a message that neither its declaration names nor a press asked for', () => {
+    type Step = {
+      at: number
+      press?: number
+      beside?: number
+      message?: number | null
+      id?: string
+      place?: 'context'
+      may?: string
+      fn?: string
+      is?: boolean
+    }
+    type Declared = { id: string; reads?: string[] }
+    for (const { name, declarations, widgets, steps } of rules) {
+      const named = [...declarations, ...widgets].flatMap((d: Declared) => d.reads ?? [])
+      /** What each that is drawn declares itself: a widget of the Context may have the id of a message. */
+      const own = new Map<number, string[]>()
+      let beside = 0
+      steps.forEach((s: Step, i: number) => {
+        beside = s.beside ?? beside
+        if (s.id && s.message) {
+          const list: Declared[] = s.place === 'context' ? widgets : declarations
+          own.set(s.message, list.find((d) => d.id === s.id)?.reads ?? [])
+        }
+        const pressed = steps.slice(0, i).some((p: Step) => p.press !== undefined && s.at - p.at <= 10_000)
+        if (s.may === 'stream') expect(s.is, name).toBe(!s.message)
+        if (!s.is || !s.message || pressed) return
+        expect(s.may === 'read' ? own.get(s.message) : named, name).toContain(s.fn)
+      })
+    }
+    const said = rules.flatMap((r: { steps: Step[] }) => r.steps.filter((s) => s.may))
+    for (const may of ['read', 'call', 'copy', 'stream']) {
+      const is = said.filter((s: Step) => s.may === may).map((s: Step) => s.is)
+      expect(new Set(is), may).toEqual(new Set([true, false]))
+    }
   })
 
   it('has every call in one message at most, in order, and each message where its first call is', () => {

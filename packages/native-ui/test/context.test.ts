@@ -205,6 +205,90 @@ describe('what it may do', () => {
     expect(refused(h)).toBe(1)
   })
 
+  const poster = 'data:image/png;base64,iVBORw0KGgo='
+  const file = { data: 'AA==', size: 1, mime: 'video/mp4' }
+  /** A worker with a widget of the Context and a message that have one id, each with a body and `reads` of its own. */
+  const twins = async (widget: string, message: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'native-ui-context-'))
+    try {
+      const [entry, outfile] = [join(dir, 'app.tsx'), join(dir, 'native.js')]
+      writeFileSync(
+        entry,
+        `import { Button, Column, defineApp, defineMessage, defineWidget, iii, Image, Page, RemoteScreen, Video, Widget } from '@iii-dev/native-ui'
+         void [Button, Column, iii, Image, RemoteScreen, Video]
+         const a = defineWidget({
+           title: 'A', icon: 'box', places: ['context'], context: { of: 'demo::of', reads: ['demo::cover'] }, text: () => 'x',
+           view: () => <Widget>${widget}</Widget>,
+         })
+         const message = defineMessage({
+           id: 'a', of: ['demo::put'], reads: ['demo::bytes'], params: () => ({}), text: () => 'x', view: () => ${message},
+         })
+         defineApp({ pages: { root: () => <Page title="x" /> }, widgets: { a }, messages: [message] })`,
+      )
+      await buildNativeUi({ entry, outfile, ns: 'demo', log: { info() {}, warn() {}, error() {} } })
+      return createTestHost({
+        bundle: readFileSync(outfile, 'utf8'),
+        calls: { 'demo::cover': () => file, 'demo::bytes': () => file, 'demo::more': () => file },
+        strict: false,
+      })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  const video = (fn: string, tag: string) =>
+    `<Video testTag="${tag}" src={{ fn: '${fn}' }} label="It" poster="${poster}" />`
+  const put = [{ fn: 'demo::put', input: {}, output: {}, state: 'done' as const }]
+
+  it('shows by itself only the files of its own reads, and not those of a message with its id', async () => {
+    const image = (fn: string) => `<Image file={{ fn: '${fn}' }} />`
+    const h = await twins(image('demo::cover'), image('demo::bytes'))
+    await h.mountContext('a')
+    await h.mountMessage('a', put)
+    expect(h.violations).toEqual([])
+    // The build mounts a widget once, so it says so there already.
+    await expect(twins(image('demo::bytes'), image('demo::bytes'))).rejects.toThrow(
+      /Image \d+ of the widget "a" of the Context shows a file of demo::bytes/,
+    )
+    const other = await twins(image('demo::cover'), image('demo::cover'))
+    await other.mountMessage('a', put)
+    expect(other.violations.join()).toMatch(/Image \d+ of the message "a" shows a file of demo::cover/)
+  })
+
+  it('has the rest of the files after a touch on it, and not after one on the message beside it', async () => {
+    const press = (tag: string) => `<Button testTag="${tag}" title="Press" onPress={() => {}} />`
+    const h = await twins(
+      `<Column>${press('on-widget')}${video('demo::more', 'widget')}</Column>`,
+      `<Column>${press('on-message')}${video('demo::more', 'message')}</Column>`,
+    )
+    await h.mountContext('a')
+    await h.mountMessage('a', put)
+    await h.press('on-message')
+    await expect(h.readFile('message')).resolves.toMatchObject({ size: 1 })
+    await expect(h.readFile('widget')).rejects.toThrow(/any other waits for a touch/)
+    await h.tick(5_001)
+    await h.press('on-widget')
+    await expect(h.readFile('widget')).resolves.toMatchObject({ size: 1 })
+    await expect(h.readFile('message')).rejects.toThrow(/any other waits for a touch/)
+  })
+
+  it('has no RemoteScreen, whatever it declares', async () => {
+    await expect(twins(`<RemoteScreen session="s" wire={{}} />`, `<Column />`)).rejects.toThrow(
+      /RemoteScreen \d+ is in the widget "a" of the Context: it is in none/,
+    )
+  })
+
+  it('copies nothing by itself', async () => {
+    const h = await twins(
+      `<Button testTag="copy" title={(iii.clipboard.writeText('by itself').catch((e) => iii.reportError(e)), 'Copy')}
+         onPress={() => iii.clipboard.writeText('asked for')} />`,
+      `<Column />`,
+    )
+    await h.mountContext('a')
+    expect(h.clipboard).toEqual([])
+    await h.press('copy')
+    expect(h.clipboard).toEqual(['asked for'])
+  })
+
   it('opens the web after a touch, as a message does', async () => {
     const h = await host()
     await h.mountContext('order', { name: 'Mugs' })

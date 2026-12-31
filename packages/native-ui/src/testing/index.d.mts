@@ -253,7 +253,9 @@ export interface TestHost {
   unmountWidget(inst: number): Promise<void>
   /**
    * Mounts a declared message as the Chat does, for these calls of its functions (`done` when nothing is said); long
-   * strings are cut as a host cuts them. `w`: its width (660). Resolves with its instance id.
+   * strings are cut as a host cuts them. `w`: its width (660). Resolves with its instance id. What it calls or copies
+   * before a touch and doesn't name in `reads` is `forbidden`, and a picture or a video of such a function, or a
+   * RemoteScreen, is a violation.
    */
   mountMessage(id: string, calls: TestCall[], surface?: { w?: number; h?: number; session?: string }): Promise<number>
   /** The calls of a mounted message as they are now: sends `params` (no remount). */

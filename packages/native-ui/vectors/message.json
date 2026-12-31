@@ -1700,5 +1700,1030 @@
       "most": 12,
       "is": null
     }
+  ],
+  "rules": [
+    {
+      "name": "by itself a message has only what its declaration reads",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::readForMessage",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::readForMessage",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "copy",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "a declaration with no reads has nothing",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "bare"
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::readForMessage",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::getRun",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "a press lets it have the rest for five seconds",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 1000,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 1000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 1000,
+          "may": "copy",
+          "is": true
+        },
+        {
+          "at": 6000,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 6000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 6000,
+          "may": "copy",
+          "is": true
+        },
+        {
+          "at": 6001,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 6001,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 6001,
+          "may": "copy",
+          "is": false
+        },
+        {
+          "at": 6001,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::readForMessage",
+          "is": true
+        }
+      ]
+    },
+    {
+      "name": "a piece reads what its own message declares, not what another one does",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "message": 2,
+          "id": "run"
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::getRun",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::getRun",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::getRun",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::readForMessage",
+          "is": true
+        }
+      ]
+    },
+    {
+      "name": "a press is on one message: the pieces of the other go on waiting, a request says of neither",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "message": 2,
+          "id": "file"
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 1500,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 1500,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 1500,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        }
+      ]
+    },
+    {
+      "name": "with a page or a widget there a request is taken for its own, and a piece is still judged by its message",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "beside": 1
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "copy",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": null,
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 1000,
+          "press": 0
+        },
+        {
+          "at": 1000,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "when the last page or widget closes nothing is let through that nobody pressed",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "beside": 2
+        },
+        {
+          "at": 8000,
+          "beside": 1
+        },
+        {
+          "at": 8000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 9000,
+          "beside": 0
+        },
+        {
+          "at": 9000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 9000,
+          "may": "copy",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "one that was pressed just before it closed says what it has to for five seconds",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "beside": 1
+        },
+        {
+          "at": 6000,
+          "press": 0
+        },
+        {
+          "at": 10000,
+          "beside": 0
+        },
+        {
+          "at": 10500,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 15000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 15001,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "what a press began goes on when the message leaves the screen; its last picture has its files, and the next begins anew",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 2000,
+          "gone": 1
+        },
+        {
+          "at": 3000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 3000,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 3000,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::readForMessage",
+          "is": true
+        },
+        {
+          "at": 3500,
+          "press": 1
+        },
+        {
+          "at": 3500,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 6500,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 7000,
+          "message": 2,
+          "id": "file"
+        },
+        {
+          "at": 7000,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "a hold that was taken back asked for nothing",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 1500,
+          "takenBack": 1
+        },
+        {
+          "at": 1500,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 1500,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "a RemoteScreen is in no message, pressed or not",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 10,
+          "may": "stream",
+          "message": 1,
+          "is": false
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 1000,
+          "may": "stream",
+          "message": 1,
+          "is": false
+        },
+        {
+          "at": 1000,
+          "may": "stream",
+          "message": null,
+          "is": true
+        }
+      ]
+    },
+    {
+      "name": "a widget of the Context has the files of its own reads, not of the message with its id, and the message not of its",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "message": 2,
+          "id": "file",
+          "place": "context"
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::getUsage",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::readForMessage",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::getUsage",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::readForMessage",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::getUsage",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::readForMessage",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "alone it is held as a message is, and one with no reads has nothing",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file",
+          "place": "context"
+        },
+        {
+          "at": 0,
+          "message": 2,
+          "id": "bare",
+          "place": "context"
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "copy",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::getUsage",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "stream",
+          "message": 1,
+          "is": false
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 1000,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 1000,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 1000,
+          "may": "stream",
+          "message": 1,
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "a press on a message lets the script call for the widget too, and the other way round: a request says of neither",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "message": 2,
+          "id": "file",
+          "place": "context"
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 1500,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 1500,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 6001,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 7000,
+          "press": 2
+        },
+        {
+          "at": 7500,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 7500,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "a worker of which no message was drawn has no such rule",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "beside": 1
+        },
+        {
+          "at": 5000,
+          "beside": 0
+        },
+        {
+          "at": 20000,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 20000,
+          "may": "copy",
+          "is": true
+        }
+      ]
+    }
   ]
 }

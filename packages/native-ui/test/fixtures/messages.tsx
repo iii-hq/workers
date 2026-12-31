@@ -9,9 +9,11 @@ import {
   defineWidget,
   For,
   iii,
+  onCleanup,
   Page,
   Show,
   Text,
+  TextField,
   useMessage,
   useSurface,
   Video,
@@ -30,6 +32,7 @@ function Place() {
 const file = defineMessage({
   id: 'file',
   of: ['demo::put', 'demo::finish'],
+  reads: ['demo::bytes'],
   params: ({ fn, input, output }) => {
     if (input.key === 'boom') throw new Error('no such key')
     if (typeof input.key !== 'string') return null
@@ -73,6 +76,9 @@ const file = defineMessage({
           <Button testTag="keep" onPress={() => iii.call('demo::keep', {}).catch((e) => iii.reportError(e))}>
             Keep
           </Button>
+          <Button testTag="copy" onPress={() => iii.clipboard.writeText(m.items()[0].key)}>
+            Copy
+          </Button>
           <Button testTag="web" onPress={() => iii.openUrl('https://acme.test').catch((e) => iii.reportError(e))}>
             Web
           </Button>
@@ -102,6 +108,10 @@ const job = defineMessage({
   },
 })
 
+iii.on('demo::on-copy', {}, () => {
+  iii.clipboard.writeText('nobody asked').catch((e) => iii.reportError(e))
+})
+
 iii.on('demo::on-open', {}, () => {
   iii.openUrl('iii://demo/late').catch((e) => iii.reportError(e))
 })
@@ -117,4 +127,17 @@ const place = defineWidget({
   ),
 })
 
-defineApp({ pages: { root: () => <Page title="Demo" /> }, widgets: { place }, messages: [file, job] })
+/** What somebody wrote is saved as the page closes. */
+function Root() {
+  const [note, setNote] = createSignal('')
+  onCleanup(() => {
+    if (note()) iii.call('demo::keep', { note: note() }).catch(() => {})
+  })
+  return (
+    <Page title="Demo">
+      <TextField value={note()} onChange={setNote} testTag="note" />
+    </Page>
+  )
+}
+
+defineApp({ pages: { root: Root }, widgets: { place }, messages: [file, job] })

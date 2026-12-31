@@ -52,9 +52,10 @@ export interface MessageOptions<P extends JsonObject = JsonObject> {
   /** `done` (the default): a call counts once it is over. `started`: from its first moment. */
   when?: 'done' | 'started'
   /**
-   * The functions of this worker the message calls by itself, which only
-   * read. Until the person touches it, `iii.call` of any other is
-   * `forbidden`: a message starts because somebody reads a conversation.
+   * The functions of this worker that the message calls by itself, or shows a
+   * file of (an `Image`'s, a `Video`'s), which only read. Any other is
+   * `forbidden` until the person touches it: a message starts because somebody
+   * reads a conversation.
    */
   reads?: readonly string[]
   /**

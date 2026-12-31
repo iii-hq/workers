@@ -11,6 +11,7 @@
     "generate:types": "node scripts/build-examples.mjs --types-only && node scripts/build-workers.mjs --types-only && node scripts/build-lab.mjs --types-only",
     "dev": "pnpm run generate && next dev -H 127.0.0.1 -p ${PORT:-4920}",
     "build": "pnpm run generate && next build",
+    "build:static": "pnpm run generate && NATIVE_UI_DOCS_EXPORT=1 next build && node scripts/finalize-export.mjs",
     "start": "next start -H ${HOST:-127.0.0.1} -p ${PORT:-4920}",
     "typecheck": "pnpm run generate:types && tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.examples.json",
     "test": "pnpm run generate:types && vitest run"

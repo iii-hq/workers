@@ -1458,6 +1458,7 @@ import { Band, Button, Column, defineApp, defineMessage, Icon, iii, Image, Row, 
 const report = defineMessage({
   id: 'report',                                    // ^[a-z][a-z0-9-]{0,31}$
   of: ['reports::render'],                         // 1–32 functions of this worker, each in one message only
+  reads: ['reports::cover'],                       // what the view calls or shows before anybody touches it
   when: 'done',                                    // the default; 'started' draws it from a call's first moment
   params: ({ input, output }) => {                 // a call → what the view needs of it; null leaves it out
     const made = output as { id?: string; pages?: number } | null
@@ -1536,19 +1537,33 @@ defineApp({ messages: [report], pages: { root: Root } })
   neighbours or its owner. What a call was told to keep out of a conversation isn't in its answer either: never go and
   fetch it.
 - **By itself it changes nothing.** A message starts because somebody reads a
-  conversation, maybe an old one, so nobody has pressed anything. Until a touch
-  on it, within the last 5 s, `iii.call` of a function that the message doesn't
-  name in `reads` is `forbidden`:
+  conversation, maybe an old one, so nobody has pressed anything. What the view
+  calls and shows by itself is named in `reads`; the rest waits for a touch, and
+  one counts for 5 s:
 
   ```tsx
-  reads: ['reports::get'],                         // what the view calls by itself; these only read
+  reads: ['reports::get', 'reports::cover'],       // what it calls and shows by itself; these only read
   ```
 
   Name only functions that change nothing, and start no work: the app takes your
-  word for it. The same goes for the function of an `Image`'s `file` or a
-  `Video`'s `src`, which the app calls as it draws. The app can't tell which
-  view asked, so the rule holds while nothing but messages of the worker's is
-  on screen; don't count on a page beside it to let a call through.
+  word for it. The function of an `Image`'s `file`, a `Compare`'s two, a
+  `Markdown`'s pictures or a `Video`'s `src` is one of them, since the app calls
+  it as it draws: left out, the picture fails with `forbidden` (the test host
+  reports a violation). The play button is a touch.
+  - **A file is judged by its message.** The app knows which message a piece is
+    in: it counts what that message declares, and a touch on it, whatever else of
+    the worker's is open.
+  - **A call is judged by the worker.** There is one script for all the views of a
+    worker, and a request doesn't say which of them asked. So `iii.call` has the
+    `reads` of all its messages, a touch on one of them lets it call the rest, and
+    while a page or a widget of the worker's is open nothing waits. Don't count
+    on that: a view that calls what it doesn't name in `reads` fails as soon as it is
+    alone.
+  - **A page saves as somebody writes, not only as it closes.** Once a message of the
+    worker's was drawn, what a page calls in `onCleanup` goes out only if somebody
+    touched it, or wrote in it, in the 5 s before it closed.
+  - `iii.clipboard.writeText` waits for a touch as a call does.
+  - A `RemoteScreen` isn't drawn in a message.
 - **What it may ask** is what a widget may (below), and one thing more: a link.
   Within 5 s of a touch on it `iii.openUrl` asks and opens the web, as in a
   page, and `iii.openUrl('iii://<ns>/…')`, an address of the worker's own, opens
@@ -1759,9 +1774,16 @@ defineApp({ pages: { root: Root }, widgets: { order } })
   the Dashboard's. An iii app of an older catalogue leaves such a widget out.
   With both places write `sizes` as ever: `useWidget()` has `place`, and
   `known()` is `{}` on the Dashboard, where nobody asked about a conversation.
-- **By itself it changes nothing**, as a message: until a touch on it, a call of
-  a function that isn't in `reads` is `forbidden`. After one it may do what a
+- **By itself it changes nothing**, as a message, and by the same rule (above):
+  what it calls and shows by itself is in its `context.reads`, the rest waits for
+  a touch, and a `RemoteScreen` isn't drawn. After a touch it may do what a
   message may.
+  - **A file is judged by the widget.** Its own `reads` and a touch on it count,
+    not those of a message in the same conversation, also when the two have one
+    id.
+  - **A call is judged by the worker.** The script doesn't say which view asked,
+    so a touch on a message of the worker's lets the widget call for those 5 s as
+    well, and a touch on the widget lets the message.
 - **In a test**, `h.mountContext('order', known, { w, session })` mounts it with
   the `params` of an answer; `h.setKnown(inst, known)` is another answer,
   `h.resizeContext(inst, w)` another width, and `h.contextShows(inst)` says
@@ -2422,7 +2444,7 @@ and what it is made of go, Tiles at a width; compare within 1e-6 too),
 row it goes on from, its eight colours and when they are read, a mark's part
 and outline, and when one that is scrolled starts and stops) and
 `vectors/message.json` (that of `message`: which calls of an answer are one
-message, and when it may take another height).
+message, when it may take another height, and what waits for a touch).
 `scripts/gen-vectors.mjs` writes them from its own implementation of the
 rules, and its first comment says what each key of them means. Surface's is
 [`src/surface.mjs`](src/surface.mjs), plain JS with no dependency, which a

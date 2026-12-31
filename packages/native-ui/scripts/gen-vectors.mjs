@@ -204,6 +204,16 @@
  *     and when to ask once more.
  *   pips: [{name, done, all, most, is: {squares, full} | null}],
  *     context.pip: the squares of a conversation's header, null for none.
+ *   rules: [{name, declarations: [{id, reads?}], widgets: [{id, reads?}],
+ *     steps}], message.itself, declarations being the messages and widgets those
+ *     of the Context, at being ms: {message, id, place?}: that message is drawn
+ *     as this instance, or that widget with place 'context'; {gone}:
+ *     it isn't any more; {beside}: so many pages and widgets of the worker's
+ *     are there; {press}: the person pressed that message, 0: a page or a
+ *     widget; {takenBack}: that press was a hold they took back; {may, is}:
+ *     whether it goes out: 'read', of the function fn, the file of a piece in
+ *     that message (null: in none), 'call', an iii.call of fn, 'copy', words
+ *     for the clipboard, 'stream', a RemoteScreen in that message.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
