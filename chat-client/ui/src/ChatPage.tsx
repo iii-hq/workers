@@ -11,13 +11,16 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { CircleAlert, Laptop, MessagesSquare, Users, WifiOff, X } from '@iii-workers/icons'
+import { CircleAlert, Laptop, MessageSquare, WifiOff, X } from '@iii-workers/icons'
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Conversation as ConversationInfo, inside, lockedWords, onlyLooks } from './api'
+import { canWriteIn } from './away'
+import { Tile } from './bits'
 import { Conversation } from './conversation'
 import { forgetPictures } from './custom'
 import { NewChannel, NewDirect } from './dialogs'
 import { forgetDrafts } from './drafts'
+import { PaneContext } from './head'
 import { askLink } from './link-chip'
 import { type LinkTo, linkTo, pageAlone } from './links'
 import { listOptions } from './list-options'
@@ -269,22 +272,25 @@ export function ChatPage({
     })
   }, [ready, outside, panelContext, conversations, model, openConversation, openThread, openLink, setSelected, setSide])
 
-  const search = useCallback(() => {
-    look({ open: true })
-    setListing(true)
-    setSearching((n) => n + 1)
-    setSideState((now) => (narrow ? null : now))
-    // A list that was put away takes the focus only once it is open again.
-    const enter = (left: number) =>
-      requestAnimationFrame(() => {
-        const field = root.current?.querySelector<HTMLInputElement>('[data-chat-search]')
-        field?.focus()
-        // The next search begins with its own words, not after the last one's.
-        field?.select()
-        if (left > 0 && (!field || document.activeElement !== field)) enter(left - 1)
-      })
-    enter(20)
-  }, [narrow, look])
+  const search = useCallback(
+    (filter?: string) => {
+      look(filter ? { open: true, set: filter, typed: '' } : { open: true })
+      setListing(true)
+      setSearching((n) => n + 1)
+      setSideState((now) => (narrow ? null : now))
+      // A list that was put away takes the focus only once it is open again.
+      const enter = (left: number) =>
+        requestAnimationFrame(() => {
+          const field = root.current?.querySelector<HTMLInputElement>('[data-chat-search]')
+          field?.focus()
+          // The next search begins with its own words, not after the last one's.
+          field?.select()
+          if (left > 0 && (!field || document.activeElement !== field)) enter(left - 1)
+        })
+      enter(20)
+    },
+    [narrow, look],
+  )
   const step = useCallback(
     (by: 1 | -1) => {
       // As the list shows them now, in its order.
@@ -305,7 +311,7 @@ export function ChatPage({
         {
           id: 'search',
           title: 'Search messages',
-          run: search,
+          run: () => search(),
           enabled: () => ready,
         },
         ...VIEWS.map(({ id, command, side }) => ({
@@ -353,6 +359,7 @@ export function ChatPage({
         openPerson,
         openDirect,
         show: setSide,
+        search,
         create: openDialog,
         ask,
         act,
@@ -373,6 +380,7 @@ export function ChatPage({
       openPerson,
       openDirect,
       setSide,
+      search,
       openDialog,
       ask,
       act,
@@ -385,36 +393,29 @@ export function ChatPage({
   }
   const sidePanel = side ? beside(side, { conversation: current, visible, onClose: closeSide }) : null
 
+  const pane = useMemo(() => ({ onClose: onRequestClose }), [onRequestClose])
   const showSide = sidePanel !== null
   const showList = !narrow || (listing && !showSide)
   const wide = side !== null && WIDE.has(side.is) ? side.is : null
   const alone = medium || wide !== null
   const showTalk = narrow ? !listing && !showSide : !(alone && showSide)
+  // Its field says it, where what is written waits.
+  const saysAway = !!current && !outside && canWriteIn(current) && (showTalk || side?.is === 'thread')
 
   return (
     // A recording of the console never holds the chat.
     <PageShell className="tc-page ph-no-capture" onKeyDown={onKeyDown} ref={root}>
-      <PageHeader
-        actions={
-          ready ? (
-            <>
-              <IconButton label="Team" onClick={() => setSide({ is: 'team' })} size="sm">
-                <Users size={16} />
-              </IconButton>
-              {outside ? null : (
-                <IconButton label="Your machines" onClick={() => setSide({ is: 'machines' })} size="sm">
-                  <Laptop size={16} />
-                </IconButton>
-              )}
-            </>
-          ) : null
-        }
-        description={status?.team?.host ? `${status.team.host}'s team` : undefined}
-        icon={<MessagesSquare size={16} />}
-        onClose={onRequestClose}
-        title="Team chat"
-      />
-      {status && !connected ? (
+      {ready ? null : (
+        <PageHeader className="tc-head tc-head--alone" onClose={onRequestClose}>
+          <div className="tc-head__in">
+            <Tile own>
+              <MessageSquare size={18} />
+            </Tile>
+            <h1 className="tc-head__title">Team chat</h1>
+          </div>
+        </PageHeader>
+      )}
+      {saysAway ? null : status && !connected ? (
         <StatusPanel
           className="tc-offline"
           detail={ready && !outside ? 'What you write waits here and goes out by itself.' : undefined}
@@ -506,28 +507,35 @@ export function ChatPage({
           <ScreenContext.Provider value={screen}>
             <PageBody side={panelSide}>
               {showList ? (
-                <Sidebar
-                  find={find}
-                  onSearch={search}
-                  open={side?.is ?? null}
-                  searching={searching}
-                  selected={showTalk ? (currentId ?? null) : null}
-                  side={panelSide}
-                />
+                <PaneContext.Provider value={narrow ? pane : null}>
+                  <Sidebar
+                    find={find}
+                    onSearch={() => search()}
+                    open={side?.is ?? null}
+                    searching={searching}
+                    selected={showTalk ? (currentId ?? null) : null}
+                    side={panelSide}
+                  />
+                </PaneContext.Provider>
               ) : null}
               {showTalk && lost ? (
                 <PageMain>
-                  <TakenOut conversation={lost} onBack={() => setListing(true)} />
+                  <PaneContext.Provider value={pane}>
+                    <TakenOut conversation={lost} onBack={() => setListing(true)} />
+                  </PaneContext.Provider>
                 </PageMain>
               ) : null}
               {showTalk && current ? (
                 <PageMain>
-                  <Conversation
-                    conversation={current}
-                    key={current.id}
-                    onBack={narrow ? () => setListing(true) : undefined}
-                    visible={visible}
-                  />
+                  <PaneContext.Provider value={pane}>
+                    <Conversation
+                      beside={side?.is ?? null}
+                      conversation={current}
+                      key={current.id}
+                      onBack={narrow ? () => setListing(true) : undefined}
+                      visible={visible}
+                    />
+                  </PaneContext.Provider>
                 </PageMain>
               ) : null}
               {!showSide ? null : showTalk ? (
@@ -535,7 +543,9 @@ export function ChatPage({
                   {sidePanel}
                 </PageSidebar>
               ) : (
-                <PageMain>{sidePanel}</PageMain>
+                <PageMain>
+                  <PaneContext.Provider value={pane}>{sidePanel}</PaneContext.Provider>
+                </PageMain>
               )}
             </PageBody>
             {question}

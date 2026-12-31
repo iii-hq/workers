@@ -8,6 +8,8 @@
 //! - [`conversation`]: the operations that make a conversation (who is in it,
 //!   its name) and the key of a private one, sealed to each member.
 //! - [`entry`]: what a conversation is made of, one signed line after another.
+//! - [`parts`]: what a message carries besides its words, and those words for
+//!   who can not draw it.
 //! - [`api`]: the server's door, its requests and its answers.
 //! - [`people`]: what a person says of themselves, and who is active.
 //! - [`codes`]: the codes people read to each other.
@@ -21,6 +23,7 @@ pub mod codes;
 pub mod conversation;
 pub mod entry;
 pub mod keys;
+pub mod parts;
 pub mod people;
 
 use base64::Engine as _;
