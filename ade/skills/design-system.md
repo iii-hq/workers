@@ -180,11 +180,17 @@ it insert editable drafts and never send immediately. The same composer stays mo
 the first message moves it to the bottom. Attached files are chips in the draft text itself
 (`lexical/AttachmentNode`, 32px: a glyph tile, a hairline, the name, remove), inserted at the
 caret, selectable and deletable like the mention pills; a picture's chip shows a 150px
-thumbnail card on hover. The toolbar holds four things: `+`, the model
-trigger (the harness's mark, the model and its effort), the permissions, and at the end one
-place that the microphone and Send share (`composer/MicOrSend`). `+` lists files, commands and
-the chat's other choices; what the chat has changed from its default (agent, memory, a worker's
-control) stands beside it by name. Who serves the model and how it is paid for is the last line
+thumbnail card on hover. The toolbar holds, by default,
+everything the chat can set: `+`, the workers' controls (the decision model), the agent, the
+memory and an ACP agent's mode on the left; the model trigger (the harness's mark, the model and
+its effort), the permissions, and one place that the microphone and Send share
+(`composer/MicOrSend`) on the right. A person takes out what they don't need, with a right-click
+on the toolbar, "Edit buttons" behind `+`, or in Settings › Chat; the model always stays. The
+choice is one `configuration` entry, `console-message-bar`, which holds only what was changed
+(`lib/message-bar`). What is taken out is behind `+`, which lists files, commands and the chat's
+other choices, and it comes back while it isn't at its default: another agent, a memory, Auto or
+Full, a worker's control that reports it (`reportAtDefault`). So a new button gets its switch in
+`MessageBarEditor` and a rule for when it comes back. Who serves the model and how it is paid for is the last line
 of its picker. On a phone the composer is one line while nobody writes (`composer/use-phone-fold`). The model picker (`ModelPicker`, over `components/chat/model-picker/`) is T3
 Code's inside, on iii's harnesses and models: the starred models and every harness, the open
 one's models beside them, and every option of the current model in a column of its own (effort

@@ -695,11 +695,12 @@ export interface ComposerControlProps {
   agentProfile?: { id: string; name?: string; icon?: string; color?: string }
   /**
    * Tells the console whether there is nothing to see here: the chat follows
-   * the default, and nothing is wrong. The console may then list the control in
-   * the composer's menu, under its `label`, instead of showing it. One that
-   * never reports stays in view. Report from an effect, on every change, but
-   * not while the control has something open. Absent where the console always
-   * shows the control, and on consoles that predate it.
+   * the default, and nothing is wrong. It counts once the person has taken the
+   * control out of the composer: the composer's menu lists it then, under its
+   * `label`, and it is back in view while it reports `false`. One that never
+   * reports stays in the menu until it is opened there. Report from an effect,
+   * on every change, but not while the control has something open. Absent where
+   * the console always shows the control, and on consoles that predate it.
    */
   reportAtDefault?(atDefault: boolean): void
 }
