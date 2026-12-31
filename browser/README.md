@@ -2009,7 +2009,9 @@ in a tab. Nobody passes them: they are made from the act itself.
 - **A name** is what a screen reader says, on one line and of 40 characters at
   most. It is the page's own text. An element without one is "a button" or "a
   field". An option, a radio button and an editor that has only its own text for
-  a name are told without it: that is what somebody chose or wrote.
+  a name are told without it: that is what somebody chose or wrote. So is a link
+  or a button in an editor, and all that has a field in its label, as the
+  checkbox of "Other: ____": what is typed there would be in its name.
 - **In a row**, writes are one step ("Wrote in “Email” and “Full name”", then
   "Wrote in 5 fields"), and so are scrolls and looks. It keeps its `id`, so
   whoever shows it changes the line that is there. After 50 fields the next write

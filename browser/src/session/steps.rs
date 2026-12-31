@@ -3,6 +3,7 @@
 use tokio::sync::mpsc;
 
 use crate::events::StepEvent;
+use crate::functions::elements::Element as Listed;
 use crate::holder::Who;
 use crate::steps::{ActId, Doing, Element, Step, Steps, is_a_field};
 
@@ -118,12 +119,13 @@ impl Session {
 
     /// The same from the page's own script, whose names of fields may be what
     /// somebody wrote in them: those are asked of Chromium.
-    pub fn knows_listed<'a>(&self, listed: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>) {
-        let named = listed.into_iter().filter(|(_, role, _)| !is_a_field(role));
-        self.knows(named.map(|(r, role, label)| {
+    pub fn knows_listed(&self, listed: &[Listed]) {
+        let named = listed.iter().filter(|listed| !is_a_field(&listed.role));
+        self.knows(named.map(|listed| {
             // The script puts the role where there is no name.
-            let name = if label == role { "" } else { label };
-            (r.to_string(), Element::of(role, name))
+            let is_name = listed.label != listed.role && !listed.written;
+            let name = if is_name { &listed.label } else { "" };
+            (listed.r#ref.clone(), Element::of(&listed.role, name))
         }));
     }
 

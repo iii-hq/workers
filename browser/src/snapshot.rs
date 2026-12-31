@@ -6,7 +6,8 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chromiumoxide::cdp::browser_protocol::accessibility::{AxNode, AxPropertyName};
+use chromiumoxide::cdp::browser_protocol::accessibility::{AxNode, AxPropertyName, AxValue};
+use chromiumoxide::cdp::browser_protocol::dom::BackendNodeId;
 
 use crate::steps::{self, Element};
 
@@ -24,7 +25,8 @@ const SKIP_UNNAMED_ROLES: &[&str] = &[
 pub struct SnapshotResult {
     pub tree: String,
     pub refs: HashMap<String, i64>,
-    /// What each ref is, for the person who watches an agent act on it.
+    /// What each ref is, for the person who watches an agent act on it. Without
+    /// those that this tree doesn't tell.
     pub elements: HashMap<String, Element>,
     pub truncated: bool,
     /// One entry per emitted line, without the `[ref=eN]` suffix: the
@@ -51,36 +53,156 @@ fn ax_value_string(
 
 /// How far up the button is looked for that has the words somebody acts on.
 const UP: usize = 8;
+/// Nodes looked through for what somebody wrote. Where there are more, it may be.
+const MOST: usize = 500;
 
-/// What an act on this node is on, for a person: the button around its words, or
-/// the field around what is written there.
-fn acted_on(node: &AxNode, by_id: &HashMap<&str, &AxNode>) -> Element {
-    // Whatever is in an editor has for a name what somebody wrote.
-    let is_written = |node: &AxNode| {
-        let mut properties = node.properties.iter().flatten();
-        properties.any(|property| property.name == AxPropertyName::Editable)
-    };
-    let mut at = Some(node);
-    for _ in 0..UP {
-        let Some(here) = at else { break };
-        let role = ax_value_string(&here.role);
-        if steps::is_a_field(&role) || steps::is_for_use(&role) && !is_written(here) {
-            return Element::of(&role, &ax_value_string(&here.name));
+fn role(node: &AxNode) -> &str {
+    let role = node.role.as_ref().and_then(|role| role.value.as_ref());
+    role.and_then(|role| role.as_str()).unwrap_or_default()
+}
+
+fn property(node: &AxNode, name: AxPropertyName) -> Option<&AxValue> {
+    let mut properties = node.properties.iter().flatten();
+    let found = properties.find(|property| property.name == name)?;
+    Some(&found.value)
+}
+
+/// Written in, or in what is.
+fn is_editable(node: &AxNode) -> bool {
+    property(node, AxPropertyName::Editable).is_some()
+}
+
+/// What this node has its name from, when that is elsewhere.
+fn labels(node: &AxNode) -> impl Iterator<Item = BackendNodeId> {
+    let labels = property(node, AxPropertyName::Labelledby);
+    let labels = labels.and_then(|labels| labels.related_nodes.as_ref());
+    labels
+        .into_iter()
+        .flatten()
+        .map(|label| label.backend_dom_node_id)
+}
+
+/// The accessibility tree of a page, or a part of it.
+struct Tree<'a> {
+    by_id: HashMap<&'a str, &'a AxNode>,
+    by_element: HashMap<BackendNodeId, &'a AxNode>,
+}
+
+impl<'a> Tree<'a> {
+    fn new(nodes: impl IntoIterator<Item = &'a AxNode>) -> Self {
+        let (mut by_id, mut by_element) = (HashMap::new(), HashMap::new());
+        for node in nodes {
+            by_id.insert(node.node_id.inner().as_str(), node);
+            by_element.extend(node.backend_dom_node_id.map(|id| (id, node)));
         }
-        let parent = here.parent_id.as_ref();
-        at = parent.and_then(|id| by_id.get(id.inner().as_str()).copied());
+        Self { by_id, by_element }
     }
-    match is_written(node) {
-        true => Element::a_field(),
-        false => Element::of(&ax_value_string(&node.role), &ax_value_string(&node.name)),
+
+    /// The node, and those above it.
+    fn above(&self, node: &'a AxNode) -> impl Iterator<Item = &'a AxNode> {
+        let parent = |node: &&AxNode| {
+            let id = node.parent_id.as_ref()?;
+            self.by_id.get(id.inner().as_str()).copied()
+        };
+        std::iter::successors(Some(node), parent).take(MOST)
+    }
+
+    /// These, and what is in them. What is not there is left out.
+    fn within(&self, mut left: Vec<&'a AxNode>) -> impl Iterator<Item = &'a AxNode> {
+        std::iter::from_fn(move || {
+            let node = left.pop()?;
+            let children = node.child_ids.iter().flatten();
+            left.extend(children.filter_map(|id| self.by_id.get(id.inner().as_str())));
+            Some(node)
+        })
+    }
+
+    /// The button around these words, or the field around what is written there.
+    /// None: an editor that says nothing of itself.
+    fn on(&self, node: &'a AxNode) -> Option<&'a AxNode> {
+        // Whatever is in an editor has for a name what somebody wrote, also a part
+        // that can't be written in, such as whom they mention.
+        let is_written = self.above(node).any(is_editable);
+        let is_it = |node: &&AxNode| {
+            let role = role(node);
+            steps::is_a_field(role) || !is_written && steps::is_for_use(role)
+        };
+        let on = self.above(node).take(UP).find(is_it);
+        on.or((!is_written).then_some(node))
+    }
+
+    /// What an act on this node is on, for a person. `besides`: what else its name
+    /// is made of.
+    fn acted_on(&self, node: &'a AxNode, besides: &'a [AxNode]) -> Element {
+        let Some(on) = self.on(node) else {
+            return Element::a_field();
+        };
+        let name = ax_value_string(&on.name);
+        let is_said = !name.is_empty() && !self.is_named_by_writing(on, besides);
+        Element::of(role(on), if is_said { &name } else { "" })
+    }
+
+    /// Its name has what is in a field or an editor: one that is in it, or in its
+    /// label, as in "Other: ____".
+    fn is_named_by_writing(&self, on: &'a AxNode, besides: &'a [AxNode]) -> bool {
+        let is_field = steps::is_a_field(role(on));
+        // A field's own text is not its name, unless it is its own label, as in
+        // "Extend by ____ minutes".
+        let names_itself = labels(on).any(|label| on.backend_dom_node_id == Some(label));
+        let is_own = |node| self.above(node).any(|above| above.node_id == on.node_id);
+        let is_writing = |node| {
+            let is_written = steps::is_a_field(role(node)) || is_editable(node);
+            is_written && (!is_field || names_itself || !is_own(node))
+        };
+        let labels = labels(on).filter_map(|label| self.by_element.get(&label).copied());
+        let of = labels.chain((!is_field).then_some(on)).collect();
+        let mut of = self.within(of).chain(besides).enumerate();
+        of.any(|(n, node)| n == MOST || is_writing(node))
+    }
+
+    /// The same in the tree of a whole page. None: its label is hidden, and the tree
+    /// doesn't tell what is in that. There may be a field.
+    fn known(&self, node: &'a AxNode) -> Option<Element> {
+        let is_there = |label| {
+            let label = self.by_element.get(&label).copied();
+            let mut in_label = self.within(Vec::from_iter(label)).take(MOST);
+            in_label.any(|node| !node.ignored)
+        };
+        let is_known = self.on(node).is_none_or(|on| labels(on).all(is_there));
+        is_known.then(|| self.acted_on(node, &[]))
+    }
+
+    /// What of its name is not there.
+    fn left_out(&self, node: &'a AxNode) -> Vec<BackendNodeId> {
+        let is_named = |on: &&AxNode| {
+            let name = on.name.as_ref().and_then(|name| name.value.as_ref());
+            role(on) != "RootWebArea" && name.is_some_and(|name| *name != "")
+        };
+        let Some(on) = self.on(node).filter(is_named) else {
+            return Vec::new();
+        };
+        let is_there = |node: &AxNode| {
+            let mut children = node.child_ids.iter().flatten();
+            role(node) == "StaticText"
+                || children.all(|id| self.by_id.contains_key(id.inner().as_str()))
+        };
+        let is_whole = steps::is_a_field(role(on)) || self.within(vec![on]).all(is_there);
+        let own = on.backend_dom_node_id.filter(|_| !is_whole);
+        labels(on).chain(own).collect()
     }
 }
 
 /// The same for the first node of `Accessibility.getPartialAXTree`, which brings
-/// those above it.
-pub fn acted_on_first(nodes: &[AxNode]) -> Option<Element> {
-    let by_id = nodes.iter().map(|n| (n.node_id.inner().as_str(), n));
-    Some(acted_on(nodes.first()?, &by_id.collect()))
+/// those above it. `besides`: all that is in what `left_out_of_first` names.
+pub fn acted_on_first(nodes: &[AxNode], besides: &[AxNode]) -> Option<Element> {
+    // A node that is in both says who is above it here.
+    let tree = Tree::new(besides.iter().chain(nodes));
+    Some(tree.acted_on(nodes.first()?, besides))
+}
+
+pub fn left_out_of_first(nodes: &[AxNode]) -> Vec<BackendNodeId> {
+    let first = nodes.first();
+    first.map_or_else(Vec::new, |node| Tree::new(nodes).left_out(node))
 }
 
 /// Serialize the flat `Accessibility.getFullAXTree` node list into an
@@ -89,10 +211,7 @@ pub fn acted_on_first(nodes: &[AxNode]) -> Option<Element> {
 /// the previous snapshot stopped, so refs from different snapshots, pages or
 /// wakes of one tab never collide.
 pub fn serialize(nodes: &[AxNode], max_nodes: usize, ref_counter: &AtomicU64) -> SnapshotResult {
-    let by_id: HashMap<&str, &AxNode> = nodes
-        .iter()
-        .map(|n| (n.node_id.inner().as_str(), n))
-        .collect();
+    let tree = Tree::new(nodes);
 
     let root = nodes.first();
     let mut out = String::new();
@@ -108,7 +227,9 @@ pub fn serialize(nodes: &[AxNode], max_nodes: usize, ref_counter: &AtomicU64) ->
         .unwrap_or_default();
 
     while let Some((id, depth)) = stack.pop() {
-        let Some(node) = by_id.get(id) else { continue };
+        let Some(node) = tree.by_id.get(id) else {
+            continue;
+        };
 
         if emitted >= max_nodes {
             truncated = true;
@@ -143,7 +264,7 @@ pub fn serialize(nodes: &[AxNode], max_nodes: usize, ref_counter: &AtomicU64) ->
         if let Some(backend_id) = &node.backend_dom_node_id {
             let r = format!("e{}", ref_counter.fetch_add(1, Ordering::Relaxed) + 1);
             refs.insert(r.clone(), *backend_id.inner());
-            elements.insert(r.clone(), acted_on(node, &by_id));
+            elements.extend(tree.known(node).map(|element| (r.clone(), element)));
             line.push_str(&format!(" [ref={r}]"));
         }
         lines.push(line.clone());
@@ -265,10 +386,7 @@ mod tests {
                 json!([{ "name": "editable", "value": { "type": "token", "value": "richtext" } }]);
             nodes[written].properties = Some(serde_json::from_value(richtext).unwrap());
         }
-        let by_id: HashMap<_, _> = nodes
-            .iter()
-            .map(|n| (n.node_id.inner().as_str(), n))
-            .collect();
+        let tree = Tree::new(&nodes);
         let field = |name| Element::of("textbox", name);
         let on = [
             Element::unknown(),
@@ -284,8 +402,116 @@ mod tests {
             Element::of("heading", "Inbox"),
         ];
         for (node, on) in nodes.iter().zip(on) {
-            assert_eq!(acted_on(node, &by_id), on, "{:?}", node.name);
+            assert_eq!(tree.acted_on(node, &[]), on, "{:?}", node.name);
         }
+    }
+
+    // Prevents: whoever watches reads what somebody typed, as it is a part of the
+    // name of something else.
+    #[test]
+    fn a_name_that_has_what_somebody_wrote_is_not_said() {
+        let mut nodes = vec![
+            node("1", "RootWebArea", "Survey", &["2", "5", "8"], None),
+            node("2", "generic", "", &["3"], Some(2)),
+            node("3", "link", "@Ana", &["4"], Some(3)),
+            node("4", "StaticText", "@Ana", &[], Some(4)),
+            node("5", "tab", "Rename Ana", &["6"], Some(5)),
+            node("6", "generic", "", &["7"], Some(6)),
+            node("7", "textbox", "", &[], Some(7)),
+            node("8", "LabelText", "", &["9", "10", "11"], Some(8)),
+            node("9", "checkbox", "Other Ana", &[], Some(9)),
+            node("10", "StaticText", "Other ", &[], Some(10)),
+            node("11", "textbox", "Which", &[], Some(11)),
+            node("12", "checkbox", "News", &[], Some(12)),
+            node("13", "LabelText", "", &["12", "14"], Some(13)),
+            node("14", "StaticText", "News", &[], Some(14)),
+            node("15", "button", "Help", &[], Some(15)),
+            node("16", "generic", "", &["17"], Some(16)),
+            node("17", "StaticText", "Help", &[], Some(17)),
+        ];
+        for at in 0..nodes.len() {
+            let (id, children) = (nodes[at].node_id.clone(), nodes[at].child_ids.clone());
+            let is_child = |n: &AxNode| children.iter().flatten().any(|c| *c == n.node_id);
+            for child in nodes.iter_mut().filter(|n| is_child(n)) {
+                child.parent_id = Some(id.clone());
+            }
+        }
+        let mut has = |at: usize, name: &str, value: serde_json::Value| {
+            let property = json!([{ "name": name, "value": value }]);
+            nodes[at - 1].properties = Some(serde_json::from_value(property).unwrap());
+        };
+        // The link in this editor can't be edited.
+        has(
+            2,
+            "editable",
+            json!({ "type": "token", "value": "richtext" }),
+        );
+        for (labelled, label) in [(9, 8), (12, 13), (11, 99), (15, 16)] {
+            let label = json!([{ "backendDOMNodeId": label }]);
+            let label = json!({ "type": "nodeList", "relatedNodes": label });
+            has(labelled, "labelledby", label);
+        }
+        let on = |at: usize| Tree::new(&nodes).acted_on(&nodes[at - 1], &[]);
+        let (field, checkbox) = (Element::a_field(), |name| Element::of("checkbox", name));
+        for (at, on_it) in [
+            (3, field.clone()),
+            (4, field.clone()),
+            (5, Element::of("tab", "")),
+            (7, field),
+            (9, checkbox("")),
+            (11, Element::of("textbox", "Which")),
+            (12, checkbox("News")),
+        ] {
+            assert_eq!(on(at), on_it, "{at}");
+        }
+        let known = |nodes: &[AxNode], at: usize| Tree::new(nodes).known(&nodes[at - 1]);
+        assert_eq!(
+            (known(&nodes, 9), known(&nodes, 11)),
+            (Some(checkbox("")), None)
+        );
+        assert_eq!(known(&nodes, 15), Some(Element::of("button", "Help")));
+        nodes[16 - 1].ignored = true;
+        assert_eq!(known(&nodes, 15), Some(Element::of("button", "Help")));
+        nodes[17 - 1].ignored = true;
+        assert_eq!(known(&nodes, 15), None);
+        // More than anybody looks through.
+        let rows: Vec<String> = (0..MOST).map(|n| format!("r{n}")).collect();
+        let children: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let mut many = vec![node("1", "tab", "Ana", &children, None)];
+        many.extend(rows.iter().map(|row| node(row, "generic", "", &[], None)));
+        assert_eq!(acted_on_first(&many, &[]), Some(Element::of("tab", "")));
+        many.pop();
+        assert_eq!(acted_on_first(&many, &[]), Some(Element::of("tab", "Ana")));
+    }
+
+    // What is asked for by an element has no more than those above it.
+    #[test]
+    fn what_a_name_is_made_of_is_asked_for_when_it_is_not_there() {
+        let in_a = |parent: &str, mut node: AxNode| {
+            node.parent_id = Some(AxNodeId::new(parent));
+            node
+        };
+        let icon = in_a("2", node("3", "image", "", &[], Some(3)));
+        let button = |children: &[&str]| node("2", "button", "Save Ana", children, Some(2));
+        let text = in_a("2", node("4", "StaticText", "Save", &["-1"], Some(4)));
+        let field = in_a("2", node("5", "textbox", "", &["6"], Some(5)));
+        let whole = [button(&["4"]), text.clone()];
+        assert_eq!(left_out_of_first(&whole), []);
+        let save = |name| Some(Element::of("button", name));
+        assert_eq!(acted_on_first(&whole, &[]), save("Save Ana"));
+        let part = [icon, button(&["3", "4", "5"])];
+        assert_eq!(left_out_of_first(&part), [BackendNodeId::new(2)]);
+        assert_eq!(acted_on_first(&part, &[text]), save("Save Ana"));
+        assert_eq!(
+            acted_on_first(&part, std::slice::from_ref(&field)),
+            save("")
+        );
+        // Nobody asks for all of a field, or of what has no name.
+        assert_eq!(left_out_of_first(&[field, button(&["5"])]), []);
+        assert_eq!(
+            left_out_of_first(&[node("1", "RootWebArea", "Ana", &["2"], None)]),
+            []
+        );
     }
 
     #[test]

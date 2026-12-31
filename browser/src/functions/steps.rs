@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use chromiumoxide::cdp::browser_protocol::accessibility::GetPartialAxTreeParams;
+use chromiumoxide::cdp::browser_protocol::accessibility::{
+    AxNode, GetPartialAxTreeParams, QueryAxTreeParams,
+};
 use chromiumoxide::cdp::browser_protocol::dom::BackendNodeId;
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use schemars::JsonSchema;
@@ -12,6 +14,7 @@ use tokio::time::timeout;
 use super::act::{self, ActInput};
 use super::{node_of_object, object_group, ref_backend_id, release_group};
 use crate::session::{Session, node_at, steps::Act};
+use crate::snapshot;
 use crate::steps::{Doing, Element, Step};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -29,6 +32,10 @@ pub struct StepsReadOutput {
 const WHERE: Duration = Duration::from_millis(250);
 /// How long it waits for the name after it is done: no longer than for the page.
 const NAME: Duration = Duration::from_millis(400);
+
+/// Most that is asked for to know what a name is made of: an element has one label
+/// or two.
+const PARTS: usize = 5;
 
 /// The element that has the focus, in whatever document or shadow root.
 const FOCUSED: &str = "(() => { let e = document.activeElement; \
@@ -121,6 +128,27 @@ pub(super) async fn name_node(session: &Session, node: BackendNodeId) -> Option<
     let tree = GetPartialAxTreeParams::builder()
         .backend_node_id(node)
         .fetch_relatives(true);
-    let tree = session.page.execute(tree.build()).await.ok()?;
-    crate::snapshot::acted_on_first(&tree.nodes)
+    let nodes = session.page.execute(tree.build()).await.ok()?.result.nodes;
+    let left_out = snapshot::left_out_of_first(&nodes);
+    let besides = match left_out.len() > PARTS {
+        true => None,
+        false => all_in(session, left_out).await,
+    };
+    let element = snapshot::acted_on_first(&nodes, besides.as_deref().unwrap_or_default())?;
+    // What somebody wrote may be in the name, and nobody can tell.
+    Some(match besides {
+        Some(_) => element,
+        None => element.unnamed(),
+    })
+}
+
+/// The accessibility tree of each of these.
+async fn all_in(session: &Session, parts: Vec<BackendNodeId>) -> Option<Vec<AxNode>> {
+    let mut all = Vec::new();
+    for part in parts {
+        let part = QueryAxTreeParams::builder().backend_node_id(part);
+        let part = session.page.execute(part.build()).await.ok()?;
+        all.extend(part.result.nodes);
+    }
+    Some(all)
 }

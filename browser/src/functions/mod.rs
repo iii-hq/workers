@@ -1633,8 +1633,7 @@ async fn observe(session: &Session) -> Result<elements::ElementsOutput, Error> {
     let mut out: elements::ElementsOutput = serde_json::from_value(value)
         .map_err(|e| handler_err(format!("elements returned an unexpected shape: {e}")))?;
     out.generation = session.generation();
-    let listed = out.elements.iter();
-    session.knows_listed(listed.map(|e| (e.r#ref.as_str(), e.role.as_str(), e.label.as_str())));
+    session.knows_listed(&out.elements);
     Ok(out)
 }
 

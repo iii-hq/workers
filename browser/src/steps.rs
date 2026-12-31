@@ -189,6 +189,11 @@ impl Element {
         Self::of("", "")
     }
 
+    /// As it is told when its name is not to be said.
+    pub fn unnamed(self) -> Self {
+        Self { name: None, ..self }
+    }
+
     pub fn a_field() -> Self {
         Self::of("textbox", "")
     }
