@@ -182,6 +182,33 @@ describe('choosing what the Context panel shows', () => {
     )
   })
 
+  it("keeps a worker's section empty in the list while it is hidden", async () => {
+    let report: (summary: { empty: boolean }) => void = () => {}
+    const dispose = registerExtContextSection({
+      id: 'notes',
+      title: 'Notes',
+      scope: 'notes',
+      path: 'notes/ui.js',
+      render: ({ setSummary }) => {
+        report = setSummary
+        return <p>no notes</p>
+      },
+    })
+    try {
+      await render({ workingDir: '/work/repo' })
+      act(() => report({ empty: true }))
+      rightClick(row('Folder /work/repo'))
+      expect(items()).toContain('Notes · empty')
+      act(() => box('Notes').click())
+      expect(items()).toContain('Notes · empty')
+      act(() => box('Notes').click())
+      act(() => report({ empty: false }))
+      expect(items()).toContain('Notes')
+    } finally {
+      dispose()
+    }
+  })
+
   it('leaves one line when everything is hidden, which opens the list', async () => {
     hide(
       ...['checklists', 'subagents', 'prs', 'links', 'attachments', 'images'],

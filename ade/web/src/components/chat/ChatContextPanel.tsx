@@ -2211,7 +2211,11 @@ export function ChatContextPanel({
     ...(workingDir ? [] : ['project']),
     ...(tracking.items.length > 0 ? [] : ['tracking']),
     ...COMMON_SECTIONS.filter((id) => commonCounts[id] === 0),
-    ...emptyWorkerSections,
+    ...workerSections
+      .filter((it) =>
+        emptyWorkerSections.has(reportKey(it.registrationId, conversation.id)),
+      )
+      .map(({ id }) => id),
     ...order.map(({ id }) => id).filter((id) => !groups[id]),
   ])
   const emptyKey = [...emptySections].sort().join('\0')
@@ -2709,6 +2713,10 @@ function plural(parts: [number, string, string][]): string | null {
   return text || null
 }
 
+/** Whose word it is that a section is empty: this script's, for this chat. */
+const reportKey = (registrationId: string | number, sessionId: string) =>
+  `${registrationId} ${sessionId}`
+
 /**
  * A worker's section: the panel's header around the worker's body, which
  * reports the count, brief and live mark and leaves the section out while
@@ -2727,14 +2735,13 @@ function WorkerSection({
   workingDir?: string
   active: boolean
   isStreaming: boolean
-  onEmpty: (id: string, empty: boolean) => void
+  /** What it said last holds while it is hidden, which takes it off the page. */
+  onEmpty: (key: string, empty: boolean) => void
 }) {
   const [summary, setSummary] = useState<ContextSectionSummary>({})
   const empty = summary.empty === true
-  useEffect(() => {
-    onEmpty(section.id, empty)
-    return () => onEmpty(section.id, false)
-  }, [onEmpty, section.id, empty])
+  const key = reportKey(section.registrationId, sessionId)
+  useEffect(() => onEmpty(key, empty), [onEmpty, key, empty])
   const open = !useFoldedGroups().has(section.id)
   const Body = section.render
   return (

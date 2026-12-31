@@ -1440,6 +1440,20 @@ async fn a_chat_runs_on_the_account_its_next_turn_would_take() {
         .await
         .unwrap();
     assert_eq!(chat_account(&fake.deps, S).await, on("personal"));
+    // A provider that stands only in the model's name: a turn takes that one
+    // for no model of Claude Code, and gives it no account.
+    let mut unnamed = claude_turn();
+    unnamed.options.provider = None;
+    unnamed.options.model = model.into();
+    crate::state::put_turn(&fake.deps.iii, &unnamed, TIMEOUT)
+        .await
+        .unwrap();
+    fake.session(S, json!({ "model": model, "claude_account": "personal" }));
+    assert_eq!(chat_account(&fake.deps, S).await, None);
+    crate::state::put_turn(&fake.deps.iii, &claude_turn(), TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(chat_account(&fake.deps, S).await, on("personal"));
     // Nobody can say now.
     fake.tmux_fails(true);
     assert_eq!(chat_account(&fake.deps, S).await, None);
@@ -1471,6 +1485,13 @@ async fn a_sub_agent_and_a_side_chat_are_asked_about_without_a_change() {
         function.ends_with("::set") || function.contains("patch") || function.contains("append")
     });
     assert_eq!(writes.count(), 0, "{calls:?}");
+
+    // Forked before there were locks: the next send makes one of the
+    // conversation's last turn, and this says its account without making it.
+    fake.session("s_old", json!({ "side_chat_of": "s_parent" }));
+    assert_eq!(chat_account(&fake.deps, "s_old").await, on("personal"));
+    let lock = crate::side_chat::load_lock(&fake.deps, "s_old").await;
+    assert!(lock.unwrap().is_none());
 }
 
 fn failed_turn(partial: bool) -> TurnRecord {

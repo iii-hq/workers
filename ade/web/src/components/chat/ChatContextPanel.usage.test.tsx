@@ -296,6 +296,14 @@ describe('the limits of a chat', () => {
     await emit('harness::limits::on-changed', { session_id: 'main' })
     await vi.waitFor(() => expect(section('Limits')).toBeNull())
   })
+
+  it('goes with the wait when there is nothing else to show', async () => {
+    engine.wait = { until_ms: Date.now() + 200, provider_named: true }
+    await render({ status: 'error' })
+    expect(limits()).toContain('Goes on by itself at')
+    await act(() => new Promise((resolve) => setTimeout(resolve, 250)))
+    expect(section('Limits')).toBeNull()
+  })
 })
 
 describe('the context of a chat', () => {
@@ -341,6 +349,30 @@ describe('the context of a chat', () => {
     expect(section('Context window')).toBeNull()
     await render()
     expect(section('Context window')).toBeNull()
+  })
+
+  it('has no old number for a harness the chat comes back to', async () => {
+    engine.context = row(100, agent)
+    await render({ harness: 'acp-codex' })
+    expect(context()).toContain('100 of 1M')
+    await render({ harness: 'claude-code' })
+    await render({ harness: 'acp-codex' })
+    expect(section('Context window')).toBeNull()
+    // The same row again is no new count.
+    await emit('state::on-changed', { new_value: engine.context })
+    expect(section('Context window')).toBeNull()
+    await emit('state::on-changed', { new_value: row(200, agent) })
+    expect(context()).toContain('200 of 1M')
+  })
+
+  it('takes a count that is there before the chat says who counts', async () => {
+    engine.context = row(100, agent)
+    await render({ harness: 'acp-codex' })
+    await emit('state::on-changed', {
+      new_value: row(300, { ...agent, provider: 'claude-code' }),
+    })
+    await render({ harness: 'claude-code' })
+    expect(context()).toContain('300 of 1M')
   })
 
   it('has only the number where nobody said how much fits', async () => {
