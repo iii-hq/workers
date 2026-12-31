@@ -14,6 +14,8 @@ export interface Choice {
   team?: TeamEmoji
   emoji?: string
   command?: boolean
+  /** How many people get a notice of it. */
+  tells?: number
 }
 
 const MOST = 8
@@ -45,7 +47,7 @@ export function told(conversation: Conversation, people: readonly Person[], here
   return people.filter((p) => inside.has(p.name) && !p.me && p.active && (!here || p.active_now)).length
 }
 
-const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`
+export const peopleWords = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`
 
 function persons({ conversation, people: all, presence }: Around, query: string): Choice[] {
   const inside = new Set(conversation.people.map((p) => p.name))
@@ -66,12 +68,24 @@ function persons({ conversation, people: all, presence }: Around, query: string)
   if (conversation.people.length <= 2) return found.slice(0, MOST)
   const groups: Choice[] = []
   if (['channel', 'everyone', 'all'].some((word) => word.startsWith(query))) {
-    const hint = `Everyone here, ${people(told(conversation, all, false))}`
-    groups.push({ key: '*', insert: '@channel ', label: '@channel', hint })
+    const tells = told(conversation, all, false)
+    groups.push({
+      key: '*',
+      insert: '@channel ',
+      label: '@channel',
+      hint: `Everyone here, ${peopleWords(tells)}`,
+      tells,
+    })
   }
   if (presence && 'here'.startsWith(query)) {
-    const hint = `Who is active now, ${people(told(conversation, all, true))}`
-    groups.push({ key: 'here', insert: '@here ', label: '@here', hint })
+    const tells = told(conversation, all, true)
+    groups.push({
+      key: 'here',
+      insert: '@here ',
+      label: '@here',
+      hint: `Who is active now, ${peopleWords(tells)}`,
+      tells,
+    })
   }
   return [...found.slice(0, MOST - groups.length), ...groups]
 }
@@ -114,6 +128,20 @@ export function choicesFor(around: Around, text: string, caret: number): Choice[
 
 /** From so many on, the person is asked before they are all told. */
 export const MANY = 10
+
+/** The question before so many people get a notice; null when nobody has to be asked. */
+export function asksBefore(
+  text: string,
+  conversation: Conversation,
+  all: readonly Person[],
+  presence: boolean,
+): { title: string; words: string } | null {
+  const found = tells(text, conversation, all, presence)
+  if (!found || found.count < MANY) return null
+  const where = conversation.kind === 'direct' ? conversation.title : `#${conversation.title}`
+  const who = found.here ? 'everyone who is active now in' : 'everyone in'
+  return { title: `Tell ${found.count} people?`, words: `${found.word} sends a notice to ${who} ${where}.` }
+}
 
 const EVERYONE = /(?<![\p{L}\p{N}])@(channel|everyone|all|here)(?![\p{L}\p{N}_-])/giu
 

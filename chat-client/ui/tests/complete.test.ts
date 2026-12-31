@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Command, Conversation, Person, TeamEmoji } from '../src/api'
 import { begin, commandLine, commandsFor, readCommand } from '../src/commands'
-import { type Around, choicesFor, tells, told, wordAt } from '../src/complete'
+import { type Around, asksBefore, choicesFor, tells, told, wordAt } from '../src/complete'
 
 const person = (name: string, display_name: string, more: Partial<Person> = {}) =>
   ({ name, display_name, active: true, me: false, active_now: false, ...more }) as Person
@@ -138,6 +138,21 @@ describe('a word that tells many', () => {
     expect(word('@here', false)).toBe('@here 2')
     expect(word('@here and @all')).toBe('@all 2')
     for (const text of ['a@all', '@heretic', '@all-hands', '@bia']) expect(word(text)).toBeNull()
+  })
+
+  it('is asked about from ten people on', () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => person(`p${i}`, `P ${i}`, { active_now: i < 3 }))
+    const of = (n: number, text: string) => {
+      const all = [...people.slice(0, 1), ...many(n)]
+      return asksBefore(text, { ...launch, people: all }, all, true)
+    }
+    expect(of(9, '@channel lunch')).toBeNull()
+    expect(of(10, '@channel lunch')).toEqual({
+      title: 'Tell 10 people?',
+      words: '@channel sends a notice to everyone in #launch.',
+    })
+    expect(of(12, '@here lunch')).toBeNull()
+    expect(of(12, 'lunch')).toBeNull()
   })
 
   it('counts who is on the team still, and not oneself', () => {

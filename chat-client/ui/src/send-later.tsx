@@ -9,12 +9,11 @@ import {
 } from '@iii-dev/console-ui'
 import { CalendarClock, ChevronDown, ChevronRight } from '@iii-workers/icons'
 import { useState } from 'react'
-import type { Moment, Scheduled } from './api'
+import type { Moment } from './api'
+import { goesOut, NEEDS_A_MACHINE, waitsIn } from './later'
 import { useChat } from './model'
 import { useScreen } from './screen'
 import { PickTime, WhenItems } from './when'
-
-export const NEEDS_A_MACHINE = 'One of your machines has to be on at that time.'
 
 /** `onChoose` lets the message go out then; what goes wrong is thrown, and said where the time was chosen. */
 export function SendLater({ onChoose }: { onChoose: (at: number) => Promise<unknown> }) {
@@ -50,20 +49,13 @@ export function SendLater({ onChoose }: { onChoose: (at: number) => Promise<unkn
   )
 }
 
-/** "3 messages go out, the first tomorrow at 9:00". */
-export function goesOut(waits: readonly Scheduled[]): string {
-  const [first] = [...waits].sort((a, b) => a.at - b.at)
-  return waits.length === 1
-    ? `1 message goes out ${first.words}`
-    : `${waits.length} messages go out, the first ${first.words}`
-}
-
 /** What goes out later in a conversation, or in a thread of it. */
 export function GoesOut({ conversation, thread }: { conversation: string; thread?: string }) {
   const { model, show } = useScreen()
-  const scheduled = useChat(model, (s) => s.scheduled)
-  const here = scheduled.filter(
-    (s) => !s.problem && s.place?.conversation === conversation && (s.place.thread ?? undefined) === thread,
+  const here = waitsIn(
+    useChat(model, (s) => s.scheduled),
+    conversation,
+    thread,
   )
   if (here.length === 0) return null
   return (

@@ -4,8 +4,8 @@ import { ArrowUp, CaseSensitive, Check, CircleAlert, LoaderCircle, Lock, Papercl
 import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Conversation, Message, Ran } from './api'
 import { Avatar } from './bits'
-import { commandLine, readCommand, useCommands } from './commands'
-import { type Choice, choicesFor, MANY, tells, wordAt } from './complete'
+import { commandLine, readCommand } from './commands'
+import { asksBefore, type Choice, choicesFor, wordAt } from './complete'
 import { CONVERSATION_ACTIONS } from './conversation-actions'
 import { Custom, useTeamEmoji } from './custom'
 import { addFile, type Draft, getDraft, placeDraft, saveDraft, sendDraft, setDraft, useDraft } from './drafts'
@@ -18,6 +18,7 @@ import { Smile } from './icons'
 import { say } from './say'
 import { useScreen } from './screen'
 import { GoesOut, SendLater } from './send-later'
+import { useCommands } from './use-commands'
 import { uuid } from './uuid'
 
 export interface ComposerHandle {
@@ -138,14 +139,8 @@ export function Composer({
 
   /** Whoever tells many people at once is asked before. */
   const mayTell = async () => {
-    const all = tells(text, conversation, people, status.can.people)
-    if (!all || all.count < MANY) return true
-    const who = all.here ? 'everyone who is active now in' : 'everyone in'
-    return confirm({
-      title: `Tell ${all.count} people?`,
-      description: `${all.word} sends a notice to ${who} ${where}.`,
-      confirmLabel: 'Send',
-    })
+    const asks = asksBefore(text, conversation, people, status.can.people)
+    return !asks || confirm({ title: asks.title, description: asks.words, confirmLabel: 'Send' })
   }
 
   const run = async () => {
