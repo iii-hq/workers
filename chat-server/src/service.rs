@@ -832,9 +832,13 @@ impl Inner {
                 match body {
                     // A kind this server does not know is kept as it was signed, for who knows it.
                     Body::Open { content } if conversation.kind == Kind::Open => {
+                        // A part that is not well made, or that a later version wrote, is for its readers to leave
+                        // out: the entry is kept as it was signed, and its words are not lost.
+                        let mut content = content.clone();
+                        content.tidy();
                         content.check()?;
                         content.fits(conversation)?;
-                        if let Content::Emoji { name, file } = content {
+                        if let Content::Emoji { name, file } = &content {
                             let file = file.as_ref().map(|f| f.id.clone());
                             let had = self.check_emoji(me, name, file.is_some())?;
                             emoji = Some((name.clone(), file, had));

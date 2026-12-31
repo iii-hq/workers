@@ -1175,6 +1175,39 @@ fn a_kind_that_is_not_known_is_kept_word_for_word() {
 }
 
 #[test]
+fn a_message_with_a_part_that_is_not_well_made_is_kept_for_its_words() {
+    let world = World::new();
+    let open = id_of("ana", "general", Kind::Open, &["ana"]);
+    world
+        .channel("ana", "general", Kind::Open, &["ana"], vec![], &open)
+        .unwrap();
+    let ask = json!({ "question": "Lunch?", "options": ["yes", "no"] });
+    // The second is a question as a later version may ask it.
+    let later = json!({ "question": "Lunch?", "options": ["1", "2", "3", "4", "5", "6"] });
+    for ask in [ask, later, json!({ "question": 7 })] {
+        let content = json!({ "type": "text", "text": "Lunch?", "ask": ask, "voice": "loud" });
+        let signed = from_later(
+            &world,
+            "ana",
+            &open,
+            json!({ "is": "open", "content": content }),
+        );
+        world.append("ana", signed.clone(), vec![]).unwrap();
+        let kept = world.entries("bia", &open).pop().unwrap().signed.unwrap();
+        assert_eq!(kept, signed);
+    }
+    // What is wrong with the words is still refused.
+    let empty = json!({ "type": "text", "text": " ", "ask": { "question": "Lunch?", "options": ["yes", "no"] } });
+    let empty = from_later(
+        &world,
+        "ana",
+        &open,
+        json!({ "is": "open", "content": empty }),
+    );
+    assert_eq!(world.append("ana", empty, vec![]).unwrap_err(), "INVALID");
+}
+
+#[test]
 fn the_new_kinds_stand_where_they_belong() {
     let world = World::new();
     let make = |name: &str, main: bool| {
