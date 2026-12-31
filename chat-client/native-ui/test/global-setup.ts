@@ -20,8 +20,10 @@ export default async function setup(project: TestProject) {
       entry: join(import.meta.dirname, '../src/app.tsx'),
       outfile,
       ns: 'chat-client',
-      // As build.mjs makes the one that the app runs.
+      // As build.mjs makes the one that the app runs, but for the names that the tests find things by.
       dropUnusedTypes: true,
+      shortChildren: true,
+      shareStrings: true,
       log: { info() {}, warn() {}, error() {} } as unknown as Console,
     })
     project.provide('bundle', readFileSync(outfile, 'utf8'))
