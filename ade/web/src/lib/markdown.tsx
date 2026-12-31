@@ -1185,6 +1185,9 @@ export function markdownTree(
 
 interface MarkdownNode {
   type: string
+  /** What a footnote and the references to it are called. */
+  identifier?: string
+  meta?: string | null
   children?: MarkdownNode[]
   position?: { start: { offset?: number }; end: { offset?: number } }
 }
@@ -1219,23 +1222,63 @@ export function parseMarkdownBlocks(source: string): ParsedMarkdown {
   return { nodes, blocks, hasDefinition }
 }
 
+/** Behind the language of a piece of code, up to the end of its first line. */
+const FENCE = /^(?:`{3,}|~{3,})[ \t]*\S+(?=([^\r\n]*))/
+
 /**
- * Where a text defines addresses for its links, `[x]: address "title"`, in its
- * order. They are drawn nowhere, though they can say anything.
+ * Where a text says something that is drawn nowhere, in its order: addresses
+ * for its links, `[x]: address "title"`; a footnote nothing refers to; and what
+ * stands behind the language of a piece of code. It can say anything.
  */
-export function definitionsIn(source: string): [start: number, end: number][] {
+export function undrawnIn(source: string): [start: number, end: number][] {
   const found: [number, number][] = []
-  const look = ({ type, position, children = [] }: MarkdownNode): void => {
-    const start = position?.start.offset
-    const end = position?.end.offset
-    if (type === 'definition' && start !== undefined && end !== undefined)
-      found.push([start, end])
-    children.forEach(look)
+  const look = (root: MarkdownNode) => {
+    // Of two footnotes with one name the first is drawn.
+    const notes = new Map<string, MarkdownNode>()
+    const collect = (node: MarkdownNode) => {
+      const { type, identifier = '', children } = node
+      if (type === 'footnoteDefinition' && !notes.has(identifier))
+        notes.set(identifier, node)
+      children?.forEach(collect)
+    }
+    // One that only another undrawn one refers to isn't drawn either.
+    const drawn = new Set<MarkdownNode>()
+    const follow = ({ type, identifier = '', children }: MarkdownNode) => {
+      const note = type === 'footnoteReference' && notes.get(identifier)
+      if (note && !drawn.has(note)) {
+        drawn.add(note)
+        note.children?.forEach(follow)
+      }
+      if (type !== 'footnoteDefinition') children?.forEach(follow)
+    }
+    const take = (node: MarkdownNode): void => {
+      const { type, meta, position, children } = node
+      const start = position?.start.offset
+      const end = position?.end.offset
+      if (start !== undefined && end !== undefined) {
+        const isUndrawn =
+          type === 'definition' ||
+          (type === 'footnoteDefinition' && !drawn.has(node))
+        if (isUndrawn) {
+          found.push([start, end])
+          return
+        }
+        const fence = type === 'code' && meta && FENCE.exec(source.slice(start))
+        if (fence) {
+          const from = start + fence[0].length
+          found.push([from, from + fence[1].length])
+        }
+      }
+      children?.forEach(take)
+    }
+    collect(root)
+    follow(root)
+    take(root)
   }
   renderMarkdownTree({
     children: source,
     urlTransform,
-    remarkPlugins: [() => (root: MarkdownNode) => look(root), ...remarkPlugins],
+    remarkPlugins: [() => look, ...remarkPlugins],
   })
   return found
 }

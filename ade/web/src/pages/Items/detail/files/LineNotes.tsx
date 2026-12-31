@@ -120,7 +120,7 @@ export function DraftCard({
 /** The comment being written, on its line or, without one, in the review. */
 export function Writing() {
   const { drafts, read } = useCode()
-  const { answer } = useItemActions()
+  const { answer, me } = useItemActions()
   const { writing } = useDrafts(drafts)
   if (!writing) return null
   const write = (body: string) =>
@@ -144,7 +144,7 @@ export function Writing() {
             value={writing.body}
             read={() => readDrafts(drafts).writing?.body ?? ''}
             locked={false}
-            material={(own) => forLines(answer, writing, own)}
+            material={(own) => forLines(answer, writing, own, me)}
             onChange={write}
           />
         }

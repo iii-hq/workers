@@ -115,7 +115,7 @@ function SendForm({
   sending: boolean
   onSend: (choice: Record<string, unknown>) => void
 }) {
-  const { answer, drafts, busy } = useItemActions()
+  const { answer, drafts, busy, me } = useItemActions()
   const [text, setText] = useDraft(drafts, REVIEW)
   // Such as whether the review only comments or asks for changes.
   const choice = together
@@ -146,7 +146,7 @@ function SendForm({
           value={text}
           read={readAnswer(drafts, REVIEW)}
           locked={!!busy}
-          material={(own, files) => forReview(answer, mine, files, own)}
+          material={(own, files) => forReview(answer, mine, files, own, me)}
           onChange={setText}
         />
       ) : null}

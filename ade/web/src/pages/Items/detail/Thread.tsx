@@ -39,7 +39,7 @@ export function ResolveButton({ thread }: { thread: Talk }) {
 }
 
 function AnswerForm({ thread }: { thread: Talk }) {
-  const { answer: item, drafts, busy, save } = useItemActions()
+  const { answer: item, drafts, busy, me, save } = useItemActions()
   const [text, setText] = useDraft(drafts, thread.id)
   const [opened, setOpened] = useState(false)
   const answer = findAction(thread.can, 'comment')
@@ -99,7 +99,7 @@ function AnswerForm({ thread }: { thread: Talk }) {
           value={text}
           read={readAnswer(drafts, thread.id)}
           locked={!!busy}
-          material={(own) => forAnswer(item, thread, own)}
+          material={(own) => forAnswer(item, thread, own, me)}
           onChange={setText}
         />
       )}

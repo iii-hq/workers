@@ -64,7 +64,7 @@ export function SaidBody({
   entry: Talk | TalkReply
   className?: string
 }) {
-  const { answer, busy, drafts, save, ask } = useItemActions()
+  const { answer, busy, drafts, me, save, ask } = useItemActions()
   const { edit: typed, ...typing } = useEdit(drafts, entry.id)
   // Saving a cut text would lose its rest; other markup would open raw.
   const edit =
@@ -90,7 +90,7 @@ export function SaidBody({
               locked={!!busy}
               from={typed.from}
               isRewrite={typed.isRewrite}
-              material={(own) => forComment(answer, own)}
+              material={(own) => forComment(answer, own, me)}
               onChange={typing.write}
             />
           }

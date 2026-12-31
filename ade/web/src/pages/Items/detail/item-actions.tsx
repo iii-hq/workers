@@ -54,6 +54,8 @@ export interface ItemActions {
   worker: string
   /** With the commit the person sees. */
   answer: ItemAnswer
+  /** The person's `id` at the service, where it is known. */
+  me?: string | null
   /** What people call the service. */
   service: string
   /** Its worker reads the reports attached to a pull request. */
@@ -268,6 +270,7 @@ export function ItemActionsProvider({
   const value: ItemActions = {
     worker,
     answer,
+    me,
     service,
     hasReports,
     drafts: key,

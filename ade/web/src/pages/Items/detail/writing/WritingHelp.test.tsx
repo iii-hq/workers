@@ -178,6 +178,8 @@ it('writes a description anew, whose words are nobody’s', async () => {
 it.each([
   'It reads.\n\n<!-- summary by a bot -->',
   'See [the plan][1].\n\n[1]: https://code.example/plan',
+  'It reads.\n\n[^1]: Nothing refers to it',
+  '```ts title="plan"\nread()\n```',
 ])('writes nothing anew that would lose what nobody sees', async (value) => {
   const edit = act('edit', {
     needs: [{ field: 'body', name: 'Text', required: true, of: 'text' }],

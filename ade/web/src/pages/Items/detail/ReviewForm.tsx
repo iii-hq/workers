@@ -27,7 +27,7 @@ export function ReviewForm({
   textarea: RefObject<HTMLTextAreaElement | null>
   onSent: () => void
 }) {
-  const { answer, drafts, busy } = useItemActions()
+  const { answer, drafts, busy, me } = useItemActions()
   const [text, setText] = useDraft(drafts, REVIEW)
   const { ready: comments, old, send } = useSendReview()
   const verdicts = verdictsOf(answer.can)
@@ -94,7 +94,7 @@ export function ReviewForm({
           read={readAnswer(drafts, REVIEW)}
           locked={!!busy}
           material={(own, files) =>
-            forReview(answer, linesGo ? comments : [], files, own)
+            forReview(answer, linesGo ? comments : [], files, own, me)
           }
           onChange={setText}
         />

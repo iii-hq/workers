@@ -21,7 +21,7 @@ export function CommentForm({
   textarea?: RefObject<HTMLTextAreaElement | null>
   onSent?: () => void
 }) {
-  const { answer, drafts, busy, save, ask } = useItemActions()
+  const { answer, drafts, busy, me, save, ask } = useItemActions()
   const [text, setText] = useDraft(drafts, COMMENT)
   const [values, setValues] = useState<Extra>({})
   // The next one may be for somebody else, also when this one was sent or
@@ -111,7 +111,7 @@ export function CommentForm({
           value={text}
           read={readAnswer(drafts, COMMENT)}
           locked={!!busy}
-          material={(own) => forComment(answer, own)}
+          material={(own) => forComment(answer, own, me)}
           onChange={setText}
         />
       )}
