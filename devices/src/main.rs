@@ -124,6 +124,9 @@ async fn run() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading devices configuration")?;
+    // Payloads are off since `main`. The error texts of these go too, now that the
+    // engine answered and the SDK's tracer provider is in place.
+    iii_quiet_traces::install(&functions::PRIVATE);
     let folder = data_root();
     tracing::info!(folder = %folder.display(), pools = cfg.pools.len(), "loaded devices configuration");
 

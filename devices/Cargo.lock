@@ -305,6 +305,7 @@ dependencies = [
  "futures-util",
  "iii-console-ui",
  "iii-device-control",
+ "iii-quiet-traces",
  "iii-sdk",
  "iii-worker-paths",
  "image",
@@ -780,9 +781,9 @@ dependencies = [
 
 [[package]]
 name = "iii-helpers"
-version = "0.27.1"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04d804c6d56dc6e20b1d3583a4a70dea5d2adf4e63259dc935c1b8bd6b17d1c3"
+checksum = "1444aa9b12033257a6805fe119c3b494f486a9fe3cee65f2069354b595639a59"
 dependencies = [
  "futures-util",
  "opentelemetry",
@@ -797,6 +798,16 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "iii-quiet-traces"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

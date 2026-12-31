@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_device_control::{Chat, Chats, Gesture, calling_session, keys};
+use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, InputStream, RegisterFunction};
 use schemars::JsonSchema;
@@ -29,7 +30,8 @@ const MOVE_MS: u64 = 17;
 
 /// What carries typed text, passwords included (the text itself, single keys,
 /// and touches and taps, which land on the on-screen keyboard), and the live
-/// picture. Nobody may observe these calls (`NOT_OBSERVABLE`).
+/// picture. Nobody may observe these calls (`NOT_OBSERVABLE`), and `main` keeps
+/// their error texts out of the traces.
 pub const PRIVATE: [&str; 5] = [TYPE.0, KEY.0, TOUCH.0, GESTURE.0, WATCH.0];
 
 /// What every function gets: the devices, and whose chats call.
@@ -89,7 +91,7 @@ where
     let desk = desk.clone();
     iii.register_function(
         id,
-        RegisterFunction::new_async(move |req: Req| {
+        RegisterFunction::new_async(move |Quiet(req): Quiet<Req>| {
             let desk = desk.clone();
             async move {
                 let session = calling_session();

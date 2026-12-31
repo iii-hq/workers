@@ -24,6 +24,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 iii-sdk = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
 iii-device-control = { path = "../crates/device-control" }
+# Keeps what is typed on a device out of the errors and off the traces.
+iii-quiet-traces = { path = "../crates/quiet-traces" }
 iii-worker-paths = { path = "../crates/worker-paths" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 schemars = "0.8"

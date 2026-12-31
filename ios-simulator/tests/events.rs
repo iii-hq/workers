@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use iii_device_control::Chats;
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use ios_simulator::bridge::Bridges;
-use ios_simulator::chat::Chats;
 use ios_simulator::config::WorkerConfig;
 use ios_simulator::events::{
     Events, FrameArgs, ON_ACTIVITY_FN, ON_DEVICE_CHANGED_FN, ON_FRAME_EVENT_FN, ON_MEDIA_CHANGED_FN,

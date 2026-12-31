@@ -401,6 +401,8 @@ async fn two_chats_a_sub_agent_and_a_person_on_one_simulator() {
     register_all(&iii, &sim);
 
     let harness = connect(&real.url, "harness");
+    // A page of the console: what the harness calls without a chat is no person's.
+    let page = connect(&real.url, "browser:0a1b2c3d");
     let since = std::time::Instant::now();
     for id in ["session::list", "ios-simulator::devices::list"] {
         while let Err(e) = call(&harness, None, id, json!({})).await {
@@ -426,7 +428,8 @@ async fn two_chats_a_sub_agent_and_a_person_on_one_simulator() {
         .unwrap();
     let open = async |who: Option<&str>| {
         let input = json!({ "udid": udid, "url": "https://example.com" });
-        call(&harness, who, "ios-simulator::open-url", input).await
+        let from = if who.is_some() { &harness } else { &page };
+        call(from, who, "ios-simulator::open-url", input).await
     };
     // Its sub-agent goes on, another chat waits and reads for whom, and a
     // person never waits.
@@ -454,7 +457,7 @@ async fn two_chats_a_sub_agent_and_a_person_on_one_simulator() {
     const OPEN_URL: &str = "ios-simulator::open-url";
     let control = async |seconds: u64| {
         let input = json!({ "udid": udid, "holder": "window-a", "seconds": seconds });
-        call(&harness, None, "ios-simulator::control", input).await
+        call(&page, None, "ios-simulator::control", input).await
     };
     let input = json!({ "udid": udid, "url": "https://example.com", "holder": "window-a" });
     let as_agent = async || {
@@ -468,7 +471,7 @@ async fn two_chats_a_sub_agent_and_a_person_on_one_simulator() {
         let refused = refused.unwrap_err();
         assert!(refused.contains("a person has control"), "{refused}");
     }
-    call(&harness, None, OPEN_URL, input.clone()).await.unwrap();
+    call(&page, None, OPEN_URL, input.clone()).await.unwrap();
     control(0).await.unwrap();
     for allowed in as_agent().await {
         allowed.unwrap();
@@ -485,6 +488,7 @@ async fn two_chats_a_sub_agent_and_a_person_on_one_simulator() {
     open(Some(&other)).await.unwrap();
     open(Some(&login)).await.unwrap();
 
+    page.shutdown_async().await;
     harness.shutdown_async().await;
     iii.shutdown_async().await;
 }

@@ -243,7 +243,6 @@ mod tests {
         .await
     }
 
-    /// Nothing answers `session::get` here.
     #[test]
     fn who_calls_for_others_is_no_person() {
         let by = |worker| session_of(None, None, Some(worker), false);
@@ -270,6 +269,7 @@ mod tests {
         assert_eq!(turn.unwrap(), "s1");
     }
 
+    /// Nothing answers `session::get` here.
     #[tokio::test(start_paused = true)]
     async fn a_chat_once_known_stays_known_when_a_later_lookup_fails() {
         let iii = iii_sdk::register_worker("ws://127.0.0.1:9", iii_sdk::InitOptions::default());
