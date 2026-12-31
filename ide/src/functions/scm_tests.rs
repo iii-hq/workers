@@ -274,7 +274,7 @@ impl Router for StubRouter {
         self.answer.clone()
     }
 
-    // No `writing` worker runs in these tests; see `commit_draft_tests.rs`.
+    // There is no `router::draft` in these tests; see `commit_draft_tests.rs`.
     async fn draft(&self, _payload: Value) -> Result<Value, Error> {
         Err(fail("function_not_found", "no such function"))
     }

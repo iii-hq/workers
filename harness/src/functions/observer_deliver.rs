@@ -1938,6 +1938,11 @@ mod tests {
                 json!({ "queue": "q", "message_id": "m1", "changes": [] }),
             ),
             ("state::set", scope.clone()),
+            (
+                "session::append",
+                json!({ "session_id": "s_other", "message": {} }),
+            ),
+            ("session::set-meta", json!({ "session_id": "s_owner" })),
             // Of an observer older than its refusal, too.
             (
                 "cron::state::compare-and-set",
