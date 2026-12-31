@@ -336,6 +336,72 @@ body {
   background: var(--bg);
 }
 
+/* ── Cookie consent ─────────────────────────────────────────────────────── */
+
+.cookies {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  left: 16px;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  max-width: 760px;
+  margin-inline: auto;
+  padding: 20px 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+/* Over the bar at the foot of a sectioned page. */
+body:has(.foot-bar) .cookies {
+  bottom: calc(var(--bar-h) + 16px);
+}
+
+.cookies p {
+  flex: 1;
+  margin: 0;
+}
+
+.cookies b {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--fg);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.cookies a {
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.cookies > div {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .cookies {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 16px;
+    padding: 18px;
+  }
+
+  .cookies .btn {
+    flex: 1;
+  }
+}
+
 /* ── Shell ──────────────────────────────────────────────────────────────── */
 
 .shell {

@@ -637,7 +637,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
             model(
               'model',
               'Model',
-              "Empty lets the Writing worker write, with its small model and your style. Without that worker, the chat's model writes.",
+              "Empty lets the router's small model write, in your style. With an llm-router too old for that, the chat's model writes.",
               {
                 placeholder: 'Default',
                 thinkingKey: 'thinking',

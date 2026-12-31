@@ -6,7 +6,7 @@ use crate::driver::{
 };
 use crate::error::DbError;
 use crate::pool::PostgresPool;
-use crate::pool::pg_session::{self, PgSession};
+use crate::pool::pg_session::PgSession;
 use crate::pool::postgres::PgClient;
 use crate::value::{JsonParam, RowValue};
 use postgres_types::{ToSql, Type};
@@ -779,9 +779,6 @@ async fn attempt_transaction(
 ) -> Result<Vec<TxStepResult>, DbError> {
     session.batch_execute(begin_sql).await.map_err(map_err)?;
 
-    // Until a step changes how PostgreSQL reads the next ones, they are read as
-    // on a new session, and their kept statements fit.
-    let mut reads_as_new = true;
     let mut results: Vec<TxStepResult> = Vec::with_capacity(statements.len());
     for (idx, stmt) in statements.iter().enumerate() {
         // Every failure of a step — prepare, execute, cell conversion — takes
@@ -790,16 +787,13 @@ async fn attempt_transaction(
         // inside BEGIN back to the pool (the Fast recycler issues no ROLLBACK),
         // and every later caller drawing it would fail with "current
         // transaction is aborted, commands ignored".
-        // A function of an earlier step may have changed a setting unnoticed.
-        let fits = reads_as_new && (idx == 0 || !pg_session::has_string(&stmt.sql));
-        match run_tx_step(session, stmt, fits).await {
+        match run_tx_step(session, stmt, idx == 0).await {
             Ok(step) => results.push(step),
             Err(e) => {
                 let _ = session.batch_execute("ROLLBACK").await;
                 return Err(with_failed_index(e, idx));
             }
         }
-        reads_as_new &= !pg_session::may_change_reading(&stmt.sql);
     }
 
     if let Err(e) = session.batch_execute("COMMIT").await {
@@ -817,12 +811,18 @@ async fn attempt_transaction(
 /// because a step may create the table the next one writes to. A `Statement`
 /// that is not kept is dropped with this frame, so its `Close` goes out before
 /// COMMIT.
+///
+/// Only the first step runs a kept statement. A kept one means what it meant on
+/// a new session, and an earlier step may have changed that, also through a
+/// function or a trigger: the server doesn't notice a temporary table that hides
+/// the one it knows, a new `search_path` leaves the parameters their old types,
+/// and a new time zone the string constants their old values.
 async fn run_tx_step(
     session: &mut PgSession,
     stmt: &TxStatement,
-    kept_fits: bool,
+    is_first: bool,
 ) -> Result<TxStepResult, DbError> {
-    let result = if kept_fits {
+    let result = if is_first {
         write(session, &stmt.sql, &stmt.params).await?
     } else {
         write_once(session, &stmt.sql, &stmt.params).await?
@@ -2744,6 +2744,140 @@ mod tests {
             assert_eq!(text_of(&p, sql).await, as_new, "{set}");
         }
         write_all(&p, &["DROP FUNCTION db_s_tokyo"]).await;
+    }
+
+    /// A transaction makes a temporary table `t`, or turns to another schema, and
+    /// then writes to `t`. The rows must go to that `t`, also when the same INSERT
+    /// was prepared before, for the permanent table of this name: PostgreSQL does
+    /// not always notice that a kept statement means another table now, and tells
+    /// nobody.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_a_transaction_writes_to_the_table_that_it_made() {
+        let Some(p) = pool_that_keeps().await else {
+            return;
+        };
+        let function = |name: &str, body: &str| {
+            format!(
+                "CREATE OR REPLACE FUNCTION {name}() RETURNS INT LANGUAGE plpgsql AS \
+                 $f$ BEGIN {body}; RETURN 1; END $f$"
+            )
+        };
+        let makes = function(
+            "db_s_makes",
+            "CREATE TEMP TABLE db_s_named (a FLOAT8, place TEXT DEFAULT 'temporary')",
+        );
+        let turns = function("db_s_turns", "SET LOCAL search_path = db_s_other");
+        write_all(
+            &p,
+            &[
+                "DROP TABLE IF EXISTS db_s_named",
+                "DROP SCHEMA IF EXISTS db_s_other CASCADE",
+                "CREATE TABLE db_s_named (a REAL, place TEXT DEFAULT 'permanent')",
+                "CREATE SCHEMA db_s_other",
+                "CREATE TABLE db_s_other.db_s_named (a FLOAT8, place TEXT DEFAULT 'other')",
+                &makes,
+                &turns,
+            ],
+        )
+        .await;
+        let insert = "INSERT INTO db_s_named (a) VALUES ($1) RETURNING place, a::text";
+        let value = || vec![JsonParam::Float(0.1)];
+        let said = |rows: &[Row]| match &rows[0].0[..] {
+            [RowValue::Text(place), RowValue::Text(a)] => format!("{place} {a}"),
+            [RowValue::Null, RowValue::Text(a)] => format!("without default {a}"),
+            other => format!("{other:?}"),
+        };
+        let mut wrong = Vec::new();
+        for (first, right) in [
+            (
+                "CREATE TEMP TABLE db_s_named (a FLOAT8, place TEXT DEFAULT 'temporary')",
+                "temporary 0.1",
+            ),
+            (
+                "SELECT 1::float8 AS a, place INTO TEMP db_s_named FROM db_s_named WHERE false",
+                "without default 0.1",
+            ),
+            ("SELECT db_s_makes()", "temporary 0.1"),
+            ("SET LOCAL search_path = db_s_other", "other 0.1"),
+            ("SELECT db_s_turns()", "other 0.1"),
+        ] {
+            // The session has had a temporary table before, as a pooled one may.
+            write_all(&p, &["CREATE TEMP TABLE db_s_before (n INT)"]).await;
+            for _ in 0..2 {
+                let kept = execute(&p, insert, &value(), &[]).await.unwrap();
+                assert_eq!(said(&kept.returned_rows), "permanent 0.1");
+            }
+            let mut both = steps(&[first, insert]);
+            both[1].params = value();
+            let done = transaction(&p, both, None).await.unwrap();
+            let got = said(&done[1].rows);
+            if got != right {
+                wrong.push(format!("after `{first}`: {got}, not {right}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        write_all(
+            &p,
+            &[
+                "DROP TABLE db_s_named",
+                "DROP SCHEMA db_s_other CASCADE",
+                "DROP FUNCTION db_s_makes",
+                "DROP FUNCTION db_s_turns",
+            ],
+        )
+        .await;
+    }
+
+    /// The same outside of a transaction: what a call leaves in the session, by a
+    /// function or by itself, is gone before the next one runs a kept statement.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_a_kept_statement_runs_on_a_session_as_new() {
+        let Some(p) = pool_that_keeps().await else {
+            return;
+        };
+        write_all(
+            &p,
+            &[
+                "DROP TABLE IF EXISTS db_s_alone",
+                "DROP SCHEMA IF EXISTS db_s_far CASCADE",
+                "CREATE TABLE db_s_alone (a REAL, place TEXT DEFAULT 'permanent')",
+                "CREATE SCHEMA db_s_far",
+                "CREATE TABLE db_s_far.db_s_alone (a FLOAT8, place TEXT DEFAULT 'far')",
+                "CREATE OR REPLACE FUNCTION db_s_leaves() RETURNS INT LANGUAGE plpgsql AS $f$ BEGIN \
+                 CREATE TEMP TABLE db_s_alone (a FLOAT8, place TEXT DEFAULT 'temporary'); \
+                 SET search_path = db_s_far; SET timezone = 'Asia/Tokyo'; RETURN 1; END $f$",
+            ],
+        )
+        .await;
+        let insert = "INSERT INTO db_s_alone (a) VALUES (0.1) RETURNING place || ' ' || a::text";
+        let zone = "SELECT ('2026-01-01 00:00'::timestamptz AT TIME ZONE 'UTC')::text";
+        let as_new = text_of(&p, zone).await;
+        for leaves in [
+            "SELECT db_s_leaves()",
+            "CREATE TEMP TABLE db_s_alone (a FLOAT8, place TEXT DEFAULT 'temporary')",
+            "SELECT set_config('timezone', 'Asia/Tokyo', false), \
+             set_config('search_path', 'db_s_far', false)",
+        ] {
+            for _ in 0..2 {
+                execute(&p, leaves, &[], &[]).await.unwrap();
+                let done = execute(&p, insert, &[], &[]).await.unwrap();
+                assert!(
+                    matches!(&done.returned_rows[0].0[0], RowValue::Text(t) if t == "permanent 0.1"),
+                    "{leaves}: {done:?}"
+                );
+                execute(&p, leaves, &[], &[]).await.unwrap();
+                assert_eq!(text_of(&p, zone).await, as_new, "{leaves}");
+            }
+        }
+        write_all(
+            &p,
+            &[
+                "DROP TABLE db_s_alone",
+                "DROP SCHEMA db_s_far CASCADE",
+                "DROP FUNCTION db_s_leaves",
+            ],
+        )
+        .await;
     }
 
     /// Its statement was running: that is for the caller to know, and it does

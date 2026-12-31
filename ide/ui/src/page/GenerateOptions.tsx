@@ -2,8 +2,8 @@
    that writes the message and, when one is picked here, its reasoning effort
    (each a row that opens its own list, and a pick saves at once into the
    worker's `commit_messages` settings) and the repository instructions, with
-   the full settings a click away. With no pick the `writing` worker writes,
-   with a model and an effort of its own. */
+   the full settings a click away. With no pick the router's small model
+   writes, with an effort of its own. */
 
 import type { Host } from '@iii-dev/console-ui'
 import {
@@ -285,7 +285,7 @@ export function GenerateOptions({
               'default',
               stored === null,
               'Default',
-              'Writing’s small model, else the chat’s',
+              'Router’s small model, else the chat’s',
               () => void save({ model: null }),
             )
           : null}

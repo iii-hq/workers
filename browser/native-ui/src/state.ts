@@ -155,9 +155,6 @@ let refreshTimer: number | undefined
 /** Counts what was heard or answered of handoffs: a read that began before
  * the last of it does not know it. */
 let handoffNews = 0
-/** An older worker doesn't say in an event that a page's question is over: the list is read for it this often. */
-const ASKS_MS = 4000
-let asksTold = false
 /** Counts what was heard of the tabs, and the last of it of each: the same, for each on its own. */
 let news = 0
 const heardAt = new Map<string, number>()
@@ -241,8 +238,6 @@ export async function refresh(): Promise<void> {
     for (const tab of opened) if (held.get(tab.session_id) === tab) held.delete(tab.session_id)
     applyList(list, current, began)
     if (!current) readAgain = true
-    // To observe what a page asks would say that somebody is here to answer.
-    if (!asksTold && refreshTimer === undefined && iii.env.visible && list.some((s) => s.asks)) refreshSoon(ASKS_MS)
     setListError(null)
   } catch (err) {
     setListError(readable(err))
@@ -418,9 +413,9 @@ function undo(text: string): Promise<boolean> {
 }
 
 /**
- * Closes tab `id`: the open one moves to the one that opened it, else to its
- * right neighbour, else the left one, else the list. It goes at once from
- * what is shown, and is stopped once Undo is over.
+ * Closes tab `id`: the open one moves to the one that opened it, else to the
+ * next one that is awake, else to the one before that is, else to the list.
+ * It goes at once from what is shown, and is stopped once Undo is over.
  */
 export async function closeTab(id: string): Promise<void> {
   const info = unwrap(known)[id]
@@ -507,10 +502,7 @@ export function lifecycle(fn: string, payload: SessionStarted | SessionStopped |
     if (typeof p.title === 'string') now.title = p.title
     if (typeof p.active === 'boolean') now.active = p.active
     if (p.holder !== undefined) now.holder = holderOf(p.holder)
-    if (typeof p.asks === 'number') {
-      now.asks = p.asks
-      asksTold = true
-    }
+    if (typeof p.asks === 'number') now.asks = p.asks
     if (typeof p.wrong === 'number') now.wrong = p.wrong
     heard(id, now)
     if (tab && !tab.closed()) updated(tab, p)

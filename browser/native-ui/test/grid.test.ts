@@ -140,37 +140,13 @@ describe('the order', () => {
   it('a question answered elsewhere puts the tab back in its place', async () => {
     const { host } = await start({ tabs: [SHOP[0], { ...SHOP[1], asks: 1 }] })
     expect(ids(host)).toEqual(['s2', 's1'])
-    // The event says it, before any read.
-    await updated(host, 's2', { asks: 0 })
-    expect(ids(host)).toEqual(['s1', 's2'])
-  })
-
-  it('where no event says that a question is over, the list is read for it while one shows', async () => {
-    const fake = new FakeBrowser([SHOP[0], { ...SHOP[1], asks: 1 }])
-    const { host } = await start({ fake })
     const reads = () => callsOf(host, 'browser::sessions::list').length
-    fake.tabs[1].asks = 0
-    await host.tick(4000)
-    expect(ids(host)).toEqual(['s1', 's2'])
-    // Nothing is asked: no more reads, nor out of sight.
     const read = reads()
+    // The event says it, before any read; and nothing is read for as long as it waits.
     await host.tick(20_000)
     expect(reads()).toBe(read)
-    fake.tabs[1].asks = 1
-    await updated(host, 's2', {})
-    await host.tick(150)
-    expect(ids(host)).toEqual(['s2', 's1'])
-    await host.env({ visible: false })
-    const seen = reads()
-    await host.tick(20_000)
-    expect(reads()).toBeLessThanOrEqual(seen + 1)
-    // A worker that says it in its events needs none of that.
-    await host.env({ visible: true })
-    await updated(host, 's2', { asks: 1 })
-    await host.tick(5000)
-    const told = reads()
-    await host.tick(20_000)
-    expect(reads()).toBe(told)
+    await updated(host, 's2', { asks: 0 })
+    expect(ids(host)).toEqual(['s1', 's2'])
   })
 
   it('an event without the questions leaves them as they were read', async () => {

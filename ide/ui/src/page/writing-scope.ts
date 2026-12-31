@@ -1,6 +1,6 @@
-/* Where a text written for this checkout belongs, for the settings of the
-   `writing` worker that count only there: its chat project, then its
-   repository, from general to specific. */
+/* Where a text written for this checkout belongs, for the router's `writing`
+   settings that count only there: its chat project, then its repository, from
+   general to specific. */
 
 import type { Host } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
@@ -42,7 +42,7 @@ const TIMEOUT_MS = 5_000
 /** A setting that may count can't be passed over in silence: it can name
     another model, and the text would go to the wrong one. */
 const unread = (what: string, cause: string) =>
-  new Error(`Nothing was sent to a model, because ${what} can't be read and may have Writing settings of its own. Try again. (${cause})`)
+  new Error(`Nothing was sent to a model, because ${what} can't be read and may have settings of its own for texts. Try again. (${cause})`)
 
 async function listProjects(host: Host): Promise<Project[]> {
   try {
