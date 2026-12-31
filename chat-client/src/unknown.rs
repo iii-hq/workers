@@ -1,20 +1,28 @@
 //! What a newer version of the chat wrote and this one can not read.
 //!
 //! Its author was checked when it came. It is kept as it was signed, shows
-//! nothing, and is read in its place, without a notice, once this worker is
-//! of another version.
+//! nothing, and is read in its place, without a notice, once this worker
+//! knows other kinds than the one that kept it.
 
-use iii_chat_protocol::Res;
 use iii_chat_protocol::api::Stored;
 use iii_chat_protocol::entry::{Body, Content, Entry};
+use iii_chat_protocol::{Res, hash};
 use rusqlite::params;
 
 use crate::core::{Core, DOUBT_REMOVED};
 use crate::entries::{Checked, Round};
 use crate::store::{Store, Voucher, json, to_json};
 
-/// The entry with the version of this worker that read what is here.
+/// What the worker that last read what is here could read.
 const READ_BY: &str = "read_by";
+
+/// What this one can. Not the version alone: a release is built before its number is in `Cargo.toml`, so two that
+/// follow each other may say the same one.
+fn reader() -> Res<String> {
+    let shapes = to_json(&schemars::schema_for!(Body))?;
+    let version = env!("CARGO_PKG_VERSION");
+    Ok(format!("{version} {}", hash(&[shapes.as_bytes()])))
+}
 
 struct Kept {
     stored: Stored,
@@ -89,11 +97,11 @@ impl Store {
 }
 
 impl Core {
-    /// Reads what is kept here once more when this worker is of another version than the one that kept it. Nobody is
+    /// Reads what is kept here once more when this worker can read other things than the one that kept it. Nobody is
     /// told: it is old.
     pub(crate) fn read_unknown(&self) -> Res<()> {
-        let version = env!("CARGO_PKG_VERSION");
-        if self.store.get(READ_BY)?.as_deref() == Some(version) {
+        let reader = reader()?;
+        if self.store.get(READ_BY)?.as_ref() == Some(&reader) {
             return Ok(());
         }
         self.store.atomic(|| {
@@ -107,7 +115,7 @@ impl Core {
                     tracing::warn!(%error, "an entry of a newer version was left out");
                 }
             }
-            self.store.set(READ_BY, version)
+            self.store.set(READ_BY, &reader)
         })
     }
 
