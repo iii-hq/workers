@@ -110,6 +110,12 @@ describe('useOnboarding sign-in needed', () => {
     })
     expect(hook().signInNeeded.has('openai-codex')).toBe(true)
 
+    // Not the scan after an install, which signed nothing in.
+    await act(async () => {
+      await hook().reread()
+    })
+    expect(hook().signInNeeded.has('openai-codex')).toBe(true)
+
     await act(async () => {
       await hook().refresh()
     })
