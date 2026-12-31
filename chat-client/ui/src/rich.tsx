@@ -1,6 +1,7 @@
-import { memo, type ReactNode, useMemo } from 'react'
+import { memo, type ReactNode, useMemo, useState } from 'react'
 import { CodeBlock } from './code'
 import { Custom, useTeamEmoji } from './custom'
+import { beginningOf } from './fold'
 import { LinkChip } from './link-chip'
 import { readLink } from './links'
 import { calledBy } from './names'
@@ -142,14 +143,25 @@ function Blocks({ blocks }: { blocks: Block[] }): ReactNode {
   })
 }
 
-/** What somebody wrote, as they meant it. */
-export const Text = memo(function Text({ text }: { text: string }) {
+/** What somebody wrote, as they meant it. `whole`: who shows it folds it on their own. */
+export const Text = memo(function Text({ text, whole }: { text: string; whole?: boolean }) {
   const names = useNames()
-  const blocks = useMemo(() => parse(text, names), [text, names])
+  const [all, setAll] = useState(false)
+  const begins = useMemo(() => (whole ? null : beginningOf(text)), [text, whole])
+  const shown = all ? text : (begins ?? text)
+  const blocks = useMemo(() => parse(shown, names), [shown, names])
+  const lines = begins === null ? 0 : text.split('\n').length
   return (
-    <div className="tc-text" data-emoji={onlyEmoji(text, names.emoji) ? '' : undefined}>
-      <Blocks blocks={blocks} />
-    </div>
+    <>
+      <div className="tc-text" data-emoji={onlyEmoji(text, names.emoji) ? '' : undefined}>
+        <Blocks blocks={blocks} />
+      </div>
+      {begins === null ? null : (
+        <button aria-expanded={all} className="tc-link tc-text__all" onClick={() => setAll(!all)} type="button">
+          {all ? 'Show less' : lines > 60 ? `Show all ${lines} lines` : 'Show all'}
+        </button>
+      )}
+    </>
   )
 })
 

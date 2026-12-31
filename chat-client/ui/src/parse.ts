@@ -113,7 +113,13 @@ export function inline(source: string, names: Names): Inline[] {
   return out
 }
 
-const FENCE = /^\s*(`{3,}|~{3,})\s*([\w+#.-]*)\s*$/
+export const FENCE = /^\s*(`{3,}|~{3,})\s*([\w+#.-]*)\s*$/
+
+/** The line that closes the block of code that begins at `from`, or the end of the text. */
+export function closeOf(lines: readonly string[], from: number, fence: string): number {
+  const close = lines.findIndex((l, j) => j > from && l.trim().startsWith(fence) && /^[`~]+$/.test(l.trim()))
+  return close < 0 ? lines.length : close
+}
 const ITEM = /^(\s*)(?:([-*•])|(\d{1,9})[.)])\s+(.*)$/
 
 /** Quotes inside quotes: deeper ones are read as words, or a line of a thousand `>` would end the page. */
@@ -132,8 +138,7 @@ export function parse(source: string, names: Names, depth = 0): Block[] {
     const line = lines[i]
     const fence = line.match(FENCE)
     if (fence) {
-      const close = lines.findIndex((l, j) => j > i && l.trim().startsWith(fence[1]) && /^[`~]+$/.test(l.trim()))
-      const end = close < 0 ? lines.length : close
+      const end = closeOf(lines, i, fence[1])
       flush()
       blocks.push({ is: 'code', language: fence[2], text: lines.slice(i + 1, end).join('\n') })
       i = end

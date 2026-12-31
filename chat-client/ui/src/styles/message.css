@@ -472,6 +472,7 @@
 [data-iii-ui="chat-client"] .tc-code-block[data-copy] .tc-code-block__copy {
   opacity: 1;
 }
-[data-iii-ui="chat-client"] .tc-code-block > .tc-link {
+[data-iii-ui="chat-client"] .tc-code-block > .tc-link,
+[data-iii-ui="chat-client"] .tc-text__all {
   margin-top: 4px;
 }

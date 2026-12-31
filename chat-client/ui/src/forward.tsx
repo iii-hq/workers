@@ -51,7 +51,7 @@ function Card({
       </div>
       {text ? (
         <div className="tc-forward__text" data-folded={long && !all ? '' : undefined}>
-          <Text text={text} />
+          <Text text={text} whole />
         </div>
       ) : null}
       {long ? (
