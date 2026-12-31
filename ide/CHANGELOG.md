@@ -324,6 +324,11 @@
 
 ### Fixed
 
+- **The preview of an HTML file shows what is in the file and loads nothing
+  else.** Pictures, stylesheets, fonts, video and embedded pages the file links
+  to, on the web or beside it, are left out, and the note above the preview says
+  so. Inline styles and `data:` pictures and fonts still show; video, audio,
+  frames and a stylesheet linked as `data:` in the file itself do not.
 - **`shell::kill` reaches what a job's command left running** (`npm run dev &`).
   The job stayed `running` for up to 10 s after its command ended, while the kill
   answered `killed: true` and signalled nothing. The process group is signalled
