@@ -100,7 +100,7 @@ fn secret(value: &str, name: &str) -> bool {
     let digit = inner.bytes().any(|b| b.is_ascii_digit());
     let letter = inner.bytes().any(|b| b.is_ascii_alphabetic());
     let elsewhere = inner.starts_with(['$', '%', '/', '.', '&', '*']) || inner.contains("::");
-    if inner.is_empty() || inner.contains(MASK) || elsewhere {
+    if inner.is_empty() || inner == MASK || elsewhere {
         return false;
     }
     // "secret garden" stays; `password = "correct horse"` and
@@ -354,6 +354,15 @@ mod tests {
             // A value with a secret's name in it is still all of the secret.
             ("password", json!("my secret horses"), json!(MASK)),
             ("password", json!("my secret horses1"), json!(MASK)),
+            // So is one that holds a secret of a known shape beside another.
+            (
+                "set-cookie",
+                json!(format!(
+                    "a={}.{}.c2lnbmF0dXJl; Path=/, b=1a2b3c4d5e; HttpOnly",
+                    "eyJhbGciOi", "eyJzdWIiOi"
+                )),
+                json!(MASK),
+            ),
             (
                 "env",
                 json!([{ "DB_PASSWORD": "correct horse", "PORT": 8080 }]),
