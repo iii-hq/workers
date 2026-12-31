@@ -10,25 +10,42 @@ export interface Talk {
   /** Where what is new to the person begins: the `seq` of the last one they had read. */
   newAfter: Accessor<number>
   typing: Accessor<string | null>
+  /** It ends at the message it was opened at: there are later ones. */
+  behind: Accessor<boolean>
+  /** Another number each time it ends somewhere else: the list is made anew, for it opens at its end. */
+  place: Accessor<number>
   load: () => Promise<void>
   older: () => Promise<void>
+  /** Ends at this message. Null: at the last one. */
+  show: (message: string | null) => Promise<void>
 }
 
 const lastSeq = (messages: readonly Message[]) => messages.reduce((most, m) => Math.max(most, m.seq), 0)
 
+/** Those up to the one that was asked for, and whether some are left out. */
+function upTo(messages: readonly Message[], message: string | null): [readonly Message[], boolean] {
+  const at = message ? messages.findIndex((m) => m.id === message) : -1
+  return at < 0 ? [messages, false] : [messages.slice(0, at + 1), at + 1 < messages.length]
+}
+
 /** The messages of a conversation, or of one thread in it, kept up to date while the page lives. */
-export function useTalk(conversation: string, root: string | null, seen: number): Talk {
+export function useTalk(conversation: string, root: string | null, seen: number, begin: string | null = null): Talk {
   const [messages, setMessages] = createSignal<readonly Message[]>([])
   const [loading, setLoading] = createSignal(true)
   const [error, setError] = createSignal<string | null>(null)
   const [newAfter, setNewAfter] = createSignal(seen)
   const [typing, setTyping] = createSignal<string | null>(null)
+  const [behind, setBehind] = createSignal(false)
+  const [place, setPlace] = createSignal(1)
+  /** The message it ends at. */
+  let end = begin
   let moreBefore = false
   let asking = false
   let quiet: ReturnType<typeof setTimeout> | undefined
 
   const read = () => {
-    if (!iii.env.visible) return
+    // The mark goes to the last one that is shown: later ones may be read already.
+    if (!iii.env.visible || behind()) return
     const last = lastSeq(messages())
     if (last === 0) return
     void (
@@ -44,12 +61,28 @@ export function useTalk(conversation: string, root: string | null, seen: number)
         })
         // Where the line stands is decided once: it does not move while the person looks.
         if (newAfter() === 0) setNewAfter(got.seen ?? 0)
-        setMessages(got.message ? [got.message, ...got.replies] : [])
+        const [shown, more] = upTo(got.message ? [got.message, ...got.replies] : [], end)
+        batch(() => {
+          setMessages(shown)
+          setBehind(more)
+        })
       } else {
-        const got = await call<MessagePage>('message::list', { conversation, limit: 50 })
+        const asked = end
+        const got = await call<MessagePage>('message::list', {
+          conversation,
+          limit: asked ? 100 : 50,
+          ...(asked ? { around: asked } : {}),
+        })
+        // The person went elsewhere meanwhile.
+        if (asked !== end) return
+        const [shown, more] = upTo(got.messages, asked)
         moreBefore = got.more_before
-        setMessages(got.messages)
+        batch(() => {
+          setMessages(shown)
+          setBehind(more || (!!asked && got.more_after))
+        })
       }
+      if (!behind()) end = null
       setError(null)
       read()
     } catch (e) {
@@ -74,6 +107,12 @@ export function useTalk(conversation: string, root: string | null, seen: number)
     }
   }
 
+  const show = async (message: string | null) => {
+    end = message
+    await load()
+    setPlace((n) => n + 1)
+  }
+
   const stop = hear((event) => {
     if (event.type === 'reload' && (event.conversation === conversation || event.conversation === '*')) void load()
     if (event.type === 'typing' && event.conversation === conversation && event.thread === root) {
@@ -83,13 +122,22 @@ export function useTalk(conversation: string, root: string | null, seen: number)
     }
     if (event.type !== 'messages' || event.conversation !== conversation) return
     const before = messages()
+    const here = new Set(before.map((m) => m.id))
+    // Who writes wants to see it there. It has no number before it is sent.
+    const written = event.messages.some(
+      (m) => m.seq === 0 && !here.has(m.id) && (root ? m.thread === root : !m.thread || m.also),
+    )
+    if (behind() && written) {
+      void show(null)
+      return
+    }
     const now = root
       ? merge(
           before,
-          event.messages.filter((m) => m.id === root || m.thread === root),
+          event.messages.filter((m) => (behind() ? here.has(m.id) : m.id === root || m.thread === root)),
           event.gone,
         )
-      : withEvent({ messages: before, moreAfter: false }, event).messages
+      : withEvent({ messages: before, moreAfter: behind() }, event).messages
     if (now === before) return
     const came = now.filter((m) => m.seq > lastSeq(before))
     batch(() => {
@@ -105,5 +153,5 @@ export function useTalk(conversation: string, root: string | null, seen: number)
     stop()
     clearTimeout(quiet)
   })
-  return { messages, loading, error, newAfter, typing, load, older }
+  return { messages, loading, error, newAfter, typing, behind, place, load, older, show }
 }

@@ -8,6 +8,7 @@
 import { defineApp } from '@iii-dev/native-ui'
 import { ThreadPage } from './pages/conversation'
 import { PicturePage } from './pages/files'
+import { ForwardPage } from './pages/forward'
 import { MachinesPage } from './pages/machines'
 import { ChannelPage, DirectPage, MembersPage } from './pages/new'
 import { RootPage } from './pages/root'
@@ -29,6 +30,7 @@ defineApp({
     'let-in': LetInPage,
     direct: { component: DirectPage, modal: true },
     channel: { component: ChannelPage, modal: true },
+    forward: { component: ForwardPage, modal: true },
     when: { component: WhenPage, modal: true },
   },
 })

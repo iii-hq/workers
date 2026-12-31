@@ -3,6 +3,7 @@ import {
   Button,
   Card,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   Icon,
@@ -20,7 +21,7 @@ import {
 import type { Conversation, Message } from '../api'
 import { act, call } from '../api'
 import { menuOf } from '../conversation-actions'
-import { conversation, me, outside, readLists } from '../state'
+import { conversation, me, outside, readLists, setShown, shown } from '../state'
 import { type Talk, useTalk } from '../talk'
 import { Composer } from './composer'
 import { Messages } from './messages'
@@ -88,9 +89,32 @@ const under = (talk: Talk, words: string | null | undefined) =>
 const sealed = (c: Conversation | undefined, words: string) =>
   c && c.kind !== 'open' ? [words, 'encrypted'].filter(Boolean).join(' · ') : words
 
+/** Over the field while the messages end at one that was asked for. */
+const ToLatest = (props: { talk: Talk }) => (
+  <Show when={props.talk.behind()}>
+    <Row padding={[8, 12, 0, 12]}>
+      <Button testTag="to-latest" small icon="arrow-down" onPress={() => void props.talk.show(null)}>
+        Jump to latest
+      </Button>
+    </Row>
+  </Show>
+)
+
+/** The message that this conversation is opened at, taken once. */
+function takeShown(id: string): string | null {
+  const now = shown()
+  if (now?.conversation !== id) return null
+  setShown(null)
+  return now.message
+}
+
 export function ConversationView(props: { id: string }) {
   const c = createMemo(() => conversation(props.id))
-  const talk = useTalk(props.id, null, c()?.unread ? (c()?.seen ?? 0) : 0)
+  const talk = useTalk(props.id, null, c()?.unread ? (c()?.seen ?? 0) : 0, takeShown(props.id))
+  createEffect(() => {
+    const message = takeShown(props.id)
+    if (message) void talk.show(message)
+  })
   const [editing, setEditing] = createSignal<Message | null>(null)
   const writable = () => {
     const now = c()
@@ -145,15 +169,16 @@ export function ConversationView(props: { id: string }) {
           onPress={() => void menu()}
         />
       }
-      bottom={
+      bottom={[
+        <ToLatest talk={talk} />,
         <Show when={c()} keyed={false}>
           {(now) => (
             <Show when={canWrite(now())} fallback={<Closed conversation={now()} />}>
               <Composer conversation={now()} thread={null} editing={editing()} onEdited={() => setEditing(null)} />
             </Show>
           )}
-        </Show>
-      }
+        </Show>,
+      ]}
     >
       <Show when={(c()?.locked ?? 0) > 0}>
         <Row gap={8} padding={[10, 12, 0, 12]}>
@@ -164,7 +189,9 @@ export function ConversationView(props: { id: string }) {
           </Text>
         </Row>
       </Show>
-      <Messages talk={talk} thread={false} writable={writable()} onEdit={setEditing} />
+      <Show when={talk.place()} keyed>
+        {(_) => <Messages talk={talk} thread={false} conversation={c()} writable={writable()} onEdit={setEditing} />}
+      </Show>
     </Page>
   )
 }
@@ -173,7 +200,8 @@ export function ThreadPage(props: { params: JsonObject }) {
   const id = String(props.params.conversation)
   const root = String(props.params.message)
   const c = createMemo(() => conversation(id))
-  const talk = useTalk(id, root, 0)
+  const at = typeof props.params.at === 'string' ? props.params.at : null
+  const talk = useTalk(id, root, 0, at)
   const [editing, setEditing] = createSignal<Message | null>(null)
   const writable = () => {
     const now = c()
@@ -184,17 +212,20 @@ export function ThreadPage(props: { params: JsonObject }) {
       testTag="thread"
       title="Thread"
       subtitle={under(talk, c() ? `${c()?.kind === 'direct' ? '' : '#'}${c()?.title}` : null)}
-      bottom={
+      bottom={[
+        <ToLatest talk={talk} />,
         <Show when={c()} keyed={false}>
           {(now) => (
             <Show when={canWrite(now())} fallback={<Closed conversation={now()} />}>
               <Composer conversation={now()} thread={root} editing={editing()} onEdited={() => setEditing(null)} />
             </Show>
           )}
-        </Show>
-      }
+        </Show>,
+      ]}
     >
-      <Messages talk={talk} thread writable={writable()} onEdit={setEditing} />
+      <Show when={talk.place()} keyed>
+        {(_) => <Messages talk={talk} thread conversation={c()} writable={writable()} onEdit={setEditing} />}
+      </Show>
     </Page>
   )
 }

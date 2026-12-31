@@ -17,6 +17,8 @@ export const [threads, setThreads] = createSignal<ThreadItem[]>([])
 export const [recovery, setRecovery] = createSignal<string | null>(null)
 /** The conversation beside or over the list. */
 export const [open, setOpen] = createSignal<string | null>(null)
+/** The message that the conversation is opened at. The conversation takes it, once. */
+export const [shown, setShown] = createSignal<{ conversation: string; message: string } | null>(null)
 
 const list = <T>(value: unknown): T[] => (Array.isArray(value) ? value.filter((v) => v && typeof v === 'object') : [])
 

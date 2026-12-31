@@ -166,7 +166,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     group: 'keep',
     moments: true,
     when: () => READY.reminders,
-    run: ({ screen, message: m }) => screen.act(() => screen.model.call('reminder::done', { message: m.id })),
+    run: ({ screen, message: m }) => screen.act(() => screen.model.call('reminder::done', { id: m.id, remove: true })),
   },
   {
     id: 'unread',

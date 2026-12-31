@@ -21,7 +21,7 @@ import { act, type Choices, call, type Moment, type Purpose } from './api'
 
 /** Where a clock says 9:00 AM. The app does not tell how the device writes the time. */
 const TWELVE = /^(en|en-(us|ca|au|nz|in|ph)|hi(-in)?|es-(mx|co|us)|ar(-eg|-sa)?|ko(-kr)?)$/i
-const place = () => ({ zone: iii.env.timeZone, hour12: TWELVE.test(iii.env.locale) })
+export const place = () => ({ zone: iii.env.timeZone, hour12: TWELVE.test(iii.env.locale) })
 
 type Read = Moment & { passed: boolean }
 

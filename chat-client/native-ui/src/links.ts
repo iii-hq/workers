@@ -1,0 +1,84 @@
+/** Links to messages of this chat: said in words where they stand in a text, and opened here. */
+import { createSignal, iii } from '@iii-dev/native-ui'
+import { type LinkTo, readLink } from '../../ui/src/links'
+import { call, type Linked, say } from './api'
+import { setOpen, setShown } from './state'
+import { place } from './when'
+
+const LINK = /(\]\(|<)?(https?:\/\/[^\s#()<>]+#\/worker\/chat-client\/chat-client\?context=[\w%.~-]+)/g
+
+const idOf = (to: LinkTo) => to.message ?? to.conversation ?? ''
+const [found, setFound] = createSignal<ReadonlyMap<string, string>>(new Map())
+
+const ask = (to: LinkTo) =>
+  call<Linked>('message::link', {
+    ...(to.message ? { message: to.message } : { conversation: to.conversation }),
+    ...place(),
+  })
+
+/** What would change the look of the words is written as it is. */
+export const literal = (words: string) => words.replace(/[\\`*_[\]<>~|]/g, '\\$&')
+
+/** Code stays as it was written. */
+const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]+`)/
+
+/** The words with each link to a message as a link that says where it leads. One that has words of its own keeps them. */
+export const withLinks = (text: string): string =>
+  text.includes('/chat-client?context=')
+    ? text
+        .split(CODE)
+        .map((part, i) =>
+          i % 2
+            ? part
+            : part.replace(LINK, (whole: string, before: string | undefined, href: string) => {
+                const to = before ? null : readLink(href)
+                return to ? `[${literal(found().get(idOf(to)) ?? 'a message')}](${href})` : whole
+              }),
+        )
+        .join('')
+    : text
+
+const asked = new Set<string>()
+
+/** Asks where the links of these texts lead, each once while the app runs. */
+export function askLinks(texts: readonly string[]): void {
+  for (const text of texts) {
+    for (const [, , href] of text.matchAll(LINK)) {
+      const to = readLink(href)
+      if (!to || asked.has(idOf(to))) continue
+      asked.add(idOf(to))
+      void ask(to)
+        .then((l) => [l.title, l.person?.display_name, l.when].filter(Boolean).join(', '))
+        .catch((error) => {
+          // It may be on its way here still.
+          asked.delete(idOf(to))
+          return error?.code === 'NOT_FOUND' ? 'not in your chat' : ''
+        })
+        .then((words) => words && setFound((now) => new Map(now).set(idOf(to), words)))
+    }
+  }
+}
+
+/** Opens a message, or a conversation, wherever the person is in the app. */
+export async function openTo(to: LinkTo): Promise<void> {
+  try {
+    const { conversation, message, thread } = await ask(to)
+    if (message && thread) {
+      void iii.nav.push('thread', { conversation, message: thread, at: message })
+      return
+    }
+    if (message) setShown({ conversation, message })
+    setOpen(conversation)
+    iii.nav.popToRoot()
+  } catch (error) {
+    iii.ui.toast(say(error), 'error')
+  }
+}
+
+/** A press on a link in a text. */
+export function openLink(href: string): void {
+  const to = readLink(href)
+  if (to) void openTo(to)
+  // The host takes no other scheme and asks before it opens one.
+  else if (/^(https?|mailto):/i.test(href)) void iii.openUrl(href)
+}
