@@ -3215,7 +3215,8 @@ targets here see the result first: `ide` keeps the history of changed files from
 and approval-gate asks about folders. These do not pass this point: calls the harness
 answers itself (`harness::ask`, `harness::todo`), sub-agent starts, results another
 worker delivers, `harness::function::call` in a session without a turn, the tools
-another harness runs itself, and what observers deliver. An agent's observer
+another harness runs itself, and what observers deliver. A function run inside
+another call (`fp::pipe`, `fp::batch`) is seen only as that outer call. An agent's observer
 (`harness::observe`) of a function gets the function's own answer, so deny
 `harness::observe` too where nothing may pass unfiltered. When the target's worker is
 gone, its observer is gone with it, and results pass.
