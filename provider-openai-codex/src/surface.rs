@@ -8,9 +8,10 @@
 //! handler's request/response types) so a catalog snapshot pins exactly what
 //! registration emits.
 
+use crate::discovery::RefreshModelsRequest;
 use llm_router::types::router::{
     ProviderAbortRequest, ProviderAbortResponse, ProviderReadyAck, ProviderStreamInput,
-    ProviderStreamOutput, RefreshModelsRequest, RefreshModelsResponse, RouterReadyEvent,
+    ProviderStreamOutput, RefreshModelsResponse, RouterReadyEvent,
 };
 
 pub const STREAM_ID: &str = "provider::openai-codex::stream";

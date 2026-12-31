@@ -31,6 +31,7 @@
   all its models at once is asked again every minute, five times. Update
   `provider-github-copilot` too: an older one probes all its models on that
   timer once a day, and a probe can cost a premium request.
+  `provider-openai-codex` keeps its own three minutes, with `0` too.
 - **For provider workers:** `provider_scaffold::listed` reads what a row of a
   vendor's list says about a model (name, limits, effort levels and their
   default, what it takes), and `provider_scaffold::effort` holds a request's

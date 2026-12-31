@@ -424,7 +424,11 @@
   meter then shows no limit in a conversation that starts on one, and the last
   model's in one that moves there. `[1m]` stays on a model that needs it to
   have that window.
-
+- **Only the router's timer asks for the subscription's models.** The worker
+  asked every 15 minutes by itself, and the router now does the same, so there
+  were two. `models_refresh_s` of `llm-router` holds here too, `0` for never.
+  With an older router the list is read at the start, after a restart of the
+  router and on refresh: update `llm-router` first.
 - **Attachments of up to 200 MiB.** An attachment comes from session-manager in
   pieces of 8 MiB, straight to its file, and is checked against its size and
   SHA-256; it was asked for whole, which one message carries up to 47 MiB. A
