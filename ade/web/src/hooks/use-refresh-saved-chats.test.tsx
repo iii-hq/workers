@@ -4,7 +4,10 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { SavedMessage } from '@/lib/saved-copy/chat'
-import { resetSavedCopyForTests, watchSavedCopy } from '@/lib/saved-copy/current'
+import {
+  resetSavedCopyForTests,
+  watchSavedCopy,
+} from '@/lib/saved-copy/current'
 import { memoryIndexedDb } from '@/lib/saved-copy/memory-idb'
 import { setSavedCopyOn } from '@/lib/saved-copy/setting'
 import {
@@ -70,7 +73,10 @@ const later = (ms = 2_500) => act(async () => vi.advanceTimersByTimeAsync(ms))
 const text = async (id: string) =>
   (await copy.readChat<SavedMessage>(id))?.value.map((message) => message.text)
 const seed = async (...ids: string[]) => {
-  await copy.writeList(ids.map((session_id) => ({ session_id })), Date.now())
+  await copy.writeList(
+    ids.map((session_id) => ({ session_id })),
+    Date.now(),
+  )
   for (const [n, id] of ids.entries())
     await copy.writeChat(id, [{ text: 'old' }], Date.now() - ids.length + n, {
       revision: 1,
