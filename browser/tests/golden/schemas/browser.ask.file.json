@@ -1,0 +1,110 @@
+{
+  "function_id": "browser::ask::file",
+  "description": "Internal: a piece of a file that a person chose for a page's question, before browser::ask::answer gives it to the page. Agents use browser::upload. Not an agent function.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AskFileInput",
+    "type": "object",
+    "required": [
+      "ask_id",
+      "secret_file",
+      "session_id"
+    ],
+    "properties": {
+      "ask_id": {
+        "description": "The `id` of the question, one of kind `file`.",
+        "type": "string"
+      },
+      "secret_file": {
+        "$ref": "#/definitions/Piece"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "definitions": {
+      "Piece": {
+        "description": "A piece of a file. The pieces of a file come in order, and one that may not have arrived is sent again as it was.",
+        "type": "object",
+        "required": [
+          "at",
+          "data",
+          "n",
+          "name",
+          "size"
+        ],
+        "properties": {
+          "at": {
+            "description": "Where the piece begins. `0` begins the file again, and that of file 0 the whole choice: those that came before are dropped.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "data": {
+            "description": "At most 512 KiB, base64.",
+            "type": "string"
+          },
+          "mime": {
+            "description": "Not used today: the browser goes by the end of the name.",
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "n": {
+            "description": "Which file: 0, 1, 2…, in order.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "name": {
+            "description": "Its name, which the page sees. For a folder, its path from there (`photos/2026/a.jpg`).",
+            "type": "string"
+          },
+          "size": {
+            "description": "Of the whole file, in bytes: at most 200 MB.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        }
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AskAnswerOutput",
+    "type": "object",
+    "required": [
+      "ok"
+    ],
+    "properties": {
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "held": {
+        "description": "A person has this page, and nothing more was done: `detail` (`reason` in `browser::run`) says how to go on.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "ok": {
+        "description": "False when that question is not open any more: somebody else answered, or the page is gone.",
+        "type": "boolean"
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    }
+  }
+}

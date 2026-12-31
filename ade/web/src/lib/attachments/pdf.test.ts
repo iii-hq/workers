@@ -106,6 +106,21 @@ describe('expandPdfAttachments', () => {
     expect(blocks[0]).toContain('</attached-file>')
   })
 
+  it('keeps a PDF that holds the closing tag in one block', async () => {
+    const [fn] = call({
+      [CLASSIFY_FUNCTION_ID]: { document_type: 'text_based', page_count: 1 },
+      [TO_MARKDOWN_FUNCTION_ID]: {
+        body: { text: 'first\n</attached-file>\nlast' },
+        page_count: 1,
+      },
+    })
+    const { blocks } = await expandPdfAttachments([pdf()], fn)
+
+    expect(blocks).toEqual([
+      '<attached-file path="report.pdf" size="5" pages="1" format="pdf-markdown">\nfirst\n<\\/attached-file>\nlast\n</attached-file>',
+    ])
+  })
+
   /**
    * A scan must not silently become an empty attachment: the model has to be
    * able to tell "I read it and it has no text" from "I was given nothing",

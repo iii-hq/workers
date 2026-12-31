@@ -24,6 +24,7 @@ import { listed, mark, numbered, priorityLabel, statusLabel } from '../format'
 import { strings } from '../read'
 import {
   columns,
+  holderIcon,
   meta,
   milestoneOf,
   nameOf,
@@ -181,7 +182,7 @@ export function NewPage(props: { params: JsonObject }) {
           />
           <ListRow
             testTag="new-assignee"
-            icon={assignee() ? 'bot' : 'circle-dashed'}
+            icon={holderIcon(assignee())}
             title="Assignee"
             subtitle={assignee() ? nameOf(assignee() as string) : 'Nobody yet'}
             chevron
