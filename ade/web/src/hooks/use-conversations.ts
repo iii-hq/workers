@@ -2780,29 +2780,34 @@ export function useConversations(
   )
   /** What is in the composer here (nothing, after a send) hasn't reached the
       session yet. */
-  const savesDraft = useCallback((id: string): boolean => {
-    if (
-      pendingDraftRef.current?.id === id ||
-      draftSaveChainRef.current.has(id) ||
-      draftUploadChainRef.current.has(id) ||
-      unsavedDraftsRef.current.has(id) ||
-      sentDraftsRef.current.has(id) ||
-      draftSync.isUnread(id)
-    )
-      return true
-    const saved = lastSavedDraftRef.current.get(id)
-    const files = draftAttachmentsRef.current.get(id)
-    if (files) {
-      if (hasUnstoredDraftAttachments(files)) return true
-      const came = loadedDraftFilesRef.current.get(id)
-      const known = saved?.attachmentIds ?? (came && draftAttachmentIds(came))
-      if (known && !sameIds(draftAttachmentIds(files), known)) return true
-    }
-    const typed = draftTextsRef.current.get(id)
-    if (typed === undefined) return false
-    const loaded = conversationsRef.current.find((c) => c.id === id)?.draftText
-    return typed !== (saved?.text ?? loaded ?? '')
-  }, [draftSync])
+  const savesDraft = useCallback(
+    (id: string): boolean => {
+      if (
+        pendingDraftRef.current?.id === id ||
+        draftSaveChainRef.current.has(id) ||
+        draftUploadChainRef.current.has(id) ||
+        unsavedDraftsRef.current.has(id) ||
+        sentDraftsRef.current.has(id) ||
+        draftSync.isUnread(id)
+      )
+        return true
+      const saved = lastSavedDraftRef.current.get(id)
+      const files = draftAttachmentsRef.current.get(id)
+      if (files) {
+        if (hasUnstoredDraftAttachments(files)) return true
+        const came = loadedDraftFilesRef.current.get(id)
+        const known = saved?.attachmentIds ?? (came && draftAttachmentIds(came))
+        if (known && !sameIds(draftAttachmentIds(files), known)) return true
+      }
+      const typed = draftTextsRef.current.get(id)
+      if (typed === undefined) return false
+      const loaded = conversationsRef.current.find(
+        (c) => c.id === id,
+      )?.draftText
+      return typed !== (saved?.text ?? loaded ?? '')
+    },
+    [draftSync],
+  )
   /** Set where newer drafts are looked for, below. */
   const catchUpRef = useRef<ReturnType<typeof useDraftCatchUp>>(null)
   /** Set where drafts are saved, below. */
@@ -5201,7 +5206,9 @@ export function useConversations(
         // It begins without a draft. Else one that another browser writes
         // later would look like words from here that were never saved.
         if (!lastSavedDraftRef.current.has(id))
-          lastSavedDraftRef.current.set(id, { text: draftFromMeta(resp.meta).draftText ?? '' })
+          lastSavedDraftRef.current.set(id, {
+            text: draftFromMeta(resp.meta).draftText ?? '',
+          })
         patchConversation(id, (c) => ({
           ...mergeConversationMeta(
             { ...c, draft: false, hydrated: false },

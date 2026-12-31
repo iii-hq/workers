@@ -414,7 +414,11 @@ describe('a file the session has lost', () => {
     vi.mocked(uploadAttachments).mockClear()
     vi.mocked(uploadAttachments).mockImplementation(async (_id, files) => ({
       blocks: [],
-      uploaded: files.map(({ id, name }) => ({ id, name, attachmentId: 'never' })),
+      uploaded: files.map(({ id, name }) => ({
+        id,
+        name,
+        attachmentId: 'never',
+      })),
       failures: [],
     }))
     await later()

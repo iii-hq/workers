@@ -1423,7 +1423,14 @@ export function Composer({
         own: false,
       })
     }, composerId)
-  }, [externalInput, composerId, sessionId, heldSends, heldSendsRef, setPending])
+  }, [
+    externalInput,
+    composerId,
+    sessionId,
+    heldSends,
+    heldSendsRef,
+    setPending,
+  ])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
