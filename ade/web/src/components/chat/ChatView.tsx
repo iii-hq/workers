@@ -2782,6 +2782,7 @@ export function ChatView({
     loading: !chatCaps.loaded,
     inSideChat: Boolean(side),
     sideChats: chatCaps.sideChats,
+    agentHasSideChats: harnessControls.side_chats === true,
     hasReply: conversation.messages.some((m) => m.role === 'assistant'),
     modelFixed: side
       ? "A side chat keeps its conversation's model."
