@@ -118,7 +118,7 @@ export function AddEmoji({ onClose }: { onClose: () => void }) {
             {picture ? <img alt="" height={32} src={picture.url} width={32} /> : null}
           </span>
           <span className="tc-file__about">
-            <span className="tc-file__name">{picture?.name ?? 'No picture yet'}</span>
+            <span className="tc-file__name">{picture?.name ?? 'No picture'}</span>
             {picture ? <span className="tc-file__size">{formatBytes(picture.blob.size)}</span> : null}
           </span>
           <input
