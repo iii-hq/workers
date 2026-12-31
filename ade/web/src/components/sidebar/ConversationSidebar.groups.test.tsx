@@ -543,7 +543,7 @@ describe('the heading’s menu', () => {
   it('shows the new place at once, with the pointer still in the list', async () => {
     render(two)
     act(() => {
-      row('b1').dispatchEvent(new MouseEvent('pointermove', { bubbles: true }))
+      row('b1')?.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }))
     })
     await menuOf(heading('Red'))
     await click(line('Move down'))
