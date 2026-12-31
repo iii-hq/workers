@@ -523,13 +523,22 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     await clickButton('save')
     const writes = callsFor('configuration::set')
     expect(writes).toHaveLength(1)
-    expect(writes[0]?.[1].expected).toBeDefined()
-    expect(writes[0]?.[1]).toMatchObject({
+    expect(writes[0]?.[1]).toEqual({
       id: 'renamed-router',
       value: {
         providers: {
           'openai-codex': {
             api_url: 'https://b-saved.example',
+            max_tokens: 3,
+            api_key: 'B-KEY',
+          },
+        },
+      },
+      // What the save had read, so that a change in between is noticed.
+      expected: {
+        providers: {
+          'openai-codex': {
+            api_url: 'https://server.example',
             max_tokens: 3,
             api_key: 'B-KEY',
           },
