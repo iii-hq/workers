@@ -106,7 +106,7 @@ it('goes through every screen with nothing of a later catalogue', async () => {
   look()
   choice = 'Copy for the chat'
   await host.emit('screen', 'longPress', [20, 30])
-  expect(host.clipboard.at(-1)).toContain('“Desk lamp, brass” (h2.product-title)')
+  expect(host.clipboard.at(-1)).toContain('`Desk lamp, brass` (`h2.product-title`)')
   look()
   await openTab(host, 's2')
   look()

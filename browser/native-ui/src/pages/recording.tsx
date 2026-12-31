@@ -131,7 +131,7 @@ export function RecordingPage(props: { params: JsonObject }) {
         await iii.clipboard.writeText(r.kept.uri ?? `${r.kept.bucket}/${r.kept.key}`)
         iii.ui.toast('Copied where it is in Storage')
       } else {
-        await keep(r)
+        await keep(r, () => here)
         await load()
       }
     })

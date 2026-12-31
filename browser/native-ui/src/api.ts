@@ -503,6 +503,8 @@ export const CALL_TIMEOUT_MS = 30_000
 export const PICK_TIMEOUT_MS = 3_000
 /** What is there is told before the call for it is answered, and another way: it may come after, by this much. */
 export const PICK_LATE_MS = 1_000
+/** How long the page may take to say something of a part that is held. */
+export const PAGE_TIMEOUT_MS = 3_000
 /** navigate and history block until the page loads (the worker caps it at 30 s by default). */
 const LOAD_TIMEOUT = 45_000
 /** As long as an answer is waited for at all (limits.callTimeoutMsMax). */
@@ -592,7 +594,14 @@ export const browser = {
   wrongDetail: (session: string, id: number) =>
     call<unknown>('wrong::detail', { session_id: session, id }).then(detailOf),
   evaluate: (session: string, expression: string) =>
-    call<{ value?: unknown }>('evaluate', { session_id: session, expression }).then((r) => r?.value),
+    call<{ ok?: boolean; value?: unknown }>('evaluate', {
+      session_id: session,
+      expression,
+      timeout_ms: PAGE_TIMEOUT_MS,
+    }).then((r) => {
+      if (r?.ok === false) throw new Error("The page didn't answer")
+      return r?.value
+    }),
   /** Asks what is at a point of the page: {@link EVENT.picked} says it, but not of which point. One at a time. */
   pick: (session: string, x: number, y: number) =>
     call<{ ok: boolean }>('pick::resolve', { session_id: session, x, y }),

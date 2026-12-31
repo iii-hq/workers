@@ -64,17 +64,19 @@ export async function fileOf(rec: Recording, wants: () => boolean) {
 
 const bytesOf = (base64: string) => (base64.length / 4) * 3 - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0)
 
-/** Puts a copy in Storage, in the bucket the person names where there are several. */
-export async function keep(rec: Recording): Promise<void> {
+/** Puts a copy in Storage, in the bucket the person names where there are several, if they are still `here` to be asked. */
+export async function keep(rec: Recording, here: () => boolean): Promise<void> {
   try {
     await browser.keepRecording(rec.id)
   } catch (err) {
     const words = readable(err)
     // The worker names them; nothing here can list them.
     if (!/several buckets/i.test(words)) throw err
+    const which = words.replace(/;.*$/s, '')
+    if (!here()) throw new Error(`The recording isn't saved: ${which}`)
     const bucket = await iii.ui.prompt({
       title: 'Save it in which bucket?',
-      message: words.replace(/;.*$/s, '.'),
+      message: `${which}.`,
       confirm: 'Save',
       mono: true,
     })

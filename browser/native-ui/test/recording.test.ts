@@ -822,6 +822,22 @@ describe('a recording', () => {
     expect(words(host, 'recording-until')).toContain('in client')
   })
 
+  it('in which bucket isn’t asked over another screen: that it isn’t saved is said there', async () => {
+    const asked: unknown[] = []
+    const { host, fake } = await seen({ ui: { prompt: (args: unknown) => asked.push(args) && 'client' } as never })
+    let refuse: (err: Error) => void = () => {}
+    fake.overrides['browser::recording::keep'] = () => new Promise((_, reject) => (refuse = reject))
+    await host.press('recording-save')
+    await host.back()
+    refuse(
+      new HostError('invocation_failed', 'Storage has several buckets (studio, client); say which one in `bucket`'),
+    )
+    await host.settle()
+    expect(asked).toEqual([])
+    expect(calls(host, 'keep')).toHaveLength(1)
+    expect(host.toasts.at(-1)?.text).toBe("The recording isn't saved: Storage has several buckets (studio, client)")
+  })
+
   it('goes nowhere when the person names no bucket', async () => {
     const { host, fake } = await seen({ ui: { prompt: () => null } as never })
     const refuse = 'Storage has several buckets (studio, client); say which one in `bucket`'

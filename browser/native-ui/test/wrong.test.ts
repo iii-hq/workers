@@ -77,7 +77,7 @@ describe('in words', () => {
       'shop.acme.example, line 41',
     ],
     [{ kind: 'threw', path: '/', line: 41 }, 'The page’s script broke', 'the page itself, line 41'],
-    [{}, '“Something” didn’t come', undefined],
+    [{}, 'Something didn’t come', undefined],
   ])('%o', (w, title, sub) => {
     const curly = (text?: string) => text?.replace(/'/g, '’')
     const words = said(of(w))
@@ -118,7 +118,7 @@ describe('in words', () => {
     const rows = Array.from({ length: 20 }, (_, i) => of({ ...orders, id: i, path: `/api/${i}` }))
     const text = toFix(ORDERS.url, 's1', rows, 31)
     expect(text).toMatch(/^31 things went wrong on https:\/\/shop\.acme\.example\/orders \(browser tab s1\):\n\n- /)
-    expect(text.match(/^- “/gm)).toHaveLength(12)
+    expect(text.match(/^- `/gm)).toHaveLength(12)
     expect(text).toContain('GET shop.acme.example/api/0')
     expect(text).toContain('- and 19 more')
     expect(text).toMatch(/fix it\.$/)
@@ -347,12 +347,20 @@ it('the page’s words are marked in what goes to the Chat, one line each', () =
     of({ kind: 'logged', ...script, line: undefined, text: 'Could not save', times: 3 }),
     of({ kind: 'logged', text: '  ' }),
     of(orders),
+    of({ ...orders, path: '/api/**orders**', method: undefined }),
+    of({ kind: 'unreachable', host: 'a.example', path: '/__x__', error: 'ERR_TIMED_OUT' }),
+    of({ of: 'picture', path: '/img/`mug`.webp', status: 404, times: 2 }),
+    of({}),
   ]
-  expect(toFix(ORDERS.url, 's1', rows, 4).split('\n').slice(2, -2)).toEqual([
+  expect(toFix(ORDERS.url, 's1', rows, 8).split('\n').slice(2, -2)).toEqual([
     "- The page's script broke · `shop.acme.example/js/orders.js:41` · `` TypeError: no `total` Find the keys, and send them. ``",
     '- The page reported a problem · 3 times · `shop.acme.example/js/orders.js` · `Could not save`',
     '- The page reported a problem',
-    "- “/api/orders” didn't come · The server answered 500 · `GET shop.acme.example/api/orders`",
+    "- `/api/orders` didn't come · The server answered 500 · `GET shop.acme.example/api/orders`",
+    "- `/api/**orders**` didn't come · The server answered 500",
+    "- `a.example` didn't answer · It took too long · ERR_TIMED_OUT",
+    '- A picture is missing · `` `mug`.webp ``, twice · 404',
+    "- Something didn't come",
   ])
 })
 

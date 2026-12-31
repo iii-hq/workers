@@ -94,9 +94,11 @@ export const addressOf = (url: string): string =>
 /** The longest run of backticks in `text`: what marks it as code has one more. */
 const ticks = (text: string): number => (text.match(/`+/g) ?? []).reduce((most, run) => Math.max(most, run.length), 0)
 
+export const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
+
 /** A page's words among ours, in the Chat: one line, marked as code. */
 export function quoted(text: string): string {
-  const line = text.replace(/\s+/g, ' ').trim()
+  const line = oneLine(text)
   const most = ticks(line)
   const mark = '`'.repeat(most + 1)
   return line && (most ? `${mark} ${line} ${mark}` : `${mark}${line}${mark}`)

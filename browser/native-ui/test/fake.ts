@@ -77,6 +77,8 @@ export class FakeBrowser {
   part: Payload | null = null
   /** Where the link there goes; empty: it is none. */
   link = ''
+  /** What the page itself says of it; empty: it is gone. */
+  whole = { text: '', code: '' }
   /** The host it answers to, once it runs. */
   host?: TestHost
   zoom = 100
@@ -246,7 +248,8 @@ export class FakeBrowser {
         return { ok: true }
       }
       case 'browser::evaluate':
-        return { ok: true, value: this.link }
+        if (p.expression.includes("closest('a[href]')")) return { ok: true, value: this.link }
+        return { ok: true, value: this.whole[p.expression.includes('innerText') ? 'text' : 'code'] }
       case 'browser::recording::start': {
         if (!this.ffmpeg) throw new HostError('invocation_failed', 'ffmpeg was not found on this machine')
         const id = `rec-${this.next++}`
