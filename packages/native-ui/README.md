@@ -128,7 +128,10 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `endLabels`, `ticks`, `highlight` and `values`, `HeatGrid.cell` and `ink`, a
 `Sentence` that counts, `Lanes.marks` and `folded`, `Pin.size`), `catalog: 9`
 for catalogue 9 (`RemoteScreen.foot`, `mark` and `onDrag`, `Image.mark`),
-`catalog: 11` for catalogue 11 (`iii.files`), and give the worker's descriptor the same
+`catalog: 11` for catalogue 11 (`iii.files`), `catalog: 13` for catalogue 13
+(`MessageField`, `Text.fontWeight`, `solid` on a `Badge` and an `Avatar`,
+`Chip.count`, `Markdown.size` and `names`, `ListRow.compact` and `titleWeight`,
+`Card.kind`, `Page.onPress`), and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what). Three fail instead
@@ -179,7 +182,7 @@ catalogue 5 adds `Slider`, `TimePicker`, `Sentence`, `DataGrid`,
 `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `ValueView`, `Diff`, `Treemap`
 and `Flow`; catalogue 6 adds `Video` and `HtmlView`; catalogue 7 adds
 `Canvas`, `Compare`, `Blocks` and `Pin`; catalogue 8 adds `Ring`, `Road`,
-`Tiles` and `Spine`.
+`Tiles` and `Spine`; catalogue 13 adds `MessageField`.
 
 - **Props** are typed from the catalogue (`src/generated/props.ts`). Enums
   take their names (`role="title"`, `kind="primary"`); `null`/`undefined`
@@ -193,7 +196,7 @@ and `Flow`; catalogue 6 adds `Video` and `HtmlView`; catalogue 7 adds
   `onEndReached`, `onFrame`, `onError`, `onKeyboard`, `onReady`, `onLink`,
   `onDrop`, `onStartReached`, `onEnd`, `onCommit`, `onEdit`, `onSort`,
   `onFilter`, `onOpen`, `onHold`, `onShortcut`, `onRegion`, `onCheck`,
-  `onTime`). A handler
+  `onTime`); a `MessageField` has `onKey` and `onFiles`. A handler
   subscribes the node; the host only sends subscribed events and only arms
   the gestures behind them (no long-press haptic without `onLongPress`).
 - **Slots**: `children` is slot 0; the other slots are props named after
@@ -1522,6 +1525,100 @@ const send = (file: PickedFile) =>
 The code for this is in a bundle only when the app writes `files` and `pick`
 somewhere (Build, below).
 
+### Catalogue 13: where a message is written
+
+Numbers 10 (the messages of the Chat) and 12 (Storage's pieces) come in changes
+of their own: nothing here is of them, and an iii app says 13 only once it draws
+those too.
+
+`MessageField` is a text that grows with its words, and in which a mark, a name
+or a piece of code looks as it will once it is sent. It is the words alone: no
+box, no ground, no line under it. What one sees around it is a `Card`. The rules
+every host follows are `field` in `catalog.json`.
+
+```tsx
+const [text, setText] = createSignal<string | MessageText>('')
+const [caret, setCaret] = createSignal<TextRange>([0, 0])
+const words = () => { const now = text(); return typeof now === 'string' ? now : now.text }
+const write = (next: Required<MessageText>) => { setText(next); setCaret(next.caret) }
+const take = (name: string) => write(replaceRange(words(), asked()!.range, `@${name} `))
+
+<Card kind="raised">
+  <MessageField
+    a11yLabel="Message to General"
+    placeholder="Write a message"
+    padding={[14, 18, 8, 18]}
+    value={text()}
+    look={lookOf(words())}                       // [{ from: 0, to: 4, as: 'name' }, …]
+    keys={asked() ? ['arrowup', 'arrowdown', 'enter', 'tab', 'escape'] : null}
+    takesFiles={{ max: 10, preview: true }}
+    onChange={(next, at) => { setText(next); setCaret(at) }}
+    onKey={(key) => walk(key)}
+    onSubmit={(sent) => { send(sent); write({ text: '', caret: [0, 0] }) }}
+    onFiles={(files, refused) => attach(files, refused)}
+  />
+  <Row padding={[2, 10, 10, 10]}>…<IconButton icon="arrow-up" label="Send" onPress={() => send(words())} /></Row>
+</Card>
+```
+
+- **The text and the caret belong to the host**, as a `TextField`'s text does.
+  `onChange(text, [from, to])` tells each edit, and a caret that moved alone,
+  with the text it had. A place is counted as `text.length` counts.
+- **`value` is a write**: a string, which leaves the caret at its end, or
+  `{ text, caret }`. The host puts in only what is new in it, so one undo takes
+  it back. `replaceRange(text, range, by)` makes one with the caret after `by`:
+  that is how `@bi` in the middle of a sentence becomes `@Bia `. **A write is
+  never told back**, so keep its caret yourself, as `write` does above. One that
+  has the text the field has already moves nothing.
+- **`look`** says how stretches of the text you know look: `mark` (the signs, as
+  `**`), `strong`, `em`, `strike`, `code`, `link`, `name`, `quote`. They may lie
+  over each other; at most 500. No host reads the text to find them. Until the
+  next ones come it moves the ones it has with what is typed, and one that comes
+  for an older text is dropped: work them out from the text, in the same tick.
+- **`keys`** are the script's while it names them, each as `onKey(key)`; the rest
+  of the time they are the field's. Give them only while a list is open, or
+  `['arrowup']` while the field is empty.
+- **Enter submits, Shift and Enter is a new line** on a keyboard with keys. On
+  one drawn on the screen Return is always a new line, so have a button too.
+  `onSubmit(text)` comes for an empty text as well (there may be files), and
+  empties nothing. Where nothing hears it, Enter is a new line.
+- **`takesFiles`**, `true` or what `iii.files.pick` takes, has files that are
+  pasted, or dropped on the field or on its `Card`, come as
+  `onFiles(files, refused)`: the same files, the same limits (but `max` is 20
+  when it is missing), the same `sendTo` and `drop()`. No touch is asked for. A
+  clipboard with words and a picture is its words.
+- It is one line of 24 at rest and grows to `maxLines` (8, at most 40), then
+  scrolls. A `height` or a `weight` wins.
+- A press on a button of the page leaves it its focus and what is selected in it,
+  so a button can put `**` around the words. `iii.ui.focus` and `autofocus` work
+  as on a `TextField`. Nothing it says is a touch for `iii.mic` or `iii.files`.
+
+An app that runs on older ones asks `iii.env.catalog >= 13` and has a `TextField`
+there: a `MessageField` would be a neutral box. What the catalogue gave older
+pieces needs no asking where it only looks better:
+
+- **`Text.fontWeight`** `regular`, `medium` or `semibold` in place of the role's
+  (`weight` is a share of the room, as on every piece), and `Text.size` from 10.
+- **`Badge.solid`** and **`Avatar.solid`**: filled with the whole hue, under what
+  is written in #0A0A0A in both themes. A Badge needs a `hue` for it.
+- **`Chip.count`**: a number after the text, as a reaction has.
+- **`Markdown.size`** (12 to 20): the running text's, with headings, code and
+  tables in its measure. **`Markdown.names`**: links whose address begins so are
+  drawn as a field's `name`: `names="person:"` for `[@Bia](person:42)`.
+- **`ListRow.compact`**: 36 tall on a wide window (48 with a subtitle), 8 from the
+  sides with round corners; in a narrow one it is as ever, a finger needs it.
+  **`ListRow.titleWeight`**: `semibold` for what is new.
+- **`Card.kind`**: `quiet` (no edge, a soft fill: something quoted) and `raised`
+  (over the page, with a shadow and no padding of its own: around a field, or a
+  list over one).
+- **`Page.onPress`**: the title and its subtitle are a button.
+- Five icons, which the build doesn't tell an app that declares less:
+  `folder-search`, `message-square-quote`, `message-square-text`, `smile`,
+  `square-pen`.
+
+The rules themselves, `@iii-dev/native-ui/field`, in plain JS: where a run goes
+when the text changes, what a key does, how tall it is. An app needs none of it.
+
 ### Home widgets (catalogue 4)
 
 A widget is a small view of the worker on the iii app's Home, next to its
@@ -1689,7 +1786,7 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
   harness fails on it, and `set` warns once. When worker data may repeat a
   key, `lastPerKey(items, 'key')` keeps the last entry of each key, where it
   last appears.
-- `TextField`, `List`, `RemoteScreen` and `Sheet` cannot sit in a template:
+- `TextField`, `MessageField`, `List`, `RemoteScreen` and `Sheet` cannot sit in a template:
   the host draws a neutral placeholder there. Neither the SDK nor the
   harness checks it.
 
@@ -1907,8 +2004,9 @@ namespace before the host's `init`. Then:
   a function's own text (`f.toString()`) finds other text there, and the
   build can't see that: don't use the option with it. By itself, with no
   option, the build leaves the code of `iii.files` (0.9 KiB) out of an app that
-  has not both words, `files` and `pick`, in its code or in a package it uses.
-  One that puts those names together as it runs would find no `iii.files`;
+  has neither both words, `files` and `pick`, nor `takesFiles` in its code or in
+  a package it uses. One that puts those names together as it runs would find no
+  `iii.files`;
 - **smoke run** in the test harness: the bundle evaluates without a DOM,
   sends `ready` with a `root` page within the load budget, and mounts
   `root` without an error;
@@ -2208,6 +2306,28 @@ exports `HostError`, `VmFailure`, `DEFAULT_ENV`, `createDecoder`,
 `decodeMessage` (a json-v0 message of either direction as named entries, for assertions) and `HostTree`.
 Types: `src/testing/index.d.mts`.
 
+The catalogue 13 ones, for a `MessageField`:
+
+```ts
+const field = host.field('write')                  // what a person does in it, by the rules of the hosts
+await field.type('hi @bi')                         // at the caret, over what is selected
+await field.edit('hi @bi there', [6, 6])           // or the whole text, and where the caret is then
+await field.select(3)                              // the caret, or a stretch: select(0, 2)
+await field.key('arrowdown')                       // 'key': the script had it; 'send', 'line', 'none' or 'system'
+await field.key('enter', { shift: true })          // 'line'; { screen: true } is Return on a phone's own keyboard
+await field.compose('に')                          // a word that is being composed: writes are dropped
+await field.composed('日')                         // what it came to
+await field.paste({ files: [{ name: 'plan.pdf', size: 2000 }] })   // 'files', 'text' or 'none'
+await field.drop({ files: [{ name: 'film.mp4', size: 3e8 }] })
+field.text; field.caret; field.look                // what the host has: [{ from, to, as }]
+field.size(3)                                      // { height, scrolls } for so many lines, without the padding
+host.droppedLooks                                  // looks for an older text, as droppedWrites
+```
+
+`host.type`, `typeWhileBusy` and `submit` work on it too. `field.key('enter')`
+gives `'key'` while `keys` has it, which is how a test shows that a list takes
+Enter and nothing is sent.
+
 ## Conformance files
 
 `conformance/*.json` are flows the harness produced from
@@ -2216,13 +2336,13 @@ A flow has `name`, `description`, `catalog` (the catalogue its bundle
 declares), `encoding` (`json-v0`), `app`,
 `ns`; `toVm` and `fromVm` hold the exact json-v0 messages of each
 direction, `order` interleaves them, `tree` is the host's tree of every card
-at the end, `host` what else the host did (`droppedWrites`, `toasts`,
+at the end, `host` what else the host did (`droppedWrites`, `droppedLooks`, `toasts`,
 `menus`, `errors`), and `designExamples` the design strings it produced.
 Every string of design §5.7 comes out of a flow byte for byte;
 `conformance/design-examples.json` lists them (`id`, `dir`, `message`,
 `decoded`, `flow`). Those flows run on a catalogue 1 host (their `init`
 says `"catalog":1`, as the design writes it); the later flows run on the
-SDK's (their `init` says its version, 11, and the `timeZone`). `widget` replays a
+SDK's (their `init` says its version, 13, and the `timeZone`). `widget` replays a
 widget's mount with a surface, a `surface` and a `params`.
 
 The ide repo copies these files into
@@ -2274,8 +2394,14 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog8-time.json` | Catalogue 8: a Timeline with spans, one of them of blocks, picked with three arguments; a Chart with its way ahead, a cone, marks and labels, one of its points ahead picked |
 | `catalog9-screen.json` | Catalogue 9, in an app that declares 1 and asks: a RemoteScreen with a foot and a mark, a finger that goes up and down, an Image with the mark, a conversation opened with a text |
 | `catalog11-files.json` | Catalogue 11, in an app that declares 1 and asks: files chosen and refused, a photo sent in one request and a film in two, a document dropped as it goes, nothing chosen, two picks at once, a file that changed since |
+| `catalog13-field.json` | Catalogue 13: a MessageField written in, a name taken from a list with the arrow keys and Tab, a look that came too late, files pasted, sent with Enter; the other pieces with what it gave them |
 
-Seven more files are vectors, for a host's own tests of rules it writes itself:
+A `text` entry of a MessageField has the caret, and is replayed by its count: the
+one the host has moves the caret, a higher one is an edit to its text. A look the
+flow has in `host.droppedLooks` crossed the edit that comes after it, as a write
+in `droppedWrites` does: make that edit first.
+
+Eight more files are vectors, for a host's own tests of rules it writes itself:
 `vectors/words.json` (`[{ name, before, after, segments, spaceBefore? }]`,
 the words of a Diff, `media.words`; `spaceBefore`, which a host may ignore,
 says before which segments it draws a space of its own), `vectors/region.json` (`[{ name, box, picture,
@@ -2293,17 +2419,24 @@ and what it is made of go, Tiles at a width; compare within 1e-6 too),
 `vectors/screen.json` (a RemoteScreen's catalogue 9, `remoteScreen` and
 `media.mark`: a finger's path and the ways it says, how high the foot is, the
 row it goes on from, its eight colours and when they are read, a mark's part
-and outline, and when one that is scrolled starts and stops) and
+and outline, and when one that is scrolled starts and stops),
 `vectors/files.json` (the person's files, `media.files` and `media.pieces`:
 what is left of a name, the type, what `accept` takes, the ways a phone offers,
 what a pick says of the files chosen, the placeholders filled, where the pieces
-of a file begin and how many go in one request).
+of a file begin and how many go in one request) and `vectors/field.json` (a
+MessageField, `field`: places in a text and between the halves of a pair, what
+changed between two texts, where the runs go, which looks are taken, how tall it
+is, what a key does, what a clipboard is, a text that is too long, and whole
+stories with what is said to the script after each step).
 `scripts/gen-vectors.mjs` writes them from its own implementation of the
 rules, and its first comment says what each key of them means. Surface's is
 [`src/surface.mjs`](src/surface.mjs), plain JS with no dependency, which a
 host's author may read or import (`@iii-dev/native-ui/surface`): it answers
 what a case that isn't in the file would. Parts' is
-[`src/parts.mjs`](src/parts.mjs) (`@iii-dev/native-ui/parts`), in the same way.
+[`src/parts.mjs`](src/parts.mjs) (`@iii-dev/native-ui/parts`), in the same way,
+the files' [`src/files.mjs`](src/files.mjs) and the field's
+[`src/field.mjs`](src/field.mjs), whose `Field` is the text, the count, the caret
+and the runs in one: the test host and the browser's run it.
 
 ## The wire, as this SDK writes it
 
@@ -2332,7 +2465,7 @@ pnpm -F @iii-dev/native-ui test          # vitest: units, catalog, harness, runt
 pnpm -F @iii-dev/native-ui typecheck     # the VM code (no DOM, no Node) and the Node code
 pnpm -F @iii-dev/native-ui gen           # scripts/gen-catalog.mjs: src/generated/ after a catalog.json change
 node packages/native-ui/scripts/gen-conformance.mjs   # after a change that moves bytes on the wire
-node packages/native-ui/scripts/gen-vectors.mjs       # after a change of media.words, media.region, media.files, media.pieces, chatStart, surface or parts
+node packages/native-ui/scripts/gen-vectors.mjs       # after a change of media.words, media.region, media.files, media.pieces, chatStart, surface, parts or field
 pnpm -F @iii-dev/native-ui build:example # examples/hello/dist/native.js (also takes --watch)
 pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js (build:catalog3, 5, 6, 7 and 8 too)
 ```
