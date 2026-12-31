@@ -3,7 +3,7 @@ import { useId } from 'react'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
-import { SettingsRow } from '@/components/ui/Settings'
+import { EnvironmentSettingsRow } from '@/components/ui/WorkersFieldParts'
 import { TextInput } from './components/kit'
 import { type EnvDraft, isSecretValue, MASK } from './model'
 
@@ -22,8 +22,7 @@ export function EnvironmentRow({
   const describedBy = error ? errorId : undefined
   const secret = row.secret || isSecretValue(row.key, row.value)
   return (
-    <SettingsRow
-      className="wk-env"
+    <EnvironmentSettingsRow
       data-removed={row.removed || undefined}
       label={
         row.isNew ? (

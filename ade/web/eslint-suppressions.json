@@ -505,59 +505,6 @@
       "count": 16
     }
   },
-  "src/pages/Workers/add-worker.tsx": {
-    "shadcn/no-restyle": {
-      "count": 12
-    }
-  },
-  "src/pages/Workers/components/WorkerConfigurationPanel.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
-  "src/pages/Workers/components/WorkerConfigurationReference.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
-  "src/pages/Workers/components/kit.tsx": {
-    "shadcn/no-restyle": {
-      "count": 4
-    }
-  },
-  "src/pages/Workers/container.tsx": {
-    "shadcn/no-restyle": {
-      "count": 17
-    },
-    "shadcn/require-static-classes": {
-      "count": 2
-    }
-  },
-  "src/pages/Workers/environment-row.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
-  "src/pages/Workers/index.tsx": {
-    "shadcn/no-restyle": {
-      "count": 17
-    }
-  },
-  "src/pages/Workers/project.tsx": {
-    "shadcn/no-restyle": {
-      "count": 26
-    }
-  },
-  "src/pages/Workers/settings.tsx": {
-    "shadcn/no-restyle": {
-      "count": 14
-    }
-  },
-  "src/pages/Workers/source.tsx": {
-    "shadcn/no-restyle": {
-      "count": 15
-    }
-  },
   "src/stories/playground/EventLog.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 2

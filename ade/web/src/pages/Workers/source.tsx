@@ -10,19 +10,22 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/shadcn/card'
+import { CardHeader } from '@/components/shadcn/card'
 import { FileDiff } from '@/components/ui/FileDiff'
 import { List, ListItem } from '@/components/ui/List'
-import { SegmentedControl } from '@/components/ui/ModeToggle'
-import { Selector } from '@/components/ui/Selector'
 import { SettingsSection } from '@/components/ui/Settings'
-import { Skeleton } from '@/components/ui/Skeleton'
+import {
+  WorkersCard,
+  WorkersCardNote,
+  WorkersCardStack,
+  WorkersCardTitle,
+} from '@/components/ui/WorkersCardParts'
+import {
+  CheckoutGroupButton,
+  WorkersChoice,
+  WorkersPicker,
+} from '@/components/ui/WorkersFieldParts'
+import { WorkersSkeleton } from '@/components/ui/WorkersPageParts'
 import { Notice, SearchBox, TextInput } from './components/kit'
 import type {
   Checkout,
@@ -67,9 +70,7 @@ export function SourceTab(props: Props) {
   )
   const source = (
     <SettingsSection title="Source">
-      <SegmentedControl
-        variant="radio"
-        className="wk-seg"
+      <WorkersChoice
         aria-label="Where the worker comes from"
         value={kind}
         onChange={setKind}
@@ -131,14 +132,12 @@ function Preview({
   children: ReactNode
 }) {
   return (
-    <Card size="sm" className="wk-card wk-preview">
+    <WorkersCard>
       <CardHeader>
-        <CardTitle className="wk-card-title">Change preview</CardTitle>
-        <CardDescription className="wk-card-note wk-machine">
-          {FILE}
-        </CardDescription>
+        <WorkersCardTitle>Change preview</WorkersCardTitle>
+        <WorkersCardNote machine>{FILE}</WorkersCardNote>
       </CardHeader>
-      <CardContent className="wk-preview-body flex flex-col gap-3">
+      <WorkersCardStack>
         <div className="wk-diff">
           <FileDiff
             oldFile={{ name: FILE, contents: before }}
@@ -148,8 +147,8 @@ function Preview({
           />
         </div>
         {children}
-      </CardContent>
-    </Card>
+      </WorkersCardStack>
+    </WorkersCard>
   )
 }
 
@@ -235,9 +234,7 @@ function PackageSource({
                 : 'Not pinned: Compose resolves the newest version on every update.'
             }
           >
-            <SegmentedControl
-              variant="radio"
-              className="wk-seg"
+            <WorkersChoice
               aria-label="Version policy"
               value={policy}
               onChange={setPolicy}
@@ -255,12 +252,11 @@ function PackageSource({
                   detail={error}
                 />
               ) : !versions ? (
-                <Skeleton className="wk-skeleton-field" />
+                <WorkersSkeleton shape="field" />
               ) : (
-                <Selector
+                <WorkersPicker
+                  lists="version"
                   aria-label="Version"
-                  className="wk-version"
-                  contentClassName="wk-popover max-h-[min(22rem,var(--available-height))]"
                   value={pick}
                   onChange={setPick}
                   searchPlaceholder={`Search ${versions.versions.length} versions`}
@@ -415,7 +411,7 @@ function PathSource({
           >
             <TextInput
               aria-label="Worker directory"
-              className="wk-machine"
+              machine
               value={path}
               onChange={setPath}
               spellCheck={false}
@@ -444,7 +440,7 @@ function PathSource({
                   detail={`Compose names a local worker after its directory. Pick a directory called ${declared.name}.`}
                 />
               ) : !target ? (
-                <Skeleton className="wk-skeleton-field" />
+                <WorkersSkeleton shape="field" />
               ) : !target.exists ? (
                 <Notice
                   variant="alert"
@@ -622,9 +618,8 @@ function CheckoutPicker({
           )}
           {other.length ? (
             <>
-              <Button
+              <CheckoutGroupButton
                 variant="ghost"
-                className="wk-picker-group"
                 aria-expanded={otherOpen}
                 onClick={() => setShowOther((open) => !open)}
               >
@@ -633,7 +628,7 @@ function CheckoutPicker({
                   ? `${other.length} more match${other.length === 1 ? '' : 'es'}`
                   : `${other.length} more`}{' '}
                 in folders with another name
-              </Button>
+              </CheckoutGroupButton>
               {otherOpen ? (
                 <>
                   <p className="wk-note wk-picker-note">

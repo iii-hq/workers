@@ -17,9 +17,12 @@ import {
 } from '@iii-workers/icons'
 import * as React from 'react'
 import { Button } from '@/components/shadcn/button'
-import { Input } from '@/components/shadcn/input'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
+import {
+  WorkersInput,
+  WorkersSearchInput,
+} from '@/components/ui/WorkersFieldParts'
 import { cn } from '@/lib/utils'
 
 /* ── Notice ──────────────────────────────────────────────────────────── */
@@ -197,16 +200,17 @@ export interface TextInputProps
   extends Omit<React.ComponentProps<'input'>, 'onChange' | 'value'> {
   value: string
   onChange: (next: string) => void
+  /** A machine value (a path, a command): the mono face. */
+  machine?: boolean
 }
 
 /** A text field: the shadcn Input with the console's `(next: string)` change. */
 export const TextInput = React.forwardRef<HTMLInputElement, TextInputProps>(
-  ({ className, value, onChange, ...rest }, ref) => (
-    <Input
+  ({ value, onChange, ...rest }, ref) => (
+    <WorkersInput
       ref={ref}
       value={value}
       onChange={(event) => onChange(event.currentTarget.value)}
-      className={cn('wk-input', className)}
       {...rest}
     />
   ),
@@ -248,14 +252,13 @@ export const SearchBox = React.forwardRef<HTMLInputElement, SearchBoxProps>(
           aria-hidden
           className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-ghost"
         />
-        <Input
+        <WorkersSearchInput
           ref={setRef}
           {...rest}
           type="search"
           value={value}
           aria-label={ariaLabel ?? rest.placeholder}
           onChange={(event) => onChange(event.currentTarget.value)}
-          className="wk-input pl-9 pr-9 [&::-webkit-search-cancel-button]:hidden"
           onKeyDown={(event) => {
             onKeyDown?.(event)
             if (event.defaultPrevented) return

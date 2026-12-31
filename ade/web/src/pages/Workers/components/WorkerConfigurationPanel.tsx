@@ -1,7 +1,7 @@
 import { RefreshCw } from '@iii-workers/icons'
 import { useCallback, useRef } from 'react'
-import { Button } from '@/components/shadcn/button'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { PressButton } from '@/components/ui/WorkersFieldParts'
 import { cn } from '@/lib/utils'
 import type { JsonValue } from '@/pages/Configuration/tabs/WorkersTab/api'
 import { useConfigurationSchema } from '@/pages/Configuration/tabs/WorkersTab/hooks'
@@ -67,15 +67,14 @@ export function WorkerConfigurationPanel({
                 : 'The configuration worker did not answer.'
             }
             action={
-              <Button
+              <PressButton
                 type="button"
                 variant="outline"
                 onClick={() => void schemaQuery.refetch()}
-                className="wk-press shrink-0"
               >
                 <RefreshCw className="size-4" aria-hidden />
                 Retry
-              </Button>
+              </PressButton>
             }
           />
         </div>
