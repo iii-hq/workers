@@ -3,12 +3,14 @@
 //! **Two sides.** On the engine a team is on, `verify`, `team::*` and
 //! `member::*` say who is who. On a member's machine, `join`, `token` and
 //! `servers::list` are how the workers there get in. A member's identity
-//! reaches the other side through two functions only, [`ACCEPT_FN`] and
-//! [`CALL_FN`], and each call through the second carries a token: nothing of
-//! this worker takes a caller's word for who they are.
+//! reaches the other side through three functions only: [`ACCEPT_FN`],
+//! [`CALL_FN`] and, before they are on the team, [`LOOK_FN`]. Each call through
+//! the last two carries a token: nothing of this worker takes a caller's word
+//! for who they are.
 
 use std::convert::Infallible;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, InvocationCtx, RegisterFunction};
@@ -19,8 +21,9 @@ use serde_json::{Map, Value, json};
 
 use crate::client::{self, Server, Servers};
 use crate::config::IdentityConfig;
+use crate::door::{self, Door, Page};
 use crate::provider::{self, REFUSED, SIGN_IN_REQUIRED, Token, UNAVAILABLE, coded};
-use crate::team::{self, CODE_PREFIX, INVITE, Person, Roster, Store, TOKEN_PREFIX, Team};
+use crate::team::{self, Account, INVITE, JoinRefused, Person, Roster, Store, TOKEN_PREFIX, Team};
 
 pub const VERIFY_FN: &str = "identity::verify";
 pub const TEAM_FN: &str = "identity::team::get";
@@ -30,10 +33,13 @@ pub const REMOVE_FN: &str = "identity::member::remove";
 pub const AUTHENTICATE_FN: &str = "identity::authenticate";
 pub const ACCEPT_FN: &str = "identity::team::accept";
 pub const CALL_FN: &str = "identity::team::call";
+pub const LOOK_FN: &str = "identity::team::look";
 pub const JOIN_FN: &str = "identity::join";
 pub const LEAVE_FN: &str = "identity::leave";
 pub const SERVERS_FN: &str = "identity::servers::list";
+pub const FIND_FN: &str = "identity::servers::find";
 pub const TOKEN_FN: &str = "identity::token";
+pub const PAGE_FN: &str = "identity::invite-page";
 pub const ON_CHANGE_FN: &str = "identity::on-change";
 /// What a member's machine may ask for through [`CALL_FN`] besides
 /// [`TEAM_FN`], [`INVITE_FN`] and [`REMOVE_FN`].
@@ -44,9 +50,18 @@ const LEAVE: &str = "leave";
 pub const NOT_ALLOWED: &str = "NOT_ALLOWED";
 /// The code for an invite that is no good any more.
 pub const INVITE_REFUSED: &str = "INVITE_REFUSED";
+/// The code for the name that somebody says with an invite for anybody: none, not a name, or taken.
+pub const NAME_REFUSED: &str = "NAME_REFUSED";
+/// The code for a join of a team that this machine is on.
+pub const ALREADY_JOINED: &str = "ALREADY_JOINED";
+/// The code of an unasked join of a team that the person left on this machine.
+pub const LEFT_HERE: &str = "LEFT_HERE";
 
 /// The code of what an agent asks for and only a person does.
 pub const PERSON_ONLY: &str = "PERSON_ONLY";
+
+/// How long the servers of an account are waited for. One that takes longer is up and has no iii that answers.
+const LOOK_WAIT: Duration = Duration::from_secs(8);
 
 /// Who comes in and who goes. [`TOKEN_FN`] and [`VERIFY_FN`] are not here: a worker that an agent called asks for them
 /// in the same turn, and they have a check of their own.
@@ -203,13 +218,17 @@ async fn cannot_be_watched(ctx: &Ctx, door: &str) -> Result<(), Error> {
     }
 }
 
-async fn whose(ctx: &Ctx, token: &str) -> Result<Person, Error> {
-    let team = ctx.team.read().await.map_err(not_kept)?;
-    if token.starts_with(TOKEN_PREFIX) {
-        return team.by_token(token).ok_or_else(nobody);
-    }
+fn removed() -> Error {
+    coded(
+        REFUSED,
+        "an admin took you off this team; ask for an invite to come back",
+    )
+}
+
+/// The account behind a token of the provider, and that provider.
+async fn account_of(ctx: &Ctx, team: &Team, token: &str) -> Result<(String, Account), Error> {
     // An invite is not one of the provider's tokens to look at.
-    if token.starts_with(CODE_PREFIX) {
+    if team::is_like_a_code(token) {
         return Err(nobody());
     }
     let provider = ctx.config().provider;
@@ -227,6 +246,16 @@ async fn whose(ctx: &Ctx, token: &str) -> Result<Person, Error> {
     account
         .check(&team::now())
         .map_err(|why| coded(UNAVAILABLE, format!("identity-{provider} answered {why}")))?;
+    Ok((provider, account))
+}
+
+async fn whose(ctx: &Ctx, token: &str) -> Result<Person, Error> {
+    let team = ctx.team.read().await.map_err(not_kept)?;
+    if token.starts_with(TOKEN_PREFIX) {
+        return team.by_token(token).ok_or_else(nobody);
+    }
+    let (provider, account) = account_of(ctx, &team, token).await?;
+    let url = team.url;
     let (person, new) = ctx
         .team
         .update(|team| {
@@ -235,7 +264,7 @@ async fn whose(ctx: &Ctx, token: &str) -> Result<Person, Error> {
                 .iter()
                 .any(|member| member.machines.iter().any(|m| m.id == account.machine));
             // The settings may name another team's file since the provider was asked.
-            if team.url.as_deref() != Some(url) {
+            if team.url != url {
                 return Err(coded(
                     UNAVAILABLE,
                     "the team of this engine just changed; try again",
@@ -245,12 +274,7 @@ async fn whose(ctx: &Ctx, token: &str) -> Result<Person, Error> {
         })
         .await
         .map_err(not_kept)??;
-    let person = person.ok_or_else(|| {
-        coded(
-            REFUSED,
-            "an admin took you off this team; ask for an invite to come back",
-        )
-    })?;
+    let person = person.ok_or_else(removed)?;
     if new {
         tracing::info!(
             name = person.name,
@@ -276,7 +300,14 @@ pub async fn team_get(ctx: Arc<Ctx>, input: TeamInput) -> Result<Roster, Error> 
         return there(&ctx, server, TEAM_FN, json!({})).await;
     }
     let team = ctx.team.read().await.map_err(not_kept)?;
-    Ok(team.roster(&team::now()))
+    Ok(with_accounts(&ctx, team.roster(&team::now())))
+}
+
+fn with_accounts(ctx: &Ctx, roster: Roster) -> Roster {
+    Roster {
+        accounts: Some(ctx.config().provider).filter(|provider| !provider.is_empty()),
+        ..roster
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -300,13 +331,15 @@ pub async fn setup(ctx: Arc<Ctx>, input: SetupInput) -> Result<Roster, Error> {
         .map_err(not_kept)?
         .map_err(failed)?;
     announce(&ctx, Event::TeamSetUp, None, None).await;
-    Ok(roster)
+    Ok(with_accounts(&ctx, roster))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct InviteInput {
-    /// What the team will call them: one word. The name of a member is another machine of theirs.
-    pub name: String,
+    /// What the team will call them: one word. The name of a member is another machine of theirs. Left out: the invite
+    /// is for anybody who has it, for a week, each under a new name that they say when they join.
+    #[serde(default)]
+    pub name: Option<String>,
     /// They may invite and remove others.
     #[serde(default)]
     pub admin: bool,
@@ -321,14 +354,23 @@ pub struct InviteInput {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Invited {
     pub id: String,
+    /// Empty for one for anybody.
     pub name: String,
-    /// What the person passes to `identity::join`. It works once, for a week.
+    /// What the person passes to `identity::join`. It works for a week: once, or for anybody when it has no name.
     pub invite: String,
+    /// The same invite as a page to open in a browser. Null without an `invite_door` in the settings.
+    #[serde(default)]
+    pub link: Option<String>,
     pub expires_at: String,
     /// The name is of somebody who is on the team, or was: whoever uses the invite is that person, on one more
     /// machine. For somebody else, take it back (`identity::member::remove` with `id`) and invite another name.
     #[serde(default)]
     pub existing: bool,
+}
+
+/// Whom a change is about; nobody for an invite for anybody.
+fn named(name: &str) -> Option<&str> {
+    (!name.is_empty()).then_some(name)
 }
 
 fn only_admins() -> Error {
@@ -346,6 +388,13 @@ pub async fn invite(ctx: Arc<Ctx>, input: InviteInput) -> Result<Invited, Error>
 /// `by` is the member who asks from another machine. What they may do is looked at in the write itself: they can be
 /// removed while the call waits for it.
 async fn invite_by(ctx: &Ctx, input: InviteInput, by: Option<Person>) -> Result<Invited, Error> {
+    let name = input.name.filter(|name| !name.trim().is_empty());
+    if name.is_none() && input.admin {
+        return Err(failed(
+            "an invite for anybody makes no admins; invite an admin by name".into(),
+        ));
+    }
+    let door = door::page(&ctx.iii, &ctx.config().invite_door).await?;
     let invited = ctx
         .team
         .update(|team| {
@@ -354,8 +403,10 @@ async fn invite_by(ctx: &Ctx, input: InviteInput, by: Option<Person>) -> Result<
                     let person = team.still(person).ok_or_else(nobody)?;
                     // Anyone may add another machine of their own.
                     let own = !input.admin
-                        && team::clean_name(&input.name)
-                            .is_ok_and(|name| team::same(&name, &person.name));
+                        && name
+                            .as_deref()
+                            .and_then(|name| team::clean_name(name).ok())
+                            .is_some_and(|name| team::same(&name, &person.name));
                     if !person.admin && !own {
                         return Err(only_admins());
                     }
@@ -366,12 +417,19 @@ async fn invite_by(ctx: &Ctx, input: InviteInput, by: Option<Person>) -> Result<
                     .or_else(|| team.host.clone())
                     .unwrap_or_default(),
             };
-            let (invite, code) = team
-                .invite(&input.name, input.admin, &by, chrono::Utc::now())
-                .map_err(failed)?;
-            let url = team.url.as_deref().unwrap_or_default();
+            let at = chrono::Utc::now();
+            let (invite, code) = match &name {
+                Some(name) => team.invite(name, input.admin, &by, at),
+                None => team.invite_anyone(&by, at),
+            }
+            .map_err(failed)?;
+            let url = match &door {
+                Some(page) => door::address(page),
+                None => team.url.clone().unwrap_or_default(),
+            };
             Ok(Invited {
                 invite: format!("{url}#{code}"),
+                link: door.as_ref().map(|page| format!("{page}/#{code}")),
                 id: invite.id,
                 existing: team.member(&invite.name).is_some(),
                 name: invite.name,
@@ -380,7 +438,7 @@ async fn invite_by(ctx: &Ctx, input: InviteInput, by: Option<Person>) -> Result<
         })
         .await
         .map_err(not_kept)??;
-    announce(ctx, Event::Invited, Some(&invited.name), None).await;
+    announce(ctx, Event::Invited, named(&invited.name), None).await;
     Ok(invited)
 }
 
@@ -395,7 +453,7 @@ pub struct RemoveInput {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Removed {
-    /// Whose place, or whose invite, it was.
+    /// Whose place, or whose invite, it was; empty for an invite for anybody.
     pub name: String,
 }
 
@@ -419,7 +477,7 @@ async fn remove_by(ctx: &Ctx, input: RemoveInput, by: Option<Person>) -> Result<
         })
         .await
         .map_err(not_kept)??;
-    announce(ctx, Event::Removed, Some(&name), None).await;
+    announce(ctx, Event::Removed, named(&name), None).await;
     Ok(Removed { name })
 }
 
@@ -462,7 +520,7 @@ pub async fn authenticate(ctx: Arc<Ctx>, input: AuthenticateInput) -> Result<Adm
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .map(|(_, token)| token.trim())
         .unwrap_or_default();
-    if bearer.starts_with(CODE_PREFIX) {
+    if team::is_like_a_code(bearer) {
         let team = ctx.team.read().await.map_err(not_kept)?;
         team.invite_for(bearer, &team::now())
             .ok_or_else(|| coded(INVITE_REFUSED, "no open invite has this code"))?;
@@ -489,6 +547,9 @@ pub async fn authenticate(ctx: Arc<Ctx>, input: AuthenticateInput) -> Result<Adm
 #[derive(Deserialize, JsonSchema)]
 pub struct AcceptInput {
     pub code: String,
+    /// What the team will call the person, for an invite for anybody.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -498,12 +559,57 @@ pub struct Accepted {
     pub host: Option<String>,
 }
 
+/// The names that the workers of the team use for something else than its people, such as the agents of a board. A
+/// worker says them by `<worker>::team::names`, and one without that function has none. An invite with a name does not
+/// ask: an admin chose it.
+async fn names_in_use(ctx: &Ctx) -> Result<Vec<String>, Error> {
+    #[derive(Deserialize)]
+    struct Names {
+        names: Vec<String>,
+    }
+    let config = ctx.config();
+    let workers: std::collections::BTreeSet<&str> = (config.member_functions.iter())
+        .filter_map(|id| id.split_once("::").map(|(worker, _)| worker))
+        .collect();
+    let mut found = Vec::new();
+    for worker in workers {
+        let answer = ctx
+            .iii
+            .call(CallRequest {
+                function_id: format!("{worker}::team::names"),
+                payload: json!({}),
+                action: None,
+                timeout_ms: Some(10_000),
+            })
+            .await;
+        match answer.map(serde_json::from_value::<Names>) {
+            Ok(Ok(said)) => found.extend(said.names),
+            Err(Error::Remote { code, .. }) if code.eq_ignore_ascii_case("function_not_found") => {}
+            other => {
+                tracing::warn!(worker, answer = ?other.err(), "a worker did not say which names it uses");
+                return Err(coded(
+                    UNAVAILABLE,
+                    "the team cannot say now whether this name is free; try again in a moment",
+                ));
+            }
+        }
+    }
+    Ok(found)
+}
+
 pub async fn accept(ctx: Arc<Ctx>, input: AcceptInput) -> Result<Accepted, Error> {
+    // Only for a link that is good, so that a made-up one costs the workers nothing.
+    let team = ctx.team.read().await.map_err(not_kept)?;
+    let open = team.invite_for(&input.code, &team::now());
+    let in_use = match open {
+        Some(invite) if invite.anyone => names_in_use(&ctx).await?,
+        _ => Vec::new(),
+    };
     let accepted = ctx
         .team
         .update(|team| {
-            let joined = team.join(&input.code, &team::now())?;
-            Ok::<_, String>(Accepted {
+            let joined = team.join(&input.code, input.name.as_deref(), &in_use, &team::now())?;
+            Ok::<_, JoinRefused>(Accepted {
                 token: joined.token,
                 person: joined.person,
                 host: team.host.clone(),
@@ -511,7 +617,10 @@ pub async fn accept(ctx: Arc<Ctx>, input: AcceptInput) -> Result<Accepted, Error
         })
         .await
         .map_err(not_kept)?
-        .map_err(|why| coded(INVITE_REFUSED, why))?;
+        .map_err(|refused| match refused {
+            JoinRefused::Invite(why) => coded(INVITE_REFUSED, why),
+            JoinRefused::Name(why) => coded(NAME_REFUSED, why),
+        })?;
     tracing::info!(name = accepted.person.name, "a machine joined the team");
     announce(&ctx, Event::Joined, Some(&accepted.person.name), None).await;
     Ok(accepted)
@@ -597,6 +706,56 @@ pub async fn door(ctx: Arc<Ctx>, input: DoorInput) -> Result<DoorAnswer, Error> 
     }
 }
 
+#[derive(Deserialize, JsonSchema)]
+pub struct LookInput {
+    pub token: String,
+    #[serde(default)]
+    pub having: Option<String>,
+}
+
+/// What somebody with an account sees of the team before they are on it.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Seen {
+    host: Option<String>,
+    /// What the team calls them, when they are on it.
+    name: Option<String>,
+    /// This engine has the function they asked about.
+    has: bool,
+}
+
+/// Unlike every other call with a token, this one puts nobody on the team.
+pub async fn look(ctx: Arc<Ctx>, input: LookInput) -> Result<Seen, Error> {
+    let team = ctx.team.read().await.map_err(not_kept)?;
+    let (provider, account) = account_of(&ctx, &team, &input.token).await?;
+    let name = match team.of_account(&provider, &account.subject) {
+        Some(member) if member.removed => return Err(removed()),
+        member => member.map(|member| member.name.clone()),
+    };
+    let has = match &input.having {
+        Some(function) => is_here(&ctx.iii, function).await?,
+        None => true,
+    };
+    Ok(Seen {
+        host: team.host,
+        name,
+        has,
+    })
+}
+
+async fn is_here(iii: &IIIClient, function_id: &str) -> Result<bool, Error> {
+    let info = iii.call(CallRequest {
+        function_id: "engine::functions::info".into(),
+        payload: json!({ "function_id": function_id }),
+        action: None,
+        timeout_ms: Some(5_000),
+    });
+    match info.await {
+        Ok(_) => Ok(true),
+        Err(Error::Remote { code, .. }) if code == "NOT_FOUND" => Ok(false),
+        Err(_) => Err(coded(UNAVAILABLE, "the engine did not say what it has")),
+    }
+}
+
 /// Ask a server this machine joined, as the person of this machine.
 async fn there<T: DeserializeOwned>(
     ctx: &Ctx,
@@ -633,13 +792,21 @@ fn unknown<T: DeserializeOwned>(host: &str, answer: Value) -> Result<T, Error> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct JoinInput {
-    /// The invite as it was sent: the server's address, `#` and a code.
+    /// The invite as it was sent, a link or the server's address: up to `#` and a code.
     #[serde(default)]
     pub invite: Option<String>,
+    /// What the team will call you, for an invite for anybody: one word, which signs what you write and never changes.
+    /// Left out: the name of this computer's user. An invite with a name has it already.
+    #[serde(default)]
+    pub name: Option<String>,
     /// Instead of an invite, the server's address: this machine comes with the account of the `provider` in this
-    /// worker's configuration.
+    /// worker's configuration, or of the only one that is here.
     #[serde(default)]
     pub url: Option<String>,
+    /// Nobody asked for it: a worker brings back the team of a person who is on it from another machine. Refused with
+    /// `LEFT_HERE` when they left it on this one.
+    #[serde(default)]
+    pub unasked: bool,
 }
 
 pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<Server, Error> {
@@ -652,34 +819,59 @@ pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<Server, Error> {
     let server = match (given(&input.invite), given(&input.url)) {
         (Some(invite), None) => {
             let (url, code) = client::parse_invite(&invite).map_err(failed)?;
-            can_join(&ctx, url).await?;
-            by_invite(&ctx, url, code).await?
+            can_join(&ctx, &url).await?;
+            by_invite(&ctx, &url, code, given(&input.name)).await?
         }
         (None, Some(url)) => {
             let url = url.trim_end_matches('/');
             client::check_url(url).map_err(failed)?;
+            let host = client::host_of(url);
+            // Before anything is said over there; below it is looked at once more.
+            if input.unasked
+                && ctx
+                    .servers
+                    .read()
+                    .await
+                    .map_err(failed)?
+                    .left
+                    .contains(&host)
+            {
+                return Err(left_here(&host));
+            }
             can_join(&ctx, url).await?;
             by_account(&ctx, url).await?
         }
         _ => return Err(failed("pass an invite, or the server's url".into())),
     };
-    let Ok(over) = ctx
+    let over = ctx
         .servers
         .update(|servers| {
+            // They can have left while this was on its way.
+            if input.unasked && servers.left.contains(&server.server) {
+                return Err(left_here(&server.server));
+            }
             let (over, others) = std::mem::take(&mut servers.servers)
                 .into_iter()
                 .partition::<Vec<_>, _>(|other| other.server == server.server);
             servers.servers = others;
+            servers.left.remove(&server.server);
             servers.servers.push(server.clone());
-            Ok::<_, Infallible>(over)
+            Ok(over)
         })
         .await
-        .map_err(failed)?;
+        .map_err(failed)??;
     for secret in over.iter().filter_map(|old| old.secret.as_ref()) {
         client::forget_token(&ctx.iii, secret).await;
     }
     announce(&ctx, Event::ServerJoined, None, Some(&server.server)).await;
     Ok(shown(server))
+}
+
+fn left_here(server: &str) -> Error {
+    coded(
+        LEFT_HERE,
+        format!("the person left the team of {server} on this machine"),
+    )
 }
 
 /// A server without where its token is kept.
@@ -697,7 +889,13 @@ fn shown(server: Server) -> Server {
 async fn can_join(ctx: &Ctx, url: &str) -> Result<(), Error> {
     let host = client::host_of(url);
     let here = ctx.team.read().await.map_err(failed)?.url;
-    if here.is_some_and(|here| client::host_of(&here) == host) {
+    // A door that is closed now is none that this address leads to.
+    let door = door::page(&ctx.iii, &ctx.config().invite_door).await;
+    if here
+        .into_iter()
+        .chain(door.ok().flatten().map(|page| door::address(&page)))
+        .any(|here| client::host_of(&here) == host)
+    {
         return Err(failed(format!(
             "the team of {host} is on this machine; an invite is for another one"
         )));
@@ -706,18 +904,32 @@ async fn can_join(ctx: &Ctx, url: &str) -> Result<(), Error> {
     if let Ok(known) = servers.find(&host)
         && ask::<Value>(ctx, known, WHOAMI, json!({})).await.is_ok()
     {
-        return Err(failed(format!(
-            "this machine is on the team of {host} already; to join as somebody else, leave it first ({LEAVE_FN})"
-        )));
+        return Err(coded(
+            ALREADY_JOINED,
+            format!(
+                "this machine is on the team of {host} already; to join as somebody else, leave it first ({LEAVE_FN})"
+            ),
+        ));
     }
     Ok(())
 }
 
-async fn by_invite(ctx: &Ctx, url: &str, code: &str) -> Result<Server, Error> {
+async fn by_invite(
+    ctx: &Ctx,
+    url: &str,
+    code: &str,
+    name: Option<String>,
+) -> Result<Server, Error> {
     let host = client::host_of(url);
+    let name = name
+        .or_else(suggested_name)
+        .filter(|_| team::is_for_anyone(code));
+    if let Some(name) = &name {
+        team::clean_name(name).map_err(|why| coded(NAME_REFUSED, why))?;
+    }
     // An invite works once: whatever can fail here fails before it is used.
     client::can_keep_tokens(&ctx.iii).await?;
-    let answer = client::call_server(url, code, ACCEPT_FN, json!({ "code": code }))
+    let answer = client::call_server(url, code, ACCEPT_FN, json!({ "code": code, "name": name }))
         .await
         .map_err(|error| match error {
             // A door in front of the engine turns a used invite away like anybody else.
@@ -749,14 +961,16 @@ async fn by_invite(ctx: &Ctx, url: &str, code: &str) -> Result<Server, Error> {
     Ok(server)
 }
 
-async fn by_account(ctx: &Ctx, url: &str) -> Result<Server, Error> {
-    let provider = ctx.config().provider;
-    if provider.is_empty() {
-        return Err(failed(
-            "this machine has no account to come with: set `provider` in the identity settings, or ask for an invite"
-                .into(),
-        ));
+/// Whose accounts this machine comes with.
+async fn accounts_here(ctx: &Ctx) -> Result<String, Error> {
+    match ctx.config().provider {
+        set if !set.is_empty() => Ok(set),
+        _ => provider::only_one(&ctx.iii).await,
     }
+}
+
+async fn by_account(ctx: &Ctx, url: &str) -> Result<Server, Error> {
+    let provider = accounts_here(ctx).await?;
     let server = client::joined(url, &provider, "", None, team::now());
     let Whoami { person, host } = ask(ctx, &server, WHOAMI, json!({})).await?;
     Ok(Server {
@@ -794,6 +1008,7 @@ pub async fn leave(ctx: Arc<Ctx>, input: ServerInput) -> Result<LeftServer, Erro
         .servers
         .update(|servers| {
             servers.servers.retain(|other| *other != server);
+            servers.left.insert(server.server.clone());
             Ok::<_, Infallible>(())
         })
         .await
@@ -811,13 +1026,118 @@ pub async fn leave(ctx: Arc<Ctx>, input: ServerInput) -> Result<LeftServer, Erro
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ServerList {
     pub servers: Vec<Server>,
+    /// What to call the person when they join a team with an invite for anybody, unless they say something else: this
+    /// computer's user. Null when that is no name.
+    pub suggested_name: Option<String>,
+}
+
+fn suggested_name() -> Option<String> {
+    ["USER", "LOGNAME", "USERNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .filter(|name| name != "root")
+        .and_then(|name| team::clean_name(&name).ok())
 }
 
 pub async fn servers(ctx: Arc<Ctx>, _: Empty) -> Result<ServerList, Error> {
     let known = ctx.servers.read().await.map_err(failed)?;
     Ok(ServerList {
         servers: known.servers.into_iter().map(shown).collect(),
+        suggested_name: suggested_name(),
     })
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct FindInput {
+    /// Only the teams whose engine has this function, such as `chat-server::status` for one with a chat.
+    #[serde(default)]
+    pub having: Option<String>,
+}
+
+/// A team that this machine is not on, and that its person's account opens.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Found {
+    /// `host[:port]`, as in `identity::servers::list`.
+    pub server: String,
+    /// What `identity::join` takes.
+    pub url: String,
+    /// What the account's provider calls the computer it is on.
+    pub computer: String,
+    /// What the team calls the person of that computer.
+    pub host: Option<String>,
+    /// What the team calls the person of this machine, who is on it already from another one. Null: they are new there.
+    pub name: Option<String>,
+    /// They left it on this machine, so nothing here opens it again unasked.
+    pub left: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FoundList {
+    /// Those the person is on already come first.
+    pub teams: Vec<Found>,
+}
+
+/// Asks every server that the account opens. One that does not answer, or has no team that takes the account, is left
+/// out: this only saves the person from being told an address.
+pub async fn find(ctx: Arc<Ctx>, input: FindInput) -> Result<FoundList, Error> {
+    let provider = accounts_here(&ctx).await?;
+    let here = ctx.team.read().await.map_err(failed)?.url;
+    let joined = ctx.servers.read().await.map_err(failed)?;
+    let left = joined.left;
+    let mut known: Vec<String> = joined.servers.into_iter().map(|s| s.server).collect();
+    known.extend(here.as_deref().map(client::host_of));
+    let places = provider::servers(&ctx.iii, &provider).await?;
+    let asks: Vec<_> = places
+        .into_iter()
+        .filter(|place| client::check_url(&place.url).is_ok())
+        .filter(|place| !known.contains(&client::host_of(&place.url)))
+        .map(|place| {
+            let (ctx, provider, having) = (ctx.clone(), provider.clone(), input.having.clone());
+            // On its own, so that one that is given up still ends its connection.
+            tokio::spawn(async move { look_at(&ctx, &provider, place, having).await })
+        })
+        .collect();
+    let until = tokio::time::Instant::now() + LOOK_WAIT;
+    let mut teams = Vec::new();
+    for ask in asks {
+        if let Ok(Ok(Some(mut team))) = tokio::time::timeout_at(until, ask).await {
+            team.left = left.contains(&team.server);
+            teams.push(team);
+        }
+    }
+    teams.sort_by(|a: &Found, b| {
+        (a.name.is_none(), &a.computer).cmp(&(b.name.is_none(), &b.computer))
+    });
+    Ok(FoundList { teams })
+}
+
+async fn look_at(
+    ctx: &Ctx,
+    provider: &str,
+    place: provider::Place,
+    having: Option<String>,
+) -> Option<Found> {
+    let server = client::host_of(&place.url);
+    let seen = async {
+        let token = provider::token(&ctx.iii, provider, &server).await?.token;
+        let look = json!({ "token": token, "having": having });
+        let answer = client::call_server(&place.url, &token, LOOK_FN, look).await?;
+        unknown::<Seen>(&server, answer)
+    };
+    match seen.await {
+        Ok(seen) => seen.has.then_some(Found {
+            server,
+            url: place.url,
+            computer: place.name,
+            host: seen.host,
+            name: seen.name,
+            left: false,
+        }),
+        Err(error) => {
+            tracing::debug!(server, %error, "no team for this account there");
+            None
+        }
+    }
 }
 
 /// The name of the worker whose call this is, if it is one of this namespace.
@@ -840,16 +1160,12 @@ async fn caller(iii: &IIIClient) -> Result<Option<String>, Error> {
 }
 
 fn name_of(workers: &Value, id: &str, here: &str) -> Option<String> {
-    let or_default = |namespace: &str| match namespace.trim() {
-        "" => "default".to_string(),
-        namespace => namespace.to_string(),
-    };
     let worker = workers["workers"]
         .as_array()?
         .iter()
         .find(|worker| worker["id"] == id)?;
     let theirs = worker["namespace"].as_str().unwrap_or(here);
-    (or_default(theirs) == or_default(here)).then(|| worker["name"].as_str().map(str::to_string))?
+    provider::same_namespace(theirs, here).then(|| worker["name"].as_str().map(str::to_string))?
 }
 
 pub async fn token(ctx: Arc<Ctx>, input: ServerInput) -> Result<Token, Error> {
@@ -864,6 +1180,27 @@ pub async fn token(ctx: Arc<Ctx>, input: ServerInput) -> Result<Token, Error> {
     }
     let servers = ctx.servers.read().await.map_err(failed)?;
     client::token(&ctx.iii, servers.find(&input.server)?).await
+}
+
+/// What a browser gets that opens an invite: how to use it on that computer. It is the same for everybody, since the
+/// code stays in the browser.
+pub async fn invite_page(ctx: Arc<Ctx>, _: Empty) -> Result<Page, Error> {
+    let host = ctx.team.read().await.map_err(not_kept)?.host;
+    Ok(door::invite_page(host.as_deref()))
+}
+
+/// Keep the tunnel open that people come in by: its lease ends by itself, and whoever joined comes back by the same
+/// address.
+pub async fn keep_door(ctx: Arc<Ctx>) {
+    let mut lease: Option<door::Lease> = None;
+    loop {
+        let target = match Door::of(&ctx.config().invite_door) {
+            Ok(Door::Tunnel(target)) => Some(target),
+            _ => None,
+        };
+        lease = door::hold(&ctx.iii, target, lease).await;
+        tokio::time::sleep(door::LOOK_AGAIN).await;
+    }
 }
 
 /* ── registration ─────────────────────────────────────────────────────── */
@@ -956,7 +1293,7 @@ pub fn register_all(ctx: &Arc<Ctx>) {
     register(
         ctx,
         INVITE_FN,
-        "Make an invite to the team for a person, or for another machine of a member. It works once, for a week, and lets them into every worker that serves the team. People only.",
+        "Make an invite to the team: with `name` for that person, or for another machine of a member, and it works once; without it for anybody who has the invite, each under a name of their own. It is good for a week and lets them into every worker that serves the team. `link` is the same invite to open in a browser. People only.",
         title("Invite somebody to the team"),
         invite,
     );
@@ -990,6 +1327,13 @@ pub fn register_all(ctx: &Arc<Ctx>) {
     );
     register(
         ctx,
+        FIND_FN,
+        "The teams that this machine can join without an invite and is not on yet: those on the computers that the person's account opens, with what each calls them when they are on it already from another machine. Nobody is put on a team by this; identity::join does that. SIGN_IN_REQUIRED: nobody is signed in here. NO_ACCOUNT: no worker here has accounts.",
+        title("Find the teams this account can join"),
+        find,
+    );
+    register(
+        ctx,
         VERIFY_FN,
         "For a worker that serves a team, on the team's engine: whose token this is. Ask at every hello, then tie the answer to the connection the hello came over, never to a field of a payload. NOT_A_MEMBER: nobody's, or not any more. IDENTITY_UNAVAILABLE: nobody can say now, try again.",
         internal(),
@@ -1015,6 +1359,20 @@ pub fn register_all(ctx: &Arc<Ctx>) {
         "Internal: a machine exchanges its invite for a token.",
         internal(),
         accept,
+    );
+    register(
+        ctx,
+        PAGE_FN,
+        "Internal: page_function_id of the rbac-proxy in front of a team's engine. What a browser shows that opens an invite's link.",
+        internal(),
+        invite_page,
+    );
+    register(
+        ctx,
+        LOOK_FN,
+        "Internal: somebody's machine asks whether a team is here that their account can join, and whether they are on it. Puts nobody on the team.",
+        internal(),
+        look,
     );
     register(
         ctx,

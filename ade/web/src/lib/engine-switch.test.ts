@@ -23,6 +23,7 @@ import {
   HOME_ENGINE_ID,
   loadSavedEngines,
   pinRawStores,
+  setEngineTrust,
   takeArriving,
   upsertSavedEngine,
 } from './engines'
@@ -200,6 +201,25 @@ describe('switching engines', () => {
     expect(reload).not.toHaveBeenCalled()
     vi.advanceTimersByTime(ENGINE_SWITCH_SETTLE_MS)
     expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it('keeps what another tab changed on the engine during the check', async () => {
+    __setReloadForTests(vi.fn())
+    upsertSavedEngine(engine)
+    setEngineTrust(engine.id, true)
+    const target = engineChoices().find((c) => c.id === engine.id)
+    if (!target) throw new Error('missing engine')
+    __setEngineCheckDepsForTests({
+      register: fakeRegister({
+        socket: 'open',
+        list: { workers: [{ name: 'harness', namespace: 'pn-engine' }] },
+      }),
+    })
+    const switching = switchEngine(target)
+    setEngineTrust(engine.id, false)
+    await switching
+    expect(getSwitchState().phase).toBe('connected')
+    expect(loadSavedEngines()).toEqual([{ ...engine, namespace: 'pn-engine' }])
   })
 
   it('stays on the current engine when the target does not answer', async () => {
