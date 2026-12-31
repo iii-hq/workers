@@ -643,6 +643,38 @@
       ],
       "screen": "ext:ide",
       "expect": []
+    },
+    {
+      "name": "so closing one of those leaves the panel as it is",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "t2",
+              "screen": "ext:browser"
+            }
+          ]
+        }
+      ],
+      "screen": "ext:browser",
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "t2",
+              "screen": "ext:browser"
+            }
+          ]
+        }
+      ]
     }
   ],
   "owners": [

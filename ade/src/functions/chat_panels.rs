@@ -273,7 +273,9 @@ fn without_page(mut panel: Value, screen: &str) -> Option<Value> {
     if !tabs.iter().any(|tab| tab["screen"] == panel["screen"]) {
         tabs = vec![json!({ "id": panel["id"], "screen": panel["screen"] })];
     }
-    let at = tabs.iter().position(|tab| tab["screen"] == screen)?;
+    let Some(at) = tabs.iter().position(|tab| tab["screen"] == screen) else {
+        return Some(panel);
+    };
     tabs.remove(at);
     let next = tabs.get(at).or(tabs.last())?["screen"].clone();
     if panel["screen"] == screen {
