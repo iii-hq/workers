@@ -102,6 +102,31 @@ async fn its_turn_runs_on_the_model_it_was_sent_with() {
     assert_eq!(turn(&stack).await.options.model, "another");
 }
 
+// Prevents: the person's message held for a usage limit without a try, or carried on where
+// the setting is off, because the turn before it was a schedule's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn its_turn_is_the_persons_whatever_ran_before() {
+    for resumes in [false, true] {
+        let stack = later(&["a"]).await;
+        let mut scheduled = turn(&stack).await;
+        scheduled.options.carry_on = true;
+        crate::state::put_turn(&stack.deps.iii, &scheduled, 1_000)
+            .await
+            .unwrap();
+        if resumes {
+            stopped(&stack).await;
+            resumed(&stack).await;
+        } else {
+            end_turn(&stack.deps, "s").await;
+        }
+
+        let own = turn(&stack).await;
+        assert_eq!(transcript(&stack).last().unwrap(), "a");
+        assert_ne!(own.turn_id, scheduled.turn_id);
+        assert!(own.asked_now && !own.options.carry_on, "resumes: {resumes}");
+    }
+}
+
 // Prevents: a waiting message that starts by itself after a Stop, or that a Stop writes
 // into the chat without an answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
