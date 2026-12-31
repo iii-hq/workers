@@ -128,7 +128,10 @@
   as steps whatever it says. The same holds for a pipe or a batch that an observer or a
   validator calls, one that was made before the update included. **An allow list that names
   only `fp::pipe` is not enough any more: name its steps too**, `fp::get` and the other
-  transforms included. A policy that allows `*` and denies some functions needs no change.
+  transforms included. One with `fp::pipe` and `session::read-attachment` needs
+  `session::get-attachment` and `fp::get` as well: the pipe that `how_to_read` gives for a file
+  starts with them, and goes on with what reads it (`pdf::to-markdown`, `shell::exec`). A policy
+  that allows `*` and denies some functions needs no change.
 - **A `coder::scaffold-worker` inside another call counts as `compose::add` too**, as it does when
   the agent calls it itself: it starts the worker it writes. Where the conversation may not call
   `compose::add`, the pipe or the batch is refused, and the refusal says to write `start: false`
