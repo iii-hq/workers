@@ -1370,10 +1370,12 @@ async fn handle(
 
 /// How an observer came out of the bounded wait.
 enum Readiness {
+    /// Or it was: a one-shot that fired at once is over already.
     Active,
     /// Still waiting for its function's worker (or its target).
     Pending,
-    /// Ended in `error` or `disposed`: the reason's code and message.
+    /// Ended in `error`, or `disposed` before it fired: the reason's code and
+    /// message.
     Failed(String),
 }
 
@@ -1390,6 +1392,10 @@ fn no_args_hint(reason: &str) -> &'static str {
 async fn readiness(handle: &ObserverHandle) -> Readiness {
     match tokio::time::timeout(OBSERVE_READY_WAIT, handle.ready()).await {
         Ok(Ok(())) => Readiness::Active,
+        // `ready()` also fails for one that is over because it did its work.
+        Ok(Err(_)) if handle.state() == ObserverState::Disposed && handle.fires() > 0 => {
+            Readiness::Active
+        }
         Ok(Err(error)) => Readiness::Failed(
             handle
                 .reason()
@@ -1637,6 +1643,9 @@ async fn resolve_target(
             validate_event_into(requested.event_into.as_deref())?;
             let target = requested.clone();
             let arguments = target.payload.clone().unwrap_or_else(|| json!({}));
+            if let Some(reason) = crate::limits::persons_only(&target.function_id, &arguments) {
+                return Err(HarnessError::InvalidRequest(reason));
+            }
             let limited = policy.asks();
             approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
@@ -2006,6 +2015,9 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
         return Err(format!(
             "`{target}` is not available to agents, including through bindings"
         ));
+    }
+    if let Some(reason) = crate::limits::persons_only(target, &Value::Null) {
+        return Err(reason);
     }
     if let Some(e) = unstamped_target_refusal(target) {
         return Err(e);
@@ -3782,6 +3794,14 @@ pub(crate) mod tests {
                 json!({ "through": [{ "function": "state::set", "payload": scope }] }),
             ),
             ("configuration::set", json!(["default-approval-gate", {}])),
+            ("session::set-meta", json!({ "session_id": "s2" })),
+            ("harness::compact", json!({ "session_id": "s2" })),
+            ("harness::side-chat::close", json!({ "session_id": "s2" })),
+            ("harness::filesystem::revoke", json!({ "root": "/" })),
+            (
+                "harness::send",
+                json!({ "session_id": "s2", "message": "/compact" }),
+            ),
         ] {
             for namespace in [None, Some("other")] {
                 // No engine is connected: a refusal must not wait on a dispatch.
@@ -3794,6 +3814,51 @@ pub(crate) mod tests {
                 assert_eq!(result.details["error"], "policy_denied", "{id}");
                 assert_eq!(result.details["function_id"], id);
             }
+        }
+    }
+
+    #[test]
+    fn what_only_a_person_changes_is_no_binding_target() {
+        let policy = policy_allowing(&["*"]);
+        for id in ["session::append", "laptop::session::append"] {
+            let reason = validate_call_target(id, &policy).unwrap_err();
+            assert!(reason.contains("only a person"), "{id}: {reason}");
+        }
+        for id in [
+            "session::get",
+            "session::archive",
+            "state::set",
+            "configuration::set",
+            "coder::create-file",
+            "fp::pipe",
+            "devin::session::create",
+        ] {
+            assert_eq!(validate_call_target(id, &policy), Ok(()), "{id}");
+        }
+    }
+
+    /// The agent reads why at once, not from each fire that fails.
+    #[tokio::test]
+    async fn a_target_whose_payload_holds_a_persons_call_is_refused_when_it_is_made() {
+        let deps = disconnected_deps();
+        let policy = policy_allowing(&["*"]);
+        for (id, refused) in [("session::append", true), ("session::get", false)] {
+            let calls = json!([{ "function": id, "payload": { "session_id": "s2" } }]);
+            let r = req(json!({
+                "function_id": STATE_ON_CHANGED_FN,
+                "target": { "function_id": "fp::batch", "payload": { "calls": calls } }
+            }));
+            // What is not refused waits for the approval-gate's answer.
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                resolve_target(&deps, &r, "owner", &policy),
+            )
+            .await;
+            let reason = match result {
+                Ok(Err(HarnessError::InvalidRequest(reason))) => reason,
+                _ => String::new(),
+            };
+            assert_eq!(reason.contains("only a person"), refused, "{id}: {reason}");
         }
     }
 

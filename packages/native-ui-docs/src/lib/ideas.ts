@@ -29,3 +29,6 @@ export const IDEAS: Idea[] = [
     hue: 'lime',
   },
 ]
+
+/** Which idea these words are, for the analytics: its title, or that they are the visitor's own. */
+export const ideaOf = (ask: string): string => IDEAS.find((i) => i.ask === ask.trim())?.title ?? 'own words'

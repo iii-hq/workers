@@ -103,6 +103,11 @@ struct JoinInput {
     name: Option<String>,
 }
 
+#[derive(Debug, Serialize, JsonSchema)]
+struct TeamLink {
+    link: Option<String>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 struct UseInput {
     /// A team of `chat-client::status`: its `id`.
@@ -877,6 +882,23 @@ fn teams(chat: &Arc<Chat>) {
     );
     add(
         chat,
+        "chat-client::team::find",
+        Some("Find your team's chat"),
+        "Look for the teams this person's account leads to, for a machine that is on none. The chats they are in from another machine are opened here; the others can be joined with `chat-client::team::join` and their `address`, without an invite.",
+        async |chat: Arc<Chat>, _: Empty| chat.find().await,
+    );
+    add(
+        chat,
+        "chat-client::team::link",
+        None,
+        "Internal: the link that brings somebody with an account on the team's server into this chat, to share it. Null for a team that takes invites only.",
+        async |chat: Arc<Chat>, _: Empty| {
+            let link = chat.link().await?;
+            Ok(TeamLink { link })
+        },
+    );
+    add(
+        chat,
         "chat-client::team::reach",
         None,
         "Internal: whether anything answers at an address, for who sets a team up and may have mistyped it. This machine may be the only one that gets no answer there.",
@@ -1057,6 +1079,7 @@ fn people(chat: &Arc<Chat>) {
         "The number this person and another compare, by voice or face to face, to know that nobody is in between.",
         async |chat: Arc<Chat>, input: PersonInput| {
             let session = chat.session()?;
+            session.need_ready()?;
             let name = person(&session, &input.person)?;
             let core = session.core();
             let known = core.people.get(&name);
@@ -1074,6 +1097,7 @@ fn people(chat: &Arc<Chat>) {
         "Remember that the safety numbers were compared and are the same, or, with `verified: false`, forget it.",
         async |chat: Arc<Chat>, input: VerifyInput| {
             let session = chat.session()?;
+            session.need_ready()?;
             let name = person(&session, &input.person)?;
             session.core().set_verified(&name, input.verified)?;
             session.note(session::Note::Lists);
@@ -1087,6 +1111,7 @@ fn people(chat: &Arc<Chat>) {
         "Accept that a person's security key is another now, because they started over. Private messages to them can be sent again.",
         async |chat: Arc<Chat>, input: PersonInput| {
             let session = chat.session()?;
+            session.need_ready()?;
             let name = person(&session, &input.person)?;
             session.core().trust(&name)?;
             session.note(session::Note::Lists);

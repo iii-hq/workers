@@ -6,8 +6,8 @@ iii_engine_version: ">=0.26.0"
 manifest: Cargo.toml
 license: Apache-2.0
 bin: llm-router
-tags: [llm, router, models, providers]
-description: One front door + provider protocol in front of every LLM provider.
+tags: [llm, router, models, providers, writing, title, draft]
+description: One front door + provider protocol in front of every LLM provider, and short texts by a small model — `router::title` names any text and `router::draft` writes a commit message, an email or any kind another worker adds, in your style.
 
 dependencies:
   state: "latest"

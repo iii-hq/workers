@@ -192,7 +192,7 @@ fn condition_allowed(policy: &CompiledPolicy, target: &str) -> Result<(), String
     if !policy.allows(target) {
         return Err("outside the policy this binding was registered with".into());
     }
-    Ok(())
+    crate::limits::persons_only(target, &Value::Null).map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -259,5 +259,17 @@ mod tests {
         assert!(condition_allowed(&policy, "state::delete").is_err());
         assert!(condition_allowed(&policy, "shell::run").is_err());
         assert!(condition_allowed(&policy, "harness::state::set").is_err());
+    }
+
+    /// Also one that was stored before it was refused when it is made.
+    #[test]
+    fn a_stored_condition_changes_no_chat() {
+        let policy = CompiledPolicy::from(Some(&FunctionPolicy {
+            allow: vec!["*".into()],
+            ..Default::default()
+        }));
+        let reason = condition_allowed(&policy, "session::create").unwrap_err();
+        assert!(reason.contains("only a person"), "{reason}");
+        assert_eq!(condition_allowed(&policy, "session::get"), Ok(()));
     }
 }

@@ -81,7 +81,8 @@ on navigation; re-snapshot before acting after any page change.
   Add `proxy` (`socks5://host:port` etc.) to send only that private tab's
   traffic through a proxy the operator listed in `allowed_proxies`. From a
   shell, pass `conversation_id=$III_SESSION_ID`: the person who watches then
-  sees whose page it is.
+  sees whose page it is, and that conversation hears once they are done with a
+  page you wait for.
 - `browser::sessions::list` — every tab, live or asleep (`active`), with its
   current URL, whether it is incognito, and who has its page now (`holder`).
 - `browser::sessions::stop` — close a tab for good; idempotent. An attached
@@ -166,7 +167,9 @@ on navigation; re-snapshot before acting after any page change.
   one button (`confirm_label`, by default `Continue`). Without, it waits until a
   page that a person took for themselves is yours again. It returns
   `via: "timeout"` after 25 s and the request stays on their screen: call again
-  with its `handoff_id`, or say in the chat what you wait for and end your turn.
+  with its `handoff_id`, or say in the chat what you wait for and end your turn:
+  your conversation gets a message once they are done, if the call or its tab
+  names it.
   Verify the expected page state after it returns.
 - `browser::handoff::confirm` — say that what was asked for is done (by
   handoff_id, or the oldest request of a session_id), only when the person told

@@ -1,7 +1,17 @@
 /** A chat-client worker with two people, for the pages to talk to. */
 import { createTestHost, HostError } from '@iii-dev/native-ui/testing'
 import { inject } from 'vitest'
-import type { Ask, ChatEvent, Conversation, Machine, Message, Person, Status, ThreadItem } from '../../ui/src/api'
+import type {
+  Ask,
+  ChatEvent,
+  Conversation,
+  Found,
+  Machine,
+  Message,
+  Person,
+  Status,
+  ThreadItem,
+} from '../../ui/src/api'
 
 const ana = { name: 'ana', display_name: 'Ana' }
 const bia = { name: 'bia', display_name: 'Bia' }
@@ -78,6 +88,7 @@ export function world() {
     pairing_code: null,
     max_file_bytes: 1000,
     code_not_kept: false,
+    locked: null,
   }
   return {
     status,
@@ -101,6 +112,10 @@ export function world() {
     /** What the app called, without the reading. */
     done: [] as [string, Record<string, unknown>][],
     threadSeen: 0,
+    /** Where this person's account leads. */
+    found: { teams: [], opened: 0, sign_in: false } as Found,
+    /** The team's link, on a team that takes accounts. */
+    link: 'http://localhost:3113/#/team' as string | null,
     /** Functions that fail, with what they say. */
     failing: {} as Record<string, string>,
   }
@@ -129,7 +144,10 @@ export async function open(w: World, ui: Record<string, unknown> = {}) {
         if (w.failing.status) throw new HostError('function_not_found', w.failing.status)
         return w.status
       }),
-      reads('conversation::list', () => ({ conversations: w.conversations })),
+      reads('conversation::list', () => {
+        if (w.failing['conversation::list']) throw new HostError('SOME_CODE', w.failing['conversation::list'])
+        return { conversations: w.conversations }
+      }),
       reads('person::list', () => ({ people: w.people })),
       reads('machine::list', () => ({ machines: w.machines, waiting: w.waiting })),
       reads('thread::list', () => ({ threads: w.threads })),
@@ -195,6 +213,8 @@ export async function open(w: World, ui: Record<string, unknown> = {}) {
         return w.status
       }),
       does('team::use'),
+      does('team::find', () => w.found),
+      reads('team::link', () => ({ link: w.link })),
       does('setup::create', () => {
         w.status = { ...w.status, stage: 'ready' }
         return { recovery_code: 'ABCD-EFGH' }

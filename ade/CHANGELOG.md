@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **A story preview has an origin of its own**, as has every page a worker serves under `/ui-files`.
+  It is no longer a page of the console, so `localStorage`, `sessionStorage`, cookies and IndexedDB
+  are not available inside a story; one that uses them without a guard shows an error or stays
+  empty. A picture, sound, video or font of a type the stories worker does not know (`.bmp`, `.wav`,
+  `.ogg`, `.mov`, `.eot` and the like) no longer loads inside a story. If you opened
+  stories before, clear the browser's cache once after the update: files it kept can leave a preview
+  empty. Behind a proxy that signs people in with a cookie or HTTP login a preview can stay empty,
+  and clearing the cache does not help there.
 - **Sub-agents no longer push your chats off the list.** The sidebar lists the 200 newest
   conversations, and the sub-agents and side chats beside them no longer count, a workflow's
   included. Older ones come with "Load more" at the end of the list, and the number on a group counts
@@ -59,6 +67,11 @@
   ADE's own settings work as before.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
+- **A closed call shows its command without the passwords and tokens in it.** Its row reads
+  `API_KEY=••• make`, and so do the background list, a running monitor's card and the preview of a
+  chat to import. An argument named `password` or `api_key` reads `•••` too. The common forms are left
+  out, not every possible one. Open the call to see the whole command. A call that waits for your
+  approval looks as before.
 
 ### Added
 
@@ -118,6 +131,12 @@
 
 ### Fixed
 
+- **The engine's address is shown without its credentials, query and fragment** in the ADE's own log
+  lines, in `ade::status` and in `/runtime`, which the engine indicator shows. The ADE still connects
+  with the whole address. An address that can't be read, or has an `@` after its host, is shown as
+  "unparseable url". The ADE's log no longer has the SDK's "iii connected" line, the debug lines of
+  its telemetry connection or the trace lines of the WebSocket handshake, which repeat the address;
+  the ADE's lines at the start name the engine.
 - **What a page of the console observes goes to that page alone.** The functions a page registers
   for its own updates, such as the output of a terminal, a file watch or a chat, can no longer be
   observed by another worker, a script or an agent (`NOT_OBSERVABLE`). The page receives them as
@@ -257,3 +276,7 @@
   arguments are left alone. The transcript does not say which exposure a turn ran in, so in
   native exposure a function whose own arguments are exactly `{payload}` or `{description,
   payload}` with an object payload shows that way too; the ADE sends `agent_call` itself.
+- **An attached file stays one block in the message.** A file whose text holds the console's own
+  `attached-file` tag, iii's source code for example, reaches the agent whole. The tag is written with a
+  backslash there (`<\/attached-file>`), and a `<` in a file's name no longer reads as a tag. The chip
+  and the stored original are as before.

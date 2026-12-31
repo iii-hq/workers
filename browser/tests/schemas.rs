@@ -87,6 +87,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "browser::recording::read",
             "browser::recording::delete",
             "browser::recording::keep",
+            "browser::wrong::read",
+            "browser::wrong::detail",
             "browser::pick::hint",
             "browser::pick::start",
             "browser::pick::resolve",
