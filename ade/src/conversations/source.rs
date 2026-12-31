@@ -127,6 +127,8 @@ pub struct Transcript {
     pub warnings: Vec<String>,
     /// Claude Code only: the folders its rows name, each once, in order.
     pub(super) folders: Vec<String>,
+    /// The file ends before the chat's beginning: earlier messages could not be read.
+    pub breaks_off: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -318,7 +320,11 @@ fn records(mut reader: impl BufRead, mut visit: impl FnMut(Value) -> Result<()>)
     }
 }
 
+/// Said at the top of such a chat, and before it is imported.
+pub const BREAKS_OFF: &str = "The beginning of this chat is missing. Its file breaks off here, so earlier messages could not be brought over.";
+
 fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Result<Transcript> {
+    let mut breaks_off = false;
     let mut messages = Vec::new();
     let mut cwd = None;
     let mut launch_cwd = None;
@@ -586,14 +592,16 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                     visited.insert(entry_id.clone()),
                     "The history contains a parent cycle"
                 );
-                let (parent, before, projected) = nodes
-                    .remove(&entry_id)
-                    .context("The history has a missing parent message")?;
+                let Some((parent, before, projected)) = nodes.remove(&entry_id) else {
+                    breaks_off = true;
+                    break;
+                };
                 // The walk is leaf-first; reversing each row's own messages here keeps
                 // them in order once the whole list is reversed below.
                 messages.extend(projected?.into_iter().rev());
                 // A copy of a session may leave out what its summary stands for.
-                leaf = parent.or(before.filter(|id| nodes.contains_key(id)));
+                breaks_off = before.as_ref().is_some_and(|id| !nodes.contains_key(id));
+                leaf = parent.or(before.filter(|_| !breaks_off));
             }
             messages.reverse();
             // A parallel batch is filed one assistant row per call, so a call's result can sit
@@ -653,6 +661,9 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
     // same for every history, so the dialog says it once; warnings are for
     // problems with this one.
     let mut warnings = Vec::new();
+    if breaks_off {
+        warnings.push(BREAKS_OFF.into());
+    }
     if incomplete {
         warnings.push("The last record is still being written and was omitted. Wait for the source to finish before importing its complete history.".into());
     }
@@ -686,6 +697,7 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
         messages,
         warnings,
         folders,
+        breaks_off,
     })
 }
 
@@ -1160,6 +1172,12 @@ mod tests {
             row["isCompactSummary"] = json!(true);
             row
         };
+        let whole_or_not = |rows: Vec<Value>| {
+            let bytes = jsonl(rows);
+            let result = parse(Source::ClaudeCode, ID, bytes.as_slice(), 0).unwrap();
+            assert_eq!(result.breaks_off, result.warnings == [BREAKS_OFF]);
+            result.breaks_off
+        };
         let after = |rows: Vec<Value>| {
             let bytes = jsonl(rows);
             let result = parse(Source::ClaudeCode, ID, bytes.as_slice(), 0).unwrap();
@@ -1184,15 +1202,22 @@ mod tests {
             after(whole.clone()),
             ["first", "one", "second", "two", "third"]
         );
-        // The row before a summary isn't in the file, or lies behind it: what is there comes.
-        assert_eq!(after(whole[6..].to_vec()), ["third"]);
+        assert!(!whole_or_not(whole.clone()));
+        // The row before a summary, or any other, isn't in the file, or lies behind it: what is
+        // there comes, and the chat says that its beginning is missing.
+        for (from, left) in [(6, vec!["third"]), (5, vec!["two", "third"])] {
+            assert_eq!(after(whole[from..].to_vec()), left);
+            assert!(whole_or_not(whole[from..].to_vec()));
+        }
         let mut circle = whole[2..].to_vec();
         circle[0]["logicalParentUuid"] = json!("third");
-        assert_eq!(after(circle), ["second", "two", "third"]);
+        assert_eq!(after(circle.clone()), ["second", "two", "third"]);
+        assert!(whole_or_not(circle));
         // Any other row without a parent is a beginning.
         let mut other = whole;
         other[2]["subtype"] = json!("informational");
-        assert_eq!(after(other), ["second", "two", "third"]);
+        assert_eq!(after(other.clone()), ["second", "two", "third"]);
+        assert!(!whole_or_not(other));
     }
 
     #[test]

@@ -318,7 +318,7 @@ async fn import_transcript(
     let source = &transcript.conversation;
     // Refused before anything is created.
     let folder = continue_folder(source, continue_in)?;
-    let messages: Vec<_> = transcript
+    let mut messages: Vec<_> = transcript
         .messages
         .iter()
         .map(|message| {
@@ -376,6 +376,9 @@ async fn import_transcript(
         })
         .collect();
     let count = messages.len();
+    if transcript.breaks_off {
+        messages.insert(0, breaks_off_note(transcript.messages.first()));
+    }
     let total_messages = transcript
         .messages
         .iter()
@@ -434,6 +437,17 @@ async fn import_transcript(
         imported_messages: count,
         total_messages,
         imported_commands,
+    })
+}
+
+/// The first line of a chat whose beginning could not be read: a plain sentence, nobody's message.
+fn breaks_off_note(first: Option<&source::ExternalMessage>) -> Value {
+    json!({
+        "role": "custom",
+        "custom_type": "import_breaks_off",
+        "content": [{"type": "text", "text": source::BREAKS_OFF}],
+        "display": source::BREAKS_OFF,
+        "timestamp": first.map_or(0, |message| message.timestamp),
     })
 }
 
@@ -928,6 +942,7 @@ mod tests {
                 1,
             )],
             warnings: vec![],
+            breaks_off: false,
             folders: Vec::new(),
         };
         let first = import_transcript(&iii, history(), None).await.unwrap();
@@ -951,8 +966,10 @@ mod tests {
                 }])
             );
         }
-        // A history longer than one batch arrives whole and in order.
+        // A history longer than one batch arrives whole and in order. When its file breaks off,
+        // the chat's first line says so.
         let long = Transcript {
+            breaks_off: true,
             messages: (0..APPEND_BATCH * 2 + 50)
                 .map(|n| {
                     ExternalMessage::new(format!("m{n}"), "user", format!("text {n}"), n as i64)
@@ -967,8 +984,10 @@ mod tests {
             let all = stored[&long_result.session_id]["messages"]
                 .as_array()
                 .unwrap();
-            assert_eq!(all.len(), APPEND_BATCH * 2 + 50);
-            assert_eq!(all[0]["content"][0]["text"], "text 0");
+            assert_eq!(all.len(), APPEND_BATCH * 2 + 50 + 1);
+            assert_eq!(all[0]["role"], "custom");
+            assert_eq!(all[0]["display"], source::BREAKS_OFF);
+            assert_eq!(all[1]["content"][0]["text"], "text 0");
             assert_eq!(all[all.len() - 1]["content"][0]["text"], "text 449");
         }
         fail.store(true, Ordering::SeqCst);
