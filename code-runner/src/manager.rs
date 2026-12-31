@@ -289,11 +289,27 @@ impl Manager {
         // (`normalize_namespace`); which others the project has, only its
         // compose file knows while they don't run.
         let namespace = req.function_id.split("::").next().unwrap_or_default();
-        let compose = self.compose_file.as_ref().map(std::fs::read_to_string);
-        if compose.is_some_and(|file| file.is_ok_and(|yaml| declares_worker(&yaml, namespace))) {
-            return Err(CodeRunnerError::InvalidRequest(
-                iii_node_core::manager::worker_namespace_message(namespace),
-            ));
+        if let Some(file) = &self.compose_file {
+            let declared = std::fs::read_to_string(file)
+                .map_err(|e| e.to_string())
+                .and_then(|yaml| declares_worker(&yaml, namespace));
+            match declared {
+                Ok(false) => {}
+                Ok(true) => {
+                    return Err(CodeRunnerError::InvalidRequest(
+                        iii_node_core::manager::worker_namespace_message(namespace),
+                    ));
+                }
+                // Refused, not guessed: a file nobody can read names no worker.
+                Err(cause) => {
+                    return Err(CodeRunnerError::Engine(format!(
+                        "the project's compose file {} can't be read ({cause}), so nobody can \
+                         tell whether `{namespace}::` is a worker's. Restore the file or correct \
+                         its YAML, then register again.",
+                        file.display()
+                    )));
+                }
+            }
         }
         match req.lang {
             Lang::Python => return self.register_python(req).await,
@@ -794,15 +810,15 @@ const HANDLER_CHECK: &str = r#"if not callable(globals().get("handler")):
 
 /// Whether a compose file declares a worker called `name`: a container, or the
 /// package or folder one runs (`package://host/name@version`, `path://../name`).
-fn declares_worker(compose: &str, name: &str) -> bool {
+fn declares_worker(compose: &str, name: &str) -> Result<bool, String> {
     use serde_yaml_ng::Value;
-    let compose = serde_yaml_ng::from_str::<Value>(compose).unwrap_or_default();
+    let compose = serde_yaml_ng::from_str::<Value>(compose).map_err(|e| e.to_string())?;
     let containers = compose.get("containers").and_then(Value::as_mapping);
-    containers.into_iter().flatten().any(|(key, container)| {
+    Ok(containers.into_iter().flatten().any(|(key, container)| {
         let worker = container.get("worker").and_then(Value::as_str);
         let last = worker.and_then(|worker| worker.trim_end_matches('/').rsplit('/').next());
         key.as_str() == Some(name) || last.and_then(|last| last.split('@').next()) == Some(name)
-    })
+    }))
 }
 
 fn normalize_namespace(ns: &str) -> String {
@@ -1471,10 +1487,22 @@ mod router_tests {
             }
         }
         m.register(reg("my-app::charge", handler)).await.unwrap();
-        // A file that can't be read names nobody.
-        std::fs::remove_file(&file).unwrap();
-        m.register(reg("billing::charge", handler)).await.unwrap();
-        assert_eq!(bus.ids(), ["billing::charge", "my-app::charge"]);
+        // A file that isn't YAML, or that is gone, can't say whose a name is:
+        // nothing is registered, and the answer names the file.
+        for broken in [Some("containers: [unclosed"), None] {
+            match broken {
+                Some(text) => std::fs::write(&file, text).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            let err = m
+                .register(reg("other-app::charge", handler))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), "code-runner::engine", "{err}");
+            let path = file.display().to_string();
+            assert!(err.to_string().contains(&path), "{err}");
+        }
+        assert_eq!(bus.ids(), ["my-app::charge"]);
     }
 
     /// Both languages must deliver the wire's formats to the bus
