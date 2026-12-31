@@ -294,6 +294,9 @@ impl Sessions {
         }
         self.close_browser(profile).await;
         let tabs = self.tabs_of(profile);
+        for tab in &tabs {
+            tab.forget_steps();
+        }
         self.previews
             .clear_tabs(&tabs)
             .map_err(|e| format!("removing the tabs' pictures failed: {e}"))?;

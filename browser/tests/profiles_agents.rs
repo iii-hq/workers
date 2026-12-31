@@ -439,3 +439,119 @@ async fn a_conversation_at_rest_hears_nothing_of_a_profile_closed_while_it_waite
     assert!(timeout(Duration::from_secs(4), sent.recv()).await.is_err());
     world.end().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_screens_hear_steps_after_a_profile_closes_to_agents() {
+    if !private_home::in_child() {
+        return;
+    }
+    let Some(world) = World::start().await else {
+        eprintln!("skipping: `iii` not available");
+        return;
+    };
+    let mut observers = Vec::new();
+    let (send, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    for target in [AN_AGENTS, A_PAGES] {
+        let send = send.clone();
+        world.caller.register_function(
+            target,
+            RegisterFunction::new(move |event: Value| {
+                let _ = send.send((target, event["output"]["step"].clone()));
+                Ok::<_, iii_sdk::errors::Error>(json!(null))
+            }),
+        );
+        let source = Source::function(events::ON_STEP_FN).capture([iii_sdk::Capture::Output]);
+        let observer = world.caller.observe(source, target);
+        timeout(Duration::from_secs(30), observer.ready())
+            .await
+            .unwrap()
+            .unwrap();
+        observers.push(observer);
+    }
+
+    let url = format!("{}/check", serve_site());
+    let tab = world
+        .ask(true, functions::SESSIONS_START_ID, json!({ "url": url }))
+        .await
+        .unwrap();
+    let read = json!({ "session_id": tab["session_id"] });
+    let before = world
+        .ask(true, functions::STEPS_READ_ID, read.clone())
+        .await
+        .unwrap();
+    let first = &before["steps"][0];
+    assert_eq!(first["kind"], "navigate");
+    timeout(Duration::from_secs(10), async {
+        let mut waiting = vec![AN_AGENTS, A_PAGES];
+        while !waiting.is_empty() {
+            let (target, step) = heard.recv().await.unwrap();
+            if step == *first {
+                waiting.retain(|&other| other != target);
+            }
+        }
+    })
+    .await
+    .expect("both observers heard the opening step");
+
+    world
+        .ask(
+            false,
+            "browser::profiles::set-agents",
+            closed_to_agents("default"),
+        )
+        .await
+        .unwrap();
+    assert!(
+        world
+            .ask(true, functions::STEPS_READ_ID, read.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        world
+            .ask(false, functions::STEPS_READ_ID, read.clone())
+            .await
+            .unwrap(),
+        before
+    );
+    let rows = world
+        .ask(true, functions::SESSIONS_LIST_ID, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rows["sessions"], json!([]));
+
+    // A direct caller can use the profile. Without by, the worker describes the act.
+    let script = json!({ "session_id": tab["session_id"], "expression": "1" });
+    world.ask(false, "browser::evaluate", script).await.unwrap();
+    let after = world
+        .ask(false, functions::STEPS_READ_ID, read)
+        .await
+        .unwrap();
+    let last = &after["steps"][0];
+    assert_eq!(last["kind"], "script");
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let (target, step) = heard.recv().await.unwrap();
+            if step["id"] == last["id"] {
+                assert_eq!(target, A_PAGES);
+                if step == *last {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the screen heard the completed step");
+    let leaked = async {
+        while let Some((target, step)) = heard.recv().await {
+            if target == AN_AGENTS && step["id"] == last["id"] {
+                return;
+            }
+        }
+    };
+    assert!(timeout(Duration::from_millis(500), leaked).await.is_err());
+    for observer in observers {
+        let _ = observer.dispose().await;
+    }
+    world.end().await;
+}

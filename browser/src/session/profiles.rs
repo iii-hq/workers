@@ -313,6 +313,12 @@ impl Sessions {
             return true;
         }
         match function_id {
+            SESSIONS_LIST_ID => {
+                return self
+                    .list_tabs()
+                    .iter()
+                    .any(|tab| self.closed_to_agents(tab));
+            }
             // The recording may be gone by now, and its tab too.
             ON_RECORDING_CHANGED_FN => {
                 return named("profile").is_some_and(|id| !self.profiles.open_to_agents(id));
@@ -329,19 +335,15 @@ impl Sessions {
             }
             _ => {}
         }
+        if named("session_id").is_some_and(|id| self.unseen_tab(id)) {
+            return true;
+        }
         if let Some(id) = named("recording_id") {
             return !self
                 .recordings
                 .any(|r| r.recording_id == id && !self.recording_closed(r));
         }
-        if let Some(id) = named("session_id") {
-            return self.unseen_tab(id);
-        }
         match function_id {
-            SESSIONS_LIST_ID => self
-                .list_tabs()
-                .iter()
-                .any(|tab| self.closed_to_agents(tab)),
             SESSIONS_START_ID | CLEAR_BROWSER_DATA_ID => {
                 let incognito = input.get("incognito").and_then(Value::as_bool);
                 self.profile_to_open(named("profile"), incognito.unwrap_or(false), true)
