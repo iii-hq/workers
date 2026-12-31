@@ -125,6 +125,12 @@ pub struct EngineClient {
 }
 
 impl EngineClient {
+    /// The compose file every `compose::*` call of this harness is pinned to,
+    /// when a Compose daemon started it.
+    pub(crate) fn compose_file(&self) -> Option<&str> {
+        self.compose.file.as_deref()
+    }
+
     pub fn new(iii: Arc<IIIClient>, timeout_ms: u64) -> Self {
         Self {
             iii,
@@ -226,12 +232,12 @@ impl EngineClient {
             .ok()
     }
 
-    /// List registry function descriptors (best-effort; empty on failure).
-    pub async fn functions_list(&self) -> Vec<FunctionDescriptor> {
+    /// List registry function descriptors. `None` on failure, so the caller
+    /// keeps its previous list instead of declaring every function gone.
+    pub async fn functions_list(&self) -> Option<Vec<FunctionDescriptor>> {
         self.list(json!({}))
             .await
             .map(|v| parse_descriptor_list(&v))
-            .unwrap_or_default()
     }
 
     /// Whether the approval gate can approve a call in another namespace. A

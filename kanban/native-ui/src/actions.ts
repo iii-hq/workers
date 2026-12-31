@@ -1,17 +1,25 @@
 /** What the person does to tickets from more than one screen: open, make, assign, move, answer, many at once. */
 
-import { iii, type NodeRef } from '@iii-dev/native-ui'
+import { iii, type NodeRef, useContext } from '@iii-dev/native-ui'
 import { kanban, type Summary, type Ticket } from './api'
 import { quickAnswers } from './asks'
 import { allRows } from './board'
 import { setLane, setOpened } from './choices'
-import { mark, plural, priorityLabel, shareText } from './format'
+import { personOf } from './derived'
+import { mark, numbered, plural, priorityLabel, shareText, statusLabel } from './format'
+import { onward } from './ground'
 import { pick, pickAgent } from './pages/pick'
+import { every, known, letAgents, OwnProject, trialOf } from './pulse'
 import type { TicketRow } from './rows'
+import { arrived, type Doubt, doubtOf } from './said'
+import { stagesOf } from './stages'
 import {
+  type BoardMeta,
   filters,
   lanes,
   meta,
+  milestoneOf,
+  milestones,
   moveTicket,
   nameOf,
   OFFLINE,
@@ -21,7 +29,11 @@ import {
   readable,
   scope,
   setFilters,
+  summaryOf,
+  switchBoard,
   toast,
+  unsure,
+  write,
   wrote,
 } from './state'
 import { answer, asks } from './waiting'
@@ -43,15 +55,20 @@ export const stopFinding = (): void => {
 }
 /** The host counts the seconds of a touch, not of a page on its way: a second touch must not open it twice. */
 let opening = false
-export async function openTicket(key: string): Promise<void> {
+export async function openTicket(key: string, alone = false): Promise<void> {
   if (opening) return
   opening = true
   setTimeout(() => {
     opening = false
   }, 400)
   finding++
-  setOpened(key)
-  await iii.nav.push('ticket', { key })
+  if (!alone) setOpened(key)
+  await iii.nav.push('ticket', { key, ...onward(alone) })
+}
+/** `openTicket` for what the root's pages and a tab's draw alike: from a tab, it stays in the tab. */
+export function useOpenTicket(): (key: string) => void {
+  const alone = !!useContext(OwnProject)
+  return (key) => void openTicket(key, alone)
 }
 
 /** Opens a ticket by its key, whether or not the board on screen holds it. */
@@ -66,16 +83,17 @@ export const findTicket = (key: string, found: () => void): Promise<void> =>
     if (mine !== finding) return
     if (!known) return toast(`There is no ticket ${key}`)
     found()
-    await openTicket(known)
+    void switchBoard(known.board)
+    await openTicket(known.key)
   })
 
-export async function newTicket(status?: string | null): Promise<void> {
+export async function newTicket({ status, milestone }: { status?: string; milestone?: string } = {}): Promise<void> {
   const m = meta()
   if (!m) return
   const project = projectOf(scope())
   const result = await iii.nav.push<{ key: string; status: string }>('new', {
     status: status ?? m.defaultStatus,
-    ...(project && !project.archived ? { project: project.id } : {}),
+    ...(project && !project.archived ? { project: project.id, ...(milestone ? { milestone } : {}) } : {}),
   })
   if (!result || typeof result.key !== 'string') return
   if (typeof result.status === 'string') setLane(result.status)
@@ -87,15 +105,16 @@ export async function newTicket(status?: string | null): Promise<void> {
 /** Projects in the header's menu: past these, a page with a search. */
 const PROJECTS_SHOWN = 9
 
-const showProject = (id: string | null) => setFilters({ ...filters(), projects: id === null ? [] : [id] })
+export const showProject = (id: string | null) => setFilters({ ...filters(), projects: id === null ? [] : [id] })
 
-/** The projects with something open first, the ones with the most of it before. */
+/** The projects with something open first, the ones with the most of it before; the runs of the agent kits aside. */
 export async function chooseProject(anchor: NodeRef | null): Promise<void> {
   const now = scope()
   const open = (p: { total: number; done: number }) => p.total - p.done
   const live = projects()
-    .filter((p) => !p.archived)
+    .filter((p) => !p.archived && !p.run)
     .sort((a, b) => Number(open(b) > 0) - Number(open(a) > 0) || open(b) - open(a))
+  const runs = projects().filter((p) => !p.archived && p.run)
   const current = projectOf(now)
   const first = live.slice(0, PROJECTS_SHOWN)
   if (current && !first.includes(current)) first.unshift(current)
@@ -110,14 +129,37 @@ export async function chooseProject(anchor: NodeRef | null): Promise<void> {
         ...mark(p.id === now, open(p) > 0 ? `${open(p)} open` : undefined),
       })),
       ...(more ? [{ label: 'More projects…', icon: 'search' }] : []),
+      ...(runs.length ? [{ label: 'Agent runs…', icon: 'bot', hint: String(runs.length) }] : []),
     ],
   })
-  if (choice === 0) showProject(null)
-  else if (first[choice - 1]) showProject(first[choice - 1].id)
-  else if (more && choice === first.length + 1) {
-    const picked = await pick({ kind: 'project', current: now })
-    if (picked) showProject(picked.value ?? '')
-  }
+  if (choice === 0) return showProject(null)
+  if (first[choice - 1]) return showProject(first[choice - 1].id)
+  if (choice < 0) return
+  const picked = await pick(
+    more && choice === first.length + 1
+      ? { kind: 'project', current: now }
+      : { kind: 'project', current: now, runs: true },
+  )
+  if (picked) showProject(picked.value ?? '')
+}
+
+export async function newProject(): Promise<void> {
+  const result = await iii.nav.push<{ id: string }>('new-project')
+  if (result && typeof result.id === 'string') showProject(result.id)
+}
+
+/** Another number of agents at once, once the person has read which rule changes. */
+export async function letMoreWork(p: { id: string; name: string }): Promise<void> {
+  const trial = trialOf(p.id)
+  if (!trial?.change) return
+  const { agents, change } = trial
+  const rules = change.rules.map((r) => `${nameOf(r.agent)}: ${r.from === r.to ? r.to : `${r.from} to ${r.to}`}`)
+  const ok = await iii.ui.confirm({
+    title: `${plural(agents, 'agent')} at once on ${p.name}?`,
+    message: `The dispatch rules that name it change. ${rules.join('. ')}.`,
+    confirm: `Let ${plural(agents, 'agent')} work`,
+  })
+  if (ok && (await letAgents(p.id, agents, change))) toast(`${p.name}: ${plural(agents, 'agent')} at once`, 'success')
 }
 
 // ── One ticket ──────────────────────────────────────────────────────────────
@@ -138,6 +180,9 @@ export async function ticketMenu(
     { label: 'Move to…', icon: 'columns-2', run: moveTo },
     { label: 'Assign…', icon: 'user-plus', run: (row) => assign([row]) },
     { label: 'Priority…', icon: 'signal-high', run: (row) => setPriority([row]) },
+    ...(m && live(item.key)?.project_id
+      ? [{ label: 'Milestone…', icon: 'milestone', run: (row: Summary) => setMilestone([row]) }]
+      : []),
     {
       label: 'Copy key',
       icon: 'copy',
@@ -186,6 +231,121 @@ export function answerCard(item: TicketRow, i: number): void {
   if (!ask || !option) toast('That question is over')
   else void answer(ask, item.ticketKey, [{ header: ask.items[0].header, choice: option.label }], option.label)
 }
+
+// ── A ticket that is ready ──────────────────────────────────────────────────
+
+/** The stage of a column. */
+const stageOf = (id: string) => {
+  const m = meta()
+  return m && stagesOf({ columns: m.columns, done: m.done, canceled: m.canceled }).get(id)
+}
+
+/**
+ * The ticket as the worker has it, right before it is closed or sent back: an agent goes on while the person reads.
+ * Null when it is no longer there to be looked at, and why is said.
+ */
+async function inReview(row: Summary): Promise<Ticket | null> {
+  const t = await kanban.ticket(row.id)
+  if (!t.deleted_at && stageOf(t.status) === 'review') return t
+  write(summaryOf(t))
+  toast(
+    t.deleted_at
+      ? `Nothing changed: ${t.key} was deleted`
+      : `Nothing changed: ${t.key} is in ${statusLabel(meta()?.columns ?? [], t.status)} now`,
+  )
+  return null
+}
+
+/** Everything it had to be is met, and the person says so: it is done. */
+export async function approve(row: Summary): Promise<void> {
+  const done = meta()?.done
+  if (!done) return
+  const [t, at] = await Promise.all([
+    inReview(row),
+    kanban.overview(row.project_id, undefined, known(row.project_id ?? every())),
+  ])
+  if (!t) return
+  const { met, total } = t.met
+  const asks = t.open_questions > 0
+  // The worker doesn't call it ready while somebody works on it.
+  const who = at.working.find((w) => w.ticket.id === t.id)?.who
+  if (asks || !total || met < total || who) {
+    write(summaryOf(t))
+    const why = asks
+      ? 'it asks you something first'
+      : who && total && met === total
+        ? `${personOf(who).name} is working on it`
+        : `${met} of ${total} is met now`
+    return toast(`Nothing changed: ${t.key} isn't ready any more, ${why}`)
+  }
+  if (await moveTicket(t.id, done, undefined, t.status)) toast(`${t.key} is done`, 'success')
+}
+
+/** What was said to send a ticket back, until it went: it is still there on the next try, and isn't said twice. */
+const back = new Map<string, { words: string; doubt: Doubt | null }>()
+/** The tickets whose words are on their way: a second time would say them twice. */
+const goingBack = new Set<string>()
+
+/** Back to the one who worked on it, with what is missing. */
+export async function sendBack(row: Summary): Promise<void> {
+  const m = meta()
+  if (!m) return
+  if (goingBack.has(row.id)) return toast(`${row.key} is already going back`)
+  const before = back.get(row.id)
+  const said = await iii.nav.push<{ text: string }>('text', {
+    title: `Send ${row.key} back`,
+    initial: before?.words ?? '',
+    multiline: true,
+    plain: true,
+    placeholder: 'What is missing, or what to change',
+    save: 'Send it back',
+  })
+  if (typeof said?.text !== 'string') return
+  // The same ticket may have been open twice, beside the board and on a page of its own.
+  if (goingBack.has(row.id)) return toast(`${row.key} is already going back`)
+  goingBack.add(row.id)
+  try {
+    await goBack(row, m, said.text.trim())
+  } finally {
+    goingBack.delete(row.id)
+  }
+}
+
+async function goBack(row: Summary, m: BoardMeta, words: string): Promise<void> {
+  const to = m.columns.find((c) => stageOf(c.id) === 'doing')?.id ?? m.defaultStatus
+  const before = back.get(row.id)
+  back.set(row.id, { words, doubt: before?.doubt ?? null })
+  const t = await inReview(row)
+  if (!t) return
+  // The words first: whoever takes it again reads them. The ones of the try before may have arrived.
+  const there = before?.doubt?.body === words && arrived(t, before.doubt)
+  if (words && !there) {
+    const doubt = doubtOf(t, words, null)
+    try {
+      const next = await kanban.comment(t.id, words, null)
+      back.set(t.id, { words, doubt })
+      wrote(next)
+    } catch (err) {
+      if (!unsure(err)) throw err
+      back.set(t.id, { words, doubt })
+      const now = await kanban.ticket(t.id).catch(() => null)
+      if (!now || !arrived(now, doubt)) {
+        const stays = `${t.key} stays where it is, and your words are kept for the next try`
+        return toast(`It isn't known whether your words arrived. ${stays}`, 'error')
+      }
+    }
+  }
+  if (!(await moveTicket(t.id, to, undefined, t.status))) return
+  back.delete(t.id)
+  toast(`${t.key} went back`)
+}
+
+/** The same from a card, where the ticket is only a row. */
+export const actOn = (item: TicketRow, act: (row: Summary) => Promise<void>): Promise<void> =>
+  tell(() => {
+    const row = live(item.key)
+    return row ? act(row) : toast(`${item.ticketKey} is no longer here`)
+  })
 
 // ── Many tickets ────────────────────────────────────────────────────────────
 
@@ -267,6 +427,49 @@ export const setPriority: Many = async (rows, still = live) => {
     still,
     (took) => `${what(took)}: ${priority} priority`,
     (row) => kanban.update(row.id, { priority }),
+  )
+}
+
+/** Makes a milestone and resolves with its id, or null after Back. */
+export async function newMilestone(project: string): Promise<string | null> {
+  const made = await iii.nav.push<{ id: string }>('milestone', { project })
+  return typeof made?.id === 'string' ? made.id : null
+}
+
+/** Puts tickets in a milestone of their project, or takes them out of one: a ticket can be in several. */
+export const setMilestone: Many = async (rows, still = live) => {
+  const project = shared(rows, (t) => t.project_id ?? '')
+  if (!project) {
+    toast(project === '' ? 'A milestone is of a project: choose one first' : 'These tickets are of several projects')
+    return null
+  }
+  const inAll = (id: string) => rows.every((t) => t.milestone_ids.includes(id))
+  const choices = milestones().filter(
+    (m) => m.project_id === project && (m.state !== 'completed' || rows.some((t) => t.milestone_ids.includes(m.id))),
+  )
+  const some = rows.some((t) => t.milestone_ids.length)
+  const choice = await iii.ui.actionMenu(null, {
+    title: `Milestones of ${what(rows)}`,
+    actions: [
+      ...choices.map((m) => ({ label: numbered(m), ...mark(inAll(m.id)) })),
+      ...(some ? [{ label: 'No milestone', icon: 'circle-dashed' }] : []),
+      { label: 'New milestone…', icon: 'plus' },
+    ],
+  })
+  if (choice < 0) return null
+  const picked = choices[choice]?.id ?? (some && choice === choices.length ? '' : await newMilestone(project))
+  if (picked === null) return null
+  const out = !!picked && inAll(picked)
+  const name = milestoneOf(picked)?.name ?? 'the milestone'
+  return each(
+    rows,
+    still,
+    (took) => (!picked ? `${what(took)} in no milestone` : `${what(took)} ${out ? 'out of' : 'in'} ${name}`),
+    (row) =>
+      kanban.update(
+        row.id,
+        !picked ? { milestones: [] } : out ? { remove_milestones: [picked] } : { add_milestones: [picked] },
+      ),
   )
 }
 

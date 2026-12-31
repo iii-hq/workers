@@ -13,7 +13,7 @@ use mention_contract::{
 };
 use serde_json::json;
 
-use crate::board::{self, BoardContext, changed_at, name_line, summarize};
+use crate::board::{self, BoardContext, changed_at, name_line, summary_of};
 use crate::config::KanbanConfig;
 use crate::milestones::{self, MilestoneState};
 use crate::plan::{self, ProjectStatus};
@@ -117,7 +117,7 @@ pub fn view(board: &Board, ticket: &Ticket, config: &KanbanConfig) -> MentionVie
             context: Some(json!({ "id": ticket.key })),
         }),
         summary: Some(summary(board, ticket, config)),
-        data: Some(preview_data(board, ticket)),
+        data: Some(preview_data(board, ticket, config)),
         updated_at: Some(changed_at(ticket, board.plans.get(&ticket.id)).to_string()),
         fields,
     }
@@ -128,8 +128,8 @@ const DESCRIPTION_EXCERPT_CHARS: usize = 280;
 
 /// What the kanban preview card draws from: the board-card projection plus
 /// the start of the description (never the comments or activity).
-fn preview_data(board: &Board, ticket: &Ticket) -> serde_json::Value {
-    let mut data = serde_json::to_value(summarize(ticket, board.plans.get(&ticket.id)))
+fn preview_data(board: &Board, ticket: &Ticket, config: &KanbanConfig) -> serde_json::Value {
+    let mut data = serde_json::to_value(summary_of(board, ticket, &config.stages()))
         .unwrap_or_else(|_| json!({}));
     let description = ticket.description.trim();
     let excerpt: String = description

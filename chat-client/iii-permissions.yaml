@@ -1,0 +1,25 @@
+# Agent permissions for the chat-client worker.
+version: 1
+
+rules:
+  # Plumbing between the page, the settings and the team, never an agent's.
+  - '!chat-client::ui-content'
+  - '!chat-client::native-ui'
+  - '!chat-client::file::part'
+  - '!chat-client::on-config-change'
+  - '!chat-client::on-team-change'
+  - '!chat-client::typing'
+  # Who may read a person's private messages is that person's decision, taken
+  # on their screen: which machines are in, whose key is trusted, which team.
+  - '!chat-client::setup::*'
+  - '!chat-client::machine::*'
+  - '!chat-client::recovery::*'
+  - '!chat-client::person::verify'
+  - '!chat-client::person::trust'
+  - '!chat-client::team::*'
+  # Names and state, never what somebody wrote.
+  - chat-client::status
+  - chat-client::person::list
+  # Everything else waits for the person. Reading a conversation gives private
+  # messages to the agent's model, and what an agent sends goes out in the
+  # person's name.

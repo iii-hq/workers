@@ -206,9 +206,10 @@ middleware_function_ids: [app::mcp-auth]
 
 `app::mcp-auth` is a function of your app. It gets the request's
 `request.headers` and answers `{"action": "continue"}` for a key it issued,
-or `{"action": "respond", "response": {"status_code": 401}}`. Any other
-answer lets the request in, so return one of the two. A call that fails or
-times out is refused (500, 504). Your app issues and revokes those keys;
+or `{"action": "respond", "response": {"status_code": 401}}`. Return
+one of the two: `http` refuses the request on any other answer (500), and
+older versions let it in. A call that fails or times out is refused
+(500, 504). Your app issues and revokes those keys;
 rbac-proxy still decides what every client let in may call. A revoked key
 does not close a session stream (`GET`) that is already open.
 
