@@ -12,8 +12,8 @@ import { goTo, type OpenTab, sessionOf, since, stay } from './state'
 
 /** What didn't work of a recording, until it is put aside. */
 export interface Fault {
-  /** `ffmpeg`: the worker's machine lacks what makes a video. */
-  of: 'ffmpeg' | 'start' | 'stop'
+  /** `ffmpeg`: the worker's machine lacks what makes a video. `unsure`: whether it began, nobody could say. */
+  of: 'ffmpeg' | 'start' | 'unsure' | 'stop'
   detail: string
 }
 
@@ -100,26 +100,38 @@ export const nameOf = (rec: Recording): string =>
 const stopping = new Set<string>()
 let reading: Promise<void> | null = null
 let again = false
+/** How many reads were made, and which of them was the last that a list came of. */
+let reads = 0
+let answered = 0
 
-/** Reads the list, one read at a time; over once what it was when this was called is known. */
-export function readRecordings(): Promise<void> {
+/**
+ * Reads the list, one read at a time, and gives it as a read since this was
+ * called found it. Null: every such read failed. Then a recording that isn't in
+ * {@link recordings} may be there all the same: only a list from here says that
+ * one is gone.
+ */
+export async function readRecordings(): Promise<readonly Recording[] | null> {
+  const before = reads
   again = true
-  reading ??= read().finally(() => {
-    reading = null
-  })
-  return reading
+  reading ??= read()
+  await reading
+  return answered > before ? recordings() : null
 }
 
 async function read(): Promise<void> {
   while (again) {
     again = false
+    const one = ++reads
     try {
       apply(await browser.recordings())
+      answered = one
       setRecordingsError(null)
     } catch (err) {
       setRecordingsError(readable(err))
     }
   }
+  // Here and not once this is over: who asks in between would wait for a read that nobody makes.
+  reading = null
 }
 
 /** A read later than another by less than this is as late as its answer: the clock doesn't jump for it. */
@@ -209,24 +221,26 @@ export async function record(tab: OpenTab): Promise<void> {
       started_ms: Date.now(),
     })
     if (rec) remember(rec.id)
-    await readRecordings()
+    const list = await readRecordings()
     // The page is being recorded, though the list couldn't be read: the answer is enough for its line and its
-    // Stop, until a reading says otherwise.
+    // Stop, until a reading says otherwise. One that was on its way may have told of it, or of its end.
     const isTold = unwrap(films)[tab.id]?.rec || recordings()?.some((r) => r.id === rec?.id)
-    if (rec && recordingsError() !== null && !isTold) change(tab.id, { rec, since: rec.started })
+    if (rec && !list && !isTold) change(tab.id, { rec, since: rec.started })
   } catch (err) {
-    await readRecordings()
+    const list = await readRecordings()
+    const code = err instanceof IiiError ? err.code : null
     // Somebody was first; or it began and only the answer is late, which its line says better.
     if (unwrap(films)[tab.id]?.rec) {
-      if (!(err instanceof IiiError && err.code === 'timeout')) iii.ui.toast(readable(err), 'error')
+      if (code !== 'timeout') iii.ui.toast(readable(err), 'error')
     } else {
       const able = await browser.doctor().then(
         (d) => d?.recording_available !== false,
         () => true,
       )
+      const isUnsure = !list && (code === 'timeout' || code === 'connection_lost')
       // Somebody may have begun one while that was asked.
       if (!unwrap(films)[tab.id]?.rec)
-        change(tab.id, { fault: { of: able ? 'start' : 'ffmpeg', detail: readable(err) } })
+        change(tab.id, { fault: { of: !able ? 'ffmpeg' : isUnsure ? 'unsure' : 'start', detail: readable(err) } })
     }
   } finally {
     change(tab.id, { busy: undefined })
@@ -276,11 +290,11 @@ export async function stopRecording(rec: Recording, isSeen?: () => boolean): Pro
   stopping.add(rec.id)
   try {
     const failed = await browser.stopRecording(id).then(() => null, readable)
-    await readRecordings()
+    const list = await readRecordings()
     const now = recordings()?.find((r) => r.id === rec.id)
     if (failed === null || (now && now.state !== 'recording')) {
       // It is over, as the worker said, though the list couldn't be read.
-      if (recordingsError() !== null && isMade(rec)) change(id, { rec: undefined, since: undefined })
+      if (!list && isMade(rec)) change(id, { rec: undefined, since: undefined })
       const why = brokenOf(now)
       if (!isSeen) done(rec.id, why, isHere())
       else if (why && !isSeen()) offerBroken(rec.id, why)

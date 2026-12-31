@@ -41,7 +41,7 @@ import {
   isYours,
   nameOf,
   readRecordings,
-  recordings,
+  recordingsError,
   stopRecording,
   whoOf,
 } from '../recordings'
@@ -84,6 +84,8 @@ export function RecordingPage(props: { params: JsonObject }) {
     try {
       const read = await browser.recording(id)
       if (ask !== asked || !here) return
+      setLost(null)
+      setGone(false)
       // The list leaves out what can't be read: that it isn't there says nothing.
       setError(read.recording ? null : "The worker answered with something this screen doesn't know")
       if (!read.recording) return
@@ -91,9 +93,9 @@ export function RecordingPage(props: { params: JsonObject }) {
       setRec(read.recording)
     } catch (err) {
       // The worker says it in words: its list tells a recording that is gone from one that can't be read.
-      await readRecordings()
+      const list = await readRecordings()
       if (ask !== asked || !here) return
-      if (recordings()?.some((r) => r.id === id) === false) setGone(true)
+      if (list && !list.some((r) => r.id === id)) setGone(true)
       else setError(readable(err))
     }
   }
@@ -195,12 +197,18 @@ export function RecordingPage(props: { params: JsonObject }) {
 
   const stop = async (r: Recording) => {
     // The tab may be recorded anew by now, or the list not be read yet: then this page is behind.
-    if (!isMade(r)) await readRecordings()
+    const isRead = isMade(r) || (await readRecordings()) !== null
     if (!here) return
-    if (!isMade(r)) return load()
+    if (!isMade(r)) {
+      // Which one Stop would end, nobody knows.
+      if (!isRead) iii.ui.toast(recordingsError() ?? '', 'error')
+      return load()
+    }
     const why = await stopRecording(r, () => here)
     if (!here) return
     if (!why) return load()
+    // What is still being read is from before.
+    asked++
     setLost(why)
     setGone(true)
   }

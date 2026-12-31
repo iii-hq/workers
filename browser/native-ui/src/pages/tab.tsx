@@ -285,7 +285,11 @@ export function TabPage(props: TabPageProps) {
             tag: 'record-error',
             icon: 'film',
             tone: 'danger',
-            title: fault.of === 'stop' ? "The recording wasn't saved" : "The recording didn't begin",
+            title: {
+              start: "The recording didn't begin",
+              unsure: 'The recording may not have begun',
+              stop: "The recording wasn't saved",
+            }[fault.of],
             sub: fault.detail,
             button: { tag: 'record-again', text: 'Record again', press: () => void record(tab) },
             wide: true,
