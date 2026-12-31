@@ -112,6 +112,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::ask::list",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "harness::restart::preview",
             "iii::background::list",
             "iii::background::read",
             "iii::background::stop",

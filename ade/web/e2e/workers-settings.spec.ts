@@ -24,6 +24,17 @@ declare global {
       loadFailures: number
       snapshotMode: 'success' | 'error'
       restartMode: 'success' | 'error'
+      interruptions: {
+        chats: {
+          session_id: string
+          title: string
+          harness: string
+          effect: 'ends' | 'may_end' | 'call_cut' | 'goes_on'
+          waiting?: string
+        }[]
+        commands: number
+        terminals: number
+      } | null
       readDelay: number
       savedCount: number
       commands: () => { id: string; bindings: string[]; enabled: boolean }[]
@@ -6697,3 +6708,77 @@ for (const theme of ['dark', 'light']) {
     })
   }
 }
+
+test('a restart says which chats and commands it interrupts, and asks only then', async ({
+  page,
+}) => {
+  await page.goto(fixture)
+  await selectWorker(page, 'agent')
+  const restart = page.getByRole('button', { name: 'Restart', exact: true })
+  const dialog = page.getByRole('alertdialog')
+  const restarts = () =>
+    page.evaluate(
+      () =>
+        window.__WORKERS_HARNESS__.calls.filter(
+          (call) => call.functionId === 'compose::restart',
+        ).length,
+    )
+
+  // Nothing is lost: a chat that goes on by itself is no reason to ask.
+  await page.evaluate(() => {
+    window.__WORKERS_HARNESS__.interruptions = {
+      chats: [
+        {
+          session_id: 's1',
+          title: 'Fix the login form',
+          harness: 'Claude Code',
+          effect: 'goes_on',
+        },
+      ],
+      commands: 0,
+      terminals: 0,
+    }
+  })
+  await restart.click()
+  await expect.poll(restarts).toBe(1)
+  await expect(dialog).toHaveCount(0)
+
+  await page.evaluate(() => {
+    window.__WORKERS_HARNESS__.interruptions = {
+      chats: [
+        {
+          session_id: 's2',
+          title: 'Read the logs',
+          harness: 'Codex',
+          effect: 'ends',
+          waiting: 'question',
+        },
+      ],
+      commands: 2,
+      terminals: 1,
+    }
+  })
+  await restart.click()
+  await expect(dialog).toContainText('Restart agent?')
+  for (const line of [
+    "“Read the logs” (Codex) waits for your answer. Its question goes away, and it doesn't go on by itself.",
+    '2 background commands end.',
+    '1 open terminal closes.',
+  ])
+    await expect(dialog.getByText(line, { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await restarts()).toBe(1)
+
+  await restart.click()
+  await dialog.getByRole('button', { name: 'Restart', exact: true }).click()
+  await expect.poll(restarts).toBe(2)
+  const asked = await page.evaluate(() =>
+    window.__WORKERS_HARNESS__.calls
+      .filter((call) => call.functionId === 'harness::restart::preview')
+      .map((call) => call.payload),
+  )
+  expect(asked).toEqual(
+    Array.from({ length: 3 }, () => ({ workers: ['agent'], stop: false })),
+  )
+})

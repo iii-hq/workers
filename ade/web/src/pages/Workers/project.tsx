@@ -138,7 +138,7 @@ export function ProjectView({
   const outdated = packages.filter((c) => latest.outdated(c.name))
   const known = packages.filter((c) => latest.of(c.name)).length
   const current = packages.filter((c) => latest.current(c.name)).length
-  const { busy, confirm } = actions
+  const { busy, confirmRestart, everyone } = actions
   const provider = snapshot.updateProvider
   const namespace = provider?.namespace
   // A replacement can keep both the container name and its versions.
@@ -168,18 +168,21 @@ export function ProjectView({
 
   const lifecycle = async (verb: 'up' | 'down' | 'restart') => {
     if (verb !== 'up') {
-      const ok = await confirm({
-        title:
-          verb === 'down'
-            ? 'Stop every container?'
-            : 'Restart every container?',
-        description:
-          verb === 'down'
-            ? 'Compose stops the whole project in reverse dependency order. The daemon keeps running.'
-            : 'Compose restarts the whole project in dependency order.',
-        confirmLabel: verb === 'down' ? 'Stop all' : 'Restart all',
-        tone: verb === 'down' ? 'danger' : 'default',
-      })
+      const ok = await confirmRestart(
+        {
+          title:
+            verb === 'down'
+              ? 'Stop every container?'
+              : 'Restart every container?',
+          description:
+            verb === 'down'
+              ? 'Compose stops the whole project in reverse dependency order. The daemon keeps running.'
+              : 'Compose restarts the whole project in dependency order.',
+          confirmLabel: verb === 'down' ? 'Stop all' : 'Restart all',
+          tone: verb === 'down' ? 'danger' : 'default',
+        },
+        { containers: everyone, stop: verb === 'down' },
+      )
       if (!ok) return
     }
     const label = {
@@ -207,21 +210,24 @@ export function ProjectView({
     const { targets, changes } = updatePlan(names, packages, latest.of)
     const inPlace = changes !== null
     const one = names.length === 1
-    const ok = await confirm({
-      title: one
-        ? `Update ${names[0]} to ${latest.of(names[0])}?`
-        : `Update ${names.length} packages?`,
-      description: withAlsoStarts(
-        `${one ? '' : `${targets.join(', ')}. `}${
-          inPlace
-            ? `Compose installs ${one ? 'it' : 'them'} and restarts only ${one ? names[0] : `these ${names.length} containers`}; the rest keep running.`
-            : `Compose resolves ${one ? 'it and its' : 'them and their'} dependencies again, and restarts the whole project when what runs changes.`
-        }`,
-        actions.idle,
-        names,
-      ),
-      confirmLabel: inPlace ? 'Update' : 'Update and restart all',
-    })
+    const ok = await confirmRestart(
+      {
+        title: one
+          ? `Update ${names[0]} to ${latest.of(names[0])}?`
+          : `Update ${names.length} packages?`,
+        description: withAlsoStarts(
+          `${one ? '' : `${targets.join(', ')}. `}${
+            inPlace
+              ? `Compose installs ${one ? 'it' : 'them'} and restarts only ${one ? names[0] : `these ${names.length} containers`}; the rest keep running.`
+              : `Compose resolves ${one ? 'it and its' : 'them and their'} dependencies again, and restarts the whole project when what runs changes.`
+          }`,
+          actions.idle,
+          names,
+        ),
+        confirmLabel: inPlace ? 'Update' : 'Update and restart all',
+      },
+      { containers: inPlace ? names : everyone },
+    )
     if (!ok) return
     await actions.track(
       one
@@ -235,13 +241,16 @@ export function ProjectView({
   }
 
   const stopDaemon = async () => {
-    const ok = await confirm({
-      title: 'Stop the compose daemon?',
-      description:
-        'Every project it supervises goes down and the daemon exits. This page has nothing to show until a daemon returns.',
-      confirmLabel: 'Stop daemon',
-      tone: 'danger',
-    })
+    const ok = await confirmRestart(
+      {
+        title: 'Stop the compose daemon?',
+        description:
+          'Every project it supervises goes down and the daemon exits. This page has nothing to show until a daemon returns.',
+        confirmLabel: 'Stop daemon',
+        tone: 'danger',
+      },
+      { containers: everyone, stop: true },
+    )
     if (!ok) return
     await actions.run('Stopping the daemon', async () => {
       await api.stopDaemon()

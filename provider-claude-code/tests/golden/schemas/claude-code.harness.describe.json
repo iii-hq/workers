@@ -50,6 +50,10 @@
           "model": {
             "type": "boolean"
           },
+          "outlives_restart": {
+            "description": "Its running turns go on when this worker restarts: the background session keeps working, and the turn is picked up again.",
+            "type": "boolean"
+          },
           "permissions": {
             "description": "Permission cards v2, their relay states and the rules screen (`claude-code::permissions::*`, permission-requests §7.3).",
             "type": "boolean"
@@ -85,6 +89,7 @@
           "instructions",
           "limits",
           "model",
+          "outlives_restart",
           "permissions",
           "retry",
           "said",

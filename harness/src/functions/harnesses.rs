@@ -48,7 +48,7 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
      icon_svg?, account_family, limits_detail?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
-     switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }] }. iii (this worker's own loop) comes first, \
+     switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits, outlives_restart } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
      can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
@@ -64,7 +64,8 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      of one with `side_chats` have side chats (harness::side-chat::open); one with `instructions` \
      gives a send's `options.system_prompt` to its agent; one with `limits` holds a conversation to a \
      function policy that asks the person (`options.functions.ask`), and `limits_detail` says why one \
-     that could doesn't now. `mark` names the \
+     that could doesn't now; the running turns of one with `outlives_restart` go on when its \
+     worker restarts. `mark` names the \
      provider mark that stands for a harness (\"claude-code\"), `icon_svg` is its own monochrome <svg>. \
      `account_family` names the accounts its turns run on in harness::accounts::list (\"claude-code\", \
      \"codex\"), null for none.";
@@ -311,6 +312,12 @@ pub struct HarnessCapabilities {
     /// runs there, and only the agent's own rules hold it.
     #[serde(default)]
     pub limits: bool,
+    /// Its running turns outlive a restart of its worker: the agent keeps
+    /// working in a process of its own, and the worker picks the turn up again.
+    /// Without it a restart ends them (`harness::restart::preview` says so
+    /// beforehand).
+    #[serde(default)]
+    pub outlives_restart: bool,
 }
 
 /// One harness in the catalogue.
@@ -425,6 +432,7 @@ pub fn iii_entry() -> HarnessEntry {
             side_chats: true,
             instructions: true,
             limits: true,
+            outlives_restart: true,
         },
     }
 }
@@ -1155,6 +1163,9 @@ pub struct ForeignTarget {
     pub limits: bool,
     /// Why it doesn't now ([`HarnessEntry::limits_detail`]).
     pub limits_detail: Option<String>,
+    /// The harness declares `outlives_restart`: its running turns go on when
+    /// its worker restarts.
+    pub outlives_restart: bool,
 }
 
 /// Where a send runs.
@@ -1213,6 +1224,7 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 instructions: entry.capabilities.instructions,
                 limits: entry.capabilities.limits,
                 limits_detail: entry.limits_detail,
+                outlives_restart: entry.capabilities.outlives_restart,
             },
         );
     }
@@ -1483,7 +1495,7 @@ mod tests {
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
         assert!(LIST_DESC.contains(
             "stop, switch_from, switch_to, accounts, retry, steer, background, permissions, \
-             delegation, side_chats, instructions, limits }"
+             delegation, side_chats, instructions, limits, outlives_restart }"
         ));
     }
 
@@ -2172,6 +2184,7 @@ mod tests {
                 instructions: false,
                 limits: false,
                 limits_detail: None,
+                outlives_restart: false,
             })
         );
         assert!(routes.lookup(&now, "iii").is_none());

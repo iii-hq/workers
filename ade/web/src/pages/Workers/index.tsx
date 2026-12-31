@@ -36,7 +36,12 @@ import type {
   PanelSide,
 } from '@/types/injectable-ui'
 import { AddWorkerDialog } from './add-worker'
-import { Empty, Notice, useConfirm } from './components/kit'
+import {
+  type ConfirmOptions,
+  Empty,
+  Notice,
+  useConfirm,
+} from './components/kit'
 import { PROJECT, WorkerSidebar } from './components/WorkerSidebar'
 import {
   type Accepted,
@@ -52,6 +57,12 @@ import {
   WorkerView,
 } from './container'
 import { followOperation } from './follow-operation'
+import {
+  interruptionSentences,
+  mayLose,
+  readInterruptions,
+  workersOf,
+} from './interruptions'
 import {
   groupContainers,
   hasSettingsChanges,
@@ -107,8 +118,20 @@ export type Actions = {
     settingsWorker?: string,
   ) => Promise<boolean>
   confirm: ReturnType<typeof useConfirm>['confirm']
+  /**
+   * `confirm` for an action that stops or restarts `containers`: it also says
+   * which chats and commands that interrupts now. `onlyIfLost` asks only when
+   * something is lost by it, or could be, and else agrees at once. While it
+   * looks the page is busy, so a second click does nothing.
+   */
+  confirmRestart: (
+    options: ConfirmOptions,
+    what: { containers: string[]; stop?: boolean; onlyIfLost?: boolean },
+  ) => Promise<boolean>
   /** Declared containers that are stopped or failed: an add or remove starts them. */
   idle: string[]
+  /** Every container of the project. */
+  everyone: string[]
 }
 
 function progressDetail(
@@ -226,6 +249,9 @@ function WorkersPage({
   const filterRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLElement>(null)
   const alive = useRef(true)
+  // What a stop or restart would interrupt is being read.
+  const lookingNow = useRef(false)
+  const [looking, setLooking] = useState(false)
   const dirtyWorkers = [...settingsByWorker]
     .filter(([, settings]) => {
       const baseline = settings.submittedEntry ?? settings.entry
@@ -289,6 +315,7 @@ function WorkersPage({
   )
 
   const busy =
+    looking ||
     activity?.state === 'running' ||
     [...settingsByWorker.values()].some((settings) => settings.saving)
   const idle = useMemo(
@@ -299,11 +326,59 @@ function WorkersPage({
     [data?.status.containers],
   )
 
+  const everyone = useMemo(
+    () => (data?.status.containers ?? []).map((c) => c.container),
+    [data?.status.containers],
+  )
+  const project = useMemo(
+    () => data?.project?.containers ?? [],
+    [data?.project?.containers],
+  )
+
   const actions: Actions = useMemo(
     () => ({
       busy,
       confirm,
       idle,
+      everyone,
+      async confirmRestart(
+        options,
+        { containers: names, stop = false, onlyIfLost },
+      ) {
+        if (lookingNow.current) return false
+        lookingNow.current = true
+        setLooking(true)
+        const found = await readInterruptions(
+          iii,
+          workersOf(names, project),
+          stop,
+        )
+        lookingNow.current = false
+        if (!alive.current) return false
+        setLooking(false)
+        if (onlyIfLost && !mayLose(found)) return true
+        const sentences = interruptionSentences(found, stop)
+        return confirm(
+          sentences.length
+            ? {
+                ...options,
+                description: (
+                  <>
+                    {options.description}
+                    {sentences.map((sentence) => (
+                      <span
+                        key={sentence}
+                        className="mt-2 block text-foreground"
+                      >
+                        {sentence}
+                      </span>
+                    ))}
+                  </>
+                ),
+              }
+            : options,
+        )
+      },
       async run(label, call) {
         setActivity({ label, state: 'running' })
         try {
@@ -372,7 +447,7 @@ function WorkersPage({
         }
       },
     }),
-    [api, busy, confirm, finish, idle, iii],
+    [api, busy, confirm, project, everyone, finish, idle, iii],
   )
 
   const settingsResultHeadline =

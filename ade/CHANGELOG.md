@@ -96,6 +96,11 @@
   that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **Before an update, a restart or a stop, the Workers page says what it would interrupt.** The
+  question names the chats at work and what happens to each: it stops working and doesn't go on by itself,
+  it loses the call it is making, or it pauses and goes on. It counts the background commands and
+  open terminals that end, and says when it couldn't check. Restarting one worker, or saving its
+  settings, asks only when something would be lost, or when it couldn't check.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the

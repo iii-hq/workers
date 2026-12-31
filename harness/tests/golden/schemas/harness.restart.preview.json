@@ -1,0 +1,156 @@
+{
+  "function_id": "harness::restart::preview",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "stop": {
+        "default": false,
+        "description": "They stay down, instead of coming back at once.",
+        "type": "boolean"
+      },
+      "workers": {
+        "description": "The workers that would stop, by name.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "workers"
+    ],
+    "title": "PreviewRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Chat": {
+        "description": "A chat with a turn under way that the workers' stop reaches.",
+        "properties": {
+          "effect": {
+            "$ref": "#/definitions/Effect"
+          },
+          "harness": {
+            "description": "The name of the harness it runs in (\"iii\", \"Codex\").",
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "description": "Empty when the chat has none yet, or it could not be read.",
+            "type": "string"
+          },
+          "waiting": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ItemKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it asks the person: with `effect: ends` that is gone, too."
+          }
+        },
+        "required": [
+          "effect",
+          "harness",
+          "session_id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "Effect": {
+        "oneOf": [
+          {
+            "description": "The turn ends as failed. It does not go on by itself.",
+            "enum": [
+              "ends"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The turn needs the worker for its next step, and fails when it is away for more than a few seconds.",
+            "enum": [
+              "may_end"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The call it is making is cut off. The agent gets an error for it, or that its result is unknown, and goes on.",
+            "enum": [
+              "call_cut"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It pauses, and goes on once the workers are back.",
+            "enum": [
+              "goes_on"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "ItemKind": {
+        "description": "What waits on the person. A `message` is another session's, held until the person delivers or declines it: always high risk, read before it is answered.",
+        "enum": [
+          "permission",
+          "question",
+          "trust",
+          "terminal",
+          "message",
+          "relay_failed",
+          "approval"
+        ],
+        "type": "string"
+      },
+      "Unread": {
+        "description": "What could not be read.",
+        "enum": [
+          "chats",
+          "commands",
+          "terminals"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "chats": {
+        "description": "What ends first, then by title.",
+        "items": {
+          "$ref": "#/definitions/Chat"
+        },
+        "type": "array"
+      },
+      "commands": {
+        "description": "How many background commands end. The ide gives no command lines in its list, because they can hold credentials.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "terminals": {
+        "description": "How many open terminals close.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "unread": {
+        "description": "What this answer says nothing about, because it could not be read.",
+        "items": {
+          "$ref": "#/definitions/Unread"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "chats",
+      "commands",
+      "terminals"
+    ],
+    "title": "PreviewResponse",
+    "type": "object"
+  }
+}

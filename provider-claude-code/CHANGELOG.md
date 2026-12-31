@@ -39,6 +39,8 @@
 - **`claude-code::harness::describe` says that a file's name in the sentence is
   read** (`capabilities.attachment_mentions`), so an app can write
   `@attachment(id="…")` where the person put the file.
+- The description declares `outlives_restart`: a running turn goes on when this worker
+  restarts, so the console doesn't warn that an update of it would end the turn.
 - **What a client says of a conversation** (`instructions` of a turn) follows the
   note sessions get about iii. The description declares `instructions`.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) reaches

@@ -304,6 +304,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             .any(|suffix| function_id.ends_with(suffix))
         || function_id == "harness::turn::report"
         || function_id == "harness::switch"
+        // It names every chat at work, whoever it belongs to.
+        || function_id == "harness::restart::preview"
         // It ends the commands of the conversations it is given, in the
         // person's name.
         || function_id == "shell::kill-session-jobs"

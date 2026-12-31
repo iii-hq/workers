@@ -320,6 +320,7 @@ impl ExtTurnRecord {
             instructions: false,
             limits: false,
             limits_detail: None,
+            outlives_restart: false,
         }
     }
 }
@@ -566,6 +567,11 @@ pub async fn get_record(
 }
 
 pub async fn list_records(deps: &Deps) -> Result<Vec<ExtTurnRecord>, HarnessError> {
+    Ok(read_records(deps).await?.0)
+}
+
+/// [`list_records`], and whether every stored row parsed here.
+pub(crate) async fn read_records(deps: &Deps) -> Result<(Vec<ExtTurnRecord>, bool), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
     let mut records = Vec::with_capacity(rows.len());
@@ -576,8 +582,9 @@ pub async fn list_records(deps: &Deps) -> Result<Vec<ExtTurnRecord>, HarnessErro
         records.extend(record);
         turns.push(turn);
     }
+    let all = records.len() == turns.len();
     conversations::all(&deps.iii, conversations::Kind::Foreign, turns.into_iter());
-    Ok(records)
+    Ok((records, all))
 }
 
 /// A stored row, `None` when it doesn't parse here, and what counts of it

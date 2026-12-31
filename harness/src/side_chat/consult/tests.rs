@@ -33,6 +33,7 @@ fn target(side_chats: bool) -> ForeignTarget {
         instructions: false,
         limits: false,
         limits_detail: None,
+        outlives_restart: false,
     }
 }
 

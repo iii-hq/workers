@@ -275,6 +275,26 @@ impl EngineClient {
         )
     }
 
+    /// The worker that registered each function, by (namespace, function id),
+    /// internal ones included. `None` when the list could not be read.
+    pub async fn function_owners(
+        &self,
+    ) -> Option<std::collections::HashMap<(String, String), String>> {
+        let v = self.list(json!({ "include_internal": true })).await?;
+        Some(
+            descriptor_items(&v)
+                .into_iter()
+                .filter_map(|item| {
+                    let owner = item.get("worker_name")?.as_str()?;
+                    let namespace = item.get("namespace").and_then(Value::as_str);
+                    let namespace = namespace.unwrap_or("default").to_string();
+                    let function_id = descriptor_id(item)?.to_string();
+                    Some(((namespace, function_id), owner.to_string()))
+                })
+                .collect(),
+        )
+    }
+
     /// The adapter the engine's sandbox router is bound to (`None`: no router,
     /// no binding, or a failed read).
     pub async fn sandbox_router_adapter(&self) -> Option<String> {

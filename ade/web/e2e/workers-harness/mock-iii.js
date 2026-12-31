@@ -159,6 +159,8 @@ export const harness = {
   loadFailures: Number(parameters.get('loadFailures') ?? 0),
   snapshotMode: 'success',
   restartMode: 'success',
+  // What `harness::restart::preview` answers; null: no harness registers it.
+  interruptions: null,
   readDelay: 0,
   savedCount: 0,
   readsCompleted: 0,
@@ -438,6 +440,10 @@ async function call(functionId, payload = {}, options) {
           },
         }
       return { status: 'ok', changed: true }
+    case 'harness::restart::preview':
+      if (!harness.interruptions)
+        throw { code: 'function_not_found', message: 'Function not found' }
+      return structuredClone(harness.interruptions)
     case 'compose::up':
     case 'compose::down':
       return { status: 'ok', changed: true }
