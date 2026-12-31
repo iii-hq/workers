@@ -461,6 +461,7 @@ export function CommitView({
           }
           label="Message"
           placeholder="WIP: login form"
+          sentence
           allowEmpty
           write={
             stashEntries === null || root === null
