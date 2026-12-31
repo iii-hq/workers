@@ -78,25 +78,41 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
-- **The send button goes on where a chat stopped.** After Stop, an error or the step limit, and
-  with nothing written, it shows a play sign: one click and the agent goes on, in every harness,
-  and paused messages follow. Write something and it is Send again. It stays away while a question
-  or an approval waits, and until a usage limit has ended. Needs a harness with `harness::resume`.
-- **Search says why it found a chat by its pull request or branch.** With no message to show, the
-  palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
-  that finds chats by them.
 - **Choose whether a message joins the running turn or waits for its end.** Settings › Chat ›
   Follow-up behavior: Steer (the default, as before) or Queue, per browser. Mod+Enter does the
   opposite for one message (Mod+Shift+Enter if you send with Mod+Enter). A waiting message has
   **Send now**, which sends that one alone, also into the running turn, and leaves the others as
   they are. When the agent doesn't say whether it took it, the message stays in the list and says so.
   Needs a harness with `harness::send_queued`.
+- **Search says why it found a chat by its pull request or branch.** With no message to show, the
+  palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
+  that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **Queued messages stand at the end of the chat.** Each looks like the message it will be, dashed
+  until it is sent, and can be read in full; before they were one-line rows above the message box.
+  Of a longer queue the first two show, and "Show all" the rest. Drag one by its grip or move it with
+  the arrows beside it. Mod+Shift+Enter sends the first one now, and so does Ctrl+Enter while the
+  message box is empty; Alt+↑ with the caret at the start opens the latest for editing, and all
+  are in the shortcut list. Scrolled up, the way back to the latest message says how many
+  wait.
+- **Edit a queued message while you are writing another.** Its Edit works with words or files in the
+  message box: they are set aside, and come back whole once you save the message, press Cancel on
+  its row, or it has already gone. The row stays in the list meanwhile. ↑ still opens the newest one
+  from an empty box only. With a harness that has `harness::hold_queued` the message also stays in
+  the queue, at its place: reload the page in the middle of it, and the message is there, paused.
+  Open in two tabs, it waits for both. Its files stand where they stood in the words, and one that
+  has to be sent anew, for a file or a mention, goes back to its place.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **A reload no longer loses what you were sending or changing.** A message whose files still
+  upload comes back into the message box, files and all, when the page goes away before it
+  was sent. One that did arrive is not offered again, and when nobody can tell, the chat says
+  so. The unsaved words of an edit in the queue open again at their message.
+- **"Steer" above a message shows that it joined the running turn.** A message that started a
+  turn has no mark. In iii's own chats, too, and there also while it still waits in the queue.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -107,6 +123,13 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **`/compact` waits its turn.** Sent while the agent works, it stands in the queue and runs
+  when the answer is done; what you send after it is read when the conversation is compacted.
+  **Send now** compacts at once, beside the running turn, as before. Stop ends a compaction.
+- **The send button goes on where a chat stopped.** After Stop, an error or the step limit, and
+  with nothing written, it shows a play sign: one click and the agent goes on, in every harness,
+  and paused messages follow. Write something and it is Send again. It stays away while a question
+  or an approval waits, and until a usage limit has ended. Needs a harness with `harness::resume`.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -125,31 +148,8 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
-- **`/compact` waits its turn.** Sent while the agent works, it stands in the queue and runs
-  when the answer is done; what you send after it is read when the conversation is compacted.
-  **Send now** compacts at once, beside the running turn, as before. Stop ends a compaction.
-- **"Steer" above a message shows that it joined the running turn.** A message that started a
-  turn has no mark. In iii's own chats, too, and there also while it still waits in the queue.
-- **A reload no longer loses what you were sending or changing.** A message whose files still
-  upload comes back into the message box, files and all, when the page goes away before it
-  was sent. One that did arrive is not offered again, and when nobody can tell, the chat says
-  so. The unsaved words of an edit in the queue open again at their message.
-- **Queued messages stand at the end of the chat.** Each looks like the message it will be, dashed
-  until it is sent, and can be read in full; before they were one-line rows above the message box.
-  Of a longer queue the first two show, and "Show all" the rest. Drag one by its grip or move it with
-  the arrows beside it. Mod+Shift+Enter sends the first one now, and so does Ctrl+Enter while the
-  message box is empty; Alt+↑ with the caret at the start opens the latest for editing, and all
-  are in the shortcut list. Scrolled up, the way back to the latest message says how many
-  wait.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
-- **Edit a queued message while you are writing another.** Its Edit works with words or files in the
-  message box: they are set aside, and come back whole once you save the message, press Cancel on
-  its row, or it has already gone. The row stays in the list meanwhile. ↑ still opens the newest one
-  from an empty box only. With a harness that has `harness::hold_queued` the message also stays in
-  the queue, at its place: reload the page in the middle of it, and the message is there, paused.
-  Open in two tabs, it waits for both. Its files stand where they stood in the words, and one that
-  has to be sent anew, for a file or a mention, goes back to its place.
 - **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
   order, marked Paused, and go out with Resume or your next message. With a harness that cannot
   hold them, a restart sends them and a Stop puts them back into the composer, as before.
@@ -177,11 +177,15 @@
   "unparseable url". The ADE's log no longer has the SDK's "iii connected" line, the debug lines of
   its telemetry connection or the trace lines of the WebSocket handshake, which repeat the address;
   the ADE's lines at the start name the engine.
-- **What a page sends no longer overtakes a message whose files still upload.** Both waited until
-  the chat could send, and then went at the same moment.
+- **What a page of the console observes goes to that page alone.** The functions a page registers
+  for its own updates, such as the output of a terminal, a file watch or a chat, can no longer be
+  observed by another worker, a script or an agent (`NOT_OBSERVABLE`). The page receives them as
+  before. The ADE sees to it for every page, on this computer's engine and on a saved one.
 - **The auto-mode allowlist in Settings lists only functions allowed whatever their arguments.** An
   approval rule with argument limits stays a rule: it isn't ticked there or added to new chats as
   trust, and saving the default mode or the allowlist leaves it as it was written.
+- **What a page sends no longer overtakes a message whose files still upload.** Both waited until
+  the chat could send, and then went at the same moment.
 - **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
   page's texts were. The console then went white on the next change, for example when a turn ended.
   It now asks them not to translate it. An agent still answers in the language you write in.
@@ -199,18 +203,10 @@
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
   It was stored in the open chat. In any chat, the rule is stored once the approved call is over. If it
   can't be stored, the chat says so: the call was approved, and the function asks again.
-- **One Escape does one thing.** With text marked in a running chat, Escape hid the Copy and Ask in
-  side chat bar and stopped the agent too. Now it only hides the bar, and the next one stops the
-  agent. Escape while a tab is dragged only ends the drag, and in Safari the Escape that ends an input
-  method's composition no longer stops the agent.
 - **An answer to an approval is for the request on the card.** The console sends which request it
   shows, so an answer that comes late, when the call was answered elsewhere or waits for something
   else by then, changes nothing. The card says so, and "approve always" then stores no rule. An open
   confirmation closes when another request takes its place.
-- **An open hint no longer uses up the Escape.** With the mouse on a button whose tooltip showed, the
-  first Escape only closed the tooltip, and the agent went on until the second. It now closes the
-  tooltip and does what Escape does there. So do a picture's previews, in the message box and in a
-  reply.
 - The approve, deny and always commands answer the row of the chat you last clicked or focused, also
   when it is in a group of calls. While that row waits for no answer, because it is a message, a
   group's header or an answered call, they are off: click or focus the waiting call first. When you
@@ -228,10 +224,19 @@
   storage link is one too.
 - **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
   applied to it, so it looked like one that can be used.
+- **One Escape does one thing.** With text marked in a running chat, Escape hid the Copy and Ask in
+  side chat bar and stopped the agent too. Now it only hides the bar, and the next one stops the
+  agent. Escape while a tab is dragged only ends the drag, and in Safari the Escape that ends an input
+  method's composition no longer stops the agent.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
+- **An Enter right after a reply is no longer ignored.** After each turn the chat looks whether its
+  folder is still there, and cannot send meanwhile: 50 ms, or a second on a busy machine. An Enter in
+  that time, or a click on Send, did nothing and the message stayed in the box. It now goes as soon as
+  it can, as it does while a chat is still loading. It stays in the box if the folder is gone or
+  another one by then, or after a Stop.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - **The times of a Traces tab no longer show through the tab in front of it.**
@@ -262,13 +267,12 @@
   movement was cut off right at the start.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
+- **An open hint no longer uses up the Escape.** With the mouse on a button whose tooltip showed, the
+  first Escape only closed the tooltip, and the agent went on until the second. It now closes the
+  tooltip and does what Escape does there. So do a picture's previews, in the message box and in a
+  reply.
 - **No empty space above a reply that was fed no memory.** The memory worker notes the bank also when
   it recalled nothing, and the reply got a header line with nothing in it.
-- **An Enter right after a reply is no longer ignored.** After each turn the chat looks whether its
-  folder is still there, and cannot send meanwhile: 50 ms, or a second on a busy machine. An Enter in
-  that time, or a click on Send, did nothing and the message stayed in the box. It now goes as soon as
-  it can, as it does while a chat is still loading. It stays in the box if the folder is gone or
-  another one by then, or after a Stop.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
