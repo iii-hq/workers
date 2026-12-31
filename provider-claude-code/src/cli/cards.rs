@@ -8,6 +8,7 @@ use tokio::sync::oneshot;
 use crate::cli::config::{NS, PROVIDER};
 use crate::cli::ended::{Call, Ended};
 use crate::cli::hooks::Abort;
+use crate::cli::iii_hooks::Heard;
 use crate::cli::permission::{self, Decision, Place, Request};
 use crate::cli::sess::{CardAnswer, Pending, Sess};
 use crate::cli::turns::card_answer_json;
@@ -1111,7 +1112,8 @@ impl Worker {
             req.here = Some(limits["choice"].clone()).filter(Value::is_object);
         }
         // No rule of the person's stands for a hook that had to agree.
-        let gone = self.hook_missing(id);
+        let heard = self.heard(id, event);
+        let gone = heard == Heard::Missing;
         if gone {
             req.suggestions.clear();
             req.here = Some(crate::cli::iii_hooks::without_it());
@@ -1121,6 +1123,10 @@ impl Worker {
             && !gone
             && let Some((text, mut entries)) = self.rearm_rule(id, &req.suggestions, &tool, file)
         {
+            if let Some(reason) = self.hooks_after_yes(id, event, heard, false).await {
+                let message = Some(reason);
+                return Some(permission::hook_output(&Decision::Deny { message }, &[]));
+            }
             entries.extend(self.undo_entries(id));
             tracing::info!(%tool, rule = %text, "allowed by a conversation rule, armed again");
             return Some(permission::hook_output(&Decision::AllowOnce, &entries));
@@ -1159,14 +1165,17 @@ impl Worker {
         };
         let here =
             !answer.cancelled && permission::chose_here(&request, &card_answer_json(&answer));
-        if gone && decision.allows() {
-            if let Some(reason) = self.go_on_without_hook(id, event, here).await {
-                decision = Decision::Deny {
-                    message: Some(reason),
-                };
-            }
-        } else if let Some(limits) = &limits
+        if decision.allows()
+            && let Some(reason) = self.hooks_after_yes(id, event, heard, gone && here).await
+        {
+            decision = Decision::Deny {
+                message: Some(reason),
+            };
+        }
+        if let Some(limits) = &limits
             && here
+            && !gone
+            && decision.allows()
         {
             self.allow_here(id, limits).await;
         }
