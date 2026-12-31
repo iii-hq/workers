@@ -227,16 +227,17 @@ pub(super) fn queued(call: Called) -> Result<Vec<Inner>, String> {
         depth: usize,
         found: &mut Vec<Inner>,
     ) -> Result<(), String> {
-        if depth == DEEPEST {
-            return Ok(());
-        }
         let queued = queued || bare(call.function_id) == QUEUE;
+        // Of the deepest call too: only what it makes is not read any more.
         if queued && calls_unread(call, landing) {
             return Err(format!(
                 "which function `{}` would call can't be read, and a queue calls only what can: \
                  write its name in the message, or make the call from a turn",
                 call.function_id
             ));
+        }
+        if depth == DEEPEST {
+            return Ok(());
         }
         for inner in makes(call) {
             let call = Called {

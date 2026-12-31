@@ -1526,6 +1526,40 @@ async fn no_queue_calls_a_function_that_cant_be_read() {
     }
 }
 
+// The same in a queue inside a queue, as deep as calls are read and one deeper,
+// where nothing passes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_queue_in_a_queue_calls_a_function_that_cant_be_read() {
+    const QUEUE: &str = "engine::queue::enqueue";
+    const CREATE: &str = "cron::schedules::create";
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = serde_json::from_value(json!({ "allow": ["*"] })).unwrap();
+    let after = |function: &str, payload: Value, into: &str| {
+        let mut last = step(function, payload);
+        last["into"] = json!(into);
+        pipe(&[step(LOOK, json!({})), last])
+    };
+    let agent = json!({ "target": { "agent": { "prompt": "x" } } });
+    let target = after(CREATE, json!({ "id": "x" }), "/target");
+    let name = after(QUEUE, json!({ "queue": "later" }), "/function_id");
+    for (innermost, data, passes) in [
+        (CREATE, agent, 0),
+        ("fp::pipe", target, 0),
+        ("fp::pipe", name, 0),
+        (SHIP, json!({ "id": 1 }), 4),
+    ] {
+        let (mut function, mut args) = (innermost, data);
+        for queues in 1..=5 {
+            args = json!({ "queue": "later", "function_id": function, "data": args });
+            function = QUEUE;
+            let outcome = called(&fake.deps, &turn, QUEUE, args.clone()).await;
+            let expected = [queues <= passes, queues > passes];
+            let is = [runs(&outcome), denied(&outcome)];
+            assert_eq!(is, expected, "{innermost} in {queues}: {outcome:?}");
+        }
+    }
+}
+
 // Prevents: the same, of what approval-gate denies: it is told of the call to
 // the queue alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
