@@ -4,6 +4,7 @@ import {
   mainButton,
   queueLabel,
 } from '@/lib/merge-button'
+import { isQueued as hasQueue } from '../list/rows'
 import type { ItemAction, ItemAnswer, NamedValue, Need } from '../types'
 import { summarizeChecks } from './checks'
 
@@ -189,9 +190,7 @@ export const mergeInput = (
 
 /** `waiting` alone is also said of one whose checks still run. */
 export const isQueued = ({ item, can }: ItemAnswer) =>
-  item.merge?.name === 'queued' ||
-  !!item.merge?.queue ||
-  !!findAction(can, 'leave_queue')
+  hasQueue(item) || !!findAction(can, 'leave_queue')
 
 /** What the shared button goes by, from what the worker says can be done. */
 export function mergeFacts(answer: ItemAnswer): MergeFacts {
