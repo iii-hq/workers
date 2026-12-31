@@ -223,6 +223,8 @@ impl Worker {
             s.due = saved.due;
             s.away = saved.away;
             s.copies = saved.copies;
+            s.moved_to = saved.moved_to;
+            s.outside = saved.outside;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -238,6 +240,7 @@ impl Worker {
             if let Some(end) = self.transcript_end(&id) {
                 self.messages_while_away(&id, end);
                 self.peers_while_away(&id, end);
+                self.moved_while_away(&id, end);
                 for item in self.bg_catch_up(&id, end) {
                     changed.push((id.clone(), item));
                 }
@@ -438,6 +441,8 @@ impl Worker {
                 due: s.due.clone(),
                 away: s.away.clone(),
                 copies: s.copies.clone(),
+                moved_to: s.moved_to.clone(),
+                outside: s.outside,
             });
         }
         SavedState {
@@ -963,6 +968,26 @@ fn register(worker: &Arc<Worker>) {
                 async move { Ok::<Value, Error>(w.on_steer(payload).await) }
             }),
             surface::STEER_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
+        surface::ADOPT_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::AdoptRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not an adopt request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.adopt(request)
+                        .await
+                        .map_err(|e| Error::Handler(format!("{e:#}")))
+                }
+            }),
+            surface::ADOPT_ID,
         )
         .metadata(internal()),
     );
