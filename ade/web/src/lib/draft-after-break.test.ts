@@ -140,6 +140,31 @@ describe('whether a draft was sent', () => {
     expect(isDraftSent(words('see this now', 'plan'), [quoted])).toBe(true)
   })
 
+  it('knows it again with two files right behind a command', () => {
+    const ids = ['plan', 'photo']
+    const { prompt } = writeMarks(
+      '/review these two',
+      ids.map((attachment_id) => ({ attachment_id, offset: 7 })) as Parameters<
+        typeof writeMarks
+      >[1],
+    )
+    const { text, attachments } = readMarks(
+      prompt,
+      ids.map((id) => ({
+        id,
+        attachmentId: id,
+        name: `${id}.png`,
+        type: 'image/png',
+        size: 1,
+      })),
+    )
+    expect(text).toBe('/review   these two')
+    const sent = said(text, { attachments })
+    expect(isDraftSent(words('/review these two', ...ids), [sent])).toBe(true)
+    // One of the spaces is somebody's own then.
+    expect(isDraftSent(words('/review these two', 'plan'), [sent])).toBe(false)
+  })
+
   it('does not take other words for it that differ in a space', () => {
     const draft = words('send now here')
     expect(isDraftSent(draft, [said('send nowhere')])).toBe(false)

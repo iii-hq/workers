@@ -23,7 +23,7 @@ const endsWithWords = (text: string, words: string) =>
 const NOWHERE: ReadonlySet<number> = new Set()
 
 /** Where `words` can end in `text` when they begin at `start`. At `added` it
- *  may have a character that they don't. */
+ *  may have characters that they don't. */
 function endsOf(
   words: string,
   text: string,
@@ -35,7 +35,9 @@ function endsOf(
     const next = new Set<number>()
     for (const at of ends) {
       if (text[at] === words[n]) next.add(at + 1)
-      if (added.has(at) && text[at + 1] === words[n]) next.add(at + 2)
+      // Several files at one place have one each.
+      for (let to = at; added.has(to); to++)
+        if (text[to + 1] === words[n]) next.add(to + 2)
     }
     ends = next
   }
