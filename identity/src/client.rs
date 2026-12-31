@@ -3,7 +3,7 @@
 //! server for what is about the team itself. The workers that serve a team
 //! (a board, a chat) make their own connection, with [`token`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -146,6 +146,9 @@ pub struct Server {
 pub struct Servers {
     #[serde(default)]
     pub servers: Vec<Server>,
+    /// The teams the person left on this machine and did not come back to, by `host[:port]`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub left: BTreeSet<String>,
 }
 
 impl Servers {
@@ -491,6 +494,7 @@ mod tests {
         let at = "2026-12-27T10:00:00.000Z".to_string();
         let servers = Servers {
             servers: vec![joined("wss://h/_iii/ws", INVITE, "ana", None, at)],
+            ..Servers::default()
         };
         for same in ["h", " H ", "wss://h/_iii/ws", "wss://h:443"] {
             assert_eq!(servers.find(same).unwrap().name, "ana", "{same}");

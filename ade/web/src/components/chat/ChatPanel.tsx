@@ -158,7 +158,9 @@ export function ChatPanel({
     conversationsError,
     conversationLoadErrors,
     retryConversations,
-    olderConversations,
+    conversationsHasMore,
+    loadMoreConversations,
+    singleConversations,
     missingConversationIds,
     restoreDraft,
     openConversationInPanel,
@@ -787,7 +789,6 @@ export function ChatPanel({
           >
             <ConversationSidebar
               conversations={listedConversations}
-              older={olderConversations}
               finishedUnseen={finishedUnseen}
               activeId={displayedId ?? null}
               narrow={narrow}
@@ -802,6 +803,10 @@ export function ChatPanel({
               onCreateInProject={handleProjectAdded}
               onImport={() => setImportOpen(true)}
               onSelect={handleSelect}
+              onLoadMore={
+                conversationsHasMore ? loadMoreConversations : undefined
+              }
+              single={singleConversations}
               onRename={rename}
               onRemove={requestRemoval}
               onDiscardDraft={handleDiscardDraft}
