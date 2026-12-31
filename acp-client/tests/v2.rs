@@ -2028,3 +2028,26 @@ async fn a_command_that_ended_before_the_agent_exited_is_still_told() {
     let text = sent[0]["message"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("`make` failed with exit code 3."), "{text}");
 }
+
+/// Prevents: a chat that goes on after Stop, because a command had ended just
+/// before and its notice was not out yet.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_right_after_a_command_ended_keeps_the_chat_from_going_on() {
+    let steps =
+        json!([{"updates": left_running(), "later_delay_ms": 100, "later": command_ends()}]);
+    let (s, _agent, _path) = commands_agent(v2_steps(steps), fast_run()).await;
+    run_command_turn(&s, "t1", json!({})).await;
+    eventually("the command ended", || async {
+        let shown = s.host.transcript("s1");
+        shown.iter().any(|e| e.to_string().contains("exit code 3"))
+    })
+    .await;
+    assert_eq!(sends(&s), Vec::<Value>::new());
+    let stop = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-commands"});
+    let id = "acp-commands::harness::cancel";
+    s.host.invoke(id, stop).await.unwrap();
+    // Longer than the second it waits for others.
+    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    assert_eq!(sends(&s), Vec::<Value>::new());
+}

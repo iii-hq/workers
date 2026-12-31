@@ -294,6 +294,8 @@ async fn read(
     (idle, turn_idle): (Duration, Duration),
 ) {
     let timings = manager.options.run.clone();
+    // A stop from here on is for what the last turn left behind.
+    let stopped = conv.stops.load(Ordering::SeqCst);
     let mut last = Instant::now();
     let (idled, woke) = loop {
         let quiet = live.between.last + timings.quiet;
@@ -312,7 +314,7 @@ async fn read(
                 let Some(message) = message else {
                     // It exited by itself: what ended before is still told.
                     while live.left_running.due().is_some() {
-                        tell(&manager, &conv, &mut live).await;
+                        tell(&manager, &conv, stopped, &mut live).await;
                     }
                     break (true, None);
                 };
@@ -331,7 +333,7 @@ async fn read(
                 live.tick().await;
             }
             () = sleep_until(stops) => break (true, None),
-            () = sleep_until(told.unwrap_or(last)), if told.is_some() => tell(&manager, &conv, &mut live).await,
+            () = sleep_until(told.unwrap_or(last)), if told.is_some() => tell(&manager, &conv, stopped, &mut live).await,
             () = sleep_until(quiet), if live.between.mapper.is_open() => live.between.close().await,
             () = sleep(timings.stream_batch), if live.is_pending() => live.tick().await,
         }
@@ -358,9 +360,9 @@ async fn read(
 }
 
 /// Goes on with the chat after commands it left running. The harness queues
-/// the turn when another one runs. A stop meanwhile, or a chat that left this
-/// agent, ends the tries; what the harness took before is the harness's to stop.
-async fn tell(manager: &Manager, conv: &Arc<Conversation>, live: &mut Live) {
+/// the turn when another one runs. A stop after the first `stopped`, or a chat
+/// that left this agent, ends it; what the harness took before is the harness's to stop.
+async fn tell(manager: &Manager, conv: &Arc<Conversation>, stopped: u64, live: &mut Live) {
     let mut folder = Folder::new(manager.options.uploads_cache.clone());
     let told = live.left_running.take(|name, output| {
         let saved = folder.text(name, output);
@@ -381,13 +383,13 @@ async fn tell(manager: &Manager, conv: &Arc<Conversation>, live: &mut Live) {
     });
     let host = manager.host().clone();
     let waits = manager.options.run.tell_again.clone();
-    let (stops, conv) = (conv.stops.load(Ordering::SeqCst), Arc::downgrade(conv));
+    let conv = Arc::downgrade(conv);
     // On its own: the turn it starts waits for this task to hand the process over.
     tokio::spawn(async move {
         for wait in waits {
             sleep(wait).await;
             let now = conv.upgrade().map(|c| c.stops.load(Ordering::SeqCst));
-            if now != Some(stops) {
+            if now != Some(stopped) {
                 return;
             }
             let sent = host
