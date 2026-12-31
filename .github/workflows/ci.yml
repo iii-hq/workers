@@ -568,7 +568,7 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
 
-      # identity-oidc: two teams and a member's machines against engines the tests
+      # identity-oidc: three teams and a member's machines against engines the tests
       # start themselves, with the real workers a sign-in goes through.
       - name: Install pinned iii engine and build the workers next to it (identity-oidc)
         if: matrix.worker == 'identity-oidc'
@@ -594,7 +594,7 @@ jobs:
         if: matrix.worker == 'identity-oidc'
         env:
           III_E2E_REQUIRE: '1'
-        run: cargo test --locked --test e2e
+        run: cargo test --locked --test e2e --test callers
 
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.

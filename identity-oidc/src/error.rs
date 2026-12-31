@@ -14,6 +14,8 @@ pub mod codes {
     pub const INVALID_REQUEST: &str = "INVALID_REQUEST";
     /// Somebody else than the `identity` worker asked.
     pub const NOT_ALLOWED: &str = "NOT_ALLOWED";
+    /// The engine did not say who called, which counts as a no.
+    pub const CALLER_LOOKUP_FAILED: &str = "CALLER_LOOKUP_FAILED";
     /// The settings are incomplete or wrong: nobody is let in.
     pub const NOT_READY: &str = "NOT_READY";
     /// The provider could not be asked for its keys, or not again so soon.

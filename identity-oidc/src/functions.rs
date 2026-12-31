@@ -15,12 +15,13 @@ use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use iii_sdk::errors::Error;
-use iii_sdk::{IIIClient, InvocationCtx, RegisterFunction, current_invocation};
+use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::callers::{only_identity, persons_only};
 use crate::config::{OidcConfig, Rules};
 use crate::error::{OidcError, codes};
 use crate::member::{self, SignIn, Token};
@@ -32,8 +33,6 @@ use crate::token::{self, Problem, Verified};
 pub const VERIFY_ID: &str = "identity-oidc::verify";
 pub const TOKEN_ID: &str = "identity-oidc::token";
 pub const SIGN_IN_ID: &str = "identity-oidc::sign_in";
-/// The one worker that calls these.
-const IDENTITY: &str = "identity";
 
 #[derive(Deserialize, JsonSchema)]
 pub struct VerifyRequest {
@@ -227,55 +226,20 @@ impl Ctx {
     }
 }
 
-/// Refuses whoever is not the worker `identity`. It goes by the name a worker
-/// gives itself, so it keeps tokens from workers that have no use for one and
-/// stops none that means harm.
-fn only_identity() -> Result<(), OidcError> {
-    let caller = current_invocation().and_then(|call| call.caller);
-    match caller.and_then(|caller| caller.worker_name).as_deref() {
-        Some(IDENTITY) => Ok(()),
-        _ => Err(OidcError::new(
-            codes::NOT_ALLOWED,
-            "only the identity worker calls this: ask identity::token or identity::verify",
-        )),
-    }
-}
-
-/// A call made in an agent's turn, by the marks the harness puts on it.
-fn by_agent(call: &InvocationCtx) -> bool {
-    let baggage = call.baggage.as_deref().unwrap_or_default();
-    let in_a_turn = baggage.split(',').any(|entry| {
-        let entry = entry.split(';').next().unwrap_or_default();
-        entry
-            .split_once('=')
-            .is_some_and(|(key, chat)| key.trim() == "iii.session.id" && !chat.trim().is_empty())
-    });
-    let mark = call.metadata.as_ref().map(|all| &all["__harness_session"]);
-    in_a_turn || mark.is_some_and(|chat| !chat.is_null())
-}
-
-fn persons_only() -> Result<(), OidcError> {
-    if current_invocation().is_some_and(|call| by_agent(&call)) {
-        return Err(OidcError::new(
-            codes::PERSON_ONLY,
-            "signing in is for a person: ask them to do it",
-        ));
-    }
-    Ok(())
-}
-
 pub fn register(iii: &Arc<IIIClient>, ctx: &Arc<Ctx>) {
     let internal = || json!({ "internal": true, "trace_hidden": true });
-    let ctx = ctx.clone();
+    let (engine, ctx) = (iii.clone(), ctx.clone());
     register_fn::<VerifyRequest, Account, _, _>(
         iii,
         VERIFY_ID,
         "Internal, for the identity worker on a team's server: who showed it this, when the person signed in at the configured provider for this server and may come in. NOT_A_MEMBER: nobody who may.",
         internal(),
-        only_identity,
         move |request| {
-            let ctx = ctx.clone();
-            async move { ctx.verify(request).await }
+            let (engine, ctx) = (engine.clone(), ctx.clone());
+            async move {
+                only_identity(&engine).await?;
+                ctx.verify(parse_request(request)?).await
+            }
         },
     );
     let engine = iii.clone();
@@ -284,10 +248,13 @@ pub fn register(iii: &Arc<IIIClient>, ctx: &Arc<Ctx>) {
         TOKEN_ID,
         "Internal, for the identity worker on a member's machine: what this machine shows the team's server at audience, and no other. It counts for five minutes at most. SIGN_IN_REQUIRED: nobody is signed in for that server.",
         internal(),
-        only_identity,
         move |request| {
             let engine = engine.clone();
-            async move { member::token(&engine, &request.audience).await }
+            async move {
+                only_identity(&engine).await?;
+                let request: TokenRequest = parse_request(request)?;
+                member::token(&engine, &request.audience).await
+            }
         },
     );
     let engine = iii.clone();
@@ -296,10 +263,13 @@ pub fn register(iii: &Arc<IIIClient>, ctx: &Arc<Ctx>) {
         SIGN_IN_ID,
         "Sign in for a team's server with your account, on your own machine: open the url it answers, check the server and the provider the page names, and then call identity::join with the server's url. People only.",
         json!({ "title": "Sign in for a team's server" }),
-        persons_only,
         move |request| {
             let engine = engine.clone();
-            async move { member::sign_in(&engine, &request.server).await }
+            async move {
+                persons_only()?;
+                let request: SignInRequest = parse_request(request)?;
+                member::sign_in(&engine, &request.server).await
+            }
         },
     );
 }
@@ -309,12 +279,11 @@ fn register_fn<Req, Resp, F, Fut>(
     id: &'static str,
     description: &'static str,
     metadata: Value,
-    may: fn() -> Result<(), OidcError>,
     handler: F,
 ) where
-    Req: DeserializeOwned + JsonSchema + Send + 'static,
+    Req: JsonSchema,
     Resp: Serialize + JsonSchema + Send + 'static,
-    F: Fn(Req) -> Fut + Send + Sync + 'static,
+    F: Fn(Value) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Resp, OidcError>> + Send + 'static,
 {
     let handler = Arc::new(handler);
@@ -323,10 +292,7 @@ fn register_fn<Req, Resp, F, Fut>(
         id,
         RegisterFunction::new_async(move |payload: Value| {
             let handler = handler.clone();
-            async move {
-                may()?;
-                Ok::<Resp, Error>(handler(parse_request::<Req>(payload)?).await?)
-            }
+            async move { Ok::<Resp, Error>(handler(payload).await?) }
         })
         .description(description)
         .request_format(schema(schemars::schema_for!(Req)))

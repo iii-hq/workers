@@ -167,6 +167,10 @@ Entra ID and Okta haven't been tried.
   `oauth::tokens::remove token=identity-oidc::team.example.com` on it.
 - **Signing in again leaves the earlier sign-in in the provider's list.** To have
   it ended there, remove it as above before you sign in again.
+- **A member's token goes to the worker that holds the name `identity`,** and
+  the engine gives a name to one running worker at a time. On iii's default
+  listener, which trusts every worker that reaches it, another worker can take
+  the name while `identity` isn't running.
 - **Nobody tells `identity` that they left the company.** The invites they made
   stay good for up to a week, so remove them there too.
 - **One provider for a team.**

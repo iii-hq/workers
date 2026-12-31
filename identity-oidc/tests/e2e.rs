@@ -9,16 +9,16 @@ mod support;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Child;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use iii_helpers::observability::run_with_baggage;
+use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
-use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{CallRequest, IIIClient, InitOptions, WorkerIdentityMode, register_worker};
 use reqwest::header::{COOKIE, SET_COOKIE};
 use serde_json::{Value, json};
+use support::engine::{call, client, code, free_port, start};
 use support::{CLIENT, FakeProvider, OTHER_CLIENT};
 
 /// `III_<NAME>_BIN` says where each is.
@@ -44,40 +44,6 @@ fn binaries() -> Option<Binaries> {
     );
     eprintln!("[skip] not set: {missing:?}");
     None
-}
-
-async fn call(iii: &IIIClient, id: &str, payload: Value) -> Result<Value, Error> {
-    iii.call(CallRequest {
-        function_id: id.to_owned(),
-        payload,
-        action: None,
-        timeout_ms: Some(20_000),
-    })
-    .await
-}
-
-#[track_caller]
-fn code(answer: Result<Value, Error>) -> String {
-    match answer {
-        Err(Error::Remote { code, .. }) => code,
-        other => panic!("not refused with a code: {other:?}"),
-    }
-}
-
-fn client(url: &str, name: &str) -> IIIClient {
-    register_worker(
-        url,
-        InitOptions {
-            metadata: Some(WorkerMetadata {
-                name: name.to_owned(),
-                // The engine lists only workers that told one.
-                pid: Some(std::process::id()),
-                ..WorkerMetadata::default()
-            }),
-            identity: WorkerIdentityMode::Explicit,
-            ..InitOptions::default()
-        },
-    )
 }
 
 /// An engine and its workers, in a folder of their own that is also their HOME.
@@ -108,11 +74,7 @@ impl Machine {
     /// `provider`: in the settings of `identity`, which finds the only one
     /// itself. That is how a member's machine is.
     async fn boot(binaries: &Binaries, provider: &str) -> Self {
-        // Free again at the end of the block: the engine takes it.
-        let port = {
-            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            free.local_addr().unwrap().port()
-        };
+        let port = free_port();
         let folder = tempfile::tempdir().unwrap();
         let write = |name: &str, text: String| std::fs::write(folder.path().join(name), text);
         write(
@@ -236,20 +198,8 @@ impl Machine {
     }
 
     fn start(&mut self, name: &str, binary: &Path, args: &[&str]) {
-        let home = self.folder.path();
-        let log = std::fs::File::create(home.join(format!("{name}.log"))).unwrap();
-        let child = Command::new(binary)
-            .args(args)
-            .current_dir(home)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", home)
-            .env("III_TELEMETRY_ENABLED", "false")
-            .stdout(log.try_clone().unwrap())
-            .stderr(log)
-            .spawn();
         self.running
-            .push(child.unwrap_or_else(|error| panic!("{name}: {error}")));
+            .push(start(self.folder.path(), name, binary, args));
     }
 
     async fn until(&self, id: &str, payload: Value, good: impl Fn(&Value) -> bool) -> Value {

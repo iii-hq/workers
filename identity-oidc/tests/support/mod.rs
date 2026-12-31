@@ -2,6 +2,8 @@
 //! with them. It counts how often it was asked. Everybody who comes to sign in
 //! is Ada, and is signed in at once.
 #![allow(dead_code)]
+pub mod engine;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

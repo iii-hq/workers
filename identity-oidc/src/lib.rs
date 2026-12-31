@@ -6,9 +6,11 @@
 //! - [`ties`]: who signed in on which machine, once that was checked.
 //! - [`member`]: the sign-in on a member's machine, and what it shows.
 //! - [`provider`]: the provider's public keys.
+//! - [`callers`]: who may call which function.
 //! - [`functions`]: `identity-oidc::verify` on the team's engine and
 //!   `identity-oidc::token` on a member's machine.
 //! - [`config`] and [`configuration`]: the settings.
+pub mod callers;
 pub mod config;
 pub mod configuration;
 pub mod error;
