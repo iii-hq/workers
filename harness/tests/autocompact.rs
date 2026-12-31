@@ -2892,6 +2892,29 @@ async fn an_unattended_send_compacts_a_cold_conversation_first() {
         let asked = stack.store().sent("context::compact").len();
         assert_eq!(asked, usize::from(compacts), "{options}");
     }
+    // A script's word on it doesn't count: an agent may have written it.
+    let script = iii_sdk::InvocationCtx {
+        function_id: "harness::send".into(),
+        invocation_id: "inv".into(),
+        caller: Some(iii_sdk::protocol::Caller {
+            worker_name: Some("code-runner".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    let mut world = returned_world();
+    let mut snap = snapshot(S, 216_000, 0, 916_000);
+    snap["cache_expires_at_ms"] = json!(2_000);
+    world.put("harness_context", S, snap);
+    let stack = Stack::new(world, projects(), global(None)).await;
+    let options = json!({ "unattended": true });
+    iii_sdk::scope(script, send_with(&stack, options)).await;
+    stack.run(S, 0).await;
+    assert!(stack.store().sent("context::compact").is_empty());
 
     let mut world = returned_world();
     let mut turn = turn_record(&world, S);

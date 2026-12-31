@@ -878,12 +878,14 @@ Both run the summary on the conversation's Claude Code account, resolved at
 the call as a turn's would be (a side chat uses its lock's); see
 [Claude Code accounts](#claude-code-accounts).
 
-Only a person has a conversation compacted. An agent's `/compact` and its call
+No agent has a conversation compacted. An agent's `/compact` and its call
 of `harness::compact` are refused, for its own conversation too, and it is told
 to ask the person. So is a `/compact` from code-runner, whose scripts an agent
 may have written, or out of a queue, which doesn't say who queued it
 (`compact_not_yours`). The same for `/claude-compact`, the command's name in a
-Claude Code chat. Autocompact is as it was.
+Claude Code chat, and for `options.compact_first`; their `options.unattended` is
+ignored. What compacts by itself, a long chat a schedule sends to among it, is
+the person's setting ([Autocompact](#autocompact)).
 
 Every device watching the session learns about it, not only the one that asked:
 
@@ -2849,8 +2851,8 @@ A send is refused before anything is written, `harness/rejected` with a
   session another harness runs, `harness::retry` on one whose harness does
   not declare `retry`, or `/compact` sent to a harness whose capabilities do
   not name `compact`.
-- `compact_not_yours`: `/compact` or `/claude-compact` from an agent, a
-  code-runner script or a queued message, on any harness.
+- `compact_not_yours`: `/compact`, `/claude-compact` or `options.compact_first`
+  from an agent, a code-runner script or a queued message, on any harness.
 
 An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`; the refusal points at a [sub-agent there](#a-sub-agent-in-another-harness)), nor call `<namespace>::harness::turn`, `::cancel`,

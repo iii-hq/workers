@@ -166,6 +166,7 @@ pub struct SendOptions {
     /// a running turn takes in, on `/compact`, and when the conversation is
     /// under 200,000 tokens, was answered within the hour, is still cached
     /// (another device went on with it), or its size is not known.
+    /// Refused from an agent, a script or a queue, as `/compact` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_first: Option<bool>,
     /// Nobody is there to be asked: a schedule sends it, not a person. A
@@ -175,7 +176,7 @@ pub struct SendOptions {
     /// `never` or `compact_first` says otherwise. What the turn may do stays
     /// the same. After its turn the harness may prepare for the next run: the
     /// conversation's summary, or another agent's own `/compact`, shortly
-    /// before the cache ends.
+    /// before the cache ends. Ignored from an agent, a script or a queue.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unattended: bool,
 }
@@ -555,7 +556,7 @@ pub(crate) async fn handle_from_invoke(
 
 async fn handle_with_delivery_lock(
     deps: &Deps,
-    req: SendRequest,
+    mut req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     allow_reserved_idempotency_key: bool,
@@ -582,10 +583,16 @@ async fn handle_with_delivery_lock(
     if compacts(&req) && may_be_an_agents(channel) {
         return Err(HarnessError::rejected(
             "compact_not_yours",
-            "`/compact` is the person's command: an agent, a script or a queued message does \
-             not send it. Ask the person to send it.",
+            "`/compact` is the person's command, and so is `options.compact_first`: an agent, \
+             a script or a queued message does not send it. Ask the person to send it.",
             Value::Null,
         ));
+    }
+    // Only a schedule or a person's program says that nobody is there.
+    if may_be_an_agents(channel)
+        && let Some(options) = &mut req.options
+    {
+        options.unattended = false;
     }
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
@@ -717,7 +724,8 @@ fn command_of(req: &SendRequest) -> Option<crate::compaction::Command> {
 /// Whether the send compacts its chat, whichever harness runs it. Another one
 /// than iii may read the command beside a file, too.
 fn compacts(req: &SendRequest) -> bool {
-    crate::compaction::compacts_somewhere(&message_text(&req.message))
+    let first = req.options.as_ref().and_then(|o| o.compact_first);
+    first == Some(true) || crate::compaction::compacts_somewhere(&message_text(&req.message))
 }
 
 /// [`compacts`], of the payload of a call that is not made yet.
@@ -5627,6 +5635,17 @@ mod tests {
                 assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
             }
         }
+        // Nor before a message of theirs.
+        let mut first = request("Go on.");
+        first.options = Some(SendOptions {
+            compact_first: Some(true),
+            ..Default::default()
+        });
+        let script = ctx(None, false, Some("code-runner"));
+        let error = iii_sdk::scope(Some(script), handle(&fake.deps, first)).await;
+        let error = error.expect_err("refused");
+        assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
+
         let sent = handle_from_invoke(&fake.deps, request("/compact"), MAIN, true).await;
         let error = sent.expect_err("refused");
         assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
