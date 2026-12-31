@@ -424,7 +424,7 @@ fn sender_of(entry: &Entry) -> Option<&str> {
 }
 
 /// Tell the chat that wrote what became of it; the turn that reads it. None:
-/// that chat is gone.
+/// that chat, or the harness that runs it, is gone.
 async fn notify(
     deps: &Deps,
     message: &Message,
@@ -445,6 +445,14 @@ async fn notify(
         Ok(sent) => Ok(Some(sent.turn_id)),
         Err(error) => {
             tracing::warn!(session_id = to, %error, "a chat was not told what became of its message");
+            // Nobody waits there: a turn that ran would have it queued before
+            // its harness is looked for.
+            if matches!(
+                error.rejected_code().as_deref(),
+                Some("harness_unavailable" | "unsupported_harness")
+            ) {
+                return Ok(None);
+            }
             match deps.session().await.summary(to).await? {
                 Some(chat) if Chat::of(&chat).closed.is_none() => Err(error),
                 _ => Ok(None),

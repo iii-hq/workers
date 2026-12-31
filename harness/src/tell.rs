@@ -20,6 +20,7 @@ use crate::error::HarnessError;
 use crate::functions::ext_turn::{self, Marks};
 use crate::functions::harnesses::{III, wanted_harness};
 use crate::functions::send::{self, StartOutcome};
+use crate::stack::boxed;
 use crate::types::message::AgentMessage;
 use chat::Chat;
 
@@ -347,7 +348,7 @@ async fn inject_once(
             });
         }
     }
-    Box::pin(send::inject_from(deps, to, message, Some(entry_id), marks)).await
+    boxed(|| send::inject_from(deps, to, message, Some(entry_id), marks)).await
 }
 
 /// Give `message` to the chat `to`: once, however often it is tried.

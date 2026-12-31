@@ -451,6 +451,20 @@ async fn a_no_is_told_though_the_first_try_fails() {
     }
 }
 
+// Prevents: a card that can never be closed, because the harness of the chat
+// that wrote was removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_no_is_done_though_the_senders_harness_is_gone() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    tell(&stack, "shop", "docs", "First").await;
+    ends(&stack, "shop").await;
+    let card = open_card(&stack).await;
+    let stack = stack.with_registry(&[]).await;
+    let settled = answer(&stack, &card, "Decline").await;
+    assert_eq!(settled.state, AskState::Answered);
+}
+
 // Prevents: a message the person said no to delivered with the yes they gave
 // to the other chat's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

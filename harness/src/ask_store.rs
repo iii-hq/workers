@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::ask::{AskAbout, AskClass, AskExpiry, AskQuestion, AskRequest, CardObjects};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::stack::boxed;
 use crate::types::message::AgentMessage;
 
 pub const SCOPE: &str = "harness_ask";
@@ -718,7 +719,7 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
         Some(crate::limits::DELIVER_TO) => crate::limits::answered(deps, &entry).await,
         // Another chat's message, which waits here too.
         Some(crate::tell::held::DELIVER_TO) => {
-            Box::pin(crate::tell::held::answered(deps, &entry)).await?
+            boxed(|| crate::tell::held::answered(deps, &entry)).await?
         }
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,

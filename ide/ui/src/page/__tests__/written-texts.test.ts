@@ -65,7 +65,7 @@ beforeEach(() => {
 describe('a stash message', () => {
   it('is written from the chosen files, and names the protected ones only', async () => {
     const files = [change('a.ts'), change('.env')] as never
-    expect(await writeStashMessage(host, '/repo', files)).toBe('written')
+    expect(await writeStashMessage(host, '/repo', files)).toEqual({ text: 'written', model: 'small::one' })
     expect(described()).toEqual([['a.ts']])
     expect(calls).toEqual([
       { id: 'shell::scm::stash-message', payload: { text: `The changes set aside:\nDIFF${HIDDEN}- .env`, scope: ['repo:ada/app'] } },

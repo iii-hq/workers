@@ -61,6 +61,10 @@
   read is refused to every command that would show it. `runs` in the answer is
   the command with what a file could make it run turned off: that one runs. The
   harness's description declares `side_chats`.
+- **Claude Code compacts where iii says** (`auto_compact` of a turn): at the size
+  chosen in iii, at the model's limit, or at 400,000 tokens when nobody chose one and
+  the person's Claude Code settings name none. It goes into the settings file each
+  conversation has; the person's files stay as they are, and the meter shows the size.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
@@ -262,6 +266,10 @@
   it opens once no other card waits). So does the card of a held message. A
   dialog whose hook failed also gets its card while the others wait, when it is
   surely about none of them.
+- **A file in a linked folder gets one card.** Claude Code writes where such a
+  file really is under its path, inside or outside its working folder, or that it
+  can't tell, and the worker read both lines as one path: the
+  dialog counted as another call's, and a second card could open for it.
 - **An answer Claude Code took is not said refused.** "Claude Code didn't take
   your answer" came when another call's dialog was on the screen right after
   the answer. The dialogs of Claude Code's own tools (a command, a file, a
