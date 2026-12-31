@@ -238,6 +238,17 @@ fn adopt_refusal(answer: &Value) -> Option<String> {
     )
 }
 
+/// What an adopt call that failed tells the person.
+fn adopt_failed(harness: &str, error: &Error) -> anyhow::Error {
+    if matches!(error, Error::Remote { code, .. } if code == "function_not_found") {
+        return anyhow!(
+            "The worker that runs {harness} is too old to continue a session: it has no \
+             {harness}::harness::adopt. Update it, then try again. The session was not changed."
+        );
+    }
+    anyhow!("Could not ask {harness} to continue the session: {error}")
+}
+
 /// Removes a session an import or an attach could not finish; the error says why it failed.
 async fn discard(iii: &IIIClient, session_id: &str, error: anyhow::Error) -> anyhow::Error {
     match rpc(iii, "session::delete", json!({"session_id": session_id})).await {
@@ -297,12 +308,7 @@ async fn adopt_or_discard(
             let refusal = adopt_refusal(&answer).map(anyhow::Error::msg);
             (answer, refusal)
         }
-        Err(error) => (
-            Value::Null,
-            Some(anyhow!(
-                "Could not ask {harness} to continue the session: {error}"
-            )),
-        ),
+        Err(error) => (Value::Null, Some(adopt_failed(harness, &error))),
     };
     if let Some(error) = refusal {
         return Err(discard(iii, session_id, error).await);
@@ -835,6 +841,27 @@ mod tests {
         assert_eq!(
             attach_payload(&attach_request(&title), 7).unwrap()["title"],
             "é".repeat(300)
+        );
+    }
+
+    // Prevents: "Function not found" as all that says why a session cannot be continued.
+    #[test]
+    fn a_worker_without_adopt_is_said_to_need_an_update() {
+        let failed = |code: &str| {
+            let error = Error::Remote {
+                code: code.into(),
+                message: "it broke".into(),
+                stacktrace: None,
+            };
+            adopt_failed("claude-code", &error).to_string()
+        };
+        assert_eq!(
+            failed("function_not_found"),
+            "The worker that runs claude-code is too old to continue a session: it has no \
+             claude-code::harness::adopt. Update it, then try again. The session was not changed."
+        );
+        assert!(
+            failed("TIMEOUT").starts_with("Could not ask claude-code to continue the session: ")
         );
     }
 

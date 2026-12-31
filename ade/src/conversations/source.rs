@@ -130,6 +130,12 @@ pub struct Transcript {
 }
 
 #[derive(Serialize, JsonSchema)]
+pub struct SkippedHistory {
+    pub id: String,
+    pub reason: String,
+}
+
+#[derive(Serialize, JsonSchema)]
 pub struct Catalog {
     pub source: Source,
     pub directory: String,
@@ -138,6 +144,8 @@ pub struct Catalog {
     pub next_cursor: Option<String>,
     /// Histories on this page that were empty, unsupported, or unreadable.
     pub skipped: usize,
+    /// Those histories, each with why it is not listed.
+    pub skipped_histories: Vec<SkippedHistory>,
     /// Real problems with the listing; empty on a clean read.
     pub warnings: Vec<String>,
 }
@@ -313,6 +321,8 @@ struct Unread {
     unfinished: bool,
     /// Lines that are no row: a write that was cut. The agents read past them too.
     broken: usize,
+    /// A message follows one that is not in the file.
+    gap: bool,
 }
 
 fn records(mut reader: impl BufRead, mut visit: impl FnMut(Value) -> Result<()>) -> Result<Unread> {
@@ -501,9 +511,11 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
             // The rows' ids in the file's order, and where each is.
             let mut order: Vec<String> = Vec::new();
             let mut places: HashMap<String, usize> = HashMap::new();
+            // Where the first row that follows each id is.
+            let mut followed: HashMap<String, usize> = HashMap::new();
             let mut leaf = None;
             let mut custom_title = None;
-            let unread = records(reader, |row| {
+            let mut unread = records(reader, |row| {
                 if row["isSidechain"] == true {
                     return Ok(());
                 }
@@ -520,7 +532,8 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                     Some("ai-title") => title = text(&row, "aiTitle").map(str::to_owned),
                     _ => {}
                 }
-                if let Some(entry_id) = text(&row, "uuid") {
+                // One seen before is an old line written again.
+                if let Some(entry_id) = text(&row, "uuid").filter(|id| !places.contains_key(*id)) {
                     let role = text(&row, "type").filter(|r| matches!(*r, "user" | "assistant"));
                     if role.is_some() {
                         leaf = Some(entry_id.to_owned());
@@ -592,10 +605,14 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                         }
                         Ok(out)
                     })();
-                    places.insert(entry_id.to_owned(), order.len());
+                    let place = order.len();
+                    places.insert(entry_id.to_owned(), place);
                     order.push(entry_id.to_owned());
                     let link = match text(&row, "parentUuid") {
-                        Some(parent) => Link::Parent(parent.to_owned()),
+                        Some(parent) => {
+                            followed.entry(parent.to_owned()).or_insert(place);
+                            Link::Parent(parent.to_owned())
+                        }
                         // A compaction starts over with no parent, and names the row it came after.
                         None => match text(&row, "logicalParentUuid") {
                             Some(after) => Link::Compacted(after.to_owned()),
@@ -617,21 +634,24 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                     .remove(&entry_id)
                     .context("The history has a missing parent message")?;
                 let place = places[&entry_id];
-                let row_before = || Some(order[place.checked_sub(1)?].clone());
+                let row_before = |place: usize| Some(order[place.checked_sub(1)?].clone());
                 // The walk is leaf-first; reversing each row's own messages here keeps
                 // them in order once the whole list is reversed below.
                 messages.extend(projected?.into_iter().rev());
                 leaf = match link {
                     Link::Start => None,
-                    // The parent is one of the lines that could not be read.
-                    Link::Parent(parent) if unread.broken > 0 && !places.contains_key(&parent) => {
-                        row_before()
+                    // It was cut, or never written: Claude Code goes on after it, and so does
+                    // its worker's reading of the file.
+                    Link::Parent(parent) if !places.contains_key(&parent) => {
+                        unread.gap = true;
+                        // Where it was: before all that follow it, on every branch.
+                        row_before(followed[&parent])
                     }
                     Link::Parent(parent) => Some(parent),
                     // The copy of a compacted session can name a row it has further on, or none.
                     Link::Compacted(after) => match places.get(&after) {
                         Some(found) if *found < place => Some(after),
-                        _ => row_before(),
+                        _ => row_before(place),
                     },
                 };
             }
@@ -701,6 +721,9 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
             1 => "1 line of this history could not be read and was left out.".into(),
             n => format!("{n} lines of this history could not be read and were left out."),
         });
+    } else if unread.gap {
+        warnings
+            .push("This history has a gap: a message follows one that is not in its file.".into());
     }
     let first = messages.first().context("The history has no messages")?;
     let last = messages.last().context("The history has no messages")?;
@@ -1011,6 +1034,7 @@ fn discover_at(
         conversations: Vec::new(),
         next_cursor: None,
         skipped: 0,
+        skipped_histories: Vec::new(),
         warnings: Vec::new(),
     };
     if !catalog.available {
@@ -1033,13 +1057,17 @@ fn discover_at(
             catalog.next_cursor = Some(index.to_string());
             break;
         }
-        if file_id(source, path).is_none() {
+        let Some(id) = file_id(source, path) else {
             continue;
-        }
+        };
         let transcript = match read_file(source, root, path) {
             Ok(transcript) => transcript,
-            Err(_) => {
+            Err(error) => {
                 catalog.skipped += 1;
+                catalog.skipped_histories.push(SkippedHistory {
+                    id: id.into(),
+                    reason: format!("{error:#}"),
+                });
                 continue;
             }
         };
@@ -1047,7 +1075,10 @@ fn discover_at(
         if !seen.insert(c.id.clone()) {
             continue;
         }
+        // Fewer characters of an id would find any history.
+        let by_id = query.len() >= 8 && c.id.starts_with(&query);
         if !query.is_empty()
+            && !by_id
             && !c.title.to_lowercase().contains(&query)
             && !c
                 .cwd
@@ -1426,9 +1457,72 @@ mod tests {
             result.warnings,
             ["1 line of this history could not be read and was left out."]
         );
-        // With every line there, a parent that is not is still refused.
-        let lost = jsonl(vec![claude("a2", Some("u2"), "assistant", json!("done"))]);
-        assert!(parse(Source::ClaudeCode, ID, lost.as_slice(), 0).is_err());
+    }
+
+    // Prevents: a history refused for one message that is not in its file, though Claude Code went
+    // on after it.
+    #[test]
+    fn a_gap_is_read_past_and_said() {
+        let rows = vec![
+            claude("u1", None, "user", json!("hello")),
+            claude("a1", Some("u1"), "assistant", json!("hi")),
+            claude("u2", Some("gone"), "user", json!("go on")),
+        ];
+        let result = parse(Source::ClaudeCode, ID, jsonl(rows).as_slice(), 0).unwrap();
+        assert_eq!(texts(&result), ["hello", "hi", "go on"]);
+        assert_eq!(
+            result.warnings,
+            ["This history has a gap: a message follows one that is not in its file."]
+        );
+    }
+
+    // Prevents: what the person took back shown as said, when both branches begin at the message
+    // that is not in the file.
+    #[test]
+    fn a_rewind_to_a_missing_message_leaves_the_abandoned_branch_out() {
+        let rows = vec![
+            claude("u1", None, "user", json!("hello")),
+            claude("a1", Some("u1"), "assistant", json!("hi")),
+            claude("u3", Some("gone"), "user", json!("taken back")),
+            claude("a3", Some("u3"), "assistant", json!("also taken back")),
+            claude("u4", Some("gone"), "user", json!("go on")),
+        ];
+        let result = parse(Source::ClaudeCode, ID, jsonl(rows).as_slice(), 0).unwrap();
+        assert_eq!(texts(&result), ["hello", "hi", "go on"]);
+    }
+
+    // Prevents: a history refused as a cycle because one of its rows was written again further on.
+    #[test]
+    fn a_row_written_again_stays_where_it_was() {
+        let mut rows = compaction("c1", "gone").to_vec();
+        rows.push(claude("u1", Some("c1-summary"), "user", json!("go on")));
+        rows.push(rows[0].clone());
+        rows.push(claude("a1", Some("u1"), "assistant", json!("done")));
+        let result = parse(Source::ClaudeCode, ID, jsonl(rows).as_slice(), 0).unwrap();
+        assert_eq!(texts(&result), ["go on", "done"]);
+    }
+
+    // Prevents: a history left out of the list with no way to tell why, and one not found by its id.
+    #[test]
+    fn the_list_says_why_a_history_is_not_in_it_and_finds_one_by_its_id() {
+        let root = std::env::temp_dir().join(format!("ade-history-{}", uuid::Uuid::new_v4()));
+        let project = root.join("projects/project");
+        fs::create_dir_all(&project).unwrap();
+        let empty = uuid::Uuid::new_v4().to_string();
+        fs::write(project.join(format!("{empty}.jsonl")), "").unwrap();
+        let said = jsonl(vec![claude("u1", None, "user", json!("hello"))]);
+        fs::write(project.join(format!("{ID}.jsonl")), said).unwrap();
+        let list = |query: &str| discover_at(Source::ClaudeCode, &root, Some(query), None).unwrap();
+        let all = list("");
+        assert_eq!(all.skipped, 1);
+        assert_eq!(all.skipped_histories[0].id, empty);
+        assert_eq!(
+            all.skipped_histories[0].reason,
+            "No supported Claude Code messages found"
+        );
+        assert_eq!(list(&ID.to_uppercase()).conversations[0].id, ID);
+        assert!(list("another").conversations.is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn texts(transcript: &Transcript) -> Vec<&str> {

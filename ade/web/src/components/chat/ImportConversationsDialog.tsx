@@ -156,6 +156,10 @@ export function mergePages(current: Discovery, page: Discovery): Discovery {
   return {
     ...page,
     skipped: (current.skipped ?? 0) + (page.skipped ?? 0),
+    skipped_histories: [
+      ...(current.skipped_histories ?? []),
+      ...(page.skipped_histories ?? []),
+    ],
     conversations: [
       ...current.conversations,
       ...page.conversations.filter((c) => !known.has(c.id)),
@@ -2088,8 +2092,13 @@ export function ImportConversationsDialog({
                           }
                         />
                         <TooltipContent side="bottom">
-                          Empty, unsupported or unreadable histories are left
-                          out
+                          {notices.reasons.length > 0
+                            ? notices.reasons.map((reason) => (
+                                <span key={reason} className="block">
+                                  {reason}
+                                </span>
+                              ))
+                            : 'Empty, unsupported or unreadable histories are left out'}
                         </TooltipContent>
                       </Tooltip>
                     ) : null}
