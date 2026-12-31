@@ -59,9 +59,14 @@ describe('parseBinding', () => {
     )
   })
 
-  it('matches the space bar under each of its spellings', () => {
+  it('matches the space bar in lower case too', () => {
     const event = press(' ', { ctrlKey: true })
     expect(bindingMatchesEvent('Mod+space', event, 'other')).toBe(true)
+  })
+
+  it('keeps the extra keys some keyboards have', () => {
+    const event = press('MediaPlayPause', { ctrlKey: true })
+    expect(bindingMatchesEvent('Mod+MediaPlayPause', event, 'other')).toBe(true)
   })
 
   it('refuses a word that is no key, which no press would ever match', () => {

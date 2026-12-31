@@ -65,12 +65,17 @@ const KEY_NAMES: ReadonlyMap<string, string> = new Map([
   ['del', 'Delete'],
 ])
 
+/** The extra keys of some keyboards, as a press names them: `MediaPlayPause`,
+ *  `BrowserBack`. */
+const EXTRA_KEY = /^(?:Audio|Browser|Launch|Media)[A-Z]\w*$/
+
 /** The key as this file knows it; null for a word that is none (`Mod+Upp`),
  *  which no press would ever match. */
 function keyToken(written: string): string | null {
   if (isAlphanumericToken(written)) return written.toUpperCase()
   if ([...written].length === 1) return written
-  return KEY_NAMES.get(written.toLowerCase()) ?? null
+  const named = KEY_NAMES.get(written.toLowerCase())
+  return named ?? (EXTRA_KEY.test(written) ? written : null)
 }
 
 /** How each token prints. Modifiers differ per platform; keys do not. */
