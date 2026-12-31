@@ -101,6 +101,14 @@
           "null"
         ]
       },
+      "reports": {
+        "default": [],
+        "description": "What iii's hooks want to hear of the turn: `call_ended`, each call once it ended (`harness::hook::report`).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "retry": {
         "default": false,
         "description": "Continue after the failed last turn, with no new message (`harness::retry`).",

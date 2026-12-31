@@ -392,11 +392,8 @@ impl Stack {
         .expect("the approval gate observes the pre-call hook");
         stack
     }
-    /// A stack whose pre-call hook has these observers, in the engine's shape.
-    pub(crate) async fn with_pre_call_hooks(observers: Value) -> Self {
-        Self::with_hooks(crate::hooks::ON_PRE_CALL_FN, observers).await
-    }
-    /// A stack whose hook function `hook` has these observers.
+    /// A stack whose hook function `hook` has these observers, in the engine's
+    /// shape.
     pub(crate) async fn with_hooks(hook: &'static str, observers: Value) -> Self {
         let point = crate::hooks::HookPoint::all().find(|point| point.function_id() == hook);
         let expected = observers.as_array().unwrap().len();

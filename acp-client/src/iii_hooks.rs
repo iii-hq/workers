@@ -455,7 +455,7 @@ mod tests {
                     json!({ "_meta": output("one\n") }),
                     json!({ "_meta": output("two\n") }),
                 ],
-                Some("one\ntwo"),
+                Some("one\ntwo\n"),
             ),
             (vec![], Some("(no output)")),
         ] {

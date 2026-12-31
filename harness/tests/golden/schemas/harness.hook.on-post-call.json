@@ -15,7 +15,7 @@
         ]
       },
       "harnesses": {
-        "description": "on-pre-call and on-pre-prompt: globs of the harnesses whose chats this hook applies to, ids of `harness::harnesses::list` (`iii`, `claude-code`, `*`). Omit for iii's own chats alone, on on-pre-prompt for every other harness's. That list says under `hooks` what a hook can do in each. A harness older than this one refuses the field.",
+        "description": "on-pre-call, on-post-call and on-pre-prompt: globs of the harnesses whose chats this hook applies to, ids of `harness::harnesses::list` (`iii`, `claude-code`, `*`). Omit for iii's own chats alone, on on-pre-prompt for every other harness's. That list says under `hooks` what a hook can do in each. A harness older than this one refuses the field.",
         "items": {
           "type": "string"
         },
@@ -176,10 +176,20 @@
         "$ref": "#/definitions/CallInput"
       },
       "depth": {
-        "description": "0 for a top-level turn.",
+        "description": "0 for a top-level turn. Absent in another harness's chat.",
         "format": "uint32",
         "minimum": 0.0,
-        "type": "integer"
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "harness": {
+        "description": "The harness that runs the chat (`claude-code`); absent in iii's own.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "metadata": {
         "description": "The turn's `options.metadata`."
@@ -192,7 +202,7 @@
         ]
       },
       "point": {
-        "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
+        "description": "The hook point, as `harness::hooks::list` names it (`pre_call`).",
         "type": "string"
       },
       "result": {
@@ -202,9 +212,16 @@
         "type": "string"
       },
       "step": {
+        "description": "Absent in another harness's chat, which counts none.",
         "format": "uint64",
         "minimum": 0.0,
-        "type": "integer"
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "subagent": {
+        "description": "The agent's own sub-agent that made the call, in another harness's chat: `{ id, name? }`. `session_id` stays the chat's."
       },
       "turn_id": {
         "type": "string"
@@ -212,11 +229,9 @@
     },
     "required": [
       "call",
-      "depth",
       "point",
       "result",
       "session_id",
-      "step",
       "turn_id"
     ],
     "title": "PostCallInput",
@@ -301,10 +316,20 @@
         "$ref": "#/definitions/CallInput"
       },
       "depth": {
-        "description": "0 for a top-level turn.",
+        "description": "0 for a top-level turn. Absent in another harness's chat.",
         "format": "uint32",
         "minimum": 0.0,
-        "type": "integer"
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "harness": {
+        "description": "The harness that runs the chat (`claude-code`); absent in iii's own.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "metadata": {
         "description": "The turn's `options.metadata`."
@@ -317,7 +342,7 @@
         ]
       },
       "point": {
-        "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
+        "description": "The hook point, as `harness::hooks::list` names it (`pre_call`).",
         "type": "string"
       },
       "result": {
@@ -327,9 +352,16 @@
         "type": "string"
       },
       "step": {
+        "description": "Absent in another harness's chat, which counts none.",
         "format": "uint64",
         "minimum": 0.0,
-        "type": "integer"
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "subagent": {
+        "description": "The agent's own sub-agent that made the call, in another harness's chat: `{ id, name? }`. `session_id` stays the chat's."
       },
       "turn_id": {
         "type": "string"
@@ -337,11 +369,9 @@
     },
     "required": [
       "call",
-      "depth",
       "point",
       "result",
       "session_id",
-      "step",
       "turn_id"
     ],
     "title": "PostCallInput",

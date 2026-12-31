@@ -283,13 +283,15 @@ export function harnessHooksLine(entry: HarnessEntry): string | undefined {
   ].filter(Boolean)
   const adds = 'Your iii hooks can add to what it reads with a message'
   const said: string[] = []
-  if (add) said.push(calls.length ? `${adds}.` : `${adds}, but not refuse its calls.`)
+  if (add)
+    said.push(calls.length ? `${adds}.` : `${adds}, but not refuse its calls.`)
   if (calls.length) {
     const who = add ? 'One' : 'An iii hook'
     const end = refuse ? '.' : ', but can’t refuse one.'
     said.push(`${who} that names this harness ${calls.join(' and ')}${end}`)
   }
-  if (refuse === 'asked') said.push('No hook can stop what it runs without asking.')
+  if (refuse === 'asked')
+    said.push('No hook can stop what it runs without asking.')
   return said.join(' ') || 'Your iii hooks don’t reach it.'
 }
 

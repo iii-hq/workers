@@ -15,7 +15,7 @@
         ]
       },
       "harnesses": {
-        "description": "on-pre-call and on-pre-prompt: globs of the harnesses whose chats this hook applies to, ids of `harness::harnesses::list` (`iii`, `claude-code`, `*`). Omit for iii's own chats alone, on on-pre-prompt for every other harness's. That list says under `hooks` what a hook can do in each. A harness older than this one refuses the field.",
+        "description": "on-pre-call, on-post-call and on-pre-prompt: globs of the harnesses whose chats this hook applies to, ids of `harness::harnesses::list` (`iii`, `claude-code`, `*`). Omit for iii's own chats alone, on on-pre-prompt for every other harness's. That list says under `hooks` what a hook can do in each. A harness older than this one refuses the field.",
         "items": {
           "type": "string"
         },
