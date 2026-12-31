@@ -59,7 +59,7 @@ export const Speaking = (props: { of: Recorder; send: JSX.Element }) => {
 
 /** So much of a file is asked for at a time: base64 of it can be put one behind the other. */
 const PART = 768 * 1024
-/** The app takes a page of two million signs. At 16,000 samples a second that is some 46 seconds. */
+/** The app takes a page of two million signs. At 16,000 samples a second that is 45 seconds. */
 const LONGEST = 1_440_000
 
 async function soundOf(m: Message, file: string): Promise<string> {

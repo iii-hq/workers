@@ -247,9 +247,20 @@ text as a file.
   Words that did not get to the worker yet are kept by the page or the app itself,
   on that device and not sealed, until they do.
 - **Files**, up to 10 in a message, are dropped, pasted or chosen in the ADE. In
-  the iii app **+** has **Photos and files**, in a version of the app that can
-  choose them; an older one shows what others sent. Send at once if you like: the
-  message goes when its files are there.
+  the iii app **+** has **Photos, camera and files**, on a computer **Files from
+  this computer**, in a version of the app that can choose them; an older one shows
+  what others sent. Send at once if you like: the message goes when its files are
+  there.
+- **Something to press**: write "Thursday, Friday or Monday?" and press **Make it
+  something they can press** over the buttons, or press **+** and **Make it**. The
+  question then stands in the field, where you change its words and answers. **+**
+  has the cards, too, under **From your workers**: a kind that is not ready says
+  why, and without any there is no such part. The microphone records a voice
+  message, or words for the field. A question and cards wait in the field on that
+  device only.
+- **In the menu of a message** are **Give it to an agent** and **Make a ticket of
+  it**. What the agent writes stands over your field with **Send it**, **Change
+  it** and **Drop it**: nobody else sees it before you send it.
 - **Send later** holds text, up to 100 messages and a year ahead. The server does
   not hold them, for it could not read them: one of your machines has to be on at
   that time. One that was missed goes out late, up to 24 hours; after that it
