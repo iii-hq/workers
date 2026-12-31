@@ -115,8 +115,8 @@ sandbox:
   enabled: true              # false -> every target: sandbox call returns S210
 
 commit_messages:             # the Commit panel's Generate button (read live on every call)
-  model: null                # router model id ("provider::model" or bare); null = the chat's default model, passed by the panel
-  thinking: low              # default|minimal|low|medium|high|xhigh; "default" sends no reasoning override
+  model: null                # router model id ("provider::model" or bare); null = the router's small model, or the chat's model with an llm-router too old for that
+  thinking: low              # default|minimal|low|medium|high|xhigh; "default" sends no reasoning override; the router's `writing` settings have their own
   instructions: ""           # free text appended to the prompt, e.g. "Use Conventional Commits"
 
 worktrees:                   # git worktrees made by shell::worktree::create (read live on every call)
@@ -169,7 +169,7 @@ A `git --no-optional-locks <subcommand>` sent through `shell::exec` that reads (
 
 ### Harness session scope (`fs_scope`)
 
-The harness stamps a trusted `fs_scope { root, grants, boundary }` on every `shell::*`/`coder::*` call of a session. What `root` means depends on `boundary`, which the harness's `filesystem_boundary` config picks (`auto`, the default, is `workspace` only while approval-gate's access watch is bound):
+The harness stamps a trusted `fs_scope { root, grants, boundary }` on every `shell::*`/`coder::*` call of a session. What `root` means depends on `boundary`, which the harness's `filesystem_boundary` config picks (`auto`, the default, is `workspace` only in a project that has approval-gate):
 
 - `workspace`: `coder::*`, `shell::fs::*` and an exec `cwd` stay inside `root` plus `grants` (`C220`/`S220` for a path in an allowed root but outside the session, `C215`/`S215` otherwise).
 - `configured_roots`: `root` only anchors relative paths and is the default exec `cwd`; `fs.host_roots` is the jail.
@@ -239,14 +239,16 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::fs::write` | Write a file. Simplest form passes inline string `content` (host target only): `{ path, content: "file text" }`, with `mode` (octal, default `"0644"`) and `parents: true` to create parents. A `ContentRef` object in `content` instead streams large/staged payloads through an SDK channel (temp file + atomic rename) and is **required** for sandbox targets — an inline string on a sandbox target returns `S210`. Batch form: pass `files: [{ path, content, mode?, parents? }, ...]` (host, inline per file) to write several files in one call; the response then carries per-file `files: [{ path, bytes_written }]`. A single-file write leaves `files` empty and returns `{ bytes_written, path }`. Supplying both single `path`/`content` and `files` returns `S210`. |
 | `shell::fs::read` | Stream a file's bytes out through an SDK channel. For an inline read on the web surface, use the `harness::fs::read_inline` wrapper instead. |
 | `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscm). |
-| `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff with an LLM through `router::complete`: `{ changes, recent_subjects?, fallback_model? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
+| `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff, through `router::draft` unless a model is set: `{ changes, recent_subjects?, scope?, fallback_model?, previous?, change? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
+| `shell::scm::branch-name`, `shell::scm::stash-message` | *(console only)* Write that text through `router::draft`: `{ text, scope?, previous?, change? }` → `{ text, model }`. See [Other texts](#other-texts). |
+| `shell::scm::repository` | *(console only)* The repository of a folder: `{ path }` → `{ repository: "owner/name" \| null, host: "github.com" \| null }`, from its git remote `origin`; both or neither. The remote's address stays in the worker, because it can hold a password. `GIT_FAILED` when git couldn't be asked. |
 | `shell::worktree::create` | *(console only)* Make a git worktree of a repository, from the newest commit of the remote: see [Worktrees](#worktrees-shellworktree). |
 | `shell::worktree::list` | *(console only)* The worktrees `create` made in a repository: `{ path }` → `{ worktrees: [{ path, branch?, last_used_at, folder_gone? }] }`. See [Disk space](#disk-space-of-worktrees). |
 | `shell::worktree::free` | *(console only)* Give back the space of packages and builds in one of them: `{ path, dry_run?, at_least_bytes? }` → `{ path, folders, freed_bytes }`. See [Removing worktrees](#removing-worktrees). |
 | `shell::worktree::name` | *(internal)* Call a worktree's branch after what the work is about: `{ path, title }` → `{ branch, renamed }`. |
 | `shell::worktree::usage` | *(console only)* What removing one of them would free: `{ path }` → `{ frees_bytes, linked_bytes, at_most, complete }`. See [Disk space](#disk-space-of-worktrees). |
 | `shell::worktree::remove` | *(console only)* Remove one worktree `create` made, with its branch, if nothing gets lost: `{ path, dry_run? }` → `{ path, branch? }`. See [Removing worktrees](#removing-worktrees). |
-| `shell::worktree::sweep` | *(console only)* The same for every such worktree of a repository that nobody used for a while: `{ path, in_use, unused_days, dry_run? }` → `{ removed: [{ path, branch? }], kept: [{ path, why }] }`. See [Removing worktrees](#removing-worktrees). |
+| `shell::worktree::sweep` | *(console only)* The same for every such worktree of a repository that nobody used for a while: `{ path, in_use, unused_days, dry_run? }` → `{ removed: [{ path, branch? }], kept: [{ path, why, unused? }] }`. See [Removing worktrees](#removing-worktrees). |
 | `shell::worktree::restore` | *(console only)* Make a worktree again whose folder is gone, on its branch: `{ path, dry_run? }` → the answer of `create`. See [Bringing one back](#bringing-one-back). |
 | `shell::worktree::setup::get`, `::cancel` | *(console only)* How far a `shell::worktree::create` with a `setup` id is, and stopping it: see [Worktrees](#worktrees-shellworktree). |
 | `shell::repository::clone` | *(internal)* Clone a repository in the background: `{ url, path, key?, older_files_later? }` → `{ clone, created }` at once. See [Cloning](#cloning-a-repository-shellrepository). |
@@ -375,41 +377,86 @@ no output arrived from one whose frames the browser dropped.
 
 ## Commit messages (`shell::scm::*`)
 
-The Commit panel's **Generate** button writes a commit message with an LLM.
-The page runs git and prepares the diff text; this worker reads its live
-`commit_messages` config (model, reasoning effort, extra instructions), builds
-the prompt and calls `router::complete` on the `llm-router` worker (120 s
-timeout, at most 1024 output tokens). Both functions are console-only
-(`internal: true`, denied to agents in `iii-permissions.yaml`: a call spends
-model budget outside the harness loop's accounting). Install and configure a
-provider on `llm-router` first.
+The Commit panel's **Generate** button writes a commit message for the ticked
+changes. By default [`llm-router`](https://github.com/iii-hq/workers/blob/main/llm-router/README.md)
+writes it with a small model, in the style you set there. The page runs git
+and prepares the diff text, and this worker brings the rules for a commit
+message. Both functions are console-only (`internal: true`, denied to agents in
+`iii-permissions.yaml`: a call spends model budget outside the harness loop's
+accounting). Every way needs a provider on `llm-router`.
+
+Who writes:
+
+1. The model in `commit_messages.model`, when you set one.
+2. `router::draft`, with the model, thinking and style of the router's `writing`
+   settings.
+3. The chat's model (`fallback_model`), when `llm-router` is too old to have
+   `router::draft`.
+
+After a message was written, **Shorter** and **Try again** under the field change
+it, and **Undo** steps back through the versions to what you had typed. When you
+edit a written message it is yours: the versions between are gone, and **Restore
+draft** swaps it with what you had typed before.
 
 | Function | Request | Response |
 |---|---|---|
 | `shell::scm::commit-message-config` | `{}` | `{ "model": string \| null, "thinking": string, "instructions": string }` from the live config (`model` trimmed, blank → `null`). |
-| `shell::scm::commit-message` | `{ "changes": string, "recent_subjects"?: string[], "fallback_model"?: string \| null }` | `{ "message": string, "model": string }`, `model` being the id actually used. |
+| `shell::scm::commit-message` | `{ "changes": string, "recent_subjects"?: string[], "scope"?: string[], "fallback_model"?: string \| null, "previous"?: string, "change"?: "shorter" \| "again" }` | `{ "message": string, "model": string }`, `model` being the one that wrote it. |
 
-- **Model**: `commit_messages.model` when set, else `fallback_model` (the
-  panel passes the chat's default model), else `NO_MODEL`. `provider::model`
-  is split on the first `::` into the router's `provider` and `model`; a bare
-  id sends only `model`.
-- **Thinking**: sent to the router as `thinking_level`; `default` omits it.
-- **Prompt**: a fixed system prompt (imperative summary of at most 72
-  characters, optional 72-column body, no preamble or fences) followed by
-  `commit_messages.instructions` under "The repository's own instructions win
-  over the rules above:". The user turn lists `recent_subjects` for style,
-  then `changes`, cut at 60000 characters with a trailing `[diff truncated]`.
-- **Result**: the text blocks of the answer, trimmed, with a whole-text
-  Markdown fence and one pair of wrapping quotes removed.
+- **Change a message**: `previous` is the message, `change` says how: `shorter`,
+  or `again` for another version. Without `previous`, `change` is ignored.
+- **Settings of a project or repository**: `scope` goes to `router::draft` as it is. The
+  page sends `["project:<id>", "repo:<owner>/<name>"]`: the chat project whose
+  folder holds the checkout (for a worktree, the main checkout) and the
+  repository of the remote `origin`. Without a harness, a project or such a remote
+  that part is left out. When it can't be read, Generate stops and says why: the
+  setting it would miss can name another model. The other ways to write don't
+  know a scope, so with `commit_messages.model` set it goes on without one.
+- **Protected files**: of a file `code.non_accessible_globs` protects, the page
+  sends the name and not the content.
+- **Rules**: an imperative summary of at most 72 characters, an optional
+  72-column body, in the style of `recent_subjects`. They are the kind `commit` of
+  `router::draft`, so the router's `writing` settings for that kind count too.
+  `commit_messages.instructions` win over all of these.
+- **Your own model, or the chat's**: asked through `router::complete` (120 s
+  timeout, at most 1024 output tokens). `provider::model` is split on the first
+  `::` into the router's `provider` and `model`; a bare id sends only `model`.
+  `commit_messages.thinking` is sent as `thinking_level`; `default` omits it.
+- **A long diff**: 60000 characters are read, and the page sends no more: it keeps
+  the start and marks the cut with `[diff truncated]`. Of a longer `changes` from
+  another caller, `router::draft` keeps the start and the end, the other ways the start.
+
+### Other texts
+
+**Generate** also writes, with the same Shorter, Try again and Undo, where there is
+something to write from:
+
+- a stash's message, from the changes set aside;
+- the name of a new branch, from the uncommitted changes it takes along, the
+  commit it starts at or the stash it unpacks;
+- a new name for a branch, from the subjects of its own commits.
+
+Only `router::draft` writes these. Of a protected file (`code.non_accessible_globs`)
+the page sends the name and never the content, for a commit message too.
+
+| Function | Kind | What `text` holds | What comes back |
+|---|---|---|---|
+| `shell::scm::branch-name` | `branch` | What the branch is for, and recent branch names | A name git takes, at most 64 characters. It may be in use already |
+| `shell::scm::stash-message` | `stash` | The changes set aside | One line |
+
+Both take `{ "text": string, "scope"?: string[], "previous"?: string, "change"?: "shorter" \| "again" }`
+and answer `{ "text": string, "model": string }`. They are console-only too.
 
 Errors carry `{ code, message }`:
 
 | Code | Meaning |
 |---|---|
-| `NO_MODEL` | `commit_messages.model` is unset and no `fallback_model` was passed. |
+| `NO_MODEL` | Nothing can write now: `router::draft` found no model that answers, or it doesn't exist and no model was set or passed. |
 | `EMPTY_CHANGES` | `changes` is empty or whitespace. |
-| `ROUTER_FAILED` | `router::complete` failed (provider not configured, `llm-router` not installed, timeout) or the model's turn ended in an error; the message names `router::complete` and the router's reason. |
-| `EMPTY_MESSAGE` | The model answered with no text. |
+| `EMPTY_TEXT` | `text` is empty or whitespace. |
+| `NO_WRITER` | There is no `router::draft`, and only it writes this kind: start or update `llm-router`. |
+| `ROUTER_FAILED` | The call failed. For `router::complete` (provider not configured, `llm-router` not installed, timeout, or a turn that ended in an error) the message names the router's reason; for `router::draft` only a code, never your text. |
+| `EMPTY_MESSAGE` | The model answered with no usable text. |
 
 ## Worktrees (`shell::worktree::*`)
 
@@ -493,7 +540,7 @@ The answer is `{ path, branch? }`. `branch` is the one that went too: the branch
 | `in_use` | Required: every folder a chat still works in, as absolute paths. A worktree that is one of them, or has one inside, stays. A folder further up, such as the home folder, keeps nothing: a worktree can vanish under a chat up there that only reads in it. |
 | `unused_days` | At least 1. Only a worktree last used longer ago than this goes. |
 
-It answers `{ removed: [{ path, branch? }], kept: [{ path, why }] }`. Worktrees without the mark are in neither list. The last use is the newest time of: git's files for the worktree (`HEAD`, its log, the index, the last fetch and commit message), the mark, which `create` renews when it hands out a worktree that is there already, the worktree's folder, and the files and folders directly in it. A worktree that cannot be read, or whose times cannot be told, stays.
+It answers `{ removed: [{ path, branch? }], kept: [{ path, why, unused? }] }`. `why` says what keeps one. `unused` is `true` when it was not used for `unused_days` and only what would be lost keeps it, so `shell::worktree::free` can still take what a build makes again; otherwise it is left out. Worktrees without the mark are in neither list. The last use is the newest time of: git's files for the worktree (`HEAD`, its log, the index, the last fetch and commit message), the mark, which `create` renews when it hands out a worktree that is there already, the worktree's folder, and the files and folders directly in it. A worktree that cannot be read, or whose times cannot be told, stays.
 
 With `dry_run: true` both give the same answer and change nothing. A removal that broke off before is only named then, and set right by the next call without it.
 
