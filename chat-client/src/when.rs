@@ -86,7 +86,11 @@ impl Clock {
     }
 
     pub fn today(&self) -> NaiveDate {
-        self.there(self.now).date_naive()
+        self.day_of(self.now)
+    }
+
+    pub fn day_of(&self, at: i64) -> NaiveDate {
+        self.there(at).date_naive()
     }
 
     /// The moment a clock on the wall shows this. Shown twice, when it is set back: the first. Never shown, when it is
@@ -117,6 +121,17 @@ impl Clock {
     pub fn time(&self, at: i64) -> String {
         let form = if self.twelve { "%-I:%M %p" } else { "%-H:%M" };
         self.there(at).format(form).to_string()
+    }
+
+    /// A day as a filter has it: "today", "1 December", "1 December 2025".
+    pub fn date(&self, day: NaiveDate) -> String {
+        let today = self.today();
+        match (day - today).num_days() {
+            0 => "today".to_owned(),
+            -1 => "yesterday".to_owned(),
+            _ if day.year() == today.year() => day.format("%-d %B").to_string(),
+            _ => day.format("%-d %B %Y").to_string(),
+        }
     }
 
     /// As in a sentence: "today at 15:20", "on Thursday 14 January at 8:30".

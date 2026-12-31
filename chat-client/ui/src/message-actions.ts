@@ -19,7 +19,6 @@ import {
 import type { ComponentType } from 'react'
 import type { Linked, Message } from './api'
 import { Smile } from './icons'
-import { READY } from './ready'
 import type { Screen } from './screen'
 
 /** What the conversation around a message does with it. */
@@ -62,15 +61,15 @@ export interface MessageAction {
   bar?: boolean
   /** In the bar: it is on. */
   on?(message: Message): boolean
-  /** It opens the usual moments to choose from. */
-  moments?: boolean
+  /** It is the submenu of moments to be reminded at, which does the rest. */
+  reminds?: boolean
   when(on: OnMessage): boolean
   run(on: OnMessage): unknown
   /** For what shows nothing by itself: said in its place for a moment, when `run` answers true. */
   done?: string
 }
 
-/** Whether something can be sent from this machine at all. */
+/** Whether something can be sent, or kept for oneself, from this machine at all. */
 const writes = (on: OnMessage) => !on.screen.outside
 
 export const MESSAGE_ACTIONS: readonly MessageAction[] = [
@@ -98,7 +97,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     group: 'answer',
     bar: true,
     on: (m) => m.saved,
-    when: () => READY.saved,
+    when: writes,
     run: ({ screen, message: m }) => screen.act(() => screen.model.call('saved::set', { message: m.id, on: !m.saved })),
   },
   {
@@ -161,12 +160,12 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   },
   {
     id: 'remind',
-    label: (m) => (m.reminder === null ? 'Remind me' : 'Remove the reminder'),
+    label: 'Remind me',
     icon: () => Clock,
     group: 'keep',
-    moments: true,
-    when: () => READY.reminders,
-    run: ({ screen, message: m }) => screen.act(() => screen.model.call('reminder::done', { id: m.id, remove: true })),
+    reminds: true,
+    when: writes,
+    run: () => {},
   },
   {
     id: 'unread',

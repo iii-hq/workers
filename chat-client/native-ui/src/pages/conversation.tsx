@@ -17,6 +17,7 @@ import {
   Show,
   StatusPanel,
   Text,
+  usePage,
 } from '@iii-dev/native-ui'
 import type { Conversation, Message } from '../api'
 import { act, call } from '../api'
@@ -110,11 +111,13 @@ function takeShown(id: string): string | null {
   return now.message
 }
 
-export function ConversationView(props: { id: string }) {
+/** `at`: the message it is opened at. `onLeft`: the person is not in it any more. */
+export function ConversationView(props: { id: string; at?: string; onLeft?: () => void }) {
   const c = createMemo(() => conversation(props.id))
-  const talk = useTalk(props.id, null, c()?.unread ? (c()?.seen ?? 0) : 0, takeShown(props.id))
+  const talk = useTalk(props.id, null, c()?.unread ? (c()?.seen ?? 0) : 0, props.at ?? takeShown(props.id))
   createEffect(() => {
-    const message = takeShown(props.id)
+    // A link opens what it names in the first page, not in one over a list.
+    const message = props.at ? null : takeShown(props.id)
     if (message) void talk.show(message)
   })
   const [editing, setEditing] = createSignal<Message | null>(null)
@@ -130,7 +133,7 @@ export function ConversationView(props: { id: string }) {
     return sealed(now, now.topic || `${now.people.length} ${now.people.length === 1 ? 'person' : 'people'}`)
   }
   let more: NodeRef | undefined
-  const { on, show, sheets } = useConversationMenu({ shown: true })
+  const { on, show, sheets } = useConversationMenu({ shown: true, left: props.onLeft })
   const bookmarks = useBookmarks(c)
   return (
     <Page
@@ -186,6 +189,18 @@ export function ConversationView(props: { id: string }) {
       {sheets()}
       {bookmarks.sheet()}
     </Page>
+  )
+}
+
+/** A conversation at one of its messages, over the list that led there. */
+export function PlacePage(props: { params: JsonObject }) {
+  const page = usePage()
+  return (
+    <ConversationView
+      id={String(props.params.conversation)}
+      at={String(props.params.message)}
+      onLeft={() => page.pop()}
+    />
   )
 }
 

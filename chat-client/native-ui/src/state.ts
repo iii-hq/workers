@@ -4,6 +4,7 @@ import type { Ask, ChatEvent, Conversation, Level, Machine, Person, Section, Sta
 import { act, call, hear, heard, inside, inTheList, onlyLooks, say, touches } from './api'
 import { readListOptions } from './list-options'
 import { readPrefs, showPrefs, used } from './own'
+import { tellReminders } from './reminded'
 
 export const [status, setStatus] = createSignal<Status | null>(null)
 export const [problem, setProblem] = createSignal<string | null>(null)
@@ -19,6 +20,9 @@ export const [machines, setMachines] = createSignal<Machine[]>([])
 export const [waiting, setWaiting] = createSignal<Ask[]>([])
 /** The threads the person is in, the last ones answered first. */
 export const [threads, setThreads] = createSignal<ThreadItem[]>([])
+/** How much is new in Activity, up to 100, and how many reminders are due. */
+export const [activity, setActivity] = createSignal(0)
+export const [due, setDue] = createSignal(0)
 /** A recovery code that nobody said they saved: it stands before the chat until then, or until "later". */
 export const [recovery, setRecovery] = createSignal<string | null>(null)
 /** The conversation beside or over the list. */
@@ -31,6 +35,7 @@ const list = <T>(value: unknown): T[] => (Array.isArray(value) ? value.filter((v
 export const conversation = (id: string | null) => conversations().find((c) => c.id === id)
 export const unreadThreads = () =>
   threads().reduce((sum, t) => sum + (t.muted ? 0 : (t.message.replies?.unread ?? 0)), 0)
+export const unreadTalks = () => conversations().filter((c) => c.member && !c.muted && c.unread > 0).length
 export const online = () => !!status()?.online
 export const me = () => status()?.me
 /** This machine was not let in yet: it shows the open channels, and nothing is written from it. */
@@ -59,6 +64,8 @@ function stand(next: Status) {
       setMachines([])
       setWaiting([])
       setThreads([])
+      setActivity(0)
+      setDue(0)
     }
     setStatus(next)
     setProblem(null)
@@ -81,13 +88,19 @@ async function show(read: () => Promise<() => void>): Promise<void> {
   }
 }
 
-const listed = lastWins(() => call<{ conversations: unknown; sections: unknown; level?: Level }>('conversation::list'))
+const listed = lastWins(() =>
+  call<{ conversations: unknown; sections: unknown; level?: Level; activity?: number; due?: number }>(
+    'conversation::list',
+  ),
+)
 
 function showListed(found: Awaited<ReturnType<typeof listed>>) {
   if (!found) return
   setConversations(list<Conversation>(found.conversations))
   setSections(list<Section>(found.sections))
   setUsual(found.level ?? 'mentions')
+  setActivity(found.activity ?? 0)
+  setDue(found.due ?? 0)
   setRead(true)
 }
 
@@ -170,6 +183,8 @@ const onEvent = (event: ChatEvent) => {
     const now = new Map(list<Person>(event.people).map((p) => [p.name, p]))
     setPeople((all) => all.map((p) => now.get(p.name) ?? p))
   }
+  // It is due now, though nothing was changed.
+  else if (event.type === 'reminded') void readConversations()
 }
 
 let started = false
@@ -180,6 +195,7 @@ export function start() {
   started = true
   hear(onEvent)
   void readListOptions()
+  tellReminders()
   const stop = iii.on('chat-client::on-event', {}, (event) => heard(event as unknown as ChatEvent))
   void stop.ready.then(refresh, refresh)
   createRoot(() => {

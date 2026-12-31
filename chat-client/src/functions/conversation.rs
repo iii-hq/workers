@@ -12,6 +12,7 @@ use crate::browse::{self, ChannelView};
 use crate::chat::{self, Chat};
 use crate::personal::{LEVEL, Level};
 use crate::view::{self, ConversationView, SectionView};
+use crate::{activity, now_ms, saved};
 
 #[derive(Debug, Serialize, JsonSchema)]
 struct Conversations {
@@ -20,6 +21,10 @@ struct Conversations {
     sections: Vec<SectionView>,
     /// Of what this person is told where they chose nothing else: what a conversation without a `level` does.
     level: Level,
+    /// How much of `chat-client::activity::list` is new, counted up to 100.
+    activity: u32,
+    /// How many reminders are due.
+    due: u32,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -151,6 +156,8 @@ pub(super) fn register(chat: &Arc<Chat>) {
                 conversations: view::conversations(&core)?,
                 sections: view::sections(&core)?,
                 level: view::usual_level(&core)?,
+                activity: activity::count(&core, now_ms())?,
+                due: saved::due(&core, now_ms())?,
             })
         },
     );

@@ -17,10 +17,10 @@ use crate::config::ChatClientConfig;
 use crate::core::Core;
 use crate::events::{ChatEvent, ON_EVENT};
 use crate::link::{HERE, Link, NOT_A_MEMBER, Server, ask, plain};
-use crate::personal::SAVED;
+use crate::personal::{REMIND, SAVED};
 use crate::session::{Note, Session, Stage, passing};
 use crate::store::{NEWER_DATA, Store, broken};
-use crate::{now_ms, vault, view};
+use crate::{now_ms, remind, vault, view};
 
 /// The SDK dials again by itself after 2 s; a look twice a second sees every lost connection.
 const WATCH_EVERY: Duration = Duration::from_millis(500);
@@ -398,6 +398,7 @@ impl Chat {
         let session = Arc::new(Session::new(core, machine_name(), send));
         tokio::spawn(tell(self.clone(), Arc::downgrade(&session), notes));
         tokio::spawn(follow_people(Arc::downgrade(&session)));
+        tokio::spawn(remind::keep(self.clone(), Arc::downgrade(&session)));
         *self.open.write().unwrap_or_else(|p| p.into_inner()) = Some(Open {
             server: server.clone(),
             folder,
@@ -772,9 +773,13 @@ async fn tell(
             let since = session.since().max(now_ms() - NEWS_MS);
             let core = session.core();
             let mut events = machines;
-            // A message shows that it is saved.
-            for id in personal.iter().filter_map(|key| key.strip_prefix(SAVED)) {
-                if let Ok(Some(message)) = core.store.message(id) {
+            // A message shows that it is saved, and its reminder, which is under its id.
+            let own = |key: &String| {
+                let id = key.strip_prefix(SAVED).or(key.strip_prefix(REMIND));
+                id.map(str::to_owned)
+            };
+            for id in personal.iter().filter_map(own) {
+                if let Ok(Some(message)) = core.store.message(&id) {
                     let of = messages.entry(message.conversation).or_default();
                     of.insert(message.id);
                 }

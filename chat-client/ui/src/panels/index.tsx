@@ -4,13 +4,16 @@ import type { ReactNode } from 'react'
 import type { Conversation } from '../api'
 import { Thread } from '../conversation'
 import type { Side } from '../screen'
+import { Activity } from './activity'
 import { Browse } from './browse'
 import { Details } from './details'
+import { Later } from './later'
 import { Machines } from './machines'
 import { PersonPanel } from './person'
 import { Preferences } from './preferences'
 import { Team } from './team'
 import { Threads } from './threads'
+import { Unreads } from './unreads'
 
 interface Place {
   /** The conversation it stands beside. */
@@ -25,6 +28,9 @@ type Panels = { [Is in Side['is']]: (side: Extract<Side, { is: Is }>, place: Pla
 const PANELS: Panels = {
   thread: (side, { onClose, visible }) => <Thread key={side.id} onClose={onClose} opened={side} visible={visible} />,
   threads: (_, { onClose }) => <Threads onClose={onClose} />,
+  unreads: (_, { onClose }) => <Unreads onClose={onClose} />,
+  activity: (_, { onClose }) => <Activity onClose={onClose} />,
+  later: (_, { onClose }) => <Later onClose={onClose} />,
   details: ({ tab }, { conversation, onClose }) =>
     conversation ? <Details conversation={conversation} onClose={onClose} tab={tab} /> : null,
   browse: (_, { onClose }) => <Browse onClose={onClose} />,

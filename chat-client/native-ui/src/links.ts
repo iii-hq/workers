@@ -59,20 +59,33 @@ export function askLinks(texts: readonly string[]): void {
   }
 }
 
-/** Opens a message, or a conversation, wherever the person is in the app. */
+/**
+ * Opens a message of a list where it stands: in its thread, or among those of its conversation. Going back leads to
+ * the list again.
+ */
+export function showAt({ conversation, message, thread }: Place & { message: string }): void {
+  void iii.nav.push(thread ? 'thread' : 'place', { conversation, message: thread ?? message, at: message })
+}
+type Place = { conversation: string; thread?: string | null }
+
+/** Opens what a link names, wherever the person is in the app. Where that is, the worker says. */
 export async function openTo(to: LinkTo): Promise<void> {
   try {
     const { conversation, message, thread } = await ask(to)
     if (message && thread) {
-      void iii.nav.push('thread', { conversation, message: thread, at: message })
+      showAt({ conversation, message, thread })
       return
     }
     if (message) setShown({ conversation, message })
-    setOpen(conversation)
-    iii.nav.popToRoot()
+    openConversation(conversation)
   } catch (error) {
     iii.ui.toast(say(error), 'error')
   }
+}
+
+export function openConversation(id: string): void {
+  setOpen(id)
+  iii.nav.popToRoot()
 }
 
 /** A press on a link in a text. */

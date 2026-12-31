@@ -12,7 +12,7 @@ import {
 } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { CircleAlert, Laptop, MessagesSquare, Users, WifiOff, X } from '@iii-workers/icons'
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Conversation as ConversationInfo, inside, lockedWords, onlyLooks } from './api'
 import { Conversation } from './conversation'
 import { NewChannel, NewDirect } from './dialogs'
@@ -25,6 +25,7 @@ import { type ChatModel, useChat } from './model'
 import { beside } from './panels'
 import { say } from './say'
 import { type Screen, ScreenContext, type Side, WIDE } from './screen'
+import { forgetSearches, useFind } from './search'
 import { JoinByLink, Setup } from './setup'
 import { Sidebar } from './sidebar'
 import { askedToJoin, hostOf } from './team'
@@ -77,14 +78,19 @@ export function ChatPage({
   /** On a narrow screen, whether the list is in front. */
   const [listing, setListing] = useState(true)
   const [searching, setSearching] = useState(0)
+  const find = useFind()
   const [dialog, setDialog] = useState<'channel' | 'direct' | null>(null)
+  const [question, setQuestion] = useState<ReactNode>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
   /** What had the focus before a panel or a dialog took it. */
   const before = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
-    model.onForget = forgetDrafts
+    model.onForget = () => {
+      forgetDrafts()
+      forgetSearches()
+    }
   }, [model])
 
   const remember = useCallback(() => {
@@ -137,16 +143,17 @@ export function ChatPage({
     }
   }, [])
 
+  const both = !narrow && !medium
   const openConversation = useCallback(
-    (id: string, message?: string) => {
+    (id: string, message?: string, stay?: boolean) => {
       setFailure(null)
       setSelected(id)
       setListing(false)
-      setSideState(null)
+      if (!stay || !both) setSideState(null)
       before.current = null
       void model.open(id, message)
     },
-    [model, setSelected],
+    [model, setSelected, both],
   )
   const openDirect = useCallback(
     async (name: string) => {
@@ -154,6 +161,14 @@ export function ChatPage({
       openConversation(c.id)
     },
     [model, openConversation],
+  )
+  const ask = useCallback(
+    (next: ReactNode | null) => {
+      if (next) remember()
+      else comeBack()
+      setQuestion(next)
+    },
+    [remember, comeBack],
   )
   const openThread = useCallback((id: string, message?: string) => setSide({ is: 'thread', id, message }), [setSide])
   const openLink = useCallback(
@@ -196,8 +211,10 @@ export function ChatPage({
   useEffect(() => {
     if (!ready || !panelContext || panelContext.id === applied.current) return
     applied.current = panelContext.id
-    const wanted = panelContext.context as { machines?: boolean } | null
+    const wanted = panelContext.context as { machines?: boolean; view?: string } | null
     if (wanted?.machines && !outside) setSide({ is: 'machines' })
+    const view = VIEWS.find((v) => v.id === wanted?.view)
+    if (view) setSide(view.side)
     // Somebody may have written the link: only its ids are used, and here is where they lead, or that they do not.
     const to = linkTo(wanted)
     if (!to) return
@@ -301,6 +318,7 @@ export function ChatPage({
         openDirect,
         show: setSide,
         create: openDialog,
+        ask,
         act,
       },
     [
@@ -320,6 +338,7 @@ export function ChatPage({
       openDirect,
       setSide,
       openDialog,
+      ask,
       act,
     ],
   )
@@ -332,7 +351,8 @@ export function ChatPage({
 
   const showSide = sidePanel !== null
   const showList = !narrow || (listing && !showSide)
-  const alone = medium || (side !== null && WIDE.has(side.is))
+  const wide = side !== null && WIDE.has(side.is) ? side.is : null
+  const alone = medium || wide !== null
   const showTalk = narrow ? !listing && !showSide : !(alone && showSide)
 
   return (
@@ -448,6 +468,7 @@ export function ChatPage({
             <PageBody side={panelSide}>
               {showList ? (
                 <Sidebar
+                  find={find}
                   onSearch={search}
                   open={side?.is ?? null}
                   searching={searching}
@@ -473,6 +494,7 @@ export function ChatPage({
                 <PageMain>{sidePanel}</PageMain>
               )}
             </PageBody>
+            {question}
             {dialog === 'channel' ? <NewChannel onClose={closeDialog} onMade={made} /> : null}
             {dialog === 'direct' ? <NewDirect onClose={closeDialog} onMade={made} /> : null}
           </ScreenContext.Provider>

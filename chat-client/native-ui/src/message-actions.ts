@@ -1,6 +1,5 @@
 /** What can be done with a message: its menu. One entry for each. */
 import { type IconName, iii } from '@iii-dev/native-ui'
-import { READY } from '../../ui/src/ready'
 import type { Linked, Message } from './api'
 import { act, call } from './api'
 import { pickFile } from './pages/files'
@@ -93,7 +92,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     label: (m) => (m.saved ? 'Remove from Later' : 'Save for later'),
     icon: 'flag',
     group: 'first',
-    when: () => READY.saved,
+    when: () => !outside(),
     run: ({ message: m }) => act(() => call('saved::set', { message: m.id, on: !m.saved })),
   },
   {
@@ -149,7 +148,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     label: (m) => (m.reminder === null ? 'Remind me…' : 'Remove the reminder'),
     icon: 'timer',
     group: 'more',
-    when: () => READY.reminders,
+    when: () => !outside(),
     run: (on) =>
       on.message.reminder === null
         ? on.remind()

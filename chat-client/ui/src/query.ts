@@ -1,0 +1,161 @@
+/**
+ * The search as both pages have it. What is looked for is one line of text, and its filters are words in it, such as
+ * `from:@bia`: a chip is only another way to write one. The worker says which it understood and where they stand.
+ */
+
+import type { Conversation, Filter, Person } from './api'
+
+/** Accents and case do not matter. */
+export const bare = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+
+export const CHIPS = ['from', 'in', 'date', 'has'] as const
+export type Chip = (typeof CHIPS)[number]
+
+export const CHIP_NAMES: Record<Chip, string> = { from: 'From', in: 'In', date: 'Date', has: 'Has' }
+
+const DATES = ['before', 'after', 'on']
+
+export const isOf = (chip: Chip, f: Filter) => (chip === 'date' ? DATES.includes(f.is) : f.is === chip)
+
+const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
+
+/** What a chip says: "From: Bia", "After: 1 December", "Saved". */
+export const chipLabel = (f: Filter) => (f.is === 'is' ? capital(f.label) : `${capital(f.is)}: ${f.label}`)
+
+/** The filters of an answer that are still in the text, which may have gone on since it was asked. */
+export function standing(query: string, filters: readonly Filter[]): Filter[] {
+  let from = 0
+  return filters.flatMap((f) => {
+    let start = query.startsWith(f.text, f.start) ? f.start : query.indexOf(f.text, from)
+    const alone = (at: number) => /^\s?$/.test(query.charAt(at - 1)) && /^\s?$/.test(query.charAt(at + f.text.length))
+    while (start >= 0 && !alone(start)) start = query.indexOf(f.text, start + 1)
+    if (start < 0) return []
+    from = start + f.text.length
+    return [{ ...f, start, end: from }]
+  })
+}
+
+/** The text without these filters. */
+export function without(query: string, filters: readonly Filter[]): string {
+  let text = query
+  for (const f of [...filters].sort((a, b) => b.start - a.start)) {
+    text = `${text.slice(0, f.start).trimEnd()} ${text.slice(f.end).trimStart()}`
+  }
+  return text.trim()
+}
+
+/** The text with a filter in it, in the place of another one or at its end, ready for the next word. */
+export function put(query: string, filter: string, instead?: Filter): string {
+  if (instead) return query.slice(0, instead.start) + filter + query.slice(instead.end)
+  return `${query.trimEnd()} ${filter} `.trimStart()
+}
+
+/** The usual days. Which they are, the worker says: it is told where the person is. */
+export const DAYS: readonly { label: string; filter: string }[] = [
+  { label: 'Today', filter: 'on:today' },
+  { label: 'Yesterday', filter: 'on:yesterday' },
+  { label: 'Last 7 days', filter: 'after:7d' },
+  { label: 'Last 30 days', filter: 'after:30d' },
+]
+
+export const HAS: readonly { label: string; filter: string }[] = [
+  { label: 'Link', filter: 'has:link' },
+  { label: 'File', filter: 'has:file' },
+  { label: 'Pin', filter: 'has:pin' },
+]
+
+/** Who or where a chip can be about, by what is typed in it. */
+export function peopleFor(people: readonly Person[], text: string): Person[] {
+  const words = bare(text.trim().replace(/^@/, ''))
+  return people.filter((p) => bare(p.name).includes(words) || bare(p.display_name).includes(words))
+}
+
+/** Of a conversation of several people nothing short could stand in the text: it is not offered. */
+export function placesFor(conversations: readonly Conversation[], me: string, text: string) {
+  const words = bare(text.trim().replace(/^[#@]/, ''))
+  return conversations.flatMap((c) => {
+    const [other, ...more] = c.kind === 'direct' ? c.people.filter((p) => p.name !== me) : []
+    if (more.length > 0 || !bare(c.title).includes(words)) return []
+    const name = c.kind === 'direct' ? `@${(other ?? c.people[0])?.name}` : `#${c.title}`
+    return [{ conversation: c, filter: `in:${name}` }]
+  })
+}
+
+/** Where the words alone lead: conversations, then people one has none with yet. */
+export function goTo(
+  conversations: readonly Conversation[],
+  people: readonly Person[],
+  words: string,
+  most = 3,
+): { conversations: Conversation[]; people: Person[] } {
+  const text = bare(words.replace(/^[#@]/, ''))
+  if (!text) return { conversations: [], people: [] }
+  // What begins with it stands first.
+  const near = (a: string, b: string) => Number(bare(b).startsWith(text)) - Number(bare(a).startsWith(text))
+  const talks = conversations
+    .filter((c) => bare(c.title).includes(text))
+    .sort((a, b) => Number(a.archived) - Number(b.archived) || near(a.title, b.title))
+    .slice(0, most)
+  const direct = new Set(
+    talks.filter((c) => c.kind === 'direct' && c.people.length <= 2).flatMap((c) => c.people.map((p) => p.name)),
+  )
+  const others = peopleFor(people, text)
+    .filter((p) => p.active && p.in_chat && !p.me && !direct.has(p.name))
+    .sort((a, b) => near(a.display_name, b.display_name))
+    .slice(0, most - talks.length)
+  return { conversations: talks, people: others }
+}
+
+/** Why there is nothing: "Nothing for “refund” from Bia, with a file." */
+export function nothing(query: string, filters: readonly Filter[]): string {
+  const problems = filters.flatMap((f) => (f.problem ? [f.problem] : []))
+  if (problems.length > 0) return problems.join(' ')
+  const words = without(query, filters)
+  const says = filters.map((f) => f.says).join(', ')
+  return `Nothing${words ? ` for “${words}”` : ''}${says ? ` ${says}` : ''}.`
+}
+
+/** What is marked in what was found: words, and what stands in quotes as one. */
+export function looked(words: string): string[] {
+  return [...words.matchAll(/(-?)"([^"]*)"?|(\S+)/g)].flatMap(([, not, whole, word]) => {
+    if (not || word?.startsWith('-')) return []
+    const text = bare(whole ?? word ?? '').trim()
+    return text ? [text] : []
+  })
+}
+
+export interface Piece {
+  text: string
+  marked: boolean
+}
+
+/** The part of a text around the first word that was looked for, in pieces, so that the words can be marked. */
+export function snippet(text: string, words: readonly string[]): Piece[] {
+  const flat = bare(text)
+  // Only then does a place in one text mean the same place in the other.
+  const marks =
+    flat.length !== text.length
+      ? []
+      : words
+          .flatMap((w) => {
+            const at = flat.indexOf(w)
+            return at < 0 ? [] : [{ at, end: at + w.length }]
+          })
+          .sort((a, b) => a.at - b.at)
+  if (marks.length === 0) return [{ text, marked: false }]
+  let at = marks[0].at > 40 ? text.lastIndexOf(' ', marks[0].at - 24) + 1 : 0
+  const pieces: Piece[] = at > 0 ? [{ text: '…', marked: false }] : []
+  for (const m of marks) {
+    // One word inside another is marked once.
+    if (m.at < at) continue
+    pieces.push({ text: text.slice(at, m.at), marked: false }, { text: text.slice(m.at, m.end), marked: true })
+    at = m.end
+  }
+  return [...pieces, { text: text.slice(at), marked: false }].filter((p) => p.text)
+}
+
+/** The last searches, with this one first. */
+export const remembered = (before: readonly string[], query: string, most = 5): string[] => {
+  const one = query.trim().replace(/\s+/g, ' ')
+  return one ? [one, ...before.filter((q) => q !== one)].slice(0, most) : [...before]
+}

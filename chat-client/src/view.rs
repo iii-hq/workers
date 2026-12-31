@@ -20,6 +20,7 @@ use crate::notify::{self, Case, Named};
 use crate::now_ms;
 use crate::people::Seen;
 use crate::personal::{DRAFT, LEVEL, Level, PREFS, Prefs, SAVED, SECTION, STAR, Saved, Section};
+use crate::saved;
 use crate::sections::in_order;
 use crate::session::{file_name, newer_here};
 use crate::store::{Item, Message, Outgoing, Talk};
@@ -530,7 +531,7 @@ fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageVi
             .filter(|_| !m.deleted)
             .map(|name| person_ref(core, &name)),
         saved: is_saved(core, &m.id)?,
-        reminder: None,
+        reminder: saved::reminder_of(core, &m.id)?,
         id: m.id,
         conversation: m.conversation,
     }))

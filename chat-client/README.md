@@ -73,7 +73,7 @@ Your agents can use the chat, too:
 ```bash
 iii call chat-client::message::send conversation='#general' text='The release is out'
 iii call chat-client::message::send conversation='@bia' text='Can you look at it?'
-iii call chat-client::message::search query=release
+iii call chat-client::message::search query='release from:@bia after:7d'
 ```
 
 An agent writes as you, and the message is marked as an agent's. Reading and
@@ -176,10 +176,58 @@ an older one:
 After an update the data on this machine is of the new version, and an older
 chat-client may not open it.
 
+### Find it again
+
+The search takes words, in any order and without their accents, and filters. In
+the ADE and in the iii app they are also buttons, **From**, **In**, **Date** and
+**Has**, under the field:
+
+| Typed | Finds |
+|---|---|
+| `release notes` | Messages with both words, or words that begin so |
+| `"release notes"` | The two as they stand |
+| `release -draft` | Without the second |
+| `from:@bia`, `from:me` | What somebody wrote |
+| `in:#general`, `in:@bia` | One channel, or your direct messages with somebody |
+| `has:link`, `has:file`, `has:pin`, `is:saved` | What has one, is pinned, or you saved |
+| `on:today`, `on:2026-12-01` | One day, where you are |
+| `after:yesterday`, `after:7d`, `before:2026-12-01` | After or before a day; `7d` is seven days ago |
+
+A filter that names nobody, or no day, finds nothing and says why. **Files** has
+the pictures, documents and links by name, **People** the team. The files of one
+conversation are in its details.
+
+The search looks through this machine's copy only. While older messages are still
+on their way to it, it says so.
+
+### Unreads, Activity and Later
+
+- **Unreads** has every conversation with something new, but the muted ones, and
+  its first messages.
+  Reading there marks nothing. **Mark as read** and **Mark all as read** do, and
+  **Undo** brings the marks back as they were, on your other machines, too. It
+  shows up to 50 conversations at once, and up to 200 messages of each.
+- **Activity** is what happened around you in the last 30 days: who named you,
+  answered in your threads, reacted to what you wrote, or wrote one of your
+  words. Once you looked, it is not new on any machine of yours.
+- **Later** has the messages you saved and your reminders, of a message or of
+  words of your own. What is due stands first. Done on one machine is done on
+  all.
+
+A reminder is told once on each machine that is on, also without a connection and
+while your notices are paused: by the ADE where it is open, and by the iii app
+while Team chat is open there. A machine that was off tells it when it is back,
+unless you were done with it elsewhere or it is a day old: then it only stands in
+Later. The team's server knows nothing of it, so it cannot reach you with all your
+machines off.
+
+A saved message is not a copy. When it is deleted, or you left its conversation,
+Later says so in its place.
+
 ### What is only yours
 
-What you keep for yourself, such as a star, is on all your machines, and the
-recovery code brings it back. It travels encrypted, in the conversation you have
+What you keep for yourself, such as a star, a saved message or a reminder, is on
+all your machines, and the recovery code brings it back. It travels encrypted, in the conversation you have
 with yourself, so the server sees that and when it changed, not what it is.
 
 ### Who is there, and what you are told of
@@ -229,7 +277,6 @@ server: ""                    # which team to open when this machine is on sever
 
 - This machine's copy is not encrypted on the disk. Use your system's disk
   encryption.
-- Search in private messages looks through this machine's copy only.
 - A browser keeps a message on its own disk only while it cannot reach this
   machine, and drops it once this worker has it.
 
@@ -245,6 +292,7 @@ to hear only some:
 | `reload` | Many changed at once: read the conversation again (`*`: all of them) |
 | `lists` | Conversations, unread counts, people or waiting machines changed |
 | `people` | Who is active, a status, a title or a pause changed: `people` has these people as they are now, and no list has to be read again |
+| `reminded` | A reminder is due: `item` is what it is about, as `saved::list` has it |
 | `personal` | What you keep for yourself changed; `keys` says what, and is empty when it is much |
 | `typing` | Somebody is writing |
 | `machine` | A machine of yours asks to come in (`waiting`), or came in from elsewhere |

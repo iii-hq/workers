@@ -7,7 +7,7 @@
  */
 import { defineApp } from '@iii-dev/native-ui'
 import { BrowsePage } from './pages/browse'
-import { ThreadPage } from './pages/conversation'
+import { PlacePage, ThreadPage } from './pages/conversation'
 import { DetailsPage } from './pages/details'
 import { PicturePage } from './pages/files'
 import { ForwardPage } from './pages/forward'
@@ -26,6 +26,7 @@ defineApp({
   pages: {
     ...viewPages,
     root: RootPage,
+    place: PlacePage,
     thread: ThreadPage,
     search: SearchPage,
     picture: PicturePage,

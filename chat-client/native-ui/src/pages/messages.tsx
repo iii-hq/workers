@@ -30,12 +30,13 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import type { Conversation, Reaction as Given, Message, Moment } from '../api'
+import type { Conversation, Reaction as Given, Message } from '../api'
 import { act, call } from '../api'
 import { askDays, dayOf, past } from '../days'
 import { askLinks, openLink, openTo } from '../links'
 import { type Entry, menuOf, moreOf, type OnMessage, wordsOf } from '../message-actions'
 import { LEAD } from '../parts'
+import { ofMessage, useRemind } from '../remind'
 import {
   type Attached,
   isPicture,
@@ -48,7 +49,6 @@ import {
 } from '../rows'
 import { me, people } from '../state'
 import type { Talk } from '../talk'
-import { pickTime, WhenChips } from '../when'
 import { openFile, pickFile } from './files'
 
 const EMOJI = ['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🔥', '💯', '😮', '😢', '👎']
@@ -148,9 +148,8 @@ export function Messages(props: {
   }
   /** The reaction whose people are shown. */
   const [given, setGiven] = createSignal<Given | null>(null)
-  /** The message whose further entries are shown, and the one to be reminded of. */
+  /** The message whose further entries are shown. */
   const [more, setMore] = createSignal<OnMessage | null>(null)
-  const [reminding, setReminding] = createSignal<Message | null>(null)
   const menu = async (row: MessageRow) => {
     const m = find(row)
     if (!m || m.happened || m.deleted) return
@@ -161,7 +160,7 @@ export function Messages(props: {
       react: () => setReacting(m),
       reply: () => thread(row),
       edit: () => props.onEdit(m),
-      remind: () => setReminding(m),
+      remind: () => remind(ofMessage(m), `${m.person.display_name}: ${wordsOf(m)}`),
     }
     const entries = menuOf(on)
     const rest = moreOf(on).length > 0
@@ -180,27 +179,7 @@ export function Messages(props: {
     setMore(null)
     if (!entry.asks) await entry.run()
   }
-  const remind = (m: Message | null, moment: Moment | null) => {
-    setReminding(null)
-    if (m && moment)
-      void act(async () => {
-        await call('reminder::add', { message: m.id, at: moment.at })
-        const undo = await iii.ui.toast(`You are reminded ${moment.words}`, { action: 'Undo' })
-        if (undo) await call('reminder::done', { id: m.id, remove: true })
-      })
-  }
-  const remindAt = async (m: Message | null) => {
-    setReminding(null)
-    if (!m) return
-    const moment = await pickTime({
-      title: 'Remind me',
-      subject: wordsOf(m).slice(0, 80),
-      button: 'Remind me',
-      says: 'You are reminded {when}.',
-      purpose: 'remind',
-    })
-    if (moment) remind(m, moment)
-  }
+  const { remind, sheet } = useRemind()
 
   const File = (p: { of: Bound<Attached>; at: number }) => (
     <Card visible={p.of.on} padding={[8, 12]} onPress={(row: MessageRow) => attached(row, p.at)}>
@@ -501,20 +480,7 @@ export function Messages(props: {
           </For>
         </Column>
       </Sheet>
-      <Sheet testTag="remind" open={reminding() !== null} title="Remind me" onDismiss={() => setReminding(null)}>
-        <Column gap={12}>
-          <Show when={reminding()}>
-            <Text role="small" tone="muted" maxLines={2}>
-              {`${reminding()?.person.display_name}: ${wordsOf(reminding() as Message)}`}
-            </Text>
-            <WhenChips
-              purpose="remind"
-              onChoose={(moment) => remind(reminding(), moment)}
-              onPick={() => void remindAt(reminding())}
-            />
-          </Show>
-        </Column>
-      </Sheet>
+      {sheet()}
     </Show>
   )
 }

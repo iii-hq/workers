@@ -2,6 +2,13 @@ import { describe, expect, test } from 'vitest'
 import type { ThreadItem } from '../../ui/src/api'
 import { channel, linkOf, message, open, person, pick, world } from './fake'
 
+/** The list without the views over it. */
+const rowsOf = (host: { items: (tag: string) => unknown[] }) =>
+  (host.items('conversations') as { key: string }[]).filter(
+    ({ key }) => !['unreads', 'threads', 'activity', 'later'].includes(key),
+  )
+const keys = (host: Parameters<typeof rowsOf>[0]) => rowsOf(host).map((row) => row.key)
+
 const texts = (items: unknown[]) => (items as { text: string }[]).map((i) => i.text)
 describe('the list', () => {
   test('shows channels, where to find more, and direct messages, with what is unread', async () => {
@@ -15,7 +22,7 @@ describe('the list', () => {
     const w = world()
     Object.assign(w.conversations[0], { muted: true, mentions: 0 })
     const { host } = await open(w)
-    expect(host.items('conversations')[1]).toMatchObject({ hasCount: false, muted: true })
+    expect(rowsOf(host)[1]).toMatchObject({ hasCount: false, muted: true })
   })
 
   test('what the person changes of their own list reads the conversations again, and nothing else', async () => {
@@ -27,7 +34,7 @@ describe('the list', () => {
     expect([w.listed, w.peopled]).toEqual([listed, peopled])
     await say({ type: 'personal', keys: ['star:general'] })
     expect([w.listed, w.peopled]).toEqual([listed + 1, peopled])
-    expect(host.items('conversations')[1]).toMatchObject({ title: 'general, starred' })
+    expect(rowsOf(host)[1]).toMatchObject({ title: 'general, starred' })
     await say({ type: 'lists' })
     expect([w.listed, w.peopled]).toEqual([listed + 2, peopled + 1])
   })
@@ -102,7 +109,7 @@ describe('the list', () => {
     w.failing['conversation::list'] = 'not now'
     w.status = { ...w.status, team: { id: 'team:2', name: 'ana', host: 'other' } }
     await say({ type: 'status', status: w.status })
-    expect(host.keys('conversations')).toEqual([])
+    expect(keys(host)).toEqual([])
     w.failing = {}
     w.conversations = [{ ...w.conversations[0], id: 'theirs' }]
     await say({ type: 'lists' })
@@ -801,7 +808,7 @@ describe('new conversations, search and people', () => {
     expect(host.prop('conversation', 'title')).toBe('#salários-2027')
   })
 
-  test('a message found opens its thread', async () => {
+  test('a message found opens where it was said', async () => {
     const { host } = await open(world())
     await host.press('search')
     await host.tick(20)
@@ -810,7 +817,8 @@ describe('new conversations, search and people', () => {
     expect(host.keys('hits')).toEqual(['b'])
     await host.itemPress('hits', 'b')
     await host.tick(20)
-    expect(host.keys('replies')).toEqual(['b'])
+    expect(host.prop('conversation', 'title')).toBe('#general')
+    expect(host.keys('messages')).toContain('b')
   })
 
   test('two people compare their number', async () => {

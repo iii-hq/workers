@@ -4,9 +4,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   IconButton,
   Toggle,
@@ -27,9 +24,9 @@ import { barOf, labelOf, type MessageAction, type MessageActions, menuOf, type O
 import { sameDay } from './order'
 import { plain } from './plain'
 import { Previews } from './previews'
+import { RemindMenu } from './remind'
 import { Line, Text } from './rich'
 import { useScreen } from './screen'
-import { PickTime, WhenItems } from './when'
 
 const DOUBTS = {
   removed_machine: 'Signed by a machine this person had already removed. It may not be from them.',
@@ -55,7 +52,6 @@ export const MessageRow = memo(function MessageRow({
   const when = useWhen()
   const [menu, setMenu] = useState(false)
   const [picking, setPicking] = useState(false)
-  const [reminding, setReminding] = useState(false)
   const press = useLongPress(() => setMenu(true))
   const doubt = m.doubt ? (
     <p className="tc-message__doubt">
@@ -311,13 +307,7 @@ export const MessageRow = memo(function MessageRow({
                 <Fragment key={group[0].group}>
                   {i > 0 ? <DropdownMenuSeparator /> : null}
                   {group.map((a) => (
-                    <Entry
-                      action={a}
-                      key={a.id}
-                      on={on}
-                      onDone={() => setMenu(false)}
-                      onPickTime={() => setTimeout(() => setReminding(true))}
-                    />
+                    <Entry action={a} key={a.id} on={on} onDone={() => setMenu(false)} />
                   ))}
                 </Fragment>
               ))}
@@ -325,55 +315,17 @@ export const MessageRow = memo(function MessageRow({
           </DropdownMenu>
         </div>
       ) : null}
-      {reminding ? (
-        <PickTime
-          button="Remind me"
-          busyButton="Setting…"
-          onChoose={({ at }) => model.call('reminder::add', { message: m.id, at })}
-          onClose={() => setReminding(false)}
-          purpose="remind"
-          says={(words) => `You are reminded ${words}.`}
-          title="Remind me of this message"
-        />
-      ) : null}
     </article>
   )
 })
 
-function Entry({
-  action: a,
-  on,
-  onDone,
-  onPickTime,
-}: {
-  action: MessageAction
-  on: OnMessage
-  onDone: () => void
-  onPickTime: () => void
-}) {
+function Entry({ action: a, on, onDone }: { action: MessageAction; on: OnMessage; onDone: () => void }) {
   const [done, setDone] = useState(false)
   const { done: said } = a
-  const { message: m, screen } = on
+  const { message: m } = on
   const Icon = a.icon(m)
   const label = labelOf(a, m)
-  if (a.moments && m.reminder === null) {
-    return (
-      <DropdownMenuSub>
-        <DropdownMenuSubTrigger>
-          <Icon size={16} /> {label}
-        </DropdownMenuSubTrigger>
-        <DropdownMenuSubContent className="tc-menu tc-menu--sub">
-          <WhenItems
-            onChoose={(moment) =>
-              moment && void screen.act(() => screen.model.call('reminder::add', { message: m.id, at: moment.at }))
-            }
-            onPick={onPickTime}
-            purpose="remind"
-          />
-        </DropdownMenuSubContent>
-      </DropdownMenuSub>
-    )
-  }
+  if (a.reminds) return <RemindMenu about={{ message: m.id }} at={m.reminder} />
   if (!said) {
     return (
       <DropdownMenuItem onSelect={() => a.run(on)}>

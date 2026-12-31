@@ -1087,6 +1087,8 @@ dependencies = [
  "chrono-tz",
  "clap",
  "futures-util",
+ "iana-time-zone",
+ "icu_normalizer",
  "iii-chat-protocol",
  "iii-chat-server",
  "iii-config-client",

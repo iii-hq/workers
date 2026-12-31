@@ -17,7 +17,6 @@ import {
   Skeleton,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { useDebounce } from '@iii-dev/console-ui/hooks'
 import {
   ArrowDown,
   ArrowUp,
@@ -41,9 +40,9 @@ import {
   VolumeX,
   X,
 } from '@iii-workers/icons'
-import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useMemo, useState } from 'react'
-import { type Conversation, type Hit, lockedWords, type Person } from './api'
-import { Avatar, useWhen } from './bits'
+import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type Conversation, lockedWords } from './api'
+import { Avatar } from './bits'
 import { KindGlyph } from './conversation'
 import { ConversationMenu, SectionName, useConversationMenu } from './conversation-menu'
 import { hasDraft, useDrafts } from './drafts'
@@ -52,10 +51,9 @@ import { calls, isNew, type ListOptions, type ListPart, listed, rowsOf, type Sta
 import { useChat } from './model'
 import { askToNotify, canAskToNotify, dismissNotifyHint, useNotifyState } from './notices'
 import { OwnRow } from './own'
-import { plain } from './plain'
 import { useMenuPress } from './press'
-import { say } from './say'
 import { type Side, useScreen } from './screen'
+import { type Find, keepSearch, Search as Searching } from './search'
 import { VIEWS, type View } from './views'
 
 /** With more teammates than this, only the people already talked to are listed. */
@@ -82,7 +80,7 @@ export function Row({
   strong?: boolean
   /** How often it calls the person. */
   badge?: number
-  /** How many there are, which is no news. */
+  /** How many there are, which calls nobody. */
   count?: number
   dim?: boolean
   draft?: boolean
@@ -226,17 +224,19 @@ function Views({ open }: { open: Side['is'] | null }) {
   ) : null
 }
 
-function ViewRow({ view: { label, icon: Icon, side, count }, selected }: { view: View; selected: boolean }) {
+function ViewRow({ view, selected }: { view: View; selected: boolean }) {
+  const { label, icon: Icon, side, count, plain } = view
   const { model, show } = useScreen()
   const news = useChat(model, count)
   return (
     <Row
-      badge={news || undefined}
+      badge={plain ? undefined : news}
+      count={plain ? news : undefined}
       glyph={<Icon size={16} />}
       label={label}
       onOpen={() => show(side)}
       selected={selected}
-      strong={news > 0}
+      strong={!plain && news > 0}
     />
   )
 }
@@ -380,12 +380,14 @@ function TalkRow({
 }
 
 export function Sidebar({
+  find,
   selected,
   open,
   side,
   searching,
   onSearch,
 }: {
+  find: Find
   /** The conversation on screen. */
   selected: string | null
   /** What stands beside it, or in its place. */
@@ -404,7 +406,23 @@ export function Sidebar({
   useDrafts(conversations.map((c) => c.id))
   // Only a machine that is in can take another one out.
   const cameIn = outside ? [] : machines.filter((m) => m.new)
-  const [query, setQuery] = useState('')
+  const { query, open: finding, change, close } = find
+  const nav = useRef<HTMLDivElement>(null)
+  // Nothing is typed, and the person goes on elsewhere: the list is back.
+  const idle = finding && query.trim() === ''
+  useEffect(() => {
+    if (!idle) return
+    const leave = (e: Event) => {
+      const to = e.target as Element
+      if (!nav.current?.closest('.tc-nav')?.contains(to) && !to.closest?.('.tc-choose-pop')) close()
+    }
+    document.addEventListener('pointerdown', leave)
+    document.addEventListener('focusin', leave)
+    return () => {
+      document.removeEventListener('pointerdown', leave)
+      document.removeEventListener('focusin', leave)
+    }
+  }, [idle, close])
   const [renaming, setRenaming] = useState<ListPart | null>(null)
   const { on, dialogs } = useConversationMenu()
   const options = useListOptions()
@@ -423,19 +441,21 @@ export function Sidebar({
 
   /** From the search to what it found, and up and down the list. */
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    // The menus are drawn elsewhere and have keys of their own.
+    // The menus, and what a chip of the search opens, are drawn elsewhere and have keys of their own.
     if (e.defaultPrevented || !e.currentTarget.contains(e.target as Node)) return
     const inSearch = (e.target as Element).closest('[data-chat-search], .tc-nav__search') !== null
     if (e.altKey || e.metaKey || e.ctrlKey || (e.key === 'Enter' && !inSearch)) return
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return
-    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.tc-nav__list :is(.tc-row, .tc-hit)')]
+    if (e.nativeEvent.isComposing) return
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.tc-nav__list :is(.tc-row, .tc-hit, .tc-person)')]
     if (rows.length === 0 || (e.key === 'Enter' && !query.trim())) return
     e.preventDefault()
     if (e.key === 'Enter') {
+      keepSearch(query)
       rows[0].click()
       return
     }
-    const now = (document.activeElement as Element | null)?.closest('.tc-row, .tc-hit') as HTMLElement
+    const now = (document.activeElement as Element | null)?.closest('.tc-row, .tc-hit, .tc-person') as HTMLElement
     const at = rows.indexOf(now) + (e.key === 'ArrowDown' ? 1 : -1)
     if (at < 0) e.currentTarget.querySelector<HTMLElement>('[data-chat-search]')?.focus()
     else rows[Math.min(at, rows.length - 1)].focus()
@@ -530,21 +550,25 @@ export function Sidebar({
       defaultWidth={264}
       expandRequest={searching}
       header={
-        <div className="tc-nav__search tc-nav__top">
+        <div className="tc-nav__search tc-nav__top" ref={nav}>
           <SearchField
             aria-label="Search messages, channels and people"
             data-chat-search=""
-            onChange={setQuery}
+            onChange={(query) => change({ query, open: true })}
+            onFocus={() => change({ open: true })}
             onKeyDown={(e) => {
-              if (e.key === 'Escape' && query) {
-                e.stopPropagation()
-                setQuery('')
+              if (e.key !== 'Escape' || !finding) return
+              e.stopPropagation()
+              if (query) change({ query: '' })
+              else {
+                close()
+                e.currentTarget.blur()
               }
             }}
             placeholder="Search"
             value={query}
           />
-          {query.trim() ? null : <Options />}
+          {finding ? null : <Options />}
         </div>
       }
       label="Conversations"
@@ -584,8 +608,8 @@ export function Sidebar({
         </Ask>
       ) : null}
       <div className="tc-nav__list">
-        {query.trim() ? (
-          <Results onDone={() => setQuery('')} query={query.trim()} />
+        {finding ? (
+          <Searching find={find} />
         ) : loading ? (
           <div aria-hidden className="tc-nav__loading">
             {[70, 52, 61, 44].map((width) => (
@@ -646,139 +670,4 @@ function NotifyHint() {
       </Button>
     </Card>
   )
-}
-
-function Results({ query, onDone }: { query: string; onDone: () => void }) {
-  const { model, conversations, people, openConversation, openThread, openDirect, act, outside } = useScreen()
-  const when = useWhen()
-  const wanted = useDebounce(query, 180)
-  const [found, setFound] = useState<{ query: string; hits: Hit[]; error: string | null } | null>(null)
-  useEffect(() => {
-    let stale = false
-    model.call<{ hits: Hit[] }>('message::search', { query: wanted, limit: 40 }).then(
-      ({ hits }) => !stale && setFound({ query: wanted, hits, error: null }),
-      (e) => !stale && setFound({ query: wanted, hits: [], error: say(e) }),
-    )
-    return () => {
-      stale = true
-    }
-  }, [model, wanted])
-  const starts = useMemo(() => {
-    const text = query.toLowerCase().replace(/^[#@]/, '')
-    const fits = (words: string) => words.toLowerCase().includes(text)
-    const talks = conversations.filter((c) => fits(c.title)).slice(0, 6)
-    const direct = new Set(talks.filter((c) => c.kind === 'direct').flatMap((c) => c.people.map((p) => p.name)))
-    const others = people
-      .filter((p) => !outside && p.active && p.in_chat && !p.me && !direct.has(p.name))
-      .filter((p) => fits(p.name) || fits(p.display_name))
-      .slice(0, 6)
-    return { talks, others }
-  }, [conversations, people, query, outside])
-  const open = async (hit: Hit) => {
-    openConversation(hit.message.conversation, hit.message.thread ?? hit.message.id)
-    if (hit.message.thread) openThread(hit.message.thread)
-  }
-  const person = (p: Person) => (
-    <Row
-      glyph={<Avatar person={p} size="sm" />}
-      key={p.name}
-      label={p.display_name}
-      onOpen={() => {
-        onDone()
-        void act(() => openDirect(p.name))
-      }}
-      selected={false}
-    />
-  )
-  const settled = found?.query === query
-  const none = starts.talks.length + starts.others.length === 0 && settled && found.hits.length === 0
-  return (
-    <>
-      {starts.talks.length + starts.others.length > 0 ? (
-        <Section title="Go to">
-          {starts.talks.map((c) => (
-            <Row
-              glyph={
-                c.kind === 'direct' ? (
-                  <Avatar person={c.people.find((p) => p.display_name === c.title) ?? c.people[0]} size="sm" />
-                ) : c.kind === 'private' ? (
-                  <Lock size={16} />
-                ) : (
-                  <Hash size={16} />
-                )
-              }
-              key={c.id}
-              label={c.title}
-              onOpen={() => {
-                onDone()
-                openConversation(c.id)
-              }}
-              selected={false}
-            />
-          ))}
-          {starts.others.map(person)}
-        </Section>
-      ) : null}
-      {found && found.hits.length > 0 ? (
-        <Section title="Messages">
-          {found.hits.map((hit) => (
-            <button
-              className={`${uiClasses.listItem} tc-hit`}
-              key={hit.message.id}
-              onClick={() => void open(hit)}
-              type="button"
-            >
-              <Avatar person={hit.message.person} />
-              <span className="tc-hit__body">
-                <span className="tc-hit__head">
-                  <strong>{hit.message.person.display_name}</strong>
-                  <span>{hit.kind === 'direct' ? 'direct message' : `#${hit.title}`}</span>
-                  <time>{when.short(hit.message.at)}</time>
-                </span>
-                <span className="tc-hit__text">{snippet(wordsOf(hit.message, query), query)}</span>
-              </span>
-            </button>
-          ))}
-        </Section>
-      ) : null}
-      {found?.error ? <p className="tc-nav__none">{found.error}</p> : null}
-      {none && !found.error ? (
-        <p className="tc-nav__none">Nothing found for “{query}”. Try fewer or other words.</p>
-      ) : null}
-    </>
-  )
-}
-
-/** The words of a message, with the names of its files when one of them is what was found. */
-function wordsOf({ text, files }: Hit['message'], query: string): string {
-  const words = bare(query).split(/\s+/).filter(Boolean)
-  const names = files.map((f) => f.name).filter((name) => !text || words.some((w) => bare(name).includes(w)))
-  return [...names, text].filter(Boolean).join(' · ')
-}
-
-const bare = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-
-/** The part of a message around the first word that was looked for, with the words marked. */
-function snippet(source: string, query: string): ReactNode {
-  const text = plain(source)
-  const words = bare(query).split(/\s+/).filter(Boolean)
-  const flat = bare(text)
-  // Only then does a place in one text mean the same place in the other.
-  if (flat.length !== text.length) return text
-  const marks = words
-    .flatMap((w) => {
-      const at = flat.indexOf(w)
-      return at < 0 ? [] : [{ at, end: at + w.length }]
-    })
-    .sort((a, b) => a.at - b.at)
-  if (marks.length === 0) return text
-  let at = marks[0].at > 40 ? text.lastIndexOf(' ', marks[0].at - 24) + 1 : 0
-  const parts: ReactNode[] = at > 0 ? ['…'] : []
-  for (const m of marks) {
-    // One word inside another is marked once.
-    if (m.at < at) continue
-    parts.push(text.slice(at, m.at), <mark key={m.at}>{text.slice(m.at, m.end)}</mark>)
-    at = m.end
-  }
-  return [...parts, text.slice(at)]
 }

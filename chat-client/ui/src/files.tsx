@@ -9,7 +9,7 @@ import { say } from './say'
 import { useScreen } from './screen'
 import { content, isPicture, save } from './transfer'
 
-const MAX_PICTURE = 20 * 1024 * 1024
+export const MAX_PICTURE = 20 * 1024 * 1024
 
 export function FileGlyph({ file }: { file: Pick<FileInfo, 'mime' | 'name'> }) {
   const { mime, name } = file

@@ -347,6 +347,128 @@ export interface Hit {
   kind: Conversation['kind']
 }
 
+/** A filter of a search, as the worker understood it. */
+export interface Filter {
+  is: 'from' | 'in' | 'has' | 'before' | 'after' | 'on' | 'is'
+  /** As it was typed: `from:@bia`. */
+  text: string
+  /** "Bia", "#general", "file", "today" */
+  label: string
+  /** As in a sentence: "from Bia", "with a file". */
+  says: string
+  start: number
+  end: number
+  /** Why nothing is found by it. */
+  problem: string | null
+}
+
+export interface Hits {
+  hits: Hit[]
+  /** For the ones after these. */
+  next: string | null
+  /** Counted up to 100; null for a page after the first. */
+  total: number | null
+  filters: Filter[]
+  /** Some messages are not on this machine. */
+  incomplete: boolean
+}
+
+export type FileKind = 'images' | 'documents' | 'links'
+
+/** A file or a link that somebody sent. */
+export interface SentItem {
+  kind: FileKind
+  name: string
+  message: string
+  conversation: string
+  thread: string | null
+  title: string
+  conversation_kind: Conversation['kind']
+  person: PersonRef
+  at: number
+  /** Null for a link. */
+  file: FileInfo | null
+  url: string | null
+  /** Whose page a link leads to. */
+  host: string | null
+}
+
+export interface Sent {
+  files: SentItem[]
+  next: string | null
+  total: number | null
+}
+
+/** Something to come back to: a message that was saved, a reminder, or both. */
+export interface LaterItem {
+  /** The message's, or that of a reminder without one. */
+  id: string
+  message: Message | null
+  /** Why there is no message. */
+  gone: 'deleted' | 'left' | null
+  person: PersonRef | null
+  conversation: string | null
+  title: string | null
+  kind: Conversation['kind'] | null
+  /** What a reminder without a message says. */
+  text: string | null
+  saved: number | null
+  reminder: number | null
+  due: boolean
+  done: boolean
+  /** "Due 9:30", "Tomorrow at 9:00", "Saved yesterday" */
+  says: string
+}
+
+export interface Later {
+  items: LaterItem[]
+  next: string | null
+  todo: number
+  due: number
+}
+
+export interface ActivityItem {
+  kind: 'mention' | 'everyone' | 'answer' | 'keyword' | 'reaction'
+  message: Message
+  title: string
+  conversation_kind: Conversation['kind']
+  at: number
+  new: boolean
+  people: PersonRef[]
+  emoji: string[]
+  word: string | null
+  /** The person began the thread. */
+  own_thread: boolean
+}
+
+export interface Activity {
+  items: ActivityItem[]
+  next: number | null
+  new: number
+}
+
+/** What is new in a conversation. */
+export interface UnreadItem {
+  conversation: Conversation
+  messages: Message[]
+  /** How many there are after these. */
+  more: number
+  /** The last message there is: up to it `unread::mark` marks. */
+  last: number
+}
+
+export interface Unreads {
+  conversations: UnreadItem[]
+  more: number
+  messages: number
+}
+
+/** How far a conversation is read. */
+export interface Mark {
+  conversation: string
+  seq: number
+}
+
 /** A thread this person is in: what it is about and its last answer. */
 export interface ThreadItem {
   conversation: string
@@ -413,13 +535,16 @@ export type ChatEvent =
   | { type: 'arrived'; conversation: string; title: string; message: Message; sound: boolean }
   /** These are as they are here now: who is active, their statuses and titles. Nobody comes or goes by it. */
   | { type: 'people'; people: Person[] }
+  /** A reminder is due. */
+  | { type: 'reminded'; item: LaterItem }
 
 /** Something under one of these prefixes, such as `saved:`, may be another now. */
 export const touches = (keys: readonly string[], ...prefixes: string[]) =>
   keys.length === 0 || keys.some((key) => prefixes.some((prefix) => key.startsWith(prefix)))
 
-/** What changes how the list of conversations looks. */
-export const inTheList = (keys: readonly string[]) => touches(keys, 'star:', 'section:', 'level:', 'draft:', 'prefs')
+/** What changes how the list of conversations looks, with the counts over it. */
+export const inTheList = (keys: readonly string[]) =>
+  touches(keys, 'star:', 'section:', 'level:', 'draft:', 'remind:', 'activity_seen', 'prefs')
 
 /** The id `chat-client::status` gives a team whose chat is on this very engine. */
 export const THIS_ENGINE = 'this-engine'

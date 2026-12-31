@@ -1,3 +1,3 @@
-/** Whether times are written as 9:00 AM: as the person chose for the whole console, else (`system`) as here. */
-export const twelveHours = (clock: string, here: boolean | undefined): boolean =>
-  clock === 'system' ? here === true : clock === '12h'
+/** Whether hours are read as "3 PM". `chosen` is of the whole console; `system`, or none, leaves it to the browser. */
+export const twelveHours = (chosen: string | undefined, browser: boolean | undefined) =>
+  chosen === '12h' || (chosen !== '24h' && browser === true)

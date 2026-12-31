@@ -46,7 +46,7 @@ describe('the list as the person arranged it', () => {
       ...['part starred', 'launch', 'part s1', 'qa', 'part channels', 'part directs', 'dm'],
     ])
     expect(host.storage.get('list')).toMatchObject({ folded: ['s1', 'channels'] })
-    const again = await open(w, {}, { list: { show: 'all', sort: 'name', folded: ['s1'] } })
+    const again = await open(w, {}, {}, { list: { show: 'all', sort: 'name', folded: ['s1'] } })
     expect(again.host.keys('conversations')).toEqual([
       ...['part starred', 'launch', 'part s1', 'qa', 'part channels', 'agua', 'general', 'zebra', 'browse'],
       ...['part directs', 'dm'],
@@ -54,7 +54,7 @@ describe('the list as the person arranged it', () => {
   })
 
   test('nonsense that was kept is as nothing', async () => {
-    const { host } = await open(arranged(), {}, { list: { show: 7, folded: 'x' } })
+    const { host } = await open(arranged(), {}, {}, { list: { show: 7, folded: 'x' } })
     expect(host.keys('conversations')).toContain('zebra')
   })
 

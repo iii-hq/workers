@@ -209,7 +209,13 @@ export type World = ReturnType<typeof world>
 export const linkOf = (message: string) =>
   `http://localhost:3113/#/worker/chat-client/chat-client?context=${encodeURIComponent(JSON.stringify({ message }))}`
 
-export async function open(w: World, ui: Record<string, unknown> = {}, storage: Record<string, unknown> = {}) {
+/** `more`: functions of a test, also in place of one that is here. `storage`: what the app kept on this device. */
+export async function open(
+  w: World,
+  ui: Record<string, unknown> = {},
+  more: Record<string, (p: any) => unknown> = {},
+  storage: Record<string, unknown> = {},
+) {
   const does = (name: string, answer: (p: any) => unknown = () => ({ ok: true })) =>
     [
       `chat-client::${name}`,
@@ -260,7 +266,12 @@ export async function open(w: World, ui: Record<string, unknown> = {}, storage: 
         hits: w.messages
           .filter((m) => m.text.includes(p.query))
           .map((m) => ({ message: m, title: 'general', kind: 'open' })),
+        next: null,
+        total: null,
+        filters: [],
+        incomplete: false,
       })),
+      reads('file::list', () => ({ files: [], next: null, total: 0 })),
       reads('person::safety', () => ({ number: '11111 22222', verified: false, key_changed: false })),
       reads('file::part', ({ offset, length }) => {
         const all = Buffer.alloc(3000, 1)
@@ -357,6 +368,7 @@ export async function open(w: World, ui: Record<string, unknown> = {}, storage: 
       does('setup::recover'),
       does('setup::ask-again'),
       does('setup::come-back'),
+      ...Object.entries(more).map(([name, answer]) => does(name, answer)),
     ]) as never,
   })
   await host.mount('root')

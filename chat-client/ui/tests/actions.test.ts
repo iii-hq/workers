@@ -4,7 +4,6 @@ import { conversationButtons, conversationMenu, type OnConversation } from '../s
 import { barOf, type MessageActions, menuOf, type OnMessage, wordsOf } from '../src/message-actions'
 import type { State } from '../src/model'
 import type { Screen } from '../src/screen'
-import { VIEWS } from '../src/views'
 
 const actions = { reply: () => {}, unread: () => {} } as unknown as MessageActions
 const onMessage = (message: Partial<Message>, on: Partial<OnMessage> = {}) =>
@@ -20,19 +19,19 @@ const ids = (groups: { id: string }[][]) => groups.map((group) => group.map((a) 
 
 describe('the menu of a message', () => {
   it('of somebody else and of one’s own', () => {
-    expect(ids(menuOf(onMessage({})))).toEqual(['quote forward copy link', 'pin unread'])
-    expect(ids(menuOf(onMessage({ mine: true })))).toEqual(['edit', 'quote forward copy link', 'pin', 'delete'])
-    expect(barOf(onMessage({})).map((a) => a.id)).toEqual(['reply'])
+    expect(ids(menuOf(onMessage({})))).toEqual(['quote forward copy link', 'pin remind unread'])
+    expect(ids(menuOf(onMessage({ mine: true })))).toEqual(['edit', 'quote forward copy link', 'pin remind', 'delete'])
+    expect(barOf(onMessage({})).map((a) => a.id)).toEqual(['reply', 'save'])
   })
   it('has what the buttons over it do, where a finger cannot reach them', () => {
-    expect(ids(menuOf(onMessage({}, { touch: true })))[0]).toBe('react reply')
+    expect(ids(menuOf(onMessage({}, { touch: true })))[0]).toBe('react reply save')
   })
   it('where nothing can be written, and in a thread', () => {
-    expect(ids(menuOf(onMessage({ mine: true }, { canWrite: false })))).toEqual(['forward copy link'])
-    expect(barOf(onMessage({}, { canWrite: false }))).toEqual([])
+    expect(ids(menuOf(onMessage({ mine: true }, { canWrite: false })))).toEqual(['forward copy link', 'remind'])
+    expect(barOf(onMessage({}, { canWrite: false })).map((a) => a.id)).toEqual(['save'])
     expect(ids(menuOf(onMessage({ text: '' }, { actions: {} as MessageActions })))).toEqual([
       'quote forward link',
-      'pin',
+      'pin remind',
     ])
   })
   it('on a machine that was not let in, and with a server that takes no pins', () => {
@@ -42,6 +41,7 @@ describe('the menu of a message', () => {
     expect(ids(menuOf(onMessage({ mine: true }, { screen: old })))).toEqual([
       'edit',
       'quote forward copy link',
+      'remind',
       'delete',
     ])
   })
@@ -85,13 +85,4 @@ describe('the menu of a conversation', () => {
     expect(buttons(on({}))).toEqual(['Leave channel', 'Archive channel'])
     expect(buttons(on({ archived: true }))).toEqual(['Restore channel'])
   })
-})
-
-it('threads are listed once there is one, with what is new in them', () => {
-  const state = (mine: unknown[]) => ({ mine }) as unknown as State
-  const threads = VIEWS.find((view) => view.id === 'threads')
-  expect(threads?.when(state([]))).toBe(false)
-  const thread = (unread: number, muted = false) => ({ muted, message: { replies: { unread } } })
-  expect(threads?.when(state([thread(0)]))).toBe(true)
-  expect(threads?.count(state([thread(2), thread(1), thread(4, true)]))).toBe(3)
 })
