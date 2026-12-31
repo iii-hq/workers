@@ -217,27 +217,72 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
 
 /// The calls that `call`, or one its payload names, puts in a queue, and those
 /// that they make here. A queue makes them later, where nobody judges them.
-pub(super) fn queued(call: Called) -> Vec<Inner> {
-    fn gather(call: Called, queued: bool, depth: usize, found: &mut Vec<Inner>) {
+/// `Err`: why `call` is refused, when one of them calls a function that can't be
+/// read.
+pub(super) fn queued(call: Called) -> Result<Vec<Inner>, String> {
+    fn gather(
+        call: Called,
+        landing: Option<&str>,
+        queued: bool,
+        depth: usize,
+        found: &mut Vec<Inner>,
+    ) -> Result<(), String> {
         if depth == DEEPEST {
-            return;
+            return Ok(());
         }
         let queued = queued || bare(call.function_id) == QUEUE;
+        if queued && calls_unread(call, landing) {
+            return Err(format!(
+                "which function `{}` would call can't be read, and a queue calls only what can: \
+                 write its name in the message, or make the call from a turn",
+                call.function_id
+            ));
+        }
         for inner in makes(call) {
             let call = Called {
                 function_id: &inner.function_id,
                 namespace: &inner.namespace,
                 payload: &inner.payload,
             };
-            gather(call, queued, depth + 1, found);
+            gather(call, inner.landing.as_deref(), queued, depth + 1, found)?;
             if queued && !inner.elsewhere {
                 found.push(inner);
             }
         }
+        Ok(())
     }
     let mut found = Vec::new();
-    gather(call, false, 0, &mut found);
-    found
+    gather(call, None, false, 0, &mut found)
+        .map_err(|reason| format!("{} was not called: {reason}.", call.function_id))?;
+    Ok(found)
+}
+
+/// Whether the payload of `call` leaves out which function it calls: an agent
+/// says it, or another step's result, which lands at `landing`.
+fn calls_unread(call: Called, landing: Option<&str>) -> bool {
+    let agent = |inner: &Inside| matches!(inner, Inside::Unread(AN_AGENT));
+    inside(call).iter().any(agent)
+        || landing.is_some_and(|landing| names_a_call(call.function_id, call.payload, landing))
+}
+
+/// Whether what lands at `landing` in `payload` says which function
+/// `function_id` calls.
+fn names_a_call(function_id: &str, payload: &Value, landing: &str) -> bool {
+    let mut parts = landing.splitn(3, '/').skip(1);
+    let field = parts.next().unwrap_or_default();
+    let named: &[&str] = match bare(function_id) {
+        "fp::pipe" => &["through"],
+        "fp::batch" => &["calls"],
+        "cron::schedules::create" | "cron::schedules::update" => &["target"],
+        QUEUE if field == "data" => {
+            let landing = format!("/{}", parts.next().unwrap_or_default());
+            let inner = payload["function_id"].as_str();
+            return inner.is_some_and(|id| names_a_call(id, &payload["data"], &landing));
+        }
+        QUEUE => &["function_id", "namespace"],
+        _ => return false,
+    };
+    field.is_empty() || named.contains(&field)
 }
 
 /// The calls that `call` makes, as far as they can be read.

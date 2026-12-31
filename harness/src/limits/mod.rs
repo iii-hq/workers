@@ -338,7 +338,9 @@ fn refused(function_id: &str, payload: &Value, in_folder: bool) -> Option<String
 /// Refuse a call that puts in a queue what the conversation could not call
 /// itself, with limits or without: what its policy refuses, and what
 /// approval-gate denies. The queue calls it later, where neither is asked.
-/// What only its own turn calls ([`own_turn_only`]) is refused to a queue too.
+/// What only its own turn calls ([`own_turn_only`]) is refused to a queue too,
+/// and so is a call of a function that can't be read: an agent of a schedule, or
+/// what another step's result names.
 /// `policy` is `None` where the conversation's is not known. What the gate
 /// would only ask about is left to what it says of the call to the queue.
 pub(crate) async fn queues(
@@ -348,7 +350,7 @@ pub(crate) async fn queues(
     function_id: &str,
     payload: &Value,
 ) -> Result<(), String> {
-    let queued = queued(function_id, payload);
+    let queued = queued(function_id, payload)?;
     let mut called = queued.iter();
     if let Some(reason) = called.find_map(|inner| own_turn_only(&inner.function_id)) {
         return Err(format!(
@@ -385,11 +387,16 @@ pub(crate) fn queues_refused(
     payload: &Value,
 ) -> Option<String> {
     let refused = |inner: &judged::Inner| !policy.offers_in(&inner.namespace, &inner.function_id);
-    let inner = queued(function_id, payload).into_iter().find(refused)?;
-    Some(judged::not_allowed(&inner.function_id))
+    match queued(function_id, payload) {
+        Err(reason) => Some(reason),
+        Ok(queued) => queued
+            .into_iter()
+            .find(refused)
+            .map(|inner| judged::not_allowed(&inner.function_id)),
+    }
 }
 
-fn queued(function_id: &str, payload: &Value) -> Vec<judged::Inner> {
+fn queued(function_id: &str, payload: &Value) -> Result<Vec<judged::Inner>, String> {
     let namespace = &crate::clients::engine::resolve_namespace(function_id, None);
     judged::queued(Called {
         function_id,

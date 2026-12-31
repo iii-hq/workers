@@ -1343,6 +1343,8 @@ mod tests {
             // No target of an observer either.
             ("harness::spawn", &all, &all, None, false),
             ("workflow::start", &all, &all, None, false),
+            // What it is given starts an agent.
+            ("cron::schedules::create", &all, &all, None, false),
         ] {
             {
                 let mut data = fake.data.lock().unwrap();
@@ -1357,7 +1359,8 @@ mod tests {
                 "owner": { "session_id": MAIN }, "target": { "function_id": QUEUE },
             }))
             .unwrap();
-            let message = json!({ "queue": "later", "function_id": queued, "data": {} });
+            let agent = json!({ "target": { "agent": { "prompt": "x" } } });
+            let message = json!({ "queue": "later", "function_id": queued, "data": agent });
             let before = fake.calls_to(QUEUE).len();
             let (_, outcome) = call_target(&fake.deps, &binding, QUEUE, message).await;
             let ran = fake.calls_to(QUEUE).len() > before;
