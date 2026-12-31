@@ -981,8 +981,9 @@ export interface Host {
        * Hand over only when the composer is beyond doubt. With more than
        * one chat open nothing is inserted and `'ambiguous'` comes back, so
        * the caller can offer another way (the clipboard) instead of
-       * guessing which chat was meant. Without it, the chat used last gets
-       * the text.
+       * guessing which chat was meant. On a worker's page of its own, where
+       * no chat can open, `'unavailable'` comes back. Without it, the chat
+       * used last gets the text.
        */
       ifUnambiguous?: boolean
       /**

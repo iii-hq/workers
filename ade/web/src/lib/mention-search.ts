@@ -56,7 +56,12 @@ function fullText(candidate: MentionCandidate): string {
 function isSubsequence(needle: string, haystack: string): boolean {
   let i = 0
   for (const ch of haystack) {
-    if (ch === needle[i] || (ch > '~' && plain(ch) === needle[i])) i++
+    // Not `needle[i]`: an emoji is two of those.
+    if (needle.startsWith(ch, i)) i += ch.length
+    else if (ch > '~') {
+      const bare = plain(ch)
+      if (needle.startsWith(bare, i)) i += bare.length
+    }
     if (i === needle.length) return true
   }
   return needle.length === 0

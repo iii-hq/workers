@@ -754,12 +754,22 @@ describe('host.chat.compose', () => {
     subscribeScreenOpen(opened)
     const { host, harness } = await loadHost('#/worker/ide')
 
+    // Who must not guess hears that nothing can take it.
+    expect(
+      host.chat.compose({
+        text: 'lost',
+        beside: 'ext:ide',
+        ifUnambiguous: true,
+      }),
+    ).toBe('unavailable')
     host.chat.compose({ text: 'ref', beside: 'ext:ide' })
     expect(opened).not.toHaveBeenCalled()
     // Drain what was held so it cannot reach a later test's composer.
-    const off = onComposerInsert(() => {})
+    const held: string[] = []
+    const off = onComposerInsert((insert) => held.push(insert.text))
     await Promise.resolve()
     off()
+    expect(held).toEqual(['ref'])
 
     harness.stop()
     vi.unstubAllGlobals()

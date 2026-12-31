@@ -46,4 +46,20 @@ describe('file-bytes', () => {
       'over the limit of',
     )
   })
+
+  it('ends with the first chunk that fails, and says nothing more', async () => {
+    let late: (chunk: unknown) => void = () => {}
+    const call = vi.fn((_fn: string, { offset, length }: { offset: number; length: number }) => {
+      const chunk = { path: '/r/x.bin', size: 20, offset, length, content: btoa('abcd'), mtime: 5, eof: false }
+      if (offset === 4) return new Promise((resolve) => (late = () => resolve(chunk)))
+      return offset === 8 ? Promise.reject(new Error('gone')) : Promise.resolve(chunk)
+    })
+    const host = { iii: { call } } as unknown as Parameters<typeof readFileBytes>[0]
+    const onProgress = vi.fn()
+    await expect(readFileBytes(host, '/r/x.bin', '', { chunkBytes: 4, parallel: 2, onProgress })).rejects.toThrow('gone')
+    late(undefined)
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(onProgress.mock.calls).toEqual([[4, 20]])
+    expect(call).toHaveBeenCalledTimes(3)
+  })
 })

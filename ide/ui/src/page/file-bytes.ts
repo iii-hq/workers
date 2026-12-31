@@ -76,12 +76,15 @@ export async function readFileBytes(
   options.onProgress?.(received, first.size)
   const ranges = chunkRanges(first.size, chunk).slice(1)
   let cursor = 0
+  // One that fails ends the others: nobody waits for them any more.
+  let failed = false
   const worker = async () => {
-    while (cursor < ranges.length) {
+    while (cursor < ranges.length && !failed) {
       if (options.signal?.aborted) throw new Error('aborted')
       const index = cursor++
       const range = ranges[index]
       const part = await readChunk(host, path, range.offset, range.length)
+      if (failed) return
       if (part.mtime !== first.mtime || part.size !== first.size) {
         throw new Error('file changed while it was being read')
       }
@@ -90,7 +93,11 @@ export async function readFileBytes(
       options.onProgress?.(received, first.size)
     }
   }
-  await Promise.all(Array.from({ length: Math.min(parallel, ranges.length) }, worker))
+  try {
+    await Promise.all(Array.from({ length: Math.min(parallel, ranges.length) }, worker))
+  } finally {
+    failed = true
+  }
   if (options.signal?.aborted) throw new Error('aborted')
   return {
     blob: new Blob(parts as BlobPart[], { type: mime }),

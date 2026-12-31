@@ -51,6 +51,8 @@ describe('rankMentions', () => {
       )
     const other: FileHit[] = [{ path: 'uber.pdf', kind: 'file' }]
     expect(rankMentions('\u{fc}ber', functions, other)).toEqual([])
+    const emoji: FileHit[] = [{ path: '\u{1f4c1}-\u{fc}ber.txt', kind: 'file' }]
+    expect(rankMentions('\u{1f4c1}u', functions, emoji)).toHaveLength(1)
   })
 
   it('ranks what starts with the query first and drops non-matches', () => {

@@ -25,7 +25,9 @@ interface OpenFile {
 async function stillReadable(host: Host, absPath: string, missing: boolean): Promise<void> {
   if ((await coderStatFiles(host, [absPath]))[0]?.success) return
   throw new Error(
-    missing ? 'It is no longer on the disk. Save it, then add it.' : 'file not found or not accessible',
+    missing
+      ? 'The IDE can no longer read it. If it was deleted, save it and add it again.'
+      : 'file not found or not accessible',
   )
 }
 
@@ -50,7 +52,7 @@ export async function fileForChat(
     await stillReadable(host, absPath, missing)
     return file
   }
-  if (entry.size != null && entry.size > limit) throw tooLarge(entry.size)
+  // Not by the size the editor knows: the file may have shrunk since.
   const type = image ?? (/\.pdf$/i.test(relPath) ? 'application/pdf' : '')
   const { blob } = await readFileBytes(host, absPath, type, { maxBytes: limit })
   return new File([blob], name, { type })
@@ -72,8 +74,12 @@ export async function addFileToChat(
   try {
     const attachment = await fileForChat(host, file)
     if (chat() !== pressedFor) return `${relPath} was not added: the chat changed while the file was read.`
-    if (!attachToChat(host, attachment, absPath, pressedFor)) {
+    const landed = attachToChat(host, attachment, absPath, pressedFor)
+    if (landed === 'ambiguous') {
       return `${relPath} was not added: more than one chat is open. Close the others and try again.`
+    }
+    if (landed === 'unavailable') {
+      return `${relPath} was not added: there is no chat here. Open the IDE beside a chat and try again.`
     }
     if (entry.readOnly !== null) return `Added ${relPath} to the message, as it is on the disk now.`
     return `Added ${relPath} to the message${unsaved ? ', as it is in the editor, with what is not saved' : ''}.`
@@ -82,19 +88,22 @@ export async function addFileToChat(
   }
 }
 
-/** Hands `file` to the message box, unsent. False when it isn't clear to which
-    chat, or none can take it. */
-export function attachToChat(host: Host, file: File, absPath: string, conversationId: string | null | undefined): boolean {
+/** Hands `file` to the message box, unsent. `ambiguous` when it isn't clear to
+    which chat, `unavailable` when none can take it: then it went nowhere. */
+export function attachToChat(
+  host: Host,
+  file: File,
+  absPath: string,
+  conversationId: string | null | undefined,
+): 'composed' | 'ambiguous' | 'unavailable' {
   const compose = host.chat?.compose
-  if (!compose) return false
+  if (!compose) return 'unavailable'
   // Added again, it takes the place of the copy that is still in the message.
-  const files = { files: [file], sources: [absPath] }
+  const only = { files: [file], sources: [absPath], beside: 'ext:ide', ifUnambiguous: true }
   // The one this page belongs to, if it is open; else the only one that is.
-  // An older console says nothing when it has taken it.
-  const only = { ...files, beside: 'ext:ide', ifUnambiguous: true }
   // One that doesn't know `sessionId` goes by the rest.
   const own = conversationId ? compose({ ...only, sessionId: conversationId }) : 'unavailable'
-  if (own !== 'unavailable') return own !== 'ambiguous'
-  const result = compose(only)
-  return result !== 'ambiguous' && result !== 'unavailable'
+  // An older console says nothing when it has taken it.
+  const result = own === 'unavailable' ? compose(only) : own
+  return result === 'ambiguous' || result === 'unavailable' ? result : 'composed'
 }

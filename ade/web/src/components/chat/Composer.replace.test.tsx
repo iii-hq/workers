@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { type LexicalEditor, UNDO_COMMAND } from 'lexical'
+import { $nodesOfType, type LexicalEditor, UNDO_COMMAND } from 'lexical'
 import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
 import type { Attachment } from '@/types/chat'
 import { Composer } from './Composer'
+import { AttachmentNode } from './lexical/AttachmentNode'
 
 /** A file a page adds again while its older copy is still in the draft. */
 
@@ -81,6 +82,28 @@ it('puts the newer copy where the older one stood, and undo brings that back', a
   expect(await held()).toEqual(['old'])
 })
 
+it('keeps the last of two reads, whichever is done first', async () => {
+  const source = 'ide:/one/a/config.json'
+  await add('one', source)
+  const slow = new File(['two'], 'a/config.json', { type: 'text/plain' })
+  slow.arrayBuffer = async () => {
+    await later()
+    return new TextEncoder().encode('two').buffer
+  }
+  await act(async () => {
+    attachToComposer([slow], undefined, [source])
+    await add('six', source)
+    await later()
+  })
+  expect(await held()).toEqual(['six'])
+  await act(async () => {
+    const twice = ['old', 'new'].map((text) => new File([text], 'b.txt'))
+    attachToComposer(twice, undefined, ['ide:/b.txt', 'ide:/b.txt'])
+    await later()
+  })
+  expect(await held()).toEqual(['six', 'new'])
+})
+
 it('leaves the draft alone when nothing changed in the file', async () => {
   await add('same', 'ide:/one/a/config.json')
   const calls = onAttachmentsChange.mock.calls.length
@@ -98,7 +121,10 @@ it('goes by the file, not by its name', async () => {
   expect(await held()).toEqual(['one', 'two', 'three', 'hand', 'hand again'])
 })
 
-it('keeps what is stored of a queued message, whose older copy undo brings back', async () => {
+it.each([
+  'replaced',
+  'deleted',
+])('keeps what is stored of a queued message when its %s chip comes back', async (how) => {
   const onEditQueued = vi.fn()
   const source = 'ide:/one/a/config.json'
   const file = new File(['old'], 'a/config.json', { type: 'text/plain' })
@@ -117,7 +143,14 @@ it('keeps what is stored of a queued message, whose older copy undo brings back'
     queuedForEdit,
     editQueuedRequest: { id: 'q1', nonce: 1 },
   })
-  await add('new', source)
+  if (how === 'replaced') await add('new', source)
+  else
+    await act(async () => {
+      box()?.__lexicalEditor.update(() => {
+        for (const node of $nodesOfType(AttachmentNode)) node.remove()
+      })
+      await later()
+    })
   await act(async () => {
     box()?.__lexicalEditor.dispatchCommand(UNDO_COMMAND, undefined)
     await later()

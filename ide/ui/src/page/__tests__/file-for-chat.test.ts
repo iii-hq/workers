@@ -40,7 +40,7 @@ describe('fileForChat', () => {
     const h = { iii: { call: vi.fn(async () => ({ results: [{ success: false }] })) } } as unknown as Host
     const open = (missing: boolean) => fileForChat(h, { ...at('a.env'), entry: text, draft: 'typed', missing })
     await expect(open(false)).rejects.toThrow('not accessible')
-    await expect(open(true)).rejects.toThrow('no longer on the disk')
+    await expect(open(true)).rejects.toThrow('can no longer read it')
   })
 
   it.each([
@@ -60,12 +60,14 @@ describe('fileForChat', () => {
     expect(await (await fileForChat(h, { ...at('big.log'), entry, draft: 'the start' })).text()).toBe('all of it')
   })
 
-  it('says that a file is too large, and reads nothing', async () => {
-    const { call, host: h } = host()
-    const large = { ...bytes, size: 40 * 1024 * 1024 }
-    await expect(fileForChat(h, { ...at('a.png'), entry: large, draft: '' })).rejects.toThrow('pictures of up to 32 MB')
-    expect((await fileForChat(h, { ...at('a.zip'), entry: large, draft: '' })).name).toBe('a.zip')
+  it('goes by the size on the disk, not by the one the editor remembers', async () => {
+    const chunk = { offset: 0, length: 3, content: btoa('abc'), mtime: 1, eof: false }
+    const call = vi.fn(async () => ({ ...chunk, size: 40 * 1024 * 1024 }))
+    const large = { iii: { call } } as unknown as Host
+    await expect(fileForChat(large, { ...at('a.png'), entry: bytes, draft: '' })).rejects.toThrow('limit of 32 MB')
     expect(call).toHaveBeenCalledTimes(1)
+    const shrunk = { ...bytes, size: 60 * 1024 * 1024 }
+    expect((await fileForChat(host().host, { ...at('a.zip'), entry: shrunk, draft: '' })).size).toBe(3)
   })
 
   it('attaches nothing the worker refuses to read', async () => {
@@ -107,6 +109,14 @@ describe('addFileToChat', () => {
     expect(compose.mock.calls.map(([{ files }]) => files[0].name)).toEqual(['a.png', 'a.md', 'a.md', '/w/a.md'])
   })
 
+  it('does not say "Added" where no chat can take it', async () => {
+    const { compose, host: h } = page(async () => answer)
+    compose.mockReturnValue('unavailable')
+    expect(await addFileToChat(h, picture, () => null)).toBe(
+      'a.png was not added: there is no chat here. Open the IDE beside a chat and try again.',
+    )
+  })
+
   it('says why a file was not added', async () => {
     const { compose, host: h } = page(async () => {
       throw new Error('It is gone.')
@@ -126,7 +136,7 @@ describe('attachToChat', () => {
 
   it('hands over the file alone and where it is from, and never sends', () => {
     const { compose, host: h } = chat('composed')
-    expect(attachToChat(h, file, '/w/a.txt', null)).toBe(true)
+    expect(attachToChat(h, file, '/w/a.txt', null)).toBe('composed')
     const [draft] = compose.mock.calls[0]
     expect(draft).toEqual({
       files: [file],
@@ -138,19 +148,19 @@ describe('attachToChat', () => {
 
   it('goes to the chat of the page, else to the only one that is open', () => {
     const own = chat('composed')
-    expect(attachToChat(own.host, file, '/w/a.txt', 's1')).toBe(true)
+    expect(attachToChat(own.host, file, '/w/a.txt', 's1')).toBe('composed')
     const only = { files: [file], sources: ['/w/a.txt'], beside: 'ext:ide', ifUnambiguous: true }
     expect(own.compose.mock.calls).toEqual([[{ ...only, sessionId: 's1' }]])
     // One that doesn't know the chat's id: never a guess between several.
     const several = chat('ambiguous')
-    expect(attachToChat(several.host, file, '/w/a.txt', 's1')).toBe(false)
+    expect(attachToChat(several.host, file, '/w/a.txt', 's1')).toBe('ambiguous')
     expect(several.compose).toHaveBeenCalledTimes(1)
     // An older console says nothing, and has taken it: never twice.
     const old = chat(undefined)
-    expect(attachToChat(old.host, file, '/w/a.txt', 's1')).toBe(true)
+    expect(attachToChat(old.host, file, '/w/a.txt', 's1')).toBe('composed')
     expect(old.compose).toHaveBeenCalledTimes(1)
-    expect(attachToChat(chat('unavailable', 'composed').host, file, '/w/a.txt', 's1')).toBe(true)
-    expect(attachToChat(chat('unavailable', 'ambiguous').host, file, '/w/a.txt', 's1')).toBe(false)
-    expect(attachToChat(chat('ambiguous').host, file, '/w/a.txt', null)).toBe(false)
+    expect(attachToChat(chat('unavailable', 'composed').host, file, '/w/a.txt', 's1')).toBe('composed')
+    expect(attachToChat(chat('unavailable', 'ambiguous').host, file, '/w/a.txt', 's1')).toBe('ambiguous')
+    expect(attachToChat(chat('ambiguous').host, file, '/w/a.txt', null)).toBe('ambiguous')
   })
 })

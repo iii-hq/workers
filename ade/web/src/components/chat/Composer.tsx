@@ -1355,19 +1355,28 @@ export function Composer({
     )
   }, [])
 
+  // Copies of files on the machine go in one after the other: of two reads
+  // of a file, the later one stays.
+  const attachingRef = useRef<Promise<void>>(Promise.resolve())
   const attachFiles = useCallback(
-    async (files: File[], sources?: readonly string[]) => {
+    (files: File[], sources?: readonly string[]) => {
       if (files.length === 0) return
-      const picked = await attachmentsFromFiles(files)
-      const fresh: Attachment[] = []
-      for (const [i, one] of picked.entries()) {
-        const source = sources?.[i]
-        const older = copyOf(source, attachmentsRef.current)
-        // The very same once more: it is there already.
-        if (await sameBytes(older?.file, one.file)) continue
-        fresh.push(source ? { ...one, source } : one)
+      const attach = async () => {
+        const picked = await attachmentsFromFiles(files)
+        const fresh: Attachment[] = []
+        for (const [i, one] of picked.entries()) {
+          const source = sources?.[i]
+          // Twice in one go: the last one counts.
+          if (source && sources?.lastIndexOf(source) !== i) continue
+          const older = copyOf(source, attachmentsRef.current)
+          // The very same once more: it is there already.
+          if (await sameBytes(older?.file, one.file)) continue
+          fresh.push(source ? { ...one, source } : one)
+        }
+        handleAttach(fresh)
       }
-      handleAttach(fresh)
+      if (!sources) void attach()
+      else attachingRef.current = attachingRef.current.then(attach, attach)
     },
     [handleAttach],
   )
@@ -1382,7 +1391,7 @@ export function Composer({
     () =>
       externalInput
         ? onComposerAttach(
-            (files, sources) => void attachFiles(files, sources),
+            (files, sources) => attachFiles(files, sources),
             composerId,
           )
         : undefined,
