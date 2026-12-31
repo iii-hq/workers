@@ -38,6 +38,7 @@ export type KeybindingActionId =
   | 'app.shortcuts'
   | 'chat.new'
   | 'composer.stash'
+  | 'composer.toggleSendLock'
   | 'project.add'
   | 'page.chat'
   | 'page.workers'
@@ -288,6 +289,17 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: ['Mod+S'],
     firesWhileTyping: true,
     keywords: ['stash', 'save', 'aside', 'draft', 'prompt', 'composer'],
+  },
+  // Handled by the composer the focus is in (send-lock/SendLockLatch): two
+  // chats side by side each have a lock.
+  {
+    id: 'composer.toggleSendLock',
+    title: 'Lock or unlock sending',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+L'], other: ['Alt+L'] },
+    firesWhileTyping: true,
+    keywords: ['lock', 'send', 'enter', 'composer'],
   },
   {
     id: 'palette.next',

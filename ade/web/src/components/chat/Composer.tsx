@@ -94,6 +94,11 @@ import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import type { ComposerSubmitPayload, HeldDropReason } from './composer/host'
+import {
+  SendLockLatch,
+  SendLockStrike,
+} from './composer/send-lock/SendLockLatch'
+import { useSendLock } from './composer/send-lock/use-send-lock'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -900,6 +905,18 @@ export function Composer({
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
 
+  const lock = useSendLock(sessionId)
+  const sendLocked = lock?.on === true
+  const sendLockedRef = useRef(sendLocked)
+  sendLockedRef.current = sendLocked
+  // Closing the send lock takes back a send that waits, also one that was
+  // decided before the chat opened.
+  useEffect(() => {
+    if (!sendLocked) return
+    setPending(null)
+    claimDraftSend?.()
+  }, [sendLocked, claimDraftSend, setPending])
+
   // Before the effects that send: a send that is off must not go out in the
   // same moment the chat can send again.
   const dropped = useRef(dropHeld)
@@ -913,6 +930,7 @@ export function Composer({
   }, [dropHeld, submitDisabled, holdSubmit, onHeldDropped, setPending])
 
   const handleSubmit = useCallback(() => {
+    if (sendLocked) return
     if (submitDisabled) {
       // A block that ends by itself, like a chat still loading: the send is
       // held and goes the moment it can (the pending-send effect below), its
@@ -975,6 +993,7 @@ export function Composer({
     updateAttachments([], { reason: browseId !== null ? 'edit' : 'submit' })
     setClearToken((t) => t + 1)
   }, [
+    sendLocked,
     submitDisabled,
     holdSubmit,
     heldSendsRef,
@@ -1304,7 +1323,9 @@ export function Composer({
         return
       }
       const editor = lexicalEditorRef.current
+      // The send lock holds what is in the editor, and an answer is not locked.
       const drafting =
+        sendLockedRef.current ||
         browseIdRef.current !== null ||
         attachmentsRef.current.length > 0 ||
         editor?.read(
@@ -1404,75 +1425,93 @@ export function Composer({
   const renderActionButton = () =>
     isStreaming &&
     !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <MotionPressable
-              initial="rest"
-              animate="rest"
-              whileHover={reduceMotion ? undefined : 'hover'}
-              whileTap={reduceMotion ? undefined : 'pressed'}
-              variants={actionPressVariants}
-              transition={actionPressSpring}
-              onClick={onStop}
-              disabled={stopping}
-              aria-label={stopping ? 'stopping' : 'stop generating'}
-              className={cn(actionButtonClass, actionReadyClass)}
-            >
-              {stopping ? (
-                <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
-              ) : (
-                <Square aria-hidden className="size-4 shrink-0 fill-current" />
-              )}
-            </MotionPressable>
-          }
-        />
-        <TooltipContent side="top">
-          {stopping ? 'Stopping' : 'Stop generating'}
-        </TooltipContent>
-      </Tooltip>
+      <SendLockLatch lock={lock} sends={false}>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <MotionPressable
+                initial="rest"
+                animate="rest"
+                whileHover={reduceMotion ? undefined : 'hover'}
+                whileTap={reduceMotion ? undefined : 'pressed'}
+                variants={actionPressVariants}
+                transition={actionPressSpring}
+                onClick={onStop}
+                disabled={stopping}
+                aria-label={stopping ? 'stopping' : 'stop generating'}
+                className={cn(actionButtonClass, actionReadyClass)}
+              >
+                {stopping ? (
+                  <Loader2
+                    aria-hidden
+                    className="size-4 shrink-0 animate-spin"
+                  />
+                ) : (
+                  <Square
+                    aria-hidden
+                    className="size-4 shrink-0 fill-current"
+                  />
+                )}
+              </MotionPressable>
+            }
+          />
+          <TooltipContent side="top">
+            {stopping ? 'Stopping' : 'Stop generating'}
+          </TooltipContent>
+        </Tooltip>
+      </SendLockLatch>
     ) : (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <MotionPressable
-              initial="rest"
-              animate="rest"
-              whileHover={reduceMotion ? undefined : 'hover'}
-              whileTap={reduceMotion ? undefined : 'pressed'}
-              variants={actionPressVariants}
-              transition={actionPressSpring}
-              onClick={handleSubmit}
-              disabled={inputDisabled || (submitBlocked && !holdSubmit)}
-              aria-busy={waits || undefined}
-              aria-label={
-                waits
-                  ? 'waiting to send'
-                  : isStreaming
-                    ? 'queue message'
-                    : 'send message'
-              }
-              className={cn(
-                actionButtonClass,
-                hasText || attachments.length > 0
-                  ? actionReadyClass
-                  : actionIdleClass,
-              )}
-            >
-              {waits ? (
-                <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
-              ) : (
-                <SendGlyph />
-              )}
-            </MotionPressable>
-          }
-        />
-        <TooltipContent side="top">
-          {waits
-            ? WAITS_TO_SEND
-            : `${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}
-        </TooltipContent>
-      </Tooltip>
+      <SendLockLatch lock={lock}>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <MotionPressable
+                initial="rest"
+                animate="rest"
+                whileHover={reduceMotion ? undefined : 'hover'}
+                whileTap={reduceMotion ? undefined : 'pressed'}
+                variants={actionPressVariants}
+                transition={actionPressSpring}
+                onClick={handleSubmit}
+                disabled={
+                  inputDisabled || (submitBlocked && !holdSubmit) || sendLocked
+                }
+                aria-busy={waits || undefined}
+                aria-label={
+                  sendLocked
+                    ? 'sending is locked'
+                    : waits
+                      ? 'waiting to send'
+                      : isStreaming
+                        ? 'queue message'
+                        : 'send message'
+                }
+                className={cn(
+                  actionButtonClass,
+                  hasText || attachments.length > 0
+                    ? actionReadyClass
+                    : actionIdleClass,
+                )}
+              >
+                {waits ? (
+                  <Loader2
+                    aria-hidden
+                    className="size-4 shrink-0 animate-spin"
+                  />
+                ) : (
+                  <SendGlyph />
+                )}
+                <SendLockStrike />
+              </MotionPressable>
+            }
+          />
+          <TooltipContent side="top">
+            {waits
+              ? WAITS_TO_SEND
+              : `${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}
+          </TooltipContent>
+        </Tooltip>
+      </SendLockLatch>
     )
 
   const renderModelPicker = (layout: 'narrow' | 'wide') => (
@@ -1507,6 +1546,7 @@ export function Composer({
           if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
         onSubmit={handleSubmit}
+        sendLocked={sendLocked}
         clearToken={clearToken}
         placeholder={
           blocked
@@ -1647,7 +1687,12 @@ export function Composer({
               <div className="composer-editor-slot min-w-0 flex-1">
                 {editor}
               </div>
-              <div onPointerDown={(event) => event.preventDefault()}>
+              {/* Room for the send lock's shackle: the card cuts off what
+                  stands out of it. */}
+              <div
+                className="pt-1.5"
+                onPointerDown={(event) => event.preventDefault()}
+              >
                 {renderActionButton()}
               </div>
             </div>

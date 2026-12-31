@@ -81,6 +81,9 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **A lock on the send button.** Click the shackle on it, and Enter adds a line instead of sending,
+  until you open it again; also with Ctrl+L on a Mac, Alt+L elsewhere, or by resting a finger on the
+  button. It belongs to one chat, in this browser.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **↑ in an empty box brings back what you sent (rich text composer).** ↑ again goes further back in

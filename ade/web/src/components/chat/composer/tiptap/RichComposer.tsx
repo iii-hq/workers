@@ -35,6 +35,7 @@ import { StarterPrompts } from '../../StarterPrompts'
 import { mentionDroppedChat, useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
+import { useSendLock } from '../send-lock/use-send-lock'
 import { StashBadge, StashList, StashStatus } from '../stash/StashList'
 import { useComposerStash } from '../stash/use-composer-stash'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
@@ -78,7 +79,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
-  const state = useDraftState(host, editorRef)
+  const lock = useSendLock(chat.sessionId)
+  const sendLocked = lock?.on === true
+  const state = useDraftState(host, editorRef, sendLocked)
   // The menu and the height follow the editor on the page.
   const [editor, setEditor] =
     useState<ReturnType<DraftEditorHandle['editor']>>(null)
@@ -153,6 +156,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       chips={chips}
       keys={{
         sendKey,
+        sendLocked,
         submit,
         menu: (event) => menuRef.current?.onKey(event) ?? false,
         history: state.history,
@@ -170,6 +174,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       queues={send.queueWhileStreaming}
       waits={state.waits}
       disabled={state.blocked || (send.submitBlocked && !send.holdSubmit)}
+      lock={lock}
       onSend={submit}
       onStop={send.stop}
     />
@@ -302,7 +307,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               {draftEditor}
             </div>
             {oneRow ? (
-              <span className="flex" onPointerDown={keepCaret}>
+              // Room for the send lock's shackle: the card cuts off what
+              // stands out of it.
+              <span className="flex pt-1.5" onPointerDown={keepCaret}>
                 {sendButton}
               </span>
             ) : (
