@@ -435,11 +435,16 @@ where
             ended.send_replace(true);
             return Ok(());
         }
-        let pass_on = async {
-            to.write_all(&buffer[..read]).await?;
-            to.flush().await
-        };
-        unless_idle(&mut other, pass_on).await?;
+        // One write at a time: what a slow reader takes of a piece counts as a byte too.
+        let mut rest = &buffer[..read];
+        while !rest.is_empty() {
+            let written = unless_idle(&mut other, to.write(rest)).await?;
+            if written == 0 {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            rest = &rest[written..];
+        }
+        unless_idle(&mut other, to.flush()).await?;
     }
 }
 
@@ -1651,6 +1656,31 @@ mod tests {
         let (after, ended) = ends_after(tunnel).await;
         assert_eq!(after, Duration::ZERO);
         ended.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_reads_slowly_still_gets_the_whole_answer() {
+        // The client's pipe holds an eighth of what the tunnel reads at once, so
+        // one such piece alone takes several times the limit to pass on.
+        let (mut client, client_end) = tokio::io::duplex(1024);
+        let (mut target, target_end) = tokio::io::duplex(64 * 1024);
+        let tunnel = tokio::spawn(tunnel(client_end, target_end));
+        client.shutdown().await.unwrap();
+        let answer: Vec<u8> = (0..=u8::MAX).cycle().take(16 * 1024).collect();
+        target.write_all(&answer).await.unwrap();
+        drop(target);
+        let mut taken = Vec::new();
+        let mut piece = [0; 1024];
+        loop {
+            tokio::time::sleep(HALF_CLOSED_IDLE - Duration::from_secs(1)).await;
+            match client.read(&mut piece).await.unwrap() {
+                0 => break,
+                read => taken.extend_from_slice(&piece[..read]),
+            }
+        }
+        assert_eq!(taken.len(), answer.len());
+        assert_eq!(taken, answer);
+        tunnel.await.unwrap().unwrap();
     }
 
     #[tokio::test(start_paused = true)]
