@@ -1077,10 +1077,7 @@ impl RouterClient {
     /// Whether a turn can ask `provider` now, or the router itself when it names none:
     /// false while either is away, as just after a restart.
     pub async fn is_there(&self, provider: Option<&str>) -> bool {
-        let Some(listed) = self
-            .catalog_call("router::provider::list", json!({}))
-            .await
-        else {
+        let Some(listed) = self.catalog_call("router::provider::list", json!({})).await else {
             return false;
         };
         let Some(provider) = provider else {
