@@ -106,11 +106,18 @@ describe('seen again', () => {
     await canvas('calm')
     expect(has('watch')).toBe(false)
   })
-  it('takes the place of what was there before, as nothing was', async () => {
+  it('leaves its place on a phone to a note: nothing was there before', async () => {
     await canvas('drawn', PHONE)
-    expect(['hold', 'compare'].some(has)).toBe(false)
-    await host.press('watch-here')
-    expect(states()).toEqual(['planned', 'planned', 'planned', 'planned'])
+    expect(['hold', 'compare', 'watch-here'].some(has)).toBe(false)
+    expect(host.prop('add-note', 'text')).toBe('Add a note')
+    await host.press('add-note')
+    await host.press('surface', 'pay', 0.4, 0.4)
+    expect(has('words')).toBe(true)
+  })
+  it('gives the place back once something was there before', async () => {
+    await canvas('done', PHONE)
+    expect(has('hold')).toBe(true)
+    expect(has('add-note')).toBe(false)
   })
   it('is in the menu on a phone', async () => {
     let actions: { label: string }[] = []

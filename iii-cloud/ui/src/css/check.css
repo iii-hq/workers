@@ -485,7 +485,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-warnline {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
   color: var(--color-ink);
 }

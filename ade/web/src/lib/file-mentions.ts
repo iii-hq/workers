@@ -19,6 +19,7 @@
 
 import {
   ATTACHED_FILE_PREFIX,
+  attachedFileBlock,
   type CallFn,
   callOr,
   escapeAttr,
@@ -186,7 +187,7 @@ function contentBlock(ref: WindowedRef, entry: ReadEntryResultWire): string {
   if (typeof entry.total_lines === 'number') {
     attrs.push(`total-lines="${entry.total_lines}"`)
   }
-  return `${ATTACHED_FILE_PREFIX}${attrs.join(' ')}>\n${entry.content}\n</attached-file>`
+  return attachedFileBlock(attrs, [], entry.content ?? '')
 }
 
 function shortReason(message: string | undefined | null): string | undefined {
@@ -240,6 +241,7 @@ export function parseAttachedFileHeader(
 function unescapeAttr(value: string): string {
   return value
     .replaceAll('&gt;', '>')
+    .replaceAll('&lt;', '<')
     .replaceAll('&quot;', '"')
     .replaceAll('&amp;', '&')
 }
