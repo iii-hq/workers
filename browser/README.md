@@ -46,12 +46,21 @@ composer as an actionable ref:
 The worker also publishes a native app, `browser::native-ui`: a bundle
 built from [`native-ui/`](native-ui) by `build.rs` (next to the console UI),
 embedded in the binary and served by its hash. The iii IDE app shows it as
-the Browser app, on a phone, a tablet or the desktop: the tab list
-(incognito tabs under their own header), the live page with touch (a tap
-clicks, a drag scrolls, a long press is the page's menu) and the page's
-keyboard, the address bar with back, forward and find, and console and
-network cards that follow the page live. How a worker ships such an app is
-in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
+the Browser app, on a phone, a tablet or the desktop:
+
+- **The tabs** as a grid of small live pictures, with who has each page or its
+  site. Whoever waits for the person comes first, incognito tabs have their own
+  heading, a tab asleep stays asleep, and a closed one can be brought back.
+- **The page**, live, with touch (a tap clicks, a drag scrolls, a long press is
+  the page's menu) and the page's keyboard. The bar with the address lies over
+  its foot on a phone or a tablet, and over the page on a computer. A line with
+  it says who has the page and the newest step, with **Take over** and **Give it
+  back**; a tap on it lists what the agent did.
+- **Console and network** cards that follow the page live.
+
+An iii app that draws no grid (its catalogue is older than 8) has the tabs as a
+list, and one from before 9 has the bar under the page. How a worker ships such
+an app is in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
 
 The app drives the same tabs as the console, through what the worker gives
 a native viewer (details in
@@ -1679,6 +1688,14 @@ keep the video path close to a local window:
   1.7 s after a tab is back from sleep. A page busy with its own script holds
   none of it, a host that stopped answering is replaced (its viewers' next renewal
   says `alive: false`), and what does not open in 5 s is an error.
+- **A page that turned, not the one before.** A page at rest paints nothing, so
+  after a resize the host asks the capture for a picture. One made before the
+  page got there is cut out of the page as it was, at the size of the new one,
+  and the page's own could be lost just after it: a track with a frame rate of
+  its own leaves out what comes less than 5 ms later, and now and then Chromium
+  sends none. The viewer then kept the old one for as long as the page rested.
+  The rate is the capture's alone now, and the host asks until a picture was
+  made of the page in its new shape.
 - **One capture of a tab, never lost.** Chromium captures a tab once at a
   time, so all its viewers share one, also one still on its way, and each
   starts and stops without touching the others. A capture that begins while
