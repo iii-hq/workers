@@ -78,6 +78,7 @@ const calls = (id: string) =>
 let container: HTMLDivElement
 let root: Root
 const refresh = vi.fn(async () => undefined)
+const reread = vi.fn(async () => undefined)
 
 function step(tools: ToolScan[], rejected: string[]) {
   const onboarding = {
@@ -98,6 +99,7 @@ function step(tools: ToolScan[], rejected: string[]) {
     },
     scanning: false,
     refresh,
+    reread,
     activity: [],
     running: null,
     run: async () => true,
@@ -142,6 +144,7 @@ beforeEach(() => {
   fake.installed = new Set(['provider-claude-code'])
   fake.add.mockReset().mockResolvedValue({})
   refresh.mockClear()
+  reread.mockClear()
   start = status('running')
   read = status('running')
   fake.call.mockReset().mockImplementation(async (id) => {
@@ -222,10 +225,10 @@ describe('ModelsStep installing Claude Code', () => {
   it('scans again when it is installed, and the row moves on to the sign-in', async () => {
     await render([MISSING])
     await tick('Claude Code')
-    expect(refresh).not.toHaveBeenCalled()
+    expect(reread).not.toHaveBeenCalled()
     read = status('succeeded', { path: '/home/me/.local/bin/claude' })
     await poll()
-    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(reread).toHaveBeenCalledTimes(1)
     // By its path, which a shell may not have; also before the scan answered.
     for (const [tool, path] of [
       [MISSING, '/home/me/.local/bin/claude'],
@@ -255,7 +258,7 @@ describe('ModelsStep installing Claude Code', () => {
     expect(log?.closest('[role], [aria-live]')).toBeNull()
     expect(container.textContent).toContain(COMMAND)
     expect(container.textContent).toContain('$ ~/.local/bin/claude')
-    expect(refresh).not.toHaveBeenCalled()
+    expect(reread).not.toHaveBeenCalled()
     start = status('running')
     await act(async () => retry()?.click())
     expect(calls(CLAUDE_INSTALL_FN)).toBe(2)
@@ -292,6 +295,23 @@ describe('ModelsStep installing Claude Code', () => {
     expect(calls(CLAUDE_INSTALL_FN)).toBe(1)
     expect(container.textContent).toContain(INSTALLING)
     expect(button('Install Claude Code')).toBeUndefined()
+
+    // Installed, and still rejected: the scan that follows holds it, so the
+    // row asks for a new sign-in and not for the same Connect again.
+    read = status('succeeded', { path: '/home/me/.local/bin/claude' })
+    await poll()
+    expect(reread).toHaveBeenCalledTimes(1)
+    expect(refresh).not.toHaveBeenCalled()
+    const installed = {
+      ...signedIn,
+      installed: true,
+      binary_path: '~/.local/bin/claude',
+    }
+    await render([installed], ['claude-code'])
+    expect(container.textContent).toContain('Sign-in rejected')
+    expect(container.textContent).toContain(
+      '$ ~/.local/bin/claude  # then type /login',
+    )
   })
 
   it('stops following when it is unticked', async () => {

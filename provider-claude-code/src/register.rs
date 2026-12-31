@@ -20,7 +20,6 @@ use llm_router::types::router::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -316,10 +315,9 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     Ok(())
 }
 
-/// Installing the Claude Code CLI, from the person's apps. `claude_bin` is the
-/// `claude` the harness runs, when the harness is on.
-pub fn register_install(iii: &IIIClient, claude_bin: Option<PathBuf>) {
-    let installer = Arc::new(Installer::new(claude_bin));
+/// Installing the Claude Code CLI, from the person's apps.
+pub fn register_install(iii: &IIIClient) {
+    let installer = Arc::new(Installer::from_env());
     let status = installer.clone();
     iii.register_function(
         surface::INSTALL_ID,

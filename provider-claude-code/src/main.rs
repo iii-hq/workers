@@ -174,10 +174,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(unix)]
     let harness = harness_config(&cli.config, &cli.url);
-    #[cfg(unix)]
-    let claude_bin = harness.as_ref().map(|config| config.claude_bin.clone());
-    #[cfg(not(unix))]
-    let claude_bin = None;
     #[cfg(not(unix))]
     if std::fs::read_to_string(&cli.config).is_ok_and(|c| {
         c.lines()
@@ -218,7 +214,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     register_provider(iii.clone()).await?;
-    register_install(&iii, claude_bin);
+    register_install(&iii);
     tracing::info!(url = %cli.url, "provider-claude-code registered");
 
     #[cfg(unix)]

@@ -65,8 +65,6 @@ struct Failure {
 #[derive(Clone)]
 #[cfg_attr(not(unix), allow(dead_code))]
 struct Setup {
-    /// The harness's `claude`, looked at first.
-    claude_bin: Option<PathBuf>,
     /// The person's folder, which the installer installs into.
     home: Option<PathBuf>,
     /// Where programs are looked for, and the `PATH` of what runs.
@@ -84,13 +82,12 @@ pub struct Installer {
 }
 
 impl Installer {
-    /// `claude_bin` is the `claude` the harness runs, when the harness is on.
-    pub fn new(claude_bin: Option<PathBuf>) -> Self {
+    /// With this computer's `HOME` and `PATH`.
+    pub fn from_env() -> Self {
         let curl = "curl -fsSL https://claude.ai/install.sh | bash";
         let wget = "wget -qO- https://claude.ai/install.sh | bash";
         let home = std::env::var_os("HOME").map(PathBuf::from);
         Self::with(Setup {
-            claude_bin,
             dirs: program_dirs(home.as_deref()),
             home,
             commands: [("curl", curl.into()), ("wget", wget.into())],
@@ -217,9 +214,11 @@ fn find(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
         .find(|path| is_executable(path))
 }
 
+/// Where every worker looks. The tmux worker signs in with the `claude` it
+/// finds on `PATH` or in the usual folders, so one that is only at the
+/// harness's own `harness.claude` is not there for it.
 fn find_claude(setup: &Setup) -> Option<PathBuf> {
-    let configured = setup.claude_bin.clone().filter(|path| is_executable(path));
-    configured.or_else(|| find("claude", &setup.dirs))
+    find("claude", &setup.dirs)
 }
 
 /// The first line of `claude --version`, or why there is none.
@@ -318,7 +317,7 @@ mod on_unix {
                 return fail(error, Vec::new());
             }
         };
-        let group = child.id();
+        let mut group = Group(child.id());
         let mut pipe = child.stdout.take().expect("stdout is piped");
         let mut said = Vec::new();
         let ended = tokio::time::timeout(setup.limit, async {
@@ -329,11 +328,13 @@ mod on_unix {
             child.wait().await
         })
         .await;
-        if let (Err(_), Some(group)) = (&ended, group) {
-            // SAFETY: a negative pid signals the group `process_group(0)` made
-            // for this child, whose id nothing else has until it is waited for.
-            unsafe { libc::kill(-(group as i32), libc::SIGKILL) };
-            let _ = child.wait().await;
+        match ended {
+            Err(_) => {
+                group.stop();
+                let _ = child.wait().await;
+            }
+            // Waited for: its id may be another program's from here on.
+            Ok(_) => group.0 = None,
         }
         let _ = tokio::time::timeout(DRAIN_LIMIT, keep_end(&mut pipe, &mut said)).await;
         let mut log = lines(&said);
@@ -357,12 +358,36 @@ mod on_unix {
             Ok(version) => Ok((claude, Some(version))),
             Err(why) => {
                 log.extend(lines(why.as_bytes()));
+                // The first one in lookup order, which is the one the tmux
+                // worker and the ADE run too: not always the installer's.
                 let claude = claude.display();
                 fail(
-                    format!("Claude Code was installed at {claude}, but it does not start."),
+                    format!("The `claude` program at {claude} does not start."),
                     log,
                 )
             }
+        }
+    }
+
+    /// The installer's process group. Dropping it stops every program in it:
+    /// a worker that shuts down in the middle of an install must not leave the
+    /// download and the installer running with nothing to stop them.
+    struct Group(Option<u32>);
+
+    impl Group {
+        fn stop(&mut self) {
+            if let Some(group) = self.0.take() {
+                // SAFETY: a negative pid signals the group `process_group(0)`
+                // made for the child, whose id nothing else has until it is
+                // waited for.
+                unsafe { libc::kill(-(group as i32), libc::SIGKILL) };
+            }
+        }
+    }
+
+    impl Drop for Group {
+        fn drop(&mut self) {
+            self.stop();
         }
     }
 
@@ -429,7 +454,6 @@ mod tests {
             dir.path().display()
         );
         let installer = Installer::with(Setup {
-            claude_bin: None,
             home: Some(dir.path().to_path_buf()),
             dirs: vec![dir.path().to_path_buf()],
             commands: [("curl", command.clone()), ("wget", command)],
@@ -564,6 +588,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_claude_that_does_not_start_and_comes_first_is_named_as_the_failure() {
+        let script = format!("if [ -e again ]; then {PUT_CLAUDE}; else touch again; exit 1; fi");
+        let (dir, mut installer) = computer(&script, LONG);
+        let first = dir.path().join("first");
+        std::fs::create_dir(&first).unwrap();
+        installer.setup.dirs.insert(0, first.clone());
+        installer.start().await;
+        assert_eq!(ended(&installer).await.state, InstallState::Failed);
+
+        // Before the folder the installer writes in, as on a `PATH`.
+        sh(&first, PUT_BROKEN_CLAUDE);
+        installer.start().await;
+        let failed = ended(&installer).await;
+        assert!(is_executable(&dir.path().join("claude")));
+        assert_eq!(
+            failed.error.unwrap(),
+            format!(
+                "The `claude` program at {} does not start.",
+                first.join("claude").display()
+            )
+        );
+        assert_eq!(runs(&dir), 2);
+    }
+
+    #[test]
+    fn a_worker_that_stops_takes_the_installer_with_it() {
+        let script = "(while :; do echo beat >> beats; sleep 0.05; done) & sleep 60";
+        let (dir, installer) = computer(script, LONG);
+        let beats = || std::fs::read_to_string(dir.path().join("beats")).unwrap_or_default();
+        let worker = tokio::runtime::Runtime::new().unwrap();
+        worker.block_on(async {
+            installer.start().await;
+            while beats().is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        // The worker's end: its tasks are dropped where they wait.
+        drop(worker);
+        std::thread::sleep(Duration::from_millis(100));
+        let at_the_end = beats();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(beats(), at_the_end, "a process of the installer still runs");
+    }
+
+    #[tokio::test]
     async fn a_second_start_joins_the_run() {
         let script = format!("until [ -e go ]; do sleep 0.02; done; {PUT_CLAUDE}");
         let (dir, installer) = computer(&script, LONG);
@@ -578,22 +647,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_claude_already_there_is_the_answer_and_nothing_runs() {
-        let (dir, mut installer) = computer("exit 1", LONG);
+        let (dir, installer) = computer("exit 1", LONG);
         sh(dir.path(), PUT_CLAUDE);
         let found = succeeded(&dir.path().join("claude"));
         assert_eq!(installer.start().await, found);
 
-        // The harness's own comes first, when it is there.
-        installer.setup.claude_bin = Some(dir.path().join("gone/claude"));
-        assert_eq!(installer.start().await, found);
-        let own = dir.path().join("own");
-        std::fs::create_dir(&own).unwrap();
-        sh(&own, PUT_CLAUDE);
-        installer.setup.claude_bin = Some(own.join("claude"));
-        assert_eq!(installer.start().await, succeeded(&own.join("claude")));
-
         // One that does not say its version is still there.
-        sh(&own, "printf '#!/bin/sh\\nexit 1\\n' > claude");
+        sh(dir.path(), "printf '#!/bin/sh\\nexit 1\\n' > claude");
         let silent = installer.start().await;
         assert_eq!(silent.state, InstallState::Succeeded);
         assert_eq!(silent.version, None);
@@ -642,7 +702,7 @@ mod tests {
 
     #[test]
     fn the_real_commands_are_anthropics_installer() {
-        let installer = Installer::new(None);
+        let installer = Installer::from_env();
         assert_eq!(
             installer.setup.commands,
             [

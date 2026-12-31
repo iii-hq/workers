@@ -111,8 +111,16 @@ export function ProviderChooser({
   onBack: () => void
   onNext: () => void
 }) {
-  const { snapshot, scanning, refresh, activity, running, run, signInNeeded } =
-    onboarding
+  const {
+    snapshot,
+    scanning,
+    refresh,
+    reread,
+    activity,
+    running,
+    run,
+    signInNeeded,
+  } = onboarding
   const registry = useRegistryProviders({ active: snapshot.tools !== null })
   // The Directory can still be starting when the first scan finishes.
   const lastScan = useRef(snapshot)
@@ -413,6 +421,7 @@ export function ProviderChooser({
                     onToggle={(selected) => update(choice, { selected })}
                     scanning={scanning}
                     onScan={() => void refresh()}
+                    onInstalled={() => void reread()}
                     rejected={signInNeeded.has(choice.providerId)}
                     onSignedIn={() => waitForSignedIn(choice)}
                   />
@@ -843,6 +852,7 @@ function SubscriptionRow({
   onToggle,
   scanning,
   onScan,
+  onInstalled,
   rejected: signInRejected,
   onSignedIn,
 }: {
@@ -854,6 +864,8 @@ function SubscriptionRow({
   onToggle: (selected: boolean) => void
   scanning: boolean
   onScan: () => void
+  /** Claude Code was installed from here: a scan that forgets no rejection. */
+  onInstalled: () => void
   /** A run found the provider rejecting this machine's sign-in. */
   rejected: boolean
   /** The sign-in from here landed. */
@@ -871,7 +883,7 @@ function SubscriptionRow({
   // Nothing is downloaded that the person did not ask for.
   const [asked, setAsked] = useState(false)
   const installs = missing && (ticked || asked)
-  const install = useClaudeInstall(installs, onScan)
+  const install = useClaudeInstall(installs, onInstalled)
   const installing = installs && !install.outcome
   const failure =
     installs && install.outcome?.kind === 'failed' ? install.outcome : null

@@ -156,7 +156,7 @@ describe('ProviderSignIn without the Claude Code CLI', () => {
     expect(container.textContent).toContain(
       'Claude Code is installed but not signed in',
     )
-    expect(container.textContent).toContain('/home/my\\ user/.local/bin/claude')
+    expect(container.textContent).toContain("'/home/my user/.local/bin/claude'")
     expect(button('Install Claude Code')).toBeUndefined()
   })
 

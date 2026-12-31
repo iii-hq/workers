@@ -22,6 +22,7 @@ import {
   CLAUDE_INSTALL_POLL_MS,
   CLAUDE_INSTALL_STATUS_FN,
   type ClaudeInstallProgress,
+  claudeCommand,
   installClaude,
   parseClaudeInstallStatus,
 } from './claude-install'
@@ -97,6 +98,21 @@ describe('parseClaudeInstallStatus', () => {
       log: [],
     })
     expect(parseClaudeInstallStatus(null).state).toBe('idle')
+  })
+})
+
+describe('claudeCommand', () => {
+  it('is one shell word, with a leading ~/ left for the shell to expand', () => {
+    for (const [path, command] of [
+      ['/home/me/.local/bin/claude', '/home/me/.local/bin/claude'],
+      ['~/.local/bin/claude', '~/.local/bin/claude'],
+      ['/home/my user/bin/claude', "'/home/my user/bin/claude'"],
+      ['~/My Apps/claude', "~/'My Apps/claude'"],
+      ["/opt/Pat's Tools/bin/claude", "'/opt/Pat'\\''s Tools/bin/claude'"],
+      ['/opt/a$(b);c/claude', "'/opt/a$(b);c/claude'"],
+    ]) {
+      expect(claudeCommand(path)).toBe(command)
+    }
   })
 })
 

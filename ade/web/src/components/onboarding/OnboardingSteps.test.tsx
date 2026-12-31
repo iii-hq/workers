@@ -66,6 +66,7 @@ function controller(
     },
     scanning: false,
     refresh: async () => undefined,
+    reread: async () => undefined,
     activity,
     running: null,
     run: async () => true,

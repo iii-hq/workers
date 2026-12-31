@@ -80,10 +80,15 @@ export function parseClaudeInstallStatus(value: unknown): ClaudeInstallStatus {
 
 /**
  * `claude` as a command, by its path: a shell may not have the installer's
- * folder on its PATH. Not quoted, or the shell would not expand its `~`.
+ * folder on its PATH. One shell word, quoted when it needs it; a leading `~/`
+ * stays outside the quotes, where the shell expands it.
  */
 export function claudeCommand(path: string): string {
-  return path.replaceAll(' ', '\\ ')
+  const home = path.startsWith('~/') ? '~/' : ''
+  const rest = path.slice(home.length)
+  return /^[\w@%+=:,./-]+$/.test(rest)
+    ? path
+    : `${home}'${rest.replaceAll("'", "'\\''")}'`
 }
 
 /** One add at a time: ticking again while it runs must not ask compose twice. */

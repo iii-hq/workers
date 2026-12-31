@@ -212,10 +212,14 @@ leaves it at `~/.local/bin/claude`; Claude Code then updates itself. It needs
 Linux or macOS, `HOME` set for the engine, `bash`, and `curl` or `wget`. The
 functions take no input: no caller chooses an address or a version.
 
-- **Already there:** a `claude` at `harness.claude`, on `PATH` or in the usual
-  folders (`~/.local/bin`, Homebrew's, `/usr/local/bin`) is the answer,
-  `succeeded` at once, and nothing is downloaded. The harness itself runs only
-  the one at `harness.claude` ([Configuration](#configuration)).
+- **Already there:** a `claude` on `PATH` or in the usual folders
+  (`~/.local/bin`, Homebrew's, `/usr/local/bin`) is the answer, `succeeded` at
+  once, and nothing is downloaded. Those are the places the tmux worker looks
+  in to sign in, so a `claude` that is only at a `harness.claude` of your own
+  does not count: the install puts one in `~/.local/bin` beside it. The harness
+  itself runs only the one at `harness.claude` ([Configuration](#configuration)).
+- **A worker that stops:** stopping the worker in the middle of an install
+  stops the download and the installer with it.
 - **`state`:** `idle` (no install ran since the worker started; also a worker
   that restarted mid-install), `running` since `started_at_ms`, `succeeded` with
   the `path` and the `version`, or `failed` with one sentence in `error` and the
