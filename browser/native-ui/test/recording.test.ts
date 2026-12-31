@@ -680,6 +680,149 @@ describe('a recording that doesn’t come to be', () => {
     expect(host.toasts.map((t) => t.text)).toEqual([`The recording of Desk lamp, brass wasn't saved: ${FULL}`])
   })
 
+  describe('where the list can’t be read after the worker began it', () => {
+    /** As the worker of today answers. */
+    const BEGAN = {
+      ok: true,
+      recording_id: 'r9',
+      path: '/r/r9.mp4',
+      format: 'mp4',
+      width: 780,
+      height: 1688,
+      started_by: { kind: 'person' },
+      taps_drawn: true,
+    }
+    const begins = (fake: FakeBrowser) => {
+      fake.overrides['browser::recording::start'] = (p) => {
+        fake.recordings = [film({ ...BEGAN, session_id: p.session_id, state: 'recording' })]
+        return BEGAN
+      }
+    }
+    const unread = (fake: FakeBrowser) => {
+      fake.overrides['browser::recording::list'] = () => Promise.reject(new HostError('invocation_failed', 'No disk'))
+    }
+    const read = async (host: TestHost, fake: FakeBrowser) => {
+      delete fake.overrides['browser::recording::list']
+      await fake.tell('r9', 'kept')
+      await host.settle()
+    }
+
+    it('it has its line and its Stop, by what the worker answered', async () => {
+      const { host, fake } = await opened()
+      begins(fake)
+      fake.hold('browser::recording::list')
+      await record(host)
+      await host.tick(3000)
+      fake.release('browser::recording::list', Promise.reject(new HostError('invocation_failed', 'No disk')))
+      await host.settle()
+      expect([words(host, 'recorder-who'), words(host, 'recorder-film')]).toEqual(['Recorded by you', 'Taps are drawn'])
+      // Since the worker said so, not since the list failed.
+      expect(props(host, 'film-clock').at).toBe(NOW)
+      expect(exists(host, 'record-error')).toBe(false)
+      await read(host, fake)
+      expect(exists(host, 'recorder-stop')).toBe(true)
+      expect(host.toasts).toEqual([])
+    })
+
+    it('Stop ends it, and nothing is left of its line, nor in its page', async () => {
+      const { host, fake } = await opened()
+      begins(fake)
+      unread(fake)
+      await record(host)
+      await host.press('recorder-stop')
+      expect(calls(host, 'stop').map((c) => c.session_id)).toEqual(['s1'])
+      expect(exists(host, 'recording-video')).toBe(true)
+      await host.back()
+      expect(exists(host, 'recorder')).toBe(false)
+      await read(host, fake)
+      expect(exists(host, 'recorder')).toBe(false)
+      expect(host.toasts).toEqual([])
+    })
+
+    it('an older worker’s answer does as well', async () => {
+      const { host, fake } = await opened()
+      unread(fake)
+      await record(host)
+      expect([words(host, 'recorder-who'), words(host, 'recorder-film')]).toEqual(['Recorded by you', 'No sound'])
+      expect(exists(host, 'recorder-stop')).toBe(true)
+    })
+
+    it.each([
+      ['Desk lamp, brass', {}],
+      ['An incognito tab', { incognito: true }],
+      ['shop.acme.example', { title: '' }],
+    ])('the next reading has the last word, that it ended: %s', async (name, tab) => {
+      const { host, fake } = await opened({ tab })
+      begins(fake)
+      unread(fake)
+      await record(host)
+      fake.recordings = []
+      await read(host, fake)
+      expect(exists(host, 'recorder')).toBe(false)
+      expect(host.toasts.map((t) => t.text)).toEqual([`The recording of ${name} ended, and nothing of it was kept`])
+    })
+
+    it('one that can be read and doesn’t have it is believed', async () => {
+      const { host, fake } = await opened()
+      fake.overrides['browser::recording::start'] = () => BEGAN
+      await record(host)
+      expect(exists(host, 'recorder')).toBe(false)
+    })
+
+    it.each([
+      ['it ended', { recording_id: 'r9' }, null],
+      [
+        'another began',
+        running({ recording_id: 'r10', started_by: { kind: 'agent', conversation: TALK } }),
+        'Recorded by Checkout redesign',
+      ],
+    ] as const)('what a reading said before is not undone by one that fails: %s', async (_, first, says) => {
+      const { host, fake } = await opened()
+      begins(fake)
+      fake.hold('browser::recording::list')
+      await record(host)
+      await fake.tell('r9', 'finished')
+      unread(fake)
+      fake.release('browser::recording::list', { recordings: [film({ session_id: 's1', ...first })] })
+      await host.settle()
+      expect(calls(host, 'list').length).toBeGreaterThan(2)
+      expect(exists(host, 'recorder')).toBe(says !== null)
+      if (says) expect(words(host, 'recorder-who')).toBe(says)
+    })
+
+    it('a Stop that the worker refuses says so and claims nothing, and the next one settles it', async () => {
+      const { host, fake } = await opened()
+      begins(fake)
+      unread(fake)
+      await record(host)
+      fake.overrides['browser::recording::stop'] = () => Promise.reject(new HostError('invocation_failed', 'Not now'))
+      await host.press('recorder-stop')
+      expect(host.toasts.map((t) => t.text)).toEqual(['Not now'])
+      expect(exists(host, 'record-error')).toBe(false)
+      expect(exists(host, 'recorder-stop')).toBe(true)
+      // It was over after all: the worker has none to stop.
+      fake.overrides['browser::recording::stop'] = () => ({ ok: false, duration_ms: 0, frames: 0 })
+      await host.press('recorder-stop')
+      await host.back()
+      expect(exists(host, 'recorder')).toBe(false)
+    })
+  })
+
+  it('a Stop that the worker took leaves no line, though the list can’t be read after it', async () => {
+    const { host, fake } = await opened()
+    await record(host)
+    fake.overrides['browser::recording::list'] = () => Promise.reject(new HostError('invocation_failed', 'No disk'))
+    await host.press('recorder-stop')
+    expect(exists(host, 'recording-video')).toBe(true)
+    await host.back()
+    expect(exists(host, 'recorder')).toBe(false)
+    // A reading that finds it running still has the last word.
+    delete fake.overrides['browser::recording::list']
+    Object.assign(fake.recordings[0], { state: 'recording' })
+    await fake.tell('rec-1', 'started')
+    expect(exists(host, 'recorder-stop')).toBe(true)
+  })
+
   it('it had begun, and only the answer was lost', async () => {
     const { host, fake } = await opened()
     fake.overrides['browser::recording::start'] = (p) => {
@@ -938,6 +1081,17 @@ describe('the recordings', () => {
     await host.env({ online: false })
     await host.env({ online: true })
     expect(exists(host, 'recorder')).toBe(false)
+  })
+
+  it('their page is read again once there is a connection', async () => {
+    const { host, fake } = await opened({ recordings: [running()] })
+    await host.press('recorder-who')
+    await host.press('tab-menu')
+    await host.press('more-recordings')
+    await host.env({ online: false })
+    fake.recordings = [film({ recording_id: 'r1', session_id: 's1' })]
+    await host.env({ online: true })
+    expect(list(host).map(([, , says]) => says)).toEqual(['0:12 · 1.4 MB'])
   })
 })
 
@@ -1270,6 +1424,46 @@ describe('a recording', () => {
     expect(exists(host, 'recording-making')).toBe(false)
     expect(exists(host, 'recording-video')).toBe(true)
     expect(host.deck.length).toBe(deck)
+  })
+
+  it('that ends while there is no connection is there once there is one', async () => {
+    const { host, fake } = await seen({ of: running() })
+    expect(calls(host, 'get')).toHaveLength(1)
+    await host.env({ online: false })
+    Object.assign(fake.recordings[0], { state: 'ready', duration_ms: 12_400, size_bytes: 1_400_000 })
+    expect(calls(host, 'get')).toHaveLength(1)
+    await host.env({ online: true })
+    expect(calls(host, 'get')).toHaveLength(2)
+    expect(exists(host, 'recording-making')).toBe(false)
+    expect(exists(host, 'recording-video')).toBe(true)
+    // Nobody looks: it is read when somebody does.
+    await host.env({ visible: false })
+    await host.env({ online: false })
+    await host.env({ online: true })
+    expect(calls(host, 'get')).toHaveLength(2)
+  })
+
+  it('that is being deleted as the connection comes back isn’t said to be gone', async () => {
+    const { host, fake } = await seen({ ui: { confirm: () => true } })
+    fake.hold('browser::recording::delete')
+    await host.press('recording-delete')
+    const kept = fake.recordings
+    fake.recordings = []
+    await host.env({ online: false })
+    await host.env({ online: true })
+    expect(exists(host, 'recording-gone')).toBe(false)
+    fake.recordings = kept
+    await fake.release('browser::recording::delete')
+    await host.settle()
+    expect(exists(host, 'recording')).toBe(false)
+  })
+
+  it('stopped from its page is read again, whether or not its end is heard of', async () => {
+    const { host, fake } = await seen({ of: running({ started_by: { kind: 'person' } }) })
+    fake.tell = () => Promise.resolve(0)
+    await host.press('recording-stop')
+    expect(exists(host, 'recording-making')).toBe(false)
+    expect(exists(host, 'recording-video')).toBe(true)
   })
 
   it('Stop on its page is for no other of that tab: then the page is read again', async () => {

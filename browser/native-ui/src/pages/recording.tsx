@@ -16,6 +16,7 @@ import {
   Image,
   iii,
   type JsonObject,
+  on,
   onCleanup,
   Page,
   Row,
@@ -97,11 +98,23 @@ export function RecordingPage(props: { params: JsonObject }) {
     }
   }
 
+  /** It may have changed; not while it is being deleted, which the page ends with. */
+  const follow = () => {
+    if (untrack(busy) !== 'delete') void load()
+  }
+
+  // Back online: what was said of it meanwhile is lost.
+  createEffect(
+    on(online, (now, before) => {
+      if (now && before === false && iii.env.visible) follow()
+    }),
+  )
+
   createEffect(() => {
     if (!iii.env.visible) return
     const source = { filters: { 'input.recording_id': { $eq: id } } }
     const off = listen<{ recording_id?: string }>(EVENT.recording, source, (p) => {
-      if (p.recording_id === id && untrack(busy) !== 'delete') void load()
+      if (p.recording_id === id) follow()
     })
     void off.ready.then(() => {
       if (here) void load()
@@ -186,7 +199,8 @@ export function RecordingPage(props: { params: JsonObject }) {
     if (!here) return
     if (!isMade(r)) return load()
     const why = await stopRecording(r, () => here)
-    if (!why || !here) return
+    if (!here) return
+    if (!why) return load()
     setLost(why)
     setGone(true)
   }

@@ -6,9 +6,9 @@
 
 import { batch, createSignal, createStore, IiiError, iii, reconcile, unwrap } from '@iii-dev/native-ui'
 import { isBlank, tabTitle } from './address'
-import { browser, EVENT, listen, type Recording } from './api'
+import { browser, EVENT, listen, type Recording, recordingOf } from './api'
 import { oneLine, readable, short } from './format'
-import { goTo, type OpenTab, since, stay } from './state'
+import { goTo, type OpenTab, sessionOf, since, stay } from './state'
 
 /** What didn't work of a recording, until it is put aside. */
 export interface Fault {
@@ -198,9 +198,22 @@ export async function record(tab: OpenTab): Promise<void> {
   if (filmOf(tab.id) || tab.closed()) return
   change(tab.id, { busy: 'starting', fault: undefined })
   try {
-    const r = await browser.record(tab.id)
-    if (typeof r?.recording_id === 'string') remember(r.recording_id)
+    const answer = await browser.record(tab.id)
+    const rec = recordingOf({
+      ...answer,
+      session_id: tab.id,
+      state: 'recording',
+      title: tab.title(),
+      url: tab.url(),
+      incognito: sessionOf(tab.id)?.incognito,
+      started_ms: Date.now(),
+    })
+    if (rec) remember(rec.id)
     await readRecordings()
+    // The page is being recorded, though the list couldn't be read: the answer is enough for its line and its
+    // Stop, until a reading says otherwise.
+    const isTold = unwrap(films)[tab.id]?.rec || recordings()?.some((r) => r.id === rec?.id)
+    if (rec && recordingsError() !== null && !isTold) change(tab.id, { rec, since: rec.started })
   } catch (err) {
     await readRecordings()
     // Somebody was first; or it began and only the answer is late, which its line says better.
@@ -266,10 +279,12 @@ export async function stopRecording(rec: Recording, isSeen?: () => boolean): Pro
     await readRecordings()
     const now = recordings()?.find((r) => r.id === rec.id)
     if (failed === null || (now && now.state !== 'recording')) {
+      // It is over, as the worker said, though the list couldn't be read.
+      if (recordingsError() !== null && isMade(rec)) change(id, { rec: undefined, since: undefined })
       const why = brokenOf(now)
       if (!isSeen) done(rec.id, why, isHere())
       else if (why && !isSeen()) offerBroken(rec.id, why)
-    } else if (now) iii.ui.toast(failed, 'error')
+    } else if (now || isMade(rec)) iii.ui.toast(failed, 'error')
     else {
       const isAnew = unwrap(films)[id]?.rec !== undefined
       if (!isAnew) change(id, { fault: { of: 'stop', detail: failed } })

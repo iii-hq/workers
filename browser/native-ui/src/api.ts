@@ -606,12 +606,9 @@ export const browser = {
   /** Asks what is at a point of the page: {@link EVENT.picked} says it, but not of which point. One at a time. */
   pick: (session: string, x: number, y: number) =>
     call<{ ok: boolean }>('pick::resolve', { session_id: session, x, y }),
+  /** What it answers is a part of what the list says of it: {@link recordingOf} reads both. */
   record: (session: string) =>
-    call<{ recording_id?: unknown }>(
-      'recording::start',
-      { session_id: session, requested_by: FROM_HERE },
-      LOAD_TIMEOUT,
-    ),
+    call<Record<string, unknown>>('recording::start', { session_id: session, requested_by: FROM_HERE }, LOAD_TIMEOUT),
   /** Answers once the video is whole. False: none was running. */
   stopRecording: (session: string) =>
     call<{ ok?: boolean }>('recording::stop', { session_id: session }, LONGEST).then((r) => r?.ok === true),
