@@ -21,7 +21,8 @@ export interface PlaceAround {
 
 /** What goes along with spoken text. */
 export interface Dictation {
-  /** What the recogniser wrote, before a clean-up. */
+  /** What the recogniser wrote, before a clean-up. Without it the words count
+   *  as somebody else's. */
   heard?: string
   /**
    * The text was taken and still has nowhere to go: it waited for a queued

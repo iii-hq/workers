@@ -1,6 +1,6 @@
 import type { Editor } from '@tiptap/core'
 import type { Mark, Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { NodeSelection, TextSelection } from '@tiptap/pm/state'
+import { type EditorState, NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { buildTiptapContent } from '@/lib/composer-editor/from-markdown'
 import {
   draftText,
@@ -10,11 +10,13 @@ import {
 import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
 import {
+  type Dictation,
   type EditorPlace,
   type EditorWords,
   markFor,
   type SavedPlace,
 } from '@/lib/composer-place'
+import { heardAs } from '@/lib/skill-phrases'
 import { keepingSelection } from './draft'
 import { COMPOSER_ATTACHMENT_NODE } from './nodes'
 import { insertDraftText } from './paste'
@@ -28,6 +30,7 @@ import {
   takesLines,
 } from './place'
 import { inlineAt } from './place-lines'
+import { ownAsDictated } from './skill-phrases'
 
 /** What is written on either side of `from` to `to` once a word stands there. */
 function writtenAround(
@@ -106,10 +109,18 @@ function putWords(
   text: string,
   range: { from: number; to: number },
   write: () => void,
+  /** Of dictation. Without it nobody knows whose words they are. */
+  heard?: string,
 ): EditorWords {
   const wasLine = takesLines(editor, range.from)
   const kind = editor.state.doc.resolve(range.from).parent.type
   let words = followWords(editor, range, write)
+  const said = heard === undefined ? undefined : heardAs(heard)
+  const own = (was?: EditorState) => {
+    const at = words.range()
+    if (at && said) ownAsDictated(editor.view, at, said, was)
+  }
+  own()
   const wordings: Array<{ text: string; kinds: string; wording: string }> = []
   const remember = (wording: string) => {
     const look = words.look()
@@ -150,10 +161,12 @@ function putWords(
             ? rewriteBlocks(editor, next, blocks)
             : writeWords(editor, next, at, sharedMarks(doc, at))
       words.release()
+      const was = editor.state
       const over = line && blocks ? { from: blocks.from, to: at.to } : blocks
       words = followWords(editor, over ?? at, () =>
         keepingSelection(editor, swap),
       )
+      own(was)
       remember(next)
       const end = words.range()?.to
       if (beside && end !== undefined) editor.commands.setTextSelection(end)
@@ -202,7 +215,7 @@ export function holdEditorPlace(
   return {
     alive: () => !editor.isDestroyed,
     around: () => place.around(),
-    insert(text: string) {
+    insert(text: string, dictation?: Dictation) {
       readCaret(editor.view)
       let range = place.range()
       const onChip = chip !== null && behindChip(editor) === range.from
@@ -219,7 +232,7 @@ export function holdEditorPlace(
         onChip || place.followed()
           ? write
           : () => keepingSelection(editor, write)
-      return putWords(editor, text, range, put)
+      return putWords(editor, text, range, put, dictation?.heard)
     },
     saved() {
       const { doc } = editor.state

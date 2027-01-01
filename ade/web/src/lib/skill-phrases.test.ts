@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   findPhrases,
+  heardAs,
   indexPhrases,
   type PhrasedSkill,
   usablePhrases,
@@ -182,6 +183,95 @@ describe('what is nobody’s instruction', () => {
   })
 })
 
+describe('dictated words', () => {
+  const said = (text: string, heard = text, index = usual) =>
+    lit(text, index, {
+      dictated: [{ start: 0, end: text.length, heard: heardAs(heard) }],
+    })
+
+  // Prevents: a recogniser writes "baby sit", and the skill stays behind.
+  it('count however they are parted', () => {
+    for (const text of ['baby sit', 'Baby-sit', 'baby sitting', 'babysit']) {
+      expect(said(`${text} this PR`), text).toEqual([text])
+    }
+    expect(said('keep an eye on it')).toEqual(['keep an eye on'])
+    expect(said('baby. Sit down')).toEqual([])
+    expect(said('a baby sitter')).toEqual([])
+    // Typed, two words are two words.
+    expect(lit('baby sit this PR')).toEqual([])
+    expect(lit('a part', indexPhrases([skill('a', ['apart'])]))).toEqual([])
+  })
+
+  // Prevents: a phrase that begins with a single letter is only found as written.
+  it('count when their first word is a single letter, or was parted', () => {
+    const index = indexPhrases([skill('a', ['a part of'])])
+    for (const text of ['apart of', 'ap art of', 'a part of']) {
+      expect(said(`${text} it`, undefined, index), text).toEqual([text])
+    }
+  })
+
+  // Prevents: the clean-up writes a phrase nobody said, and a skill starts.
+  it('count only when they were heard', () => {
+    expect(said('babysit this PR', 'baby sit this peer')).toEqual(['babysit'])
+    expect(said('babysit this PR', 'maybe sit with this PR')).toEqual([])
+    const index = indexPhrases([skill('b', ['見張って'])])
+    expect(said('CIを見張ってね', 'CIを 見張 ってね', index)).toEqual([
+      '見張って',
+    ])
+    expect(said('CIを見張ってね', 'CIを見てね', index)).toEqual([])
+  })
+
+  // Prevents: "ship its config" starts the skill of "ship it".
+  it('have an ending only where a typed word may have it', () => {
+    const index = indexPhrases([
+      skill('a', ['ship it', 'fix it', 'check it']),
+      skill('b', ['tidy branch']),
+    ])
+    for (const text of ['ship its config', 'fix its test', 'Check its log']) {
+      expect(said(text, undefined, index), text).toEqual([])
+    }
+    // The clean-up made "it" of it.
+    expect(said('ship it', 'ship its config', index)).toEqual([])
+    expect(said('ship it', 'ship it', index)).toEqual(['ship it'])
+    expect(said('ti dy branches', undefined, index)).toEqual(['ti dy branches'])
+  })
+
+  // Prevents: two halves of a sentence are read as one word.
+  it('are not joined over a dash', () => {
+    for (const text of ['the baby - sit with her', 'baby -sit', 'baby--sit']) {
+      expect(said(text), text).toEqual([])
+      expect(said('babysit', text), text).toEqual([])
+    }
+  })
+
+  // Prevents: half a phrase typed and half dictated is lost, or taken unheard.
+  it('make a phrase together with typed ones, when their part was heard', () => {
+    const text = 'keep an eye on it'
+    const heard = (words: string) =>
+      lit(text, usual, {
+        dictated: [{ start: 0, end: 8, heard: heardAs(words) }],
+      })
+    expect(heard('keep an aye on it')).toEqual(['keep an eye on'])
+    expect(heard('kept in')).toEqual([])
+  })
+
+  // Prevents: one dictated sentence loosens the rule for the whole message.
+  it('leave the typed ones beside them as they are', () => {
+    const text = 'babysit it, baby sit that, baby sit this'
+    const dictated = [{ start: 12, end: 25, heard: heardAs('baby sit that') }]
+    expect(lit(text, usual, { dictated })).toEqual(['babysit', 'baby sit'])
+  })
+
+  // Prevents: spoken alike, one of two skills is taken without asking.
+  it('ask when two skills have phrases that sound the same', () => {
+    const index = indexPhrases([skill('a', ['apart']), skill('b', ['a part'])])
+    const dictated = [{ start: 0, end: 6, heard: heardAs('a part') }]
+    expect(findPhrases('a part', index, { dictated })).toEqual([
+      { start: 0, end: 6, skills: ['b', 'a'], sure: false },
+    ])
+  })
+})
+
 describe('whose skill it is', () => {
   const find = (text: string, skills: PhrasedSkill[], options = {}) =>
     findPhrases(text, indexPhrases(skills), options).map(({ skills, sure }) => [
@@ -278,4 +368,27 @@ it('reads 100,000 characters for 120 skills in a moment', () => {
   const from = performance.now()
   for (const text of texts) findPhrases(`${text}\nbabysit`, index)
   expect(performance.now() - from).toBeLessThan(2_000)
+})
+
+// Prevents: typing behind a long dictation stutters. It took minutes without the
+// remembered answers; the limit leaves room for a busy machine.
+it('reads a long dictation for 120 skills in a moment', () => {
+  const skills = Array.from({ length: 120 }, (_, i) =>
+    skill(
+      `s${i}`,
+      Array.from({ length: 20 }, (_, n) => `keep word${i} and ${n}`),
+    ),
+  )
+  const index = indexPhrases([...skills, skill('b', ['babysit'])])
+  const other = 'keep the other word near this thing and go on '.repeat(1_000)
+  const hits = 'baby sit this and babysit that '.repeat(1_000)
+  const read = (text: string, heard: string) =>
+    lit(text, index, {
+      dictated: [{ start: 0, end: text.length, heard: heardAs(heard) }],
+    })
+  const from = performance.now()
+  expect(read(other, other)).toEqual([])
+  expect(read(hits, other + hits)).toHaveLength(2_000)
+  expect(read(hits, other)).toEqual([])
+  expect(performance.now() - from).toBeLessThan(10_000)
 })

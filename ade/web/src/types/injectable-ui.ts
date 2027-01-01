@@ -898,8 +898,10 @@ export interface ComposerPlace {
    * was written: the chat is gone, or its box didn't take it. True can also
    * mean that it waits until a queued message leaves the box; `lost` is called
    * if it finds no place after all. `placed` is called with the words once they
-   * stand in a box on screen; release them when done. `heard` says what the
-   * recogniser wrote, for text that a clean-up changed.
+   * stand in a box on screen; release them when done. `heard` is what the
+   * recogniser wrote. Give it with all dictated text, also where no clean-up
+   * changed it: without it the words count as somebody else's, and light up no
+   * phrase of a skill. Nor do words that come while the chat is off screen.
    */
   insert(
     text: string,

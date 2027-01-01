@@ -5,6 +5,7 @@ import { expect, type Page, test } from '@playwright/test'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { build, type Rollup } from 'vite'
+import type { ComposerPlace } from '../src/lib/composer-place'
 
 // "babysit this PR" in the rich composer and a real browser, without an
 // engine: only a browser draws the words, pastes, and runs an input method.
@@ -166,6 +167,35 @@ test('pasted words stay dark, typed ones beside them light up', async ({
   await page.keyboard.type('Please babysit only this one')
   await expect(lit(page)).toHaveCount(1)
   await shot(page, '3-pasted')
+})
+
+// Prevents: dictation comes in dark like a paste, or a phrase that only the
+// clean-up wrote starts a skill.
+test('dictated words light up when they were said', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 480 })
+  await open(page)
+  const dictate = (text: string, heard: string) =>
+    page.evaluate(
+      ([words, said]) =>
+        (window as unknown as { holdPlace(): ComposerPlace | null })
+          .holdPlace()
+          ?.insert(words, { heard: said }),
+      [text, heard],
+    )
+  expect(await dictate('Baby sit this PR. ', 'baby sit this PR')).toBe(true)
+  await expect(lit(page)).toHaveText(['Baby sit'])
+  expect(
+    await dictate('Then babysit the build. ', 'then maybe sit with the build'),
+  ).toBe(true)
+  await expect(editor(page)).toContainText('Then babysit the build.')
+  await expect(lit(page)).toHaveText(['Baby sit'])
+  await shot(page, '5-dictated')
+  await page.keyboard.type('Now go')
+  await send(page)
+  expect(await sent(page)).toMatchObject({
+    text: 'Baby sit this PR. Then babysit the build. Now go',
+    skills: ['babysit-pr'],
+  })
 })
 
 // Prevents: a phone's keyboard still writes the word, nothing is lit, and the

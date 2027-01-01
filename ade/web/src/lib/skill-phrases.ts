@@ -31,6 +31,36 @@ export interface PhraseMatch extends TextRange {
   sure: boolean
 }
 
+/** What the recogniser heard in one dictation, read once: the draft asks for
+ *  the same words at each key. */
+export interface Heard {
+  id: number
+  text: string
+  words: readonly Word[]
+  withoutGaps: string
+  /** What was asked before, and the answer. */
+  answers: Map<string, boolean>
+}
+
+const withoutGaps = (text: string) => text.toLowerCase().replace(/[\s-]/g, '')
+
+let dictations = 0
+export function heardAs(text: string): Heard {
+  dictations += 1
+  return {
+    id: dictations,
+    text,
+    words: wordsOf(text),
+    withoutGaps: withoutGaps(text),
+    answers: new Map(),
+  }
+}
+
+/** A dictated piece of the text, and what was really heard there. */
+export interface Dictated extends TextRange {
+  heard: Heard
+}
+
 const MAX_CHARS = 60
 const MAX_WORDS = 8
 const MAX_PER_SKILL = 20
@@ -63,8 +93,20 @@ function isMarkup(text: string, at: number, step: 1 | -1): boolean {
   return i !== at && !/[^\s.,;:!?()]/.test(text[i] ?? '')
 }
 
+/** Words in one, for dictated text. Only the last may have another ending. */
+interface Joined {
+  letters: string
+  last: string
+}
+
+const joinedOf = (words: readonly string[]): Joined => ({
+  letters: words.join(''),
+  last: words[words.length - 1] ?? '',
+})
+
 interface Phrase {
   words: string[]
+  joined: Joined
   /** What stands before each word: a space, or the hyphen of "follow-up". */
   gaps: string[]
   id: string
@@ -124,7 +166,8 @@ export function indexPhrases(skills: readonly PhrasedSkill[]): PhraseIndex {
         phrase.slice(found[n - 1]?.end ?? word.start, word.start).trim(),
       )
       const start = startOf(words[0])
-      starts.set(start, [...(starts.get(start) ?? []), { words, gaps, id }])
+      const read = { words, joined: joinedOf(words), gaps, id }
+      starts.set(start, [...(starts.get(start) ?? []), read])
     }
   }
   return index
@@ -136,6 +179,8 @@ export function indexPhrases(skills: readonly PhrasedSkill[]): PhraseIndex {
  * chips), nor what is quoted or code. `present`: skills the message already has,
  * so a phrase of theirs asks for nothing more. `takenBack`: the person doesn't want
  * them. Of several skills with one phrase the others are still only offered then.
+ * `dictated`: there "baby sit" is "babysit", and a phrase has to have been heard:
+ * the clean-up may have written it.
  */
 export function findPhrases(
   text: string,
@@ -144,10 +189,12 @@ export function findPhrases(
     leaveOut = [],
     present,
     takenBack,
+    dictated = [],
   }: {
     leaveOut?: readonly TextRange[]
     present?: ReadonlySet<string>
     takenBack?: ReadonlySet<string>
+    dictated?: readonly Dictated[]
   } = {},
 ): PhraseMatch[] {
   const sources = [index.own, index.offered].filter(
@@ -159,7 +206,15 @@ export function findPhrases(
   const matches: PhraseMatch[] = []
   for (const phrases of sources) {
     const own = phrases === index.own
-    const found = longest(candidates(text, words, phrases), out)
+    const found = longest(
+      [
+        ...candidates(text, words, phrases).filter((written) =>
+          dictated.every((piece) => wasHeard(text, written, piece)),
+        ),
+        ...dictated.flatMap((piece) => spoken(text, words, piece, phrases)),
+      ],
+      out,
+    )
     for (const { start, end, ids } of found) {
       if ([...ids].some((id) => present?.has(id))) continue
       const skills = [...ids].filter((id) => !takenBack?.has(id))
@@ -204,6 +259,90 @@ function candidates(
     }
   }
   return found
+}
+
+/** The phrases of a dictated piece: by their letters, however the words are
+ *  parted, and only those that were heard. */
+function spoken(
+  text: string,
+  words: readonly Word[],
+  piece: Dictated,
+  { starts }: Phrases,
+): Candidate[] {
+  const found: Candidate[] = []
+  const inPiece = words.filter(
+    (word) => word.start >= piece.start && word.end <= piece.end,
+  )
+  for (let i = 0; i < inPiece.length; i += 1) {
+    const { start, plain } = inPiece[i]
+    let ahead = plain
+    for (let n = i + 1; ahead.length < MAX_CHARS && n < inPiece.length; n += 1)
+      ahead += inPiece[n].plain
+    // "a part" is said like "apart", and the other way round.
+    for (const key of new Set([startOf(ahead), ahead[0]])) {
+      for (const { id, joined } of starts.get(key) ?? []) {
+        // An ending changes the last letter at most.
+        if (!ahead.startsWith(joined.letters.slice(0, -1))) continue
+        const ends = endsOf(text, inPiece, i, joined).filter((end) =>
+          standsAlone(text, start, end),
+        )
+        if (ends.length === 0 || !isIn(piece.heard, joined)) continue
+        for (const end of ends) found.push({ start, end, id })
+      }
+    }
+  }
+  return found
+}
+
+/** Whether what `found` has of a dictated piece was heard. All of it need not
+ *  be of the piece: the person may have typed the rest. */
+function wasHeard(text: string, found: TextRange, piece: Dictated): boolean {
+  const start = Math.max(found.start, piece.start)
+  const end = Math.min(found.end, piece.end)
+  if (start >= end) return true
+  const part = text.slice(start, end)
+  if (UNSPACED.test(part)) {
+    return piece.heard.withoutGaps.includes(withoutGaps(part))
+  }
+  const joined = joinedOf(wordsOf(part).map((word) => word.plain))
+  return joined.letters === '' || isIn(piece.heard, joined)
+}
+
+/** Whether words of `heard` have these letters, however they are parted. */
+function isIn({ text, words, answers }: Heard, joined: Joined): boolean {
+  const asked = `${joined.letters} ${joined.last}`
+  const known = answers.get(asked)
+  if (known !== undefined) return known
+  const isHeard = words.some(
+    (_, i) => endsOf(text, words, i, joined).length > 0,
+  )
+  answers.set(asked, isHeard)
+  return isHeard
+}
+
+/** Where words from the one at `from` on have these letters, in any form. */
+function endsOf(
+  text: string,
+  words: readonly Word[],
+  from: number,
+  { letters, last }: Joined,
+): number[] {
+  const ends: number[] = []
+  const lead = letters.length - last.length
+  let joined = ''
+  for (let n = from; n < words.length; n += 1) {
+    const gap = n > from ? text.slice(words[n - 1].end, words[n].start) : ''
+    if (!/^(?:\s*|-)$/.test(gap)) break
+    joined += words[n].plain
+    // An ending adds four letters at most: "babysitting".
+    if (joined.length > letters.length + 4) break
+    if (
+      joined.slice(0, lead) === letters.slice(0, lead) &&
+      isFormOf(joined.slice(lead), last)
+    )
+      ends.push(words[n].end)
+  }
+  return ends
 }
 
 /** Those that nothing in `out` covers, the longest of each place. */

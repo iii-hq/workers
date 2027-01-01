@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import { holdComposerPlace, type PlacedWords } from '@/lib/composer-place'
 import {
   refreshSkillPhrases,
   resetSkillPhrasesForTests,
@@ -149,6 +150,23 @@ const paste = (text: string) =>
     )
     field().dispatchEvent(event)
   })
+/** Dictated at the caret, as the voice worker does it. `heard`: null when the
+ *  page doesn't say that it was. */
+const say = async (text: string, heard: string | null = text) => {
+  const got: PlacedWords[] = []
+  await act(async () => {
+    holdComposerPlace(field())?.insert(text, {
+      ...(heard === null ? {} : { heard }),
+      placed: (words) => got.push(words),
+    })
+  })
+  return got[0]
+}
+/** "As I said it", or back. */
+const swap = async (words: PlacedWords, text: string) => {
+  await act(async () => void words.replace(text))
+  expect(words.text()).toBe(text)
+}
 const send = async () => {
   await act(async () =>
     document.querySelector<HTMLElement>('[aria-label="send message"]')?.click(),
@@ -176,6 +194,8 @@ const emptyDraft = () =>
   })
 const back = () =>
   act(async () => void undo(editor().state, editor().view.dispatch))
+const forth = () =>
+  act(async () => void redo(editor().state, editor().view.dispatch))
 const card = () => document.querySelector('[data-skill-phrase-card]')
 const cardButton = (name: string) =>
   [...(card()?.querySelectorAll('button') ?? [])].find(
@@ -489,6 +509,263 @@ describe('words that are not the person’s', () => {
   })
 })
 
+describe('dictated words', () => {
+  // Prevents: dictation comes in as a paste does, and starts no skill.
+  it('light up like typed ones, and take the skill along', async () => {
+    await render()
+    await say('Baby sit this PR')
+    expect(lit()).toEqual(['Baby sit'])
+    expect((await send()).skills).toEqual(['babysit-pr'])
+  })
+
+  // Prevents: somebody else's skill starts because its phrase was spoken.
+  it('only offer what a skill’s own file says', async () => {
+    await render()
+    await say('polish')
+    expect(lit()).toEqual(['polish?'])
+    await press('Tab')
+    expect((await send()).skills).toEqual(['kit-polish'])
+  })
+
+  // Prevents: the clean-up writes a phrase nobody said, and a skill starts.
+  it('stay dark when nobody said them, after an undo and redo too', async () => {
+    await render()
+    await say('babysit this', 'maybe sit with this')
+    expect(lit()).toEqual([])
+    await back()
+    expect(editor().getText()).toBe('')
+    await forth()
+    expect(editor().getText()).toBe('babysit this')
+    expect(lit()).toEqual([])
+  })
+
+  // Prevents: any page that writes at the caret can start a skill.
+  it('stay dark from a page that doesn’t say it was dictation', async () => {
+    await render()
+    await say('babysit this', null)
+    expect(editor().getText()).toBe('babysit this')
+    expect(lit()).toEqual([])
+  })
+
+  // Prevents: words beside the caret that begin or end alike blur the place.
+  it('light up in the middle of typed ones, which stay as they are', async () => {
+    await render()
+    await type('babysit branch, baby sit')
+    await caretTo(9)
+    await say('baby sit the ')
+    expect(editor().getText()).toBe('babysit baby sit the branch, baby sit')
+    expect(lit()).toEqual(['babysit', 'baby sit'])
+  })
+
+  // Prevents: dictating into a paste gives all of it to the person, or none.
+  it('light up in the middle of pasted ones, which stay dark', async () => {
+    await render()
+    await paste('babysit one two')
+    await caretTo(12)
+    await say(' keep an eye on ')
+    expect(lit()).toEqual(['keep an eye on'])
+  })
+
+  // Prevents: the words that were there decide about those in their place.
+  it('light up in place of selected words', async () => {
+    await render()
+    await type('see baby')
+    await act(
+      async () => void editor().commands.setTextSelection({ from: 5, to: 9 }),
+    )
+    await say('babysit')
+    expect(editor().getText()).toBe('see babysit')
+    expect(lit()).toEqual(['babysit'])
+    await back()
+    expect(editor().getText()).toBe('see baby')
+    await forth()
+    expect(lit()).toEqual(['babysit'])
+  })
+
+  // Prevents: the lines of a dictation are read as a draft, and lose their owner.
+  it('light up in several lines', async () => {
+    await render()
+    await say('First this.\nThen baby sit it.')
+    expect(lit()).toEqual(['baby sit'])
+  })
+
+  // Prevents: lines put into a numbered list make the typed items below dark.
+  it('leave the items below them alone', async () => {
+    await render()
+    await act(async () => {
+      const { tr, schema, doc } = editor().state
+      const { orderedList, listItem, paragraph } = schema.nodes
+      const items = ['one', 'babysit'].map((words, i) =>
+        listItem.create(
+          { marker: `${i + 1}.` },
+          paragraph.create(null, schema.text(words)),
+        ),
+      )
+      const list = orderedList.create(null, items)
+      editor().view.dispatch(tr.replaceWith(0, doc.content.size, list))
+    })
+    expect(lit()).toEqual(['babysit'])
+    await caretTo(6)
+    await say(' and\nkeep an eye on it')
+    expect(editor().state.doc.firstChild?.childCount).toBe(3)
+    expect(lit()).toEqual(['keep an eye on', 'babysit'])
+  })
+
+  // Prevents: the second dictation is measured by what was heard in the first.
+  it('are each held to what was heard of them', async () => {
+    await render()
+    await say('baby sit this, ')
+    await say('babysit that, ', 'maybe sit with that')
+    expect(lit()).toEqual(['baby sit'])
+    await say('keep an ')
+    await say('eye on it')
+    expect(lit()).toEqual(['baby sit', 'keep an eye on'])
+  })
+
+  // Prevents: a word the recogniser got wrong can't be put right.
+  it.each([
+    ['letter by letter', 9, 10, 'e'],
+    ['by the browser’s spelling help', 9, 12, 'eye'],
+  ])('count as typed once they are put right %s', async (_, from, to, by) => {
+    await render()
+    await say('keep an aye on it')
+    expect(lit()).toEqual([])
+    await act(async () =>
+      editor().view.dispatch(editor().state.tr.insertText(by, from, to)),
+    )
+    expect(editor().getText()).toBe('keep an eye on it')
+    expect(lit()).toEqual(['keep an eye on'])
+  })
+
+  // Prevents: a word typed beside a dictated one makes that one typed: a phrase
+  // nobody said lights up, and one that was said goes dark.
+  it.each([
+    ['in front', 1, 'now ', 'now babysit this', 'now baby sit this'],
+    ['behind', 0, ' now', 'babysit this now', 'baby sit this now'],
+  ])('stay what they are with a word typed %s', async (_, at, by, ...is) => {
+    const put = async (text: string, heard: string) => {
+      await say(text, heard)
+      if (at) await caretTo(at)
+      await type(by)
+      return lit()
+    }
+    await render()
+    expect(await put('babysit this', 'maybe sit with this')).toEqual([])
+    expect(editor().getText()).toBe(is[0])
+    await emptyDraft()
+    expect(await put('baby sit this', 'baby sit this')).toEqual(['baby sit'])
+    expect(editor().getText()).toBe(is[1])
+  })
+
+  // Prevents: the same slip at the end of a word: a phrase nobody said lights
+  // up, and one that was said goes dark.
+  it.each([
+    ['last', 0, 't'],
+    ['first', 1, 'b'],
+  ])('are dictated again with their %s letter', async (_, at, letter) => {
+    const slip = async (text: string, heard: string) => {
+      await say(text, heard)
+      const from = at || editor().state.doc.content.size - 2
+      await act(async () =>
+        editor().view.dispatch(editor().state.tr.delete(from, from + 1)),
+      )
+      if (at) await caretTo(at)
+      await type(letter)
+      expect(editor().getText()).toBe(text)
+      return lit()
+    }
+    await render()
+    expect(await slip('babysit', 'maybe sit')).toEqual([])
+    await emptyDraft()
+    expect(await slip('baby sit', 'baby sit')).toEqual(['baby sit'])
+  })
+
+  // Prevents: a slip of the finger that is put right makes the word typed.
+  it('are typed only while a letter of theirs is another one', async () => {
+    await render()
+    await say('go babysit', 'go maybe sit')
+    await type('s')
+    expect(lit()).toEqual(['babysits'])
+    const drop = (from: number) =>
+      act(async () =>
+        editor().view.dispatch(editor().state.tr.delete(from, from + 1)),
+      )
+    await drop(11)
+    expect(lit()).toEqual([])
+    await caretTo(8)
+    await type('x')
+    await drop(8)
+    // Joined to the word before it, and parted again.
+    await drop(3)
+    await caretTo(3)
+    await type(' ')
+    expect(editor().getText()).toBe('go babysit')
+    expect(lit()).toEqual([])
+  })
+
+  // Prevents: a phrase nobody said lights up once its words are moved.
+  it('stay what they are when they are dragged along', async () => {
+    await render()
+    await say('it babysit', 'it maybe sit')
+    await act(async () => {
+      const { tr, schema } = editor().state
+      tr.delete(3, 11).insert(1, schema.text('babysit '))
+      editor().view.dispatch(tr.setMeta('uiEvent', 'drop'))
+    })
+    expect(editor().getText()).toBe('babysit it')
+    expect(lit()).toEqual([])
+  })
+
+  describe('"As I said it"', () => {
+    // Prevents: the other wording comes in as a paste, and the skill is lost.
+    it('light up in either wording, after an undo and redo too', async () => {
+      await render()
+      const words = await say('Babysit this PR.', 'baby sit this peer')
+      expect(lit()).toEqual(['Babysit'])
+      await swap(words, 'baby sit this peer')
+      expect(lit()).toEqual(['baby sit'])
+      await back()
+      expect(editor().getText()).toBe('Babysit this PR.')
+      expect(lit()).toEqual(['Babysit'])
+      await forth()
+      expect(lit()).toEqual(['baby sit'])
+    })
+
+    // Prevents: there and back, the clean-up's phrase counts as said.
+    it('stay dark there and back when nobody said them', async () => {
+      await render()
+      const words = await say('babysit this', 'maybe sit with this')
+      await swap(words, 'maybe sit with this')
+      await swap(words, 'babysit this')
+      expect(lit()).toEqual([])
+    })
+
+    // Prevents: a skill the person took back comes again with the wording.
+    it('keep what the person took back', async () => {
+      await render()
+      const words = await say('babysit this', 'baby sit this')
+      await caretTo(8)
+      await press('Escape')
+      expect(lit()).toEqual([])
+      await swap(words, 'baby sit this')
+      expect(lit()).toEqual([])
+      expect((await send()).skills).toBeUndefined()
+    })
+  })
+
+  // Prevents: a look at another chat makes a phrase nobody said the person's.
+  it('are as they were after a look at another chat', async () => {
+    await render()
+    await say('baby sit this, ')
+    await say('keep an eye on it', 'keep a nylon it')
+    expect(lit()).toEqual(['baby sit'])
+    const text = editor().getText()
+    await again({ initialText: 'another draft' })
+    await again({ initialText: text })
+    expect(lit()).toEqual(['baby sit'])
+  })
+})
+
 describe('a draft that comes back', () => {
   it('is dark when nobody knows how it was written', async () => {
     await render({ initialText: 'babysit this' })
@@ -582,6 +859,32 @@ describe('a draft that comes back', () => {
     it('takes along what it was sent with', async () => {
       await open('babysit this, polish that', ['babysit-pr', 'kit-polish'])
       expect(lit()).toEqual(['babysit', 'polish'])
+      await press('ArrowDown')
+      expect(onReleaseQueued).toHaveBeenCalledWith('q1')
+    })
+
+    // Prevents: a dictated message is changed while it waits, and loses its skill.
+    it('takes along what was dictated', async () => {
+      await open('baby sit this', ['babysit-pr'])
+      expect(lit()).toEqual(['baby sit'])
+      await press('Enter')
+      expect(onEditQueued.mock.lastCall?.[1].skills).toEqual(['babysit-pr'])
+    })
+
+    // Prevents: a phrase nobody said, or one that was taken back, comes along
+    // because the message was opened before the list of skills was there.
+    it.each([
+      ['babysit this', [], []],
+      ['baby sit this', ['babysit-pr'], ['baby sit']],
+    ])('waits for the list with %s', async (text, skills, is) => {
+      resetSkillPhrasesForTests()
+      let arrive = (_: SkillEntry[]) => {}
+      listed.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
+      await open(text, skills)
+      expect(lit()).toEqual([])
+      await act(async () => arrive(SKILLS))
+      expect(lit()).toEqual(is)
+      await caretTo(text.length + 1)
       await press('ArrowDown')
       expect(onReleaseQueued).toHaveBeenCalledWith('q1')
     })

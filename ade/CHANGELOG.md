@@ -131,8 +131,9 @@
   gave a skill the phrase `babysit`, and the message takes the skill with it, as if you had picked
   it from the `/` menu. The words show the skill when you point at them or tap them; Escape in them
   takes it back. A phrase out of a skill's own file is only offered, with a dotted line, until you
-  press Tab or choose "Use it" in its card. Pasted text, quotes, code and a message that starts with
-  `/` never light up. Settings › Chat has the switch. Needs an iii-directory that answers `phrases`.
+  press Tab or choose "Use it" in its card. Dictated words light up too ("baby sit this PR"), but not
+  a phrase that only the clean-up wrote. Pasted text, quotes, code and a message that starts with `/`
+  never light up. Settings › Chat has the switch. Needs an iii-directory that answers `phrases`.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
