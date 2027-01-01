@@ -115,10 +115,11 @@ const store = createPrefStore<{ themes: AddedTheme[]; installed: boolean }>({
 
 export const addedThemes = (): readonly AddedTheme[] => store.read().themes
 export const subscribeThemes = store.subscribe
-export const useAddedThemes = (): readonly AddedTheme[] => store.use()[0].themes
+export const useAddedThemes = (): readonly AddedTheme[] =>
+  store.useValue()[0].themes
 /** Whether the themes are the installation's, or only this browser's. */
 export const areInstalled = (): boolean => store.read().installed
-export const useAreInstalled = (): boolean => store.use()[0].installed
+export const useAreInstalled = (): boolean => store.useValue()[0].installed
 
 /** The server's themes take the place of the browser's copy. A browser that
  *  stores nothing has them until it is reloaded. */

@@ -17,7 +17,8 @@ export interface PrefStore<T> {
   read(): T
   write(patch: Partial<T>): T
   subscribe(onChange: () => void): () => void
-  use(): [T, (patch: Partial<T>) => void]
+  /** A hook. Not called just `use`: the React Compiler wouldn't know it for one. */
+  useValue(): [T, (patch: Partial<T>) => void]
   /** Whether somebody chose this here, be it the default. */
   isSet(field: keyof T): boolean
 }
@@ -107,7 +108,10 @@ export function createPrefStore<T extends object>({
     read,
     write,
     subscribe,
-    use: () => [useSyncExternalStore(subscribe, read, () => defaults), update],
+    useValue: () => [
+      useSyncExternalStore(subscribe, read, () => defaults),
+      update,
+    ],
     isSet: (field) => field in current().chosen,
   }
 }

@@ -146,7 +146,7 @@ const store = createPrefStore<AppearancePrefs>({
 
 export const readAppearance = store.read
 export const writeAppearance = store.write
-export const useAppearance = store.use
+export const useAppearance = store.useValue
 export const subscribeAppearance = store.subscribe
 
 /** The contrast to draw: what was chosen, or what the device asks for. Over a
