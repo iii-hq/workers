@@ -231,10 +231,10 @@ export const SINCE: Readonly<Record<string, number>> = {
   Head: 10,
   Message: 10,
   Places: 10,
-  'Band.ground': 11,
-  FileFace: 11,
-  Mosaic: 11,
-  'Page.titleEnd': 11,
+  'Band.ground': 12,
+  FileFace: 12,
+  Mosaic: 12,
+  'Page.titleEnd': 12,
 }
 
 export function sinceOf(key: string): number {
