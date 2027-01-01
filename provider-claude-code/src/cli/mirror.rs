@@ -309,6 +309,7 @@ impl Worker {
         if m["model"] == "<synthetic>" {
             return;
         }
+        self.tell_slow(id, &m["usage"]);
         let ctx = self.label_ctx(id);
         let (blocks, calls) = map_assistant_blocks(&m["content"], &ctx);
         if blocks.is_empty() {
@@ -654,7 +655,7 @@ impl Worker {
         }
     }
 
-    async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
+    pub(crate) async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
         if subtype == "turn_duration" {
             // What a Stop was owed for ended (`Worker::gate`).
@@ -715,11 +716,12 @@ impl Worker {
             self.notice(id, &compacted_line(meta)).await;
             if let (Some(turn), Some(post)) = (turn, post) {
                 let model = model.unwrap_or_else(|| "claude-opus-5-6".into());
-                let size = self.compact_window(id, &model);
-                self.call_void(
-                    "harness::turn::report",
-                    json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),
-                );
+                if let Some(size) = self.compact_window(id, &model) {
+                    self.call_void(
+                        "harness::turn::report",
+                        json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),
+                    );
+                }
             }
             return;
         }
@@ -731,6 +733,9 @@ impl Worker {
                 return self.on_command_output(id, &text).await;
             }
             return;
+        }
+        if let Some(moved) = crate::cli::moved_model::read(entry) {
+            return self.model_moved(id, &moved).await;
         }
         // "Unknown command: /x", and other warnings Claude Code prints for a command.
         let slash = self.with(id, |s| s.turn.as_ref().is_some_and(|t| t.slash)) == Some(true);

@@ -396,6 +396,7 @@ harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks
 harness::needs-you::list  asks
+harness::new-chat-model  asks
 harness::observe  each time
 harness::observers::dispose  asks
 harness::observers::list  read

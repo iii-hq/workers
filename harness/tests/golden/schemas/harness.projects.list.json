@@ -93,6 +93,14 @@
             "description": "1-40 characters, trimmed, unique on the engine without regard to case.",
             "type": "string"
           },
+          "new_chats": {
+            "additionalProperties": true,
+            "default": {
+              "mode": "inherit"
+            },
+            "description": "The model the project's new chats start with: `{mode: \"inherit\"}` (the default: the Chat setting) or `{mode: \"set\", default}`.",
+            "type": "object"
+          },
           "skip_permissions": {
             "additionalProperties": true,
             "default": {

@@ -179,7 +179,8 @@ Console and app control-plane (internal, list them with
 chats of a conversation, newest first), `harness::context-widgets` (what the
 workers know of a conversation, each in a widget of its own beside it; nothing
 is asked of an agent for it), `harness::chat-settings::get` / `set`,
-and the side chats: `harness::side-chat::open { session_id, entry_id?, quote? }`
+`harness::new-chat-model` (the model a send without one starts a chat on), and
+the side chats: `harness::side-chat::open { session_id, entry_id?, quote? }`
 (fork a conversation at an entry into a side chat that runs on its model,
 effort and account, locked by `harness::send`: a send naming other options
 fails `side_chat_locked`), `harness::side-chat::close { session_id }`

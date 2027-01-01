@@ -85,7 +85,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     );
 
-    register_router(iii.clone()).await?;
+    let router = register_router(iii.clone()).await?;
+    llm_router::catalog::manifest_refresh::spawn(iii.clone(), &router);
     #[cfg(feature = "console-ui")]
     llm_router::ui::register(&iii);
     tracing::info!(url = %cli.url, "llm-router registered");

@@ -131,6 +131,12 @@ pub struct ProjectCreateRequest {
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub skip_permissions: Option<Value>,
+    /// The model the project's new chats start with: `{mode: "inherit"}` (the
+    /// default: the Chat setting `new_chats`) or `{mode: "set", default:
+    /// {harness, model, options}}`. Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub new_chats: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -164,6 +170,13 @@ pub struct ProjectUpdateRequest {
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub skip_permissions: Option<Value>,
+    /// The model the project's new chats start with: `{mode: "inherit"}` (the
+    /// default: the Chat setting `new_chats`) or `{mode: "set", default:
+    /// {harness, model, options}}`. Anything else is `bad_setting`;
+    /// left out, the stored value stays.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub new_chats: Option<Value>,
     /// Bring the conversations in the folders this call adds.
     #[serde(default)]
     pub bring_existing: Option<bool>,
@@ -312,6 +325,7 @@ pub async fn create(
                 account: request.account,
                 autocompact: request.autocompact,
                 skip_permissions: request.skip_permissions,
+                new_chats: request.new_chats,
             },
             home.as_deref(),
         )
@@ -354,6 +368,7 @@ pub async fn update(
                 accounts: request.accounts,
                 autocompact: request.autocompact,
                 skip_permissions: request.skip_permissions,
+                new_chats: request.new_chats,
             },
             home.as_deref(),
         )
@@ -648,6 +663,7 @@ mod tests {
             accounts: Value::Null,
             autocompact: projects::default_autocompact(),
             skip_permissions: crate::skip_permissions::default_project_setting(),
+            new_chats: crate::new_chats::setting::default_project_setting(),
             created_at_ms: 1,
             updated_at_ms: 1,
             extra: Map::new(),
@@ -796,6 +812,7 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: Some(json!({ "mode": "on" })),
+                new_chats: None,
             },
         )
         .await
@@ -810,6 +827,7 @@ mod tests {
             accounts: None,
             autocompact: None,
             skip_permissions,
+            new_chats: None,
             bring_existing: None,
         };
         let listed = |deps: &Deps| {
@@ -911,6 +929,7 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                new_chats: None,
             },
         )
         .await
@@ -964,6 +983,7 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                new_chats: None,
             },
         )
         .await
@@ -1125,6 +1145,7 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                new_chats: None,
             },
         )
         .await
@@ -1144,6 +1165,7 @@ mod tests {
                 accounts: None,
                 autocompact: None,
                 skip_permissions: None,
+                new_chats: None,
                 bring_existing: Some(true),
             },
         )
@@ -1162,6 +1184,7 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                new_chats: None,
             },
         )
         .await

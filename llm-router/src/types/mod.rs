@@ -9,6 +9,7 @@ pub mod events;
 pub mod inputs;
 pub mod messages;
 pub mod model;
+pub mod options;
 pub mod router;
 
 pub use self::content::*;
@@ -18,4 +19,5 @@ pub use self::events::*;
 pub use self::inputs::*;
 pub use self::messages::*;
 pub use self::model::*;
+pub use self::options::{OptionChoice, OptionDescriptor, OptionRole};
 pub use self::router::*;

@@ -8,12 +8,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::model_options::ModelOptionPick;
 use crate::calling_chat::Sender;
 use crate::clients::session::MetaPatch;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
+use crate::new_chats::Sender as Asker;
 use crate::policy;
 use crate::prompt::{self, SystemPromptStrategy};
 use crate::side_chat::HELD_TO_READS;
@@ -114,6 +116,15 @@ pub struct SendOptions {
     /// Provider-native per-call options, namespaced by provider id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_options: Option<BTreeMap<String, Value>>,
+    /// What was picked from the model's `option_descriptors`
+    /// (`router::models::list`, `harness::harnesses::models`), as
+    /// `[{ id, value }]`. It wins over `thinking_level` and the effort and
+    /// speed of `provider_options`; an option left out is at its default, an
+    /// empty list is all of them at theirs. On the send that starts a session
+    /// on an agent profile, the profile's effort counts unless `effort` is
+    /// named. Omitted, the session keeps what it had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_options: Option<Vec<ModelOptionPick>>,
     /// Ask the harness to pick the effort from the model's catalog row
     /// instead of naming one: `lowest` is the model's lowest reasoning effort
     /// (never `off`), or the provider default when the model offers no effort
@@ -181,8 +192,9 @@ pub struct SendRequest {
     pub session_id: Option<String>,
     /// The incoming user message text.
     pub message: MessageInput,
-    /// Required on a new session unless `options.agent` supplies a model;
-    /// an existing session inherits its last turn's model when omitted. The
+    /// Required on a new session unless `options.agent` supplies a model or a
+    /// default for new chats counts (`harness::new-chat-model`); an existing
+    /// session inherits its last turn's model when omitted. The
     /// `id` of a row of `harness::harnesses::models`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -200,12 +212,13 @@ pub struct SendRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<SendOptions>,
     /// The harness that runs the conversation (`harness::harnesses::list`).
-    /// Omit it to run in the session's own harness, else in `iii`, this
-    /// worker's own loop; only `harness::switch` moves a conversation to
+    /// Omit it to run in the session's own harness, else in that of the
+    /// default a send without a model starts on, else in `iii`, this worker's
+    /// own loop; only `harness::switch` moves a conversation to
     /// another harness. Another described harness runs in its worker, which
     /// writes the replies. Refused with `unsupported_harness` when nobody
-    /// describes the id, `harness_unavailable` when its worker is not running,
-    /// `harness_mismatch` when the session runs in another harness, and
+    /// describes the id, `harness_unavailable` when its worker is not running
+    /// or does not answer, `harness_mismatch` when the session runs in another harness, and
     /// `unsupported_by_harness` for `/compact` on a harness whose
     /// capabilities do not name `compact` (one that does gets the command as
     /// its turn's message).
@@ -326,6 +339,10 @@ pub struct SendResponse {
     /// `harness::on-compaction`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionStarted>,
+    /// The modes of the default model (`new_chats` of the Chat settings) its
+    /// agent did not take, each with why. The turn runs without them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_options: Option<Vec<crate::new_chats::modes::RefusedOption>>,
 }
 
 /// What a `/compact` send started.
@@ -542,7 +559,7 @@ pub(crate) async fn handle_from_invoke(
 
 async fn handle_with_delivery_lock(
     deps: &Deps,
-    req: SendRequest,
+    mut req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     allow_reserved_idempotency_key: bool,
@@ -575,6 +592,22 @@ async fn handle_with_delivery_lock(
             Value::Null,
         ));
     }
+    // Before the harness is chosen, as the default names one. A profile can
+    // have a model of its own, so its send is filled in once that is read.
+    let profile = req.options.as_ref().is_some_and(|o| o.agent.is_some());
+    let direct = matches!(channel, DeliveryChannel::Direct);
+    let scheduled = |ctx: iii_sdk::InvocationCtx| {
+        ctx.activation.is_some() && !stamped(&ctx) && !called_by(&ctx, &AUTOMATED_SENDERS)
+    };
+    let asker = match written_at {
+        Some(_) => Asker::Person,
+        None if direct && iii_sdk::current_invocation().is_some_and(scheduled) => Asker::Schedule,
+        None => Asker::Other,
+    };
+    let modes = match !profile && command_of(&req).is_none() {
+        true => boxed(|| crate::new_chats::fill(deps, &mut req, asker)).await?,
+        false => Vec::new(),
+    };
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
@@ -604,7 +637,8 @@ async fn handle_with_delivery_lock(
         let person = channel == DeliveryChannel::Direct
             && !spoken(&req)
             && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
-        return boxed(|| super::ext_turn::send(deps, req, target, stored, person, sender)).await;
+        return boxed(|| super::ext_turn::send(deps, req, target, stored, modes, person, sender))
+            .await;
     }
     if let Some(command) = command_of(&req) {
         return boxed(|| start_compaction(deps, req, command)).await;
@@ -629,6 +663,7 @@ async fn handle_with_delivery_lock(
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
         compaction: None,
+        refused_options: None,
     })
 }
 
@@ -663,12 +698,14 @@ fn called_by(ctx: &iii_sdk::InvocationCtx, workers: &[&str]) -> bool {
 /// The call was made for a session: an observer's activation, or stamped by
 /// the harness that made it for an agent.
 fn for_a_session(ctx: &iii_sdk::InvocationCtx) -> bool {
-    ctx.activation.is_some()
-        || ctx
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
-            .is_some()
+    ctx.activation.is_some() || stamped(ctx)
+}
+
+fn stamped(ctx: &iii_sdk::InvocationCtx) -> bool {
+    ctx.metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
+        .is_some()
 }
 
 fn is_ask_idempotency_key(key: &str) -> bool {
@@ -745,6 +782,7 @@ async fn start_compaction(
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
+            refused_options: None,
         });
     }
     let (model, provider) = resolve_model_route(
@@ -792,6 +830,7 @@ async fn start_compaction(
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
+            refused_options: None,
         });
     }
     let request = crate::compaction::Request {
@@ -863,6 +902,7 @@ async fn start_compaction(
             compaction_id,
             entry_id,
         }),
+        refused_options: None,
     })
 }
 
@@ -1072,6 +1112,12 @@ async fn start_with_delivery_lock(
     let agent_route = agent
         .as_ref()
         .and_then(|profile| profile.model_and_provider());
+    if let (Some(profile), None, None) = (&agent, &agent_route, &prev) {
+        // Its default is one on iii, whoever sends.
+        let asker = written_at.map_or(Asker::Other, |_| Asker::Person);
+        let effort = profile.reasoning_effort.is_some();
+        boxed(|| crate::new_chats::fill_for_profile(deps, &mut req, asker, effort)).await?;
+    }
     // A send naming only a provider starts on that provider's declared
     // default model (router-checked against its live catalog). One router
     // round trip, and only on the path that would otherwise fail.
@@ -1087,6 +1133,9 @@ async fn start_with_delivery_lock(
             .as_ref()
             .and_then(|d| d.default_model.clone()),
     )?;
+    if let Some(options) = &mut req.options {
+        super::model_options::apply(options, provider.as_deref())?;
+    }
 
     // Freeze the per-send options before moving the message out of `req`.
     let inherits_prompt = prev.is_some() && prompt_fields_omitted(req.options.as_ref());
@@ -1109,13 +1158,10 @@ async fn start_with_delivery_lock(
         }
     };
     let mut options = build_options(&cfg, &req, model, provider, agent.as_ref(), &identity);
-    // A new session that names neither reasoning field starts on the
+    // A new session that names no reasoning field and no picks starts on the
     // provider's declared default level (`None` keeps today's "provider
     // decides"). An existing session inherits its prior turn's instead.
-    if prev.is_none()
-        && options.thinking_level.is_none()
-        && !names_native_reasoning(options.provider_options.as_ref())
-    {
+    if prev.is_none() && takes_declared_level(&options, req.options.as_ref()) {
         options.thinking_level = provider_default_thinking(deps, &options, provider_defaults).await;
     }
     options.functions = functions;
@@ -2474,6 +2520,15 @@ async fn provider_default_thinking(
         .default_thinking_level
 }
 
+/// Whether a new session on `options` starts on its provider's declared level:
+/// nothing in `sent` says anything about how it reasons. A list of picks does,
+/// also an empty one: what it leaves out is at the model's own default.
+fn takes_declared_level(options: &TurnOptions, sent: Option<&SendOptions>) -> bool {
+    options.thinking_level.is_none()
+        && !names_native_reasoning(options.provider_options.as_ref())
+        && sent.is_none_or(|sent| sent.model_options.is_none())
+}
+
 fn build_options(
     cfg: &WorkerConfig,
     req: &SendRequest,
@@ -2499,6 +2554,7 @@ fn build_options(
         provider_options.as_ref(),
         provider.as_deref(),
     );
+    let names_level = names_level || super::model_options::names_effort(req.options.as_ref());
     if let Some(agent) = agent.filter(|_| !names_level) {
         agent.apply_reasoning(
             provider.as_deref(),
@@ -2530,6 +2586,7 @@ fn build_options(
         budget_root_session_id: None,
         // Set by `budget::prepare_root`, after the caller check.
         budget_ledger: None,
+        asked_effort: None,
         thinking_level,
         provider_options,
         output: opts.output.unwrap_or_default(),
@@ -3065,12 +3122,13 @@ fn names_reasoning_level(
 }
 
 /// Reasoning is sticky like model and prompt: a silent effort change also
-/// busts the provider's messages cache. The two fields travel as one unit so
+/// busts the provider's messages cache. The fields travel as one unit so
 /// a stale native effort never overrides an explicit `thinking_level` (the
 /// same rule as `subagent::child_reasoning`).
 fn inherit_prior_reasoning(options: &mut TurnOptions, prev: &TurnOptions) {
     options.thinking_level = prev.thinking_level;
     options.provider_options = prev.provider_options.clone();
+    options.asked_effort = prev.asked_effort.clone();
 }
 
 /// iii's own prompt with what it says of functions that are there. The first
@@ -3491,8 +3549,11 @@ pub(crate) async fn seed_new(
     lineage: &TurnLineage,
 ) -> Result<StartOutcome, HarnessError> {
     super::delete_session_tree::ensure_live(deps, session_id).await?;
+    let mut effort_told = None;
     if let Some(prior) = prior {
         check_hold(prior, &options)?;
+        let fit = super::carried_effort::fit(deps, &mut options, &prior.options);
+        effort_told = Box::pin(fit).await;
         inherit_prior_filesystem_root(&mut options, &prior.options);
         options.keep_asking_as(prior.options.functions.as_ref());
         options.stay_held_as(&prior.options);
@@ -3601,6 +3662,9 @@ pub(crate) async fn seed_new(
         boxed(|| crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+    if let Some(told) = effort_told {
+        super::carried_effort::tell(deps, session_id, &turn_id, &told).await;
+    }
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.
     if let Some(asked_at) = stopped_since() {
@@ -4653,6 +4717,7 @@ mod tests {
             max_cost_usd: None,
             budget_root_session_id: None,
             budget_ledger: None,
+            asked_effort: None,
             thinking_level: None,
             provider_options: None,
             output: OutputContract::Text,
@@ -5150,8 +5215,11 @@ mod tests {
         let mut prev = bare_options();
         prev.thinking_level = Some(ThinkingLevel::Xhigh);
         prev.provider_options = Some(codex_effort("xhigh"));
+        // Prevents: a retry forgetting the level the client goes on naming.
+        prev.asked_effort = Some("max".into());
         let mut next = bare_options();
         inherit_prior_reasoning(&mut next, &prev);
+        assert_eq!(next.asked_effort.as_deref(), Some("max"));
         assert_eq!(next.thinking_level, Some(ThinkingLevel::Xhigh));
         assert_eq!(next.provider_options, prev.provider_options);
     }
@@ -5958,6 +6026,89 @@ mod tests {
             assert_eq!(level, None);
             assert_eq!(options, Some(sent), "a native effort is kept as sent");
         }
+    }
+
+    #[test]
+    fn a_picked_effort_beats_the_profiles_also_as_default() {
+        for (picks, expected) in [
+            (
+                serde_json::json!([{ "id": "effort", "value": "default" }]),
+                serde_json::json!([null, null]),
+            ),
+            (
+                serde_json::json!([{ "id": "effort", "value": "max" }]),
+                serde_json::json!([null, { "openai-codex": { "reasoning_effort": "max" } }]),
+            ),
+            (
+                serde_json::json!([{ "id": "fastMode", "value": true }]),
+                serde_json::json!([
+                    "high",
+                    { "openai-codex": { "reasoning_effort": "high", "speed": "fast" } }
+                ]),
+            ),
+        ] {
+            let mut options = SendOptions {
+                model_options: Some(serde_json::from_value(picks.clone()).unwrap()),
+                ..Default::default()
+            };
+            crate::functions::model_options::apply(&mut options, Some("openai-codex")).unwrap();
+            let got = profile_send_reasoning("high", options);
+            assert_eq!(serde_json::to_value(got).unwrap(), expected, "{picks}");
+        }
+    }
+
+    // Prevents: a chat whose client says "nothing picked" starting at the level
+    // its provider declares, while the picker shows the model's default.
+    #[test]
+    fn only_a_send_that_says_nothing_starts_at_the_declared_level() {
+        let options = |sent: &serde_json::Value| -> SendOptions {
+            serde_json::from_value(sent.clone()).unwrap()
+        };
+        for (sent, takes) in [
+            (serde_json::json!({}), true),
+            (
+                serde_json::json!({ "provider_options": { "p": { "speed": "fast" } } }),
+                true,
+            ),
+            (serde_json::json!({ "thinking_level": "low" }), false),
+            (
+                serde_json::json!({ "provider_options": { "p": { "reasoning_effort": "max" } } }),
+                false,
+            ),
+            (serde_json::json!({ "model_options": [] }), false),
+            (
+                serde_json::json!({ "model_options": [{ "id": "fastMode", "value": true }] }),
+                false,
+            ),
+        ] {
+            let mut req = agent_send_request(options(&sent));
+            crate::functions::model_options::apply(req.options.as_mut().unwrap(), Some("p"))
+                .unwrap();
+            let built = build_options(
+                &WorkerConfig::default(),
+                &req,
+                "m".into(),
+                Some("p".into()),
+                None,
+                crate::prompt::DEFAULT,
+            );
+            assert_eq!(
+                takes_declared_level(&built, req.options.as_ref()),
+                takes,
+                "{sent}"
+            );
+        }
+        assert!(takes_declared_level(
+            &build_options(
+                &WorkerConfig::default(),
+                &agent_send_request(SendOptions::default()),
+                "m".into(),
+                None,
+                None,
+                crate::prompt::DEFAULT,
+            ),
+            None
+        ));
     }
 
     #[test]

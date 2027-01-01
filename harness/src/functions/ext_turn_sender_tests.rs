@@ -15,9 +15,17 @@ async fn send_as_other(stack: &Stack, text: &str) -> SendResponse {
     let (crate::functions::harnesses::Route::Foreign(target), stored) = route.unwrap() else {
         panic!("s1 runs in another harness");
     };
-    crate::functions::ext_turn::send(&stack.deps, req, target, stored, false, Some(other()))
-        .await
-        .unwrap()
+    crate::functions::ext_turn::send(
+        &stack.deps,
+        req,
+        target,
+        stored,
+        Vec::new(),
+        false,
+        Some(other()),
+    )
+    .await
+    .unwrap()
 }
 
 fn sender_of(stack: &Stack, text: &str) -> Value {
