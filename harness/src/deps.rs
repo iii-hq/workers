@@ -78,6 +78,8 @@ pub struct Deps {
     /// Timers and registry-absence marks of turns other harnesses run; see
     /// [`crate::functions::ext_turn`].
     pub ext_turns: crate::functions::ext_turn::ExtTurns,
+    /// This harness's own connection, once proven; see [`crate::calling_chat`].
+    pub own_connection: crate::calling_chat::OwnConnection,
     /// What waits on a person, across sessions; see [`crate::needs_you`].
     pub needs_you: crate::needs_you::NeedsYou,
     /// Which chats stand at a usage limit; see [`crate::limit_wait`].
@@ -140,6 +142,7 @@ impl Deps {
             compactions: crate::compaction::Compactions::default(),
             routes: crate::functions::harnesses::Routes::default(),
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
+            own_connection: crate::calling_chat::OwnConnection::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
             limit_waits: crate::limit_wait::LimitWaits::default(),
             background: crate::background::Background::default(),
