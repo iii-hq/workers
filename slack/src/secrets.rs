@@ -296,6 +296,17 @@ impl SecretCache {
         }
     }
 
+    /// Whether `configured` is a reference that failed only because the secrets
+    /// worker was not there: it may well resolve in a moment.
+    pub fn is_unanswered(&self, configured: &str) -> bool {
+        let Some(Ok(reference)) = parse_ref(configured) else {
+            return false;
+        };
+        let inner = self.inner.lock().unwrap();
+        let failure = inner.entries.get(&reference).map(|entry| &entry.failure);
+        matches!(failure, Some(Some((SecretError::Unavailable, _))))
+    }
+
     async fn resolve(&self, reference: &str, stale_limit: Duration) -> Result<String, SecretError> {
         let (generation, ticket) = {
             let mut inner = self.inner.lock().unwrap();

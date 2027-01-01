@@ -433,6 +433,20 @@ jobs:
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
           iii --version
 
+      - name: Install pinned iii engine for Slack observer tests
+        if: matrix.worker == 'slack'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          iii --version
+
       # canvas: what canvas::check measures in a page is measured in a real
       # browser (tests/measure.rs), and skipped where there is none. The one
       # without a window is enough. Node is there for the native-ui bundle.

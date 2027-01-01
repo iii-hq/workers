@@ -108,6 +108,10 @@ async fn main() -> Result<()> {
 
     configuration::observe_config_changes(&iii, cell.clone(), deps.clone());
 
+    // Reads only what an observer of `slack::on-message` names or a chat follows.
+    tokio::spawn(slack::messages::poll::run(deps.clone()));
+    tokio::spawn(slack::watches::read_back(deps.clone()));
+
     // Best-effort identity check at boot, logged only (it does not block boot if
     // Slack is unreachable): the bot token when there is one, else the user token.
     // The bridge's cached identity is stored by `ingress::apply` below, under its

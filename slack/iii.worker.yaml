@@ -11,6 +11,8 @@ description: Slack as an iii worker — exposes the Slack Web API as slack::* fu
 
 dependencies:
   configuration: "latest"
+  # The watches of slack::message::* are kept in this worker's own namespace:
+  # state::claim-namespace, which 0.21.5 and later have.
   state: "latest"
   harness: "latest"
   session-manager: "latest"

@@ -69,6 +69,30 @@ authorized the user token.
   files above `max_download_bytes` (at most 32 MiB); it is not for large media,
   and it refuses GovSlack workspaces, whose file host is not documented.
 
+## Observing events
+
+"Tell me when somebody writes" is the event `slack::on-message`, instead of
+polling `slack::conversations::history`. Two steps:
+
+1. Register the target: `registerFunction('consumer::on-slack-message', handler)`.
+2. Observe the event:
+
+```typescript
+iii.observe(
+  {
+    function_id: 'slack::on-message',
+    filters: { 'input.for_me': { $eq: true } },
+    capture: ['output'],
+  },
+  'consumer::on-slack-message',
+)
+```
+
+The event's live description has the filters. For what is already there, observe
+first, then read the history once.
+
+"Keep an eye on this channel" in a chat is `slack::message::watch`.
+
 ## Configuration
 
 Set `bot_token`, `user_token`, or both (at least one; search needs the user

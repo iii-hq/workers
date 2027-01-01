@@ -264,7 +264,7 @@ pub async fn ask_for_reply(deps: &Deps, session_id: &str, turn_id: &str, target:
     .await;
 }
 
-fn allowed(cfg: &WorkerConfig, channel: &str, team: Option<&str>) -> bool {
+pub(crate) fn allowed(cfg: &WorkerConfig, channel: &str, team: Option<&str>) -> bool {
     if !cfg.allowed_channels.is_empty() && !cfg.allowed_channels.iter().any(|c| c == channel) {
         return false;
     }

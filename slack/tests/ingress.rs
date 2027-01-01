@@ -215,6 +215,7 @@ async fn a_failed_auth_test_keeps_only_the_same_bots_identity() {
     let entry = |token: &str, origin: &str| WorkspaceConfig {
         bot_token: Some(token.into()),
         user_token: None,
+        observe_as_person: false,
         api_base_url: Some(format!("{origin}/api")),
     };
     let with_default = |name: &str| WorkerConfig {

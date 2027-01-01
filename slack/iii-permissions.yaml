@@ -1,0 +1,30 @@
+# Agent permissions for the slack worker.
+# Spec: docs/sops/new-worker.md. First match wins.
+#
+# The Slack Web API functions keep the needs_approval default, the ones that
+# read included: they read private conversations with somebody's token.
+#
+# The policy the checked-in harness loads is the repository root's
+# iii-permissions.yaml. A function only this file allows asks there.
+version: 1
+
+rules:
+  # Ingress, the bridge's own observers, configuration and secret changes.
+  - '!slack::events'
+  - '!slack::interactions'
+  - '!slack::on-config-change'
+  - '!slack::on-message-added'
+  - '!slack::on-message-updated'
+  - '!slack::on-turn-started'
+  - '!slack::on-turn-completed'
+  - '!slack::on-pending-created'
+  - '!slack::on-pending-resolved'
+  - '!slack::on-secret-change'
+  # The watches as the state worker keeps them: slack::message::* speaks of
+  # them.
+  - '!slack::state::*'
+  # slack::on-message and slack::message::on-event have no rule: a deny would
+  # keep agents from observing them too, and they carry ids, no text. Only the
+  # worker can call them.
+  # Never asks Slack and shows no text. watch and unwatch keep needs_approval.
+  - slack::message::watch-status

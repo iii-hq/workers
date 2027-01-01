@@ -212,7 +212,7 @@ result = answer["value"]
 
 The in-process Node and Python bus bridges refuse `state::claim-namespace`,
 other workers' private state (`<worker>::state::{get,list,compare-and-set}`, and
-all of `harness::state::*` and `provider-openai-codex::state::*`),
+all of `harness::state::*`, `slack::state::*` and `provider-openai-codex::state::*`),
 `mcp-client::*`, `engine::observers::dispose` and `secrets::*`, except the
 metadata reads `secrets::{list,get,status,detect}`. They refuse
 `engine::workers::register` too: it would give this worker's connection, which

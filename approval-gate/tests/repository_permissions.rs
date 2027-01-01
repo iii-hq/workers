@@ -97,6 +97,31 @@ fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
     }
 }
 
+// Prevents: the rule for slack's own records missing in one of the two files.
+#[test]
+fn slacks_own_records_are_denied_in_root_and_worker_permissions() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../slack/iii-permissions.yaml")),
+    ] {
+        for id in [
+            "slack::state::get",
+            "slack::state::list",
+            "slack::state::compare-and-set",
+        ] {
+            for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+                assert!(
+                    matches!(
+                        permissions.check(id, &json!({}), mode),
+                        Decision::Deny { .. }
+                    ),
+                    "{id} should be denied"
+                );
+            }
+        }
+    }
+}
+
 /// With `spend: true` it pays from the person's account: in manual and auto an
 /// agent is never one "approve always" away from it. This reads the rule; in
 /// full mode the gate allows every function before it looks at any rule.

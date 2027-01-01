@@ -42,7 +42,7 @@ pub enum SlackEvent {
     Other,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageEvent {
     #[serde(default)]
     pub user: Option<String>,
@@ -66,10 +66,13 @@ pub struct MessageEvent {
     pub bot_id: Option<String>,
     #[serde(default)]
     pub files: Vec<SlackFile>,
+    /// The rest of Slack's event, which `messages` reads (an edit, for one).
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 /// A file of a message; Slack leaves out all but the id of some.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SlackFile {
     pub id: String,
     #[serde(default)]

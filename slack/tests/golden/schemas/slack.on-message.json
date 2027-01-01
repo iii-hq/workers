@@ -1,0 +1,250 @@
+{
+  "description": "A message arrived.",
+  "function_id": "slack::on-message",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Kind": {
+        "oneOf": [
+          {
+            "description": "A message in the conversation itself.",
+            "enum": [
+              "message"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An answer in a thread.",
+            "enum": [
+              "reply"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A message from before whose text changed.",
+            "enum": [
+              "edited"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Slack's own line: somebody joined or left, the topic changed, a pin.",
+            "enum": [
+              "notice"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "A message that arrived in a Slack conversation, without its text.",
+    "properties": {
+      "bot_id": {
+        "description": "The app that wrote it; absent for a person.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "bridge_answers": {
+        "description": "This worker's chat bridge answers the message in a chat of its own, so an observer that answers too would be the second one.",
+        "type": "boolean"
+      },
+      "channel": {
+        "description": "The conversation's id: a channel, a DM or a group DM.",
+        "type": "string"
+      },
+      "event_id": {
+        "description": "The workspace, conversation, `ts` and last edit: the same message has the same one, however it was found.",
+        "type": "string"
+      },
+      "for_me": {
+        "description": "For the person behind the workspace's user token: somebody else's message to them alone or in a group DM, one that mentions them, or an answer in a thread they take part in. Never an edit or a notice, and never true without a user token.",
+        "type": "boolean"
+      },
+      "kind": {
+        "$ref": "#/definitions/Kind"
+      },
+      "link": {
+        "description": "The message in Slack.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "own": {
+        "description": "Written by the bot or the person behind this worker's tokens in the workspace. What that person types in Slack by hand counts too.",
+        "type": "boolean"
+      },
+      "subtype": {
+        "description": "Slack's own name for a special message, such as `channel_join` or `file_share`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "thread_ts": {
+        "description": "The message whose thread this one answers in; absent outside a thread.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "ts": {
+        "description": "The message's id within the conversation.",
+        "type": "string"
+      },
+      "use_user_token": {
+        "description": "Pass it on to the function that reads the text: the token that found the message can read it.",
+        "type": "boolean"
+      },
+      "user": {
+        "description": "Who wrote it; absent for some integrations.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "workspace": {
+        "description": "The workspace's configured name, as the functions take it.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "bridge_answers",
+      "channel",
+      "event_id",
+      "for_me",
+      "kind",
+      "own",
+      "ts",
+      "use_user_token",
+      "workspace"
+    ],
+    "title": "MessageArrived",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Kind": {
+        "oneOf": [
+          {
+            "description": "A message in the conversation itself.",
+            "enum": [
+              "message"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An answer in a thread.",
+            "enum": [
+              "reply"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A message from before whose text changed.",
+            "enum": [
+              "edited"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Slack's own line: somebody joined or left, the topic changed, a pin.",
+            "enum": [
+              "notice"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "A message that arrived in a Slack conversation, without its text.",
+    "properties": {
+      "bot_id": {
+        "description": "The app that wrote it; absent for a person.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "bridge_answers": {
+        "description": "This worker's chat bridge answers the message in a chat of its own, so an observer that answers too would be the second one.",
+        "type": "boolean"
+      },
+      "channel": {
+        "description": "The conversation's id: a channel, a DM or a group DM.",
+        "type": "string"
+      },
+      "event_id": {
+        "description": "The workspace, conversation, `ts` and last edit: the same message has the same one, however it was found.",
+        "type": "string"
+      },
+      "for_me": {
+        "description": "For the person behind the workspace's user token: somebody else's message to them alone or in a group DM, one that mentions them, or an answer in a thread they take part in. Never an edit or a notice, and never true without a user token.",
+        "type": "boolean"
+      },
+      "kind": {
+        "$ref": "#/definitions/Kind"
+      },
+      "link": {
+        "description": "The message in Slack.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "own": {
+        "description": "Written by the bot or the person behind this worker's tokens in the workspace. What that person types in Slack by hand counts too.",
+        "type": "boolean"
+      },
+      "subtype": {
+        "description": "Slack's own name for a special message, such as `channel_join` or `file_share`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "thread_ts": {
+        "description": "The message whose thread this one answers in; absent outside a thread.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "ts": {
+        "description": "The message's id within the conversation.",
+        "type": "string"
+      },
+      "use_user_token": {
+        "description": "Pass it on to the function that reads the text: the token that found the message can read it.",
+        "type": "boolean"
+      },
+      "user": {
+        "description": "Who wrote it; absent for some integrations.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "workspace": {
+        "description": "The workspace's configured name, as the functions take it.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "bridge_answers",
+      "channel",
+      "event_id",
+      "for_me",
+      "kind",
+      "own",
+      "ts",
+      "use_user_token",
+      "workspace"
+    ],
+    "title": "MessageArrived",
+    "type": "object"
+  }
+}

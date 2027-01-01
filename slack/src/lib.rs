@@ -11,6 +11,7 @@ pub mod httpio;
 pub mod ingress;
 pub mod kv;
 pub mod manifest;
+pub mod messages;
 pub mod progress;
 pub mod response;
 pub mod secrets;
@@ -20,6 +21,7 @@ pub mod surface;
 pub mod turn;
 pub mod types;
 pub mod usage;
+pub mod watches;
 pub mod workspaces;
 
 pub use config::WorkerConfig;

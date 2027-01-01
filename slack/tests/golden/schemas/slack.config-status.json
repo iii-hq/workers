@@ -178,6 +178,13 @@
         "description": "True when every configured Slack token (bot and user, in every workspace) authenticates.",
         "type": "boolean"
       },
+      "on_message_problems": {
+        "description": "Why observers of `slack::on-message` hear nothing, or not all, of what they ask for: a conversation or thread that cannot be read, a filter that names nothing to read where Slack's events do not come or rules out the workspaces that would be read, a workspace that is not configured, a search that fails for messages for the person (`input.for_me`) or for what one person writes, or a limit of Slack's that makes the worker ask less often.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "secret_errors": {
         "description": "One actionable reason per configured `secret://` token field that does not resolve (names the field and the secret, never a value).",
         "items": {

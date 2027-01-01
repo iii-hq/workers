@@ -40,6 +40,9 @@ pub async fn process_event(deps: &Deps, cb: EventCallback) {
     if !first_time(deps, cb.event_id.as_deref()) {
         return;
     }
+    if let SlackEvent::AppMention(m) | SlackEvent::Message(m) = &cb.event {
+        crate::messages::from_bridge(deps, m);
+    }
     let team = cb.team_id.clone();
     match cb.event {
         SlackEvent::AppMention(m) => {
@@ -90,9 +93,14 @@ async fn handle_mention(deps: &Deps, team: Option<&str>, m: MessageEvent) {
     }
 }
 
+/// Whether a person said it: an edit or a join is not said, a message with files is.
+pub(crate) fn is_said(subtype: Option<&str>) -> bool {
+    subtype.is_none_or(|kind| kind == "file_share")
+}
+
 async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
-    // Ignore bot/self messages and edits/joins/etc.; one with files is a message.
-    let said = m.subtype.as_deref().is_none_or(|kind| kind == "file_share");
+    // Ignore bot/self messages and edits/joins/etc.
+    let said = is_said(m.subtype.as_deref());
     if m.bot_id.is_some() || !said || is_self(deps, m.user.as_deref()).await {
         return;
     }

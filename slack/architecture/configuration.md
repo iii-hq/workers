@@ -9,11 +9,12 @@ nothing is committed as a static `config.yaml` (defaults live in
 |---|---|
 | `bot_token` | Slack bot token (`xoxb-`). Required unless `user_token` is set; the bridge needs it. Env-expandable: `"${SLACK_BOT_TOKEN}"`, or `secret://NAME` / `env://NAME`. |
 | `user_token` | Slack user token (`xoxp-`). Required unless `bot_token` is set. Used by `slack::search::messages`, by calls with `use_user_token: true` (`as_user` on `slack::call`), and by every call when there is no bot token. Accepts `secret://NAME` / `env://NAME`. |
+| `observe_as_person` | Lets observers of `slack::on-message` read with the `user_token` what the bot cannot. Default `false`; needless without a `bot_token`. |
 | `app_token` | Optional app-level token (`xapp-`); turns on Socket Mode. Accepts `secret://NAME` / `env://NAME`. |
 | `signing_secret` | Required to enable the inbound bridge (HMAC verify). Accepts `secret://NAME` / `env://NAME`. |
 | `api_base_url` | Slack Web API root: `https://slack.com/api` (default) or `https://slack-gov.com/api`; `http://` on a loopback host only when the process sets `SLACK_ALLOW_LOOPBACK_API=1` (a local stand-in for tests; no configuration value can allow it). Takes `${VAR}` templates; the result is checked. Anything else is refused at boot and on reload, so a resolved token cannot be sent to another host. |
 | `public_base_url` | Public iii engine root; Slack posts to `{public_base_url}/slack/events`. Required for the bridge. |
-| `workspaces` | Optional map `{ <name>: { bot_token?, user_token?, api_base_url? } }` of more workspaces; names `^[a-z0-9][a-z0-9_-]{0,63}$`; each needs at least one token; tokens accept `secret://NAME` and `${VAR}` templates (expanded against the worker's environment like the top-level fields); `api_base_url` defaults to the top-level one. |
+| `workspaces` | Optional map `{ <name>: { bot_token?, user_token?, observe_as_person?, api_base_url? } }` of more workspaces; names `^[a-z0-9][a-z0-9_-]{0,63}$`; each needs at least one token; tokens accept `secret://NAME` and `${VAR}` templates (expanded against the worker's environment like the top-level fields); `api_base_url` defaults to the top-level one. |
 | `default_workspace` | Optional name of a `workspaces` entry to use as the default instead of the top-level tokens, which must then be empty; `SLACK_BOT_TOKEN` and `SLACK_USER_TOKEN` are then not used for the top level. |
 | `default_channel` | Optional default channel id for proactive sends. |
 | `allowed_channels` | Optional allowlist of channel ids the bridge responds in (empty = all). |

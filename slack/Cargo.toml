@@ -24,7 +24,8 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
-schemars = "0.8"
+schemars = { version = "0.8", features = ["chrono"] }
+chrono = { version = "0.4", default-features = false, features = ["now", "serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
 base64 = "0.22"
 hmac = "0.12"
@@ -36,6 +37,7 @@ tokio-util = "0.7"
 futures-util = "0.3"
 
 [dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
 serde_json = "1"
 tokio = { version = "1", features = ["net", "io-util"] }
 

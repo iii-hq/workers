@@ -665,6 +665,9 @@ rules:
   - '!slack::on-pending-created'
   - '!slack::on-pending-resolved'
   - '!slack::on-secret-change'
+  # The watches as the state worker keeps them are slack's own:
+  # slack::message::* speaks of them.
+  - '!slack::state::*'
   # github: internal hooks — the targets of its observers of
   # configuration::on-updated (reload) and secrets::on-changed (a rotated
   # token secret), never agent-callable.
