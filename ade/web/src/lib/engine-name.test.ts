@@ -65,7 +65,10 @@ describe('the name an engine gives itself', () => {
     const to = (address: string) =>
       editedEngine(known, { ...engineEdit(known), address }, []) as SavedEngine
     expect(to(known.url)).toMatchObject({ given: 'Server', trusted: true })
-    for (const address of ['ws://10.0.0.3:49134/other', 'ws://10.0.0.4:49134']) {
+    for (const address of [
+      'ws://10.0.0.3:49134/other',
+      'ws://10.0.0.4:49134',
+    ]) {
       const moved = to(address)
       expect(moved.url).toBe(address)
       expect(moved).not.toHaveProperty('trusted')
