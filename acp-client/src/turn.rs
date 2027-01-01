@@ -3536,7 +3536,7 @@ impl Turn {
             return;
         }
         self.manager
-            .update_cache(&self.entry.key, self.sign_ins, |c| {
+            .update_cache(&self.origin(), |c| {
                 c.learn_windows([(model, context.size)]);
             })
             .await;
