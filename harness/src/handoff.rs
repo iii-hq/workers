@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clients::session::LoadedEntry;
+use crate::context_items::{AGENT_CALLS, call_target};
 use crate::deps::Deps;
 use crate::description::SET_DESCRIPTION_ID;
 use crate::error::HarnessError;
@@ -175,10 +176,9 @@ fn is_harness_note(entry: &LoadedEntry) -> bool {
             .any(numbered)
 }
 
-/// Whether a client never shows this call: the agent's own upkeep of the
-/// chat's description, by its id or the name a model's API takes.
-fn is_hidden_call(function_id: &str) -> bool {
-    function_id.replace("__", "::") == SET_DESCRIPTION_ID
+/// Whether `called` is `function_id`, or the name a model's API takes for it.
+fn is_function(called: &str, function_id: &str) -> bool {
+    called.replace("__", "::") == function_id
 }
 
 /// A custom record, stored as an entry of its own or as a `role: "custom"`
@@ -466,14 +466,17 @@ fn items(
                     else {
                         continue;
                     };
-                    if is_hidden_call(function_id) {
+                    // iii's own agent may call through a wrapper, or by the
+                    // name a model's API takes.
+                    let (target, arguments) = call_target(function_id, arguments);
+                    if is_function(&target, SET_DESCRIPTION_ID) {
                         continue;
                     }
-                    let text = if function_id == ASK_FUNCTION {
-                        card(provider, id, call_id, arguments, answers, limits)
+                    let text = if is_function(&target, ASK_FUNCTION) {
+                        card(provider, id, call_id, &arguments, answers, limits)
                     } else {
                         let result = results.get(call_id.as_str()).copied();
-                        call(provider, id, function_id, arguments, result, limits)
+                        call(provider, id, &target, &arguments, result, limits)
                     };
                     push(text, Kind::Call);
                 }
@@ -560,10 +563,17 @@ fn call(
         format!("[call {provider}] {entry_id}"),
         format!("function: {function_id}"),
     ];
-    if let Some(title) = arguments["title"].as_str().filter(|t| !t.is_empty()) {
+    // An agent worker's call holds its input beside a title and a kind; any
+    // other call's arguments are the input, whatever their names.
+    let of_agent = function_id.starts_with(AGENT_CALLS);
+    let title = arguments["title"]
+        .as_str()
+        .filter(|title| !title.is_empty());
+    if let Some(title) = title.filter(|_| of_agent) {
         lines.push(format!("title: {}", capped(title)));
     }
     let input = match &arguments["input"] {
+        _ if !of_agent => arguments.clone(),
         Value::Null => {
             let mut rest = arguments.clone();
             if let Some(map) = rest.as_object_mut() {

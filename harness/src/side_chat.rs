@@ -952,6 +952,22 @@ async fn lazy_lock(
     Ok(Some(lock))
 }
 
+/// Lock every side chat of `parent` that has none yet, as its first message
+/// would ([`lazy_lock`]), while the conversation still has the turn record that
+/// takes. `false` when one is busy: its own lock is held.
+pub(crate) async fn lock_side_chats(deps: &Deps, parent: &str) -> Result<bool, HarnessError> {
+    let session = deps.session().await;
+    for chat in side_chats_of(&session, parent).await? {
+        let id = chat.session_id.as_str();
+        // Never waited for: the caller holds the conversation's lock.
+        let Some(_guard) = deps.locks.try_guard(id) else {
+            return Ok(false);
+        };
+        lazy_lock(deps, id, parent).await?;
+    }
+    Ok(true)
+}
+
 fn locked(field: &str, sent: Value, lock: Value) -> HarnessError {
     HarnessError::rejected(
         "side_chat_locked",

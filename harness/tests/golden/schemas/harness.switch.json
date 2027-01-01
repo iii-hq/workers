@@ -8,6 +8,13 @@
         "description": "Move the chat although its old agent's worker is gone and cannot let go of it: what that agent remembers of the chat is lost. Only after a `release_failed` refusal with `worker_gone: true`; a worker that runs is still asked, and its refusal stands.",
         "type": "boolean"
       },
+      "confirmed": {
+        "description": "The person read why the new agent may ask less than the chat does now, and said yes: the `id` of the `needs_yes` they were shown in the refusal. It counts for that sentence alone, and only from one of the person's own apps.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "harness": {
         "description": "The harness to move it to: an id from harness::harnesses::list.",
         "type": "string"

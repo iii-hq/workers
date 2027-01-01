@@ -422,6 +422,47 @@ fn the_agents_pictures_go_by_name() {
     assert_eq!((rendered.messages, rendered.calls), (2, 1));
 }
 
+// Prevents: a chat of iii's own read as a list of `agent_call`s without what they
+// called, a card without its question, and arguments dropped because an agent
+// worker's calls use the same names for something else.
+#[test]
+fn iiis_own_calls_and_cards_are_read_by_what_they_call() {
+    let wrapped = |id: &str, function: &str, payload: Value| {
+        json!({"type": "function_call", "id": id, "function_id": "agent_call",
+            "arguments": {"function": function, "description": "d", "payload": payload}})
+    };
+    let questions = json!({"questions": [{"header": "Fix", "question": "Patch or rewrite?"}]});
+    let entries = [
+        person("e1", "go"),
+        assistant(
+            "e2",
+            "anthropic",
+            json!([
+                wrapped("c1", "board::create", json!({"title": "Login"})),
+                wrapped("c2", "harness::set-description", json!({"description": "NOT SHOWN"})),
+                wrapped("q1", "harness::ask", questions.clone()),
+                {"type": "function_call", "id": "q2", "function_id": "harness__ask",
+                 "arguments": questions},
+            ]),
+        ),
+        result("e3", "c1", "board::create", "created", false),
+        person("e4", "now"),
+    ];
+    let answers = HashMap::from([("q1".to_string(), "Fix: Patch".to_string())]);
+    let rendered = render_entries(&entries, "e4", &answers, BUDGET).unwrap();
+    assert!(
+        rendered.text.contains(
+            "[call anthropic] e2\nfunction: board::create\ninput: {\"title\":\"Login\"}\nresult:\ncreated\n\n\
+[card anthropic] e2\nquestion: Patch or rewrite?\nanswer: Fix: Patch\n\n\
+[card anthropic] e2\nquestion: Patch or rewrite?\nanswer: no recorded answer\n"
+        ),
+        "{}",
+        rendered.text
+    );
+    assert!(!rendered.text.contains("NOT SHOWN"), "{}", rendered.text);
+    assert_eq!((rendered.messages, rendered.calls), (1, 3));
+}
+
 // Prevents: a value typed into a private card reaching the next agent. A card
 // gives its question and the harness's own words for the answer, nothing else.
 #[test]

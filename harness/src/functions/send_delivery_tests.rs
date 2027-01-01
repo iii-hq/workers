@@ -56,6 +56,9 @@ struct Data {
     /// The stored `harness` `session::get` and `session::ensure` answer;
     /// unset, the field is absent.
     harness: Value,
+    /// The harness `session::create` was given, by session: such a session
+    /// answers that one instead of `harness`.
+    created_in: BTreeMap<String, Value>,
     /// Budget-ledger writes to time out next: true, the write landed and only
     /// its answer was lost.
     time_out_ledger_sets: Vec<bool>,
@@ -87,6 +90,10 @@ impl Data {
             metadata["parent_session_id"] = json!(parent);
         }
         metadata
+    }
+
+    fn harness_of(&self, session: &str) -> &Value {
+        self.created_in.get(session).unwrap_or(&self.harness)
     }
 
     fn get(&self, scope: &str, key: &str) -> Value {
@@ -209,7 +216,7 @@ impl Data {
                         metadata[key] = value.clone();
                     }
                 }
-                let mut meta = json!({"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)});
+                let mut meta = json!({"session_id":session,"metadata":metadata,"harness":self.harness_of(session),"forked_from":self.forked_from.get(session)});
                 if let Some(title) = self.titles.get(session) {
                     meta["title"] = json!(title);
                 }
@@ -221,9 +228,13 @@ impl Data {
                 Ok(json!({}))
             }
             "session::ensure" => Ok(
-                json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness}}),
+                json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness_of(session)}}),
             ),
-            "session::create" => Ok(json!({"session_id":"created-child"})),
+            "session::create" => {
+                let harness = p["harness"].clone();
+                self.created_in.insert("created-child".into(), harness);
+                Ok(json!({"session_id":"created-child"}))
+            }
             "session::list" => {
                 let parent = p["metadata"]["parent_session_id"]
                     .as_str()
@@ -4726,6 +4737,9 @@ mod child_reports {
         assert_eq!(keys.len(), 1, "{keys:?}");
         let b = stored_binding(&stack, &keys[0]).await.unwrap();
         assert_eq!(b.target.payload, Some(json!({"session_id": "acp-parent"})));
+        // The child is iii's, whoever runs its parent.
+        let data = stack.data.lock().unwrap();
+        assert_eq!(data.created_in["created-child"], "iii");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5895,5 +5909,119 @@ mod sent_again_after_a_crash {
         assert_eq!(turn(&stack).await.turn_id, again.turn_id);
         assert_eq!(turn(&stack).await.status, TurnStatus::Running);
         assert_eq!(transcript(&stack)[0], TEXT);
+    }
+}
+
+/// Prevents: a send that read "iii" before the chat moved to another harness,
+/// and then starts an iii turn, or leaves its message, in the chat that agent
+/// runs now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_on_its_way_starts_nothing_in_a_chat_that_has_moved() {
+    // With a folder, as the console sends, and without.
+    for options in [
+        json!({}),
+        json!({ "metadata": { "fs_scope": { "root": "/work" } } }),
+    ] {
+        let stack = Stack::new().await;
+        stack.reset("s", TurnStatus::Completed).await;
+        // The move, between the read of the route and the chat's lock.
+        let moves = |data: &mut Data| {
+            data.harness = json!("acp-two");
+            data.state
+                .remove(&(crate::state::TURN_SCOPE.to_string(), "s".to_string()));
+        };
+        stack.data.lock().unwrap().meanwhile =
+            Some(("harness::state::compare-and-set", Box::new(moves)));
+        let request = serde_json::from_value(json!({
+            "session_id": "s", "message": "hello", "model": "m", "options": options,
+        }))
+        .unwrap();
+        let error = handle(&stack.deps, request).await.unwrap_err();
+        assert!(
+            stack.data.lock().unwrap().meanwhile.is_none(),
+            "the chat moved while the send was on its way"
+        );
+        assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+        assert!(stack.appended_nothing("s"), "{options}");
+        let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000)
+            .await
+            .unwrap();
+        assert!(turn.is_none(), "{options}");
+    }
+}
+
+/// Prevents: iii's model and folder written into the metadata of a chat that
+/// went to another agent while the send was on its way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_on_its_way_leaves_a_moved_chats_metadata_alone() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let moves = |data: &mut Data| data.harness = json!("acp-two");
+    stack.data.lock().unwrap().meanwhile = Some(("session::ensure", Box::new(moves)));
+    let request = serde_json::from_value(json!({
+        "session_id": "s", "message": "hello", "model": "m",
+        "options": {"metadata": {"fs_scope": {"root": "/work"}}},
+    }))
+    .unwrap();
+    let error = handle(&stack.deps, request).await.unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    let data = stack.data.lock().unwrap();
+    assert!(data.meanwhile.is_none(), "the chat moved on the way");
+    let wrote = |(function, _): &(String, Value)| {
+        function == "session::set-meta" || function == "session::patch-meta"
+    };
+    assert!(!data.calls.iter().any(wrote), "{:?}", data.calls);
+}
+
+/// Prevents: a `/compact` on its way that starts iii's compaction, and writes
+/// its rows, in a chat that went to another agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_on_its_way_starts_nothing_in_a_chat_that_has_moved() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    // The last call before it starts: whether the command is there already.
+    let moves = |data: &mut Data| data.harness = json!("acp-two");
+    stack.data.lock().unwrap().meanwhile = Some(("session::get-message", Box::new(moves)));
+    let error = handle(&stack.deps, request("s", "/compact", Some("k"), None))
+        .await
+        .unwrap_err();
+    assert!(stack.data.lock().unwrap().meanwhile.is_none());
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    assert!(stack.appended_nothing("s"));
+    assert!(!stack.deps.compactions.is_running("s"));
+}
+
+/// Prevents: a message that joined the queue of iii's turn and stays there for
+/// good, or runs as an iii turn, once the chat went to another agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_message_does_not_wait_in_a_chat_that_has_moved() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    // The turn ends and the chat moves while the message is put in the queue.
+    let moves = |data: &mut Data| {
+        data.harness = json!("acp-two");
+        data.state
+            .remove(&(crate::state::TURN_SCOPE.to_string(), "s".to_string()));
+    };
+    stack.data.lock().unwrap().meanwhile = Some(("state::set", Box::new(moves)));
+    let error = handle(&stack.deps, request("s", "hello", None, None))
+        .await
+        .unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    let queued = |(function, input): &(String, Value)| {
+        function == "state::set" && input["scope"] == crate::state::QUEUE_SCOPE
+    };
+    assert!(stack.data.lock().unwrap().calls.iter().any(queued));
+    let left = crate::state::list_queued(&stack.deps.iii, "s", 1000)
+        .await
+        .unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(stack.appended_nothing("s"));
+}
+
+impl Stack {
+    fn appended_nothing(&self, session: &str) -> bool {
+        let data = self.data.lock().unwrap();
+        data.messages.get(session).is_none_or(Vec::is_empty)
     }
 }

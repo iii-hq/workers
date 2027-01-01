@@ -18,7 +18,7 @@ use crate::ask_store::RelayCaller;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::{EarlierPart, ExtTurnRecord, RanModel};
-use crate::functions::harnesses::TURN_SUFFIX;
+use crate::functions::harnesses::{III, TURN_SUFFIX};
 use crate::handoff::{Handoff, SWITCH_ENTRY, SWITCH_FAILED_ENTRY};
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, CustomMessage, CustomRoleTag};
@@ -45,6 +45,9 @@ pub(crate) struct Agent {
     /// The account's name, where the agent has several.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The profile iii's own agent ran as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 /// How much of the chat the new agent was given.
@@ -75,6 +78,13 @@ pub(crate) struct Details {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earlier: Option<Earlier>,
+    /// What the old agent had and the new one does not take over: `profile`,
+    /// `instructions`, `skills`, `hooks`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_behind: Vec<String>,
+    /// The person had allowed something for good in the chat, and it ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approvals_ended: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143,6 +153,8 @@ pub(crate) fn planned(from: &str, to: &str, old_agent: Agent, new_name: &str) ->
         },
         reason: None,
         earlier: None,
+        left_behind: Vec::new(),
+        approvals_ended: false,
     }
 }
 
@@ -164,6 +176,7 @@ pub(crate) fn old_agent(
         name: name.into(),
         model: last.and_then(ExtTurnRecord::model_ran).or_else(picked),
         account: last.and_then(|last| account_name(deps, last)),
+        profile: None,
     }
 }
 
@@ -210,11 +223,29 @@ pub(crate) async fn undo(deps: &Deps, session_id: &str) {
     }
 }
 
-/// The chat moved: write its line.
-pub(crate) async fn moved(deps: &Deps, session_id: &str) {
-    if let Some(row) = load(deps, session_id).await {
-        show(deps, session_id, row).await;
+/// All the person had always allowed in the chat has ended: kept with the move
+/// at once, so a line that is written late says it too.
+pub(crate) async fn approvals_ended(deps: &Deps, session_id: &str) {
+    let noted = async {
+        let before = read(deps, session_id).await?;
+        let Some(mut row) = parse(session_id, &before) else {
+            return Ok(());
+        };
+        row.details.approvals_ended = true;
+        swap(deps, session_id, &before, json!(row)).await
+    };
+    if let Err(error) = noted.await {
+        tracing::warn!(session_id, %error, "handover: that the approvals ended is not noted");
     }
+}
+
+/// The chat moved: write its line.
+pub(crate) async fn moved(deps: &Deps, session_id: &str, approvals_ended: bool) {
+    let Some(mut row) = load(deps, session_id).await else {
+        return;
+    };
+    row.details.approvals_ended = approvals_ended;
+    show(deps, session_id, row).await;
 }
 
 /// End the lines of the moves before this one, oldest first: of one whose new
@@ -305,6 +336,10 @@ pub(crate) async fn turn_starts(
     let Some(mut row) = before.clone().that_led_to(harness) else {
         return;
     };
+    if row.details.from == III {
+        // Left when its removal failed, or the harness stopped, after the move.
+        crate::functions::switch_iii::forget_leftover(deps, session_id).await;
+    }
     if row.next != Next::Never {
         row.details.state = State::HandingOver;
         row.details.reason = None;
@@ -533,7 +568,7 @@ fn entry(custom_type: &str, details: &Details) -> CustomMessage {
 fn sentence(details: &Details, next: Next) -> String {
     let (old, new) = (called(&details.old_agent), called(&details.new_agent));
     let name = &details.new_agent.name;
-    match details.state {
+    let mut said = match details.state {
         State::HandingOver => format!("Handing over from {old} to {new}."),
         State::Done => format!(
             "Handed over from {old} to {new}.{}",
@@ -566,6 +601,43 @@ fn sentence(details: &Details, next: Next) -> String {
             };
             format!("Handing over from {old} to {new} failed: {reason}{stands}")
         }
+    };
+    if details.state != State::Failed {
+        said += &staying(details);
+    }
+    if details.approvals_ended {
+        let old = &details.old_agent.name;
+        said += &format!(" What you had always allowed {old} in this chat has ended.");
+    }
+    said
+}
+
+/// What stays with the old agent, in words; a kind without any is left out.
+fn staying(details: &Details) -> String {
+    let named = |kind: &String| {
+        Some(match kind.as_str() {
+            "profile" => match &details.old_agent.profile {
+                Some(name) => format!("the profile {name}"),
+                None => "the profile".into(),
+            },
+            "instructions" => "the instructions".into(),
+            "skills" => "the skills".into(),
+            "hooks" => "the hooks".into(),
+            _ => return None,
+        })
+    };
+    let mut kinds: Vec<String> = details.left_behind.iter().filter_map(named).collect();
+    let Some(last) = kinds.pop() else {
+        return String::new();
+    };
+    let old = &details.old_agent.name;
+    if kinds.is_empty() {
+        format!(" Not taken along from {old}: {last}.")
+    } else {
+        format!(
+            " Not taken along from {old}: {} and {last}.",
+            kinds.join(", ")
+        )
     }
 }
 

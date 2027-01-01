@@ -413,7 +413,7 @@ pub fn iii_entry() -> HarnessEntry {
             attachment_mentions: true,
             compact: true,
             stop: true,
-            switch_from: false,
+            switch_from: true,
             switch_to: false,
             accounts: true,
             retry: true,
@@ -1062,12 +1062,7 @@ pub fn check_session_harness(
         Some(requested) if requested != stored => Err(HarnessError::rejected(
             "harness_mismatch",
             format!(
-                "Session {session_id} runs in {stored:?}, not {requested:?}. {}",
-                if stored != III {
-                    "Its harness can be switched from the harness selector.".to_string()
-                } else {
-                    format!("Start a new chat in {requested} instead.")
-                }
+                "Session {session_id} runs in {stored:?}, not {requested:?}. Its harness can be switched from the harness selector."
             ),
             json!({ "session_id": session_id, "harness": stored, "requested": requested }),
         )),
@@ -1458,7 +1453,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_is_read_from_the_description_and_iii_offers_neither() {
+    fn switching_is_read_from_the_description_and_iii_only_gives_chats_away() {
         let list = catalogue(vec![
             (
                 "acp-agy::harness::describe",
@@ -1469,7 +1464,7 @@ mod tests {
             ("codex::harness::describe", codex("ready")),
         ]);
         let iii = &list.harnesses[0];
-        assert!(!iii.capabilities.switch_from && !iii.capabilities.switch_to);
+        assert!(iii.capabilities.switch_from && !iii.capabilities.switch_to);
         assert_eq!(list.harnesses[1].id, "acp-agy");
         assert!(list.harnesses[1].capabilities.switch_from);
         assert!(list.harnesses[1].capabilities.switch_to);
@@ -1478,7 +1473,7 @@ mod tests {
         assert!(!list.harnesses[2].capabilities.switch_to);
         // The ADE reads the keys from the wire, so both are always written.
         let wire = serde_json::to_value(&list).unwrap();
-        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], false);
+        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], true);
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], false);
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
         assert!(LIST_DESC.contains(
@@ -2213,10 +2208,9 @@ mod tests {
             message(error),
             "Session s1 runs in \"claude-code\", not \"iii\". Its harness can be switched from the harness selector."
         );
-        // An iii chat cannot switch in phase 1.
         assert_eq!(
             message(check_session_harness(Some("acp-x"), "s1", "iii").unwrap_err()),
-            "Session s1 runs in \"iii\", not \"acp-x\". Start a new chat in acp-x instead."
+            "Session s1 runs in \"iii\", not \"acp-x\". Its harness can be switched from the harness selector."
         );
     }
 }

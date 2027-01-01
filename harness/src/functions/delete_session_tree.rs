@@ -890,12 +890,37 @@ fn notification(op: &Operation) -> String {
     )
 }
 
+/// [`notify_parent`] of a chat another harness runs, its own or one that moved
+/// there. Best effort: that harness's worker may be gone for good, and the
+/// deletion doesn't wait for it.
+async fn notify_foreign_parent(deps: &Deps, parent: &str, op: &Operation) {
+    let entry_id = format!("e_{}_parent", op.snapshot.operation_id);
+    let origin = json!({"deletion_operation_id": op.snapshot.operation_id});
+    let told = Box::pin(super::ext_turn::inject(
+        deps,
+        parent,
+        AgentMessage::user_text(notification(op)),
+        Some(&entry_id),
+        Some(&origin),
+    ));
+    if let Err(error) = told.await {
+        tracing::warn!(session_id = parent, %error, "a deleted child's parent was not told");
+    }
+}
+
 async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), HarnessError> {
     let cfg = deps.cfg().await;
     let topology = deps.topology.lock().await;
     if guard_owner_uncached(deps, parent).await?.is_some()
         || !deps.session().await.exists(parent).await?
     {
+        return Ok(());
+    }
+    let stored = deps.session().await.stored(parent).await?;
+    let harness = stored.as_ref().and_then(|stored| stored.harness.as_deref());
+    if super::harnesses::refuse_iii_turn(parent, harness).is_err() {
+        drop(topology);
+        notify_foreign_parent(deps, parent, op).await;
         return Ok(());
     }
     let Some(record) = state::get_turn(&deps.iii, parent, cfg.session_timeout_ms).await? else {
@@ -1136,6 +1161,47 @@ mod tests {
             vec![json!({ "session_id": "s1", "turn_id": turn })]
         );
         assert!(stack.record("s1").await.stopping);
+    }
+
+    // Prevents: a sub-agent of iii's that can never be deleted once its chat went
+    // to another agent, as iii has no turn there to tell.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_parent_that_another_harness_runs_does_not_hold_up_a_deletion() {
+        use crate::functions::ext_turn::tests::{Stack, foreign_session};
+        let op = Operation {
+            snapshot: Snapshot {
+                operation_id: "op".into(),
+                attempt: 1,
+                session_id: "child".into(),
+                status: DeletionStatus::Deleting,
+                deleted_session_ids: vec![],
+                error: None,
+            },
+            deadline: 0,
+            members: vec!["child".into()],
+            parent: Some("s1".into()),
+            name: "Research".into(),
+            planned: true,
+            notified: false,
+        };
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        // Told once, also when the deletion is tried again.
+        for _ in 0..2 {
+            notify_parent(&stack.deps, "s1", &op).await.unwrap();
+        }
+        let turns = stack.calls("acp-fake::harness::turn");
+        assert_eq!(turns.len(), 1, "{turns:?}");
+        assert!(
+            turns[0]
+                .to_string()
+                .contains("deletion of session Research")
+        );
+        // Its worker is gone.
+        let stack = Stack::new().await;
+        foreign_session(&stack);
+        notify_parent(&stack.deps, "s1", &op).await.unwrap();
+        assert!(stack.calls("acp-fake::harness::turn").is_empty());
     }
 
     #[test]

@@ -257,7 +257,8 @@ grant; keep `state::*` writes away from agents (or in `never`) on a
 deployment that relies on `always_ask`. A pending record does not say why a
 call was held, so a console cannot tell an `always_ask` hold from any other.
 To make a function ask every time again in a session that has a grant for
-it, clear the session's settings (`approval::clear-settings`).
+it, end the session's grants (`approval::clear-grants`, which keeps its mode),
+or clear its settings (`approval::clear-settings`).
 
 `approval::let-through { session_id, limits: true }` is how the person says
 once that a conversation's own limits (the harness's `functions.ask`, which

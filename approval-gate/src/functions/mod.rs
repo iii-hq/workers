@@ -4,6 +4,7 @@
 //! exercise the exact production code path.
 
 pub mod approve_always;
+pub mod clear_grants;
 pub mod clear_settings;
 pub mod evaluate;
 pub mod filesystem_access_watch;
@@ -78,6 +79,9 @@ pub const EVALUATE_DESC: &str = "Report what approval::gate WOULD decide for a f
 
 pub const GET_SETTINGS_ID: &str = "approval::get-settings";
 pub const GET_SETTINGS_DESC: &str = "Read the session's effective settings (stored record or configuration defaults); never writes.";
+
+pub const CLEAR_GRANTS_ID: &str = "approval::clear-grants";
+pub const CLEAR_GRANTS_DESC: &str = "End what a person allowed for good in the session: its 'approve always' grants and the auto-mode trust they added. Keeps the mode and the seeded entries; no write when there is nothing to end. Called by the harness when the session goes to another agent.";
 
 pub const CLEAR_SETTINGS_ID: &str = "approval::clear-settings";
 pub const CLEAR_SETTINGS_DESC: &str =
@@ -246,6 +250,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register(
         iii,
         deps,
+        CLEAR_GRANTS_ID,
+        CLEAR_GRANTS_DESC,
+        |d, r| async move { clear_grants::handle(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
         CLEAR_SETTINGS_ID,
         CLEAR_SETTINGS_DESC,
         |d, r| async move { clear_settings::handle(&d, r).await },
@@ -309,7 +320,7 @@ where
 /// `tests/schemas.rs`; keep in lockstep with `register_all`.
 pub fn catalog() -> Vec<FunctionSpec> {
     use crate::types::{
-        AlwaysAllowMutationRequest, ApproveAlwaysRequest, ClearSettingsRequest,
+        AlwaysAllowMutationRequest, ApproveAlwaysRequest, ClearGrantsRequest, ClearSettingsRequest,
         ClearSettingsResponse, EvaluateRequest, EvaluateResponse, EventAck, GetPendingRequest,
         GetPendingResponse, GetSettingsRequest, GetSettingsResponse, HookInput, HookOutput,
         LetThroughRequest, ListPendingRequest, ListPendingResponse, ResolveRequest,
@@ -337,6 +348,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ApproveAlwaysRequest, SettingsResponse>(APPROVE_ALWAYS_ID, APPROVE_ALWAYS_DESC),
         spec::<LetThroughRequest, SettingsResponse>(LET_THROUGH_ID, LET_THROUGH_DESC),
         spec::<GetSettingsRequest, GetSettingsResponse>(GET_SETTINGS_ID, GET_SETTINGS_DESC),
+        spec::<ClearGrantsRequest, SettingsResponse>(CLEAR_GRANTS_ID, CLEAR_GRANTS_DESC),
         spec::<ClearSettingsRequest, ClearSettingsResponse>(CLEAR_SETTINGS_ID, CLEAR_SETTINGS_DESC),
         spec::<crate::observed::Delivered<SessionDeletedEvent>, EventAck>(
             ON_SESSION_DELETED_ID,

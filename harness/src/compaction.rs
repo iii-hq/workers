@@ -121,6 +121,9 @@ pub fn parse_message(message: &AgentMessage) -> Option<Command> {
     parse(&ContentBlock::join_text(&user.content))
 }
 
+/// The id a move to another harness claims a session under: no compaction's.
+const MOVE: &str = "harness::switch";
+
 /// Sessions with a compaction running in this process. The status
 /// projections consult it so a read of `harness::status` never flips the
 /// session from "compacting context" back to `done` mid-run.
@@ -145,6 +148,16 @@ impl Compactions {
 
     pub fn is_running(&self, session_id: &str) -> bool {
         self.lock().contains_key(session_id)
+    }
+
+    /// Claim `session_id` for its move to another harness, so that no
+    /// compaction starts before it ends; `None` while one runs.
+    pub(crate) fn begin_move(&self, session_id: &str) -> Option<Running> {
+        self.begin(session_id, MOVE)
+    }
+
+    fn is_moving(&self, session_id: &str) -> bool {
+        self.lock().get(session_id).is_some_and(|id| id == MOVE)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
@@ -366,6 +379,27 @@ async fn context_before(deps: &Deps, req: &Request, timeout_ms: u64) -> Option<u
             .flatten()
             .map(|snapshot| crate::autocompact::measure(&snapshot)),
     }
+}
+
+/// Claim a session for a compaction somebody asked for; `None` when one already
+/// runs. A chat on its way to another harness is waited for: gone, it is no
+/// longer iii's to compact, and refused. Not for a caller that holds the
+/// session's lock.
+pub(crate) async fn claim(
+    deps: &Deps,
+    session_id: &str,
+    compaction_id: &str,
+) -> Result<Option<Running>, crate::error::HarnessError> {
+    let mut running = deps.compactions.begin(session_id, compaction_id);
+    if running.is_none() && deps.compactions.is_moving(session_id) {
+        // The move holds the lock to its end.
+        drop(deps.locks.guard(session_id).await);
+        running = deps.compactions.begin(session_id, compaction_id);
+    }
+    if running.is_some() {
+        crate::functions::send::refuse_moved(deps, session_id).await?;
+    }
+    Ok(running)
 }
 
 /// Run one compaction to completion. Never fails: whatever goes wrong becomes

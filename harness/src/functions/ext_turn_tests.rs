@@ -6,7 +6,7 @@ use crate::functions::send::handle;
 use crate::functions::status::StatusRequest;
 use crate::functions::stop::StopRequest;
 use futures_util::{SinkExt, StreamExt};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -53,6 +53,35 @@ pub(crate) struct Data {
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
     pub(crate) release: Value,
     pub(crate) fail_release: bool,
+    /// What `approval::get-settings` answers as `settings`: unset, there is no
+    /// gate; `"down"`, it fails.
+    pub(crate) approvals: Value,
+    /// What it answers before that, one after the other: the person changed
+    /// [`Self::approvals`] meanwhile.
+    pub(crate) earlier_approvals: VecDeque<Value>,
+    /// The approval gate's configured `rules`; unset, there is no gate;
+    /// `"down"`, nobody answers.
+    pub(crate) gate_rules: Value,
+    /// The gate is not running; its configuration entry is there.
+    pub(crate) gate_stopped: bool,
+    /// The rows `session::list` answers for a `metadata.side_chat_of` filter.
+    pub(crate) side_chats: Vec<Value>,
+    /// The body of the directory's `default` system prompt; unset, it has none.
+    pub(crate) stored_prompt: Option<&'static str>,
+    /// Looks at the harness while `session::set-harness` is on its way.
+    pub(crate) during_set_harness: Option<Box<dyn FnOnce() + Send>>,
+    /// Removing iii's record of a chat's last turn answers an error.
+    pub(crate) fail_turn_delete: bool,
+    /// What `approval::list-pending` answers as `pending`; unset, there is no
+    /// gate.
+    pub(crate) held_calls: Value,
+    /// `approval::clear-grants` answers an error.
+    pub(crate) fail_clear_grants: bool,
+    /// `approval::clear-grants` ends them and answers an error.
+    pub(crate) lose_clear_grants_answer: bool,
+    /// A read or a removal of the chat's folder grants answers an error.
+    pub(crate) fail_folder_reads: bool,
+    pub(crate) fail_folder_purge: bool,
     /// Nobody registers `*::harness::release` any more.
     pub(crate) release_gone: bool,
     pub(crate) fail_set_harness: bool,
@@ -96,8 +125,11 @@ pub(crate) struct Data {
     pub(crate) workers: BTreeMap<String, (String, Vec<String>)>,
 }
 
+const FOLDER_GRANTS: &str = crate::filesystem_grants::FILESYSTEM_GRANTS_SCOPE;
 /// What the mock engine's `rpc` answers for a function nobody registers.
 const NOT_FOUND: &str = "__not_found__";
+/// What the mock engine's `rpc` answers for a configuration nobody stored.
+const NO_ENTRY: &str = "__no_entry__";
 /// What the mock engine's `rpc` answers to leave a call without a reply.
 pub(crate) const NO_REPLY: &str = "__no_reply__";
 impl Data {
@@ -141,12 +173,18 @@ impl Data {
             }),
             "session::set-harness" if self.fail_set_harness => Err("store unavailable".into()),
             "session::set-harness" => {
+                if let Some(look) = self.during_set_harness.take() {
+                    look();
+                }
                 self.fail_session_get |= self.lose_session_at_set_harness;
                 self.harness = p["harness"].clone();
                 if self.lose_set_harness_answer || self.lose_session_at_set_harness {
                     return Err("invocation timed out".into());
                 }
                 Ok(json!({"meta":{"session_id":session}}))
+            }
+            "session::list" if p["metadata"]["side_chat_of"].is_string() => {
+                Ok(json!({"sessions": self.side_chats}))
             }
             "session::list" if p["metadata"]["parent_session_id"].is_string() => Ok(json!({
                 "sessions": self
@@ -162,6 +200,15 @@ impl Data {
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
             "harness::state::get" if self.fail_scope == Some(scope) => {
+                Err("state unavailable".into())
+            }
+            "state::get" if self.fail_folder_reads && scope == FOLDER_GRANTS => {
+                Err("state unavailable".into())
+            }
+            "state::delete" if self.fail_turn_delete && scope == crate::state::TURN_SCOPE => {
+                Err("state unavailable".into())
+            }
+            "state::delete" if self.fail_folder_purge && scope == FOLDER_GRANTS => {
                 Err("state unavailable".into())
             }
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
@@ -213,6 +260,9 @@ impl Data {
             }
             "session::get" if self.fail_session_get => Err("store unavailable".into()),
             "session::get" if self.gone => Ok(Value::Null),
+            "session::get" if self.sessions.get(session).is_some_and(Value::is_null) => {
+                Ok(Value::Null)
+            }
             "session::get" if self.sessions.contains_key(session) => {
                 Ok(json!({"meta": self.sessions[session]}))
             }
@@ -321,6 +371,52 @@ impl Data {
                 }
                 Ok(json!({"entry_id":id}))
             }
+            "approval::get-settings" if !self.earlier_approvals.is_empty() => {
+                Ok(json!({"settings": self.earlier_approvals.pop_front(), "source": "stored"}))
+            }
+            // A gate a test gives only rules has a chat on Full.
+            "approval::get-settings"
+                if self.approvals.is_null() && self.gate_rules.is_array() && !self.gate_stopped =>
+            {
+                Ok(
+                    json!({"settings": {"mode": "full", "always_allow": [], "approved_always": []},
+                    "source": "defaults"}),
+                )
+            }
+            "approval::get-settings" if self.approvals.is_null() => Err(NOT_FOUND.into()),
+            "approval::get-settings" if self.approvals == "down" => Err("gate timed out".into()),
+            "approval::get-settings" => Ok(json!({"settings": self.approvals, "source": "stored"})),
+            "approval-gate::configuration-id" | "configuration::get"
+                if self.gate_rules == "down" =>
+            {
+                Err("no answer in time".into())
+            }
+            "approval-gate::configuration-id" if self.gate_rules.is_null() || self.gate_stopped => {
+                Err(NOT_FOUND.into())
+            }
+            "approval-gate::configuration-id" => Ok(json!({"id": "gate-1"})),
+            "configuration::get" if self.gate_rules.is_null() => Err(NO_ENTRY.into()),
+            "configuration::get"
+                if p["id"]
+                    == if self.gate_stopped {
+                        "approval-gate"
+                    } else {
+                        "gate-1"
+                    } =>
+            {
+                Ok(json!({"id": "gate-1", "value": {"rules": self.gate_rules}}))
+            }
+            "approval::list-pending" if self.held_calls.is_null() => Err(NOT_FOUND.into()),
+            "approval::list-pending" => Ok(json!({"pending": self.held_calls})),
+            "approval::clear-grants" if self.fail_clear_grants => Err("gate stopped".into()),
+            "approval::clear-grants" => {
+                self.approvals["always_allow"] = json!([]);
+                self.approvals["approved_always"] = json!([]);
+                if self.lose_clear_grants_answer {
+                    return Err("invocation timed out".into());
+                }
+                Ok(json!({"settings": self.approvals}))
+            }
             "session::update-message" if self.fail_append => Err("store unavailable".into()),
             "session::update-message" => {
                 let entries = self.messages.entry(session.into()).or_default();
@@ -355,6 +451,15 @@ impl Data {
                     "worker": {"id": id, "name": name},
                     "functions": functions.iter().map(|f| json!({"function_id": f})).collect::<Vec<_>>()
                 }))
+            }
+            "engine::functions::list" if self.stored_prompt.is_some() => Ok(json!({
+                "functions": [{"function_id": "directory::system-prompts::get"}]
+            })),
+            "directory::system-prompts::list" if self.stored_prompt.is_some() => {
+                Ok(json!({"prompts": [{"name": "default"}]}))
+            }
+            "directory::system-prompts::get" if self.stored_prompt.is_some() => {
+                Ok(json!({"name": "default", "body": self.stored_prompt}))
             }
             "engine::functions::list" => Ok(json!({
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
@@ -434,22 +539,27 @@ pub(crate) const SWITCH_REGISTRY: [&str; 9] = [
 ];
 impl Stack {
     pub(crate) async fn new() -> Self {
-        Self::observed(false).await
+        Self::observed(json!([])).await
     }
-    /// A stack whose engine runs approval-gate: `approval::gate` observes
-    /// the pre-call hook (nothing invokes it here).
-    pub(crate) async fn with_approval_gate() -> Self {
-        let stack = Self::observed(true).await;
+    /// A stack with these observers of the pre-call hook.
+    pub(crate) async fn with_hooks(observers: Value) -> Self {
+        let stack = Self::observed(observers).await;
+        let point = crate::hooks::HookPoint::PreCall;
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while !stack.deps.hooks.approval_gate_bound() {
+            while stack.deps.hooks.bindings(point).is_empty() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         })
         .await
-        .expect("the approval gate observes the pre-call hook");
+        .expect("the hooks observe the pre-call hook");
         stack
     }
-    async fn observed(approval_gate: bool) -> Self {
+    /// A stack whose engine runs approval-gate: `approval::gate` observes
+    /// the pre-call hook (nothing invokes it here).
+    pub(crate) async fn with_approval_gate() -> Self {
+        Self::with_hooks(json!([{"id":"gate","target":crate::hooks::APPROVAL_GATE_ID}])).await
+    }
+    async fn observed(hooks: Value) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data::default()));
@@ -473,12 +583,11 @@ impl Stack {
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
                         || request["id"] == crate::events::ON_TURN_STARTED_FN
                         || request["id"] == crate::events::ON_TURN_COMPLETED_FN;
-                    let gate = approval_gate
-                        && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
+                    let hooked = request["id"] == crate::hooks::HookPoint::PreCall.function_id();
                     let observers = if settled {
                         json!([{"id":"settled","target":"test::settled"}])
-                    } else if gate {
-                        json!([{"id":"gate","target":crate::hooks::APPROVAL_GATE_ID}])
+                    } else if hooked {
+                        hooks.clone()
                     } else {
                         json!([])
                     };
@@ -498,6 +607,9 @@ impl Stack {
                         Ok(value) => reply["result"] = value,
                         Err(error) if error == NOT_FOUND => {
                             reply["error"] = json!({"code":"function_not_found","message":format!("Function {function} not found")})
+                        }
+                        Err(error) if error == NO_ENTRY => {
+                            reply["error"] = json!({"code":"NOT_FOUND","message":"no such entry"})
                         }
                         Err(error) => {
                             let code = if error == "not_found" {

@@ -171,7 +171,7 @@ Two scopes, both with explicit deletion paths:
 | Scope/key | Created | Deleted by |
 |---|---|---|
 | `approval_pending/<sid>/<cid>` | in-hook, before `hold` returns | resolve · `harness::on-turn-completed` · `session::on-deleted` |
-| `approval_settings/<sid>` | first user mutation (lazy; reads never write) | `session::on-deleted` · `approval::clear-settings` |
+| `approval_settings/<sid>` | first user mutation (lazy; reads and a `clear-grants` with nothing to end never write) | `session::on-deleted` · `approval::clear-settings` |
 
 All three pending-deletion paths funnel through
 `pending::delete_with_gate`, which is where exactly-once emission is decided:

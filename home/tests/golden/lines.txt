@@ -25,6 +25,7 @@ a2ui::template::list  asks
 a2ui::template::save  asks
 approval::add-always-allow  never
 approval::approve-always  never
+approval::clear-grants  never
 approval::clear-settings  never
 approval::evaluate  never
 approval::filesystem-access-watch  never

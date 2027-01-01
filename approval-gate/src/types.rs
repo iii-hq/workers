@@ -587,6 +587,11 @@ pub struct GetSettingsResponse {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ClearGrantsRequest {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ClearSettingsRequest {
     pub session_id: String,
 }

@@ -2751,7 +2751,7 @@ answers the harnesses a conversation can run in:
       "capabilities": { "model": true, "effort": true, "profiles": true,
                         "attachments": true, "attachment_mentions": true,
                         "compact": true, "stop": true,
-                        "switch_from": false, "switch_to": false,
+                        "switch_from": true, "switch_to": false,
                         "accounts": true, "retry": true, "steer": true,
                         "background": true }
     }
@@ -2782,7 +2782,7 @@ its agent compacts) and `stop`. `attachment_mentions` says its agent reads
 `@attachment(id="…")` in a message's words as the file's name: an app writes a
 file's place that way only for a harness that sets it. It has `switch_from`
 and `switch_to` too, whether a chat can leave or enter it with `harness::switch`
-(iii sets neither yet). `accounts` says each of its turns runs on a tmux
+(a chat can leave iii, not enter it). `accounts` says each of its turns runs on a tmux
 Claude Code account: the harness resolves it as it does for an iii
 `claude-code` turn and passes it to `<namespace>::harness::turn` as
 `account {id, source}` (see Claude Code accounts in another harness, below).
@@ -2897,8 +2897,7 @@ A send is refused before anything is written, `harness/rejected` with a
 - `harness_mismatch` `{ session_id, harness, requested }`: the request names
   another harness than the session's (its `harness`, else its
   `metadata.agent`). Its message says the chat's harness can be switched
-  from the harness selector (`harness::switch`), or, for an iii chat, to
-  start a new chat.
+  from the harness selector (`harness::switch`).
 - `unsupported_by_harness` `{ harness, what }`: `harness::compact` on a
   session another harness runs, `harness::retry` on one whose harness does
   not declare `retry`, or `/compact` sent to a harness whose capabilities do
@@ -3118,10 +3117,13 @@ stays the one it started in. A spawn of this kind is refused,
 
 ### Switching a chat's harness
 
-`harness::switch { session_id, harness, anyway? }` (internal) answers
-`{ session_id, from, to }`. Phase 1 moves a chat only from a harness that
-advertises `switch_from` (or one no longer listed) to one that advertises
-`switch_to`; iii, legacy, read-only, archived and sub-agent chats are refused.
+`harness::switch { session_id, harness, anyway?, confirmed? }` (internal) answers
+`{ session_id, from, to }`. It moves a chat from a harness that advertises
+`switch_from` (or one no longer listed), iii's own loop among them, to one that
+advertises `switch_to`; iii does not. Legacy, read-only, archived and sub-agent
+chats are refused, and of iii's own its side chats, those held to their folder
+or to reading, and those with a limit of their own on what they may call, or on
+their tokens or cost.
 
 Before the session lock, refused with `{ session_id, to }`:
 
@@ -3129,13 +3131,22 @@ Before the session lock, refused with `{ session_id, to }`:
   not running.
 - `target_cannot_switch`: the target is iii, or does not advertise
   `switch_to`.
+- `yes_not_from_person`: `confirmed` came from something else than one of the
+  person's apps.
 
-Under the lock, `switch_refused { reason, session_id, from, to }`:
+Under the lock, `switch_refused { reason, session_id, from, to }`, and what a reason names beside it:
 
 - `same_harness`: the chat already runs in the target.
-- `not_switchable`: `why` says what the chat is: `iii`, `old_version` (it
-  does not say what ran it), `read_only`, `archived`, `sub_agent` or `limited`
-  (what it may do was set where it started).
+- `not_switchable`: `why` says what the chat is: `old_version` (it does not
+  say what ran it), `read_only`, `archived`, `sub_agent`, `side_chat`, `held` or
+  `limited`. A chat of iii's is `limited` when it may not call every function
+  (`allow` without `*`, or no policy), or is denied something that neither
+  iii's clients deny everywhere nor the approval gate's rules: such a limit
+  holds in iii alone. A cap on its tokens or its cost, or a run's ledger, is
+  such a limit too, and so is a policy that asks the person first. A chat of
+  another harness is `limited` when it has such a policy.
+- `limits_unread`: the harness could not check what the chat may call, as when
+  the approval gate's rules, which every chat is denied by, could not be read.
 - `source_cannot_switch`: the chat's harness does not advertise
   `switch_from`.
 - `open_card`: a card waits for the person, also while its turn runs; `card`
@@ -3147,13 +3158,24 @@ Under the lock, `switch_refused { reason, session_id, from, to }`:
 - `observing`: an observer (one that notifies the chat, or one that calls a
   function) can still fire; the first three are named.
   Harness versions before the rename sent `armed_wake`; consumers accept both.
-- `agent_busy`: the old agent's worker answered busy.
+- `agent_busy`: the old agent's worker answered busy, or iii is still finishing
+  the chat's last turn or compacting the chat, or a side chat of it is busy.
 - `release_failed`: the release call failed or timed out. The old agent
   may already have ended its agent session for the chat; the chat is still
   in the old harness, and the switch can be tried again. With `worker_gone:
   true` nothing was touched: neither the harness nor the worker that ran the
   chat's last turn is registered, and `anyway: true` moves the chat without it.
   A worker that runs is always asked, and its refusal stands.
+- `approvals_unread`: the approval gate did not say whether the person allowed
+  something for good in the chat, or it is not running and its record of the
+  chat holds something or cannot be read: start it first; `approvals_outdated_gate`: they did, and the
+  gate has no `approval::clear-grants` to end it.
+- `mode_unread`: the approval gate did not say which permission mode a chat of
+  iii's own has.
+- `needs_yes { id, sentence }`: the new agent may ask less than the chat does now,
+  and the person has not said yes to that. `sentence` is what to show them, and
+  `confirmed` with that `id` is their yes. See
+  [below](#what-a-chat-asks-after-a-switch).
 
 Other failures are not refusals and carry no `extra`:
 `harness/invalid_request` (no such chat, or it is being deleted),
@@ -3162,14 +3184,51 @@ Other failures are not refusals and carry no `extra`:
 harness could not clear its record of the chat's last turn, or store the
 move). A client shows their text as is.
 
+What the person allowed for good in the chat was allowed to the agent that has
+it, and ends with it: the gate's "approve always" grants and the auto-mode
+entries they added (`approval::clear-grants`), and the folders they let the chat
+reach (`harness::filesystem::grant`). The chat's permission mode and its own
+folder stay. They end before the chat moves; when that fails, the chat stays
+with the old agent (`harness/dependency`). On an engine without an approval
+gate, and without a record of one for the chat (state scope
+`approval_settings`), only the folders end.
+
 Then, in order: `<namespace>::harness::release` (15 s; skipped for a worker
 that runs but registers none for the harness, as for an agent removed from its
-settings), forget the turn
-record, store the move, `session::set-harness` with
+settings), forget the turn record, store the move, end the standing approvals,
+`session::set-harness` with
 `unset: ["model","thinking_level","speed","account_in_use"]` (the old
 harness's agent ran on that account), the chat's line. A crash between steps
 leaves a chat that still sends. Callers give the call a timeout above the 15 s release
-(the ADE uses 60 s).
+(the ADE uses 60 s). A chat of iii's own needs no release; its turn record goes
+once it has moved.
+
+#### What a chat asks after a switch
+
+What a chat of iii's own asks before it acts is set by its permission mode in the
+approval gate (Manual, Auto, Full), which the person sees and can change. The new
+agent goes by its own settings, so it may ask less. Then the person has to say yes
+first:
+
+- on Manual and on Auto, whether somebody set the mode or it is the default;
+- while the approval gate is not running, as nobody can say the mode then. A gate
+  that left its record of the chat (state scope `approval_settings`) or its
+  configuration entry (`approval-gate`) counts as one that is not running, also
+  when neither can be read.
+
+On Full, and on an engine without an approval gate, nothing is asked.
+
+A yes counts for the sentence that was shown. `needs_yes.id` is made from the
+chat, the two harnesses, its mode and that sentence, and `confirmed` carries it.
+With another id nothing is confirmed, and the answer brings the sentence that
+holds now. The mode is read once more before anything is written: a stricter one
+that needs a yes nobody gave refuses the switch with `needs_yes`, and one that
+can't be read again with `mode_unread`. A mode the person made freer meanwhile is
+their own word.
+
+`confirmed` counts only from one of the person's apps (iii on a phone, a tablet or
+a desktop, and a page in a browser, such as the ADE), and not from a function that
+such an app hosts.
 
 #### The line of a switch
 
@@ -3204,6 +3263,14 @@ Each move is one transcript entry, a `role: "custom"` message of type
   `account` when its family has several.
 - `harness::handoff::render` with `earlier.before_entry_id` answers the text
   the new agent got.
+- `left_behind` lists what was chosen for a chat of iii's and no other agent
+  takes over: `profile` (named in `old_agent.profile`), `instructions` (another
+  prompt than iii's default), `skills` (a choice of them) and `hooks` (bound to
+  the chat's id in `sessions`, or to its profile by a filter on
+  `input.agent_id`). Its messages, calls with their results and answered cards
+  go along as those of any agent do.
+- `approvals_ended: true`: the person had allowed something for good in the
+  chat, and it ended.
 
 A move that failed after the old agent was asked to let go, and left the chat
 where it was, is an entry of its own type, `harness_switch_failed`, with the

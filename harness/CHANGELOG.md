@@ -100,6 +100,29 @@
   setting, as iii's own conversations follow it. Where none applies,
   `claude_code.auto_compact` of the Chat settings decides: `"default"`, Claude Code's
   own 400,000 tokens on models with a 1M window, or `"model_limit"`.
+- **A chat of iii's own agent can go on with another agent.** `harness::switch`
+  moves it to a harness that takes chats over, under the same conditions as
+  between two other agents. Its messages, calls with their results and answered
+  cards go along; the chat's line says what stays with iii: its profile,
+  own instructions, chosen skills and its own hooks. A chat with a limit of its
+  own on what it may call, or on its tokens or cost, stays, as that limit holds
+  in iii alone. A message that was still on its way when the chat moved is
+  refused as a whole (`harness_mismatch`), and can be sent again.
+- **A chat of iii's own that asks first leaves with the person's yes.** What a
+  chat asks before it acts is set by its permission mode in the approval gate,
+  and the new agent goes by its own settings. So on Manual, also by default, on
+  Auto, and while the gate is not running, `harness::switch` is refused with
+  `needs_yes { id, sentence }` until `confirmed` carries that `id`. It counts for
+  that sentence alone, and only from one of the person's apps
+  (`yes_not_from_person`). On Full, and on an engine without an approval gate,
+  nothing is asked. The mode is read once more right before the chat moves;
+  `mode_unread`: the gate did not say it.
+  - **If a script switches chats,** it now may be refused with `needs_yes`, and
+    the chat stays until the person agreed to its sentence.
+- **Standing approvals end when a chat goes to another agent.** What a person
+  always allowed in a chat, and the folders they let it reach, were given to the
+  agent that had it. The permission mode and the chat's folder stay. A chat with
+  such approvals needs an approval-gate with `approval::clear-grants`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

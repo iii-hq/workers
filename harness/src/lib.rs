@@ -77,6 +77,7 @@ pub mod side_chat;
 pub mod skills;
 pub mod skip_permissions;
 pub(crate) mod stack;
+pub(crate) mod standing_approvals;
 pub mod state;
 pub mod subagent;
 pub mod subscriptions;

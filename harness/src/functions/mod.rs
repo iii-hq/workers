@@ -15,6 +15,7 @@ pub mod filesystem;
 pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
+mod handover_rights;
 pub mod harnesses;
 pub mod hooks_list;
 pub mod link_card;
@@ -32,6 +33,7 @@ pub mod status;
 pub mod stop;
 pub mod sweep_pending;
 pub mod switch;
+pub(crate) mod switch_iii;
 pub mod system_prompt;
 pub mod teardown;
 pub mod turn;
@@ -1007,7 +1009,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         switch::SWITCH_ID,
         switch::SWITCH_DESC,
-        |d, r| async move { switch::handle(&d, r).await },
+        |d, r| async move { switch::handle_call(&d, r).await },
     );
 
     // harness-hub W1: the accounts of every agent harness.

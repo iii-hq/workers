@@ -18,6 +18,16 @@ const SET_HARNESS_ERROR: &str =
 fn req(to: &str) -> SwitchRequest {
     serde_json::from_value(json!({ "session_id": "s1", "harness": to })).unwrap()
 }
+/// `req`, with the yes to what it is refused with first.
+async fn agreed(stack: &Stack, req: SwitchRequest) -> SwitchRequest {
+    let error = handle(&stack.deps, req.clone()).await.unwrap_err();
+    let refused: Value = serde_json::from_str(&error.to_string()).unwrap();
+    let id = refused["needs_yes"]["id"].as_str().unwrap().to_string();
+    SwitchRequest {
+        confirmed: Some(id),
+        ..req
+    }
+}
 async fn refusal(stack: &Stack, to: &str) -> Value {
     let error = handle(&stack.deps, req(to)).await.unwrap_err();
     serde_json::from_str(&error.to_string()).unwrap()
@@ -34,7 +44,7 @@ fn not_switchable(why: &str, message: &str) -> Value {
     with(refused("not_switchable", message), "why", why)
 }
 /// The chat's lines about a move, of one type.
-fn lines(stack: &Stack, custom_type: &str) -> Vec<Value> {
+pub(crate) fn lines(stack: &Stack, custom_type: &str) -> Vec<Value> {
     let entries = stack.appended("s1").into_iter();
     entries
         .filter(|e| e["message"]["custom_type"] == custom_type)
@@ -46,7 +56,7 @@ fn lines(stack: &Stack, custom_type: &str) -> Vec<Value> {
         .collect()
 }
 /// The one line of the chat's move.
-fn moved_line(stack: &Stack) -> Value {
+pub(crate) fn moved_line(stack: &Stack) -> Value {
     let mut lines = lines(stack, "harness_switch");
     assert_eq!(lines.len(), 1, "{lines:?}");
     lines.remove(0)
@@ -133,7 +143,7 @@ fn untouched(stack: &Stack) {
     );
     not_moved(stack);
 }
-async fn switch_stack() -> Stack {
+pub(crate) async fn switch_stack() -> Stack {
     let stack = Stack::new().await.with_switch_workers().await;
     foreign_session(&stack);
     stack
@@ -291,19 +301,10 @@ async fn a_chat_being_deleted_is_refused() {
     untouched(&stack);
 }
 
-// Prevents: an iii, legacy, read-only or archived chat moved to an agent.
+// Prevents: a legacy, read-only or archived chat moved to an agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn iii_legacy_read_only_and_archived_chats_are_not_switchable() {
+async fn legacy_read_only_and_archived_chats_are_not_switchable() {
     let stack = switch_stack().await;
-    for stored in [Value::Null, json!(""), json!("iii")] {
-        stack.data.lock().unwrap().harness = stored;
-        assert_eq!(
-            refusal(&stack, "acp-two").await,
-            json!({"code":"switch_refused",
-            "message":"This chat runs in iii, which can't switch harness yet. Start a new chat in Two instead.",
-            "reason":"not_switchable","why":"iii","session_id":"s1","from":"iii","to":"acp-two"})
-        );
-    }
     stack.data.lock().unwrap().harness = Value::Null;
     stack.data.lock().unwrap().metadata = json!({"agent": "claude-code"});
     assert_eq!(
@@ -1404,4 +1405,706 @@ async fn the_earlier_part_of_an_entry_the_chat_never_had_is_an_error() {
         .unwrap_err();
     assert_eq!(error.code(), "harness/invalid_request");
     assert!(error.to_string().contains("e_elsewhere"), "{error}");
+}
+
+/// The gate's settings of a chat in which the person approved one function.
+fn approved_always() -> Value {
+    json!({"mode": "manual", "always_allow": [], "mode_set_at": 1, "approved_always":
+        [{"function_id": "shell::run", "granted_at": 1, "granted_by": "user_click"}]})
+}
+async fn switch_stack_with_gate(clears: bool) -> Stack {
+    let mut ids = SWITCH_REGISTRY.to_vec();
+    ids.push("approval::get-settings");
+    if clears {
+        ids.push("approval::clear-grants");
+    }
+    let stack = switch_stack().await.with_registry(&ids).await;
+    finished_turn(&stack).await;
+    stack
+}
+async fn folders(stack: &Stack) -> Vec<String> {
+    crate::filesystem_grants::roots(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap()
+}
+
+// Prevents: approvals that outlast the agent they were given to, and a chat
+// that loses its permission mode or its folder with them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standing_approvals_end_before_the_chat_moves() {
+    let stack = switch_stack_with_gate(true).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.approvals = approved_always();
+        data.metadata = json!({"fs_scope": {"root": "/work"}});
+    }
+    crate::filesystem_grants::grant(&stack.deps.iii, "s1", "/other".into(), 1000)
+        .await
+        .unwrap();
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert!(folders(&stack).await.is_empty());
+    {
+        let data = stack.data.lock().unwrap();
+        assert_eq!(data.approvals["approved_always"], json!([]));
+        assert_eq!(data.approvals["mode"], "manual");
+        assert_eq!(data.metadata["fs_scope"]["root"], "/work");
+        let at = |id: &str| data.calls.iter().position(|(f, _)| f == id).unwrap();
+        assert!(at("acp-fake::harness::release") < at("approval::clear-grants"));
+        assert!(at("approval::clear-grants") < at("session::set-harness"));
+        assert!(
+            !data
+                .calls
+                .iter()
+                .any(|(f, _)| f == "approval::clear-settings" || f == "approval::set-mode")
+        );
+    }
+    let line = moved_line(&stack);
+    assert_eq!(line["approvals_ended"], true);
+    assert_eq!(
+        line["message"],
+        "Handing over from Fake to Two. What you had always allowed Fake in this chat has ended."
+    );
+}
+
+// Prevents: a chat with nothing to end held back by a gate too old to end it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_without_standing_approvals_never_asks_to_end_them() {
+    let stack = switch_stack_with_gate(false).await;
+    stack.data.lock().unwrap().approvals = json!({"mode": "auto", "approved_always": [],
+        "always_allow": [{"function_id": "state::get", "granted_at": 0, "granted_by": "seed"}]});
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert!(stack.calls("approval::clear-grants").is_empty());
+    assert!(moved_line(&stack)["approvals_ended"].is_null());
+}
+
+// Prevents: a chat let go although its approvals cannot end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_that_cannot_end_the_approvals_keeps_the_chat_where_it_is() {
+    let stack = switch_stack_with_gate(false).await;
+    stack.data.lock().unwrap().approvals = approved_always();
+    assert_eq!(
+        refusal(&stack, "acp-two").await,
+        refused(
+            "approvals_outdated_gate",
+            "What you always allowed in this chat was allowed to Fake and ends when the chat goes to Two, but this engine's approval-gate worker is too old to end it. Update approval-gate, or remove these approvals by hand, then switch."
+        )
+    );
+    untouched(&stack);
+    stack.data.lock().unwrap().approvals = json!("down");
+    assert_eq!(
+        refusal(&stack, "acp-two").await,
+        refused(
+            "approvals_unread",
+            "The approval gate did not say what you always allowed in this chat, which ends when the chat goes to Two. Try again in a moment."
+        )
+    );
+    untouched(&stack);
+}
+
+// Prevents: a gate that is only stopped taken for none, whose approvals would
+// count again once it is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_gate_is_asked_through_its_record_of_the_chat() {
+    let seeded = json!({"mode": "auto", "approved_always": [], "mode_set_at": 1, "always_allow":
+        [{"function_id": "state::get", "granted_at": 0, "granted_by": "seed"}]});
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    let key = ("approval_settings".to_string(), "s1".to_string());
+    let record = |value: Value| {
+        let mut data = stack.data.lock().unwrap();
+        data.state.insert(key.clone(), value);
+    };
+    for held in [
+        approved_always(),
+        json!("not settings"),
+        json!({"mode": "auto", "always_allow": "?"}),
+    ] {
+        record(held.clone());
+        assert_eq!(
+            refusal(&stack, "acp-two").await,
+            refused(
+                "approvals_unread",
+                "The approval-gate worker isn't running, so what you always allowed in this chat can't end, as it does when the chat goes to Two. Start approval-gate, then switch."
+            ),
+            "{held}"
+        );
+        untouched(&stack);
+        assert_eq!(stack.data.lock().unwrap().state[&key], held, "read only");
+    }
+    record(seeded.clone());
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert!(moved_line(&stack)["approvals_ended"].is_null());
+    assert_eq!(stack.data.lock().unwrap().state[&key], seeded, "read only");
+}
+
+// Prevents: approvals ended for nothing because the rest could not be read, a
+// lost answer taken for a failure, and a line that does not say what ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_line_says_what_really_ended() {
+    let allowed = |stack: &Stack| stack.data.lock().unwrap().approvals["approved_always"].clone();
+    let stack_with_both = || async {
+        let stack = switch_stack_with_gate(true).await;
+        stack.data.lock().unwrap().approvals = approved_always();
+        crate::filesystem_grants::grant(&stack.deps.iii, "s1", "/other".into(), 1000)
+            .await
+            .unwrap();
+        stack
+    };
+    // The folders cannot be read: nothing ends.
+    let stack = stack_with_both().await;
+    stack.data.lock().unwrap().fail_folder_reads = true;
+    handle(&stack.deps, req("acp-two")).await.unwrap_err();
+    assert!(stack.calls("approval::clear-grants").is_empty());
+    assert_eq!(allowed(&stack), approved_always()["approved_always"]);
+    assert!(
+        failed_line(&stack)["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("What you always allowed in this chat could not be ended (")
+    );
+    assert_eq!(stored_move(&stack), Value::Null);
+    // The gate ended them, and the folders stay.
+    let stack = stack_with_both().await;
+    stack.data.lock().unwrap().fail_folder_purge = true;
+    handle(&stack.deps, req("acp-two")).await.unwrap_err();
+    assert_eq!(allowed(&stack), json!([]));
+    assert_eq!(folders(&stack).await, ["/other"]);
+    let line = failed_line(&stack);
+    assert!(
+        line["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("Only a part of what you always allowed in this chat has ended (")
+    );
+    assert!(line["approvals_ended"].is_null());
+    assert!(stack.calls("session::set-harness").is_empty());
+    // Only the gate's answer is lost.
+    let stack = stack_with_both().await;
+    stack.data.lock().unwrap().lose_clear_grants_answer = true;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert_eq!(moved_line(&stack)["approvals_ended"], true);
+    assert!(folders(&stack).await.is_empty());
+    // Nobody could say whether the chat moved: its line comes with the next turn.
+    let stack = stack_with_both().await;
+    stack.data.lock().unwrap().lose_session_at_set_harness = true;
+    handle(&stack.deps, req("acp-two")).await.unwrap_err();
+    assert_eq!(failed_line(&stack)["approvals_ended"], true);
+    stack.data.lock().unwrap().fail_session_get = false;
+    start(&stack, "go on").await;
+    assert_eq!(moved_line(&stack)["approvals_ended"], true);
+}
+
+// Prevents: a chat that moves with its approvals because the gate stopped after
+// the old agent let go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approvals_that_do_not_end_keep_the_chat_with_the_agent_that_got_them() {
+    let stack = switch_stack_with_gate(true).await;
+    stack.data.lock().unwrap().approvals = approved_always();
+    stack.data.lock().unwrap().fail_clear_grants = true;
+    let error = handle(&stack.deps, req("acp-two")).await.unwrap_err();
+    assert_eq!(error.code(), "harness/dependency");
+    assert!(error.to_string().ends_with(RELEASED_TAIL), "{error}");
+    assert_eq!(stack.data.lock().unwrap().harness, json!("acp-fake"));
+    assert!(stack.calls("session::set-harness").is_empty());
+    let line = failed_line(&stack);
+    assert_eq!(line["now"], "acp-fake");
+    assert_eq!(
+        line["reason"],
+        "What you always allowed in this chat could not be ended (remote error (offline_denied): gate stopped)."
+    );
+    assert_eq!(stored_move(&stack), Value::Null);
+}
+
+/// The options of a plain chat of the console's.
+fn console_options() -> Value {
+    json!({"model": "opus-5", "max_turns": 16, "system_prompt": crate::prompt::DEFAULT,
+        "skill_context": {"baseline": "- review: reviews a change"},
+        "functions": {"allow": ["*"], "expose": "agent_call", "deny": ["approval::*",
+            "configuration::ensure", "configuration::register", "shell::workspace::*"]}})
+}
+/// The console's options with `more` over them.
+fn options_with(more: Value) -> Value {
+    let mut options = console_options();
+    for (key, value) in more.as_object().unwrap() {
+        options[key] = value.clone();
+    }
+    json!({ "options": options })
+}
+
+/// A chat of iii's own loop whose last turn is `turn` over a finished one, as
+/// the console's plain chat has it: iii's prompt, the list of skills, and what
+/// the console denies every chat.
+pub(crate) async fn iii_stack(turn: Value) -> Stack {
+    let stack = switch_stack().await;
+    {
+        let mut row = json!({"turn_id": "t_iii", "session_id": "s1", "status": "completed",
+            "step": 1, "turn_count": 1, "depth": 0, "created_at": 1, "updated_at": 1,
+            "options": console_options()});
+        for (key, value) in turn.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        let mut data = stack.data.lock().unwrap();
+        data.harness = json!("iii");
+        let key = (crate::state::TURN_SCOPE.to_string(), "s1".to_string());
+        data.state.insert(key, row);
+    }
+    stack
+}
+fn has_iii_turn(stack: &Stack) -> bool {
+    let key = (crate::state::TURN_SCOPE.to_string(), "s1".to_string());
+    stack.data.lock().unwrap().state.contains_key(&key)
+}
+
+// Prevents: a chat of iii's own that cannot leave, or that leaves without a word
+// on what only iii's agent had.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_of_iiis_own_moves_and_says_what_stays() {
+    let options = options_with(json!({"system_prompt": "You review.",
+        "skill_context": {"filter": ["review"]}, "agent": {"id": "reviewer", "name": "Reviewer"}}));
+    let stack = iii_stack(options).await;
+    let answer = handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert_eq!(
+        (answer.from.as_str(), answer.to.as_str()),
+        ("iii", "acp-two")
+    );
+    let line = moved_line(&stack);
+    assert_eq!(
+        line["old_agent"],
+        json!({"name": "iii", "model": {"id": "opus-5"}, "profile": "Reviewer"})
+    );
+    assert_eq!(line["left_behind"], json!(["profile", "skills"]));
+    assert_eq!(
+        line["message"],
+        "Handing over from iii (opus-5) to Two. Not taken along from iii: the profile Reviewer and the skills."
+    );
+    assert!(!has_iii_turn(&stack), "its turn is no longer the chat's");
+    let past = stack.data.lock().unwrap().metadata["earlier_harnesses"].clone();
+    assert_eq!(past[0]["harness"], "iii");
+
+    let turn = start(&stack, "go on").await;
+    render(&stack).await;
+    tell(&stack, &turn, json!({"earlier": "taken"})).await;
+    assert_eq!(moved_line(&stack)["state"], "done");
+    assert_eq!(stack.calls("acp-two::harness::turn").len(), 1);
+}
+
+// Prevents: a chat from before sessions named their harness held back, and a
+// chat with nothing of its own told that something stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_names_no_harness_is_iiis_and_moves() {
+    for stored in [Value::Null, json!("")] {
+        let stack = iii_stack(json!({})).await;
+        stack.data.lock().unwrap().harness = stored;
+        handle(&stack.deps, req("acp-two")).await.unwrap();
+        let line = moved_line(&stack);
+        assert_eq!(line["message"], "Handing over from iii (opus-5) to Two.");
+        assert!(line["left_behind"].is_null());
+    }
+}
+
+// Prevents: a chat with instructions of its own that leaves without a word on them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn instructions_of_its_own_are_named() {
+    let options = options_with(json!({"system_prompt": "Answer in rhymes."}));
+    let stack = iii_stack(options).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert_eq!(moved_line(&stack)["left_behind"], json!(["instructions"]));
+}
+
+// Prevents: the prompt every chat of a deployment has called this chat's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deployments_own_default_prompt_is_nobodys_choice() {
+    for (prompt, stays) in [
+        ("We answer briefly.", Value::Null),
+        ("Rhyme.", json!(["instructions"])),
+    ] {
+        let stack = iii_stack(options_with(json!({"system_prompt": prompt}))).await;
+        stack.data.lock().unwrap().stored_prompt = Some("We answer briefly.");
+        handle(&stack.deps, req("acp-two")).await.unwrap();
+        assert_eq!(moved_line(&stack)["left_behind"], stays, "{prompt}");
+    }
+}
+
+// Prevents: a hook that runs in every chat told as one this chat loses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_hooks_of_this_chat_or_its_profile_are_its_own() {
+    let hook = |more: Value| {
+        let mut hook = json!({"id": "h", "target": "test::hook", "args": {}, "filters": {}});
+        for (key, value) in more.as_object().unwrap() {
+            hook[key] = value.clone();
+        }
+        hook
+    };
+    let of_reviewer = json!({"input.agent_id": {"$eq": "reviewer"}});
+    for (hook, profile, own) in [
+        (hook(json!({})), Some("reviewer"), false),
+        (hook(json!({"args": {"sessions": ["s*"]}})), None, false),
+        (hook(json!({"args": {"sessions": ["s2"]}})), None, false),
+        (hook(json!({"args": {"sessions": ["s1"]}})), None, true),
+        (hook(json!({"filters": of_reviewer})), None, false),
+        (hook(json!({"filters": of_reviewer})), Some("writer"), false),
+        (
+            hook(json!({"filters": of_reviewer})),
+            Some("reviewer"),
+            true,
+        ),
+    ] {
+        let stack = Stack::with_hooks(json!([hook])).await;
+        let bound = stack.deps.hooks.any_bound_to("s1", profile);
+        assert_eq!(bound, own, "{hook} {profile:?}");
+    }
+}
+
+// Prevents: a turn of iii's loop that goes on, or ends, in a chat that has left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_chat_of_iiis_own_stays() {
+    let from_iii = |reason: &str, message: &str| {
+        let mut body = refused(reason, message);
+        body["from"] = json!("iii");
+        body
+    };
+    let working = from_iii(
+        "turn_running",
+        "iii is still working on this chat. Wait for the turn to end or stop it, then switch.",
+    );
+    for turn in [
+        json!({"status": "running"}),
+        json!({"status": "awaiting_functions"}),
+        json!({"continues": true}),
+    ] {
+        let stack = iii_stack(turn).await;
+        assert_eq!(refusal(&stack, "acp-two").await, working);
+        // One that waits for a yes says so.
+        stack.data.lock().unwrap().held_calls = json!([{"function_call_id": "c1"}]);
+        assert_eq!(refusal(&stack, "acp-two").await["card"], "permission");
+        untouched(&stack);
+    }
+    // The turn has ended, and somebody still waits to hear so.
+    let finishing = from_iii(
+        "agent_busy",
+        "iii is still finishing its last turn. Try again in a moment.",
+    );
+    let stack = iii_stack(json!({"owes_completion": true})).await;
+    assert_eq!(refusal(&stack, "acp-two").await, finishing);
+    untouched(&stack);
+    let stack = iii_stack(json!({})).await;
+    let compaction = stack.deps.compactions.begin("s1", "c1").expect("free");
+    assert_eq!(
+        refusal(&stack, "acp-two").await,
+        from_iii(
+            "agent_busy",
+            "iii is compacting this chat. Wait until it is done, then switch."
+        )
+    );
+    untouched(&stack);
+    drop(compaction);
+    // The turn has ended, its last step has not.
+    let step = stack.deps.turn_activity.guard("s1").await;
+    assert_eq!(refusal(&stack, "acp-two").await, finishing);
+    untouched(&stack);
+    assert!(has_iii_turn(&stack));
+    drop(step);
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_chat_and_a_side_chat_of_iiis_own_stay() {
+    let held = json!({"options": {"model": "m", "max_turns": 16,
+        "metadata": {"fs_scope": {"root": "/work", "boundary": "workspace"}}}});
+    for (turn, metadata, why) in [
+        (held, json!({}), "held"),
+        (json!({}), json!({"held_to_reads": "s1"}), "held"),
+        (json!({}), json!({"side_chat_of": "p"}), "side_chat"),
+    ] {
+        let stack = iii_stack(turn).await;
+        stack.data.lock().unwrap().metadata = metadata;
+        let body = refusal(&stack, "acp-two").await;
+        assert_eq!(
+            (&body["reason"], &body["why"]),
+            (&json!("not_switchable"), &json!(why))
+        );
+        untouched(&stack);
+        assert!(has_iii_turn(&stack));
+    }
+}
+
+// Prevents: a chat with a limit of its own handed to an agent that would not
+// keep to it, and every chat taken for limited by what all of them are denied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_with_a_limit_of_its_own_stays() {
+    let clients = json!([
+        "approval::*",
+        "configuration::register",
+        "configuration::ensure",
+        "shell::workspace::*"
+    ]);
+    let with_rules = |more: &[&str]| {
+        let mut deny = clients.as_array().unwrap().clone();
+        deny.extend(more.iter().map(|pattern| json!(pattern)));
+        json!({"allow": ["*"], "deny": deny, "expose": "agent_call"})
+    };
+    let rules = json!(["!shell::exec", "state::get", {"function": "secrets::*", "action": "deny"},
+        {"function": "web::fetch", "action": "allow"}]);
+    let deployment = with_rules(&["secrets::*", "shell::exec"]);
+    for (functions, rules, limited) in [
+        // The console's with and without an approval gate, and a sender's that
+        // names no deny.
+        (with_rules(&[]), Value::Null, false),
+        (deployment.clone(), rules.clone(), false),
+        (json!({"allow": ["*"]}), Value::Null, false),
+        // A profile's, a worker's own, one that names nothing, and none.
+        (json!({"allow": ["coder::*"]}), rules.clone(), true),
+        (with_rules(&["harness::send"]), rules.clone(), true),
+        (with_rules(&["web::fetch"]), rules.clone(), true),
+        (json!({"allow": []}), Value::Null, true),
+        (Value::Null, Value::Null, true),
+        // Deny rules on a deployment that has no gate are nobody's.
+        (deployment.clone(), Value::Null, true),
+    ] {
+        let stack = iii_stack(options_with(json!({"functions": functions.clone()}))).await;
+        stack.data.lock().unwrap().gate_rules = rules;
+        if limited {
+            let mut expected = not_switchable(
+                "limited",
+                "This chat could only call some functions, and Two doesn't keep to a limit of iii's. Start a new chat in Two instead.",
+            );
+            expected["from"] = json!("iii");
+            assert_eq!(refusal(&stack, "acp-two").await, expected, "{functions}");
+            untouched(&stack);
+            assert!(has_iii_turn(&stack));
+        } else {
+            handle(&stack.deps, req("acp-two")).await.unwrap();
+            assert!(moved_line(&stack)["left_behind"].is_null(), "{functions}");
+        }
+    }
+}
+
+// Prevents: a chat that asks the person before some calls handed to an agent
+// that would not ask, although it may call everything else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_asks_first_stays() {
+    for functions in [
+        json!({"allow": ["*"], "ask": ["shell::exec"]}),
+        json!({"allow": ["*"], "ask": []}),
+        json!({"allow": ["*"], "ask_each": ["shell::exec"]}),
+    ] {
+        let stack = iii_stack(options_with(json!({"functions": functions.clone()}))).await;
+        let mut expected = not_switchable(
+            "limited",
+            "This chat asks you first about some functions, and Two doesn't keep to a limit of iii's. Start a new chat in Two instead.",
+        );
+        expected["from"] = json!("iii");
+        assert_eq!(refusal(&stack, "acp-two").await, expected, "{functions}");
+        untouched(&stack);
+        assert!(has_iii_turn(&stack));
+    }
+}
+
+// Prevents: a copy nobody wrote in yet that loses the limit of the chat it was
+// made from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unwritten_copy_has_the_limit_of_its_source() {
+    let turn_of = |session: &str| (crate::state::TURN_SCOPE.to_string(), session.to_string());
+    let session = |id: &str, from: Value| {
+        json!({"session_id": id, "status": "idle", "harness": "iii", "metadata": {},
+            "forked_from": from})
+    };
+    let limited = json!({"functions": {"allow": ["coder::*"]}});
+    // `s1` is a copy of `middle`, a copy of `source`; only that one ran.
+    let copy_of = |options: Value| async move {
+        let stack = iii_stack(options_with(options)).await;
+        {
+            let mut data = stack.data.lock().unwrap();
+            let mut turn = data.state.remove(&turn_of("s1")).unwrap();
+            turn["session_id"] = json!("source");
+            data.state.insert(turn_of("source"), turn);
+            for (id, from) in [
+                ("s1", json!("middle")),
+                ("middle", json!("source")),
+                ("source", Value::Null),
+            ] {
+                data.sessions.insert(id.into(), session(id, from));
+            }
+        }
+        stack
+    };
+    let stack = copy_of(limited.clone()).await;
+    let body = refusal(&stack, "acp-two").await;
+    assert_eq!(
+        (&body["reason"], &body["why"]),
+        (&json!("not_switchable"), &json!("limited"))
+    );
+    untouched(&stack);
+    // Nobody can say: the chat it comes from is deleted, or not read.
+    let stack = copy_of(limited.clone()).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.state.remove(&turn_of("source"));
+        data.sessions.insert("source".into(), Value::Null);
+    }
+    let body = refusal(&stack, "acp-two").await;
+    assert_eq!(body["reason"], "limits_unread");
+    assert_eq!(
+        body["message"],
+        "This chat is a copy of one that is deleted, so the harness can't check what it may call. Send it a message in iii first, then switch."
+    );
+    let stack = copy_of(limited).await;
+    let unreadable = json!({"session_id": 1});
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .sessions
+        .insert("middle".into(), unreadable);
+    let body = refusal(&stack, "acp-two").await;
+    assert_eq!(body["reason"], "limits_unread");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("Try again in a moment.")
+    );
+    untouched(&stack);
+    // A source without a limit holds nothing back.
+    let stack = copy_of(json!({})).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+}
+
+// Prevents: a compaction that starts while the chat moves and writes iii's
+// summary into another agent's chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_compaction_starts_while_a_chat_moves() {
+    let stack = iii_stack(json!({})).await;
+    let (tell, seen) = std::sync::mpsc::channel();
+    let compactions = stack.deps.compactions.clone();
+    let look = move || tell.send(compactions.begin("s1", "c1").is_none()).unwrap();
+    stack.data.lock().unwrap().during_set_harness = Some(Box::new(look));
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert!(seen.try_recv().unwrap(), "claimed until the chat has moved");
+    assert!(!stack.deps.compactions.is_running("s1"), "and not after");
+
+    // One asked for meanwhile waits for the move, and then has no chat of iii's.
+    let stack = iii_stack(json!({})).await;
+    let lock = stack.deps.locks.guard("s1").await;
+    let moving = stack.deps.compactions.begin_move("s1").unwrap();
+    let deps = stack.deps.clone();
+    let asked = tokio::spawn(async move {
+        let claimed = crate::compaction::claim(&deps, "s1", "c1").await;
+        claimed.map(|running| running.is_some())
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!asked.is_finished());
+    stack.data.lock().unwrap().harness = json!("acp-two");
+    drop(moving);
+    drop(lock);
+    let error = asked.await.unwrap().unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    assert!(!stack.deps.compactions.is_running("s1"));
+}
+
+// Prevents: a chat called limited because nobody could be asked, or because the
+// gate that denies the same to every chat is stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_that_cannot_be_checked_is_not_claimed() {
+    let denied = json!({"functions": {"allow": ["*"], "deny": ["approval::*", "shell::exec"]}});
+    let stack = iii_stack(options_with(denied.clone())).await;
+    stack.data.lock().unwrap().gate_rules = json!("down");
+    let mut expected = refused(
+        "limits_unread",
+        "The harness couldn't check what this chat may call. Try again in a moment.",
+    );
+    expected["from"] = json!("iii");
+    assert_eq!(refusal(&stack, "acp-two").await, expected);
+    untouched(&stack);
+    let stack = iii_stack(options_with(denied)).await;
+    stack.data.lock().unwrap().gate_rules = json!(["!shell::exec"]);
+    stack.data.lock().unwrap().gate_stopped = true;
+    let yes = agreed(&stack, req("acp-two")).await;
+    handle(&stack.deps, yes).await.unwrap();
+}
+
+// Prevents: a cap on a chat's tokens or cost that ends without a word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_with_a_cap_stays() {
+    for cap in [
+        json!({"max_total_tokens": 1000}),
+        json!({"max_cost_usd": 1.5}),
+        json!({"budget_ledger": {"id": "run-1"}}),
+    ] {
+        let stack = iii_stack(options_with(cap.clone())).await;
+        let mut expected = not_switchable(
+            "limited",
+            "This chat has a limit on its tokens or its cost, and Two doesn't keep to a limit of iii's. Start a new chat in Two instead.",
+        );
+        expected["from"] = json!("iii");
+        assert_eq!(refusal(&stack, "acp-two").await, expected, "{cap}");
+        untouched(&stack);
+    }
+}
+
+// Prevents: a side chat that has not been written in yet left without the
+// options of its conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_keeps_its_conversations_options() {
+    let stack = iii_stack(json!({})).await;
+    stack.data.lock().unwrap().side_chats =
+        vec![json!({"session_id": "side", "metadata": {"side_chat_of": "s1"}})];
+    let busy = stack.deps.locks.guard("side").await;
+    let body = refusal(&stack, "acp-two").await;
+    assert_eq!(body["reason"], "agent_busy");
+    assert_eq!(
+        body["message"],
+        "A side chat of this chat is busy. Try again in a moment."
+    );
+    drop(busy);
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let lock = crate::side_chat::load_lock(&stack.deps, "side")
+        .await
+        .unwrap();
+    assert!(lock.is_some());
+    let turn = crate::state::get_turn(&stack.deps.iii, "side", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(turn.options.model, "opus-5");
+}
+
+// Prevents: iii's record of the turn before, left behind by a failed removal,
+// that speaks for the new agent's turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_leftover_turn_of_iiis_never_speaks_for_the_new_agent() {
+    let stack = iii_stack(json!({"status": "failed"})).await;
+    stack.data.lock().unwrap().fail_turn_delete = true;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    start(&stack, "go on").await;
+    assert!(has_iii_turn(&stack), "still not removed");
+    let before = stack.calls("session::set-status").len();
+    crate::session_status::repair(&stack.deps, "s1")
+        .await
+        .unwrap();
+    assert_eq!(
+        stack.calls("session::set-status").len(),
+        before,
+        "the new agent's running turn owns the status"
+    );
+    let turn = stack.record("s1").await.turn_id;
+    tell(&stack, &turn, json!({"earlier": "owed"})).await;
+    stack.data.lock().unwrap().fail_turn_delete = false;
+    start(&stack, "and on").await;
+    assert!(!has_iii_turn(&stack), "gone with the next turn");
+}
+
+// Prevents: a chat of iii's own that did not move and forgot its profile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_move_leaves_iiis_turn_as_it_was() {
+    let stack = iii_stack(json!({})).await;
+    stack.data.lock().unwrap().fail_set_harness = true;
+    let error = handle(&stack.deps, req("acp-two")).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .ends_with("The chat is still in iii. Try the switch again."),
+        "{error}"
+    );
+    assert!(has_iii_turn(&stack));
 }

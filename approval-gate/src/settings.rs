@@ -190,6 +190,21 @@ pub fn without_grant(
         .collect()
 }
 
+/// `settings` without what a person allowed for good. The deployment's seeded
+/// entries stay: nobody gave them to this session.
+pub fn without_user_grants(settings: &ApprovalSettings) -> ApprovalSettings {
+    ApprovalSettings {
+        always_allow: settings
+            .always_allow
+            .iter()
+            .filter(|entry| entry.granted_by == GrantedBy::Seed)
+            .cloned()
+            .collect(),
+        approved_always: Vec::new(),
+        ..settings.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

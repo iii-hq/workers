@@ -110,7 +110,19 @@ pub async fn repair(deps: &Deps, session_id: &str) -> Result<bool, HarnessError>
 async fn repair_locked(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
     let cfg = deps.cfg().await;
     let session = deps.session().await;
-    match crate::state::get_turn_unhydrated(&deps.iii, session_id, cfg.session_timeout_ms).await? {
+    let record =
+        crate::state::get_turn_unhydrated(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    // A chat that moved to another harness may still have iii's record of the
+    // turn before: that harness's own record decides. Unread, the chat counts
+    // as iii's.
+    if record.is_some() {
+        let stored = session.stored(session_id).await.ok().flatten();
+        let harness = stored.as_ref().and_then(|s| s.harness.as_deref());
+        if crate::functions::harnesses::refuse_iii_turn(session_id, harness).is_err() {
+            return repair_foreign(deps, &session, session_id).await;
+        }
+    }
+    match record {
         Some(record) if record.status.is_terminal() => {
             project(&session, &record).await;
             Ok(true)

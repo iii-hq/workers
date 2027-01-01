@@ -461,6 +461,25 @@ impl HookRegistry {
             .any(|b| b.target == APPROVAL_GATE_ID)
     }
 
+    /// Whether a hook was bound to this chat, by its id in `sessions`, or to
+    /// the agent profile it runs as, by a filter on `input.agent_id`. Any other
+    /// is for chats at large: nothing in it names a project.
+    pub fn any_bound_to(&self, session_id: &str, profile: Option<&str>) -> bool {
+        HookPoint::all().into_iter().any(|point| {
+            self.iii.observers(point.function_id()).iter().any(|obs| {
+                let Ok(hook) = HookBinding::from_observer(point, obs) else {
+                    return false;
+                };
+                let named = |ids: &Vec<String>| ids.iter().any(|id| id == session_id);
+                let of_profile = obs.filters()["input.agent_id"]["$eq"].as_str();
+                hook.sessions.as_ref().is_some_and(named)
+                    || of_profile.is_some()
+                        && of_profile == profile
+                        && runner::sessions_match(&hook, session_id)
+            })
+        })
+    }
+
     /// The `on-pre-generate` observers with a static `inject_prompt` that
     /// apply to `input`, in chain order. They are selected as the chain
     /// selects observers: `sessions` globs on `input.session_id`, and the
