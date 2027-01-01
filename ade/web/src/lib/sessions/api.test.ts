@@ -286,10 +286,10 @@ describe('searchSessions', () => {
       { timeoutMs: 5_000 },
     )
     // The archive is searched beside it, and must not end it.
-    await searchSessions('walrus', { archived: 'only' })
+    await searchSessions('walrus', { archived: 'only', limit: 100 })
     expect(call).toHaveBeenLastCalledWith(
       'session::search',
-      { ...asked, archived: 'only', searcher: 'b1:archive' },
+      { ...asked, limit: 100, archived: 'only', searcher: 'b1:archive' },
       { timeoutMs: 5_000 },
     )
   })

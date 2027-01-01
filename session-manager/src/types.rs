@@ -188,7 +188,7 @@ pub fn metadata_matches(want: &JsonMap, have: Option<&JsonMap>) -> bool {
 
 /// Which sessions `session::list` and `session::search` keep by archive
 /// state: `exclude` leaves out every session that counts as archived, `only`
-/// keeps only those, `any` (the default) keeps every session. A session
+/// keeps only those, `any` (the list default) keeps every session. A session
 /// counts as archived when it or an ancestor (followed through
 /// `metadata.parent_session_id`, else `metadata.side_chat_of`) has
 /// `metadata.archived_at`, so a sub-agent or a side chat of an archived

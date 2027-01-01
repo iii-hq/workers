@@ -165,7 +165,14 @@ Feature: session::archive, session::unarchive and session::sizes
       """
       { "query": "walrus" }
       """
+    Then the response field "results" has length 1
+    And the response field "archived_matches" is 2
+    When I call "session::search" with:
+      """
+      { "query": "walrus", "archived": "any" }
+      """
     Then the response field "results" has length 3
+    And the response has no field "archived_matches"
 
   # Prevents: "Frees 126 MB" leaving out what a sub-agent or side chat
   # stored (D5).

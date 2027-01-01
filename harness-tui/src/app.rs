@@ -1589,7 +1589,7 @@ impl App {
             };
             let mut items = Vec::new();
             self.browse.search_entries.clear();
-            for hit in hits {
+            for hit in &hits.results {
                 let Some(meta) = self
                     .sessions
                     .row(&hit.session_id)
@@ -1616,7 +1616,7 @@ impl App {
                     value: hit.session_id.clone(),
                 });
             }
-            let status = browse::search_status(self.sessions_loaded, items.len(), hits.len());
+            let status = hits.status(self.sessions_loaded, items.len());
             (items, status)
         } else {
             (
@@ -1625,12 +1625,13 @@ impl App {
                     "Type to search · ↑↓ select · L/→ sub-agents · Enter opens · Esc closes"
                 } else {
                     "Loading sessions…"
-                },
+                }
+                .to_owned(),
             )
         };
         if let Some(Popup::Picker(p)) = &mut self.popup {
             p.replace_items(items);
-            p.status = status.into();
+            p.status = status;
         }
     }
 

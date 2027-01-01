@@ -325,11 +325,87 @@ describe('CommandPalette row tags', () => {
         else fail(new Error('offline'))
       })
       expect(titles()).toEqual(
-        ['Harbour', ...(answers ? ['Storm'] : [])].map((title) =>
-          expect.stringContaining(title),
+        ['Harbour', ...(answers ? ['1 more in archived chats'] : [])].map(
+          (title) => expect.stringContaining(title),
         ),
       )
+      if (answers) {
+        const input = document.querySelector('input') as HTMLInputElement
+        const second = document.querySelector<HTMLElement>(
+          '[data-palette-index="1"]',
+        )
+        if (!second) throw new Error('missing archive row')
+        second.scrollIntoView = () => {}
+        for (const key of ['ArrowDown', 'Enter']) {
+          act(() => {
+            input.dispatchEvent(
+              new KeyboardEvent('keydown', { key, bubbles: true }),
+            )
+          })
+        }
+        expect(titles()[1]).toContain('Storm')
+        act(() => {
+          Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype,
+            'value',
+          )?.set?.call(input, 'shore')
+          input.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        expect(titles()).toEqual([])
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 200))
+        })
+        expect(titles()[1]).toContain('1 more in archived chats')
+      }
     }
+  })
+
+  it('offers the archive when it holds the only match', async () => {
+    await act(async () => {
+      root.render(
+        <CommandPalette
+          open
+          onClose={() => {}}
+          localEntries={[]}
+          onOpenWorker={() => {}}
+          onOpenFunction={() => {}}
+          readInventory={readInventory}
+          initialQuery="shore"
+          liveSearch={async () => ({
+            entries: [],
+            unread: 0,
+            more: Promise.resolve({
+              entries: [
+                {
+                  id: 'chat:old',
+                  title: 'Old shore',
+                  kind: 'chat',
+                  run: () => {},
+                },
+              ],
+              unread: 0,
+            }),
+          })}
+        />,
+      )
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    })
+    const row = document.querySelector<HTMLElement>('[data-palette-index]')
+    if (!row) throw new Error('missing archive row')
+    expect(row.textContent).toContain('1 more in archived chats')
+    const told = () =>
+      document.querySelector('[data-archive-shown]')?.textContent
+    expect(told()).toBe('')
+    // The row stands for a chat that isn't shown: no chip counts it as one.
+    const chip = [...document.querySelectorAll('button')].find((button) =>
+      button.textContent?.startsWith('Chats'),
+    )
+    expect(chip?.textContent).toBe('Chats')
+    act(() => row.click())
+    expect(document.body.textContent).toContain('Old shore')
+    expect(told()).toBe('1 archived chat shown. Enter opens it.')
   })
 
   it('does not ask the live search for a one-letter query', async () => {

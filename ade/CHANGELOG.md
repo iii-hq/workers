@@ -64,8 +64,8 @@
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
   moved to a row above the words. The same after a reload and in a fork, and in the message box.
-- **The palette's search finds archived chats.** The best ten stand below the other chats and say
-  "Archived". One opens in a panel of its own and stays in the archive.
+- **The palette counts matching archived chats below the results.** Click the count or press
+  Enter on it to show them. Each opens in its own panel and stays in the archive.
 - **The palette's search finds chats, not their sub-agents.** They repeat their chat's words, and
   many of them pushed the chat itself out of the list. They open from their chat, as before.
 - **The agent takes the picture you point at in your sentence.** "Make [shop.png] look like

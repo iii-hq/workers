@@ -177,7 +177,9 @@ it('finds archived chats too, says so, and opens one in its own panel', async ()
   const { entries: rows, more } = await search('older')
   expect(rows.map((row) => row.title)).toEqual(['old'])
   expect(rows[0].meta).not.toContain('Archived')
-  const archived = (await more)?.entries ?? []
+  const archive = await more
+  expect(archive?.capped).toBe(false)
+  const archived = archive?.entries ?? []
   expect(archived.map((row) => row.title)).toEqual(['put'])
   expect(archived[0].meta).toMatch(/^Archived · /)
   expect(archived[0].icon).toBeDefined()

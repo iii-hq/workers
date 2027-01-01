@@ -4,7 +4,7 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
       "ArchivedFilter": {
-        "description": "Which sessions `session::list` and `session::search` keep by archive state: `exclude` leaves out every session that counts as archived, `only` keeps only those, `any` (the default) keeps every session. A session counts as archived when it or an ancestor (followed through `metadata.parent_session_id`, else `metadata.side_chat_of`) has `metadata.archived_at`, so a sub-agent or a side chat of an archived conversation is archived with it.",
+        "description": "Which sessions `session::list` and `session::search` keep by archive state: `exclude` leaves out every session that counts as archived, `only` keeps only those, `any` (the list default) keeps every session. A session counts as archived when it or an ancestor (followed through `metadata.parent_session_id`, else `metadata.side_chat_of`) has `metadata.archived_at`, so a sub-agent or a side chat of an archived conversation is archived with it.",
         "enum": [
           "exclude",
           "only",

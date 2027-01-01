@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionSearchHit } from '@/lib/sessions/api'
-import { chatSearchEntries, focusSnippet } from './chat-search'
+import { archiveRow, chatSearchEntries, focusSnippet } from './chat-search'
 
 function hit(partial: Partial<SessionSearchHit>): SessionSearchHit {
   return {
@@ -53,6 +53,13 @@ describe('focusSnippet surrogates', () => {
     const [from, to] = focused.ranges[0]
     expect(focused.text.slice(from, to)).toBe('needle')
   })
+})
+
+it('counts visible archive rows and marks a full page', () => {
+  expect(archiveRow(12, () => {}).title).toBe('12 more in archived chats')
+  expect(archiveRow(100, () => {}, true).title).toBe(
+    '100+ more in archived chats',
+  )
 })
 
 describe('chatSearchEntries', () => {

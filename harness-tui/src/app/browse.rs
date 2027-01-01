@@ -13,13 +13,30 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct Hits {
+    pub(super) results: Vec<Hit>,
+    /// Side chats among them, which the picker leaves out: so not said as a number.
+    archived_matches: Option<usize>,
+}
+
+impl Hits {
+    pub(super) fn status(&self, loaded: bool, shown: usize) -> String {
+        let status = search_status(loaded, shown, self.results.len());
+        match self.archived_matches {
+            Some(_) => format!("{status} · archived chats match too"),
+            None => status.to_owned(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Browser {
     pub(super) tail_generation: u64,
     pub(super) jump: Option<String>,
     pub(super) search_due: Option<Instant>,
     pub(super) search_entries: HashMap<String, String>,
-    pub(super) hits: Option<Vec<Hit>>,
+    pub(super) hits: Option<Hits>,
     ticket: u64,
     rows: Vec<PanelRow>,
     review_pending: bool,
@@ -84,7 +101,7 @@ pub(crate) enum SideResult {
 
 #[derive(Debug)]
 pub(crate) enum Response {
-    Search(u64, Result<Vec<Hit>, String>),
+    Search(u64, Result<Hits, String>),
     Panel(u64, Result<Vec<PanelRow>, String>),
     Image(u64, Result<crate::graphics::Picture, String>),
     Side(u64, Result<SideResult, String>),
@@ -174,7 +191,7 @@ const SEARCH_LIMIT: usize = 100;
 /// The picker's status for a search that showed `shown` of `hits` hits.
 /// When every hit of a full reply was a side chat, more matches may sit
 /// past the limit: the person is told to refine instead of "no matches".
-pub(super) fn search_status(loaded: bool, shown: usize, hits: usize) -> &'static str {
+fn search_status(loaded: bool, shown: usize, hits: usize) -> &'static str {
     if !loaded {
         "Loading sessions…"
     } else if shown > 0 {
@@ -230,10 +247,6 @@ impl App {
         let (ticket, query) = (p.ticket, p.query.clone());
         let engine = self.engine.clone();
         self.spawn(async move {
-            #[derive(Deserialize)]
-            struct Hits {
-                results: Vec<Hit>,
-            }
             let result = engine
                 .call(
                     "session::search",
@@ -241,7 +254,6 @@ impl App {
                 )
                 .await
                 .and_then(parse::<Hits>)
-                .map(|r| r.results)
                 .map_err(err);
             Reply::Browser(Response::Search(ticket, result))
         });
@@ -1020,6 +1032,18 @@ mod tests {
         assert_eq!(reason("pull_request", created), "acme/shop#12");
         assert_eq!(reason("branch", json!("feat/login-fix")), "feat/login-fix");
         assert_eq!(reason("branch", Value::Null), "Title match");
+    }
+
+    #[test]
+    fn an_empty_search_still_reports_archived_matches() {
+        let hits: Hits =
+            serde_json::from_value(json!({"results": [], "archived_matches": 2})).unwrap();
+        assert_eq!(
+            hits.status(true, 0),
+            "No matching conversations · archived chats match too"
+        );
+        let old: Hits = serde_json::from_value(json!({"results": []})).unwrap();
+        assert_eq!(old.status(true, 0), "No matching conversations");
     }
 
     #[test]

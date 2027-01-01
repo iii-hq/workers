@@ -61,6 +61,24 @@ function reason(hit: SessionSearchHit): PaletteEntry['snippet'] {
   return text ? { text, ranges: [] } : undefined
 }
 
+/** The row that shows the archived matches. */
+export const SHOW_ARCHIVE = 'show-archive'
+
+export function archiveRow(
+  count: number,
+  run: () => void,
+  capped = false,
+): PaletteEntry {
+  return {
+    id: SHOW_ARCHIVE,
+    kind: 'chat',
+    title: `${count}${capped ? '+' : ''} more in archived chats`,
+    titleRanges: [],
+    icon: Archive,
+    run,
+  }
+}
+
 export interface SearchableChat {
   id: string
   title: string

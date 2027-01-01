@@ -554,6 +554,7 @@ impl SessionService {
         else {
             return Ok(SearchResponse {
                 results: Vec::new(),
+                archived_matches: None,
                 superseded: false,
             });
         };
@@ -576,11 +577,15 @@ impl SessionService {
             });
         }
         // Before any transcript is read: a left-out session costs nothing.
-        retain_archived(
-            &mut metas,
-            &Forest::new(&all),
-            req.archived.unwrap_or_default(),
-        );
+        let forest = Forest::new(&all);
+        let count_only = match req.archived {
+            Some(filter) => {
+                retain_archived(&mut metas, &forest, filter);
+                None
+            }
+            None => Some(forest.archived_ids()),
+        };
+        let mut archived_matches = 0;
 
         let by_id: HashMap<&str, &SessionMeta> =
             all.iter().map(|m| (m.session_id.as_str(), m)).collect();
@@ -617,6 +622,7 @@ impl SessionService {
                 }
                 return Ok(SearchResponse {
                     results: Vec::new(),
+                    archived_matches: None,
                     superseded: true,
                 });
             };
@@ -627,6 +633,13 @@ impl SessionService {
             let Some(found) = found else {
                 continue;
             };
+            if count_only
+                .as_ref()
+                .is_some_and(|ids| ids.contains(meta.session_id.as_str()))
+            {
+                archived_matches += 1;
+                continue;
+            }
             let matched_in = if found.pull_request.is_some() {
                 MatchedIn::PullRequest
             } else if found.branch.is_some() {
@@ -680,6 +693,7 @@ impl SessionService {
         if !turn.is_newest() {
             return Ok(SearchResponse {
                 results: Vec::new(),
+                archived_matches: None,
                 superseded: true,
             });
         }
@@ -691,6 +705,7 @@ impl SessionService {
         });
         hits.truncate(limit);
         Ok(SearchResponse {
+            archived_matches: (archived_matches > 0).then_some(archived_matches),
             results: hits.into_iter().map(|(_, hit)| hit).collect(),
             superseded: false,
         })
@@ -5242,7 +5257,7 @@ mod tests {
         let service = ticking_service(&dir);
         let root = session_with(
             &service,
-            "root",
+            "walrus",
             serde_json::json!({}),
             &["the walrus plan"],
         )
@@ -5256,13 +5271,13 @@ mod tests {
         .await;
         let live = session_with(&service, "live", serde_json::json!({}), &["walrus live"]).await;
         service.archive(&root, None).await.expect("archive");
-        let search = |archived: Option<ArchivedFilter>| {
+        let search = |archived: Option<ArchivedFilter>, limit| {
             let service = &service;
             async move {
-                let mut ids: Vec<String> = service
+                let reply = service
                     .search(SearchRequest {
                         query: "walrus".into(),
-                        limit: None,
+                        limit,
                         kinds: None,
                         roots: None,
                         archived,
@@ -5270,23 +5285,34 @@ mod tests {
                         searcher: None,
                     })
                     .await
-                    .expect("search")
+                    .expect("search");
+                let mut ids: Vec<String> = reply
                     .results
                     .into_iter()
                     .map(|hit| hit.session_id)
                     .collect();
                 ids.sort();
-                ids
+                (ids, reply.archived_matches)
             }
         };
+        assert_eq!(search(None, None).await, (vec![live.clone()], Some(2)));
+        assert_eq!(search(None, Some(1)).await, (vec![live.clone()], Some(2)));
         assert_eq!(
-            search(Some(ArchivedFilter::Exclude)).await,
-            vec![live.clone()]
+            search(Some(ArchivedFilter::Exclude), None).await,
+            (vec![live.clone()], None)
         );
-        let mut archived = vec![root.clone(), sub.clone()];
+        let mut archived = vec![root, sub];
         archived.sort();
-        assert_eq!(search(Some(ArchivedFilter::Only)).await, archived);
-        assert_eq!(search(None).await.len(), 3);
+        assert_eq!(
+            search(Some(ArchivedFilter::Only), None).await,
+            (archived.clone(), None)
+        );
+        archived.push(live);
+        archived.sort();
+        assert_eq!(
+            search(Some(ArchivedFilter::Any), None).await,
+            (archived, None)
+        );
     }
 
     /// P1: a whole-map write from a client holding an old copy neither

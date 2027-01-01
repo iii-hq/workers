@@ -51,8 +51,19 @@ const EMPTY_HINT: &str = "No past conversation holds all of these words. Before 
      was not said, search again with one word at a time, the most distinctive first, or with \
      another word for the same thing.";
 
+/// [`EMPTY_HINT`] in a bank created again after a deletion.
+const ARCHIVED_LEFT_OUT: &str = "No past conversation outside the archive holds all of these \
+     words. Search again with fewer or other words, or with archived: \"only\" to look there too.";
 pub const SEARCHED: &str = "session-search";
 pub const UNAVAILABLE: &str = "session-search-unavailable";
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchivedFilter {
+    Any,
+    Only,
+    Exclude,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ConversationsRequest {
@@ -75,6 +86,11 @@ pub struct ConversationsRequest {
     /// Lines a search returns, 1 to 10 (default 5).
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Archived chats are counted by default. Use `any` to include them,
+    /// `only` for archived chats or `exclude` to skip the count. A
+    /// session-manager that doesn't count them yet returns them by default.
+    #[serde(default)]
+    pub archived: Option<ArchivedFilter>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -85,6 +101,9 @@ pub struct ConversationsResponse {
     /// answer in time, or cannot filter by bank; no lines then says nothing.
     pub retrieval: String,
     pub lines: Vec<ConversationLine>,
+    /// Matching archived chats left out of a search, when known and nonzero.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_matches: Option<u64>,
     /// What to do next: after a search with lines, how to read around one;
     /// after one that found nothing, to try fewer words.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -151,24 +170,45 @@ pub async fn conversations(
             bank,
             retrieval: retrieval.into(),
             lines,
+            archived_matches: None,
             hint: None,
         });
     }
     let call = |function_id: &'static str, payload: Value| {
         session_page(&deps.iii, function_id, payload, TOTAL_MS)
     };
+    let leaves_out = req.archived.is_none();
     let found = tokio::time::timeout(
         Duration::from_millis(TOTAL_MS),
-        search(&bank, query, limit as usize, own, &store, call),
+        search(
+            &bank,
+            query,
+            limit as usize,
+            own,
+            &store,
+            req.archived,
+            call,
+        ),
     )
     .await;
-    let (retrieval, lines) = found.unwrap_or(Ok((UNAVAILABLE, Vec::new())))?;
+    let (retrieval, lines, archived_matches) =
+        found.unwrap_or(Ok((UNAVAILABLE, Vec::new(), None)))?;
     // [`around`] reads nothing in a bank created again after a deletion.
     let readable = matches!(store.deleted_at(&bank), Ok(None));
+    // Deleted while the search ran: what it counted is from before.
+    let archived_matches = archived_matches.filter(|_| readable);
     Ok(ConversationsResponse {
         bank,
         retrieval: retrieval.into(),
-        hint: hint(retrieval, &lines, readable),
+        archived_matches,
+        hint: if archived_matches.is_some() && lines.is_empty() {
+            Some("Archived chats match. Search again with archived: \"only\" to read them.")
+        } else if !readable && leaves_out && retrieval == SEARCHED && lines.is_empty() {
+            // The same words whether or not one matched.
+            Some(ARCHIVED_LEFT_OUT)
+        } else {
+            hint(retrieval, &lines, readable)
+        },
         lines,
     })
 }
@@ -348,13 +388,14 @@ async fn search<C, F>(
     limit: usize,
     own_session: Option<&str>,
     store: &Store,
+    archived: Option<ArchivedFilter>,
     call: C,
-) -> Result<(&'static str, Vec<ConversationLine>), MemoryError>
+) -> Result<(&'static str, Vec<ConversationLine>, Option<u64>), MemoryError>
 where
     C: Fn(&'static str, Value) -> F,
     F: Future<Output = Result<Value, Error>>,
 {
-    let unavailable = Ok((UNAVAILABLE, Vec::new()));
+    let unavailable = Ok((UNAVAILABLE, Vec::new(), None));
     // Sessions keep a deleted bank's stamp: a bank created again under its
     // name must not read them, so an unknown cut searches nothing.
     let cutoff = match store.deleted_at(bank) {
@@ -364,15 +405,15 @@ where
             return unavailable;
         }
     };
-    let reply = call(
-        "session::search",
-        json!({
-            "query": query, "limit": if cutoff.is_some() { CUTOFF_HITS } else { HITS },
-            "kinds": ["user"], "roots": true,
-            "origin": { "memory_bank": bank },
-        }),
-    )
-    .await;
+    let mut payload = json!({
+        "query": query, "limit": if cutoff.is_some() { CUTOFF_HITS } else { HITS },
+        "kinds": ["user"], "roots": true,
+        "origin": { "memory_bank": bank },
+    });
+    if let Some(filter) = &archived {
+        payload["archived"] = json!(filter);
+    }
+    let reply = call("session::search", payload).await;
     let reply = match reply {
         Ok(reply) => reply,
         Err(e) if session_code(&e, "session/invalid_request") => {
@@ -419,7 +460,11 @@ where
     if failed && lines.is_empty() {
         return unavailable;
     }
-    Ok((SEARCHED, lines))
+    // It counts what predates a bank's deletion too, which stays untold.
+    let archived_matches = reply["archived_matches"]
+        .as_u64()
+        .filter(|&n| n > 0 && cutoff.is_none() && archived.is_none());
+    Ok((SEARCHED, lines, archived_matches))
 }
 
 /// The `(session_id, entry_id)` of each hit the server proved is `bank`'s,
@@ -604,14 +649,68 @@ mod tests {
     ) -> Result<(&'static str, Vec<ConversationLine>), MemoryError> {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().to_path_buf()).unwrap();
-        search("blog", "ferry harbor", limit, own, &store, |id, payload| {
-            fake.call(id, payload)
-        })
+        search(
+            "blog",
+            "ferry harbor",
+            limit,
+            own,
+            &store,
+            None,
+            |id, payload| fake.call(id, payload),
+        )
         .await
+        .map(|(retrieval, lines, _)| (retrieval, lines))
     }
 
     fn texts(lines: &[ConversationLine]) -> Vec<&str> {
         lines.iter().map(|l| l.text.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn archived_matches_are_counted_unless_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        for (filter, expected) in [(None, Some(3)), (Some(ArchivedFilter::Only), None)] {
+            let (_, _, count) = search(
+                "blog",
+                "ferry",
+                5,
+                None,
+                &store,
+                filter,
+                |_, payload| async move {
+                    if expected.is_some() {
+                        assert!(payload.get("archived").is_none());
+                        Ok(json!({"results": [], "archived_matches": 3}))
+                    } else {
+                        assert_eq!(payload["archived"], "only");
+                        Ok(json!({"results": []}))
+                    }
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(count, expected);
+        }
+    }
+
+    // Prevents: a bank created again telling that something from before its deletion matched.
+    #[tokio::test]
+    async fn a_bank_created_again_says_nothing_of_archived_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        std::fs::create_dir_all(dir.path().join(".trash")).unwrap();
+        std::fs::write(dir.path().join(".trash/blog-1000"), "").unwrap();
+        assert!(store.deleted_at("blog").unwrap().is_some());
+        for matches in [json!(3), Value::Null] {
+            let (_, lines, count) = search("blog", "ferry", 5, None, &store, None, |_, _| {
+                let matches = matches.clone();
+                async move { Ok(json!({"results": [], "archived_matches": matches})) }
+            })
+            .await
+            .unwrap();
+            assert_eq!((lines.len(), count), (0, None));
+        }
     }
 
     #[tokio::test]
@@ -873,11 +972,12 @@ mod tests {
             Fake::new(hits, &replies)
         };
         let after = fake();
-        let (retrieval, lines) = search("blog", "ferry harbor", 10, None, &store, |id, p| {
-            after.call(id, p)
-        })
-        .await
-        .unwrap();
+        let (retrieval, lines, _) =
+            search("blog", "ferry harbor", 10, None, &store, None, |id, p| {
+                after.call(id, p)
+            })
+            .await
+            .unwrap();
         assert_eq!(retrieval, SEARCHED);
         assert_eq!(texts(&lines), ["ferry harbor e-after"]);
         assert_eq!(after.reads(), ["e-before", "e-zero", "e-bare", "e-after"]);
@@ -892,11 +992,11 @@ mod tests {
         let store = Store::open(blocked.path().to_path_buf()).unwrap();
         std::fs::write(blocked.path().join(".trash"), "").unwrap();
         let unknown = fake();
-        let found = search("blog", "ferry harbor", 10, None, &store, |id, p| {
+        let found = search("blog", "ferry harbor", 10, None, &store, None, |id, p| {
             unknown.call(id, p)
         })
         .await;
-        assert_eq!(found.unwrap(), (UNAVAILABLE, vec![]));
+        assert_eq!(found.unwrap(), (UNAVAILABLE, vec![], None));
         assert!(unknown.calls.lock().unwrap().is_empty());
     }
 
@@ -1046,6 +1146,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let deps = deps(dir.path());
         let ask = |query: &str, bank: Option<&str>, limit: Option<u32>| ConversationsRequest {
+            archived: None,
             query: query.into(),
             session_id: None,
             entry_id: None,
@@ -1077,6 +1178,7 @@ mod tests {
         let deps = deps(dir.path());
         a_turn("conv-new", "user", "w-abc");
         let req = ConversationsRequest {
+            archived: None,
             query: "ferry harbor".into(),
             session_id: None,
             entry_id: None,
@@ -1225,6 +1327,7 @@ mod tests {
         }
         let read = |session_id: Option<&str>, entry_id: Option<&str>, bank: Option<&str>| {
             let req = ConversationsRequest {
+                archived: None,
                 query: String::new(),
                 session_id: session_id.map(str::to_string),
                 entry_id: entry_id.map(str::to_string),

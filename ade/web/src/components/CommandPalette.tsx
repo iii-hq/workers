@@ -67,6 +67,7 @@ import {
   matchDigitIndex,
   matchesKeybinding,
 } from '@/lib/keybindings/registry'
+import { archiveRow, SHOW_ARCHIVE } from '@/lib/palette/chat-search'
 import {
   type RegisteredPaletteSource,
   searchPaletteSources,
@@ -450,6 +451,8 @@ export function CommandPalette({
   // Live rows remember the query they answered: rows for "alpha" must not
   // stand in the list once the query reads "beta".
   const [liveAnswer, setLiveAnswer] = useState(NO_LIVE_ANSWER)
+  /** How many archived chats the person just had shown; said to who can't see it. */
+  const [archiveShown, setArchiveShown] = useState(0)
   const [searching, setSearching] = useState(false)
   const [recents, setRecents] = useState<RecentEntry[]>([])
   const [numbering, setNumbering] = useState(false)
@@ -489,6 +492,8 @@ export function CommandPalette({
   useEffect(() => {
     if (!open) return
     const opener = document.activeElement as HTMLElement | null
+    setLiveAnswer(NO_LIVE_ANSWER)
+    setArchiveShown(0)
     setQuery(initialQuery)
     setFilter('all')
     activeIdRef.current = null
@@ -574,9 +579,25 @@ export function CommandPalette({
           // Without it the rows above stand as they are.
           const rest = await more?.catch(() => null)
           if (!rest) return
+          const unread = first.unread + rest.unread
+          const expand = () => {
+            activeIdRef.current = rest.entries[0]?.id ?? null
+            setArchiveShown(rest.entries.length)
+            setLiveAnswer({
+              text,
+              entries: [...first.entries, ...rest.entries],
+              unread,
+            })
+            inputRef.current?.focus()
+          }
           show({
-            entries: [...first.entries, ...rest.entries],
-            unread: first.unread + rest.unread,
+            entries: rest.entries.length
+              ? [
+                  ...first.entries,
+                  archiveRow(rest.entries.length, expand, rest.capped),
+                ]
+              : first.entries,
+            unread,
             missed: rest.missed,
           })
         })
@@ -698,6 +719,8 @@ export function CommandPalette({
     if (!parsed.text || mode) return null
     const tally = countKinds(searchable, parsed.text)
     for (const entry of [...live, ...sourceEntries]) {
+      // It stands for chats that aren't shown yet, and is none itself.
+      if (entry.id === SHOW_ARCHIVE) continue
       tally.set(entry.kind, (tally.get(entry.kind) ?? 0) + 1)
     }
     return tally
@@ -721,6 +744,7 @@ export function CommandPalette({
   // remembered row, the effect below put the old pick back whenever it still
   // matched, so typing never moved the highlight to what you were typing.
   const restart = () => {
+    setArchiveShown(0)
     activeIdRef.current = null
     setActive(0)
   }
@@ -739,6 +763,7 @@ export function CommandPalette({
 
   const choose = (entry: PaletteEntry | undefined) => {
     if (!entry) return
+    if (entry.id === SHOW_ARCHIVE) return entry.run()
     // A source row is one answer to one query; it has no place in recents.
     if (!entry.id.startsWith('source:')) recordRecent(entry.id)
     onClose()
@@ -904,6 +929,7 @@ export function CommandPalette({
                 // replaces the chip, as it would in an empty field: never
                 // `>` + `>focus`, a query nothing matches.
                 const swapsMode = mode !== null && next[0] in MODE_LABEL
+                setLiveAnswer(NO_LIVE_ANSWER)
                 setQuery(swapsMode ? next : (mode ?? '') + next)
                 restart()
               }}
@@ -997,6 +1023,13 @@ export function CommandPalette({
             {registryNotice}
           </div>
         ) : null}
+        <span role="status" className="sr-only" data-archive-shown="">
+          {archiveShown === 0
+            ? ''
+            : archiveShown === 1
+              ? '1 archived chat shown. Enter opens it.'
+              : `${archiveShown} archived chats shown. Enter opens the first.`}
+        </span>
         <UnreadChats
           count={chatsAnswered.unread}
           missed={chatsAnswered.missed}
@@ -1125,7 +1158,7 @@ export function CommandPalette({
                             <FunctionId id={entry.title} ranges={titleRanges} />
                           ) : (
                             <span
-                              className={`max-w-[70%] shrink-0 ${ROW_TITLE} ${
+                              className={`max-w-[70%] shrink-0 ${entry.id === SHOW_ARCHIVE ? 'truncate text-sm text-muted-foreground' : ROW_TITLE} ${
                                 entry.kind === 'worker'
                                   ? 'font-geist-mono font-medium tracking-[-0.02em] sm:text-body'
                                   : ''
@@ -1210,7 +1243,11 @@ export function CommandPalette({
             {searching ? (
               <span className="font-normal text-ink-ghost">Searching…</span>
             ) : null}
-            {lit ? KIND_ACTION[lit.kind] : null}
+            {lit
+              ? lit.id === SHOW_ARCHIVE
+                ? 'Show'
+                : KIND_ACTION[lit.kind]
+              : null}
             {lit ? (
               <KeyCombo
                 binding={bindingsFor('palette.choose', platform)[0]}

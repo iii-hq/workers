@@ -308,9 +308,10 @@ export interface SessionSearchHit {
 /**
  * Find chats by what was said in them: fuzzy (word starts and typos match)
  * over titles and message text, best first, whatever their age. Archived
- * conversations stay out, as they do in the sidebar, or are the only ones
- * (`archived`). Sub-agents always stay out (`roots`): they repeat their chat's
- * words, and would fill the limit. A session-manager that predates
+ * conversations are searched separately so the palette can count only
+ * the rows it can show, without delaying other chats. Sub-agents always
+ * stay out (`roots`): they repeat their chat's words and fill the limit.
+ * A session-manager that predates
  * `session::search` answers with an empty list rather than an error, so the
  * palette falls back to its title match.
  *

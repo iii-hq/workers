@@ -118,6 +118,7 @@ tree. Press `Enter` to open the selected sub-agent. Press `←` with the compose
 empty or in NORMAL mode to return to the same tree row. From the tree, press
 `←` or `Esc` to return to the same search.
 
+Archived chats stay out of the results. The status line says when some match.
 Type words from a title or from a user or assistant message to search the full
 history, or a pull request (`#12`, `owner/repo#12` or its link) to find the
 conversations that created or mention it, or a branch to find the ones that were

@@ -142,7 +142,11 @@ export type PaletteLiveSearch = (input: {
   text: string
   signal: AbortSignal
   onRows?: (entries: PaletteEntry[]) => void
-}) => Promise<PaletteLiveAnswer & { more?: Promise<PaletteLiveAnswer> }>
+}) => Promise<
+  PaletteLiveAnswer & {
+    more?: Promise<PaletteLiveAnswer & { capped?: boolean }>
+  }
+>
 
 export interface PaletteLiveAnswer {
   entries: PaletteEntry[]

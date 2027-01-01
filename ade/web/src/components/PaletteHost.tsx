@@ -148,8 +148,6 @@ const PAGE_ACTIONS: Partial<Record<string, KeybindingActionId>> = {
 /** As many as `session::search` gives: side chats are taken out afterwards, and
  *  each repeats what its conversation says. */
 const CHAT_HITS = 100
-/** The best few of the archive, which stand below every other chat. */
-const ARCHIVED_ROWS = 10
 
 /** The chats this client holds, and which of them search may show. */
 function heldChats(conversations: readonly Conversation[]): HeldChats {
@@ -313,7 +311,7 @@ export function PaletteHost({
           openConversationInPanel,
           true,
         )
-        return { entries: entries.slice(0, ARCHIVED_ROWS), unread }
+        return { entries, unread, capped: all.length === CHAT_HITS }
       }
       return {
         ...found,
