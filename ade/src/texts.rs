@@ -124,7 +124,7 @@ struct TextInput {
     /// A text to change instead of writing a new one.
     #[serde(default)]
     previous: Option<String>,
-    /// What to do with `previous`; ignored without one.
+    /// What to do with `previous`, which it needs.
     #[serde(default)]
     change: Option<Change>,
 }
@@ -184,11 +184,16 @@ impl Kind {
         if input.text.trim().is_empty() {
             return Err(fail("EMPTY_TEXT", "There is nothing to write about."));
         }
+        let previous = input.previous.filter(|text| !text.trim().is_empty());
+        // Else a new text would be written, and a call spent, unasked.
+        if input.change.is_some() && previous.is_none() {
+            return Err(fail("NO_PREVIOUS", "There is no text to change."));
+        }
         let mut payload = json!({ "kind": self.id, "text": input.text });
         if let Some(scope) = input.scope.filter(|scope| !scope.is_empty()) {
             payload["scope"] = json!(scope);
         }
-        if let Some(previous) = input.previous.filter(|text| !text.trim().is_empty()) {
+        if let Some(previous) = previous {
             payload["previous"] = json!(previous);
             if let Some(change) = input.change {
                 payload["change"] = json!(change);

@@ -107,8 +107,7 @@ async fn the_material_its_place_and_the_change_are_passed_on() {
         model: "small::one".into(),
     };
     assert_eq!(out, expected);
-    // `writing` refuses a change without a previous text.
-    let asked = input(json!({ "text": "TALK", "scope": [], "previous": " ", "change": "shorter" }));
+    let asked = input(json!({ "text": "TALK", "scope": [], "previous": " " }));
     kind("review").write(&writing, asked).await.unwrap();
     assert_eq!(
         *writing.seen.lock().unwrap(),
@@ -131,6 +130,19 @@ async fn nothing_to_write_about_asks_no_model() {
     let asked = input(json!({ "text": " \n" }));
     let error = kind("issue").write(&writing, asked).await.unwrap_err();
     assert_eq!(code(error).0, "EMPTY_TEXT");
+    assert!(writing.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_change_without_a_text_to_change_asks_no_model() {
+    let writing = Writing::says("text");
+    for asked in [
+        json!({ "text": "TALK", "change": "again" }),
+        json!({ "text": "TALK", "change": "shorter", "previous": " \n" }),
+    ] {
+        let error = kind("comment").write(&writing, input(asked)).await;
+        assert_eq!(code(error.unwrap_err()).0, "NO_PREVIOUS");
+    }
     assert!(writing.seen.lock().unwrap().is_empty());
 }
 
