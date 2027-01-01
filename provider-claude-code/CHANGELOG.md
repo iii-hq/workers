@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Claude Code knows when and how to use a canvas.** The note sessions get about
+  iii says that screens are shown on a canvas of the `canvas` worker before they
+  are built, where the guide to pulling what one has and saving to it is
+  (`directory::skills::get id=canvas`, then `id=canvas/craft`), and to give the
+  session id in every `canvas::` call: without it the call counts as the
+  person's, and their notes don't reach the conversation. A conversation that
+  already has the note keeps the old one until it is compacted or you start a new
+  one.
 - **Claude Code is told how to write to another conversation's agent**
   (`harness::tell`, `harness::peers`), whatever account or harness that one runs
   in. In the modes that ask you about commands it does so without a permission
