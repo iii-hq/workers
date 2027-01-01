@@ -22,11 +22,11 @@ mod lists;
 mod scrub;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use futures_util::future::BoxFuture;
 use iii_sdk::errors::Error;
-use iii_sdk::{Capture, RegisterFunction, Source};
+use iii_sdk::{Capture, ObserverState, RegisterFunction, Source};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -46,6 +46,7 @@ use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
 use crate::locks::SessionLocks;
 use crate::observed::Delivered;
+use crate::observers::Kept;
 use crate::policy::CompiledPolicy;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
@@ -61,6 +62,9 @@ const SCRUB_ID: &str = "secrets::form::scrub";
 const ON_CHANGED_FN: &str = "secrets::form::on-changed";
 /// How long `secrets`, or the engine, may take to say that it is there.
 const THERE_IN_MS: u64 = 2_000;
+/// How often this harness looks whether its connection is over, in its own memory.
+/// The SDK waits two seconds before it connects again, so it sees each time.
+const CONNECTION_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 /// The observer target of [`ON_CHANGED_FN`].
 pub const ON_FORM_ID: &str = "harness::private-form::on-changed";
 /// An entry's `deliver_to`: its answer comes back here.
@@ -99,10 +103,15 @@ pub struct Forms {
     /// One settlement of a form at a time.
     settling: SessionLocks,
     inner: Arc<Mutex<Inner>>,
+    /// The observer of [`ON_CHANGED_FN`]: by its state the engine says whether
+    /// `secrets` is there.
+    watches: Arc<OnceLock<Kept>>,
 }
 
 #[derive(Default)]
 struct Inner {
+    /// The rounds of [`run`] began.
+    started: bool,
     /// The forms that wait for a person: form id to its conversation.
     waiting: BTreeMap<String, String>,
     /// The conversations a person filled a form in; `None` until it was read.
@@ -122,6 +131,31 @@ struct Inner {
 impl Forms {
     fn with<T>(&self, change: impl FnOnce(&mut Inner) -> T) -> T {
         change(&mut self.inner.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// The engine has no `secrets` and will say so when it comes.
+    fn waited_for(&self) -> bool {
+        let state = self.watches.get().map(Kept::state);
+        state == Some(ObserverState::Pending)
+    }
+
+    /// `secrets` was not there when the engine was asked, and the engine has not
+    /// said since that it came. It says so before any worker can have a value from
+    /// it, and on the connection that the workers' answers come by: the function
+    /// that is observed is registered ahead of those that give values out.
+    /// That holds for one connection ([`watch_the_connection`]).
+    fn never_here(&self) -> bool {
+        self.with(|inner| matches!(inner.known, Known::Never)) && self.waited_for()
+    }
+
+    /// The engine said something of it: whoever believed that it never was there
+    /// asks again, and the log has no errors of workers in it until somebody did.
+    fn came(&self) {
+        self.with(|inner| {
+            if matches!(inner.known, Known::Never) {
+                inner.know(Known::Unsure);
+            }
+        });
     }
 }
 
@@ -167,6 +201,9 @@ async fn call_within(
 ) -> Result<Value, Failed> {
     let listed = !deps.function_known_absent(function_id).await;
     if !listed {
+        if deps.private_forms.never_here() {
+            return Err(Failed::Absent);
+        }
         is_there(deps, function_id).await?;
     }
     let answer = deps
@@ -203,10 +240,8 @@ async fn call_within(
 async fn is_there(deps: &Deps, function_id: &str) -> Result<(), Failed> {
     let engine = crate::clients::EngineClient::new(deps.iii.clone(), THERE_IN_MS);
     let namespace = crate::clients::engine::own_namespace();
-    match engine
-        .has_function(&namespace, function_id, THERE_IN_MS)
-        .await
-    {
+    let asked = engine.has_function(&namespace, function_id, THERE_IN_MS);
+    match crate::trace_tags::run_hidden("private values", asked).await {
         Some(true) => Ok(()),
         Some(false) => Err(Failed::Absent),
         None => Err(Failed::Late),
@@ -689,16 +724,20 @@ pub(crate) fn opened<'a>(
 /// Reconcile once now, then on every engine worker change and at least once
 /// a minute.
 async fn run(deps: Arc<Deps>) {
+    deps.private_forms.with(|inner| inner.started = true);
     loop {
         reconcile(&deps).await;
         crate::needs_you::approvals::next_round(&deps.kicks.private_forms).await;
     }
 }
 
-/// Register [`ON_FORM_ID`], observe `secrets::form::on-changed` with it, and
-/// start the reconcile loop. The event is a nudge: what became of the form
-/// is read from `secrets`.
-pub fn register(deps: &Arc<Deps>) {
+/// Before the first turn can run: observe `secrets::form::on-changed` with
+/// [`ON_FORM_ID`], and ask once whether `secrets` is there, so that no
+/// conversation has to. An engine that takes longer than [`THERE_IN_MS`] to
+/// say holds nothing up: until it does each message asks for itself.
+///
+/// The event is a nudge: what became of the form is read from `secrets`.
+pub async fn at_start(deps: &Arc<Deps>) {
     let target = deps.clone();
     deps.iii.register_function(
         ON_FORM_ID,
@@ -716,6 +755,8 @@ pub fn register(deps: &Arc<Deps>) {
                     && let (Some(form_id), Some(session_id)) =
                         (event["form_id"].as_str(), event["session_id"].as_str())
                     && event["state"] != "waiting"
+                    // Else the first round settles it, once turns can begin.
+                    && deps.private_forms.with(|inner| inner.started)
                     && let Err(error) = settle(&deps, session_id, form_id).await
                 {
                     tracing::warn!(%form_id, %error, "a private form is not settled yet");
@@ -731,12 +772,56 @@ pub fn register(deps: &Arc<Deps>) {
         .metadata(json!({ "internal": true })),
     );
     let iii = deps.iii.clone();
-    let _observer = crate::observers::keep(move || {
-        iii.observe(
+    // Without the observer, which would hold itself.
+    let forms = Forms {
+        watches: Arc::default(),
+        ..deps.private_forms.clone()
+    };
+    let rounds = deps.kicks.private_forms.clone();
+    let observer = crate::observers::keep(move || {
+        let handle = iii.observe(
             Source::function(ON_CHANGED_FN).capture([Capture::Output]),
             ON_FORM_ID,
-        )
+        );
+        let (forms, rounds) = (forms.clone(), rounds.clone());
+        // The listener lives as long as the observer.
+        let _ = handle.on_state_change(move |state, _| {
+            if *state != ObserverState::Pending {
+                forms.came();
+                rounds.notify_one();
+            }
+        });
+        handle
     });
+    _ = deps.private_forms.watches.set(observer);
+    tokio::spawn(watch_the_connection(deps.clone()));
+    let limit = std::time::Duration::from_millis(THERE_IN_MS);
+    if tokio::time::timeout(limit, scrub::probe(deps))
+        .await
+        .is_err()
+    {
+        tracing::warn!("nobody said yet whether `secrets` is there: each message asks");
+    }
+}
+
+/// That nothing is stored was said by the engine behind a connection. Once that is
+/// over, the next one may have another engine behind it, and its first answer a
+/// private value in it: nothing is believed until that one was asked.
+async fn watch_the_connection(deps: Arc<Deps>) {
+    loop {
+        tokio::time::sleep(CONNECTION_EVERY).await;
+        if deps.iii.engine_supports_observe().is_none() {
+            deps.private_forms.with(|inner| {
+                if !matches!(inner.known, Known::Some) {
+                    inner.know(Known::Unsure);
+                }
+            });
+        }
+    }
+}
+
+/// Settle what waits, and ask on a clock for what was missed.
+pub fn register(deps: &Arc<Deps>) {
     tokio::spawn(run(deps.clone()));
     tokio::spawn(away::watch(deps.clone()));
 }

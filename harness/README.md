@@ -1354,9 +1354,22 @@ could not check is held back, with `private_value_check_failed`, or
 `private_value_check_late` when it was too long to be checked in ten seconds.
 While `secrets` is not there at all, as when it is updated, only the
 conversations where a form was filled (and their sub-agents) hold answers back.
-The engine is asked whether that is so (`engine::functions::info`), since this
-worker's own list of functions is a moment behind; when it does not say, answers
-are held back as while `secrets` does not answer.
+This worker keeps no value, so it cannot cut them by itself: in any other
+conversation an answer goes on as it is, also that of a worker that still has a
+value in its memory. The engine is asked whether `secrets` is there
+(`engine::functions::info`), since this worker's own list of functions is a moment
+behind; when it does not say, answers are held back as while `secrets` does not
+answer.
+
+An engine that never had `secrets` is asked once, when this worker starts, and
+not in any turn. It is asked again when it says that `secrets` came: this worker
+observes `secrets::form::on-changed`, which `secrets` registers ahead of the
+function that gives values out, and the state of that observer comes on the same
+connection as the workers' answers, before any that can have a value in it. It is
+also asked again after the connection was over, since another engine may be behind
+the next one. The start waits two seconds for the answer. An engine that takes
+longer holds nothing else up: each message then asks for itself until one is
+answered.
 A value cut in pieces or rewritten is not recognised, and neither is one that a
 hook puts in a call's `arguments`.
 

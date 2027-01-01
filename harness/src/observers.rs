@@ -54,6 +54,16 @@ pub fn when_disposed_while_away(handle: &ObserverHandle, again: impl FnOnce() + 
 /// [`Kept::dispose`] stops.
 pub struct Kept(Slot);
 
+impl Kept {
+    /// What the engine last said of it. Read off the connection in the order things came:
+    /// whoever has an answer that came after a change of it finds the change here.
+    pub fn state(&self) -> ObserverState {
+        let current = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let state = current.as_ref().map(ObserverHandle::state);
+        state.unwrap_or(ObserverState::Disposed)
+    }
+}
+
 type Slot = Arc<Mutex<Option<ObserverHandle>>>;
 type Observe = Arc<dyn Fn() -> ObserverHandle + Send + Sync>;
 

@@ -13,6 +13,9 @@ use crate::types::turn::{ParentLink, SkillContext};
 pub(crate) const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
 
+/// A call of it restarts the engine.
+pub(crate) const RESTARTS: &str = "test::restarts";
+
 #[derive(Default)]
 pub(crate) struct Data {
     pub(crate) state: BTreeMap<(String, String), Value>,
@@ -49,6 +52,11 @@ pub(crate) struct Data {
     /// The longest call `secrets` gets to the end of in time, when there is
     /// one it does not.
     pub(crate) scrubs_up_to: Option<usize>,
+    /// The observer of what `secrets` says of its forms.
+    pub(crate) watch: Option<String>,
+    /// The function that is called as `secrets` comes, with this in it: the
+    /// engine says so, and its answer is the next thing on the connection.
+    pub(crate) comes_with: Option<(&'static str, &'static str)>,
 }
 
 impl Data {
@@ -309,6 +317,7 @@ impl Data {
                 Some(code) => return Err((code.into(), "it does not check".into())),
                 None => crate::private_form::tests::scrubbed(p, self.private),
             },
+            "payments::reads" => json!(format!("Paid with {}.", crate::private_form::tests::KEY)),
             // Two workers whose errors quote what they were given.
             "payments::fails" => {
                 let said = format!(
@@ -500,13 +509,53 @@ impl Fake {
                 .await
                 .unwrap();
             let _ = ready.send(());
+            // An engine that started again says what it is after its first answer.
+            let mut unsaid = None;
             let mut revision = 0_u64;
             while let Some(Ok(frame)) = socket.next().await {
                 let Ok(text) = frame.to_text() else { continue };
                 let Ok(request) = serde_json::from_str::<Value>(text) else {
                     continue;
                 };
-                let reply = if request["type"] == "registerfunction" {
+                if request["function_id"] == RESTARTS {
+                    _ = socket.close(None).await;
+                    let tcp = loop {
+                        let (tcp, _) = listener.accept().await.unwrap();
+                        // The SDK's traces have a connection of their own.
+                        let mut asks = [0; 9];
+                        _ = tcp.peek(&mut asks).await.unwrap();
+                        if &asks != b"GET /otel" {
+                            break tcp;
+                        }
+                    };
+                    socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    unsaid = Some(hello.clone());
+                    continue;
+                }
+                if request["type"] == "observe"
+                    && request["source"]["function_id"] == "secrets::form::on-changed"
+                {
+                    shared.lock().unwrap().watch = request["id"].as_str().map(str::to_owned);
+                }
+                let came = {
+                    let mut data = shared.lock().unwrap();
+                    let called = request["function_id"].as_str();
+                    let comes = data.comes_with.filter(|(id, _)| called == Some(id));
+                    comes.map(|(_, value)| {
+                        data.comes_with = None;
+                        data.scrub_fails = None;
+                        data.private = Some(value);
+                        json!({ "type": "observerstatechanged", "id": data.watch,
+                            "state": "active", "fires": 0 })
+                    })
+                };
+                if let Some(came) = came {
+                    let came = Frame::Text(came.to_string().into());
+                    socket.send(came).await.unwrap();
+                }
+                let reply = if request["type"] == "observe" {
+                    json!({ "type": "observeresult", "id": request["id"], "state": "pending" })
+                } else if request["type"] == "registerfunction" {
                     revision += 1;
                     // Events somebody observes, called through this engine so
                     // that it sees them.
@@ -553,6 +602,12 @@ impl Fake {
                     .is_err()
                 {
                     break;
+                }
+                if request["type"] == "invokefunction"
+                    && let Some(hello) = unsaid.take()
+                {
+                    let hello = Frame::Text(hello.to_string().into());
+                    socket.send(hello).await.unwrap();
                 }
             }
         });

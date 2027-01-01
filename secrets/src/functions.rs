@@ -130,6 +130,8 @@ fn not_worker_created(record: Option<&SecretRecord>) -> Result<(), SecretsError>
 /// Register `secrets::on-changed` and every function.
 pub fn register(ctx: &Arc<Ctx>) {
     events::register(&ctx.iii);
+    // Ahead of `RESOLVE`: by `secrets::form::on-changed`, the first of these, the
+    // harness hears that this worker came, before anybody can have a value from it.
     crate::form::handlers::register(ctx);
     register_fn::<SetRequest, SecretMeta, _, _>(
         ctx,

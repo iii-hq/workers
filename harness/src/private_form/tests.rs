@@ -419,29 +419,176 @@ async fn only_the_engine_says_that_secrets_is_away() {
     assert_eq!(fake.calls_to(INFO).len(), 6);
 }
 
-/// An engine that never had `secrets` isn't asked about each answer, and one
-/// that gets it with a value in it is asked as soon as it is there.
+/// An engine that never had `secrets` is asked once, before the first turn: no
+/// message asks again, and no round that a worker or the clock begins. One that
+/// gets it in the middle of a conversation, with a value in it, says so ahead of
+/// the first answer that can have the value, which is cut with nothing between the
+/// two: also when what listens to the engine is behind (`behind`). The log, which
+/// asks nobody, hears it from that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_engine_without_secrets_is_not_asked_each_time() {
+async fn an_engine_without_secrets_is_asked_once_and_heard_when_it_comes() {
     use crate::side_chat::tests::{Fake, MAIN};
-    let fake = Fake::with_conversation().await;
-    fake.data.lock().unwrap().scrub_fails = Some("function_not_found");
-    the_list_is_old(&fake).await;
+    for behind in [true, false] {
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().scrub_fails = Some("function_not_found");
+        the_list_is_old(&fake).await;
+        at_start(&Arc::new(fake.deps.clone())).await;
+        let said = || json!(format!("Paid with {KEY}."));
+        for _ in 0..10 {
+            let read = clean_value(&fake.deps, Reader::agent(MAIN), said()).await;
+            assert_eq!(read, Ok(said()));
+            reconcile(&fake.deps).await;
+            away::round(&fake.deps, 1_000).await;
+        }
+        assert_eq!(fake.calls_to("engine::functions::info").len(), 1);
+        // The SDK calls every listener on one thread.
+        let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+        let waits = Mutex::new(waits);
+        let _held = behind.then(|| {
+            let hold = move |_| _ = waits.lock().unwrap().recv();
+            fake.deps.iii.on_engine_supports_observe(hold)
+        });
+        fake.data.lock().unwrap().comes_with = Some(("payments::reads", KEY));
+        let reads = iii_sdk::protocol::CallRequest {
+            function_id: "payments::reads".into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(5_000),
+        };
+        let answer = fake.deps.iii.call(reads).await.unwrap();
+        assert_eq!(answer, said());
+        let never = || {
+            let known = fake.deps.private_forms.with(|inner| inner.known);
+            matches!(known, Known::Never)
+        };
+        if !behind {
+            until(|| !never()).await;
+            // It is there, and not all of its functions yet.
+            let fails = |with| fake.data.lock().unwrap().scrub_fails = with;
+            fails(Some("function_not_found"));
+            reconcile(&fake.deps).await;
+            fails(None);
+        }
+        assert_eq!(never(), behind);
+        let read = clean_value(&fake.deps, Reader::agent(MAIN), answer).await;
+        assert_eq!(read, Ok(json!("Paid with [private].")));
+        drop(goes_on);
+    }
+}
+
+/// What an engine said is over with the connection: the next one may be another
+/// engine, with a `secrets` in it. Its first answer has the value in it, ahead of
+/// anything that it says of itself, and is cut. One that has no `secrets` either is
+/// asked once more, and no more than that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_engine_that_restarts_is_asked_again() {
+    use crate::side_chat::tests::{Fake, MAIN, RESTARTS};
     let said = || json!(format!("Paid with {KEY}."));
-    for _ in 0..20 {
-        let read = clean_value(&fake.deps, Reader::agent(MAIN), said()).await;
-        assert_eq!(read, Ok(said()));
+    for there in [true, false] {
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().scrub_fails = Some("function_not_found");
+        the_list_is_old(&fake).await;
+        at_start(&Arc::new(fake.deps.clone())).await;
+        assert!(fake.deps.private_forms.never_here());
+        let call = |function: &str, timeout_ms| {
+            fake.deps.iii.call(iii_sdk::protocol::CallRequest {
+                function_id: function.into(),
+                payload: json!({}),
+                action: None,
+                timeout_ms: Some(timeout_ms),
+            })
+        };
+        _ = call(RESTARTS, 100).await;
+        until(|| fake.deps.iii.engine_supports_observe().is_none()).await;
+        if there {
+            let mut data = fake.data.lock().unwrap();
+            data.scrub_fails = None;
+            data.private = Some(KEY);
+        }
+        let answer = call("payments::reads", 10_000).await.unwrap();
+        assert!(!fake.deps.private_forms.never_here());
+        if there {
+            let read = clean_value(&fake.deps, Reader::agent(MAIN), said()).await;
+            assert_eq!((answer, read), (said(), Ok(json!("Paid with [private]."))));
+            // That something is stored is no word of the engine, and stays known.
+            _ = call(RESTARTS, 100).await;
+            until(|| fake.deps.iii.engine_supports_observe().is_none()).await;
+            call("payments::reads", 10_000).await.unwrap();
+            let known = fake.deps.private_forms.with(|inner| inner.known);
+            assert!(matches!(known, Known::Some), "{known:?}");
+            continue;
+        }
+        until(|| fake.deps.iii.engine_supports_observe().is_some()).await;
+        for _ in 0..10 {
+            reconcile(&fake.deps).await;
+            let read = clean_value(&fake.deps, Reader::agent(MAIN), said()).await;
+            assert_eq!(read, Ok(said()));
+        }
+        assert_eq!(fake.calls_to("engine::functions::info").len(), 2);
     }
-    assert_eq!(fake.calls_to("engine::functions::info").len(), 1);
-    {
-        let mut data = fake.data.lock().unwrap();
-        data.scrub_fails = None;
-        data.private = Some(KEY);
+}
+
+/// The start waits two seconds, and no longer, for an engine that does not answer
+/// and for a state that does not. Nothing is believed then: each message asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_engine_holds_up_neither_the_start_nor_the_question() {
+    use crate::side_chat::tests::{Fake, MAIN};
+    const INFO: &str = "engine::functions::info";
+    for silent in [INFO, "harness::state::get"] {
+        let fake = Fake::with_conversation().await;
+        the_list_is_old(&fake).await;
+        fake.data.lock().unwrap().silent.insert(silent.into());
+        // The state may take far longer than the start does.
+        let mut cfg = (*fake.deps.cfg().await).clone();
+        cfg.session_timeout_ms = 10_000;
+        *fake.deps.config.write().await = Arc::new(cfg);
+        let began = std::time::Instant::now();
+        at_start(&Arc::new(fake.deps.clone())).await;
+        let took = began.elapsed().as_millis() as u64;
+        assert!(took < THERE_IN_MS + 500, "{silent}: {took} ms");
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.silent.clear();
+            data.private = Some(KEY);
+        }
+        let asked = fake.calls_to(INFO).len();
+        let said = json!(format!("Paid with {KEY}."));
+        let read = clean_value(&fake.deps, Reader::agent(MAIN), said).await;
+        assert_eq!(read, Ok(json!("Paid with [private].")), "{silent}");
+        assert_eq!(fake.calls_to(INFO).len(), asked + 1, "{silent}");
     }
-    // A worker came: the forms are read again.
-    reconcile(&fake.deps).await;
-    let read = clean_value(&fake.deps, Reader::agent(MAIN), said()).await;
-    assert_eq!(read, Ok(json!("Paid with [private].")));
+}
+
+/// What `secrets` says of a form before the rounds begin is kept for the first
+/// one: its agent would go on before turns can run. That something is stored counts
+/// at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_form_is_settled_once_the_rounds_begin() {
+    use crate::side_chat::tests::Fake;
+    let fake = Fake::with_conversation().await;
+    let deps = Arc::new(fake.deps.clone());
+    at_start(&deps).await;
+    let event = crate::observed::envelope(
+        ON_CHANGED_FN,
+        json!({ "form_id": "f1", "session_id": "s1", "state": "filled", "kept": true }),
+    );
+    let tell = async || {
+        let told = iii_sdk::protocol::CallRequest {
+            function_id: ON_FORM_ID.into(),
+            payload: event.clone(),
+            action: None,
+            timeout_ms: Some(5_000),
+        };
+        _ = fake.deps.iii.call(told).await;
+    };
+    let inner = |change: fn(&mut Inner) -> bool| deps.private_forms.with(change);
+    inner(|inner| inner.waiting.insert("f1".into(), "s1".into()).is_none());
+    tell().await;
+    assert!(inner(|inner| matches!(inner.known, Known::Some)));
+    assert!(inner(|inner| inner.waiting.contains_key("f1")));
+    inner(|inner| std::mem::replace(&mut inner.started, true));
+    tell().await;
+    assert!(inner(|inner| inner.waiting.is_empty()));
 }
 
 /// Who restarts this harness while `secrets` does not answer, or both of them,

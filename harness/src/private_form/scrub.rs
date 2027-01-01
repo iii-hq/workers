@@ -74,6 +74,8 @@ pub enum Known {
     None {
         at: Instant,
     },
+    /// This engine never had it, as far as anybody knows ([`Forms::never_here`]).
+    Never,
     Some,
 }
 
@@ -86,7 +88,8 @@ impl Known {
 impl Inner {
     pub(super) fn know(&mut self, known: Known) {
         self.known = known;
-        MAY_HOLD.store(!matches!(known, Known::None { .. }), Ordering::Relaxed);
+        let none = matches!(known, Known::None { .. } | Known::Never);
+        MAY_HOLD.store(!none, Ordering::Relaxed);
     }
 
     /// Start the counts of this conversation again.
@@ -326,7 +329,8 @@ pub(super) async fn probe(deps: &Deps) {
     if stored(deps) {
         return;
     }
-    match call(deps, SCRUB_ID, json!({ "value": null })).await {
+    let asked = call(deps, SCRUB_ID, json!({ "value": null }));
+    match crate::trace_tags::run_hidden("private values", asked).await {
         Ok(answer) => _ = learn(deps, &answer),
         Err(Failed::Absent) => _ = never_had_it(deps).await,
         Err(_) => {}
@@ -334,14 +338,15 @@ pub(super) async fn probe(deps: &Deps) {
 }
 
 /// `secrets` is not on this engine, nothing says that it ever held something
-/// and nobody filled a form in. That is believed for a while, so that an engine
-/// without it is not asked about each answer.
+/// and nobody filled a form in. That is believed until the engine says that it
+/// came, so that an engine without it is asked once, and not about each answer.
 async fn never_had_it(deps: &Deps) -> bool {
     let read = away::read(deps).await && filled_in(deps).await.is_some_and(|all| all.is_empty());
+    let waited_for = deps.private_forms.waited_for();
     read && deps.private_forms.with(|inner| {
         let never = !matches!(inner.known, Known::Some);
-        if never {
-            inner.know(Known::None { at: Instant::now() });
+        if never && waited_for {
+            inner.know(Known::Never);
         }
         never
     })
@@ -395,7 +400,7 @@ pub(super) async fn given_here(deps: &Deps, session_id: &str) -> bool {
 }
 
 fn nothing_stored(deps: &Deps) -> bool {
-    deps.private_forms.with(|inner| inner.known.none())
+    deps.private_forms.with(|inner| inner.known.none()) || deps.private_forms.never_here()
 }
 
 fn stored(deps: &Deps) -> bool {
