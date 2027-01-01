@@ -861,7 +861,16 @@ export function ConversationSidebar({
         shownArrangement,
         { asleep, working },
       ),
-    [roots, grouping, pinned, projectsMode, chatProjects, shownArrangement, asleep, working],
+    [
+      roots,
+      grouping,
+      pinned,
+      projectsMode,
+      chatProjects,
+      shownArrangement,
+      asleep,
+      working,
+    ],
   )
   const { groupOrder, archivedGroups: filedGroups } = shownArrangement
   const groups = useHeldOrder(sortedGroups, {

@@ -1,5 +1,9 @@
 import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
-import { type CarriesOn, limitBells, useLimitsSaid } from '@/hooks/use-limit-waits'
+import {
+  type CarriesOn,
+  limitBells,
+  useLimitsSaid,
+} from '@/hooks/use-limit-waits'
 import { joinedCopies } from '@/lib/joined-copies'
 import { limitGap } from '@/lib/limit-gap'
 import { isLimited } from '@/lib/status-failure'
@@ -30,7 +34,12 @@ export function withLimitWaits(
   let changed = false
   const next = conversations.map((c) => {
     const decision = c.snoozed && isLimited(c) ? decisions?.get(c.id) : undefined
-    const carriesOn = decision === 'failed' ? undefined : decision === 'pending' ? SOON : waits.get(c.id) ?? (soon.has(c.id) ? SOON : undefined)
+    const carriesOn =
+      decision === 'failed'
+        ? undefined
+        : decision === 'pending'
+          ? SOON
+          : (waits.get(c.id) ?? (soon.has(c.id) ? SOON : undefined))
     if (carriesOn === c.carriesOn) return c
     changed = true
     return withCarriesOn(c, carriesOn)
@@ -46,7 +55,11 @@ export function useConversationsWithLimitWaits(
   carryOn: boolean,
 ): Conversation[] {
   const said = useLimitsSaid()
-  const decisions = useSyncExternalStore(limitBells.subscribe, limitBells.getSnapshot, limitBells.getSnapshot)
+  const decisions = useSyncExternalStore(
+    limitBells.subscribe,
+    limitBells.getSnapshot,
+    limitBells.getSnapshot,
+  )
   // Before the paint: "Limited" would show for a frame.
   useLayoutEffect(() => {
     limitGap.observe(

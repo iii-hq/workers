@@ -49,21 +49,33 @@ export function createLimitBells() {
       return
     }
     // A retry keeps the preceding turn's record until it finishes.
-    if (wait.trying || wait.reason !== 'limit' || wait.turnId === failure.previous) return
-    if (failure.waiting && wait.turnId !== failure.waiting && wait.state === "waiting") return
+    if (
+      wait.trying ||
+      wait.reason !== 'limit' ||
+      wait.turnId === failure.previous
+    )
+      return
+    if (
+      failure.waiting &&
+      wait.turnId !== failure.waiting &&
+      wait.state === 'waiting'
+    )
+      return
     if (wait.state !== 'waiting') {
       fail(id, failure)
       return
     }
     clearTimeout(failure.timer)
     failure.waiting = wait.turnId
-    show(id, wait.dueAtMs === null ? "pending" : undefined)
+    show(id, wait.dueAtMs === null ? 'pending' : undefined)
   }
 
   return {
     subscribe(listener: () => void) {
       listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      return () => {
+        listeners.delete(listener)
+      }
     },
     getSnapshot: () => decisions,
     forget,
@@ -79,7 +91,11 @@ export function createLimitBells() {
     update(waits: ReadonlyMap<string, LimitWait>) {
       for (const id of failures.keys()) heard(id, waits.get(id))
     },
-    status(event: StatusChangedEvent, wait: LimitWait | undefined, asleep: boolean) {
+    status(
+      event: StatusChangedEvent,
+      wait: LimitWait | undefined,
+      asleep: boolean,
+    ) {
       const { session_id: id, timestamp, status } = event
       const failure = failures.get(id)
       if (failure && failure.at >= timestamp) return
@@ -90,7 +106,12 @@ export function createLimitBells() {
         }
       } else if (status !== 'error' || !asleep) forget(id)
     },
-    hold(event: StatusChangedEvent, wait: LimitWait | undefined, readable: boolean, ring: () => void) {
+    hold(
+      event: StatusChangedEvent,
+      wait: LimitWait | undefined,
+      readable: boolean,
+      ring: () => void,
+    ) {
       const { session_id: id, timestamp: at } = event
       const last = failures.get(id)
       if (last && last.at >= at) return
@@ -108,7 +129,8 @@ export function createLimitBells() {
       failure.timer = setTimeout(() => fail(id, failure), 10_000)
       // An event can reach us after its record. Without a turn start, only
       // trust a record already here when it dates from this failure.
-      if (wait && (started || (wait.lastTriedAtMs ?? -Infinity) >= at)) heard(id, wait)
+      if (wait && (started || (wait.lastTriedAtMs ?? -Infinity) >= at))
+        heard(id, wait)
       else if (wait) failure.previous = wait.turnId
     },
   }

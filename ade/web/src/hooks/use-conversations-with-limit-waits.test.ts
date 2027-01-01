@@ -29,15 +29,27 @@ it('joins the waits on, drops those that ended, and keeps untouched rows', () =>
 })
 
 it('keeps a snoozed failure asleep until its own record is settled', () => {
-  const chats = [chat('a', {
-    status: 'error',
-    statusSince: { status: 'error', since: 2, at: 2, reasonSince: 2 },
-    statusFailure: { code: 'llm.usage_limit' },
-    snoozed: { at: 1 },
-  })]
-  const pending = withLimitWaits(chats, new Map(), undefined, new Map([['a','pending']]))
+  const chats = [
+    chat('a', {
+      status: 'error',
+      statusSince: { status: 'error', since: 2, at: 2, reasonSince: 2 },
+      statusFailure: { code: 'llm.usage_limit' },
+      snoozed: { at: 1 },
+    }),
+  ]
+  const pending = withLimitWaits(
+    chats,
+    new Map(),
+    undefined,
+    new Map([['a', 'pending']]),
+  )
   expect(asleepChats(pending, 3).has('a')).toBe(true)
   const stale = new Map([['a', { untilMs: 7, reason: 'limit' as const }]])
-  const failed = withLimitWaits(chats, stale, new Set(['a']), new Map([['a','failed']]))
+  const failed = withLimitWaits(
+    chats,
+    stale,
+    new Set(['a']),
+    new Map([['a', 'failed']]),
+  )
   expect(asleepChats(failed, 3).has('a')).toBe(false)
 })

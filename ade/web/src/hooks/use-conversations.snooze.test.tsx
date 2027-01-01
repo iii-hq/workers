@@ -291,7 +291,11 @@ it('a sleeping chat does not ring when its turn ends, but when it needs the pers
   await ends('a', { status: 'error' })
   expect(rang()).toEqual(['b', 'a'])
   // Without a harness record the failure must reach the bell.
-  await ends('a', { status: 'error', timestamp: 200, status_failure: { code: 'llm.usage_limit' } })
+  await ends('a', {
+    status: 'error',
+    timestamp: 200,
+    status_failure: { code: 'llm.usage_limit' },
+  })
   expect(rang()).toEqual(['b', 'a', 'a'])
 })
 
@@ -360,13 +364,16 @@ it('an engine without snooze is asked for nothing, and shows none', async () => 
 })
 
 it('rings for the original snoozed failure when the harness gives up, once', async () => {
-  const sleeps = {...session('a', { at: 1, until: LATER }), status: 'working' as const}
+  const sleeps = {
+    ...session('a', { at: 1, until: LATER }),
+    status: 'working' as const,
+  }
   vi.mocked(listSessions).mockResolvedValue([sleeps])
   vi.mocked(listSnoozedSessions).mockResolvedValue(page(sleeps))
   let changed: (payload: unknown) => void = () => {}
   vi.mocked(getIiiClient).mockResolvedValue({
     call: async (id: string) =>
-      id === 'harness::needs-you::list' ? needsYou : {waits: []},
+      id === 'harness::needs-you::list' ? needsYou : { waits: [] },
     on: (id: string, listener: typeof changed) => {
       if (id.startsWith('ade::limits-watch')) changed = listener
       return () => {}
@@ -383,18 +390,27 @@ it('rings for the original snoozed failure when the harness gives up, once', asy
     status: 'error',
     previous_status: 'working',
     timestamp: 100,
-    status_failure: {code: 'llm.usage_limit'},
+    status_failure: { code: 'llm.usage_limit' },
   } as const
   await act(async () => {
-    vi.mocked(subscribeSessionDirectory).mock.calls.at(-1)?.[1].onStatusChanged?.(failed)
+    vi.mocked(subscribeSessionDirectory)
+      .mock.calls.at(-1)?.[1]
+      .onStatusChanged?.(failed)
   })
-  const report = (state: string) => act(async () => {
-    changed({session_id:'a', wait: {session_id:'a', turn_id:'t', state, due_at_ms: 200}})
-  })
+  const report = (state: string) =>
+    act(async () => {
+      changed({
+        session_id: 'a',
+        wait: { session_id: 'a', turn_id: 't', state, due_at_ms: 200 },
+      })
+    })
   await report('waiting')
   expect(ringForCompletionEvent).not.toHaveBeenCalled()
   await report('gave_up')
   await report('gave_up')
-  expect(ringForCompletionEvent).toHaveBeenCalledExactlyOnceWith(failed,expect.objectContaining({status:'working'}))
+  expect(ringForCompletionEvent).toHaveBeenCalledExactlyOnceWith(
+    failed,
+    expect.objectContaining({ status: 'working' }),
+  )
   await act(async () => resetLimitWaitsForTests())
 })
