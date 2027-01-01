@@ -309,7 +309,7 @@ async fn route(
         ));
     }
     // Whatever brought the question up may be gone: the no holds.
-    if pair.refuses(from) {
+    if pair.refuses(deps, from).await? {
         return Ok(held::refused());
     }
     let (from_free, to_free) = (

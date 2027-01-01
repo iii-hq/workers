@@ -275,7 +275,12 @@ impl Data {
                 if let Some((key, value)) = self.during_messages.take() {
                     self.state.insert(key, value);
                 }
-                Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
+                let mut path = self.messages.get(session).cloned().unwrap_or_default();
+                if let Some(after) = p["after_entry_id"].as_str() {
+                    let at = path.iter().position(|e| e["entry_id"] == after);
+                    path.drain(..=at.ok_or("session/invalid_cursor")?);
+                }
+                Ok(json!({ "messages": path }))
             }
             "session::get-message" => Ok(self
                 .messages

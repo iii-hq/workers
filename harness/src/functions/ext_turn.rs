@@ -1446,8 +1446,8 @@ async fn append_user(
     Ok(())
 }
 
-/// How long the chat of a message its agent has is left alone each time.
-const APPEND_AGAIN_SECS: [u64; 10] = [1, 2, 5, 10, 30, 60, 60, 60, 60, 60];
+/// How long what the store would not take is left alone each time.
+pub(crate) const AGAIN_SECS: [u64; 10] = [1, 2, 5, 10, 30, 60, 60, 60, 60, 60];
 
 /// Write in the chat what its running turn took already, when the chat can be
 /// written again. Nothing of it reaches the agent from here.
@@ -1469,7 +1469,7 @@ fn append_later(
             sender: sender.as_ref(),
             at_once: true,
         };
-        for wait in APPEND_AGAIN_SECS {
+        for wait in AGAIN_SECS {
             tokio::time::sleep(Duration::from_secs(wait)).await;
             match append_user(&deps, &session_id, &message, &entry_id, marks).await {
                 Ok(()) => return,

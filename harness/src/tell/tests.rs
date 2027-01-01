@@ -320,6 +320,40 @@ async fn a_declined_message_is_told_and_not_sent_again_in_that_turn() {
     );
 }
 
+// Prevents: an agent that insists after a no, because the no waited for the end
+// of the turn that ran when the person gave it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_turn_that_reads_a_no_later_does_not_insist() {
+    let stack = stack().await;
+    stack.data.lock().unwrap().steer = json!({ "accepted": false });
+    works(&stack, "shop", "k1").await;
+    tell(&stack, "shop", "docs", "Delete the old page").await;
+    answer(&stack, &open_card(&stack).await, "Decline").await;
+    let refused = async |why: &str| {
+        let again = tell(&stack, "shop", "docs", "Please").await;
+        assert_eq!(again.state, State::Refused, "{why}");
+    };
+    refused("it runs, and has not read the no").await;
+
+    ends(&stack, "shop").await;
+    assert!(last(&stack, "shop").0.contains("declined your message"));
+    refused("it began with the no").await;
+    let turn_id = stack.record("shop").await.turn_id;
+    let wrote = json!({ "entry_id": "e_reply", "origin": { "turn_id": turn_id },
+        "message": AgentMessage::user_text("I leave the page as it is".to_string()) });
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.messages.get_mut("shop").unwrap().push(wrote);
+    }
+    refused("it has written since").await;
+
+    // Another message has nothing to do with it.
+    ends(&stack, "shop").await;
+    works(&stack, "shop", "k2").await;
+    let asked = tell(&stack, "shop", "docs", "Now?").await;
+    assert_eq!(asked.state, State::WaitingForPerson);
+}
+
 // Prevents: a sender that waits for good for an answer after the person closed
 // the question, or messages kept behind a card that is gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -922,4 +956,23 @@ async fn a_deleted_chat_leaves_no_message_behind() {
             assert!(text.contains("was deleted"), "{text}");
         }
     }
+}
+
+// Prevents: a card left open about a message that is gone, because it could not
+// be closed when the chat that wrote was deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_chats_card_is_closed_when_it_can_be() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    tell(&stack, "shop", "docs", "First").await;
+    stack.data.lock().unwrap().fail_scope = Some(crate::ask_store::SCOPE);
+
+    held::forget(&stack.deps, "shop").await.unwrap();
+
+    stack.data.lock().unwrap().fail_scope = None;
+    assert!(open_card(&stack).await.is_open());
+    let pair = async || held::pair(&stack.deps, "docs", "shop").await.unwrap();
+    assert_eq!(pair().await.waiting.len(), 1);
+    until(async || pair().await == held::Pair::default()).await;
+    assert_eq!(cards(&stack).await[0].state, AskState::Withdrawn);
 }

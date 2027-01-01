@@ -82,8 +82,9 @@ that can't be shown in the chat is not asked about, and the sender is told.
   from then on, both ways. A card open in the other chat is closed first, and
   then its message goes too.
 - **Decline**, or closing the card, tells the sender. Its next messages to that
-  chat are refused until its turn ends, also where nobody would be asked by
-  then.
+  chat are refused until the turn that reads this ends, also where nobody would
+  be asked by then. An agent that takes nothing in the middle of a turn reads it
+  in its next one.
 
 While a card is open, more messages for the same chat wait behind it, up to 5.
 

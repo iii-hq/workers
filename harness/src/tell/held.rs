@@ -64,17 +64,39 @@ pub struct Waiting {
 pub struct Declined {
     pub from: String,
     pub question_id: String,
-    /// The turn that heard it: it writes no more to the other chat.
+    /// The entry that tells `from`.
+    pub notice: String,
+    /// The turn that ran then. None: nobody could be told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
 }
 
 impl Pair {
-    /// Whether the turn that `from` runs was told no.
-    pub(super) fn refuses(&self, from: &Caller) -> bool {
-        self.declined.iter().any(|no| {
-            no.from == from.chat.session_id && no.turn_id.as_deref() == Some(&from.turn_id)
-        })
+    /// Whether the turn that `from` runs was told no. The notice can have waited
+    /// for the turn before to end: who reads it then is who writes first after it.
+    pub(super) async fn refuses(&self, deps: &Deps, from: &Caller) -> Result<bool, HarnessError> {
+        let chat = from.chat.session_id.as_str();
+        let Some(no) = self.declined.iter().find(|no| no.from == chat) else {
+            return Ok(false);
+        };
+        let Some(told) = &no.turn_id else {
+            return Ok(false);
+        };
+        if *told == from.turn_id {
+            return Ok(true);
+        }
+        let session = deps.session().await;
+        let since = session.messages_after(chat, &no.notice, false).await?;
+        Ok(since.is_some_and(|since| {
+            since.iter().all(|entry| {
+                let origin = entry.origin.as_ref();
+                match origin.and_then(|origin| origin["turn_id"].as_str()) {
+                    Some(turn) => turn == from.turn_id,
+                    // Anything else is the person's, who may want it asked again.
+                    None => origin.is_some_and(|origin| origin["notification"] == true),
+                }
+            })
+        }))
     }
 }
 
@@ -137,7 +159,7 @@ pub(super) async fn hold(
         let state = super::deliver(deps, &to.session_id, &message, "rule", None).await?;
         return Ok((state, None));
     }
-    if pair.refuses(from) {
+    if pair.refuses(deps, from).await? {
         return Ok(refused());
     }
     // A card that was withdrawn takes what waited for it along. One that is
@@ -410,17 +432,8 @@ enum Other {
 /// The question of the other chat has its answer with this yes. It is closed
 /// before its message goes: a no to it comes first, or finds it closed.
 async fn settle_other(deps: &Deps, w: &Waiting) -> Result<Other, HarnessError> {
-    let find = || crate::ask_store::find(deps, &w.to, &w.question_id);
-    let mut card = find().await?;
-    if card.as_ref().is_some_and(Entry::is_open) {
-        let closed = withdraw(deps, &w.to, &w.question_id, Some(DELIVERED)).await;
-        card = find().await?;
-        if card.as_ref().is_some_and(Entry::is_open) {
-            // The answer is carried out again.
-            closed?;
-        }
-    }
-    let Some(card) = card else {
+    // On an error the answer is carried out again.
+    let Some(card) = close(deps, w, Some(DELIVERED)).await? else {
         return Ok(Other::Gone);
     };
     let detail = card.withdraw.as_ref().and_then(|w| w.detail.as_deref());
@@ -433,6 +446,26 @@ async fn settle_other(deps: &Deps, w: &Waiting) -> Result<Other, HarnessError> {
             Other::Gone
         },
     )
+}
+
+/// Withdraw the card of `w` if it is open, and answer how it stands then. None:
+/// it is gone.
+async fn close(
+    deps: &Deps,
+    w: &Waiting,
+    detail: Option<&str>,
+) -> Result<Option<Entry>, HarnessError> {
+    let find = || crate::ask_store::find(deps, &w.to, &w.question_id);
+    let card = find().await?;
+    if !card.as_ref().is_some_and(Entry::is_open) {
+        return Ok(card);
+    }
+    let closed = withdraw(deps, &w.to, &w.question_id, detail).await;
+    let card = find().await?;
+    if card.as_ref().is_some_and(Entry::is_open) {
+        closed?;
+    }
+    Ok(card)
 }
 
 async fn decline(deps: &Deps, entry: &Entry, from: &str, key: &str) -> Result<bool, HarnessError> {
@@ -463,6 +496,7 @@ async fn decline(deps: &Deps, entry: &Entry, from: &str, key: &str) -> Result<bo
     pair.declined.push(Declined {
         from: from.to_string(),
         question_id: asked.to_string(),
+        notice: notice_id(&first.message),
         turn_id: told,
     });
     write(deps, key, &pair).await?;
@@ -473,8 +507,12 @@ fn sender_of(entry: &Entry) -> Option<&str> {
     entry.card.held_message.as_ref()?.get("sender")?["session_id"].as_str()
 }
 
-/// Tell the chat that wrote what became of it; the turn that reads it. None:
-/// that chat, or the harness that runs it, is gone.
+fn notice_id(message: &Message) -> String {
+    format!("e_{}_told", message.id)
+}
+
+/// Tell the chat that wrote what became of it; the turn that runs there, or
+/// that this starts. None: that chat, or the harness that runs it, is gone.
 async fn notify(
     deps: &Deps,
     message: &Message,
@@ -483,7 +521,7 @@ async fn notify(
     let Some(to) = message.sender.session_id() else {
         return Ok(None);
     };
-    let entry_id = format!("e_{}_told", message.id);
+    let entry_id = notice_id(message);
     let origin = json!({ "notification": true });
     let marks = Marks {
         origin: Some(&origin),
@@ -556,9 +594,40 @@ pub fn keep_from_agents(value: &mut Value) {
 
 /// A chat was deleted: what it had with others goes, with the cards that ask
 /// about its messages, and who waits for an answer from it is told.
+///
+/// A card that can't be closed yet keeps its row, so that an answer to it still
+/// finds its message, and is tried again.
+// ponytail: in-process, as the asks' retries; after a restart the person's
+// answer closes it.
 pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    if forget_closed(deps, session_id).await? {
+        return Ok(());
+    }
+    let (deps, session_id) = (deps.clone(), session_id.to_string());
+    tokio::spawn(async move {
+        for wait in crate::functions::ext_turn::AGAIN_SECS {
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            match forget_closed(&deps, &session_id).await {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(session_id, %error, "a deleted chat's messages are not gone yet");
+                }
+            }
+        }
+        tracing::error!(
+            session_id,
+            "a card still asks about a message of a deleted chat"
+        );
+    });
+    Ok(())
+}
+
+/// One try of [`forget`]. `false`: a card is still open.
+async fn forget_closed(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
+    let mut all = true;
     for pair in rows
         .into_iter()
         .filter_map(|row| serde_json::from_value::<Pair>(row).ok())
@@ -571,10 +640,12 @@ pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
         }
         let key = key(one, other);
         let _answer = deps.locks.guard(&answer_lock(&key)).await;
+        let mut closed = true;
         for w in read(deps, &key).await?.waiting {
             if w.to != session_id {
-                if let Err(error) = withdraw(deps, &w.to, &w.question_id, None).await {
+                if let Err(error) = close(deps, &w, None).await {
                     tracing::warn!(session_id = %w.to, question_id = %w.question_id, %error, "could not withdraw a message's card");
+                    closed = false;
                 }
                 continue;
             }
@@ -583,9 +654,13 @@ pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
                 tracing::warn!(session_id, %error, "a deleted chat's messages: their sender was not told");
             }
         }
-        // Last, so that a restart tells them again.
+        if !closed {
+            all = false;
+            continue;
+        }
+        // Last, so that the next try tells them again.
         let _guard = deps.locks.guard(&lock(&key)).await;
         state_delete(&deps.iii, SCOPE, &key, timeout).await?;
     }
-    Ok(())
+    Ok(all)
 }
