@@ -52,11 +52,11 @@ and costs nothing).
   `resets_in_seconds`; this provider sees it when `api_url` points at a gateway
   that forwards a subscription account's answer. It stays `rate_limited` but
   carries `error_details {usage_limit, window?, resets_at_ms?}`, so the router
-  does not retry it (see llm-router's README). The same goes for a gateway that
-  has no account left: a 429 whose `Retry-After` is two minutes or more, unless
+  does not retry it (see llm-router's README). The same goes for an endpoint
+  whose limit is used up: a 429 whose `Retry-After` is two minutes or more, unless
   its body names another reason, or one that says `model_cooldown` with such a
-  `reset_seconds`. `Retry-After` counts before any other time: a gateway names
-  there when its first account is back. `limit_window_minutes` gives the
+  `reset_seconds`. `Retry-After` counts before any other time: it says when the
+  endpoint can be asked again. `limit_window_minutes` gives the
   window. A used-up spend cap (`spend_limit_reached`,
   `project_spend_limit_exceeded` and the like) is `permanent`, as an empty
   balance is: waiting does not help. Other 429s are read as listed under

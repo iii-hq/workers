@@ -527,11 +527,11 @@ mod tests {
         assert_eq!(bodies.lock().unwrap().len(), 1);
     }
 
-    /// A gateway with no account left.
-    const NONE_LEFT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 3600\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"All credentials are cooling down\"}}";
+    /// An endpoint whose limit is used up.
+    const NONE_LEFT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 3600\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Try again later\"}}";
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_gateway_with_no_account_left_is_a_usage_limit_with_its_time() {
+    async fn an_endpoint_that_asks_for_an_hour_is_a_usage_limit_with_its_time() {
         let before = crate::now_ms() as u64;
         let events = drain(spawn_upstream(
             reqwest::Client::new(),

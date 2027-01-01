@@ -466,11 +466,11 @@ mod tests {
         }
     }
 
-    /// A gateway with no account left.
-    const NONE_LEFT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 3600\r\nconnection: close\r\n\r\n{\"error\":{\"code\":\"model_cooldown\",\"message\":\"All credentials are cooling down\",\"reset_seconds\":7200}}";
+    /// An endpoint whose limit is used up.
+    const NONE_LEFT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 3600\r\nconnection: close\r\n\r\n{\"error\":{\"code\":\"model_cooldown\",\"message\":\"Try again later\",\"reset_seconds\":7200}}";
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_gateway_with_no_account_left_is_a_usage_limit_with_its_time() {
+    async fn an_endpoint_that_asks_for_an_hour_is_a_usage_limit_with_its_time() {
         let before = crate::now_ms() as u64;
         for responses in [vec![NONE_LEFT], vec![TIER_REJECTED, NONE_LEFT]] {
             let (url, _) = stub_seq(responses).await;

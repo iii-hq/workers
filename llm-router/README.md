@@ -117,7 +117,7 @@ the account's usage limit is reached (`provider-claude-code` and
 headers, `provider-openai` from a 429 whose error type is `usage_limit_reached`,
 `provider-antigravity` from Antigravity's quota). `provider-anthropic` and
 `provider-openai` also set it for a 429 that asks to wait two minutes or more,
-as a gateway with no account left does. The kind stays
+as an endpoint whose limit is used up does. The kind stays
 `rate_limited` and the code `router/provider_rate_limited`, but the router does
 not retry it, the `error` object says `retryable: false`, and it carries the
 same `error_details`. The field is omitted when absent, and readers that do not

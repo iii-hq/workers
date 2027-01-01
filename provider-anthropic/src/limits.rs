@@ -21,11 +21,10 @@
 //! {usage_limit: true, window?, resets_at_ms?}`, which the router does not
 //! retry.
 //!
-//! A gateway that shares several accounts and has none left answers a 429 of
-//! its own, without those headers. Its `Retry-After` is when the first account
-//! is back, so it counts before any other time, and a 429 that asks for
-//! [`LONG_PAUSE_MS`] or more is a limit too. Any other 429 stays a plain,
-//! retried `rate_limited`.
+//! An endpoint whose limit is used up can answer 429 without those headers and
+//! say in `Retry-After` when it can be asked again. That counts before any other
+//! time, and a 429 that asks for [`LONG_PAUSE_MS`] or more is a limit too. Any
+//! other 429 stays a plain, retried `rate_limited`.
 use llm_router::types::events::{ErrorDetails, UsageWindow};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 
@@ -229,7 +228,7 @@ mod tests {
         assert_eq!(negative, Some(ErrorDetails::usage_limit(None, None)));
     }
 
-    /// The pool's first account counts, not the one that answered last.
+    /// When the endpoint can be asked again counts, not when the window ends.
     #[test]
     fn retry_after_goes_before_the_accounts_own_reset() {
         let mut pairs = vec![

@@ -38,9 +38,9 @@ const LONG_PAUSE_MS: u64 = 120_000;
 /// a subscription account's answer. The reset is `resets_at`, else
 /// `resets_in_seconds` from `now_ms`, and `limit_window_minutes` the window.
 ///
-/// A gateway that shares several accounts and has none left answers a 429 of
-/// its own (`{"error":{"code":"model_cooldown","reset_seconds":<s>,…}}`). Its
-/// `Retry-After`, `retry_after` here, is when the first account is back, so it
+/// An endpoint whose limit is used up can answer a 429 of its own
+/// (`{"error":{"code":"model_cooldown","reset_seconds":<s>,…}}`). Its
+/// `Retry-After`, `retry_after` here, says when it can be asked again, so it
 /// counts before any other time, and a 429 that asks for [`LONG_PAUSE_MS`] or
 /// more is a limit too. An empty balance or a spend cap is none, whatever it
 /// asks for.
@@ -229,7 +229,7 @@ mod tests {
             "not json",
             r#"{"error":{"message":"Rate limit reached","type":"rate_limit_error"}}"#,
             r#"{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"#,
-            // A gateway's cooldown that the router's own retries outlast.
+            // A cooldown that the router's own retries outlast.
             r#"{"error":{"code":"model_cooldown","message":"All credentials are cooling down","reset_seconds":60}}"#,
         ] {
             for retry_after in [None, Some("60"), Some("soon"), Some("-600")] {
@@ -264,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn a_gateway_with_no_account_left_is_a_limit_until_the_first_is_back() {
+    fn an_endpoint_whose_limit_is_used_up_is_a_limit_until_it_can_be_asked_again() {
         let cooldown = r#"{"error":{"code":"model_cooldown","message":"All credentials are cooling down","reset_seconds":600}}"#;
         let until = |body, retry_after| {
             let details = usage_limit_details(body, retry_after, 1_000)?;
@@ -278,7 +278,7 @@ mod tests {
         // The body names another reason.
         let broken = r#"{"error":{"type":"server_error","message":"x"}}"#;
         assert_eq!(until(broken, Some("3600")), None);
-        // Not the account's own reset, which is one of several.
+        // Not the window's own reset: the endpoint says when to ask again.
         assert_eq!(until(USAGE_LIMIT_BODY, Some("30")), Some(31_000));
     }
 
