@@ -405,6 +405,9 @@ impl Worker {
         self.end_children_stopped_before(id, launched_at, "Claude Code started again")
             .await;
         tracing::info!(session = %id, ?model, ?effort, skips, servers_off = off.names.len(), "Claude Code runs over the stream");
+        // Noted only now, so that a trust card in between loses no notice. Until
+        // here only the settings file has the list: nobody may write that file
+        // from the conversation while Claude Code starts.
         let said = self.with(id, |s| {
             std::mem::replace(&mut s.servers_off, off.names.clone())
         });

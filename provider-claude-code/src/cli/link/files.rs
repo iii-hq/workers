@@ -168,7 +168,7 @@ mod tests {
             fs::write(&path, "{}").unwrap();
             // SAFETY: geteuid takes no arguments.
             if unsafe { libc::geteuid() } != 0 {
-                fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
                 refused();
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
             }
