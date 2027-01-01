@@ -2,10 +2,12 @@ import { type ReactNode, useMemo, useState } from 'react'
 import { isChildSession } from '@/lib/archive-calls'
 import type { ArchiveHold } from '@/lib/archive-hold'
 import { type ChatGroup, chatGroupsOf, groupErrorText } from '@/lib/chat-groups'
+import { settledChats } from '@/lib/chat-settled'
 import {
   type ConversationGroup,
   normalizeProjectPath,
 } from '@/lib/conversation-groups'
+import type { ConvNode } from '@/lib/conversation-tree'
 import { errText } from '@/lib/errors'
 import { tellListFailure } from '@/lib/list-failure'
 import type { Conversation } from '@/types/chat'
@@ -31,6 +33,7 @@ export function useListGroups({
   held,
   pinned,
   archivedIds,
+  filedAway,
   archiveHolds,
   onPin,
   onArchive,
@@ -47,6 +50,8 @@ export function useListGroups({
   held: readonly Conversation[]
   pinned: ReadonlySet<string>
   archivedIds: ReadonlySet<string>
+  /** Whether a chat stands under Archived, by itself or with its project. */
+  filedAway: (node: ConvNode) => boolean
   archiveHolds: ReadonlyMap<string, ArchiveHold>
   /** Pin or unpin a chat, archive one, each with its undo. */
   onPin: (id: string) => void
@@ -68,15 +73,16 @@ export function useListGroups({
     const byGroup = new Map<string, Conversation[]>()
     if (!available) return byGroup
     for (const chat of held) {
-      if (!chat.chatGroup || isChildSession(chat) || archivedIds.has(chat.id))
-        continue
+      if (!chat.chatGroup || isChildSession(chat)) continue
+      if (filedAway({ conversation: chat, depth: 0, children: [] })) continue
       const { id } = chat.chatGroup
       const list = byGroup.get(id)
       if (list) list.push(chat)
       else byGroup.set(id, [chat])
     }
     return byGroup
-  }, [available, held, archivedIds])
+  }, [available, held, filedAway])
+  const settledNow = useMemo(() => settledChats(held), [held])
   const groupOf = (id: string) => held.find((c) => c.id === id)?.chatGroup
   /* The last request stays for the dialog's way out. */
   const [asked, setAsked] = useState<{
@@ -130,9 +136,7 @@ export function useListGroups({
     const all = members.get(chatGroup.id) ?? NO_CHATS
     const open = shelf ? [] : all.filter((c) => !c.settled)
     // One that is settled can still stand here: pinned, at work, or asking.
-    const reach = all.filter(
-      (c) => !c.settled || chats.some(({ id }) => id === c.id),
-    )
+    const reach = all.filter((c) => !settledNow.has(c.id) || isPinned(c))
     const settled = shelf ? chats : all.filter((c) => c.settled)
     return {
       onNewChat:

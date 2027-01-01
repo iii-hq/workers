@@ -913,6 +913,7 @@ export function ConversationSidebar({
     held: known,
     pinned: savedPinned,
     archivedIds,
+    filedAway,
     archiveHolds: holds,
     onPin: undoable.pin,
     onArchive: undoable.archive,
