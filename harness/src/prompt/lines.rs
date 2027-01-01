@@ -13,6 +13,15 @@ pub struct Line {
     pub asks: bool,
 }
 
+impl Line {
+    /// It is in `prompt`, the one that the conversation has: what is there
+    /// stays, and a worker that comes or goes changes no prompt that a provider
+    /// has cached.
+    pub fn is_in(&self, prompt: Option<&str>) -> bool {
+        prompt.is_some_and(|prompt| prompt.contains(self.says))
+    }
+}
+
 const LINES: [Line; 2] = [
     // What a person types in the conversation is in the conversation: nothing
     // else stands against an agent that asks for a password in words.
@@ -39,22 +48,8 @@ const LINES: [Line; 2] = [
     },
 ];
 
-/// `identity` with the lines that `goes` lets in: the first prompt of a
-/// conversation.
+/// `identity` with the lines that `goes` lets in.
 pub fn with_lines(identity: &str, goes: impl Fn(&Line) -> bool) -> String {
-    joined(identity, goes)
-}
-
-/// `identity` with the lines that are in `prompt`, the one that the
-/// conversation has: a worker that comes or goes changes no prompt that a
-/// provider has cached.
-pub fn with_lines_of(identity: &str, prompt: Option<&str>) -> String {
-    joined(identity, |line| {
-        prompt.is_some_and(|prompt| prompt.contains(line.says))
-    })
-}
-
-fn joined(identity: &str, goes: impl Fn(&Line) -> bool) -> String {
     let lines = LINES.iter().filter(|line| goes(line)).map(|line| line.says);
     // A profile may have no words of its own.
     let own = Some(identity).filter(|own| !own.trim().is_empty());
@@ -73,10 +68,11 @@ mod tests {
         assert!(there.ends_with("needs none."));
         assert_eq!(with_lines("You are.", |_| false), "You are.");
 
-        assert_eq!(with_lines_of("You are.", Some(&there)), there);
-        assert_eq!(with_lines_of("You are.", Some("You are.")), "You are.");
+        let had = |prompt| with_lines("You are.", |line| line.is_in(prompt));
+        assert_eq!(had(Some(&there)), there);
+        assert_eq!(had(Some("You are.")), "You are.");
         // Its prompt was turned off.
-        assert_eq!(with_lines_of("You are.", None), "You are.");
+        assert_eq!(had(None), "You are.");
     }
 
     #[test]

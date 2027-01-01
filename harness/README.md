@@ -384,10 +384,13 @@ identity escape hatch.
 After the prompt come a few words on a function, where that function is on the engine and the
 policy offers it:
 
-| Words | Function | Goes under |
-|---|---|---|
-| "Asking for a key" | `secrets::form::ask` | iii's own prompt, and every profile |
-| "Showing something" | `widgets::write` | iii's own prompt and profiles |
+| Words | Function | Goes under | In a spawn without a parent turn | In a sub-agent |
+|---|---|---|---|---|
+| "Asking for a key" | `secrets::form::ask` | iii's own prompt, and every profile | the same | no |
+| "Showing something" | `widgets::write` | iii's own prompt and profiles | the same | no |
+
+A spawn without a parent turn (the console, a worker, the CLI) is a conversation at the top:
+the harness lets it show a form, and `widgets::write` takes its widgets.
 
 iii's own words are the embedded prompt and a profile that the directory marks as built in, or
 as the `iii/base` kit's and not modified, and that extends nothing. A profile that a person or
@@ -398,8 +401,9 @@ and a kit made from it stay as their author left them; the line is added to the 
 the conversation begins with. `harness::system-prompt::get { session_id }` shows that prompt,
 once the conversation has begun.
 
-The first prompt of the conversation decides, and later ones repeat it, so a worker that
-comes or goes changes no prompt that a provider has cached. A conversation that begins with a
+The first prompt of the conversation decides, and later ones repeat it, also when a spawn
+gives a task to a conversation that is there, so a worker that comes or goes changes no prompt
+that a provider has cached. A conversation that begins with a
 turn that owes a JSON value has no words on private forms, as nobody is there to fill one in;
 in a later turn of that kind the harness refuses the form. A sub-agent has none of these
 words, and neither has a prompt that a caller sends with `override`, nor the person's own

@@ -36,6 +36,11 @@ async fn say(stack: &Stack, session: &str, options: Value) -> TurnOptions {
     handle(&stack.deps, serde_json::from_value(request).unwrap())
         .await
         .unwrap();
+    ended(stack, session).await
+}
+
+/// What the turn of this session runs with. It has ended since.
+async fn ended(stack: &Stack, session: &str) -> TurnOptions {
     let mut turn = crate::state::get_turn(&stack.deps.iii, session, 1000)
         .await
         .unwrap()
@@ -237,6 +242,125 @@ async fn a_sub_agent_has_no_line() {
             .unwrap();
         assert_eq!(child.options.system_prompt.as_deref(), Some(prompt));
     }
+}
+
+/// What a task runs with that no turn starts, as a worker or the CLI does.
+async fn spawned(stack: &Stack, session: &str, agent: Value, options: Value) -> Option<String> {
+    let mut task =
+        json!({ "session_id": session, "task": "look", "model": "m", "options": options });
+    if !agent.is_null() {
+        task["agent"] = agent;
+    }
+    crate::functions::spawn::handle(&stack.deps, serde_json::from_value(task).unwrap())
+        .await
+        .unwrap();
+    ended(stack, session).await.system_prompt
+}
+
+/// It is a conversation at the top, and the harness lets it show a form: it is
+/// told what one that begins with a message is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_without_a_parent_turn_has_the_lines() {
+    let stack = Stack::new().await;
+    workers(&stack, true).await;
+    let profile =
+        |kind: &str| json!({ "name": "P", "system_prompt": "Core.", "source": { "kind": kind } });
+    stack.data.lock().unwrap().profiles =
+        json!({ "builtin": profile("builtin"), "mine": profile("local") });
+    let all = json!({ "functions": { "allow": ["*"] } });
+    let with_words = |strategy: &str| {
+        let mut options = all.clone();
+        options["system_prompt"] = json!("Be brief.");
+        options["system_prompt_strategy"] = json!(strategy);
+        options
+    };
+    let mut json_turn = all.clone();
+    json_turn["output"] = json!({ "type": "json" });
+    let default = crate::prompt::DEFAULT;
+    let iiis = with(default, &[ASK, WRITE]);
+    let (none, builtin, mine) = (Value::Null, json!("builtin"), json!("mine"));
+    for (session, agent, options, prompt) in [
+        ("default", &none, all.clone(), Some(iiis.clone())),
+        (
+            "builtin",
+            &builtin,
+            all.clone(),
+            Some(with("Core.", &[ASK, WRITE])),
+        ),
+        ("mine", &mine, all.clone(), Some(with("Core.", &[ASK]))),
+        // By its own policy.
+        (
+            "not-allowed",
+            &none,
+            json!({ "functions": { "allow": ["shop::*"] } }),
+            Some(default.into()),
+        ),
+        (
+            "no-form",
+            &mine,
+            json!({ "functions": { "allow": ["*"], "deny": ["secrets::*"] } }),
+            Some("Core.".into()),
+        ),
+        // Nobody answers a turn that owes a JSON value.
+        (
+            "json",
+            &none,
+            json_turn.clone(),
+            Some(with(default, &[WRITE])),
+        ),
+        ("json-mine", &mine, json_turn, Some("Core.".into())),
+        (
+            "enrich",
+            &none,
+            with_words("enrich"),
+            Some(format!("{iiis}\n\nBe brief.")),
+        ),
+        (
+            "override",
+            &none,
+            with_words("override"),
+            Some("Be brief.".into()),
+        ),
+        ("disabled", &none, with_words("disabled"), None),
+    ] {
+        assert_eq!(
+            spawned(&stack, session, agent.clone(), options).await,
+            prompt,
+            "{session}"
+        );
+    }
+
+    stack.data.lock().unwrap().stored_prompt = Some("Mine.");
+    let stored = spawned(&stack, "stored", none, all).await;
+    assert_eq!(stored.as_deref(), Some("Mine."));
+}
+
+/// Another task for the same conversation: what was said of a function stays,
+/// and nothing comes to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_for_a_conversation_that_is_there_keeps_its_lines() {
+    let stack = Stack::new().await;
+    stack.data.lock().unwrap().profiles =
+        json!({ "mine": { "name": "P", "system_prompt": "Core.", "source": { "kind": "local" } } });
+    let all = json!({ "functions": { "allow": ["*"] } });
+    for (session, here) in [("with", true), ("without", false)] {
+        workers(&stack, here).await;
+        let first = spawned(&stack, session, Value::Null, all.clone()).await;
+        workers(&stack, !here).await;
+        let again = spawned(&stack, session, Value::Null, all.clone()).await;
+        assert_eq!(again, first, "{session}");
+        // Under a person's words goes only what is for every profile.
+        let goes: &[&str] = if here { &[ASK] } else { &[] };
+        let other = spawned(&stack, session, json!("mine"), all.clone()).await;
+        assert_eq!(other, Some(with("Core.", goes)), "{session}");
+    }
+
+    // One that began with a message.
+    workers(&stack, true).await;
+    let first = prompt(&stack, "said", all.clone()).await;
+    workers(&stack, false).await;
+    let task = spawned(&stack, "said", Value::Null, all).await;
+    assert_eq!(task, Some(first));
 }
 
 /// What is shown as the prompt is the one that a conversation has, or would

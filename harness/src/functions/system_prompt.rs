@@ -83,7 +83,8 @@ pub async fn handle(
             let (name, mut identity) = default_identity(deps).await;
             if name == EMBEDDED {
                 let prev = record.as_ref().map(|record| &record.options);
-                identity = super::send::with_lines(deps, policy, prev, false, &identity).await;
+                identity =
+                    super::send::with_lines(deps, policy, prev, true, false, &identity).await;
             }
             (name, Some(identity))
         }
