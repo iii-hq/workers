@@ -925,7 +925,11 @@ pub async fn send(
     if let Some(record) = last.as_mut().filter(|record| holds_queue(record)) {
         keep_now(deps, record, &mut opts).await?;
     }
-    let behind = wait_behind(deps, &target, &session_id, &mut last, opts.carry_on).await?;
+    let brings = match opts.carry_on {
+        true => Brings::Send,
+        false => Brings::Person,
+    };
+    let behind = wait_behind(deps, &target, &session_id, &mut last, brings).await?;
     // The conversation gets its first limits with this message: the turn that
     // runs began without them, so the message waits for one that has them.
     let mut limits_begin = false;
@@ -1134,7 +1138,9 @@ pub(crate) async fn inject(
         crate::state::delete_queued(&deps.iii, session_id, id, cfg.session_timeout_ms).await?;
     }
     let mut previous = previous;
-    if let Some(live_turn_id) = wait_behind(deps, &target, session_id, &mut previous, true).await? {
+    if let Some(live_turn_id) =
+        wait_behind(deps, &target, session_id, &mut previous, Brings::News).await?
+    {
         queue_notification(deps, session_id, message, entry_id, origin).await?;
         return Ok(outcome(live_turn_id, true, false));
     }
@@ -1223,7 +1229,9 @@ pub(crate) async fn delegate(
             ));
         }
     }
-    if let Some(live_turn_id) = wait_behind(deps, target, session_id, &mut last, true).await? {
+    if let Some(live_turn_id) =
+        wait_behind(deps, target, session_id, &mut last, Brings::News).await?
+    {
         let timeout = deps.cfg().await.session_timeout_ms;
         let row = QueuedMessage {
             id: ids::new_queued_id(),
@@ -1664,6 +1672,7 @@ fn is_the_workers_own(error: &iii_sdk::errors::Error) -> bool {
         "function_not_found",
         "not_found",
         "invocation_stopped",
+        "channel_send_failed",
         "timeout",
     ];
     match error {
@@ -2282,6 +2291,17 @@ pub(crate) fn holds_queue(record: &ExtTurnRecord) -> bool {
         && record.undelivered_entry_id.is_some()
 }
 
+/// The new work that comes to a conversation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Brings {
+    /// A person's message: they wait for the answer.
+    Person,
+    /// A send that asks to be carried on (`options.carry_on`).
+    Send,
+    /// News, or an agent's task: nobody sits in front of it.
+    News,
+}
+
 /// The turn new work queues behind, under the session lock: the running
 /// one, or one that holds the queue ([`holds_queue`]). That one is handed
 /// its refused message again first, as `harness::retry` does, so the new
@@ -2291,13 +2311,13 @@ pub(crate) fn holds_queue(record: &ExtTurnRecord) -> bool {
 /// work starts now (no turn to wait for, the refused message is gone from
 /// the transcript, a start the worker did not take let the queue go on, or
 /// the harness's own worker sent it, see [`from_own_worker`]). `last` is the
-/// session's record, kept current for the caller; nobody sits in front of `news`.
+/// session's record, kept current for the caller.
 async fn wait_behind(
     deps: &Deps,
     target: &ForeignTarget,
     session_id: &str,
     last: &mut Option<ExtTurnRecord>,
-    news: bool,
+    brings: Brings,
 ) -> Result<Option<String>, HarnessError> {
     let Some(record) = last.clone() else {
         return Ok(None);
@@ -2311,21 +2331,25 @@ async fn wait_behind(
     let Some(message) = undelivered_message(deps, session_id, &record).await? else {
         return Ok(None);
     };
-    let asked_now = !news || {
+    let asked_now = brings == Brings::Person || {
         let timeout = deps.cfg().await.session_timeout_ms;
         let queued = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
         queued.iter().any(wants_an_answer_now)
     };
-    relaunch_locked(
-        deps,
-        target,
-        session_id,
-        &record,
-        Some(&message),
-        Trier::Person,
+    // The refused message goes on waiting as it did unless a person is there now, or has
+    // said that it shouldn't.
+    let carry_on = record.carry_on
+        && match brings {
+            Brings::Send => true,
+            Brings::News => Box::pin(crate::limit_wait::may_wait(deps, session_id)).await,
+            Brings::Person => Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await,
+        };
+    let start = Relaunch {
+        by: Trier::Person,
         asked_now,
-    )
-    .await?;
+        carry_on,
+    };
+    relaunch_locked(deps, target, session_id, &record, Some(&message), start).await?;
     *last = get_record(deps, session_id).await?;
     Ok(last
         .as_ref()
@@ -2364,6 +2388,15 @@ async fn undelivered_message(
         .map(|message| (message, entry_id.to_string())))
 }
 
+/// How a failed turn starts again.
+struct Relaunch {
+    by: Trier,
+    /// A known limit doesn't hold it back.
+    asked_now: bool,
+    /// Whether the harness still carries it on, where it did so far.
+    carry_on: bool,
+}
+
 /// Start a failed turn again on its inputs and a newly resolved account:
 /// with the message it never handed over, else with `retry: true`. A turn
 /// refused again ends here. The caller holds the session lock.
@@ -2373,19 +2406,15 @@ async fn relaunch_locked(
     session_id: &str,
     failed: &ExtTurnRecord,
     message: Option<&(AgentMessage, String)>,
-    by: Trier,
-    asked_now: bool,
+    start: Relaunch,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
-    // Somebody who starts it themselves is there, unless it still waits for its send.
-    let carry_on = failed.carry_on
-        && (by == Trier::Harness
-            || Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await);
+    let by = start.by;
     let opts = TurnOpts {
         person: failed.person,
-        carry_on,
-        news: carry_on && failed.news,
-        asked_now,
+        carry_on: start.carry_on,
+        news: start.carry_on && failed.news,
+        asked_now: start.asked_now,
         ..failed.opts()
     };
     let (turn_id, refused) = launch(deps, target, session_id, message, opts, by).await?;
@@ -2976,16 +3005,16 @@ pub(crate) async fn retry_locked(
     // worker continues as for any other failure.
     let undelivered = undelivered_message(deps, session_id, &failed).await?;
     let message = undelivered.as_ref();
-    let turn_id = relaunch_locked(
-        deps,
-        &target,
-        session_id,
-        &failed,
-        message,
+    // Somebody who starts it themselves is there, unless it still waits for its send.
+    let carry_on = failed.carry_on
+        && (by == Trier::Harness
+            || Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await);
+    let start = Relaunch {
         by,
-        by == Trier::Person,
-    )
-    .await?;
+        asked_now: by == Trier::Person,
+        carry_on,
+    };
+    let turn_id = relaunch_locked(deps, &target, session_id, &failed, message, start).await?;
     Ok(Some(turn_id))
 }
 

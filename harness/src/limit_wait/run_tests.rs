@@ -1848,7 +1848,7 @@ async fn a_refused_try_of_news_still_waits_by_the_setting() {
     end(&stack, "s1", &tried.turn_id, at_limit(resets)).await;
     let wait = stored(&stack, "s1").await.unwrap();
     assert_eq!(wait.shown.by, AskedBy::Setting);
-    assert_eq!((wait.shown.due_at_ms, wait.refused), (Some(resets), 1));
+    assert_eq!((wait.shown.due_at_ms, wait.refused), (Some(resets), 2));
 
     // Somebody who writes into the chat and asks for it is a send like any other.
     let sent = json!({ "session_id": "s1", "message": "every morning",
@@ -1950,36 +1950,23 @@ async fn a_worker_that_refuses_a_try_uses_up_the_steps() {
     }
 }
 
-// Prevents: hundreds of writes a second while the store is away, each waking the loop
-// that made it.
+// Prevents: a worker that goes away as it is asked taken for one that refuses.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_write_that_fails_does_not_wake_the_loop_at_once() {
-    let stack = agent().await;
-    hit(&stack).await;
-    // The setting is off in the configuration itself: the loop has to write that down.
-    set_carry_on(&stack.deps, false).await;
-    came(&stack, "s1", 0).await;
-    stack.data.lock().unwrap().fail_limit_swap = true;
-    let writes = || {
-        let calls = stack.calls("harness::state::compare-and-set");
-        let scope = crate::limit_wait::SCOPE;
-        calls.iter().filter(|call| call["scope"] == scope).count()
-    };
-    let before = writes();
-    let looks = tokio::spawn(run(Arc::new(stack.deps.clone())));
-    tokio::time::sleep(Duration::from_millis(2500)).await;
-    let tried = writes() - before;
-    assert!((1..=10).contains(&tried), "{tried} writes");
-
-    stack.data.lock().unwrap().fail_limit_swap = false;
-    let written = async {
-        while state(&stack).await != Some(WaitState::Off) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    let written = tokio::time::timeout(Duration::from_secs(10), written).await;
-    looks.abort();
-    written.expect("and soon after the store is back it is written");
+async fn a_worker_that_goes_away_just_then_is_no_try_either() {
+    for code in ["channel_send_failed", "invocation_stopped"] {
+        let stack = agent().await;
+        hit(&stack).await;
+        stack.data.lock().unwrap().refuse_turn = Some(Err(code.into()));
+        came(&stack, "s1", 0).await;
+        round(&stack).await;
+        assert!(!stack.record("s1").await.refused, "{code}");
+        let wait = stored(&stack, "s1").await.unwrap().shown;
+        assert_eq!(
+            (wait.state, wait.step),
+            (WaitState::Waiting, None),
+            "{code}"
+        );
+    }
 }
 
 // Prevents: every turn of every chat reading all the waits, because one chat stands at a
@@ -2035,4 +2022,78 @@ async fn iiis_loop_asks_the_provider_when_somebody_wants_an_answer_now() {
         let limit = crate::turn_loop::known_limit(&stack.deps, &next).await;
         assert_eq!(limit.is_some(), known, "{carry_on}, {asked_now}");
     }
+}
+
+// Prevents: a chat that waits again although the setting was switched off, because news
+// was just being answered then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_setting_switched_off_while_news_runs_ends_its_wait_too() {
+    let resets = AgentMessage::now_ms() + HOUR;
+    for by_send in [false, true] {
+        let stack = agent().await;
+        hit(&stack).await;
+        if by_send {
+            let sent = json!({ "session_id": "s1", "message": "every morning",
+                "options": { "carry_on": true } });
+            let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
+            sent.unwrap();
+        } else {
+            news_to(&stack, "s1", "e_news").await;
+        }
+        let turn = stack.record("s1").await;
+        assert_eq!((turn.status, turn.news), (TurnStatus::Running, !by_send));
+        set_carry_on(&stack.deps, false).await;
+        crate::limit_wait::setting_changed(&stack.deps, false)
+            .await
+            .unwrap();
+        end(&stack, "s1", &turn.turn_id, at_limit(resets)).await;
+        // What a send asks for outlasts the setting.
+        let expected = match by_send {
+            true => (WaitState::Waiting, AskedBy::Send),
+            false => (WaitState::Off, AskedBy::Setting),
+        };
+        let wait = stored(&stack, "s1").await.unwrap().shown;
+        assert_eq!((wait.state, wait.by), expected);
+    }
+}
+
+// Prevents: a second piece of news, or a schedule's message, that sends the first one into
+// the known limit, and a schedule's word that gets lost on the way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_comes_behind_held_news_keeps_it_held() {
+    let stack = news_into_a_wait_by_setting(true).await;
+    assert!(news_to(&stack, "s1", "e_second").await.queued);
+    assert_eq!(stack.calls(TURN).len(), 1, "nobody was asked");
+    let held = stack.record("s1").await;
+    assert_eq!(held.undelivered_entry_id.as_deref(), Some("e_news"));
+    assert!(held.carry_on && held.news);
+    let wait = stored(&stack, "s1").await.unwrap().shown;
+    assert_eq!(
+        (wait.state, wait.by),
+        (WaitState::Waiting, AskedBy::Setting)
+    );
+
+    let sent = json!({ "session_id": "s1", "message": "every morning", "provider": "p",
+        "model": "m", "options": { "carry_on": true } });
+    let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
+    assert_eq!(sent.unwrap().queued, Some(true));
+    assert_eq!(stack.calls(TURN).len(), 1);
+    let held = stack.record("s1").await;
+    assert!(held.carry_on && !held.news);
+    let wait = stored(&stack, "s1").await.unwrap().shown;
+    assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Send));
+}
+
+// Prevents: a schedule's word that isn't written down, because news had the turn carried
+// on already.
+#[test]
+fn a_send_that_joins_news_is_new() {
+    let mut options = failed_at_limit("s1", "t1").options;
+    options.carry_on_news();
+    assert!(!options.carry_on_with(false) && options.news);
+    assert!(options.carry_on_with(true));
+    assert!(options.carry_on && !options.news);
+    assert!(!options.carry_on_with(true));
+    options.carry_on_news();
+    assert!(!options.news, "a send asked for it already");
 }

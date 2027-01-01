@@ -3891,6 +3891,12 @@ async fn drain_queued_best_effort(
     // says so itself.
     let stopped = record.stopped_at.is_some() && !record.status.is_terminal();
     record.options.carry_on &= !stopped && (rows.is_empty() || unanswered);
+    // Nor is one whose wait somebody ended while it ran.
+    if !rows.is_empty() && record.options.carry_on {
+        let news = record.options.news;
+        let ended = boxed(|| crate::limit_wait::ended_meanwhile(deps, &record.session_id, news));
+        record.options.carry_on = !ended.await;
+    }
     record.options.news &= record.options.carry_on;
     note_delivered(record, &rows);
     // Nobody sits in front of a turn that only news starts.

@@ -238,3 +238,29 @@ async fn a_parent_whose_turn_runs_in_another_harness_hears_after_it() {
     round(&stack).await;
     heard(&stack, 1).await;
 }
+
+// Prevents: hundreds of writes a second while the store is away, each waking the loop
+// that made it, here to note that the parent has heard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_that_fails_does_not_wake_the_loop_at_once() {
+    let stack = agent().await;
+    let turn = start(&stack, "hello").await;
+    end(&stack, "s1", &turn, json!({})).await;
+    report_owed(&stack).await;
+    limited(&stack, "t1", HOUR).await;
+    stack.data.lock().unwrap().fail_limit_swap = true;
+    let writes = || {
+        let calls = stack.calls("harness::state::compare-and-set");
+        let scope = crate::limit_wait::SCOPE;
+        calls.iter().filter(|call| call["scope"] == scope).count()
+    };
+    let before = writes();
+    let looks = tokio::spawn(run::run(std::sync::Arc::new(stack.deps.clone())));
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let tried = writes() - before;
+    assert!((2..=6).contains(&tried), "{tried} writes");
+    stack.data.lock().unwrap().fail_limit_swap = false;
+    let told = heard(&stack, 1).await;
+    looks.abort();
+    assert!(told[0].contains("child Reader waits"), "{told:?}");
+}

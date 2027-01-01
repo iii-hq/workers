@@ -478,8 +478,10 @@ impl Stack {
                         Ok(value) => reply["result"] = value,
                         Err(error) => {
                             let code = match error.as_str() {
-                                "not_found" => "not_found",
                                 "no agent here" => "function_not_found",
+                                "not_found" | "channel_send_failed" | "invocation_stopped" => {
+                                    error.as_str()
+                                }
                                 _ => "offline_denied",
                             };
                             reply["error"] = json!({"code":code,"message":error})

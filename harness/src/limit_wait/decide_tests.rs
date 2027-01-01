@@ -434,7 +434,7 @@ fn a_no_during_a_try_holds_when_that_try_fails() {
             let wait = next(None, &sent(How::Unclear), false, NOW).unwrap();
             let mut tried = tried_by(wait, by);
             end_wait(&mut tried, WaitState::Off);
-            (tried.person_said_no, tried.said_no_meanwhile) = (true, true);
+            (tried.person_said_no, tried.ended_meanwhile) = (true, true);
             let after = next(Some(&tried), &sent(how.clone()), true, NOW);
             let off = after.is_none_or(|wait| wait.shown.state == WaitState::Off);
             assert!(off, "{how:?}, {by:?}");
@@ -776,4 +776,85 @@ fn news_changes_nothing_of_why_a_chat_waits() {
         (after.shown.by, after.shown.due_at_ms),
         (AskedBy::Send, later)
     );
+}
+
+// Prevents: news that turns a wait by the setting into one by a send, or loses it, when a
+// look before the time meets a missing sign-in.
+#[test]
+fn news_that_looked_early_and_found_no_sign_in_goes_back_to_its_time() {
+    let reset = NOW + HOUR;
+    for (by, ahead) in [
+        (Trier::Harness, true),
+        (Trier::Person, true),
+        (Trier::Harness, false),
+        (Trier::Person, false),
+    ] {
+        let mut wait = waiting(Some(reset));
+        room_again(&mut wait, NOW, NOW);
+        assert!(wait.early.is_some(), "it looks before its time");
+        let now = if ahead { NOW } else { reset + 1 };
+        let after = next(
+            Some(&tried_by(wait, by)),
+            &by_news(How::SignedOut),
+            true,
+            now,
+        );
+        let after = after.unwrap().shown;
+        let expected = match (by, ahead) {
+            (_, true) => (AskedBy::Setting, NotReady::Limit, Some(reset)),
+            // The limit is over, and the news waits for the sign-in.
+            (Trier::Harness, false) => (AskedBy::Send, NotReady::SignedOut, after.due_at_ms),
+            (Trier::Person, false) => (AskedBy::Setting, NotReady::Limit, after.due_at_ms),
+        };
+        assert_eq!(
+            (after.by, after.reason, after.due_at_ms),
+            expected,
+            "{by:?}"
+        );
+        assert_eq!(after.state, WaitState::Waiting);
+    }
+}
+
+// Prevents: a chat that gives up at its first new limit, because the news it worked on for
+// hours met the one before it nineteen times.
+#[test]
+fn a_limit_after_real_work_on_news_is_a_new_one() {
+    for carry_on in [true, false] {
+        let mut wait = tried_by(waiting(Some(NOW)), Trier::Harness);
+        wait.refused = MAX_REFUSED - 1;
+        let mut worked = by_news(at_limit(Some(NOW + HOUR)));
+        worked.worked = true;
+        let after = next(Some(&wait), &worked, carry_on, NOW).unwrap();
+        let state = match carry_on {
+            true => WaitState::Waiting,
+            false => WaitState::Off,
+        };
+        assert_eq!((after.shown.state, after.refused), (state, 0));
+        assert_eq!(after.shown.by, AskedBy::Setting);
+    }
+}
+
+// Prevents: a limit that is forgotten, or one that costs reads for ever.
+#[test]
+fn a_limit_matters_to_others_while_it_may_hold() {
+    let mut wait = waiting(None);
+    assert_eq!(wait.matters_until(), i64::MAX, "it waits");
+    end_wait(&mut wait, WaitState::GaveUp);
+    assert_eq!(wait.matters_until(), wait.met_at_ms() + MAX_AHEAD_MS);
+    wait.room_at_ms = Some(wait.met_at_ms() + 1);
+    assert_eq!(wait.matters_until(), 0, "somebody got an answer");
+
+    let mut timed = waiting(Some(NOW + HOUR));
+    end_wait(&mut timed, WaitState::Off);
+    assert_eq!(timed.matters_until(), NOW + HOUR);
+
+    // A read that began before a write knows less than that write.
+    let waits = crate::limit_wait::LimitWaits::default();
+    let over = [wait];
+    let before = waits.writes();
+    waits.note("s", Some(&waiting(None)));
+    waits.note_read(&over, before);
+    assert!(waits.any());
+    waits.note_read(&over, waits.writes());
+    assert!(!waits.any() && waits.has("s"));
 }

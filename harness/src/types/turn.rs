@@ -364,9 +364,9 @@ fn default_max_transient_resumes() -> u32 {
 
 impl TurnOptions {
     /// The turn answers one more message, which `asks` to be carried on or not.
-    /// True when that is new.
+    /// True when that is new, also where so far only news had it carried on.
     pub(crate) fn carry_on_with(&mut self, asks: bool) -> bool {
-        let new = asks && !self.carry_on;
+        let new = asks && (!self.carry_on || self.news);
         self.carry_on |= asks;
         self.news &= !asks;
         new

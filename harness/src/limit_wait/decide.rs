@@ -20,7 +20,7 @@ const SEND_WAITS_MS: i64 = 24 * 60 * MINUTE_MS;
 /// past, or as good as past, would send the chat round in circles.
 const MIN_AHEAD_MS: i64 = 2 * MINUTE_MS;
 /// And only up to this far: no plan's limit lasts longer than a month.
-const MAX_AHEAD_MS: i64 = 32 * 24 * 60 * MINUTE_MS;
+pub(super) const MAX_AHEAD_MS: i64 = 32 * 24 * 60 * MINUTE_MS;
 /// How late a chat may still start by itself.
 const MAX_LATE_MS: i64 = 24 * 60 * MINUTE_MS;
 /// Tries refused in a row before the chat gives up, whatever times the
@@ -51,14 +51,14 @@ pub(super) fn next(
         |wait: &&Wait| wait.shown.state == WaitState::Waiting && wait.shown.by == AskedBy::Send;
     // Somebody ended the wait while a turn was trying: that holds for this try.
     let ended_meanwhile = previous.is_some_and(|wait| {
-        wait.said_no_meanwhile || (wait.person_said_no && wait.shown.trying == Some(Trier::Harness))
+        wait.ended_for(ended.by_news)
+            || (wait.person_said_no && wait.shown.trying == Some(Trier::Harness))
     });
-    let waited_already = previous.filter(|wait| ended.by_news && waits_without_a_send(wait, ended));
+    let waited_already =
+        previous.filter(|wait| ended.by_news && waits_without_a_send(wait, ended, now));
     let ended = &Ended {
         asked_by_send: ended.asked_by_send && !ended_meanwhile && waited_already.is_none(),
         by_news: waited_already.is_some(),
-        // Its limit is that of the chat, however long the news took before it.
-        worked: ended.worked && waited_already.is_none(),
         ..ended.clone()
     };
     if let Some(wait) = previous.and_then(|wait| too_early(wait, ended, now)) {
@@ -104,19 +104,21 @@ pub(super) fn next(
 
 /// Whether the chat waits already, and no send asked for it: news that meets the same
 /// limit then changes nothing of why it waits, and so of what ends it. Not where the
-/// harness tried and a sign-in is missing: the limit is over, and the news waits for that.
-fn waits_without_a_send(wait: &Wait, ended: &Ended) -> bool {
+/// harness tried at its time and a sign-in is missing: the limit is over, and the news
+/// waits for that.
+fn waits_without_a_send(wait: &Wait, ended: &Ended, now: i64) -> bool {
     let by_harness = wait.shown.trying == Some(Trier::Harness);
+    let ahead = (wait.early).is_some_and(|was| was.due_at_ms > now && is_same(&wait.shown, ended));
     wait.shown.state == WaitState::Waiting
         && wait.shown.by != AskedBy::Send
-        && !(by_harness && ended.how == How::SignedOut)
+        && !(by_harness && ended.how == How::SignedOut && !ahead)
 }
 
 /// News came into a chat that waits for its limit, and failed for a reason that may pass:
 /// it goes on waiting as it did. `None` where that is not what happened.
 fn news_in_vain(wait: &Wait, ended: &Ended, now: i64) -> Option<Wait> {
     let passes = away(&ended.how).is_some() || ended.how == How::Unexplained;
-    if !passes || wait.shown.trying == Some(Trier::Harness) || wait.early.is_some() {
+    if !passes || wait.shown.trying == Some(Trier::Harness) {
         return None;
     }
     let mut wait = wait.clone();
@@ -145,6 +147,7 @@ fn too_early(wait: &Wait, ended: &Ended, now: i64) -> Option<Wait> {
         {
             None
         }
+        How::SignedOut if ended.by_news => None,
         _ => return None,
     };
     let mut wait = wait.clone();
@@ -239,7 +242,7 @@ fn new_wait(ended: &Ended, now: i64) -> Wait {
         refused: 0,
         person_said_no: false,
         asked_meanwhile: false,
-        said_no_meanwhile: false,
+        ended_meanwhile: false,
         picked: None,
         met_at_ms: None,
         untimed_since_ms: None,
