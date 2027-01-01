@@ -153,7 +153,7 @@ describe('session metadata writes', () => {
     )
     const done = vi.fn()
     act(() => api.setWorkingDir(id, '/work/shop'))
-    const first = api.metadataStored?.(id).then(done)
+    const first = api.folderStored?.(id).then(done)
     await act(async () => {})
     expect(lastMetadata()).toMatchObject({ fs_scope: { root: '/work/shop' } })
     expect(done).not.toHaveBeenCalled()
@@ -167,7 +167,7 @@ describe('session metadata writes', () => {
     let kept: boolean | undefined
     const ask = () =>
       act(async () => {
-        kept = await api.metadataStored?.(id)
+        kept = await api.folderStored?.(id)
       })
     await ask()
     expect(kept).toBe(true)
@@ -183,7 +183,7 @@ describe('session metadata writes', () => {
     await ask()
     expect(kept).toBe(true)
     // Nothing to wait for.
-    expect(await api.metadataStored?.('another')).toBe(true)
+    expect(await api.folderStored?.('another')).toBe(true)
   })
 
   it('sends a model pick and its effort as one write', async () => {

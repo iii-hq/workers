@@ -4640,7 +4640,7 @@ export function ChatView({
       leavingProjectRef.current = false
     }
   }, [leaveProject])
-  const metadataStored = conversationsCtx?.metadataStored
+  const folderStored = conversationsCtx?.folderStored
   const retryFailedTurn = useCallback(async () => {
     if (
       conversation.workingDir &&
@@ -4649,14 +4649,15 @@ export function ChatView({
       throw new Error(
         "the turn did not start: this chat's folder isn't there any more",
       )
-    // The harness runs it in the folder stored with the chat: this one may
-    // be new.
-    if ((await metadataStored?.(conversation.id)) === false)
+    // This folder may be new, and the harness runs the turn in the one stored
+    // with the chat. One from before `harness::move-to-worktree` takes the
+    // folder of the turn that failed.
+    if ((await folderStored?.(conversation.id)) === false)
       throw new Error(
         "the turn did not start: this chat's folder could not be saved. Try again",
       )
     await retryTurn(conversation.id)
-  }, [conversation.id, conversation.workingDir, folderForSend, metadataStored])
+  }, [conversation.id, conversation.workingDir, folderForSend, folderStored])
 
   // "No project" in a new chat's folder picker: the chat starts unscoped,
   // and so does the next new chat until a folder is picked again. A chat

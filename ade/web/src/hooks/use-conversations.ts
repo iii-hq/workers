@@ -2041,9 +2041,10 @@ export interface ConversationsApi {
   setHarness: (id: string, harness: string, model?: ModelId | null) => void
   /** Per-session working directory; null clears a scope that is no longer usable. */
   setWorkingDir: (id: string, dir: string | null) => void
-  /** Whether the edits made to a chat so far are stored, once that is known.
-      One that failed is written again first. */
-  metadataStored?: (id: string) => Promise<boolean>
+  /** Whether the folder a chat shows is stored, once that is known. After a
+      write that failed it is written again first; a title that was lost with
+      that write is not. */
+  folderStored?: (id: string) => Promise<boolean>
   /**
    * Seed a draft's working dir with the stack default: patches state only
    * while the chat is still a draft with no dir (an explicit pick or a
@@ -4515,7 +4516,7 @@ export function useConversations(
     [serverEnabled],
   )
 
-  const metadataStored = useCallback(
+  const folderStored = useCallback(
     async (id: string) => {
       const unstored = metaUnstoredRef.current
       const written = async () => {
@@ -5601,7 +5602,7 @@ export function useConversations(
     setSkills,
     setHarness,
     setWorkingDir,
-    metadataStored,
+    folderStored,
     prefillWorkingDir,
     chooseNoProject,
     appendMessage,

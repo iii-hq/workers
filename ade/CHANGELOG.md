@@ -70,8 +70,9 @@
 - **A chat whose worktree was cleaned up gets it back.** Its next message makes the worktree again, in
   the same place and on its branch, and so does "Bring it back", which the notice above the composer
   has in place of "Check again".
-  "Try again" after a usage limit does the same, and goes on in the folder the chat has then.
-  This needs an `ide` worker with `shell::worktree::restore`.
+  "Try again" after a usage limit does the same. With a harness that has `harness::move-to-worktree`
+  it goes on in the folder the chat has then; an older one goes on in the folder of the turn that failed.
+  Getting a worktree back needs an `ide` worker with `shell::worktree::restore`.
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
   moved to a row above the words. The same after a reload and in a fork, and in the message box.
