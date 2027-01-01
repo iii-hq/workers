@@ -908,6 +908,12 @@ rules:
   - '!cockpit::dashboard::here'
   - '!cockpit::dashboard::on-engine-change'
   - '!cockpit::dashboard::on-session-deleted'
+  # To have the iii app in front open something changes nothing, and the person
+  # sees who asks. Which device that is, is the device's to say, and what it is
+  # asked to open is told to it alone.
+  - '!cockpit::here'
+  - '!cockpit::on-open'
+  - cockpit::open
   # The Dashboard's own chat: which it is, who runs it and what it may do is the
   # person's, and what it tells its apps is theirs.
   - '!cockpit::dashboard::chat::*'

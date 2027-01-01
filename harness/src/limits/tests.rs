@@ -2173,6 +2173,11 @@ async fn no_widget_rides_another_call() {
             "cron::schedules::create",
             json!({ "target": { "function_id": "cockpit::widgets::remove", "input": {} } }),
         ),
+        (
+            "queue::enqueue",
+            json!({ "function_id": "cockpit::open", "data": { "session_id": "another" } }),
+        ),
+        ("fp::pipe", pipe(&[step("cockpit::open", json!({}))])),
         ("shell::exec", json!({ "command": line })),
     ] {
         let reason = persons_only(carrier, &payload).unwrap_or_else(|| panic!("{carrier}"));
@@ -2205,6 +2210,9 @@ async fn no_widget_rides_another_call() {
         checked.function_id.as_deref(),
         Some("cockpit::widgets::write")
     );
+    let open = format!("iii call cockpit::open address=iii://app/settings session_id={MAIN}");
+    let checked = said(open).await;
+    assert_eq!(checked.decision, check::Decision::Ask, "{checked:?}");
     let guide = said("iii call cockpit::widgets::guide".into()).await;
     assert_eq!(guide.decision, check::Decision::Ask, "{guide:?}");
     // It says it is another conversation, none, or what nobody can read.
@@ -2216,6 +2224,8 @@ async fn no_widget_rides_another_call() {
         "iii call cockpit::widgets::remove widget_id=w_1 session_id=7".into(),
         format!("iii call cockpit::widgets::read widget_id=w_1 session_id={MAIN}x"),
         format!("iii call cockpit::widgets::remove -n laptop session_id={MAIN}x"),
+        "iii call cockpit::open address=iii://app/settings".into(),
+        "iii call cockpit::open address=iii://app/settings session_id=another".into(),
     ] {
         let checked = said(command.clone()).await;
         assert_eq!(checked.decision, check::Decision::Deny, "{command}");

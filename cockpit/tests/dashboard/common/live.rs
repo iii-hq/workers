@@ -191,6 +191,18 @@ impl Live {
     /// What the engine's own CLI answers to `iii call`, or its refusal. The CLI
     /// says that it is one only with `telemetry`, which counts its uses.
     pub fn cli(&self, telemetry: bool, function_id: &str, payload: &Value) -> Result<Value, Value> {
+        self.cli_with(None, telemetry, function_id, payload)
+    }
+
+    /// As [`Live::cli`], with what the harness of the shell puts in
+    /// `III_CALL_DEFAULTS`.
+    pub fn cli_with(
+        &self,
+        defaults: Option<&Value>,
+        telemetry: bool,
+        function_id: &str,
+        payload: &Value,
+    ) -> Result<Value, Value> {
         let mut command = Command::new(&self.engine_bin);
         command.args(["call", "--engine", &self.url(), function_id, "--json"]);
         // Nothing of this process: on CI there is no telemetry.
@@ -199,6 +211,9 @@ impl Live {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.dir.join("home"))
             .env("III_TELEMETRY_ENABLED", telemetry.to_string());
+        if let Some(defaults) = defaults {
+            command.env("III_CALL_DEFAULTS", defaults.to_string());
+        }
         let ran = tokio::task::block_in_place(|| command.output()).expect("run the CLI");
         let read = |said: &[u8]| {
             let said = String::from_utf8_lossy(said);
@@ -288,6 +303,20 @@ impl Drop for Live {
 
 pub async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Value, Error> {
     iii.call(request(function_id, payload)).await
+}
+
+/// What the harness of an agent's shell puts in `III_CALL_DEFAULTS` for the
+/// conversation `session_id`: the field that each function says is the caller's.
+pub async fn defaults_of(iii: &IIIClient, session_id: &str) -> Value {
+    let ask = json!({ "include_internal": true });
+    let list = call(iii, "engine::functions::list", ask).await.unwrap();
+    let rows = list["functions"].as_array().unwrap().iter();
+    let fields = rows.filter_map(|row| {
+        let field = row["metadata"]["caller_session_field"].as_str()?;
+        let id = row["function_id"].as_str()?;
+        Some((id.to_string(), json!({ field: session_id })))
+    });
+    json!({ "default": fields.collect::<serde_json::Map<_, _>>() })
 }
 
 /// As the harness makes an agent's call.

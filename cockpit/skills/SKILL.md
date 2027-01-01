@@ -5,7 +5,8 @@ description: >-
   See and arrange the Dashboard of the iii app: views of live widgets, the same
   on every phone and computer of the person. Use it when they ask for a view, a
   dashboard or a widget, when what they asked is better seen than read ("is the
-  release healthy?"), and to point at something on their Dashboard.
+  release healthy?"), to point at something on their Dashboard, and to open
+  something in the iii app for them: a conversation, a file, a worker's settings.
 ---
 
 # cockpit
@@ -24,6 +25,8 @@ don't ask before you arrange. Do ask before you take away what they put there.
   line what it shows.
 - You speak of something that is on their Dashboard: point at it with
   `cockpit::dashboard::show`.
+- You speak of something else that the iii app shows, and it helps to see it now:
+  [open it there](#open-something-in-the-app).
 
 ### How to arrange the Dashboard
 
@@ -52,7 +55,8 @@ iii call cockpit::dashboard::show --json '{ "view": "Release 2.4" }'
 Inside the iii harness call the functions themselves, with the same payloads.
 If you run anywhere else, read your chat's id once with
 `printenv III_SESSION_ID || true` and write it out as `session_id` in `apply`,
-`undo` and `show`: by it the person finds the chat, and undo finds what is yours.
+`undo`, `show` and `cockpit::open`: by it the person finds the chat, and undo
+finds what is yours.
 
 ### The ops
 
@@ -88,6 +92,35 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
   the person (`asks` has `me`), then what may be wrong (`ok`), then the rest with
   its like. Close the gaps: two `S` side by side, no `S` alone between two `M`.
 
+### Open something in the app
+
+`cockpit::open` asks the app that the person has in front to open an address. With
+your conversation on screen it goes beside it; else they get one line that says who
+wants to show what, and open it or not.
+
+```bash
+iii call cockpit::open --json '{ "address": "iii://app/settings/queue", "note": "The retries are set here" }'
+```
+
+| `address` | Opens |
+|---|---|
+| `iii://app/settings/<worker>`, `iii://app/settings` | a worker's settings, the app's |
+| `iii://app/worker/<worker>` | its page in the registry |
+| `iii://app/dashboard/<view>` | a view, by its name or id |
+| `iii://app/chat/<session_id>` | a conversation |
+| `iii://app/chat/new?folder=&model=&account=&text=` | a new one with these chosen and written: each may be left out, and the person sends it |
+| `iii://app/widget/<widget_id>` | a widget that an agent wrote |
+| `iii://app/file?path=/srv/acme/orders.csv` | a file or a folder of the engine's computer |
+| `iii://storage/<bucket>/<key>` | a file in Storage |
+| `iii://<worker>/…` | a place in a worker's own page |
+
+Percent-encode what is not a letter, a digit or one of `- . _ ~`. Tell the person
+what `did` says, "Asked Ana's Mac to open …": nobody tells you that they saw it. With
+`device: null` no app is in front: put it in your answer. Open what helps with what
+you are saying, one thing at a time; what they may want later is a link in your
+answer, and so is a page of the web. `COCKPIT_APP_TOO_OLD` says which of their other
+devices can.
+
 ## Boundaries
 
 - Never remove a view, or a widget you didn't add, unless the person asked for
@@ -111,6 +144,7 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
 - `cockpit::dashboard::undo`: takes back your chat's last change, or `change_id`.
 - `cockpit::dashboard::show`: opens a view on a device and lights widgets.
 - `cockpit::dashboard::get`: the board as data, for a program.
+- `cockpit::open`: asks the iii app in front to open an address.
 
 ## Observing events
 

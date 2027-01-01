@@ -2077,11 +2077,12 @@ sub-agent gets its parent's: what it is given on top can only narrow it.
 gets `limited: true` with each turn, never the lists, and `person: true` with a turn or a
 message sent into one that a person wrote: any other (a notification, another agent's) must
 not be taken for a command of the agent's (`!ls`, `/login`) or for the answer to a card. One
-that declares `limits` lets its
-agent skip none of its own permission questions in such a conversation and puts every shell
-command to `harness::limits::check` before it runs (a call of `cockpit::widgets::*` in one has to say this
-conversation's `session_id`: its function gets no more than the agent's word). One that does not declare it gets no
-message under a policy that asks: `limits_not_held`, whose message says which harnesses do.
+that declares `limits` lets its agent skip none of its own permission questions in such
+a conversation and puts every shell command to `harness::limits::check` before it runs
+(a call of `cockpit::widgets::*` or `cockpit::open` in one has to say this
+conversation's `session_id`: its function gets no more than the agent's word). One that
+does not declare it gets no message under a policy that asks: `limits_not_held`, whose
+message says which harnesses do.
 That is by what its worker declares when the message would reach it, so an older worker put
 back is seen too; a message that waited then fails its turn with that code, and goes first
 once it may. A client whose person was told that nothing but the agent's own rules holds the

@@ -18,12 +18,17 @@ const MAX_NAME: usize = 256;
 
 const SCHEME: &str = "iii://";
 
-/// What the refusals say.
-pub const FORMS: &str = "\
-iii://app/settings, iii://app/settings/<worker>, iii://app/worker/<worker>, iii://app/dashboard/<view>, \
-iii://app/chat/<session>, iii://app/chat/new?folder=&model=&account=&text=, iii://app/widget/<id>, \
-iii://app/file?path=</whole/path>, iii://storage/<bucket>/<key>, iii://<worker>/<place in its page>; what is not a \
-letter, a digit or one of - . _ ~ is percent-encoded";
+/// What the refusals and the description of `cockpit::open` say.
+macro_rules! forms {
+    () => {
+        "iii://app/settings (the app's own), iii://app/settings/<worker>, iii://app/worker/<worker> (its page in the \
+         registry), iii://app/dashboard/<view>, iii://app/chat/<conversation>, \
+         iii://app/chat/new?folder=&model=&account=&text= (each may be left out; nothing is sent), iii://app/widget/<id> \
+         (one that an agent wrote), iii://app/file?path=</whole/path>, iii://storage/<bucket>/<key>, \
+         iii://<worker>/<place in its own page>. Percent-encode what is not a letter, a digit or one of - . _ ~"
+    };
+}
+pub(crate) use forms;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]

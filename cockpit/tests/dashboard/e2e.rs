@@ -12,9 +12,9 @@ use iii_sdk::{Capture, IIIClient, ObserverOptions, RegisterFunction, Source};
 use serde_json::{Value, json};
 use serial_test::serial;
 
-type Seen = Arc<Mutex<Vec<Value>>>;
+pub type Seen = Arc<Mutex<Vec<Value>>>;
 
-fn code(answer: Result<Value, Error>) -> String {
+pub fn code(answer: Result<Value, Error>) -> String {
     match answer {
         Err(Error::Remote { code, .. }) => code,
         other => panic!("not refused: {other:?}"),
@@ -37,7 +37,7 @@ fn refused(answer: Result<Value, Error>) -> (String, Option<Value>) {
 }
 
 /// What an observer of `event` is told.
-async fn observe(iii: &IIIClient, event: &str) -> Seen {
+pub async fn observe(iii: &IIIClient, event: &str) -> Seen {
     let seen = Seen::default();
     let into = seen.clone();
     let target = format!("test::{}", event.replace("::", "-"));
@@ -77,7 +77,7 @@ async fn get(iii: &IIIClient) -> Board {
     )
 }
 
-fn mac() -> Value {
+pub fn mac() -> Value {
     json!({ "id": "mac", "name": "Ana's Mac", "form": "computer" })
 }
 
@@ -745,7 +745,7 @@ async fn a_page_is_kept_by_the_person_and_taken_off_by_a_worker() {
     assert_eq!(view.extra["saw"]["calls"], json!(["shop::sales"]));
 }
 
-fn phone(id: &str) -> Value {
+pub fn phone(id: &str) -> Value {
     json!({ "id": id, "name": format!("Ana's {id}"), "form": "phone" })
 }
 

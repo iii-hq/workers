@@ -8,8 +8,9 @@ use crate::dashboard::functions::{
     WIDGETS_FN,
 };
 use crate::dashboard::{chat, context};
+use crate::open;
 
-const TITLES: [(&str, &str); 19] = [
+const TITLES: [(&str, &str); 22] = [
     (GET_FN, "Read the Dashboard"),
     (LOOK_FN, "Look at the Dashboard"),
     (WIDGETS_FN, "Find widgets for the Dashboard"),
@@ -32,13 +33,22 @@ const TITLES: [(&str, &str); 19] = [
         context::ON_CHANGED_FN,
         "What shows beside a conversation changed",
     ),
+    (open::OPEN_FN, "Ask the iii app to open something"),
+    (open::HERE_FN, "Say which device has the app in front"),
+    (open::ON_OPEN_FN, "The iii app was asked to open something"),
 ];
+
+/// Those whose `session_id` is the caller's own conversation. Who runs an agent
+/// with a shell of its own reads this, and `iii call` then sends it by itself.
+const OF_THE_CALLER: [&str; 1] = [open::OPEN_FN];
 
 /// The metadata `function_id` registers with. `tests/titles.rs` fails for one
 /// that has no title here.
 pub fn metadata(function_id: &str) -> Value {
-    match TITLES.iter().find(|(id, _)| *id == function_id) {
-        Some((_, title)) => json!({ "title": title }),
-        None => json!({}),
+    let title = TITLES.iter().find(|(id, _)| *id == function_id);
+    let mut metadata = title.map_or_else(|| json!({}), |(_, title)| json!({ "title": title }));
+    if OF_THE_CALLER.contains(&function_id) {
+        metadata["caller_session_field"] = json!("session_id");
     }
+    metadata
 }
