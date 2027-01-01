@@ -490,6 +490,9 @@ defaults above are seeded and used. **Every field hot-reloads on
 
 ## Agent exposure
 
+The repository permissions reserve `harness::go-back` and
+`harness::go-back::points` for the person, even in manual mode.
+
 Deny **all** `approval::*` and `configuration::*` functions to in-run agents:
 `resolve` would let an agent approve its own held calls, the settings RPCs
 are self-escalation, and a configuration write can rewrite the gate's own

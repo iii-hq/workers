@@ -293,6 +293,7 @@ rules:
   - '!harness::switch'
   # Going back in a chat is the person's too: the agent would make itself forget.
   - '!harness::go-back'
+  - '!harness::go-back::points'
   - '!harness::handoff::*'
   - '!harness::on-config-change'
   - '!harness::sweep-pending'

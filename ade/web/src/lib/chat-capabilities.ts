@@ -63,6 +63,7 @@ export interface ChatCapabilities {
   stopAndHold: boolean
   /** `harness::go-back`: a chat goes on from before one of its messages. */
   goBack: boolean
+  goBackPoints: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
@@ -126,6 +127,7 @@ export const CAPABILITY_FUNCTIONS = {
   sideChats: 'harness::side-chat::open',
   stopAndHold: 'harness::stop_and_hold',
   goBack: 'harness::go-back',
+  goBackPoints: 'harness::go-back::points',
   harnessRetry: 'harness::retry',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
@@ -147,6 +149,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   sideChats: false,
   stopAndHold: false,
   goBack: false,
+  goBackPoints: false,
   harnessRetry: false,
   tmuxAccounts: false,
   tmuxCredential: false,
@@ -239,6 +242,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     stopAndHold: ids.has(CAPABILITY_FUNCTIONS.stopAndHold),
     goBack: ids.has(CAPABILITY_FUNCTIONS.goBack),
+    goBackPoints: ids.has(CAPABILITY_FUNCTIONS.goBackPoints),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),

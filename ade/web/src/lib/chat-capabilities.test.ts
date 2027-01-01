@@ -55,6 +55,7 @@ describe('chat capabilities (spec §0.2)', () => {
       loaded: true,
       patchMeta: true,
       goBack: true,
+      goBackPoints: false,
       folders: true,
       projects: true,
       setDescription: true,
@@ -78,6 +79,16 @@ describe('chat capabilities (spec §0.2)', () => {
     })
   })
 
+  it('can bring back an earlier edit before it can name editable messages', () => {
+    const functions = [{ function_id: 'harness::go-back' }]
+    expect(capabilitiesFromCatalog({ functions })).toMatchObject({
+      goBack: true,
+      goBackPoints: false,
+    })
+    functions.push({ function_id: 'harness::go-back::points' })
+    expect(capabilitiesFromCatalog({ functions }).goBackPoints).toBe(true)
+  })
+
   it('turns each feature on only when its function is in the catalogue', () => {
     const caps = capabilitiesFromCatalog({
       functions: [
@@ -99,6 +110,7 @@ describe('chat capabilities (spec §0.2)', () => {
       sideChats: true,
       stopAndHold: false,
       goBack: false,
+      goBackPoints: false,
       harnessRetry: false,
       tmuxAccounts: false,
       tmuxCredential: false,

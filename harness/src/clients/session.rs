@@ -950,7 +950,9 @@ impl SessionClient {
         session_id: &str,
         include_custom: bool,
     ) -> Result<Vec<LoadedEntry>, HarnessError> {
-        self.read_path(session_id, include_custom, false).await
+        let payload = path_page_payload(session_id, include_custom, false, None);
+        self.read_path(session_id, "session::messages", payload)
+            .await
     }
 
     /// The whole active path for the hand-off, every page, with the custom
@@ -960,7 +962,46 @@ impl SessionClient {
         &self,
         session_id: &str,
     ) -> Result<Vec<LoadedEntry>, HarnessError> {
-        self.read_path(session_id, true, true).await
+        let payload = path_page_payload(session_id, true, true, None);
+        self.read_path(session_id, "session::messages", payload)
+            .await
+    }
+
+    /// Read a go-back target or a batch of possible points on the active path.
+    pub(crate) async fn go_back_entries(
+        &self,
+        session_id: &str,
+        ids: &[String],
+    ) -> Result<Vec<LoadedEntry>, HarnessError> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let payload = json!({ "session_id": session_id, "entry_ids": ids,
+            "include_image_data": false, "limit": 500 });
+        match self
+            .read_path(session_id, "session::messages-range", payload)
+            .await
+        {
+            // One missing or off-path id rejects the whole selection. Keep the
+            // other user messages for a batch of go-back points.
+            Err(HarnessError::Dependency(msg))
+                if msg.contains("session/entry_not_found")
+                    || msg.contains("session/invalid_cursor") =>
+            {
+                if ids.len() == 1 {
+                    return Ok(vec![]);
+                }
+                let payload = json!({ "session_id": session_id, "roles": ["user"],
+                    "include_image_data": false, "limit": 500 });
+                let mut path = self
+                    .read_path(session_id, "session::messages", payload)
+                    .await?;
+                let wanted: BTreeSet<_> = ids.iter().collect();
+                path.retain(|entry| wanted.contains(&entry.entry_id));
+                Ok(path)
+            }
+            result => result,
+        }
     }
 
     /// Whether the active path holds a non-error result of `function_id`:
@@ -1018,15 +1059,13 @@ impl SessionClient {
     async fn read_path(
         &self,
         session_id: &str,
-        include_custom: bool,
-        handoff: bool,
+        function: &str,
+        mut payload: Value,
     ) -> Result<Vec<LoadedEntry>, HarnessError> {
         let mut out: Vec<LoadedEntry> = Vec::new();
-        let mut cursor: Option<String> = None;
         let mut seen_cursors = BTreeSet::new();
         loop {
-            let payload = path_page_payload(session_id, include_custom, handoff, cursor.as_deref());
-            let resp = self.call("session::messages", payload).await?;
+            let resp = self.call(function, payload.clone()).await?;
             let arr = resp
                 .get("messages")
                 .and_then(Value::as_array)
@@ -1044,10 +1083,10 @@ impl SessionClient {
                 Some(next) if !next.is_empty() => {
                     if !seen_cursors.insert(next.to_string()) {
                         return Err(HarnessError::Dependency(format!(
-                            "session::messages repeated cursor while loading {session_id}"
+                            "{function} repeated cursor while loading {session_id}"
                         )));
                     }
-                    cursor = Some(next.to_string());
+                    payload["cursor"] = json!(next);
                 }
                 _ => break,
             }

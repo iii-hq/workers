@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -23,7 +24,7 @@ const typed: UserMessage = {
   content: 'Make it blue',
   createdAt: 1,
 }
-const told: UserMessage = { ...typed, id: 'e_fire_1', notification: true }
+const imported: UserMessage = { ...typed, id: 'import_7' }
 const withFile: UserMessage = {
   ...typed,
   attachments: [
@@ -38,30 +39,39 @@ const withFile: UserMessage = {
 }
 
 const goBack = vi.fn<NonNullable<ChatBackend['goBack']>>()
+const points = vi.fn<NonNullable<ChatBackend['goBackPoints']>>()
 const onEdit = vi.fn()
 const onNotice = vi.fn()
 let root: Root
 
 function Chat(props: {
   message: UserMessage
+  more?: UserMessage[]
+  older?: boolean
   able?: boolean
   working?: boolean
   waiting?: boolean
 }) {
+  const messages = [props.message, ...(props.more ?? [])]
   const { value, dialog } = useGoBack({
     backend: { id: 'real', goBack } as unknown as ChatBackend,
     sessionId: 's1',
     able: props.able ?? true,
     working: props.working ?? false,
     waiting: props.waiting ?? false,
-    messages: [props.message],
+    points: props.older ? undefined : points,
+    messages,
     onEdit,
     onNotice,
   })
   return (
     <TooltipProvider>
       <GoBackContext.Provider value={value}>
-        <EditFromHere message={props.message} />
+        {messages.map((message) => (
+          <div key={message.id} data-entry={message.id}>
+            <EditFromHere message={message} />
+          </div>
+        ))}
         <WentBackLine id="e_back" messages={2} broughtBack={false} leadsBack />
       </GoBackContext.Provider>
       {dialog}
@@ -81,6 +91,7 @@ const press = (button?: HTMLElement | null) => act(async () => button?.click())
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
+  points.mockResolvedValue([typed.id])
   goBack.mockResolvedValue({ status: 'went' })
   root = createRoot(document.body.appendChild(document.createElement('div')))
 })
@@ -159,12 +170,84 @@ it('says that a file is too large to come along', async () => {
   expect(goBack).not.toHaveBeenCalled()
 })
 
+it('asks once for a batch and shows only the pencils the harness names', async () => {
+  let answer!: (ids: string[]) => void
+  points.mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = resolve
+    }),
+  )
+  const pending = { ...typed, id: 'next', optimistic: true }
+  await show(<Chat message={typed} more={[imported, pending]} />)
+  expect(edit()).toBeNull()
+  expect(points).toHaveBeenCalledWith('s1', [typed.id, imported.id])
+  await show(<Chat message={typed} more={[imported]} />)
+  expect(points).toHaveBeenCalledTimes(1)
+  await act(async () => answer([imported.id]))
+  expect(document.querySelectorAll('[data-edit-from-here]')).toHaveLength(1)
+  expect(edit()?.closest('[data-entry]')?.getAttribute('data-entry')).toBe(
+    imported.id,
+  )
+  expect(edit()?.hasAttribute('data-last')).toBe(true)
+
+  points.mockResolvedValueOnce([])
+  await show(
+    <Chat message={typed} more={[imported, { ...typed, id: 'next' }]} />,
+  )
+  expect(points).toHaveBeenLastCalledWith('s1', ['next'])
+  await show(<Chat message={typed} more={[imported]} />)
+  expect(points).toHaveBeenCalledTimes(2)
+  await press(edit())
+  await press(named('Go back'))
+  expect(goBack).toHaveBeenCalledWith(
+    's1',
+    { beforeEntryId: imported.id },
+    expect.any(String),
+  )
+})
+
+it('remembers both answers when the chat opens again', async () => {
+  const client = new QueryClient()
+  const chat = (
+    <QueryClientProvider client={client}>
+      <Chat message={typed} more={[imported]} />
+    </QueryClientProvider>
+  )
+  await show(chat)
+  await show(<div />)
+  await show(chat)
+  expect(points).toHaveBeenCalledTimes(1)
+  expect(edit()?.closest('[data-entry]')?.getAttribute('data-entry')).toBe(
+    typed.id,
+  )
+  client.clear()
+})
+
+it('keeps each batch within the limit', async () => {
+  points.mockResolvedValue([])
+  const more = Array.from({ length: 500 }, (_, i) => ({
+    ...typed,
+    id: String(i),
+  }))
+  await show(<Chat message={typed} more={more} />)
+  expect(points.mock.calls.map(([, ids]) => ids.length)).toEqual([500, 1])
+})
+
+it('has no pencil without an answer, but can still bring a part back', async () => {
+  await show(<Chat message={typed} older />)
+  expect(points).not.toHaveBeenCalled()
+  expect(edit()).toBeNull()
+  expect(named('Show what came after')).toBeDefined()
+  points.mockRejectedValueOnce(new Error('unavailable'))
+  await show(<Chat message={typed} />)
+  expect(edit()).toBeNull()
+})
+
 it('is there only where it works, and says why not now', async () => {
   await show(<Chat message={typed} able={false} />)
   expect(edit()).toBeNull()
   expect(document.body.textContent).toBe('You went back here')
-  await show(<Chat message={told} />)
-  expect(edit()).toBeNull()
+  expect(points).not.toHaveBeenCalled()
 
   await show(<Chat message={typed} working />)
   expect(edit()?.getAttribute('aria-label')).toBe(

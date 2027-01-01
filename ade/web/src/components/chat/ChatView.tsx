@@ -2172,7 +2172,8 @@ export function ChatView({
       !conversation.draft,
     working: conversation.status === 'working',
     waiting: queuedStrip.length > 0,
-    messages: conversation.messages,
+    points: chatCaps.goBackPoints ? backend.goBackPoints : undefined,
+    messages: shownMessages,
     onEdit: (payload) => {
       putBack(conversation.id, [{ id: 'edit-from-here', ...payload }])
       refillComposers(conversation.id)
@@ -3085,6 +3086,7 @@ export function ChatView({
       const isCompact = compact !== null
       const userMsg: UserMessage = {
         id: predictedUserEntryId(messageId),
+        optimistic: true,
         role: 'user',
         content: payload.text,
         attachments:

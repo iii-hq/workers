@@ -2956,6 +2956,14 @@ puts such an entry at their end, which leads to the way that was left for them.
 So each way can always be brought back. An `idempotency_key` makes a repeated
 call go back once.
 
+| Internal function | Request | Answer |
+| --- | --- | --- |
+| `harness::go-back::points` | `{ session_id, entry_ids }` (up to 500) | `{ entry_ids }` |
+
+This reads the chat without changing it. It returns only your messages among
+those entries on the current path, including messages you imported. Notices,
+tasks from agents and stored commands are left out. Going back checks again.
+
 The agent no longer knows what was left. iii's own loop reads the way the chat is
 on, without its to-do list. In another harness (`capabilities.go_back`) its worker
 lets go of its agent session (`<namespace>::harness::release` with
@@ -2972,6 +2980,7 @@ Refused with `go_back_refused { reason, session_id }`, with nothing changed:
 - `open_card`: a question or a permission waits for the person.
 - `compacting`: the chat is being compacted.
 - `not_found`: the message, or the entry, is not on the chat's way any more.
+- `not_theirs`: the entry isn't one of your messages.
 - `agent_busy`, `release_failed`: the agent's worker didn't let go.
 - `not_here`: a read-only chat, one that belongs to another (a sub-agent's, a side
   chat), or a harness without the capability.

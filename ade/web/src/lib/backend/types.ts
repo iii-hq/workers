@@ -601,6 +601,8 @@ export interface ChatBackend {
     sessionId: string,
     harness: string,
   ): Promise<HarnessSwitchResult>
+  /** The entries the harness would let the person edit, up to 500 at once. */
+  goBackPoints?(sessionId: string, entryIds: string[]): Promise<string[]>
   /**
    * `harness::go-back` between turns: the chat goes on from `place`, and what it
    * leaves stays (`useChatCapabilities().goBack`). The same `key` goes back once.

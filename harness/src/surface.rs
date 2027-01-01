@@ -243,6 +243,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<switch::SwitchRequest, switch::SwitchResponse>(switch::SWITCH_ID),
         spec::<crate::go_back::GoBackRequest, crate::go_back::GoBackResponse>(crate::go_back::ID),
+        spec::<crate::go_back::PointsRequest, crate::go_back::PointsResponse>(
+            crate::go_back::POINTS_ID,
+        ),
         // harness-hub W1
         spec::<facade::ListRequest, facade::ListResponse>(accounts_facade::LIST_ID),
         spec::<facade::UsageReadRequest, facade::UsageReadResponse>(accounts_facade::USAGE_READ_ID),

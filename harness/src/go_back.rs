@@ -17,10 +17,14 @@ use crate::error::HarnessError;
 use crate::fresh::{self, LettingGo};
 use crate::functions::harnesses::{Route, resolve_route};
 use crate::functions::send::{is_read_only, last_turn};
+use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
 pub const ID: &str = "harness::go-back";
-pub const DESC: &str = "Internal control-plane: go on from before one of the person's messages, { session_id, before_entry_id }, or bring back what that left, { session_id, marker_id } -> { entry_id, messages }. Nothing is deleted; entry_id is the went_back entry that leads to the other way. Between turns only; queued messages are held, and the agent no longer knows what was left. Refused as go_back_refused with a reason: turn_running, open_card, compacting, not_here, not_found, agent_busy or release_failed.";
+pub const DESC: &str = "Internal control-plane: go on from before one of the person's messages, { session_id, before_entry_id }, or bring back what that left, { session_id, marker_id } -> { entry_id, messages }. Nothing is deleted; entry_id is the went_back entry that leads to the other way. Between turns only; queued messages are held, and the agent no longer knows what was left. Refused as go_back_refused with a reason: turn_running, open_card, compacting, not_here, not_found, not_theirs, agent_busy or release_failed.";
+
+pub const POINTS_ID: &str = "harness::go-back::points";
+pub const POINTS_DESC: &str = "Internal control-plane: which of up to 500 entries on this chat's way are the person's messages? { session_id, entry_ids } -> { entry_ids }. Reads only.";
 
 const GO_BACK_FN: &str = "session::go-back";
 
@@ -65,19 +69,56 @@ pub(crate) fn left_since(path: &[LoadedEntry], at_ms: i64) -> bool {
         .any(|left| left >= at_ms)
 }
 
-/// Where on the chat's way the request points to, if it may.
-fn place(path: &[LoadedEntry], req: &GoBackRequest) -> Option<usize> {
-    let at = req.before_entry_id.as_ref().or(req.marker_id.as_ref())?;
-    let place = path.iter().position(|entry| entry.entry_id == *at)?;
-    let entry = &path[place];
-    let points = match req.marker_id {
-        Some(_) => entry
-            .custom
-            .as_ref()
-            .is_some_and(|c| c.custom_type == WENT_BACK && c.data["leaf"].is_string()),
-        None => matches!(entry.message, Some(AgentMessage::User { .. })),
+/// As in handoff, the person's prompts (including imports) have no origin.
+/// Commands and transcript-only notices are custom rows. Some histories put
+/// tool results under the user role. Child chats are excluded by may_go_back.
+fn is_theirs(entry: &LoadedEntry) -> bool {
+    let Some(AgentMessage::User(user)) = &entry.message else {
+        return false;
     };
-    points.then_some(place)
+    entry.custom.is_none()
+        && entry.origin.is_none()
+        && !user.content.is_empty()
+        && user.content.iter().all(|block| {
+            matches!(
+                block,
+                ContentBlock::Text { .. } | ContentBlock::Image { .. } | ContentBlock::File { .. }
+            )
+        })
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PointsRequest {
+    pub session_id: String,
+    #[schemars(length(max = 500))]
+    pub entry_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PointsResponse {
+    pub entry_ids: Vec<String>,
+}
+
+pub async fn points(deps: &Deps, req: PointsRequest) -> Result<PointsResponse, HarnessError> {
+    if req.entry_ids.len() > 500 {
+        return Err(HarnessError::InvalidRequest("at most 500 entry_ids".into()));
+    }
+    let session = deps.session().await;
+    let id = &req.session_id;
+    let metadata = session.metadata_of(id).await?;
+    if metadata
+        .as_ref()
+        .is_none_or(|meta| may_go_back(id, meta).is_err())
+    {
+        return Ok(PointsResponse { entry_ids: vec![] });
+    }
+    let entries = session.go_back_entries(id, &req.entry_ids).await?;
+    let entry_ids = entries
+        .into_iter()
+        .filter(is_theirs)
+        .map(|e| e.entry_id)
+        .collect();
+    Ok(PointsResponse { entry_ids })
 }
 
 fn may_go_back(session_id: &str, metadata: &Map<String, Value>) -> Result<(), HarnessError> {
@@ -94,11 +135,14 @@ fn may_go_back(session_id: &str, metadata: &Map<String, Value>) -> Result<(), Ha
 
 pub async fn handle(deps: &Deps, req: GoBackRequest) -> Result<GoBackResponse, HarnessError> {
     let id = req.session_id.as_str();
-    if req.before_entry_id.is_some() == req.marker_id.is_some() {
-        return Err(HarnessError::InvalidRequest(
-            "exactly one of `before_entry_id` / `marker_id`".into(),
-        ));
-    }
+    let at = match (&req.before_entry_id, &req.marker_id) {
+        (Some(id), None) | (None, Some(id)) => id,
+        _ => {
+            return Err(HarnessError::InvalidRequest(
+                "exactly one of `before_entry_id` / `marker_id`".into(),
+            ));
+        }
+    };
     let refuse = |reason: &str, message: &str| Err(refused(id, reason, message));
     let marker = match &req.idempotency_key {
         Some(key) => format!("{}_back", crate::ids::idem_user_entry_id(key)),
@@ -145,10 +189,24 @@ pub async fn handle(deps: &Deps, req: GoBackRequest) -> Result<GoBackResponse, H
         return refuse("compacting", message);
     };
     if session.entry(id, &marker).await?.is_none() {
-        let path = session.messages_without_images(id).await?;
-        if place(&path, &req).is_none() {
+        let entries = session
+            .go_back_entries(id, std::slice::from_ref(at))
+            .await?;
+        let here = entries.iter().find(|e| e.entry_id == *at);
+        let Some(entry) = here.filter(|e| {
+            req.marker_id.is_none()
+                || e.custom
+                    .as_ref()
+                    .is_some_and(|c| c.custom_type == WENT_BACK && c.data["leaf"].is_string())
+        }) else {
             let message = "This chat has moved on. Look at it again, then go back.";
             return refuse("not_found", message);
+        };
+        if req.before_entry_id.is_some() && !is_theirs(entry) {
+            return refuse(
+                "not_theirs",
+                "You can only go back to one of your own messages.",
+            );
         }
         if crate::ask_store::open_count(deps, id).await? > 0 {
             let message = "This chat waits for your answer. Answer or dismiss it first.";

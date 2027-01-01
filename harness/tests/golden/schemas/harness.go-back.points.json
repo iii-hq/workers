@@ -1,0 +1,40 @@
+{
+  "function_id": "harness::go-back::points",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "entry_ids": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 500,
+        "type": "array"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "entry_ids",
+      "session_id"
+    ],
+    "title": "PointsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "entry_ids": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "entry_ids"
+    ],
+    "title": "PointsResponse",
+    "type": "object"
+  }
+}

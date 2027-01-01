@@ -954,6 +954,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::go_back::DESC,
         |d, r| async move { crate::go_back::handle(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::go_back::POINTS_ID,
+        crate::go_back::POINTS_DESC,
+        |d, r| async move { crate::go_back::points(&d, r).await },
+    );
 
     // harness-hub W1: the accounts of every agent harness.
     crate::accounts_facade::register(iii, deps);
@@ -1129,6 +1136,8 @@ mod tests {
             "harness::needs-you::list",
             "harness::handoff::render",
             "harness::switch",
+            "harness::go-back",
+            "harness::go-back::points",
             "harness::accounts::sign_in::start",
             "harness::accounts::sign_in::status",
             "harness::accounts::sign_in::input",

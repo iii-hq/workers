@@ -123,6 +123,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::switch"
         // Takes a part of a chat out of its agent's sight.
         || function_id == "harness::go-back"
+        || function_id == "harness::go-back::points"
         // Hold the person's queue, and send what is held there.
         || function_id == "harness::stop_and_hold"
         || function_id == "harness::resume_queued"

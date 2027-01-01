@@ -123,6 +123,10 @@ of the person's own (`~/.codex/rules`) lets `iii`, or a shell, run without askin
 [`approval-gate`](https://github.com/iii-hq/workers/tree/main/approval-gate) on the engine, `gate` is the call by which the
 app tells it, before the chat's first message, that these lines do the asking here.
 
+The harness reserves some functions for the person whatever these settings say.
+Only the person can ask which messages they can edit (`harness::go-back::points`)
+or go back to one of them.
+
 For the empty chat, `ideas` has three things to ask, as `[{ "text": "Is the inventory.sync queue behind, and why?" }, …]`:
 of what takes the most of the view that `device` shows, else of the one that is looking. The last one changes Home, and
 offers no view that is there already.

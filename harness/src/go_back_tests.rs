@@ -85,6 +85,121 @@ fn reason(error: &HarnessError) -> String {
     error["reason"].as_str().unwrap().to_string()
 }
 
+fn user(id: &str, origin: Value) -> Value {
+    json!({ "entry_id": id, "origin": origin, "message": AgentMessage::user_text("hello") })
+}
+
+#[test]
+fn the_stored_message_decides_who_wrote_it() {
+    let theirs = |row| is_theirs(&serde_json::from_value(row).unwrap());
+    for id in ["import_7", "e_fire_1", "e_idem_1"] {
+        assert!(theirs(user(id, Value::Null)));
+    }
+    for block in [
+        json!({ "type": "image", "mime": "image/png", "data": "" }),
+        json!({ "type": "file", "attachment_id": "a", "name": "plan", "mime": "text/plain", "size": 4 }),
+    ] {
+        let mut row = user("file", Value::Null);
+        row["message"]["content"] = json!([block]);
+        assert!(theirs(row));
+    }
+    for origin in [
+        json!({"notification": true}),
+        json!({"notification": true, "child_report": {"name": "Reader"}}),
+        json!({"peer_message": {"sender": {"name": "Other"}}}),
+        json!({"sender": {"name": "Other"}}),
+        json!({"reaction": true}),
+        json!({"spawn": true}),
+        json!({"validation": true}),
+        json!({"skill_update": true}),
+        json!({"resume": true}),
+        json!({"turn_id": "t"}),
+    ] {
+        assert!(!theirs(user("e_idem_1", origin.clone())), "{origin}");
+    }
+    for kind in ["command", "notice", "compaction", "model_notice", WENT_BACK] {
+        assert!(!theirs(
+            json!({"entry_id": "e_1", "custom": {"custom_type": kind, "data": {}}})
+        ));
+    }
+    for message in [
+        json!({"role": "custom", "custom_type": "notice", "content": [], "timestamp": 1}),
+        json!({"role": "assistant", "content": [], "stop_reason": "end", "model": "m", "provider": "p", "timestamp": 1}),
+        json!({"role": "function_result", "function_call_id": "c", "function_id": "f",
+            "content": [], "details": null, "is_error": false, "timestamp": 1}),
+        json!({"role": "user", "content": [{"type": "function_result", "function_call_id": "c", "content": []}], "timestamp": 1}),
+    ] {
+        assert!(!theirs(json!({"entry_id": "e_1", "message": message})));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notification_leaves_the_chat_and_agent_alone() {
+    let stack = answered(&["Hello"]).await;
+    let notice = user("e_2", json!({"notification": true, "binding": "b"}));
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .messages
+        .get_mut("s1")
+        .unwrap()
+        .push(notice);
+    let before = stack.appended("s1");
+    let error = go(&stack, json!({"before_entry_id": "e_2"}))
+        .await
+        .unwrap_err();
+    assert_eq!(reason(&error), "not_theirs");
+    assert_eq!(stack.appended("s1"), before);
+    assert!(stack.calls("acp-fake::harness::release").is_empty());
+    assert!(stack.calls("session::go-back").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn points_only_names_requested_messages_of_the_person() {
+    let stack = answered(&["Another message"]).await;
+    let entries = [
+        user("import_7", Value::Null),
+        user("e_2", json!({"notification": true})),
+        json!({"entry_id": "e_3", "custom": {"custom_type": "command", "data": {}}}),
+    ];
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .messages
+        .get_mut("s1")
+        .unwrap()
+        .extend(entries);
+    let before = stack.appended("s1");
+    let request = |entry_ids| PointsRequest {
+        session_id: "s1".into(),
+        entry_ids,
+    };
+    let mut ids = vec!["e_2".into(), "import_7".into(), "e_3".into()];
+    let reply = points(&stack.deps, request(ids.clone())).await.unwrap();
+    assert_eq!(reply.entry_ids, ["import_7"]);
+    assert_eq!(stack.calls("session::messages-range").len(), 1);
+    ids.push("gone".into());
+    assert_eq!(
+        points(&stack.deps, request(ids)).await.unwrap().entry_ids,
+        ["import_7"]
+    );
+    assert!(matches!(
+        points(&stack.deps, request(vec!["x".into(); 501])).await,
+        Err(HarnessError::InvalidRequest(_))
+    ));
+    assert_eq!(stack.appended("s1"), before);
+    assert!(stack.calls("session::go-back").is_empty());
+    let command = go(&stack, json!({"before_entry_id": "e_3"}))
+        .await
+        .unwrap_err();
+    assert_eq!(reason(&command), "not_theirs");
+    go(&stack, json!({"before_entry_id": "import_7"}))
+        .await
+        .unwrap();
+}
+
 /// What the agent's next session is told of the chat so far.
 async fn told(stack: &Stack) -> String {
     let turns = stack.calls("acp-fake::harness::turn");
@@ -144,12 +259,17 @@ async fn a_chat_that_works_or_waits_stays_as_it_is() {
     assert_eq!(reason(&gone.unwrap_err()), "not_found");
     let reply = format!("e_{turn}_0");
     let reply = go(&stack, json!({ "before_entry_id": reply })).await;
-    assert_eq!(reason(&reply.unwrap_err()), "not_found");
+    assert_eq!(reason(&reply.unwrap_err()), "not_theirs");
 
     for link in ["parent_session_id", "side_chat_of"] {
         stack.data.lock().unwrap().metadata = json!({ link: "s0" });
         let refused = back_before(&stack, "Hello").await.unwrap_err();
         assert_eq!(reason(&refused), "not_here", "{link}");
+        let req = PointsRequest {
+            session_id: "s1".into(),
+            entry_ids: vec![message(&stack, "Hello")],
+        };
+        assert!(points(&stack.deps, req).await.unwrap().entry_ids.is_empty());
     }
     stack.data.lock().unwrap().metadata = Value::Null;
 

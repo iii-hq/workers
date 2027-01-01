@@ -1,9 +1,12 @@
 import { Pencil } from '@iii-workers/icons'
+import { QueryClientContext } from '@tanstack/react-query'
 import {
   createContext,
   type ReactNode,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -31,6 +34,7 @@ interface GoBack {
   blocked: string | null
   /** The person's last message: the only one with the button on a touch screen. */
   lastId?: string
+  points: ReadonlySet<string>
   edit: (message: UserMessage) => void
   bringBack: (markerId: string) => void
 }
@@ -41,22 +45,57 @@ export const EDIT_FROM_HERE = 'Edit from here'
 const STOP_FIRST = 'Stop the turn first'
 const GOING = 'The chat is going back'
 
-/** Typed by the person and stored: something the chat can go back to. */
-function isTheirs(message: UserMessage): boolean {
-  return (
-    message.id.startsWith('e_') &&
-    !message.notification &&
-    !message.reaction &&
-    !message.spawn &&
-    !message.validation &&
-    !message.command
-  )
+const BATCH_SIZE = 500
+const NO_POINTS = new Set<string>()
+type Answers = { asked: Set<string>; allowed: Set<string> }
+
+/** Remember both answers, including requests still in flight. ChatView is
+ * keyed by session. An optimistic row gets its first read when stored. */
+function usePoints(
+  ask: ChatBackend['goBackPoints'],
+  sessionId: string,
+  messages: readonly Message[],
+) {
+  const cache = useContext(QueryClientContext)
+  const key = useMemo(() => ['go-back-points', sessionId], [sessionId])
+  const [saved] = useState(() => cache?.getQueryData<Answers>(key))
+  const asked = useRef(new Set<string>())
+  const [points, setPoints] = useState(saved?.allowed ?? NO_POINTS)
+  useEffect(() => {
+    if (!ask) return
+    const ids: string[] = []
+    for (const message of messages) {
+      if (message.role !== 'user' || message.optimistic) continue
+      if (saved?.asked.has(message.id) || asked.current.has(message.id)) {
+        continue
+      }
+      asked.current.add(message.id)
+      ids.push(message.id)
+    }
+    for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+      const batch = ids.slice(i, i + BATCH_SIZE)
+      void ask(sessionId, batch).then(
+        (allowed) => {
+          // Keep both yes and no when the person leaves and reopens a chat.
+          cache?.setQueryData<Answers>(key, (old) => ({
+            asked: new Set([...(old?.asked ?? []), ...batch]),
+            allowed: new Set([...(old?.allowed ?? []), ...allowed]),
+          }))
+          if (allowed.length) {
+            setPoints((known) => new Set([...known, ...allowed]))
+          }
+        },
+        () => undefined, // No answer, no pencil.
+      )
+    }
+  }, [ask, cache, key, messages, saved, sessionId])
+  return ask ? points : NO_POINTS
 }
 
 /** The button on a message, beside "Copy message". */
 export function EditFromHere({ message }: { message: UserMessage }) {
   const goBack = useContext(GoBackContext)
-  if (!goBack || !isTheirs(message)) return null
+  if (!goBack?.points.has(message.id)) return null
   const label = goBack.blocked
     ? `${EDIT_FROM_HERE}. ${goBack.blocked}.`
     : EDIT_FROM_HERE
@@ -131,6 +170,7 @@ export function WentBackLine({
 
 interface Options {
   backend: ChatBackend
+  points?: ChatBackend['goBackPoints']
   sessionId: string
   /** The engine and the chat's agent can go back, and it is the person's own chat. */
   able: boolean
@@ -201,11 +241,16 @@ export function useGoBack(options: Options): {
     key: string
   } | null>(null)
   const go = backend.goBack
+  const points = usePoints(
+    able && go ? options.points : undefined,
+    sessionId,
+    messages,
+  )
   const lastId = useMemo(() => {
-    const theirs = (message: Message): message is UserMessage =>
-      message.role === 'user' && isTheirs(message)
-    return messages.filter(theirs).at(-1)?.id
-  }, [messages])
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (points.has(messages[i].id)) return messages[i].id
+    }
+  }, [messages, points])
 
   const value = useMemo<GoBack | null>(() => {
     if (!able || !go) return null
@@ -219,17 +264,18 @@ export function useGoBack(options: Options): {
     return {
       blocked: working ? STOP_FIRST : going ? GOING : null,
       lastId,
+      points,
       edit: (message) => setEditing({ message, key: crypto.randomUUID() }),
       bringBack: (marker) => void bringBack(marker),
     }
-  }, [able, go, sessionId, working, going, lastId, onNotice])
+  }, [able, go, sessionId, working, going, lastId, points, onNotice])
 
   const confirm = async () => {
     if (!editing || !go) return
     // Before anything changes: one that is gone stops it all.
     const { message, key } = editing
     const attachments = await freshFiles(sessionId, message)
-    const place: GoBackPlace = { beforeEntryId: entryIdOfMessage(message.id) }
+    const place: GoBackPlace = { beforeEntryId: message.id }
     const result = await go(sessionId, place, key)
     if (result.status === 'refused') throw new Error(result.message)
     onEdit({ text: message.content, attachments })

@@ -344,6 +344,7 @@ harness::folders::upsert  asks
 harness::function::call  asks
 harness::function::resolve  asks
 harness::go-back  asks
+harness::go-back::points  asks
 harness::handoff::render  asks
 harness::harnesses::commands  asks
 harness::harnesses::list  asks

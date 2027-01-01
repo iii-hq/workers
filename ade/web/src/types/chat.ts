@@ -151,6 +151,8 @@ interface BaseMessage {
 
 export interface UserMessage extends BaseMessage {
   role: 'user'
+  /** The local row before session-manager reports its stored entry. */
+  optimistic?: boolean
   content: string
   attachments?: Attachment[]
   notification?: boolean

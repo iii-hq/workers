@@ -278,6 +278,23 @@ impl Data {
                 Ok(json!({"meta":{"session_id":session,"metadata":metadata.clone()}}))
             }
             "session::set-meta" | "session::set-status" => Ok(json!({})),
+            "session::messages-range" => {
+                let ids = p["entry_ids"].as_array().ok_or("missing entry_ids")?;
+                let entries: Vec<_> = self
+                    .messages
+                    .get(session)
+                    .into_iter()
+                    .flatten()
+                    .filter(|entry| ids.contains(&entry["entry_id"]))
+                    .collect();
+                if ids
+                    .iter()
+                    .any(|id| !entries.iter().any(|e| e["entry_id"] == *id))
+                {
+                    return Err("session/entry_not_found".into());
+                }
+                Ok(json!({ "messages": entries }))
+            }
             "session::messages" if self.fail_messages => Err("store unavailable".into()),
             "session::messages" => {
                 if let Some((key, value)) = self.during_messages.take() {

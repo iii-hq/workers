@@ -1392,5 +1392,13 @@ export const realBackend: ChatBackend = {
   sendCompactCommand: realSendCompactCommand,
   switchHarness: realSwitchHarness,
   goBack: realGoBack,
+  async goBackPoints(sessionId, entryIds) {
+    const client = await getIiiClient()
+    const result = await client.call<{ entry_ids: string[] }>(
+      'harness::go-back::points',
+      { session_id: sessionId, entry_ids: entryIds },
+    )
+    return result?.entry_ids ?? []
+  },
   previewModelSwitch: realPreviewModelSwitch,
 }
