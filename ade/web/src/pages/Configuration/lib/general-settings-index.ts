@@ -58,7 +58,7 @@ export const MACHINE_WARNINGS = [
   },
   {
     kind: 'cpu',
-    label: 'The machine is overloaded',
+    label: 'Machine is overloaded',
     anchor: A.cpuWarning,
     keywords: ['cpu', 'processor'],
   },

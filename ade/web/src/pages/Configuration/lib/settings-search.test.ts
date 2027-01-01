@@ -115,7 +115,7 @@ describe('searchSettings', () => {
     expect(fieldLabels('memory', 'general')).toContain('Memory is low')
     expect(fieldLabels('disk', 'general')).toContain('A disk is almost full')
     expect(fieldLabels('processor', 'general')).toContain(
-      'The machine is overloaded',
+      'Machine is overloaded',
     )
   })
 

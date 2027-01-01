@@ -95,7 +95,7 @@ it('restores a hidden warning in the header immediately', async () => {
     )
   const memory = toggle('Memory is low')
   const disk = toggle('A disk is almost full')
-  const cpu = toggle('The machine is overloaded')
+  const cpu = toggle('Machine is overloaded')
   const warning = () =>
     document.querySelector('[aria-label="The machine is low on memory"]')
   expect(memory?.getAttribute('aria-checked')).toBe('true')
