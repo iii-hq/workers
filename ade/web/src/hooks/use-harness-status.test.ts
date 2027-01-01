@@ -3,6 +3,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { WORKERS_SETTLE_MS } from '@/lib/one-read'
 import type { OperationSnapshot } from '@/pages/Workers/compose-api'
 import {
   type HarnessStatus,
@@ -115,8 +116,16 @@ describe('installing the harness from chat', () => {
     await act(async () => root.render(createElement(Probe)))
     expect(isChatBlockedByHarness(status)).toBe(true)
   })
-  afterEach(() => {
+  /** Until the workers were read again for an event. */
+  const settle = () =>
+    act(
+      async () =>
+        new Promise((done) => setTimeout(done, WORKERS_SETTLE_MS + 50)),
+    )
+  afterEach(async () => {
     act(() => root.unmount())
+    // The whole page shares that read: the next test must not join it.
+    await settle()
   })
 
   it('keeps send blocked through acceptance, progress and success until registration', async () => {
@@ -186,6 +195,7 @@ describe('installing the harness from chat', () => {
     await act(async () => status.install())
     expect(isChatBlockedByHarness(status)).toBe(true)
     await act(async () => connect())
+    await settle()
     expect(isChatBlockedByHarness(status)).toBe(false)
     expect(client.call.mock.calls.map(([fn]) => fn)).not.toContain(
       'compose::operation',

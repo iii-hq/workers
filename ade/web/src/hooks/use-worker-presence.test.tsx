@@ -2,7 +2,7 @@
 
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 type Reply = { workers: Array<{ name: string }> }
 type ComposeList = {
@@ -97,6 +97,15 @@ const reset = () => {
   client.state.compose = { projects: [] }
   client.state.up = { status: 'ok' }
 }
+
+// The whole page shares the read: one that is left without an answer would hold
+// up the next test.
+afterEach(async () => {
+  do {
+    for (const reply of client.reads.splice(0)) reply(listed())
+    await settle()
+  } while (client.reads.length > 0)
+})
 
 async function repliesToTwoWorkers(
   usePresent: () => boolean,
@@ -212,7 +221,6 @@ describe('presence re-reads', () => {
   it('reads again soon after a read that never got its answer', async () => {
     reset()
     vi.useFakeTimers()
-    onTestFinished(() => void vi.useRealTimers())
     client.state.silent = true
     let present = false
     function Probe() {
@@ -231,6 +239,7 @@ describe('presence re-reads', () => {
     await act(async () => void (await vi.advanceTimersByTimeAsync(11_000)))
     expect(client.reads).toHaveLength(1)
     await act(async () => client.reads.shift()?.(listed('shell')))
+    vi.useRealTimers()
     expect(present).toBe(true)
     act(() => root.unmount())
   })
