@@ -46,6 +46,8 @@ use serde_json::{Value, json};
 use crate::cli::bg;
 use crate::cli::config::{Config, NS};
 use crate::cli::hooks;
+use crate::cli::link::servers::Scan;
+use crate::cli::link::way::Way;
 use crate::cli::sess::{Deleted, Left, Sess};
 use crate::cli::window::AutoCompact;
 use crate::cli::worker::{Worker, World};
@@ -123,8 +125,11 @@ fn env_files(config: &Config, cwd: Option<&Path>) -> Vec<PathBuf> {
 /// those Claude Code reads. The `--settings` file would hide it.
 pub(crate) fn own_defaults(config: &Config, cwd: Option<&Path>) -> Option<String> {
     env_files(config, cwd).into_iter().find_map(|file| {
-        let read = std::fs::read(file).ok()?;
-        let settings: Value = serde_json::from_slice(&read).ok()?;
+        let settings: Value = if config.connection == Way::Stream {
+            crate::cli::link::files::setting(&file)?
+        } else {
+            serde_json::from_slice(&std::fs::read(file).ok()?).ok()?
+        };
         settings["env"][DEFAULTS].as_str().map(str::to_string)
     })
 }
@@ -152,6 +157,28 @@ impl Worker {
     /// A delegated conversation, and one with limits, has only its id: what
     /// allows a command there reads the command, and none of these files.
     pub(crate) async fn call_defaults(&self, id: &str, config: &Config, cwd: &Path) -> String {
+        self.defaults_from(id, || own_defaults(config, Some(cwd)))
+            .await
+    }
+
+    pub(crate) async fn stream_defaults(
+        &self,
+        id: &str,
+        config: &Config,
+        cwd: &Path,
+        files: &crate::cli::link::files::Files,
+    ) -> String {
+        self.defaults_from(id, || {
+            env_files(config, Some(cwd)).into_iter().find_map(|path| {
+                files.get(&path)?["env"][DEFAULTS]
+                    .as_str()
+                    .map(str::to_string)
+            })
+        })
+        .await
+    }
+
+    async fn defaults_from(&self, id: &str, own: impl FnOnce() -> Option<String>) -> String {
         let listed = self.call(LIST, request(), WITHIN.as_millis() as u64);
         let takers = match tokio::time::timeout(WITHIN, listed).await {
             Ok(Ok(list)) => Takers::in_list(&list),
@@ -165,7 +192,7 @@ impl Worker {
             }
         };
         let held = self.with(id, |s| s.delegated || s.limited) != Some(false);
-        let own = (!held).then(|| own_defaults(config, Some(cwd))).flatten();
+        let own = (!held).then(own).flatten();
         takers.defaults(id, own.as_deref()).unwrap_or_default()
     }
 
@@ -179,19 +206,38 @@ impl Worker {
         defaults: &str,
         auto_compact: Option<AutoCompact>,
     ) -> Result<()> {
-        let delegated = self
-            .with(id, |s| s.delegated)
+        self.write_settings_from(id, waits_ms, defaults, auto_compact, None)
+    }
+
+    pub(crate) fn write_settings_from(
+        &self,
+        id: &str,
+        waits_ms: Option<u64>,
+        defaults: &str,
+        auto_compact: Option<AutoCompact>,
+        checked: Option<&Scan>,
+    ) -> Result<()> {
+        let (delegated, way) = self
+            .with(id, |s| (s.delegated, s.way))
             .context("the conversation was deleted")?;
-        self.write_settings_of(id, delegated, waits_ms, defaults, auto_compact)
+        self.write_settings_of(
+            id,
+            (delegated, way),
+            waits_ms,
+            defaults,
+            auto_compact,
+            checked,
+        )
     }
 
     fn write_settings_of(
         &self,
         id: &str,
-        delegated: bool,
+        (delegated, way): (bool, Way),
         waits_ms: Option<u64>,
         defaults: &str,
         auto_compact: Option<AutoCompact>,
+        checked: Option<&Scan>,
     ) -> Result<()> {
         // The boot makes them before anything can start Claude Code.
         let mut settings = self.settings.get().cloned().unwrap_or_else(|| json!({}));
@@ -202,11 +248,30 @@ impl Worker {
         settings["env"][crate::cli::inbox::TIMEOUT_ENV] = json!(waits);
         settings["env"][DEFAULTS] = json!(defaults);
         if let Some(auto) = auto_compact {
-            let own = crate::cli::window::own_settings(&self.persons_files(id));
+            let paths = self.persons_files(id);
+            let own = match checked {
+                Some(scan) => paths
+                    .iter()
+                    .filter_map(|path| scan.files.get(path))
+                    .collect(),
+                None if way == Way::Stream => paths
+                    .iter()
+                    .filter_map(|path| crate::cli::link::files::setting(path))
+                    .collect(),
+                None => crate::cli::window::own_settings(&paths),
+            };
             auto.apply(&mut settings, &own);
         }
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
+        }
+        if way == Way::Stream {
+            crate::cli::link::asked::without_hooks(&mut settings);
+            let off = match checked {
+                Some(scan) => scan.off.clone(),
+                None => self.with(id, |s| s.servers_off.clone()).unwrap_or_default(),
+            };
+            crate::cli::link::servers::turn_off(&mut settings, &off);
         }
         if self.with(id, |s| s.limited) == Some(true) {
             let version = self.version_known();
@@ -229,7 +294,7 @@ impl Worker {
         if self.settings.get().is_none() {
             return;
         }
-        let own: Vec<(String, bool, Option<u64>, Option<AutoCompact>)> = {
+        let own: Vec<_> = {
             let has_file = |id: &str| self.config.conversation_settings_file(id).exists();
             let w = self.world();
             let live = w.sessions.values().filter(|s| {
@@ -244,11 +309,20 @@ impl Worker {
             // expires by it.
             let waits = |s: &Sess| s.launch.as_ref().and_then(|l| l.waits_ms);
             let auto = |s: &Sess| s.launch.as_ref().and_then(|l| l.auto_compact);
-            live.map(|s| (s.session_id.clone(), s.delegated, waits(s), auto(s)))
-                .chain(deleted.map(|d| (d.session_id.clone(), d.delegated, None, None)))
+            live.map(|s| (s.session_id.clone(), s.delegated, s.way, waits(s), auto(s)))
+                // Only a background session outlives its conversation.
+                .chain(deleted.map(|d| {
+                    (
+                        d.session_id.clone(),
+                        d.delegated,
+                        Way::Background,
+                        None,
+                        None,
+                    )
+                }))
                 .collect()
         };
-        for (id, delegated, waits_ms, auto_compact) in own {
+        for (id, delegated, way, waits_ms, auto_compact) in own {
             // Which functions take its id is read at its start: the engine's
             // workers may not all be there yet at this one's boot.
             let file = self.config.conversation_settings_file(&id);
@@ -262,9 +336,14 @@ impl Worker {
                 defaults = defaults.and_then(|said| only_callers(&id, &said));
             }
             let defaults = defaults.unwrap_or_default();
-            if let Err(error) =
-                self.write_settings_of(&id, delegated, waits_ms, &defaults, auto_compact)
-            {
+            if let Err(error) = self.write_settings_of(
+                &id,
+                (delegated, way),
+                waits_ms,
+                &defaults,
+                auto_compact,
+                None,
+            ) {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "writing the conversation's Claude Code settings failed; its next start tries again");
             }
         }
@@ -501,6 +580,7 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         let w = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
         tests_support::record_calls(&w);
@@ -636,6 +716,7 @@ esac
 
         let config = Config {
             engine_url: Some("ws://127.0.0.1:2".into()),
+            connection: Default::default(),
             ..w.config.clone()
         };
         let again = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);

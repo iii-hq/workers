@@ -13,6 +13,7 @@ use crate::cli::accounts::SessAccount;
 use crate::cli::bg::{self, Started, Trusting};
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
+use crate::cli::link::{self, way::Way};
 use crate::cli::pane::{self, Pane};
 use crate::cli::put_back::Typed;
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Sess, Turn, Want};
@@ -50,7 +51,7 @@ pub const RETRY_PROMPT: &str = "continue";
 /// The code of the Chat's row for a turn that failed for a reason of the
 /// worker's own, which has no code of its own.
 const TURN_FAILED_CODE: &str = "harness_turn_failed";
-const CANCEL_GRACE_MS: u64 = if cfg!(test) { 1_000 } else { 8_000 };
+pub(crate) const CANCEL_GRACE_MS: u64 = if cfg!(test) { 1_000 } else { 8_000 };
 /// How long a turn's end waits for its cards to be withdrawn. With
 /// `CANCEL_GRACE_MS` it stays under the harness's 15 s deadline for a Stop.
 const WITHDRAW_WAIT_MS: u64 = 3_000;
@@ -94,8 +95,8 @@ pub(crate) enum Owner<'a> {
 
 #[derive(Debug)]
 pub enum EnsureError {
-    /// The folder is not trusted: what Claude Code said of it.
-    NotTrusted(String),
+    /// What Claude Code said, and what the stream checked for the trust card.
+    NotTrusted(String, Option<Vec<Value>>),
     Failed(String),
     /// Claude Code cannot run without permission questions here (`skip.rs`):
     /// the turn fails with `harness.skip_permissions_refused`.
@@ -258,18 +259,17 @@ impl Worker {
     // -----------------------------------------------------------------------
     // The background session
 
-    fn launch_flags(
+    pub(crate) fn launch_flags(
         &self,
         id: &str,
         target: &crate::cli::config::Config,
         cwd: &Path,
         model: Option<&str>,
         effort: Option<&str>,
-        skip: bool,
+        mut permission: Vec<String>,
     ) -> Vec<String> {
         // `--settings <file>` first, `harness.claude_args` and the skip flag
         // last (`delegated.rs`).
-        let mut permission = self.permission_flags(id, target, cwd, skip);
         let mut flags: Vec<String> = permission.drain(..2).collect();
         if let Some(model) = model {
             flags.extend(["--model".to_string(), model.to_string()]);
@@ -512,6 +512,18 @@ impl Worker {
                     return Err(EnsureError::SignInEnded(end.into_failure()));
                 }
             }
+        }
+        if self.settle_way(id).await == Way::Stream {
+            let start = link::start::Start {
+                want,
+                owner,
+                asking: asking.as_deref(),
+                restart,
+                folder: wanted,
+                account: on_account,
+                label: sign_in_label,
+            };
+            return self.ensure_link(id, start).await;
         }
         // A session started before the skip setting: what its transcript
         // says, read once (`skip.rs`).
@@ -1049,20 +1061,14 @@ impl Worker {
             cwd_path,
             model.as_deref(),
             effort.as_deref(),
-            skipping,
+            self.permission_flags(id, &target, cwd_path, skipping),
         );
         // The mode the remaining rules give, after a removed mode rule, or in
         // place of the one a session that began in a terminal was left in:
         // never beside a mode the flags name already, nor beside the skip
         // flag (Claude Code then runs in bypass whatever the mode says).
-        if (!fits_mode || adopted)
-            && !crate::cli::skip::in_flags(&flags)
-            && !flags
-                .iter()
-                .any(|f| f == "--permission-mode" || f.starts_with("--permission-mode="))
-            && let Some(mode) = self.restart_mode(id)
-        {
-            flags.extend(["--permission-mode".to_string(), mode]);
+        if !fits_mode || adopted {
+            flags = self.with_mode(flags, || self.restart_mode(id));
         }
         // With no flag only while a daemon holds what its start recorded:
         // one forgot it since, and the start that was to follow did not
@@ -1199,7 +1205,7 @@ impl Worker {
         };
         let (new_bg, new_claude) = match result {
             Ok(Started::Ok { id: b, session_id }) => (b, session_id),
-            Ok(Started::NotTrusted(said)) => return Err(EnsureError::NotTrusted(said)),
+            Ok(Started::NotTrusted(said)) => return Err(EnsureError::NotTrusted(said, None)),
             Err(error) => {
                 self.keep_unnamed(id, delegated, &target, &error);
                 // Claude Code refused the flag (its warning not accepted,
@@ -1764,14 +1770,17 @@ impl Worker {
         want: Want,
         restart: Option<SignInRestart>,
     ) {
-        let turn_id = match self
+        let ensured = self
             .ensure_claude_for(id, &want, Owner::Turn(turn_id), restart.as_ref())
-            .await
-        {
+            .await;
+        if self.left_unsent(id, turn_id, entry.as_deref(), message) {
+            return;
+        }
+        let turn_id = match ensured {
             Ok(_) => turn_id.to_string(),
             // The prompt goes in the turn the trust card's answer opened.
-            Err(EnsureError::NotTrusted(_)) => {
-                match self.trust_then_start(id, turn_id, &want).await {
+            Err(EnsureError::NotTrusted(_, found)) => {
+                match self.ask_to_start(id, turn_id, &want, found).await {
                     Some(turn) => turn,
                     None => return,
                 }
@@ -1824,10 +1833,10 @@ impl Worker {
         // Stopped while Claude Code started or the files came: nothing is
         // typed, and the Stop's grace ends the turn as cancelled.
         let stopped = || !self.turn_runs(id, &turn_id);
-        let Some(said) = unless(stopped, self.prompt_for(id, message)).await else {
+        let Some(said) = unless(stopped, self.message_text(id, message)).await else {
             return;
         };
-        let text = pane::typed_text(&said);
+        let text = pane::typed_text(&said.prompt);
         if stopped() {
             return;
         }
@@ -1845,7 +1854,7 @@ impl Worker {
         // What an agent's sub-agent is handed is a message, whatever turn
         // typed it (a retry, a message from before this check).
         if self.with(id, |s| s.delegated) == Some(true)
-            && let Some(why) = crate::cli::delegated::typed_refusal(&said)
+            && let Some(why) = crate::cli::delegated::typed_refusal(&said.prompt)
         {
             tracing::info!(turn = %turn_id, "nothing typed: {why}");
             self.end_turn_of(
@@ -1879,8 +1888,14 @@ impl Worker {
             });
             self.watch_slash(id, &turn_id);
         }
-        let typed = match self.pane(id) {
-            Some(pane) => {
+        let link = self.links.get(id);
+        let typed = match (link, self.pane(id)) {
+            (Some(open), _) => {
+                let content = self.content_for(id, &open, said, prompt).await;
+                open.say_turn(self, id, &turn_id, entry.as_deref(), message, content)
+                    .map_err(|_| "it just ended".to_string())
+            }
+            (None, Some(pane)) => {
                 let stopped = || !self.turn_runs(id, &turn_id);
                 self.clear_prompt(id, &pane, stopped).await;
                 if stopped() {
@@ -1902,7 +1917,7 @@ impl Worker {
                     entered.map_err(|e| e.to_string())
                 }
             }
-            None => Err("no terminal attached".to_string()),
+            (None, None) => Err("no terminal attached".to_string()),
         };
         match typed {
             Ok(true) => {
@@ -1934,6 +1949,7 @@ impl Worker {
                 tokio::spawn(async move { me.watch_account_question(&id, &turn_id).await });
             }
             Ok(false) => tracing::info!(turn = %turn_id, "turn stopped before its prompt was sent"),
+            Err(_) if self.left_unsent(id, &turn_id, entry.as_deref(), message) => {}
             Err(error) => {
                 tracing::warn!(%error, "typing the prompt failed");
                 self.end_turn_of(
@@ -1951,14 +1967,25 @@ impl Worker {
     /// The folder is not trusted yet: asks the person on a card, trusts it
     /// the way the terminal would, and starts Claude Code. Answers the turn
     /// that types the prompt once Claude Code runs, if any.
+    #[cfg(test)]
     pub(crate) async fn trust_then_start(
         self: &Arc<Self>,
         id: &str,
         turn_id: &str,
         want: &Want,
     ) -> Option<String> {
+        self.ask_to_start(id, turn_id, want, None).await
+    }
+
+    async fn ask_to_start(
+        self: &Arc<Self>,
+        id: &str,
+        turn_id: &str,
+        want: &Want,
+        found: Option<Vec<Value>>,
+    ) -> Option<String> {
         self.with(id, |s| s.owes_unsent = Some(want.clone()));
-        let turn = self.trust_and_start(id, turn_id, want).await;
+        let turn = self.trust_and_start(id, turn_id, want, found).await;
         self.with(id, |s| s.owes_unsent = None);
         turn
     }
@@ -1968,6 +1995,7 @@ impl Worker {
         id: &str,
         turn_id: &str,
         want: &Want,
+        found: Option<Vec<Value>>,
     ) -> Option<String> {
         let cwd = self.with(id, |s| s.cwd.clone()).unwrap_or_default();
         let question = format!(
@@ -1976,7 +2004,10 @@ impl Worker {
             crate::cli::util::random_hex(6)
         );
         let outside = self.outside_projects(&cwd).await;
-        let trust = crate::cli::folder::trust_object(&cwd, outside, now_ms());
+        let trust = match found {
+            Some(found) => crate::cli::folder::trust_with(&cwd, outside, now_ms(), found),
+            None => crate::cli::folder::trust_object(&cwd, outside, now_ms()),
+        };
         // Stopped (or replaced) during the lookups: the card is about a
         // message nobody waits for, and with no turn it would open a wake.
         if !self.turn_runs(id, turn_id) {
@@ -2083,7 +2114,7 @@ impl Worker {
                 }
                 turn
             }
-            Err(EnsureError::NotTrusted(said)) => {
+            Err(EnsureError::NotTrusted(said, _)) => {
                 fail(still_not_trusted(
                     &said,
                     &trusting,
@@ -2092,6 +2123,7 @@ impl Worker {
                 .await;
                 None
             }
+            Err(EnsureError::Failed(_)) if self.leave_unsent(id) => None,
             Err(EnsureError::Failed(reason)) => {
                 fail(format!("{START_FAILED}{reason}")).await;
                 None
@@ -2243,6 +2275,7 @@ impl Worker {
                 if turn.left {
                     s.left_ended = Some(turn.id.clone());
                 }
+                s.began = None;
                 dropped =
                     status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
                 s.last_end = Some(LastEnd {
@@ -2505,7 +2538,11 @@ impl Worker {
     /// turn was stopped or replaced (`Stopped`), nor when the proxy
     /// saw a limit or an account failure for it meanwhile, which the turn
     /// ends on (`SignInEnded`).
-    fn restart_still_wanted(&self, id: &str, restart: &SignInRestart) -> Result<(), EnsureError> {
+    pub(crate) fn restart_still_wanted(
+        &self,
+        id: &str,
+        restart: &SignInRestart,
+    ) -> Result<(), EnsureError> {
         if !self.turn_runs(id, &restart.turn_id) {
             tracing::info!(session = %id, turn = %restart.turn_id, "the turn stopped before Claude Code restarted on its sign-in: nothing restarts");
             return Err(EnsureError::Stopped);
@@ -2531,7 +2568,7 @@ impl Worker {
     /// `asking` meanwhile, ends it cancelled at once: nothing of it reached
     /// Claude Code yet, and the Stop's grace would take seconds. With
     /// whether it ended it, after which the launch starts nothing.
-    async fn watching_stop<T>(
+    pub(crate) async fn watching_stop<T>(
         self: &Arc<Self>,
         id: &str,
         asking: Option<&str>,
@@ -2562,7 +2599,7 @@ impl Worker {
     /// turn that runs and is not the wake (a message's) starts Claude Code
     /// with its own `want` instead; one left behind (`end_left_turn`) starts
     /// nothing.
-    fn launch_still_wanted(
+    pub(crate) fn launch_still_wanted(
         &self,
         id: &str,
         owner: Owner<'_>,
@@ -3006,6 +3043,7 @@ impl Worker {
         // Never into a held message's dialog, which it would decline.
         let pressed = match self.pane(&id).map(|pane| pane.escape()) {
             Some(Ok(pressed)) => pressed,
+            _ if self.stop_link(&id) => true,
             // No terminal to press it in.
             _ => {
                 self.with(&id, |s| {
@@ -3237,6 +3275,10 @@ impl Worker {
     /// copied into the Chat, and closed. One that shows nothing ends once the
     /// session sits idle.
     fn watch_slash(self: &Arc<Self>, id: &str, turn_id: &str) {
+        // Over the stream there is no screen, and every command says its end.
+        if self.links.get(id).is_some() {
+            return;
+        }
         let (me, id, turn_id) = (self.clone(), id.to_string(), turn_id.to_string());
         tokio::spawn(async move {
             let started = now_ms();
@@ -3301,6 +3343,10 @@ impl Worker {
     // Liveness, and turns picked up after a restart
 
     pub async fn liveness(self: &Arc<Self>) {
+        // The worker stops: what still runs is the next one's.
+        if self.links.closed() {
+            return;
+        }
         let running: Vec<(String, Turn, bool, u64, Option<String>)> = {
             let w = self.world();
             w.sessions
@@ -3328,6 +3374,22 @@ impl Worker {
             // session it stopped to restart is not listed meanwhile, and no
             // pane shows, which is not Claude Code exiting.
             if self.with(&id, |s| s.launching.try_lock().is_err()) == Some(true) {
+                continue;
+            }
+            // Over the stream it says itself when its turn ends. A turn it does
+            // nothing for (its last words were read after that end) ends here.
+            if let Some(open) = self.links.get(&id) {
+                let since = last_activity.max(turn.started_at);
+                let quiet = now_ms().saturating_sub(since) >= IDLE_END_MS;
+                if quiet && !asking && !turn.untyped && !open.at_work() {
+                    self.on_idle(&id).await;
+                } else if !asking {
+                    self.end_silent(&id, &open, &turn).await;
+                }
+                continue;
+            }
+            // Its Claude Code is still to start: who starts it says how that ends.
+            if turn.to_be_read() && self.with(&id, |s| s.way) == Some(Way::Stream) {
                 continue;
             }
             let pane = match self.pane(&id) {
@@ -3496,6 +3558,9 @@ impl Worker {
                     !s.steers.is_empty() || !s.behind.is_empty()
                 })
                 .unwrap_or(false);
+            if self.go_on_after_restart(&id, turn_id).await {
+                continue;
+            }
             let running = match &bg_id {
                 Some(b) if self.with(&id, |s| !s.behind.is_empty()) == Some(true) => {
                     bg::runs_or_asks(&self.claude_config(&id), b).await
@@ -3564,7 +3629,7 @@ impl Worker {
     /// gave the message up. Handed over meanwhile (`on_turn` put a turn of
     /// its own there), it goes on; one the person stopped ends on the Stop.
     /// Handed over later still, it is refused ([`Sess::left_ended`]).
-    fn end_left_turn(
+    pub(crate) fn end_left_turn(
         self: &Arc<Self>,
         id: &str,
         turn_id: &str,
@@ -3638,6 +3703,7 @@ impl Worker {
             }
             Some((running, config, cwd, launching)) => {
                 self.set_pane(id, None);
+                self.end_link(id).await;
                 if let Some(session) = running {
                     let b = &session.bg;
                     let _ = bg::stop(&config, b).await;
@@ -3978,17 +4044,18 @@ fn skip_refused(reason: &str) -> Value {
 
 /// Why the turn fails in a folder the person trusted on the card and Claude
 /// Code still does not: Claude Code's own words, which say what to do
-/// (`said`), what came of trusting it for the person (`trusting`), and how to
+/// (`said`, if it was asked), what came of trusting it for the person (`trusting`), and how to
 /// open the account's folder the words leave out (`env_dir`).
 fn still_not_trusted(
     said: &str,
     trusting: &anyhow::Result<Trusting>,
     env_dir: Option<&Path>,
 ) -> String {
-    let mut why = format!(
-        "Claude Code still does not trust the folder, so it did not get the message. It says: \"{}\"",
-        one_line(said)
-    );
+    let mut why =
+        "Claude Code still does not trust the folder, so it did not get the message.".to_string();
+    if !said.is_empty() {
+        why.push_str(&format!(" It says: \"{}\"", one_line(said)));
+    }
     if let Some(dir) = env_dir {
         why.push_str(&format!(
             " For this account, `claude` there is `env CLAUDE_CONFIG_DIR={} claude`.",
@@ -4389,7 +4456,8 @@ mod tests {
                 let mut sess = crate::cli::sess::Sess::new(&id, "/w");
                 sess.delegated = delegated;
                 w.world().sessions.insert(id.clone(), sess);
-                let flags = w.launch_flags(&id, &w.config, root.path(), None, None, false);
+                let permission = w.permission_flags(&id, &w.config, root.path(), false);
+                let flags = w.launch_flags(&id, &w.config, root.path(), None, None, permission);
                 assert_eq!(flags[0], "--settings");
                 assert_eq!(
                     flags.iter().any(|f| f == III_NOTE),

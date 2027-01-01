@@ -66,6 +66,8 @@ pub struct Worker {
     world: Mutex<World>,
     /// The attach client of each conversation's background session.
     panes: Mutex<HashMap<String, Arc<Pane>>>,
+    /// The Claude Code of each conversation that runs over the stream.
+    pub(crate) links: crate::cli::link::open::Links,
     pub hooks_on: AtomicBool,
     pub stream_on: AtomicBool,
     /// Resolved once the turns the harness still runs are picked up again.
@@ -113,6 +115,10 @@ pub struct Worker {
 fn internal() -> Value {
     json!({ "internal": true })
 }
+
+/// How long reading the last lines of the transcripts may take as the worker
+/// stops.
+const LAST_READ: Duration = Duration::from_secs(2);
 
 impl Worker {
     pub fn world(&self) -> MutexGuard<'_, World> {
@@ -194,6 +200,21 @@ impl Worker {
             let mut s = Sess::new(&saved.session_id, &saved.cwd);
             s.bg = saved.bg;
             s.claude_session_id = saved.claude_session_id;
+            s.way = saved.way;
+            s.began = saved.began.map(|mut began| {
+                for uuid in &began.lines {
+                    self.links.said.note(uuid, &began.turn);
+                }
+                // Not one whose files were still being saved: `resume_turns` says so.
+                let steers = saved.steers.iter().filter(|s| s.text.is_some()).cloned();
+                began.left = Some(crate::cli::link::again::Left {
+                    read_to: saved.offset,
+                    time: saved.last_ts.clone(),
+                    steers: steers.map(crate::cli::steer::restored).collect(),
+                });
+                began
+            });
+            s.process = saved.process;
             s.offset = saved.offset;
             s.started = saved.started;
             s.launch = saved.launch;
@@ -411,6 +432,9 @@ impl Worker {
                 cwd: s.cwd.clone(),
                 bg: s.bg.clone(),
                 claude_session_id: s.claude_session_id.clone(),
+                way: s.way,
+                began: self.began_now(s),
+                process: s.process.clone(),
                 // A line half read is read whole after a restart.
                 offset: s.offset.saturating_sub(s.partial.len() as u64),
                 started: s.started,
@@ -600,6 +624,15 @@ impl Worker {
                 me.liveness().await;
             }
         });
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(30));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                me.end_unused().await;
+            }
+        });
         // Removed permission rules (D13), on a loop of their own: a pass may
         // wait on the daemon for a minute, and turns' liveness does not. One
         // pass at a time: the next starts once the last one ended.
@@ -727,6 +760,7 @@ impl Worker {
             config,
             world: Mutex::new(World::default()),
             panes: Mutex::new(HashMap::new()),
+            links: Default::default(),
             hooks_on: AtomicBool::new(false),
             stream_on: AtomicBool::new(false),
             resumed,
@@ -751,6 +785,7 @@ impl Worker {
     pub(crate) async fn boot(self: &Arc<Self>) -> Result<()> {
         let config = self.config.clone();
         let changed = self.load_state().await;
+        self.end_left_over().await;
         // The background items that ended while the worker was away are
         // told once an observer is known.
         let me = self.clone();
@@ -764,9 +799,10 @@ impl Worker {
                 .map(|s| s.session_id.clone())
                 .collect()
         };
+        let booted = std::time::SystemTime::now();
         for id in mains {
             let me = self.clone();
-            tokio::spawn(async move { me.end_children_of_a_gone_process(&id).await });
+            tokio::spawn(async move { me.end_children_of_a_gone_process(&id, booted).await });
         }
 
         // Hooks: the dialogs as Chat cards.
@@ -901,9 +937,30 @@ impl Worker {
         .flatten()
     }
 
+    /// Before [`Worker::stop`]: each Claude Code over the stream ends, with its
+    /// commands.
+    pub async fn end_links(self: &Arc<Self>) {
+        self.links.close();
+        self.leave_all_unsent();
+        self.links.end_all().await;
+        // A message that came meanwhile, and how the commands of a turn ended
+        // that does not go on.
+        self.leave_all_unsent();
+        let ids: Vec<String> = {
+            let w = self.world();
+            let all = w.sessions.values();
+            let over_the_stream = all.filter(|s| s.way == crate::cli::link::way::Way::Stream);
+            over_the_stream.map(|s| s.session_id.clone()).collect()
+        };
+        // The engine may be gone too, and the state is still to be saved.
+        let reads = ids.iter().map(|id| self.poll_session(id));
+        let _ = tokio::time::timeout(LAST_READ, futures::future::join_all(reads)).await;
+    }
+
     /// The worker stops: the background sessions keep running; only the
-    /// attach clients go.
+    /// attach clients go. A Claude Code over the stream ends with its worker.
     pub fn stop(&self) {
+        self.links.kill();
         for (_, pane) in self.panes.lock().unwrap_or_else(|p| p.into_inner()).drain() {
             pane.close();
         }
@@ -1327,6 +1384,16 @@ fn register_background(worker: &Arc<Worker>) {
         .metadata(internal()),
     );
 
+    iii.register_function(
+        surface::PERMISSIONS_ON_CHANGED_ID,
+        typed(
+            RegisterFunction::new(|event: Value| Ok::<Value, Error>(event)),
+            surface::PERMISSIONS_ON_CHANGED_ID,
+        )
+        .private()
+        .metadata(internal()),
+    );
+
     let w = worker.clone();
     iii.register_function(
         surface::BACKGROUND_LIST_ID,
@@ -1448,6 +1515,7 @@ pub(crate) mod tests_support {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }
@@ -1630,6 +1698,7 @@ mod tests {
         let config = Config {
             stream: false,
             engine_url: Some("ws://127.0.0.1:2".into()),
+            connection: Default::default(),
             ..worker(dir.path()).config.clone()
         };
         let w = Worker::new(IIIClient::new("ws://127.0.0.1:9"), config);

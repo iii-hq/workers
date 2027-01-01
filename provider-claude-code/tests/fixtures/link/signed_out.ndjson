@@ -1,0 +1,7 @@
+{"sent":"message-1"}
+{"type":"system","subtype":"init"}
+{"type":"assistant","error":"authentication_failed"}
+{"type":"result","subtype":"success","terminal_reason":"completed","is_error":true,"num_turns":1,"api_error_status":401,"result":"Failed to authenticate. API Error: 401 Invalid authentication credentials"}
+{"sent":"message-2"}
+{"type":"assistant"}
+{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"num_turns":1,"result":"claude result is_error fixture recovered"}

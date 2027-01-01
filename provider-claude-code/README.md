@@ -758,6 +758,80 @@ room for the summary, and not at all where its auto-compact is switched off
 (`autoCompactEnabled: false`). A turn without the key (an older harness) leaves it
 to Claude Code.
 
+### Over Claude Code's input and output
+
+`harness.connection: stream` runs the Chat's conversations in a `claude` process
+of the worker's own, which it talks to over that process's input and output, as
+Anthropic's Agent SDK does. The default, `background`, runs them in Claude
+Code's background sessions and types into their terminal. This way is new and
+off unless you set it.
+
+- **The same conversation.** A conversation keeps its Claude session when the
+  setting changes. It moves with its next message, once no turn, background
+  command, sub-agent or card is left in the old one. Each remembers which way it
+  runs.
+- **A session you go on with from a terminal** runs as a background session for its
+  first message from the Chat, and moves over with the next one.
+- **A session you open in a terminal as well** goes on in a copy with the next message
+  from the Chat, so that no two write into one session. Only while something still
+  runs in the Chat's own process does a message go there.
+- **What is said comes from the transcript**, as for a background session. When
+  a turn ends, what Claude Code asks, and the permission mode come from the
+  process itself, not from what its terminal shows.
+- **It starts only in a folder you trust.** Else the trust card comes first.
+- **A project's MCP servers stay off until you allow them.** In a terminal
+  Claude Code asks about each new one in `.mcp.json`; this way it would start
+  them all. The conversation names the ones that are off. To use one, add its
+  name to `enabledMcpjsonServers` in `settings.json` in your own Claude folder.
+  It counts there in every project, and by the server's name: also when a project
+  changes the command behind that name. No file in the project's folder can say
+  yes, since it may have come with the project. So a yes given in a terminal, which
+  Claude Code keeps in the folder's `.claude/settings.local.json`, doesn't count
+  this way. A no in the folder (`disabledMcpjsonServers`) does.
+- **If a file cannot be checked, Claude Code does not start.** The Chat names
+  the file to fix. Each `.mcp.json` from this folder up, this folder's
+  `.claude/settings.json` and `.claude/settings.local.json`, and your account's
+  `settings.json` must be readable JSON files of at most 1 MiB when present.
+  Your account's `.claude.json` can be up to 64 MiB. A project file may link
+  only inside its folder. Account files may link elsewhere.
+- **Cards, rules and accounts** work as with a background session.
+- **Another model or effort** counts from the next message on, in the same
+  process: background commands and sub-agents go on.
+- **A message sent into a running turn** goes to Claude at its next step. When a
+  single command holds it back for more than 3 seconds, that command moves to the
+  background and goes on there.
+- **A restart of the worker** ends the process, and the turn goes on by itself:
+  with the message when Claude Code never got it, else with `continue`; a command
+  that was cut is not run again by itself. Once for each turn, and not for a
+  slash command. It goes on without skipped permission prompts, so it may stop at
+  a card. A turn that goes on after a card's answer ends with the worker.
+- **A process nobody uses** for 15 minutes ends, unless a command, a sub-agent or
+  a timer of Claude's still needs it. The next message starts another in the
+  same session.
+- **A plan** Claude asks a yes for stands in the conversation in full, right before
+  its card.
+- **When nothing comes:** the conversation says when Claude's API refuses three
+  times in a row, and a turn in which Claude says nothing for 10 minutes, with no
+  tool at work, fails and says so.
+- **A conversation with limits** (below) is held to them as in a background
+  session: the mode `default`, the gate, and a new start for its first limits.
+- **A skill of yours that Claude Code has itself** goes to it as its command. Not
+  in a conversation with limits, where it goes as text: a command brings the
+  tools it may use without asking.
+- **`claude-code::permissions::on-changed`** (internal) tells an observer each
+  mode the conversation runs in, also in the middle of a turn.
+- **Usage:** Claude Code reports these requests as coming from the Agent SDK's
+  way of running it. Anthropic decides how they count against a subscription.
+
+What it does not do yet:
+
+- The process ends with the worker, and so do its background commands, sub-agents,
+  timers and schedules. A background session keeps them.
+- There is no terminal to open beside the conversation (`claude attach`).
+- "Switch now" to another account knows only background sessions. A switch with
+  the next message works.
+- Messages from other Claude Code sessions have not been looked at in this way.
+
 ### Skipping permission prompts
 
 The Chat can run Claude Code with `--dangerously-skip-permissions`, as many
@@ -1636,6 +1710,7 @@ harness:
   config_dir: ~/.claude    # Claude Code's folder for the global account; when set, also passed as CLAUDE_CONFIG_DIR
   state_dir: ~/.local/state/provider-claude-code  # one running worker per folder: a worker on a second engine needs its own state_dir and proxy_port
   stream: true             # false: the transcript only, no proxy (a conversation pinned to another account fails)
+  connection: background   # stream: over Claude Code's input and output, see below
   proxy_port: 47392
   compact: true            # false: the harness refuses the Chat's /compact (/claude-compact still works)
   iii_cli: true            # false: sessions get no III_URL and no note on calling iii functions (iii functions, above)
@@ -1692,6 +1767,8 @@ everywhere.
 ```bash
 cargo test    # unit modules, model-discovery/upstream TCP stubs, schema goldens
 ```
+
+To test the stream with your installed Claude Code and a local API that uses no account, run `CLAUDE_CODE_REAL_BIN="$(command -v claude)" cargo test --locked --lib cli::link::real_tests:: -- --ignored`.
 
 Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 

@@ -155,7 +155,7 @@ fn shown(text: &str, max: usize) -> String {
 }
 
 /// MCP server names as a trust card lists them ([`MCP_NAMES_MAX`]).
-fn mcp_names(names: &[String]) -> String {
+pub(crate) fn mcp_names(names: &[String]) -> String {
     let mut out = String::new();
     for (n, name) in names.iter().enumerate() {
         let name = shown(name, MCP_NAME_MAX);
@@ -173,9 +173,16 @@ fn mcp_names(names: &[String]) -> String {
 /// What a folder sets up for Claude Code (contract §2's `found`): hooks in
 /// its settings files, MCP servers in `.mcp.json`, a `CLAUDE.md`.
 pub fn trust_found(dir: &Path) -> Vec<serde_json::Value> {
-    let read = |rel: &str| -> Option<serde_json::Value> {
-        serde_json::from_slice(&std::fs::read(dir.join(rel)).ok()?).ok()
-    };
+    found_in(dir, |file| {
+        serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+    })
+}
+
+pub(crate) fn found_in(
+    dir: &Path,
+    read_file: impl Fn(&Path) -> Option<serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    let read = |rel: &str| read_file(&dir.join(rel));
     let plural = |n: usize, one: &str, many: &str| {
         if n == 1 {
             format!("1 {one}")
@@ -278,6 +285,15 @@ pub fn fresh_clone(dir: &Path, now: u64) -> Option<serde_json::Value> {
 
 /// The `trust` object of a folder's trust card (contract §2).
 pub fn trust_object(cwd: &str, outside_projects: bool, now: u64) -> serde_json::Value {
+    trust_with(cwd, outside_projects, now, trust_found(Path::new(cwd)))
+}
+
+pub(crate) fn trust_with(
+    cwd: &str,
+    outside_projects: bool,
+    now: u64,
+    found: Vec<serde_json::Value>,
+) -> serde_json::Value {
     let dir = Path::new(cwd);
     let ctx = crate::cli::labels::LabelCtx {
         cwd: None,
@@ -309,7 +325,7 @@ pub fn trust_object(cwd: &str, outside_projects: bool, now: u64) -> serde_json::
         "first_time": true,
         "fresh_clone": fresh,
         "outside_projects": outside_projects,
-        "found": trust_found(dir),
+        "found": found,
         "risk": { "level": "high", "marks": marks },
         "choices": [
             { "id": "trust", "label": crate::cli::ask::TRUST, "kind": "trust" },
@@ -1167,6 +1183,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let engine = crate::accounts::testing::FakeEngine::new(|id, _| match id {

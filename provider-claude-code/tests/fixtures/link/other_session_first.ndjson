@@ -1,0 +1,23 @@
+{"sent":"c1c3afd6-55ec-423c-a2b2-f7c8c18a8131"}
+{"type":"command_lifecycle","state":"queued","command_uuid":"c1c3afd6-55ec-423c-a2b2-f7c8c18a8131"}
+{"type":"command_lifecycle","state":"started","command_uuid":"c1c3afd6-55ec-423c-a2b2-f7c8c18a8131"}
+{"type":"system","subtype":"init"}
+{"type":"system","subtype":"status","status":"requesting"}
+{"type":"stream_event","user_message_uuid":"c1c3afd6-55ec-423c-a2b2-f7c8c18a8131","user_message_uuids":["c1c3afd6-55ec-423c-a2b2-f7c8c18a8131"]}
+{"type":"assistant","user_message_uuid":"c1c3afd6-55ec-423c-a2b2-f7c8c18a8131","user_message_uuids":["c1c3afd6-55ec-423c-a2b2-f7c8c18a8131"]}
+{"type":"result","subtype":"success","user_message_uuid":"c1c3afd6-55ec-423c-a2b2-f7c8c18a8131","user_message_uuids":["c1c3afd6-55ec-423c-a2b2-f7c8c18a8131"],"terminal_reason":"completed","is_error":false,"num_turns":1,"result":"compact probe first turn"}
+{"type":"command_lifecycle","state":"completed","command_uuid":"c1c3afd6-55ec-423c-a2b2-f7c8c18a8131"}
+{"sent":"02888b9e-8190-40b9-8f1b-c7bb9083f803"}
+{"type":"command_lifecycle","state":"queued","command_uuid":"02888b9e-8190-40b9-8f1b-c7bb9083f803"}
+{"type":"system","subtype":"init"}
+{"type":"system","subtype":"status","status":"requesting"}
+{"type":"stream_event"}
+{"type":"assistant"}
+{"type":"result","subtype":"success","origin":{"kind":"peer"},"terminal_reason":"completed","is_error":false,"num_turns":1,"result":"PEER_ACK"}
+{"type":"command_lifecycle","state":"started","command_uuid":"02888b9e-8190-40b9-8f1b-c7bb9083f803"}
+{"type":"system","subtype":"status","status":"compacting"}
+{"type":"system","subtype":"status"}
+{"type":"system","subtype":"init"}
+{"type":"user"}
+{"type":"result","subtype":"success","user_message_uuid":"02888b9e-8190-40b9-8f1b-c7bb9083f803","user_message_uuids":["02888b9e-8190-40b9-8f1b-c7bb9083f803"],"is_error":false,"num_turns":0,"result":""}
+{"type":"command_lifecycle","state":"completed","command_uuid":"02888b9e-8190-40b9-8f1b-c7bb9083f803"}

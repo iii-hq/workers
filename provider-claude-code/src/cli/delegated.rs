@@ -190,13 +190,23 @@ fn without_mode(claude_args: &[String]) -> (Vec<String>, Option<String>) {
 /// conversation in `cwd` on `config` (the project's local, then its team
 /// file, then the folder's own), as the rules screen reads it.
 pub fn settings_mode(config: &Config, cwd: &Path) -> Option<String> {
+    mode_from(config, cwd, |path| {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    })
+}
+
+pub(crate) fn mode_from(
+    config: &Config,
+    cwd: &Path,
+    read: impl Fn(&Path) -> Option<Value>,
+) -> Option<String> {
     [
         cwd.join(".claude/settings.local.json"),
         cwd.join(".claude/settings.json"),
         config.config_dir.join("settings.json"),
     ]
     .iter()
-    .filter_map(|path| serde_json::from_slice::<Value>(&std::fs::read(path).ok()?).ok())
+    .filter_map(|path| read(path))
     .find_map(|file| {
         file["permissions"]["defaultMode"]
             .as_str()
@@ -258,6 +268,15 @@ impl Worker {
         cwd: &Path,
         skip: bool,
     ) -> Vec<String> {
+        self.permission_flags_for(id, skip, || settings_mode(target, cwd))
+    }
+
+    pub(crate) fn permission_flags_for(
+        &self,
+        id: &str,
+        skip: bool,
+        mode: impl FnOnce() -> Option<String>,
+    ) -> Vec<String> {
         let settings = self.config.conversation_settings_file(id);
         let settings = [
             "--settings".to_string(),
@@ -280,7 +299,7 @@ impl Worker {
             }
             return flags;
         }
-        let mode = settings_mode(target, cwd);
+        let mode = mode();
         settings
             .into_iter()
             .chain(args(&self.config.claude_args, mode.as_deref()))
@@ -366,6 +385,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         assert_eq!(settings_mode(&config, &cwd), None);
         std::fs::write(
@@ -409,6 +429,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config)
     }

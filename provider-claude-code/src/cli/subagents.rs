@@ -34,6 +34,7 @@ use crate::cli::background::{Seen, parse_entry, timestamp_ms};
 use crate::cli::bg;
 use crate::cli::chat::{child_session_id, user_text};
 use crate::cli::config::NS;
+use crate::cli::link::way::Way;
 use crate::cli::sess::Sess;
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
@@ -690,13 +691,21 @@ impl Worker {
     /// end when the conversation's Claude Code no longer runs, or runs in a
     /// process that started after they last wrote (Claude Code restarted
     /// meanwhile). Nothing when Claude Code cannot say.
-    pub async fn end_children_of_a_gone_process(self: &Arc<Self>, id: &str) {
-        let Some((bg_id, running)) = self.with(id, |s| (s.bg.clone(), s.children.clone())) else {
+    pub async fn end_children_of_a_gone_process(self: &Arc<Self>, id: &str, booted: SystemTime) {
+        let Some((bg_id, running, way)) =
+            self.with(id, |s| (s.bg.clone(), s.children.clone(), s.way))
+        else {
             return;
         };
         let any = running
             .iter()
             .any(|(_, cid)| self.with(cid, |c| c.ready && !c.done) == Some(true));
+        // Over the stream it ended with the worker before this one.
+        if any && way == Way::Stream {
+            return self
+                .end_children_stopped_before(id, booted, "its Claude Code process is gone")
+                .await;
+        }
         let Some(bg_id) = bg_id.filter(|_| any) else {
             return;
         };
@@ -1027,6 +1036,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         let worker = Worker::new(iii, config);
         worker
@@ -1789,6 +1799,21 @@ mod tests {
         assert_eq!(w.with(&cid, |c| c.done), Some(false));
     }
 
+    #[tokio::test]
+    async fn late_cleanup_keeps_a_child_that_wrote_after_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        lay_out(&w.config.config_dir);
+        main_conversation(&w);
+        record_calls(&w);
+        let cid = opened_and_running(&w).await;
+        w.with("main", |s| s.way = Way::Stream);
+        let booted = SystemTime::now() - Duration::from_secs(60);
+        written_ago(&agent_file(&w.config.config_dir), Duration::from_secs(5));
+        w.end_children_of_a_gone_process("main", booted).await;
+        assert_eq!(w.with(&cid, |c| c.done), Some(false));
+    }
+
     // Prevents: after this worker restarts, sub-agents saved as running kept
     // `working` though the conversation's Claude Code is gone or restarted.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1812,7 +1837,9 @@ mod tests {
 
         // Claude Code cannot be asked: left as it is.
         let again = restored().await;
-        again.end_children_of_a_gone_process("main").await;
+        again
+            .end_children_of_a_gone_process("main", SystemTime::now())
+            .await;
         assert_eq!(recorded(&again), vec![]);
 
         // Still running, in a process that started after its last line:
@@ -1826,12 +1853,16 @@ mod tests {
             process.id()
         );
         fake_claude(&again, &rows);
-        again.end_children_of_a_gone_process("main").await;
+        again
+            .end_children_of_a_gone_process("main", SystemTime::now())
+            .await;
         assert_eq!(recorded(&again), vec![]);
         written_ago(&agent_file(&folder), std::time::Duration::from_secs(60));
         let again = restored().await;
         fake_claude(&again, &rows);
-        again.end_children_of_a_gone_process("main").await;
+        again
+            .end_children_of_a_gone_process("main", SystemTime::now())
+            .await;
         assert_eq!(ends(&again), [stopped()]);
         let mut process = process;
         let _ = process.kill();
@@ -1841,7 +1872,9 @@ mod tests {
         append(&agent_file(&folder), &[prompt("p2", 2, "fresh")]);
         let again = restored().await;
         fake_claude(&again, "[]");
-        again.end_children_of_a_gone_process("main").await;
+        again
+            .end_children_of_a_gone_process("main", SystemTime::now())
+            .await;
         assert_eq!(ends(&again), [stopped()]);
         assert_eq!(again.with(&cid, |c| c.done), Some(true));
     }

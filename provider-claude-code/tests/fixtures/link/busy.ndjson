@@ -1,0 +1,17 @@
+{"sent":"301cffa7-d83e-49db-bbd8-1312e0e79c4e"}
+{"type":"command_lifecycle","state":"queued","command_uuid":"301cffa7-d83e-49db-bbd8-1312e0e79c4e"}
+{"type":"command_lifecycle","state":"started","command_uuid":"301cffa7-d83e-49db-bbd8-1312e0e79c4e"}
+{"type":"system","subtype":"init"}
+{"type":"system","subtype":"status","user_message_uuids":["301cffa7-d83e-49db-bbd8-1312e0e79c4e"],"status":"requesting"}
+{"type":"system","subtype":"api_retry","error":"rate_limit","attempt":1,"max_retries":10,"retry_delay_ms":526}
+{"type":"system","subtype":"api_retry","error":"rate_limit","attempt":2,"max_retries":10,"retry_delay_ms":1084}
+{"type":"system","subtype":"api_retry","error":"rate_limit","attempt":3,"max_retries":10,"retry_delay_ms":2101}
+{"type":"system","subtype":"api_retry","error":"rate_limit","attempt":4,"max_retries":10,"retry_delay_ms":4924}
+{"type":"system","subtype":"api_retry","error":"rate_limit","attempt":5,"max_retries":10,"retry_delay_ms":8012}
+{"type":"system","subtype":"api_retry","error":"rate_limit","attempt":6,"max_retries":10,"retry_delay_ms":19519}
+{"type":"system","subtype":"api_retry","error":"rate_limit","attempt":7,"max_retries":10,"retry_delay_ms":39008}
+{"type":"system","subtype":"api_retry","error":"rate_limit","attempt":8,"max_retries":10,"retry_delay_ms":39524}
+{"type":"system","subtype":"api_retry","error":"rate_limit","attempt":9,"max_retries":10,"retry_delay_ms":33452}
+{"type":"system","subtype":"api_retry","error":"rate_limit","attempt":10,"max_retries":10,"retry_delay_ms":35131}
+{"type":"assistant","user_message_uuid":"301cffa7-d83e-49db-bbd8-1312e0e79c4e","user_message_uuids":["301cffa7-d83e-49db-bbd8-1312e0e79c4e"],"api_error_status":429,"error":"rate_limit"}
+{"type":"result","subtype":"success","user_message_uuid":"301cffa7-d83e-49db-bbd8-1312e0e79c4e","user_message_uuids":["301cffa7-d83e-49db-bbd8-1312e0e79c4e"],"terminal_reason":"api_error","is_error":true,"num_turns":1,"api_error_status":429,"result":"API Error: Request rejected (429) · All credentials for model claude-sonnet-4-6 are cooling down via provider claude"}
