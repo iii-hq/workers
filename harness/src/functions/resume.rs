@@ -378,6 +378,11 @@ pub(crate) async fn last_end(deps: &Deps, session_id: &str) -> Option<End> {
     })
 }
 
+/// Whether it can go on without the person: into a limit that still holds only they go.
+fn goes_on_alone(state: &GetResponse) -> bool {
+    state.how.is_some() && state.until_ms.is_none()
+}
+
 /// What became of a chat that was to go on by itself ([`after_restart`]).
 pub(crate) enum Tried {
     /// Its agent is not there yet, a turn runs, or a card waits for the person.
@@ -409,9 +414,7 @@ pub(crate) async fn after_restart(deps: &Deps, session_id: &str) -> Tried {
         }
     };
     let state = answer(&facts, AgentMessage::now_ms());
-    // Into a limit that still holds only the person goes.
-    let ready = state.how.is_some() && state.until_ms.is_none();
-    if !ready || !model_is_there(deps, session_id, &route).await {
+    if !goes_on_alone(&state) || !model_is_there(deps, session_id, &route).await {
         return Tried::NotYet;
     }
     let req = ResumeRequest {
@@ -576,7 +579,7 @@ mod tests {
     }
 
     // Prevents: a person who can't try before the limit ends, though they picked another
-    // account, and a time shown that is over.
+    // account, a chat that goes into the limit by itself, and a time shown that is over.
     #[test]
     fn a_limit_says_until_when() {
         let limited = |until| {
@@ -589,9 +592,11 @@ mod tests {
             (ahead.how, ahead.why_not, ahead.until_ms),
             (Some(How::Continue), None, Some(NOW + 1))
         );
+        assert!(!goes_on_alone(&ahead));
         for until in [Some(NOW), None] {
             let over = limited(until);
             assert_eq!((over.how, over.until_ms), (Some(How::Continue), None));
+            assert!(goes_on_alone(&over));
         }
     }
 
