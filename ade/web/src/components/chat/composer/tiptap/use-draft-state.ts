@@ -11,6 +11,7 @@ import {
   type DraftAttachmentChange,
   type DraftPlaces,
   mergeSyncedAttachments,
+  placedChips,
   placesOf,
   restoredDraftAttachment,
   withoutPlace,
@@ -460,9 +461,7 @@ export function useDraftState(
       const payload = promptClipboardPayload(
         filesRef.current.flatMap((file) => {
           const offset = at.get(file.id)
-          return offset === undefined
-            ? []
-            : [{ ...withoutPlace(file), offset }]
+          return offset === undefined ? [] : [{ ...withoutPlace(file), offset }]
         }),
         hostRef.current.chat.sessionId,
       )
@@ -517,10 +516,6 @@ export function useDraftState(
           reportFiles([...here, ...withOwnNames(back, here)], {
             reason: 'attach',
           })
-          // The words came before the files and said nothing of their places.
-          if (browsedRef.current === null) {
-            hostRef.current.draft.onTextChange(textRef.current, editor.places())
-          }
         }
       })
       return true
@@ -556,6 +551,10 @@ export function useDraftState(
     },
     [browse, drop, editorRef, show],
   )
+  const placedFiles = useCallback(
+    () => placedChips(filesRef.current, placesRef.current ?? new Map()),
+    [],
+  )
   const history = useCallback(
     (direction: 'up' | 'down') =>
       load(
@@ -564,10 +563,10 @@ export function useDraftState(
           browsedRef.current,
           textRef.current,
           direction,
-          filesRef.current,
+          placedFiles(),
         ),
       ),
-    [load],
+    [load, placedFiles],
   )
 
   // The queue's Edit. A request already here on mount was answered before.
@@ -587,12 +586,12 @@ export function useDraftState(
           browsedRef.current,
           textRef.current,
           request.id,
-          filesRef.current,
+          placedFiles(),
         ),
       )
       editorRef.current?.focus()
     })
-  }, [editQueuedRequest, editorRef, load])
+  }, [editQueuedRequest, editorRef, load, placedFiles])
 
   // Going away mid-edit: this is the only copy, so the host keeps it.
   useEffect(
@@ -603,15 +602,14 @@ export function useDraftState(
       const lead = text.length - text.trimStart().length
       hostRef.current.queue?.onAbandon(id, {
         text: text.trim(),
-        attachments: filesRef.current.map((file) => {
-          const at = placesRef.current?.get(file.id)
-          return at === undefined
+        attachments: placedFiles().map((file) =>
+          file.offset === undefined
             ? file
-            : { ...file, offset: Math.max(at - lead, 0) }
-        }),
+            : { ...file, offset: Math.max(file.offset - lead, 0) },
+        ),
       })
     },
-    [],
+    [placedFiles],
   )
 
   // The insert bus: IDE, browser, voice, question cards and worker pages.

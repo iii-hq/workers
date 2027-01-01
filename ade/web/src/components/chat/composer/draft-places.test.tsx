@@ -226,6 +226,49 @@ describe('the rich composer', () => {
     expect(saved()).toBe('why is [a.txt] slow')
   })
 
+  // Prevents: old words over newer ones from another view of the chat.
+  it('says nothing of the words when the files of a pasted prompt come', async () => {
+    let arrive = (_files: Attachment[]) => {}
+    stored.mockReturnValue(
+      new Promise((resolve) => {
+        arrive = resolve
+      }),
+    )
+    const onTextChange = vi.fn()
+    await render(RichComposerFromProps, 'hello ', [], { onTextChange })
+    await pastePrompt('why is  slow', [7])
+    onTextChange.mockClear()
+    await act(async () => arrive([file('one')]))
+    await later()
+    expect(store.get('c')).toHaveLength(1)
+    expect(onTextChange).not.toHaveBeenCalled()
+  })
+
+  it('keeps an edit of the queue open when only its chip was moved', async () => {
+    const onAbandonQueued = await edit('ab', 1, RichComposerFromProps)
+    await act(async () => {
+      const { tr } = rich().state
+      const at = chipAt()
+      const chip = tr.doc.nodeAt(at)
+      if (chip) rich().view.dispatch(tr.delete(at, at + 1).insert(3, chip))
+    })
+    await act(async () =>
+      field().dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowDown',
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    expect(field().textContent).toContain('ab')
+    await act(async () => root.render(<div />))
+    expect(onAbandonQueued).toHaveBeenCalledWith('q', {
+      text: 'ab',
+      attachments: [expect.objectContaining({ offset: 2 })],
+    })
+  })
+
   it('saves the place of a chip that moves in the same text', async () => {
     await render(RichComposerFromProps, 'why is this', [file('a', 0)])
     await act(async () => {
@@ -239,6 +282,7 @@ describe('the rich composer', () => {
   it.each([
     ['- one\ntwo here', 9],
     ['text\n- a\nafter it', 14],
+    ['9. nine\n  more \u{1F600}', 15],
   ])('measures in the text it saves: %j', async (draft, offset) => {
     await render(RichComposerFromProps, draft, [file('a', offset)])
     const before = saved()
