@@ -197,6 +197,24 @@ it.each([0, 5_000])(
   },
 )
 
+it('is the chat’s when it is sent again before the worktree is there', async () => {
+  const { one, ready } = await stopped()
+  const begun = beginChatStart(one.id)
+  messageGoesOut(one.id)
+  const sent = startNewChat(one)
+  await pass(0)
+  ready()
+  expect(await sent).toMatchObject({ folder: '/w/kept' })
+  begun?.end()
+  // Nothing takes it back, neither this tab nor another one.
+  expect(noted()).toBeNull()
+  notSent(one.id)
+  await pass(3 * WAITS_MS)
+  await takeBackLeftOvers()
+  expect(asked(REMOVE)).toHaveLength(0)
+  expect(asked(CREATE)).toHaveLength(1)
+})
+
 it('goes when nothing is written after a send was stopped, and the next send makes another', async () => {
   const { one, ready } = await stopped()
   ready()

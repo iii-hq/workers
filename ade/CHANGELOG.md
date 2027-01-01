@@ -125,7 +125,7 @@
 - **A new chat has one quiet row under its message box,** on a phone too: the machine when there are
   several, the branch, and the permissions. The row above the box is gone there, since the headline
   names the project, or it is in the row while there is no project yet. With the first message the
-  row goes, and the permissions are where they were: in the box, on a phone behind the "+".
+  row goes, and the permissions are where they were: in the box.
   "Change folder" in the palette opens the headline's picker.
 - **"Current checkout" or "New worktree" for one new chat.** The row under a new chat's box says which
   of the two it gets, and changes it for this chat alone, whatever the settings say. Shown where the
