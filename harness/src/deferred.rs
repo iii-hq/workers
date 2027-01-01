@@ -431,9 +431,8 @@ async fn resolve_unboxed(
             crate::session_status::write_phase(deps, &record, "running tools").await;
 
             let policy = crate::policy::CompiledPolicy::from(record.options.functions.as_ref());
-            // Held, but still the agent's own call: only the turn loop parks one for
-            // release.
-            let engine = deps.engine().await.in_own_turn().for_agent_call();
+            // Held, but still the agent's own call.
+            let engine = deps.engine().await.for_agent_call();
             // Held calls resume outside the inline loop, so use the same
             // invocation chokepoint to keep subscription session injection/owner
             // checks.

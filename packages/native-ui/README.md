@@ -1519,7 +1519,8 @@ defineApp({ messages: [report], pages: { root: Root } })
   corners that cut the body and the card's colour under it, and nothing else:
   the padding is yours. A message is 300 to 660 dp wide and as tall as its
   body, up to `limits.maxMessageHeight` (480), where it is cut: end a longer
-  one in a button that opens the rest. Nothing in it scrolls. It takes another
+  one in a button that opens the rest. On Android the limit grows with the
+  person's letters, up to twice (960). Nothing in it scrolls. It takes another
   height at once when it is given other calls, else at most once a second, and
   never under a finger, so animate nothing that moves the conversation.
 - **`useMessage()`** gives `inst`, `message` (the id), `session`, `items()` and

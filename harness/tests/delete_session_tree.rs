@@ -2131,18 +2131,17 @@ async fn ordinary_stop_persists_abort_on_router_failure_but_deletion_fails_close
     }
 }
 
-/// `shell::servers::stop-own` acts on the calling chat's servers, so only this
-/// harness's own turn may name the chat. A call the person released is still
-/// that turn's.
+/// `shell::servers::stop-own` acts on the calling chat's servers, so only that
+/// chat's own agent may call it. A call the person released is still the agent's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_a_turns_own_call_names_its_chat_for_stop_own() {
+async fn only_an_agents_own_call_says_so_to_stop_own() {
     let stack = Stack::new("completed").await;
-    let named = |stack: &Stack| {
+    let marked = |stack: &Stack| {
         let store = stack.store.lock().unwrap();
         let calls = store.calls.iter();
         calls
             .filter(|(id, _)| *id == format!("metadata of {STOP_OWN}"))
-            .map(|(_, metadata)| metadata["__harness_own_turn"].clone())
+            .map(|(_, metadata)| metadata["__harness_agent_call"].clone())
             .collect::<Vec<_>>()
     };
     {
@@ -2161,7 +2160,7 @@ async fn only_a_turns_own_call_names_its_chat_for_stop_own() {
     )
     .await
     .unwrap();
-    assert_eq!(named(&stack), [Value::Null], "only the turn loop sets it");
+    assert_eq!(marked(&stack), [Value::Null], "only the turn loop sets it");
 
     {
         let mut store = stack.store.lock().unwrap();
@@ -2187,7 +2186,7 @@ async fn only_a_turns_own_call_names_its_chat_for_stop_own() {
     )
     .await
     .unwrap();
-    assert_eq!(named(&stack), [Value::Null, json!("child1")]);
+    assert_eq!(marked(&stack), [Value::Null, json!(true)]);
 }
 
 /// MOT-5407: a stop reaps the background jobs of the whole stopped subtree,
