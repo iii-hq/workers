@@ -8,10 +8,12 @@ import type {
 } from '@tiptap/pm/model'
 import {
   EditorState,
+  NodeSelection,
   Selection,
   TextSelection,
   type Transaction,
 } from '@tiptap/pm/state'
+import type { EditorView } from '@tiptap/pm/view'
 import type { RichDocMap } from '@/lib/composer-editor/doc-runs'
 import type { ComposerListEdit } from '@/lib/composer-editor/list-continuation'
 import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
@@ -142,6 +144,18 @@ function putChip(tr: Transaction, at: number, id: string): void {
   tr.insert(at, type.create({ id }, null, marksAround(tr.doc.resolve(at))))
 }
 
+/**
+ * A press on a chip selects it, and what goes in next would take its place: a
+ * file gone without a word. It goes behind the chip. False: none is selected.
+ */
+export function leaveChip(view: EditorView): boolean {
+  const { doc, selection, tr } = view.state
+  if (!(selection instanceof NodeSelection) || !selection.node.isInline)
+    return false
+  view.dispatch(tr.setSelection(TextSelection.create(doc, selection.to)))
+  return true
+}
+
 /** Put chips into the draft: at the caret, or in its first or last line. */
 export function insertChips(
   editor: Editor,
@@ -150,6 +164,7 @@ export function insertChips(
   spaced = true,
 ): void {
   if (ids.length === 0) return
+  if (placement === 'caret') leaveChip(editor.view)
   const { schema, doc, selection } = editor.state
   // In a code block a chip would read as code.
   if (placement === 'caret' && !selection.$from.parent.type.spec.code) {

@@ -22,6 +22,7 @@ import {
   COMMAND_PRIORITY_BEFORE_LOW,
   COMMAND_PRIORITY_HIGH,
   COMMAND_PRIORITY_LOW,
+  type EditorState,
   type ElementNode,
   HISTORY_MERGE_TAG,
   INDENT_CONTENT_COMMAND,
@@ -146,22 +147,38 @@ const baseConfig = {
  * `lexical/composer-markdown`): lists and code blocks come out as the
  * markdown the message renders from, prose comes out verbatim.
  */
-function ChangePlugin({ onChange }: { onChange: (text: string) => void }) {
+function ChangePlugin({
+  isFilled,
+  onChange,
+}: {
+  /** The editor starts with a draft, which the parent has. */
+  isFilled: boolean
+  onChange: (text: string) => void
+}) {
   const [editor] = useLexicalComposerContext()
+  /** The text the parent knows of: what the editor was filled with, then what
+      was reported. `null` until it is filled. */
+  const knownRef = useRef<string | null>(isFilled ? null : '')
   // Lexical's OnChangePlugin leaves out the first change of an editor nobody
   // has been in yet, which is what an insert on a phone is.
-  useLayoutEffect(
-    () =>
-      editor.registerUpdateListener(
-        ({ editorState, prevEditorState, tags }) => {
-          if (tags.has(HISTORY_MERGE_TAG)) return
-          const text = editorState.read(() => $exportComposerMarkdown())
-          if (text === '' && prevEditorState.isEmpty()) return
-          onChange(text)
-        },
-      ),
-    [editor, onChange],
-  )
+  useLayoutEffect(() => {
+    const textOf = (state: EditorState) =>
+      state.read(() => $exportComposerMarkdown())
+    // It can be filled before anybody listens.
+    knownRef.current ??= textOf(editor.getEditorState()) || null
+    return editor.registerUpdateListener(({ editorState, tags }) => {
+      const text = textOf(editorState)
+      if (tags.has(HISTORY_MERGE_TAG)) {
+        // The first is the filling. A later one is reported with the next.
+        knownRef.current ??= text
+        return
+      }
+      // Only the caret moved, or the editor got the focus.
+      if (text === (knownRef.current ?? '')) return
+      knownRef.current = text
+      onChange(text)
+    })
+  }, [editor, onChange])
   return null
 }
 
@@ -746,7 +763,7 @@ export function LexicalShell({
         ) : null}
         <ClearEditorPlugin />
         <ClearOnDemandPlugin token={clearToken} />
-        <ChangePlugin onChange={onChange} />
+        <ChangePlugin isFilled={Boolean(initialContent)} onChange={onChange} />
         {/* The WYSIWYG blocks: `- ` / `1. ` start a list, "``` " a code
  block, `` `x` `` inline code (see lexical/composer-markdown). */}
         <ListPlugin />

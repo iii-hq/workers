@@ -28,7 +28,9 @@
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{Call, CallAction, CallRequest, IIIClient, Match, RegisterFunction};
+use iii_sdk::{
+    Call, CallAction, CallRequest, IIIClient, Match, ObserveRejection, Observer, RegisterFunction,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -37,6 +39,12 @@ pub const ON_DEVICE_CHANGED_FN: &str = "ios-simulator::on-device-changed";
 pub const ON_MEDIA_CHANGED_FN: &str = "ios-simulator::on-media-changed";
 pub const ON_FRAME_EVENT_FN: &str = "ios-simulator::on-frame-event";
 pub const ON_ACTIVITY_FN: &str = "ios-simulator::on-activity";
+
+/// Where every observer an agent sets up delivers (the harness's
+/// `observer_deliver.rs`), whatever it does with the event.
+const AGENTS_TARGET: &str = "harness::observer::deliver";
+const NOT_FOR_AGENTS: &str = "the live picture is for people who watch: an agent looks with \
+     ios-simulator::screenshot";
 
 /// The args of `ios-simulator::on-frame-event`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -188,12 +196,19 @@ impl Events {
                 },
             ),
         );
+        iii.on_observer_added_for(ON_FRAME_EVENT_FN, |observer: Observer| async move {
+            if observer.target() == AGENTS_TARGET {
+                return Err(ObserveRejection::new("NOT_FOR_AGENTS", NOT_FOR_AGENTS));
+            }
+            Ok(())
+        });
         iii.register_function(
             ON_FRAME_EVENT_FN,
             RegisterFunction::new(|event: FrameEvent| Ok::<_, Error>(event))
                 .description(
                     "A live-view frame of a simulator someone is watching (ios-simulator::watch). \
-                     Args: { tenant?, udid? }. Observe with max_in_flight: 1 so a slow viewer drops frames.",
+                     Args: { tenant?, udid? }. Observe with max_in_flight: 1 so a slow viewer drops frames. \
+                     Not for agents: ios-simulator::screenshot.",
                 )
                 .args_format::<FrameArgs>()
                 .private(),
@@ -283,6 +298,18 @@ mod tests {
         let any_tenant = args(None, Some("U1"));
         assert!(wants(&any_tenant, "globex", "U1"));
         assert!(!wants(&any_tenant, "globex", "U2"));
+    }
+
+    /// The harness may rename it: the refusal has to follow.
+    #[test]
+    fn an_agents_observer_is_known_by_the_harness_own_target() {
+        let source = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../harness/src/functions/observer_deliver.rs"
+        );
+        let harness = std::fs::read_to_string(source).expect("the harness, beside this worker");
+        let target = format!("pub const DELIVER_ID: &str = \"{AGENTS_TARGET}\";");
+        assert!(harness.contains(&target), "no `{target}` in {source}");
     }
 
     #[test]

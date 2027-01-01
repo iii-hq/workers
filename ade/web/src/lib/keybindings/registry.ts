@@ -39,6 +39,7 @@ export type KeybindingActionId =
   | 'chat.new'
   | 'composer.stash'
   | 'composer.toggleSendLock'
+  | 'chat.undo'
   | 'project.add'
   | 'page.chat'
   | 'page.workers'
@@ -300,6 +301,17 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: { mac: ['Ctrl+L'], other: ['Alt+L'] },
     firesWhileTyping: true,
     keywords: ['lock', 'send', 'enter', 'composer'],
+  },
+  {
+    id: 'chat.undo',
+    title: 'Undo the last change to the chat list',
+    group: 'Chat',
+    scope: 'global',
+    bindings: ['Mod+Z'],
+    // Only while the list offers it, and a field takes it back on the first
+    // letter typed there (`shortcutUndo`).
+    firesWhileTyping: true,
+    keywords: ['pin', 'archive', 'restore'],
   },
   {
     id: 'palette.next',

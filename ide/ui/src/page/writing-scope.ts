@@ -84,7 +84,8 @@ async function repositoryScope(host: Host, root: string): Promise<string[]> {
     .catch((error: unknown) => {
       throw unread("this folder's repository", errorMessage(error))
     })
-  return repository === null ? [] : [`repo:${repository}`]
+  // Settings are found by the exact name, and hosts don't tell `Ada/App` from `ada/app`.
+  return repository === null ? [] : [`repo:${repository.toLowerCase()}`]
 }
 
 /** Empty only where there is no project and no repository. When that can't be

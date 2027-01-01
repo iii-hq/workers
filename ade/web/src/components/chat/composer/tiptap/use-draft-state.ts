@@ -368,6 +368,9 @@ export function useDraftState(
   /** The person changed the draft in the editor. */
   const onEditorChange = useCallback(
     (text: string, ids: string[]) => {
+      // When only a file went, the words stay unsaid: another view of the chat
+      // can have newer ones.
+      const isNewText = text !== textRef.current
       textRef.current = text
       setHasText(text.trim() !== '')
       pagesLeft.current = 0
@@ -380,7 +383,7 @@ export function useDraftState(
         waitsForFiles.current = sentInWord.current ? text : null
         if (!sentInWord.current) setNotice(null)
       }
-      if (browsedRef.current === null) {
+      if (browsedRef.current === null && isNewText) {
         hostRef.current.draft.onTextChange(text)
       }
       const present = new Set(ids)

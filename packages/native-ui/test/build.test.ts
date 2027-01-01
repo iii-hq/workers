@@ -446,6 +446,86 @@ describe('buildNativeUi', () => {
     })
   })
 
+  describe('the person’s files', () => {
+    const page = (press: string, head = '') =>
+      `import { Button, defineApp, iii } from '@iii-dev/native-ui'
+${head}
+defineApp({ pages: { root: () => <Button testTag="go" text="Go" onPress={() => { ${press} }} /> } })\n`
+    const built = async (name: string, source: string) => {
+      const outfile = join(dir, `${name}.js`)
+      const r = await buildNativeUi({ entry: write(`${name}.tsx`, source), outfile, ns: 'demo', log: quiet })
+      return { ...r, source: readFileSync(outfile, 'utf8') }
+    }
+    const quiet = { info() {}, warn() {}, error() {} }
+    const has = (source: string) => source.includes('connection_lost')
+    /** The bundle asks, and the iii app is there to answer. */
+    const picks = async (bundle: string) => {
+      const h = await createTestHost({ bundle, ns: 'demo' })
+      await h.mount('root')
+      await h.press('go')
+      return h.requests.map((r) => r.method)
+    }
+
+    it('are in a bundle that asks for them, and cost no other more than their numbers', async () => {
+      const none = await built('files-none', page('void iii.storage.keys()'))
+      const some = await built('files-some', page('void iii.files.pick()'))
+      expect([has(none.source), has(some.source)]).toEqual([false, true])
+      expect(await picks(some.source)).toEqual(['filesPick'])
+      expect(await picks(none.source)).toEqual(['storageKeys'])
+      expect(some.bytes - none.bytes).toBeGreaterThan(700)
+      expect(some.bytes - none.bytes).toBeLessThan(1200)
+    })
+
+    it.each<[string, string, string?]>([
+      ['taken apart', 'void pick()', 'const { pick } = iii.files'],
+      ['taken from the whole object', 'void files.pick()', 'const { files } = iii'],
+      ['by their names as text', "void iii['files']['pick']()"],
+      ['under another name', 'void mine.files.pick()', 'const mine = iii'],
+    ])('are there however an app writes it: %s', async (name, press, head) => {
+      const { source } = await built(`files-${name.replaceAll(' ', '-')}`, page(press, head))
+      expect(await picks(source)).toEqual(['filesPick'])
+    })
+
+    it('are there for a file of the app that asks for them, whatever it is written in', async () => {
+      write('asks.js', "import { iii } from '@iii-dev/native-ui'\nexport const { files } = iii\n")
+      write('choose.ts', "import { files } from './asks'\nexport const choose = (max: number) => files.pick({ max })\n")
+      const { source } = await built('files-apart', page('void choose(3)', "import { choose } from './choose'"))
+      expect(await picks(source)).toEqual(['filesPick'])
+    })
+
+    it('are not there for words that only a comment has', async () => {
+      const { source } = await built('files-said', page('void iii.storage.keys()', '/* files to pick */'))
+      expect(has(source)).toBe(false)
+    })
+
+    it('come once an app that is watched begins to ask for them', async () => {
+      const entry = write('files-watched.tsx', page('void iii.storage.keys()'))
+      const outfile = join(dir, 'files-watched.js')
+      const watcher = await buildNativeUi({ entry, outfile, ns: 'demo', watch: true, log: quiet })
+      const there = async (wanted: boolean) => {
+        for (let i = 0; i < 100; i++) {
+          if (existsSync(outfile) && has(readFileSync(outfile, 'utf8')) === wanted) return true
+          await new Promise((r) => setTimeout(r, 50))
+        }
+        return false
+      }
+      try {
+        expect(await there(false)).toBe(true)
+        writeFileSync(entry, page('void iii.files.pick()'))
+        expect(await there(true)).toBe(true)
+      } finally {
+        await watcher.stop()
+      }
+    })
+
+    it('leave an app that doesn’t build to say why by itself', async () => {
+      const entry = write('files-broken.tsx', page('void nothing(', "import './not-there'"))
+      await expect(
+        buildNativeUi({ entry, outfile: join(dir, 'files-broken.js'), ns: 'demo', log: quiet }),
+      ).rejects.toThrow(/files-broken/)
+    })
+  })
+
   it('rebuilds in watch mode and leaves the last good bundle on a broken change', async () => {
     const entry = write(
       'watched.tsx',
