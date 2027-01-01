@@ -131,8 +131,8 @@
   under "Show 1 new".
 - **One line adds up a chat's sub-agents.** With two or more, "Related chats" starts with
   "5 helpers: 1 needs you, 3 at work, 1 done". It counts folded ones and those further down
-  too, and says how many this tab has not loaded. Closed, "Related chats" says how many need
-  you beside how many run.
+  too, and says how many this tab has not loaded. The header says how many sub-agents need
+  you, beside how many chats run.
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.

@@ -332,6 +332,29 @@ describe('ChatContextPanel', () => {
     )
   })
 
+  it('says in the header who needs the person, also with nobody at work', async () => {
+    const main = chat('main')
+    const asks = {
+      parentId: 'main',
+      status: 'done',
+      statusReason: 'awaiting answer',
+    } as const
+    const header = async (...children: Conversation[]) => {
+      const view = await render(main, { conversations: [main, ...children] })
+      return view.querySelector(
+        'section[aria-label="Related chats"] button[aria-expanded]',
+      )?.textContent
+    }
+    expect(await header(chat('a', asks))).toContain('1 needs you')
+    const both = await header(
+      chat('a', asks),
+      chat('b', asks),
+      chat('c', { parentId: 'main', status: 'working' }),
+    )
+    expect(both).toContain('2 need you')
+    expect(both).toContain('1 running')
+  })
+
   it('lists the parent, a fork and a sub-agent in one section', async () => {
     const main = chat('main', { title: 'Plan', parentId: 'boss' })
     const view = await render(main, {

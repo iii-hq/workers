@@ -27,13 +27,17 @@ function needsPerson(
   const conversation = lineage.graph.nodes.get(threadId)?.thread?.conversation
   return (
     conversation !== undefined &&
-    isWaitingOnAnswer(conversation, conversation.status === 'working')
+    // A chat nobody has open keeps old messages: only its status counts then.
+    isWaitingOnAnswer(
+      conversation,
+      conversation.status === 'working' && conversation.hydrated === true,
+    )
   )
 }
 
-/** What the closed list says: how many of this chat's helpers, at any depth, wait
- * for the person, and how many others in it run. */
-export function closedSummary(lineage: Lineage): {
+/** What the section's header says: how many of this chat's helpers, at any depth,
+ * wait for the person, and how many other chats in it run. */
+export function headerSummary(lineage: Lineage): {
   needYou: number
   running: number
 } {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation, Message } from '@/types/chat'
-import { closedSummary, helperSummary } from './helper-summary'
+import { headerSummary, helperSummary } from './helper-summary'
 import { deriveLineage, type Lineage } from './lineage-tree'
 
 const chat = (id: string, patch: Partial<Conversation> = {}): Conversation => ({
@@ -101,9 +101,9 @@ describe('the helpers summary', () => {
   })
 })
 
-// Prevents: a helper that asks the person, unseen behind a closed list that only
-// says how many run; or the same one counted twice there.
-describe('the closed list', () => {
+// Prevents: a helper that asks the person, unseen behind a header that only says
+// how many run; or the same one counted twice there.
+describe("the section's header", () => {
   it('says who needs the person, at any depth, apart from those that run', () => {
     const asks = { status: 'done', statusReason: 'awaiting answer' } as const
     const ask: Message = {
@@ -122,11 +122,14 @@ describe('the closed list', () => {
       chat('a2'),
       chat('a3', { parentId: 'a2', ...asks }),
       // It asked, and its turn still winds down.
-      chat('a4', { messages: [ask] }),
+      chat('a4', { messages: [ask], hydrated: true }),
       chat('a5', { status: 'done' }),
     ])
-    expect(closedSummary(lineage)).toEqual({ needYou: 3, running: 1 })
-    expect(closedSummary(family([chat('a1')]))).toEqual({
+    expect(headerSummary(lineage)).toEqual({ needYou: 3, running: 1 })
+    // Answered elsewhere and at work again: this tab still has the old question.
+    const old = chat('a1', { messages: [ask], hydrated: false })
+    expect(headerSummary(family([old]))).toEqual({ needYou: 0, running: 1 })
+    expect(headerSummary(family([chat('a1')]))).toEqual({
       needYou: 0,
       running: 1,
     })
