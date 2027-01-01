@@ -408,12 +408,12 @@ what a client is sent for one reply grows with the square of its length.
 `session::on-message-streamed` carries the difference:
 
 ```json
-{ "event_id": "e_7:12", "session_id": "s_1", "entry_id": "e_7", "revision": 12, "after": 11, "blocks": 2,
+{ "event_id": "s_1/e_7:12", "session_id": "s_1", "entry_id": "e_7", "revision": 12, "after": 11, "blocks": 2,
   "changes": [{ "index": 1, "at": 240, "append": " and the tests pass" }], "timestamp": 1717800000000 }
 ```
 
-- `event_id` is the entry and its revision: an event delivered again has the
-  same one.
+- `event_id` names this change by session, entry and revision: an event
+  delivered again has the same one.
 - `changes` name content blocks by `index`: `append` goes on the block's
   `text` at `at` (its length before, in UTF-16 units), `block` replaces the
   block or adds one. The message has `blocks` blocks afterwards.

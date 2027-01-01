@@ -253,7 +253,7 @@
         "type": "string"
       },
       "event_id": {
-        "description": "This change: the message's entry and revision, `e_7:12`. The same when it is delivered again.",
+        "description": "This change: session, entry and revision, `s_1/e_7:12`. The same when it is delivered again.",
         "type": "string"
       },
       "revision": {
@@ -543,7 +543,7 @@
         "type": "string"
       },
       "event_id": {
-        "description": "This change: the message's entry and revision, `e_7:12`. The same when it is delivered again.",
+        "description": "This change: session, entry and revision, `s_1/e_7:12`. The same when it is delivered again.",
         "type": "string"
       },
       "revision": {
