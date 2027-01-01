@@ -119,6 +119,17 @@ describe('filesWithPulledBack', () => {
       ['d', 'image-2.png'],
     ])
   })
+
+  it('moves a message’s files along when its blanks are cut off', () => {
+    const row = { id: '1', text: '  one two \n', attachments: [file('a', 6)] }
+    const end = { id: '2', text: ' end ', attachments: [file('b', 5)] }
+    const text = draftWithPulledBack('typed', [row, end])
+    const files = filesWithPulledBack([], [row, end], 'typed')
+    expect(files.map((f) => text.slice(f.offset))).toEqual([
+      'two\n\nend\n\ntyped',
+      '\n\ntyped',
+    ])
+  })
 })
 
 describe('missingFromComposer', () => {

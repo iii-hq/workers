@@ -2503,8 +2503,8 @@ describe('something unsent in a chat that was started', () => {
       offset,
     })
     await act(async () => {
-      api.setDraftText('s1', 'look here first')
-      api.setDraftAttachments('s1', [at('old', 5)])
+      api.setDraftText('s1', '  look here first')
+      api.setDraftAttachments('s1', [at('old', 7)])
     })
     const discarded = await discard()
     await act(async () => {
