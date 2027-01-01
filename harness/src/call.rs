@@ -767,6 +767,8 @@ pub(crate) async fn invoke_target_classified(
                 post_filter_discovery(&mut value, policy);
             } else if function_id == "engine::functions::info" {
                 post_filter_info(&mut value, policy);
+            } else {
+                crate::tell::held::keep_from_agents(&mut value);
             }
             let mut result = normalized_result(value);
             if let Some(note) = start_note {
@@ -1046,21 +1048,18 @@ pub(crate) fn scaffold_start_gate(
     arguments: &Value,
     policy: &CompiledPolicy,
 ) -> StartGate {
-    if function_id != crate::clients::engine::SCAFFOLD_WORKER {
+    let Some(adds) = crate::limits::also_calls(function_id, arguments, None) else {
         return StartGate::Pass;
-    }
-    // That namespace's coder adds to its own stack, which this session's
-    // policy and grants for compose::add were not judged for.
-    if namespace
-        .is_some_and(|ns| ns != crate::clients::engine::resolve_namespace(function_id, None))
-    {
+    };
+    let namespace = crate::clients::engine::resolve_namespace(function_id, namespace);
+    if crate::limits::in_another_stack(function_id, &namespace) {
         return start_refused(
             arguments,
             "a scaffold named in another namespace cannot start its worker from this session",
             "Call it without `namespace` to start it in this harness's stack.",
         );
     }
-    if policy.allows("compose::add") {
+    if policy.allows(adds) {
         return StartGate::Pass;
     }
     start_refused(
@@ -1068,13 +1067,6 @@ pub(crate) fn scaffold_start_gate(
         "it runs compose::add, which this session may not call",
         "Adding it to the stack needs compose::add: ask for it, or for someone who has it to send the compose_add.",
     )
-}
-
-/// Whether a `coder::scaffold-worker` call would start the worker: `start`
-/// defaults to true.
-pub(crate) fn scaffold_starts(function_id: &str, arguments: &Value) -> bool {
-    function_id == crate::clients::engine::SCAFFOLD_WORKER
-        && arguments.get("start") != Some(&Value::Bool(false))
 }
 
 /// A start this session cannot have: a defaulted one goes files-only, an
