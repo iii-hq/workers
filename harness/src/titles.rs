@@ -22,6 +22,7 @@ pub mod regenerate;
 
 use serde_json::{Value, json};
 
+use crate::calling_chat::without_private_values;
 use crate::clients::session::{
     FIRST_MESSAGES, LoadedEntry, MetaPatch, SessionClient, SessionSummary,
 };
@@ -148,7 +149,7 @@ pub fn first_message(entries: &[LoadedEntry]) -> Option<String> {
 /// `text` with the name of each chat it mentions in place of its id: "go on
 /// with that chat" says what this one is about only by that name. One nobody
 /// has named yet stays an id.
-async fn with_chat_names(session: &SessionClient, own_id: &str, text: &str) -> String {
+async fn with_chat_names(deps: &Deps, session: &SessionClient, own_id: &str, text: &str) -> String {
     let mut named = String::with_capacity(text.len());
     let mut rest = text;
     for _ in 0..MAX_CHATS {
@@ -159,7 +160,7 @@ async fn with_chat_names(session: &SessionClient, own_id: &str, text: &str) -> S
             break;
         };
         named.push_str(before);
-        match chat_name(session, own_id, id).await {
+        match chat_name(deps, session, own_id, id).await {
             Some(name) => named.push_str(&format!("the chat {}", json!(name))),
             None => named.push_str(&rest[before.len()..rest.len() - after.len()]),
         }
@@ -168,8 +169,9 @@ async fn with_chat_names(session: &SessionClient, own_id: &str, text: &str) -> S
     named + rest
 }
 
-/// What the chat `id` is called, when that says anything.
-async fn chat_name(session: &SessionClient, own_id: &str, id: &str) -> Option<String> {
+/// What the chat `id` is called, when that says anything: without private
+/// values, as a model reads it and can put it into the title it writes.
+async fn chat_name(deps: &Deps, session: &SessionClient, own_id: &str, id: &str) -> Option<String> {
     if id == own_id {
         return None;
     }
@@ -178,8 +180,14 @@ async fn chat_name(session: &SessionClient, own_id: &str, id: &str) -> Option<St
         .await
         .inspect_err(|error| tracing::debug!(id, %error, "a mentioned chat has no name to read"))
         .ok()??;
-    let name = one_line(&chat.title, MAX_TITLE_CHARS);
-    (!name.is_empty() && name != UNTITLED && !is_provisional(&chat)).then_some(name)
+    let title = chat.title.trim();
+    if title.is_empty() || title == UNTITLED || is_provisional(&chat) {
+        return None;
+    }
+    let clean = without_private_values(deps, id, Some(own_id), json!(title)).await?;
+    // Shortened after the cut: a part of a value is not known for one.
+    let name = one_line(clean.as_str()?, MAX_TITLE_CHARS);
+    (!name.is_empty()).then_some(name)
 }
 
 /// A user message no other session sent.
@@ -295,7 +303,7 @@ pub async fn run(deps: &Deps, session_id: &str) -> Outcome {
     let Some(first) = first_message(&entries) else {
         return Outcome::Skipped("no message to name it after");
     };
-    let first = with_chat_names(&session, session_id, &first).await;
+    let first = with_chat_names(deps, &session, session_id, &first).await;
     mark(&session, session_id).await;
     let outcome = name(deps, &session, &summary, &first).await;
     if !matches!(outcome, Outcome::Written(_)) {

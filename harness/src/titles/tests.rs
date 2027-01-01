@@ -186,6 +186,8 @@ struct Data {
     on_write: Option<Value>,
     state: BTreeMap<(String, String), Value>,
     calls: Vec<(String, Value)>,
+    /// What `secrets` keeps.
+    private: Option<&'static str>,
 }
 
 impl Data {
@@ -259,6 +261,7 @@ impl Data {
                 Some(Err(code)) => return Err((code, "no title".into())),
                 None => Value::Null,
             },
+            "secrets::form::scrub" => crate::private_form::tests::scrubbed(p, self.private),
             _ => Value::Null,
         })
     }
@@ -455,6 +458,33 @@ async fn a_chat_that_goes_on_with_another_is_named_with_that_name_in_sight() {
         fake.calls_to("router::title"),
         [json!({ "kind": "chat", "text": asked })]
     );
+}
+
+/// Prevents: a key from another chat's title, or a part of it where that is
+/// shortened, sent to the model that names this one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_name_of_another_chat_comes_without_a_private_value() {
+    use crate::private_form::tests::KEY;
+    for (theirs, told) in [
+        (format!("Pay with {KEY}"), "Pay with [private]".to_string()),
+        (
+            format!("{} {KEY}", "x".repeat(50)),
+            format!("{} [private]", "x".repeat(50)),
+        ),
+    ] {
+        let fake = Fake::new(untitled()).await;
+        {
+            let mut other = untitled();
+            (other["session_id"], other["title"]) = (json!("s_pay"), json!(theirs));
+            let mut data = fake.data.lock().unwrap();
+            (data.sessions, data.private) = (vec![other], Some(KEY));
+            data.messages = vec![user("e_u1", r#"Go on with @session(id="s_pay")"#)];
+        }
+        assert_eq!(run(&fake.deps, "s_main").await, title(TITLE));
+        let asked = fake.calls_to("router::title")[0]["text"].to_string();
+        assert!(asked.contains(&told), "{asked}");
+        assert!(!asked.contains("qy_"), "{asked}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
