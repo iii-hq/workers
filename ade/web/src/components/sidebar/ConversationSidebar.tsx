@@ -1784,9 +1784,7 @@ export function ConversationSidebar({
         unsentText={unsentText.get(c.id)}
         pinned={pinned.has(c.id)}
         // The engine keeps no pin for what goes with its main chat.
-        canPin={
-          !group.archived && (pinned.has(c.id) || !isChildSession(c))
-        }
+        canPin={!group.archived && (pinned.has(c.id) || !isChildSession(c))}
         archived={depth === 0 && archivedIds.has(c.id)}
         archivedWith={
           depth !== 0 || !mayArchiveInEngine
