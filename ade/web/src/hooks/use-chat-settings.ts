@@ -20,6 +20,10 @@ import {
   setChatSettings,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import {
+  type ClaudeAutoCompact,
+  parseClaudeAutoCompact,
+} from '@/lib/claude-auto-compact'
 import { getIiiClient } from '@/lib/iii-client'
 import { parseCarryOnSetting } from '@/lib/limit-waits'
 import {
@@ -87,73 +91,74 @@ function stop(): void {
   set(null)
 }
 
-/* ── claude_code.skip_permissions (claude-code-skip-permissions §1) ── */
+/* ── claude_code.* (claude-code-skip-permissions §1), limits.* ── */
 
-/** The settings with `claude_code.skip_permissions` set, the rest as they are. */
-function withSkip(settings: ChatSettings, on: boolean): ChatSettings {
-  const claudeCode =
-    settings.claude_code &&
-    typeof settings.claude_code === 'object' &&
-    !Array.isArray(settings.claude_code)
-      ? (settings.claude_code as Record<string, unknown>)
-      : {}
-  return { ...settings, claude_code: { ...claudeCode, skip_permissions: on } }
+/** The groups of settings written one key at a time. */
+type Group = 'claude_code' | 'limits'
+
+function groupOf(
+  settings: ChatSettings | null,
+  name: Group,
+): Record<string, unknown> {
+  const group = settings?.[name]
+  return group && typeof group === 'object' && !Array.isArray(group)
+    ? (group as Record<string, unknown>)
+    : {}
 }
 
-/** The settings with `limits.carry_on` set, the rest as they are. */
-function withCarryOn(settings: ChatSettings, on: boolean): ChatSettings {
+/** The settings with one key of a group set, the rest as they are. */
+function withKey(
+  settings: ChatSettings,
+  group: Group,
+  key: string,
+  value: unknown,
+): ChatSettings {
   return {
     ...settings,
-    limits: { ...(settings.limits as object | undefined), carry_on: on },
+    [group]: { ...groupOf(settings, group), [key]: value },
   }
 }
 
-/** One switch of the harness: where the settings hold it, what writes it. */
-interface SettingSwitch {
-  read: (settings: ChatSettings | null) => boolean | null | undefined
-  write: (settings: ChatSettings, on: boolean) => ChatSettings
-  patch: (on: boolean) => Parameters<typeof setChatSettings>[0]
-  /** The latest change; an earlier one that ends after it is ignored. */
-  latest: number
-}
-
-const SKIP_PERMISSIONS: SettingSwitch = {
-  read: (settings) => parseClaudeCodeSettings(settings)?.skipPermissions,
-  write: withSkip,
-  patch: skipPermissionsPatch,
-  latest: 0,
-}
-
-const CARRY_ON: SettingSwitch = {
-  read: parseCarryOnSetting,
-  write: withCarryOn,
-  patch: (on) => ({ limits: { carry_on: on } }),
-  latest: 0,
-}
+/** The latest change of each key; an earlier one that ends after it is ignored. */
+const keyRequests = new Map<string, number>()
+/** The latest change of any key. */
+let keyRequest = 0
 
 /**
- * Write a switch: shown at once, then the harness's merged answer. Only the
- * latest change writes its answer or rolls back. A rollback touches the
- * switch alone, so a change another device made to another setting meanwhile
- * stays, and the harness is read again to settle what an overlapping earlier
- * change may have left.
+ * Write one key of a group: shown at once, then the harness's merged
+ * answer. Only the key's latest change writes its answer or rolls back. A
+ * rollback touches that key alone, so a change another device made to another
+ * setting meanwhile stays, and the harness is read again to settle what an
+ * overlapping earlier change may have left.
  */
-async function turn(which: SettingSwitch, on: boolean): Promise<void> {
-  which.latest += 1
-  const seq = which.latest
-  const was = which.read(state.settings)
-  if (state.settings) set(which.write(state.settings, on))
+async function setKey(
+  group: Group,
+  key: string,
+  value: unknown,
+  patch: Record<string, unknown> = { [group]: { [key]: value } },
+): Promise<void> {
+  const id = `${group}.${key}`
+  const seq = (keyRequests.get(id) ?? 0) + 1
+  keyRequests.set(id, seq)
+  const overall = ++keyRequest
+  const latest = () => keyRequests.get(id) === seq
+  const was = groupOf(state.settings, group)[key]
+  if (state.settings) set(withKey(state.settings, group, key, value))
   try {
-    const answer = await setChatSettings(which.patch(on))
-    if (seq === which.latest) set(answer)
+    const answer = await setChatSettings(patch)
+    if (overall === keyRequest) set(answer)
+    // Another key's change went out since: this answer may not have it.
+    else if (latest() && state.settings) {
+      set(withKey(state.settings, group, key, groupOf(answer, group)[key]))
+    }
   } catch (err) {
-    if (seq === which.latest) {
-      if (state.settings && typeof was === 'boolean') {
-        set(which.write(state.settings, was))
+    if (latest()) {
+      if (state.settings && was !== undefined) {
+        set(withKey(state.settings, group, key, was))
       }
       void getChatSettings().then(
         (settings) => {
-          if (seq === which.latest) set(settings)
+          if (latest()) set(settings)
         },
         () => {
           // keep the rolled-back value
@@ -164,8 +169,14 @@ async function turn(which: SettingSwitch, on: boolean): Promise<void> {
   }
 }
 
-const setSkipPermissions = (on: boolean) => turn(SKIP_PERMISSIONS, on)
-const setCarryOn = (on: boolean) => turn(CARRY_ON, on)
+const setSkipPermissions = (on: boolean): Promise<void> =>
+  setKey('claude_code', 'skip_permissions', on, skipPermissionsPatch(on))
+
+const setClaudeAutoCompact = (value: ClaudeAutoCompact): Promise<void> =>
+  setKey('claude_code', 'auto_compact', value)
+
+const setCarryOn = (on: boolean): Promise<void> =>
+  setKey('limits', 'carry_on', on)
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
@@ -217,6 +228,10 @@ export interface ChatSettingsApi {
    */
   carryOn: boolean | null
   setCarryOn: (on: boolean) => Promise<void>
+  /** Where Claude Code compacts its chats: null as [`claudeCode`] is. */
+  claudeAutoCompact: ClaudeAutoCompact | null
+  /** A rejection is thrown back with the shown value restored. */
+  setClaudeAutoCompact: (value: ClaudeAutoCompact) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -264,6 +279,8 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       setSkipPermissions,
       carryOn: parseCarryOnSetting(current.settings),
       setCarryOn,
+      claudeAutoCompact: parseClaudeAutoCompact(current.settings),
+      setClaudeAutoCompact,
     }),
     [available, current],
   )
@@ -280,7 +297,6 @@ export function seedChatSettingsForTests(settings: ChatSettings | null): void {
  */
 export function resetChatSettingsForTests(): void {
   stop()
-  SKIP_PERMISSIONS.latest = 0
-  CARRY_ON.latest = 0
+  keyRequests.clear()
   set(null)
 }
