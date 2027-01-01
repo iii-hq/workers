@@ -2767,7 +2767,7 @@ async fn a_reader_that_asks_is_told_when_each_word_is_said() {
 }
 
 #[tokio::test]
-async fn a_service_that_knows_no_times_reads_without_them_and_is_paid_once() {
+async fn a_request_for_word_times_is_made_once_and_never_re_asked() {
     let sound = base64::engine::general_purpose::STANDARD.encode(SOUND);
     let says = |words: Value| {
         json!({ "audio_base64": sound, "mime": "audio/mpeg", "model": "eleven_v3",
@@ -2778,22 +2778,20 @@ async fn a_service_that_knows_no_times_reads_without_them_and_is_paid_once() {
         let read = speak::handle(&world.state, serde_json::from_value(request).unwrap()).await;
         (read, world.bus.asked("router::speak").len())
     };
-    // Only an address that isn't there has read nothing for sure.
-    for (why, times) in [
-        ("provider/upstream_status: HTTP 404: Not Found", 2),
-        ("provider/upstream_status: HTTP 405: ", 2),
-        ("provider/voice_not_found: HTTP 404: gone", 1),
-        ("provider/upstream_transient: HTTP 503: HTTP 404", 1),
-        ("provider/bad_response: empty audio body", 1),
+    // A request for word times that the provider refuses is never re-asked
+    // without them: a 404 or 405 can still be a paid call, so after one call the
+    // reading fails rather than risk paying for the same read twice.
+    for why in [
+        "provider/upstream_status: HTTP 404: Not Found",
+        "provider/upstream_status: HTTP 405: ",
+        "provider/voice_not_found: HTTP 404: gone",
+        "provider/upstream_transient: HTTP 503: HTTP 404",
+        "provider/bad_response: empty audio body",
     ] {
         let world = reads_with_accents().await;
         world.bus.fail("router::speak", why);
-        let without = ("words", Value::Null);
-        world
-            .bus
-            .answer_when("router::speak", without, says(Value::Null));
         let (spoken, asked) = read(&world).await;
-        assert_eq!((spoken.is_ok(), asked), (times == 2, times), "{why}");
+        assert_eq!((spoken.is_ok(), asked), (false, 1), "{why}");
     }
     // Times nobody can read are no times.
     let world = reads_with_accents().await;
