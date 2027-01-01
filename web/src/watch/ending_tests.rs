@@ -252,3 +252,32 @@ async fn a_page_that_changes_every_day_goes_on() {
     assert_eq!(t.told().len(), 12);
     assert_eq!(t.state().await, (WatchState::Active, None));
 }
+
+// Prevents: a chat that hears only that the page changed, may not ask the website again, and
+// can't say what changed.
+#[tokio::test]
+async fn the_status_still_says_what_the_latest_events_said() {
+    let mut t = Try::new().await;
+    t.shows("<p>none yet</p>").await;
+    t.watch(json!({})).await.unwrap();
+    assert!(t.watches.status("w1").await.unwrap().last_told.is_empty());
+    let mut events = Vec::new();
+    for nth in 1..=4 {
+        t.shows(&format!("<p>{nth} tickets in hall {nth}</p>"))
+            .await;
+        t.round().await;
+        events.extend(t.told().into_iter().flat_map(|event| event.items));
+    }
+    assert_eq!(events.len(), 4);
+    let asked = t.requests().await;
+    let status = t.watches.status("w1").await.unwrap();
+    assert_eq!(
+        status.last_told,
+        events[1..],
+        "the latest three, oldest first"
+    );
+    assert_eq!(status.last_told[2].added.lines, ["4 tickets in hall 4"]);
+    assert_eq!(status.last_told[2].removed.lines, ["3 tickets in hall 3"]);
+    let asked_since = t.requests().await;
+    assert_eq!(asked_since, asked, "the website is not asked");
+}

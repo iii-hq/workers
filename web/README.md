@@ -415,7 +415,7 @@ observer.ready().await?;
 | `web::page::on-event` | The event. Private: only this worker calls it. Its args are `{ watch_id }`: the watch to hear of. Filters on `input.final_event`, `input.stopped_because` or the `kind` of an item narrow it further. An observer without args hears of every watch its filters let through, so a filter on `input.watch_id` works too; to narrow by anything else, put the `watch_id` in the args. |
 | `web::page::watch` | Looks at the page once and starts the watch, or fails without starting when it can't read the page. Returns how the page begins. Called with a `watch_id` it knows, it does what "Calling it again" says below. |
 | `web::page::unwatch` | Stops the watch. No event follows. |
-| `web::page::watch-status` | The page at the last look, the last error, the next look, and why it ended. Never asks the website. An unknown `watch_id` fails with the code `watch_not_found`, here and in `unwatch`. |
+| `web::page::watch-status` | How the page begins at the last look (500 characters), the latest three changes that were told (`last_told`, as in the event), the last error, the next look, and why it ended. Never asks the website. An unknown `watch_id` fails with the code `watch_not_found`, here and in `unwatch`. |
 
 **Choose an id nobody else picks,** with a random part as above. Any chat that
 knows the id of a watch can read its status and stop it.

@@ -31,6 +31,8 @@ const MAX_BUSY: u32 = 10;
 /// Events further apart are no endless loop: a page looked at once a day may
 /// well change every day.
 const BUSY_WITHIN: TimeDelta = TimeDelta::hours(6);
+/// How many changes `watch-status` still names after they were told.
+const LAST_TOLD: usize = 3;
 /// How often watches are settled: how soon a due look starts, and an observer
 /// that is back is told.
 pub const TICK: TimeDelta = TimeDelta::seconds(5);
@@ -55,6 +57,7 @@ impl Watch {
             ending: None,
             outbox: None,
             untold: Vec::new(),
+            last_told: Vec::new(),
             ids,
             named: false,
             told_at: None,
@@ -357,6 +360,8 @@ impl Watch {
         self.unsaved |= waiting.is_some() || !self.untold.is_empty();
         let mut untold = std::mem::take(&mut self.untold);
         untold.extend(waiting.into_iter().flat_map(|event| event.items));
+        self.last_told
+            .retain(|told| untold.iter().all(|item| item.event_id != told.event_id));
         untold
     }
 
@@ -378,6 +383,9 @@ impl Watch {
         if items.is_empty() && ending.is_none() {
             return;
         }
+        self.last_told.extend(items.iter().cloned());
+        let older = self.last_told.len().saturating_sub(LAST_TOLD);
+        self.last_told.drain(..older);
         self.outbox = Some(PageEvent {
             event_id: self.next_id(),
             watch_id: self.spec.watch_id.clone(),
@@ -434,6 +442,7 @@ impl Watch {
             every_minutes: self.spec.every_minutes,
             expires_at: self.spec.expires_at,
             snapshot: self.snapshot.clone(),
+            last_told: self.last_told.clone(),
             health: Health {
                 last_error: self.last_error.clone(),
                 failures: self.failures.max(self.gone),
