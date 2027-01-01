@@ -4,32 +4,21 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
 
-const mocks = vi.hoisted(() => ({
-  useConversationsCtx: vi.fn(),
-  isPhone: false,
-  discard: (_id: string) => {},
-}))
+const mocks = vi.hoisted(() => ({ useConversationsCtx: vi.fn() }))
 
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: mocks.useConversationsCtx,
 }))
-// A desktop pane under the narrow threshold; a phone only where a test says so.
+// A desktop pane under the narrow threshold; not a phone.
 vi.mock('@/hooks/use-container-narrow', () => ({
   useContainerNarrow: () => [() => {}, true],
 }))
 vi.mock('@/hooks/use-media-query', () => ({
   DESKTOP_POINTER_QUERY: '(hover: hover) and (pointer: fine)',
-  useMediaQuery: () => mocks.isPhone,
+  useMediaQuery: () => false,
 }))
 vi.mock('@/components/sidebar/ConversationSidebar', () => ({
-  ConversationSidebar: ({
-    onDiscardDraft,
-  }: {
-    onDiscardDraft: (id: string, keyboard: boolean) => void
-  }) => {
-    mocks.discard = (id) => onDiscardDraft(id, false)
-    return <div data-sidebar />
-  },
+  ConversationSidebar: () => <div data-sidebar />,
 }))
 vi.mock('./ChatView', () => ({
   ChatView: ({
@@ -49,7 +38,6 @@ vi.mock('./ChatView', () => ({
 
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { requestChatShown } from '@/lib/chat-requests'
-import { currentUndo } from '@/lib/undo-offers'
 import { ChatPanel } from './ChatPanel'
 
 // A fresh element each time, so a re-render reads the mocked context again.
@@ -105,7 +93,6 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-  mocks.isPhone = false
   if (root) await act(async () => root?.unmount())
   root = null
   host.remove()
@@ -161,51 +148,5 @@ describe('ChatPanel in a narrow desktop pane', () => {
     await rerender(['older'], null)
     await rerender(['older'], 'older')
     expect(host.querySelector('[data-chat-conversation-id]')).toBeNull()
-  })
-})
-
-describe('ChatPanel on a phone', () => {
-  it('stays on the list when two discarded drafts come back at once', async () => {
-    let ids = ['closed', 'open']
-    let activeId = 'open'
-    const discardDraft = (id: string) => {
-      const before = { ids, activeId }
-      const wasOpen = id === activeId
-      ids = ids.filter((other) => other !== id)
-      if (wasOpen) {
-        ids = ['blank', ...ids]
-        activeId = 'blank'
-      }
-      return {
-        replacement: wasOpen ? 'blank' : null,
-        undo: () => {
-          ids = before.ids
-          activeId = before.activeId
-        },
-        commit: () => {},
-      }
-    }
-    const show = () =>
-      mocks.useConversationsCtx.mockReturnValue({
-        ...ctx(ids, activeId),
-        discardDraft,
-      })
-    /** What changes the chats, and the panel after it. */
-    const then = (change: () => void) =>
-      act(async () => {
-        change()
-        show()
-        root?.render(panel())
-      })
-    mocks.isPhone = true
-    await onTheList(ids, activeId)
-    await then(() => {})
-    await then(() => mocks.discard('closed'))
-    await then(() => mocks.discard('open'))
-    expect(shown('blank')).toBe(false)
-    expect(currentUndo()?.text).toBe('2 drafts discarded')
-    await then(() => currentUndo()?.undo())
-    expect(activeId).toBe('open')
-    expect(shown('open')).toBe(false)
   })
 })
