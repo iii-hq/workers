@@ -42,8 +42,10 @@ A new chat waits up to 4 s for the list. A later one comes as `config_option_upd
 
 A limit is a `-32603` with `data: {"usage_limit": true, "resets_at_ms": 1798400000000}`. `usage_limit` is true when Cursor says that trying again is no use, and `resets_at_ms` is there only when its error has a time.
 
-The agent runs with Cursor's own settings from the project and the person (hooks and MCP servers among them), without its sandbox and without asking. A command it leaves running in the background goes on after a stop, until the process ends.
+The agent runs with Cursor's own settings of the person, their team, their organization and their plugins (hooks and MCP servers among them), without its sandbox and without asking. The project's own settings stay out. A command it leaves running in the background goes on after a stop, until the process ends.
 
 ## Tests
 
 `pnpm test` builds the file and runs it against a stand-in for the SDK (`tests/stand-in`). No account and no network is used.
+
+`pnpm test:real` runs the built file on the real SDK, in the one version the adapter takes. It gets that from npm into a temporary folder that goes afterwards, and then has no network and a made-up key. So it shows that the adapter and the library fit, up to a message that fails cleanly. It shows nothing of a sign-in, the models or a real turn, which need an account.

@@ -81,7 +81,8 @@ export class Running {
     env: Record<string, string | undefined>,
   ) {
     const own = { PATH: process.env.PATH, HOME: place.folder('home'), III_CURSOR_SDK: place.sdk }
-    const args = ['--import', join(STAND_IN, 'no-network.mjs'), BUILT]
+    // With the real library there is no network at all: tests/real-library.sh.
+    const args = process.env.REAL_CURSOR_SDK ? [BUILT] : ['--import', join(STAND_IN, 'no-network.mjs'), BUILT]
     this.child = spawn(process.execPath, args, {
       cwd: place.project,
       env: { ...own, III_CURSOR_STATE: place.state, ...env },

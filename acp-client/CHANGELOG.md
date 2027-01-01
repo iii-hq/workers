@@ -170,7 +170,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Grok Build (Cursor), through Cursor's `@cursor/sdk`: it runs on the person's
   own Cursor account, which it says before the first message, only in chats on
   Full, offers the models and options of that account, takes pictures, and says
-  when a used-up limit resets. The program for it is in `cursor/`.
+  when a used-up limit resets. The program for it is in `cursor/`. The
+  project's own Cursor settings are left out.
 - **What to know before the first message.** An agent the worker knows can
   describe a `notice`, such as whose account pays for it, and `full_only`,
   for one that can't ask before a step. The console shows both before

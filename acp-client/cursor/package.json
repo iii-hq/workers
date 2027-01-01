@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
-    "test": "node build.mjs && vitest run"
+    "test": "node build.mjs && vitest run",
+    "test:real": "bash tests/real-library.sh"
   },
   "devDependencies": {
     "@agentclientprotocol/sdk": "2.16.1",

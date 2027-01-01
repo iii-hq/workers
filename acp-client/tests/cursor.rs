@@ -601,7 +601,7 @@ async fn it_says_whose_account_pays_and_where_it_runs() {
     // The harness leaves out a longer one.
     assert!(text.chars().count() <= 400, "{text}");
     assert!(
-        text.ends_with("without asking, so only use it in folders you trust."),
+        text.ends_with("The project's Cursor settings are left out."),
         "{text}"
     );
     assert_eq!(said["notice"]["url"], "https://cursor.com/pricing");

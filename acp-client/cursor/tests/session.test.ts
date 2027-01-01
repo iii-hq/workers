@@ -11,7 +11,8 @@ const optionsIn = (place: Place) => ({
   disallowedTools: ['askQuestion'],
   local: {
     cwd: place.project,
-    settingSources: ['project', 'user', 'team', 'mdm', 'plugins'],
+    // Without the project's own.
+    settingSources: ['user', 'team', 'mdm', 'plugins'],
     sandboxOptions: { enabled: false },
     autoReview: false,
     store: { workspaceRef: place.project, stateRoot: place.state },

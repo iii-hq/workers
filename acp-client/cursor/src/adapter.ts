@@ -30,8 +30,8 @@ import { runTurn } from './turn.ts'
 const NAME = 'Grok Build (Cursor)'
 const FULL_ONLY = `${NAME} can't ask before each step yet, so it runs on Full only. Nothing was started.`
 const PROBE_ONLY = `This session only tells what ${NAME} offers. It takes no messages and can't be opened again.`
-/** What of Cursor's own settings a chat loads: hooks, rules and MCP servers among them. */
-const SETTINGS = ['project', 'user', 'team', 'mdm', 'plugins']
+/** What of Cursor's own settings a chat loads: hooks, rules and MCP servers among them. Not the `project`'s. */
+const SETTINGS = ['user', 'team', 'mdm', 'plugins']
 /** How long a new session waits for Cursor's list of models; a later one is told as a change. */
 const MODELS_MS = 4000
 /** `authenticate` with this method takes the key from `_meta["api-key"].apiKey`. */
