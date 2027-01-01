@@ -4,7 +4,36 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
+    "definitions": {
+      "At": {
+        "description": "Where the app draws what a pass is for.",
+        "oneOf": [
+          {
+            "description": "In its conversation, or beside it.",
+            "enum": [
+              "chat"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "On the Dashboard, where the person keeps it. That they do is what this worker knows from `home`, never what the app says here.",
+            "enum": [
+              "dashboard"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
     "properties": {
+      "place": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/At"
+          }
+        ],
+        "description": "Where it is drawn. On the Dashboard only what the person keeps there opens."
+      },
       "widget_id": {
         "type": "string"
       }
@@ -56,6 +85,10 @@
             "description": "It is on the engine now.",
             "type": "boolean"
           },
+          "new": {
+            "description": "Only on the Dashboard: the version there is now does this, and the person hasn't said yes to it. Until then it isn't done there.",
+            "type": "boolean"
+          },
           "title": {
             "description": "What its worker calls it.",
             "type": [
@@ -67,7 +100,8 @@
         "required": [
           "does",
           "function_id",
-          "here"
+          "here",
+          "new"
         ],
         "type": "object"
       },
@@ -151,6 +185,13 @@
     },
     "description": "A widget, without its source.",
     "properties": {
+      "archived": {
+        "description": "Only on the Dashboard: the conversation that is in the archive, its own or the one that its own was started from. It goes on reading and observing, and changes nothing.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "bundle": {
         "$ref": "#/definitions/Bundle"
       },
@@ -173,7 +214,7 @@
         "type": "integer"
       },
       "kept": {
-        "description": "The person keeps it somewhere: it stays when the conversation goes.",
+        "description": "The person keeps it on the Dashboard: only they remove it. It goes with its conversation all the same.",
         "type": "boolean"
       },
       "observes": {

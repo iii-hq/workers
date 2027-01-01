@@ -117,6 +117,9 @@ pub struct Options {
     pub calls: Vec<String>,
     #[serde(default)]
     pub observes: Vec<String>,
+    /// It is a page of its own, of several blocks.
+    #[serde(default)]
+    pub page: bool,
     /// What people call the widget.
     #[serde(default)]
     pub title: String,

@@ -139,7 +139,7 @@ The worker observes `configuration::on-updated` for its entry (filters on `input
 
 ### TLS (postgres + mysql)
 
-Postgres and mysql connections default to **`tls.mode: require`** — TLS handshake required, certificate chain validated against the system trust store, hostname verification skipped (matches libpq's `sslmode=require`). Override per-database:
+Postgres and mysql connections default to **`tls.mode: require`** — TLS handshake required, certificate chain validated against the system trust store, hostname verification skipped (matches libpq's `sslmode=require`), except on mysql, where the driver always does it. Override per-database:
 
 ```yaml
 databases:
@@ -158,10 +158,12 @@ databases:
 | Mode | Encrypted | Chain checked | Host name checked | Server without TLS |
 |---|---|---|---|---|
 | `disable` | no | — | — | connects |
-| `prefer` | when offered | yes | no | connects in plaintext (a failed certificate check is still an error) |
-| `require` (default) | yes | yes | no | error |
-| `verify-ca` | yes | yes | no | error |
+| `prefer` | when offered | yes | mysql only | connects in plaintext (a failed certificate check is still an error) |
+| `require` (default) | yes | yes | mysql only | error |
+| `verify-ca` | yes | yes | mysql only | error |
 | `verify-full` | yes | yes | yes | error |
+
+**On mysql, every mode with TLS checks the host name.** The worker asks `mysql_async` to leave it out under `prefer`, `require` and `verify-ca`, but the driver doesn't recognise the answer of the `rustls` it runs on, so all three check what `verify-full` does. A certificate for another name is refused: connect by a name that it has (through an SSH tunnel, that is the database's `host`, not the SSH server's). The certificate that MySQL makes for itself has no host name, so none of these modes takes it, with its CA in `ca_cert` either. Give the server one that names it, or use `disable` where you trust the network.
 
 > **Upgrading from 0.5.21 or earlier.** On postgres, `require` (the default when an entry has no `tls` block) used to fall back to plaintext when the server offered no TLS: tokio-postgres connected with `sslmode=prefer` underneath. It now refuses, as the mode always claimed — that fallback is exactly what a man in the middle exploits. An entry that never set `tls` and talks to a server without TLS (typically a local or docker postgres) now fails with `pool connection failed (tls)`; add `tls: { mode: disable }` (trusted network) or `tls: { mode: prefer }` (the old behaviour), or write `?sslmode=disable` into the url. MySQL already refused plaintext under `require`. SQLite and the built-in default (`sqlite:./data/iii.db`) are unaffected.
 

@@ -409,6 +409,7 @@ harness::outside::asked  asks
 harness::outside::call  asks
 harness::outside::feed  asks
 harness::outside::judge  asks
+harness::peers  asks
 harness::projects::assign  never
 harness::projects::create  never
 harness::projects::delete  never
@@ -435,6 +436,7 @@ harness::status  read
 harness::stop  asks
 harness::switch  asks
 harness::system-prompt::get  asks
+harness::tell  each time
 harness::todo  asks
 harness::turn  each time
 harness::turn::report  each time
@@ -966,7 +968,7 @@ widget::call  asks
 widget::feed  asks
 widget::native-ui  asks
 widgets::guide  read
-widgets::keep  asks
+widgets::kept  asks
 widgets::list  read
 widgets::on-change  asks
 widgets::on-event  asks
