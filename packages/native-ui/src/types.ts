@@ -384,6 +384,39 @@ export interface HostFile {
   key?: string
 }
 
+/** The words over a FileFace that stands for more than itself (catalogue 12): `+48`, `nightly`. */
+export interface FaceOver {
+  title: string
+  detail?: string
+}
+
+/** Which way a FileView has another file to go to (catalogue 12): what its arrow keys and a swipe ask for. */
+export interface MoreFiles {
+  before?: boolean
+  after?: boolean
+}
+
+/** How a Mosaic places its pieces (catalogue 12; catalog.json › mosaic.rule). */
+export interface MosaicRule {
+  /** How many share the width, 1 to 24. */
+  columns: number
+  /** The places of the first pieces, in columns and rows; at most 24, with no hole and no overlap. */
+  first: readonly (readonly [x: number, y: number, w: number, h: number])[]
+  /** After them, rows `high` tall with pieces this wide, over and over. */
+  rows: readonly (readonly number[])[]
+  high: number
+  /** How tall one row is: a part of the Mosaic's own height and at least `min` dp, or so many times a column. */
+  row: { of: number; min?: number } | { ratio: number }
+  /** Between pieces, in dp. Default 4. */
+  gap?: number
+}
+
+/** What a Mosaic's button says when items wait (catalogue 12): `1 new file`, `{n} new files`. */
+export interface ArrivedWords {
+  one: string
+  many: string
+}
+
 /** A part of a picture, in fractions 0..1 of the whole, from its top left (catalogue 6; a `mark`'s too). `regionAround` makes one. */
 export type PictureRegion = readonly [x: number, y: number, w: number, h: number]
 

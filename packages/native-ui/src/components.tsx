@@ -29,6 +29,8 @@ import type {
   DiffProps,
   DividerProps,
   EmptyStateProps,
+  FileFaceProps,
+  FileViewProps,
   FlowProps,
   GaugeProps,
   HeadProps,
@@ -90,6 +92,7 @@ import {
   setNamedProp,
   setProp,
   slotContainer,
+  slotsOf,
   warnOnce,
 } from './runtime/tree'
 import type { JsonValue, ValuePath } from './types'
@@ -102,8 +105,9 @@ const VALUE = 16
 
 /** Keeps every plain prop and handler of `props` on `node`; `skip` names the ones the component owns. */
 export function applyProps(node: ElementNode, props: AnyProps, skip?: ReadonlySet<string>): void {
+  const slots = slotsOf(node)
   for (const key of Object.keys(props)) {
-    if (key === 'children' || key === 'ref' || key in node.spec.slots || skip?.has(key)) continue
+    if (key === 'children' || key === 'ref' || key in slots || skip?.has(key)) continue
     createRenderEffect(() => setNamedProp(node, key, props[key]))
   }
   const ref = props.ref
@@ -113,7 +117,7 @@ export function applyProps(node: ElementNode, props: AnyProps, skip?: ReadonlySe
 /** Inserts the slot props of `props` (slot 0 takes `children` and, when it has another name, that prop too). */
 export function applySlots(node: ElementNode, props: AnyProps): void {
   let hasChildrenSlot = false
-  for (const [name, [slot, , template]] of Object.entries(node.spec.slots)) {
+  for (const [name, [slot, , template]] of Object.entries(slotsOf(node))) {
     if (template) continue
     if (slot === 0) {
       hasChildrenSlot = true
@@ -129,7 +133,7 @@ export function applySlots(node: ElementNode, props: AnyProps): void {
   }
   if (!hasChildrenSlot && 'children' in props && props.children != null) {
     warnOnce(
-      `${node.typeName} takes no children (its slots are props: ${Object.keys(node.spec.slots).join(', ') || 'none'})`,
+      `${node.typeName} takes no children (its slots are props: ${Object.keys(slotsOf(node)).join(', ') || 'none'})`,
     )
   }
 }
@@ -514,7 +518,7 @@ export function TimePicker(props: TimePickerProps): JSX.Element {
  */
 export const Sentence = /* @__PURE__ */ make<SentenceProps>('Sentence')
 
-// ── Collections (List and DataGrid live in list.ts) ─────────────────────────────────────
+// ── Collections (List, Mosaic and DataGrid live in list.ts) ─────────────────────────────────────
 
 export const ListRow = /* @__PURE__ */ make<ListRowProps>('ListRow')
 export const Card = /* @__PURE__ */ make<CardProps>('Card')
@@ -678,6 +682,20 @@ export const Canvas = /* @__PURE__ */ asking<CanvasProps>('Canvas', 'view')
 
 /** Before and after of one picture (catalogue 7), cut at a line the person drags, side by side, or one while it is held. */
 export const Compare = /* @__PURE__ */ make<CompareProps>('Compare')
+
+/**
+ * What a file looks like, small (catalogue 12): its picture, its first page, the bars of a table, a palette, a sound's
+ * wave, its first words, and its ending and name when there is nothing better. The app reads it and draws it, in
+ * colours that are the same in both themes; the script says which file it is. It fills the box it is in.
+ */
+export const FileFace = /* @__PURE__ */ make<FileFaceProps>('FileFace')
+
+/**
+ * One file, whole, in the app's own viewer (catalogue 12): a PDF, a text, a table, JSON, Markdown, what is in a ZIP. The
+ * app reads it, draws it and has the find and the zoom; the script says which file it is, and which version of it
+ * (`file.key`), and hears only of a step to the next one and of a failure. One on a page; it fills the box it is in.
+ */
+export const FileView = /* @__PURE__ */ make<FileViewProps>('FileView')
 
 /** A block for each thing (catalogue 7): done, being done, to come. `label` says it to a screen reader. */
 export const Blocks = /* @__PURE__ */ make<BlocksProps>('Blocks')

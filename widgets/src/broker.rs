@@ -26,8 +26,9 @@ use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
-use crate::lists::{does_more, never, only_reads};
+use crate::lists::{does_more, never, only_reads, spends};
 use crate::others::{Called, Made, Others, Outcome};
+use crate::quota::{Quota, Wait};
 use crate::shelf::Widget;
 
 /// Passes at once: every place of every app where a widget is.
@@ -61,6 +62,8 @@ pub mod codes {
     /// It may change something, and nobody touched the widget.
     pub const NEEDS_A_TAP: &str = "needs_a_tap";
     pub const TOO_OFTEN: &str = "too_often";
+    /// It spends the quota of a service outside, and was read a moment ago.
+    pub const TOO_SOON: &str = "too_soon";
     /// The same button was touched, and its first touch has no answer yet.
     pub const STILL_RUNNING: &str = "still_running";
     /// The conversation was put away: nothing of it runs, but for the reads of a
@@ -97,7 +100,7 @@ pub enum At {
 }
 
 /// One very call.
-type Key = (String, [u8; 32]);
+pub(crate) type Key = (String, [u8; 32]);
 
 /// One touch, and what it started.
 struct Touch {
@@ -124,6 +127,7 @@ struct Passes(HashMap<String, Pass>);
 /// Holds the passes, and asks `others`.
 pub struct Broker {
     passes: Mutex<Passes>,
+    quota: Quota,
     others: Arc<dyn Others>,
 }
 
@@ -198,6 +202,7 @@ impl Broker {
     pub fn new(others: Arc<dyn Others>) -> Self {
         Self {
             passes: Mutex::default(),
+            quota: Quota::default(),
             others,
         }
     }
@@ -285,7 +290,11 @@ impl Broker {
         };
         let more = does_more(function_id, known, &made.arguments);
         match (only_reads(function_id, known) && more.is_none(), asked.tap) {
-            (true, _) => self.read(&asked.pass, at, &made).await,
+            // What the person asked for by a touch isn't held back.
+            (true, tap) => {
+                let spends = tap.is_none() && spends(function_id, known);
+                self.read(&asked.pass, at, &made, spends).await
+            }
             (false, None) => {
                 let what = match more {
                     Some(name) => format!("does more than read with `{name}`"),
@@ -300,12 +309,21 @@ impl Broker {
         }
     }
 
-    async fn read(&self, pass: &str, at: At, made: &Made) -> Called {
+    async fn read(&self, pass: &str, at: At, made: &Made, spends: bool) -> Called {
         let _running = match self.read_begins(pass) {
             Ok(running) => running,
             Err(refused) => return refused.into(),
         };
+        let session_id = &made.session_id;
+        let taken = match spends.then(|| self.quota.take(session_id, pass, &key(made))) {
+            Some(Err(wait)) => return too_soon(wait),
+            Some(Ok(taken)) => Some(taken),
+            None => None,
+        };
         let called = self.make(made, at, true).await;
+        if let (Some(taken), Outcome::Refused | Outcome::Asks) = (taken, called.outcome) {
+            self.quota.give_back(session_id, taken);
+        }
         match called.code.as_deref() {
             // The harness's word for "nobody is there to ask".
             Some("would_ask") => no(
@@ -340,8 +358,7 @@ impl Broker {
 
     /// A call the person asked for by touching the widget.
     async fn change(&self, pass: &str, at: At, tap: &str, made: Made) -> Called {
-        let hash = Sha256::digest(made.arguments.to_string());
-        let key = (made.function_id.clone(), hash.into());
+        let key = key(&made);
         let started = match self.touched(pass, tap, &key) {
             Ok(started) => started,
             Err(refused) => return refused.into(),
@@ -481,6 +498,30 @@ pub fn seen(widget: &Widget, at: At, function_id: &str, observe: bool) -> Result
             codes::NOT_SEEN,
             format!("'{function_id}' is new in this page, and the person hasn't seen it yet."),
         )),
+    }
+}
+
+fn key(made: &Made) -> Key {
+    let hash = Sha256::digest(made.arguments.to_string());
+    (made.function_id.clone(), hash.into())
+}
+
+/// In words that a widget may show the person, with what is left in whole seconds.
+fn too_soon(wait: Wait) -> Called {
+    let (why, left) = match wait {
+        Wait::Same(left) => ("This was read less than a minute ago", left),
+        Wait::All(left) => (
+            "The widgets of this conversation read a lot from services outside",
+            left,
+        ),
+    };
+    let ms = left.as_millis().max(1) as u64;
+    Called {
+        retry_ms: Some(ms),
+        ..Called::refused(
+            codes::TOO_SOON,
+            format!("{why}. It can be read again in {} s.", ms.div_ceil(1_000)),
+        )
     }
 }
 

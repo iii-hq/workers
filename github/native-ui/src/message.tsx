@@ -137,17 +137,20 @@ function One(props: { told: Told; width: number }) {
               }
             >
               {(way) => (
-                <Row gap={8} align="center" testTag="asks">
-                  <Text role="strong" weight={1} maxLines={2}>
+                /* Large letters, or a branch with a long name, leave the question no room beside the two: they go under it. */
+                <Row gap={8} align="center" justify="spaceBetween" wrap testTag="asks">
+                  <Text role="strong" maxLines={2} testTag="question">
                     {`${wayName(way().method)} into ${way().base}?`}
                   </Text>
-                  <Button kind="primary" loading={busy()} testTag="yes" onPress={yes}>
-                    {wayName(way().method)}
-                  </Button>
-                  {/* Where Merge was: a second press on it does nothing. */}
-                  <Button enabled={!busy()} testTag="no" onPress={() => setAsks(null)}>
-                    Cancel
-                  </Button>
+                  <Row gap={8} testTag="answers">
+                    <Button kind="primary" loading={busy()} testTag="yes" onPress={yes}>
+                      {wayName(way().method)}
+                    </Button>
+                    {/* Where Merge was: a second press on it does nothing. */}
+                    <Button enabled={!busy()} testTag="no" onPress={() => setAsks(null)}>
+                      Cancel
+                    </Button>
+                  </Row>
                 </Row>
               )}
             </Show>

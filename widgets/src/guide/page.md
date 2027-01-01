@@ -18,8 +18,9 @@ how a sale went. For one answer write a widget in the conversation, and never bo
   versions after. What is in none of them can only be pointed at as the page.
 - The person can point at blocks. Their message then begins with a quote for each,
   `> [Where people leave](iii://widget/w_…#steps)`. After `iii://widget/` is the `widget_id`, after `#` the `testTag` of
-  the block in your file, and in the brackets what the person reads on it. Without `#…` they mean the whole page. Read the
-  widget, change that block, and answer in words only what the page doesn't show.
+  the block in your file, and in the brackets what the person reads on it. Without `#…` they mean the whole page.
+- Do what they ask of it. Asked a question, answer in words and change nothing. Asked for a change, read the widget and
+  change that block alone, or what they name of the page, and say in words only what the page doesn't show.
 - A page stays open for days: `useObserve` what it shows, so that it is never old.
 - A new version starts the page again. Change what was asked, and leave the other blocks as they are.
 - `kept: true`, in what `widgets::read` answers: the person has it on their Dashboard. A function that a new version calls or

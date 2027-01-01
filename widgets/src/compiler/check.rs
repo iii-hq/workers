@@ -382,8 +382,13 @@ impl Check<'_> {
             let prop = jsx::attr_name(attribute);
             self.needs(self.since.prop(&name, &prop));
             let Some(known) = component.props.get(&prop) else {
-                let help = Self::takes(&name, component, &prop);
-                let what = format!("{name} has no {prop}.");
+                let left_out = TABLE.left_out.get(&format!("{name}.{prop}"));
+                let (whose, help) = match left_out.or_else(|| TABLE.left_out.get(&prop)) {
+                    // The SDK's own documentation has it.
+                    Some(why) => ("a widget's ", why.clone()),
+                    None => ("", Self::takes(&name, component, &prop)),
+                };
+                let what = format!("{whose}{name} has no {prop}.");
                 self.wrong(attribute.name.span(), what, Some(help));
                 continue;
             };

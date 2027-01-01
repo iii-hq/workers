@@ -90,6 +90,9 @@ pub struct Called {
     /// `asks`: until when it can be answered, in epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_ms: Option<i64>,
+    /// `refused` with `too_soon`: in how many ms it may be asked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_ms: Option<u64>,
 }
 
 impl Called {
@@ -101,6 +104,7 @@ impl Called {
             message: Some(message.into()),
             ask_id: None,
             expires_ms: None,
+            retry_ms: None,
         }
     }
 }
@@ -111,6 +115,8 @@ pub struct Function {
     pub title: Option<String>,
     /// Its worker says that it changes nothing.
     pub read_only: bool,
+    /// And that each call spends the quota of a service outside.
+    pub spends_quota: bool,
     /// Its worker says that observing it does nothing but hear of its calls.
     pub tells_only: bool,
     /// What its worker says makes more of either.
@@ -361,6 +367,7 @@ impl Others for Engine {
                 read_only: iii_read_functions::says_it_reads(&row["metadata"]),
                 tells_only: iii_read_functions::says_it_tells(&row["metadata"]),
                 more_with: iii_read_functions::says_more_with(&row["metadata"]),
+                spends_quota: iii_read_functions::says_it_spends(&row["metadata"]),
             };
             // One that says neither may be about to: an agent that was refused for it
             // registers its function again.

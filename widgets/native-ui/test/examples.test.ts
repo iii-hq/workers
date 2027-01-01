@@ -106,3 +106,22 @@ test('sale: a page of three blocks, and one number in its card', async () => {
   expect(all()).toContain('1,950')
   expect(host.errors).toEqual([])
 })
+
+test('sale: a shop that is new has no best day, and no step where people leave', async () => {
+  const none = { sold: 0, hoped: 2400, days: [], steps: [] }
+  const went = (...people: number[]) => ['Cart', 'Address', 'Paid'].map((name, at) => ({ name, people: people[at] }))
+  for (const [answer, day, step] of [
+    [none, 'No day yet', 'Nobody left on the way yet'],
+    [{ ...none, days: [{ name: 'Thu', sold: 0 }], steps: went(0, 0, 0) }, 'Thu sold 0', 'Nobody left on the way yet'],
+    [{ ...none, steps: went(10, 0, 0) }, 'No day yet', 'Most leave at “Cart”'],
+  ] as const) {
+    await shown('sale', { 'shop::sale': answer })
+    const page = await host.mount('root', { place: 'page' })
+    const all = JSON.stringify(host.tree(page))
+    expect(all).toContain(day)
+    expect(all).toContain(step)
+    expect(all).not.toMatch(/undefined|Infinity|NaN|“”/)
+    expect(host.errors).toEqual([])
+    host.dispose()
+  }
+})

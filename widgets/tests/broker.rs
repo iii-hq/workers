@@ -13,6 +13,8 @@ use support::{Bench, TALK, bench, done, payload, writing};
 
 const READS: &str = "orders::by-day";
 const CHANGES: &str = "photos::pause";
+/// Asks a service outside each time, by its worker's own word.
+const SPENDS: &str = "parcels::where-is";
 
 /// A widget on a screen, with what its app calls for it.
 struct Screen {
@@ -295,6 +297,142 @@ async fn it_reads_about_once_a_second() {
     refused(&screen.call(READS, None).await, "too_often");
     tokio::time::advance(Duration::from_secs(2)).await;
     assert_eq!(screen.call(READS, None).await.outcome, Outcome::Done);
+}
+
+/// `called` has to wait, for `seconds` or the last bit of them.
+#[track_caller]
+fn waits(called: &Called, seconds: u64) {
+    refused(called, "too_soon");
+    let left = called.retry_ms.expect("for how long");
+    assert!(
+        (seconds * 1_000 - 999..=seconds * 1_000).contains(&left),
+        "{left}"
+    );
+    let said = called.message.as_deref().unwrap();
+    assert!(said.contains(&format!(" {seconds} s.")), "{said}");
+}
+
+#[tokio::test]
+async fn what_spends_a_quota_is_read_once_as_it_opens_and_once_a_minute_from_there() {
+    let mut screen = screen(&[READS, SPENDS, "github::pr::list"]).await;
+    for reads in [SPENDS, "github::pr::list"] {
+        assert_eq!(screen.call(reads, None).await.outcome, Outcome::Done);
+        waits(&screen.call(reads, None).await, 60);
+        // With something else to look for it is another read.
+        let other = Asked {
+            payload: json!({ "of": "another" }),
+            ..screen.asked(reads, None)
+        };
+        let called = call(&screen.bench.worker, other).await;
+        assert_eq!(called.outcome, Outcome::Done);
+    }
+    // A touch isn't held back, and what spends nothing isn't either.
+    assert_eq!(
+        screen.call(SPENDS, Some("tap-1")).await.outcome,
+        Outcome::Done
+    );
+    assert_eq!(screen.call(READS, None).await.outcome, Outcome::Done);
+    tokio::time::advance(Duration::from_secs(50)).await;
+    assert_eq!(screen.call(READS, None).await.outcome, Outcome::Done);
+    waits(&screen.call(SPENDS, None).await, 10);
+    // The app opens it again, or shows it in another place.
+    let before = screen.pass.clone();
+    screen.pass = screen
+        .bench
+        .worker
+        .open(screen.id.clone(), At::Chat)
+        .await
+        .unwrap()
+        .pass;
+    assert_eq!(screen.call(SPENDS, None).await.outcome, Outcome::Done);
+    waits(&screen.call(SPENDS, None).await, 60);
+    // Which makes the first one wait no longer.
+    screen.pass = before;
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert_eq!(screen.call(SPENDS, None).await.outcome, Outcome::Done);
+}
+
+/// It is opened by the app alone: what a script writes of it is one more thing that
+/// the function is given.
+#[tokio::test]
+async fn a_widget_can_not_say_that_it_was_opened_again() {
+    let screen = screen(&[SPENDS]).await;
+    assert_eq!(screen.call(SPENDS, None).await.outcome, Outcome::Done);
+    let opened = "widgets::open";
+    let never = screen.call(opened, None).await;
+    refused(&never, "not_listed");
+    waits(&screen.call(SPENDS, None).await, 60);
+    let made_up = Asked {
+        pass: "wp_made_up".to_string(),
+        ..screen.asked(SPENDS, None)
+    };
+    refused(&call(&screen.bench.worker, made_up).await, "pass_gone");
+    assert_eq!(screen.made(), 1);
+}
+
+#[tokio::test]
+async fn a_conversation_has_so_many_of_them_whichever_of_its_widgets_asks() {
+    let mut screen = screen(&[SPENDS]).await;
+    // The compiler is a process, which takes real time.
+    tokio::time::resume();
+    let another = screen.bench.worker.write(writing(&[SPENDS])).await;
+    tokio::time::pause();
+    let ids = [screen.id.clone(), another.unwrap().widget.id];
+    // Each time with other arguments, from a widget opened anew.
+    for n in 0..30 {
+        let id = ids[n % 2].clone();
+        screen.pass = screen.bench.worker.open(id, At::Chat).await.unwrap().pass;
+        let asked = Asked {
+            payload: json!({ "parcel": n }),
+            ..screen.asked(SPENDS, None)
+        };
+        let called = call(&screen.bench.worker, asked).await;
+        assert_eq!(called.outcome, Outcome::Done, "{n}");
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    screen.pass = screen
+        .bench
+        .worker
+        .open(ids[0].clone(), At::Chat)
+        .await
+        .unwrap()
+        .pass;
+    waits(&screen.call(SPENDS, None).await, 270);
+    assert_eq!(
+        screen.call(SPENDS, Some("tap-1")).await.outcome,
+        Outcome::Done
+    );
+    // The first of them is five minutes old, and the second isn't.
+    tokio::time::advance(Duration::from_secs(270)).await;
+    assert_eq!(screen.call(SPENDS, None).await.outcome, Outcome::Done);
+    let other = Asked {
+        payload: json!({}),
+        ..screen.asked(SPENDS, None)
+    };
+    waits(&call(&screen.bench.worker, other).await, 1);
+}
+
+/// Nothing went out, so nothing is counted: the reason is what it hears the next time
+/// as well.
+#[tokio::test]
+async fn a_read_that_was_refused_spent_nothing() {
+    let screen = screen(&[SPENDS]).await;
+    let fake = &screen.bench.fake;
+    fake.answer(SPENDS, Called::refused("not_allowed", "the rules say so"));
+    for _ in 0..2 {
+        refused(&screen.call(SPENDS, None).await, "not_allowed");
+    }
+    fake.answer(SPENDS, done(json!("on its way")));
+    assert_eq!(screen.call(SPENDS, None).await.outcome, Outcome::Done);
+    // It ran and failed, or nobody knows: it may have been counted.
+    let failed = Called {
+        outcome: Outcome::Failed,
+        ..Called::refused("no_answer", "It may have run.")
+    };
+    fake.answer(SPENDS, failed);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert_eq!(screen.call(SPENDS, None).await.outcome, Outcome::Failed);
+    waits(&screen.call(SPENDS, None).await, 60);
 }
 
 #[tokio::test]

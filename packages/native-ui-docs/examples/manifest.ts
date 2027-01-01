@@ -672,6 +672,25 @@ export const EXAMPLES: ExampleMeta[] = [
     description: 'What the Chat shows where a report was made: its cover, and a Band with its name and its buttons.',
   },
   {
+    id: 'file-face',
+    title: 'FileFace',
+    component: 'FileFace',
+    description:
+      'The files of an order: a table as bars, a palette and the first words of a page, each read by the app.',
+  },
+  {
+    id: 'file-view',
+    title: 'FileView',
+    component: 'FileView',
+    description: 'The papers of an order, one at a time: the left and the right arrow go from one to the next.',
+  },
+  {
+    id: 'mosaic',
+    title: 'Mosaic',
+    component: 'Mosaic',
+    description: 'A wall of files: press one and it goes to the first place, press it there and it opens.',
+  },
+  {
     id: 'head',
     title: 'Head',
     component: 'Head',
