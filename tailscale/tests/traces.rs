@@ -17,17 +17,18 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 const PASTED: &str = "tskey-auth-kMadeUp-PASTED";
-const FUNCTIONS: [&str; 4] = [
+const FUNCTIONS: [&str; 5] = [
     "tailscale::keys::list",
     "tailscale::keys::get",
     "tailscale::keys::create",
     "tailscale::keys::delete",
+    "tailscale::egress::routes::set",
 ];
 
 /// A key in every kind of field: text, one of a set, a list, a number, a flag,
 /// as a field's name, and in place of the whole input.
 fn calls() -> Vec<(&'static str, Value)> {
-    let [list, get, create, delete] = FUNCTIONS;
+    let [list, get, create, delete, route] = FUNCTIONS;
     vec![
         (get, json!({ "key_id": PASTED })),
         (delete, json!({ "key_id": PASTED })),
@@ -39,6 +40,34 @@ fn calls() -> Vec<(&'static str, Value)> {
         (create, json!({ "store_as": "A", PASTED: true })),
         (list, json!({ "all": PASTED })),
         (get, json!(PASTED)),
+        (
+            route,
+            json!({ "route": "a", "exit_nodes": ["x"], "auth_key": PASTED }),
+        ),
+        (
+            route,
+            json!({ "route": "a", "exit_nodes": ["x"], "on_down": PASTED }),
+        ),
+        (
+            route,
+            json!({ "route": "a", "exit_nodes": ["x"], PASTED: true }),
+        ),
+        (route, json!({ "route": "a", "exit_nodes": PASTED })),
+        (route, json!({ "route": "a", "exit_nodes": [PASTED] })),
+        (
+            route,
+            json!({ "route": "a", "exit_nodes": ["x"], "expected_exit_nodes": [PASTED] }),
+        ),
+        (
+            route,
+            json!({ "route": "a", "exit_nodes": ["x"], "hostname": PASTED }),
+        ),
+        (
+            route,
+            json!({ "route": "a", "exit_nodes": ["x"], "tag": format!("tag:{PASTED}") }),
+        ),
+        (route, json!({ "route": PASTED, "exit_nodes": ["x"] })),
+        (route, json!(PASTED)),
     ]
 }
 
@@ -58,7 +87,7 @@ fn holds(bytes: &[u8], words: &str) -> bool {
     bytes.windows(words.len()).any(|w| w == words.as_bytes())
 }
 
-/// The ids of the `keys::*` spans that ended, in a frame of telemetry.
+/// The ids of these functions' spans that ended, in a frame of telemetry.
 fn ended_spans(frame: &[u8]) -> Vec<String> {
     let json = frame.iter().position(|byte| *byte == b'{').unwrap_or(0);
     let sent: Value = serde_json::from_slice(&frame[json..]).unwrap_or_default();
@@ -77,7 +106,7 @@ fn ended_spans(frame: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Serves one connection. On the bus, makes every call once all four functions
+/// Serves one connection. On the bus, makes every call once all five functions
 /// are registered.
 async fn serve(tcp: TcpStream, wire: Wire) {
     let mut path = String::new();
@@ -236,6 +265,20 @@ async fn a_pasted_key_reaches_no_trace_no_observer_and_no_log() {
         let sent = String::from_utf8_lossy(bytes);
         assert!(!holds(bytes, PASTED), "the key went to {path}: {sent}");
     }
+    let event = wire
+        .iter()
+        .filter_map(|(_, bytes)| serde_json::from_slice::<Value>(bytes).ok())
+        .find(|frame| {
+            frame["type"] == "registerfunction" && frame["id"] == "tailscale::egress::on-changed"
+        })
+        .expect("the egress event was registered");
+    assert_eq!(event["private"], true);
+    assert_ne!(event["observable"], false);
+    assert_eq!(event["request_format"], event["response_format"]);
+    assert_eq!(
+        event["request_format"]["properties"]["event_id"]["type"],
+        "string"
+    );
     for function in FUNCTIONS {
         let hidden = wire.iter().any(|(_, bytes)| {
             let frame: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);

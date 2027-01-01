@@ -16,9 +16,43 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::WorkerConfig;
+use crate::egress::config::EgressConfig;
 
 /// Set to `required` (any other text counts as that too), the worker never runs unguarded.
 pub const REQUIRED_ENV: &str = "III_TAILSCALE_NODE_GUARD";
+
+/// The ports, separated by commas, that every egress route is confined to, whatever its settings say.
+/// Those do not change, so a worker started without this has them as before.
+pub const CONFINE_ENV: &str = "III_TAILSCALE_CONFINE_ROUTES";
+
+/// The ports [`CONFINE_ENV`] names; `None` when it is not set. Read before anything starts: a list that
+/// cannot be read confines nothing, so the worker must not start on it.
+pub fn confined_ports() -> Result<Option<Vec<u16>>, String> {
+    let Some(value) = std::env::var_os(CONFINE_ENV) else {
+        return Ok(None);
+    };
+    let ports = value.to_string_lossy();
+    let ports = ports.split(',').map(|port| port.trim().parse());
+    match ports.collect::<Result<Vec<u16>, _>>() {
+        Ok(ports) if !ports.contains(&0) => Ok(Some(ports)),
+        _ => Err(format!(
+            "{CONFINE_ENV} must be ports from 1 to 65535, separated by commas"
+        )),
+    }
+}
+
+/// `config` with every egress route confined to the ports of [`CONFINE_ENV`], if it is set.
+fn confine_routes(mut config: WorkerConfig) -> WorkerConfig {
+    if let Ok(Some(ports)) = confined_ports() {
+        for route in config.egress.routes.values_mut() {
+            route.confined = true;
+            route.ports.clone_from(&ports);
+            // A confined route has none.
+            route.http_port = 0;
+        }
+    }
+    config
+}
 
 /// A node-wide change the guard can allow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -97,9 +131,10 @@ pub fn required() -> bool {
     std::env::var_os(REQUIRED_ENV).is_some_and(|value| !value.to_string_lossy().trim().is_empty())
 }
 
-/// The configuration the worker starts with: a required guard that is missing allows nothing.
+/// The configuration the worker starts with: a required guard that is missing allows nothing, and
+/// [`CONFINE_ENV`] confines every egress route.
 pub fn at_start(config: WorkerConfig) -> WorkerConfig {
-    settle(config, required())
+    settle(confine_routes(config), required())
 }
 
 fn settle(mut config: WorkerConfig, required: bool) -> WorkerConfig {
@@ -112,27 +147,128 @@ fn settle(mut config: WorkerConfig, required: bool) -> WorkerConfig {
     config
 }
 
-/// A configuration read later. A required guard stays as the worker started with it, and so do
-/// the settings that could undo it: `tailscale_binary` (the program every call runs),
-/// `allow_funnel` and `default_https_port`.
-pub fn on_reload(started: &WorkerConfig, next: WorkerConfig) -> WorkerConfig {
-    hold(started, next, required())
+/// A configuration read later, as the worker takes it on. What is held back waits for the next
+/// start:
+/// - An egress route that is `locked` in the settings the worker is `running` with stays as it is
+///   there, and so does everything else under `egress` but the other routes, and
+///   `tailscale_binary`: the page its probes fetch decides which exit node counts as down. If it
+///   makes its node's keys (`tag`), so does `api`: another credential would sign the node in to
+///   another tailnet, where the exit node's name can belong to another machine.
+/// - A required guard stays as the worker `started` with it, and so do the settings that could
+///   undo it: the programs the worker runs (`tailscale_binary`, `egress.tailscaled_binary`), the
+///   folder its routes write in (`egress.state_dir`), `allow_funnel` and `default_https_port`. What
+///   confines an egress route in the settings the worker is `running` with stays too
+///   ([`keeps_confined`]).
+///
+/// # Errors
+/// Settings that do not fit beside a locked route, such as another route on its port.
+pub fn on_reload(
+    started: &WorkerConfig,
+    running: &WorkerConfig,
+    next: WorkerConfig,
+) -> Result<WorkerConfig, String> {
+    let next = confine_routes(next);
+    let kept = keep_locked(running, next.clone())?;
+    if kept != next {
+        tracing::warn!(
+            "an egress route is locked: it, tailscale_binary, everything under egress but the other routes and, if it has a tag, api stay as they were until the worker restarts"
+        );
+    }
+    Ok(hold(started, running, kept, required()))
 }
 
-fn hold(started: &WorkerConfig, next: WorkerConfig, required: bool) -> WorkerConfig {
+/// `next` as a worker that is `running` takes its routes on once it is stored ([`on_reload`]),
+/// but for what [`allow_routes`] refuses.
+///
+/// # Errors
+/// Settings that do not fit beside a locked route.
+pub(crate) fn taken_on(running: &WorkerConfig, next: WorkerConfig) -> Result<WorkerConfig, String> {
+    keep_locked(running, confine_routes(next))
+}
+
+/// Refuses routes that a required guard holds back until the worker restarts.
+pub(crate) fn allow_routes(running: &WorkerConfig, taken: &WorkerConfig) -> Result<(), String> {
+    if required() && !keeps_confined(&running.egress, &taken.egress) {
+        return Err(
+            "refused: this worker's node_guard is required, and its settings would open, move or remove a confined route or change how it is checked; to do that, change the worker's settings and restart the worker"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// `next` as a worker that is `running` with locked routes takes it on.
+///
+/// # Errors
+/// Settings that do not fit beside a locked route.
+fn keep_locked(running: &WorkerConfig, mut next: WorkerConfig) -> Result<WorkerConfig, String> {
+    let mut locked = running.egress.routes.clone();
+    locked.retain(|_, route| route.locked);
+    if locked.is_empty() {
+        return Ok(next);
+    }
+    if locked.values().any(|route| !route.tag.is_empty()) {
+        next.api = running.api.clone();
+    }
+    let mut routes = std::mem::take(&mut next.egress.routes);
+    routes.extend(locked);
+    next.egress = EgressConfig {
+        routes,
+        ..running.egress.clone()
+    };
+    next.tailscale_binary = running.tailscale_binary.clone();
+    next.validate().map_err(|error| {
+        format!("{error} (a locked route keeps its settings until the worker restarts)")
+    })?;
+    Ok(next)
+}
+
+/// Whether every route that is confined in `current` is there in `next` as well, on the port its
+/// callers know, confined to the same ports, and checked as often and against the same page. A route
+/// that had no `ports` may get some, which only narrows it.
+fn keeps_confined(current: &EgressConfig, next: &EgressConfig) -> bool {
+    let mut confined = current.routes.iter().filter(|(_, route)| route.confined);
+    confined.all(|(name, before)| {
+        next.check_url == current.check_url
+            && next.check_seconds == current.check_seconds
+            && next.routes.get(name).is_some_and(|after| {
+                after.confined
+                    && (after.ports == before.ports || before.ports.is_empty())
+                    && after.socks5_port == before.socks5_port
+            })
+    })
+}
+
+fn hold(
+    started: &WorkerConfig,
+    current: &WorkerConfig,
+    next: WorkerConfig,
+    required: bool,
+) -> WorkerConfig {
     if !required {
         return next;
     }
+    // All of them or none: a route put back beside the new ones could want a port one of those has.
+    let egress = if keeps_confined(&current.egress, &next.egress) {
+        next.egress.clone()
+    } else {
+        current.egress.clone()
+    };
     let held = WorkerConfig {
         node_guard: started.node_guard.clone(),
         tailscale_binary: started.tailscale_binary.clone(),
         allow_funnel: started.allow_funnel,
         default_https_port: started.default_https_port,
+        egress: EgressConfig {
+            tailscaled_binary: started.egress.tailscaled_binary.clone(),
+            state_dir: started.egress.state_dir.clone(),
+            ..egress
+        },
         ..next.clone()
     };
     if held != next {
         tracing::warn!(
-            "node_guard, tailscale_binary, allow_funnel and default_https_port stay as they were until the worker restarts"
+            "node_guard, tailscale_binary, allow_funnel, default_https_port, egress.tailscaled_binary and egress.state_dir stay as they were until the worker restarts, and all of egress does when a change would open, move or remove a confined route"
         );
     }
     held
@@ -338,17 +474,27 @@ mod tests {
             allow_funnel: true,
             default_https_port: 9443,
             command_timeout_ms: 5000,
+            egress: crate::egress::config::EgressConfig {
+                tailscaled_binary: "/tmp/other".into(),
+                state_dir: "/tmp".into(),
+                check_seconds: 9,
+                ..Default::default()
+            },
             ..WorkerConfig::default()
         };
         assert_eq!(
-            hold(&started, next.clone(), true),
+            hold(&started, &started, next.clone(), true),
             WorkerConfig {
                 command_timeout_ms: 5000,
+                egress: crate::egress::config::EgressConfig {
+                    check_seconds: 9,
+                    ..started.egress.clone()
+                },
                 ..started.clone()
             },
             "only the rest reloads"
         );
-        assert_eq!(hold(&started, next.clone(), false), next);
+        assert_eq!(hold(&started, &started, next.clone(), false), next);
     }
 
     #[test]
@@ -369,6 +515,80 @@ mod tests {
         ] {
             assert!(allow_file(&config, &path(around)).is_err(), "{around}");
         }
+    }
+
+    #[test]
+    fn a_locked_route_stays_as_it_is_whatever_is_stored() {
+        use crate::egress::config::RouteConfig;
+        let with = |name: &str, exit_node: &str, port: u16, locked: bool| {
+            let mut config = WorkerConfig::default();
+            let route = RouteConfig {
+                exit_nodes: vec![exit_node.into()],
+                socks5_port: port,
+                locked,
+                ..RouteConfig::default()
+            };
+            config.egress.routes.insert(name.into(), route);
+            config
+        };
+        let running = with("home", "home-router", 1055, true);
+        // The lock came after the start: what the worker runs with counts, not that.
+        let started = with("home", "first-router", 1055, false);
+        let reload = |next| on_reload(&started, &running, next);
+        let home = &running.egress.routes["home"];
+
+        // Another exit node, with the lock taken off, and other programs, another folder and
+        // another page to check with.
+        let mut next = with("home", "server", 1055, false);
+        next.tailscale_binary = "/tmp/tailscale".into();
+        next.egress.tailscaled_binary = "/tmp/tailscaled".into();
+        next.egress.state_dir = "/tmp/elsewhere".into();
+        // A page that fails for one exit node would move a fail-over route to its next.
+        next.egress.check_url = "https://example.com/other".into();
+        next.egress.check_seconds = 60;
+        next.command_timeout_ms = 5000;
+        let kept = reload(next).unwrap();
+        assert_eq!(
+            kept,
+            WorkerConfig {
+                command_timeout_ms: 5000,
+                ..running.clone()
+            },
+            "only the rest reloads"
+        );
+        // Taken out altogether.
+        let kept = reload(WorkerConfig::default()).unwrap();
+        assert_eq!(kept, running);
+        // Another route may come beside it, but not on its port.
+        let kept = reload(with("office", "router", 1057, false)).unwrap();
+        assert_eq!(&kept.egress.routes["home"], home);
+        assert_eq!(kept.egress.routes["office"].exit_nodes, ["router"]);
+        let error = reload(with("office", "router", 1055, false)).unwrap_err();
+        assert!(
+            error.contains("socks5_port") && error.contains("locked"),
+            "{error}"
+        );
+
+        // Nor under the name of its exit node, which would then name neither machine.
+        let mut next = with("office", "router", 1057, false);
+        next.egress.routes.get_mut("office").unwrap().hostname = "home-router".into();
+        let error = reload(next).unwrap_err();
+        assert!(error.contains("an exit node of route `home`"), "{error}");
+
+        // Another credential would sign its node in to another tailnet, if it makes its own keys.
+        let mut next = running.clone();
+        next.api.tailnet = "other.example".into();
+        next.api.api_key = "secret://OTHER_KEY".into();
+        assert_eq!(reload(next.clone()).unwrap(), next, "its key is stored");
+        let mut tagged = running.clone();
+        let home = tagged.egress.routes.get_mut("home").unwrap();
+        home.tag = "tag:egress".into();
+        assert_eq!(on_reload(&started, &tagged, next).unwrap(), tagged);
+
+        // A route that is not locked reloads, and takes a lock.
+        let next = with("home", "server", 1055, true);
+        let unlocked = with("home", "home-router", 1055, false);
+        assert_eq!(on_reload(&started, &unlocked, next.clone()).unwrap(), next);
     }
 
     #[test]

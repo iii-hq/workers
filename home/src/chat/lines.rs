@@ -235,6 +235,8 @@ const EACH_TIME: &[&str] = &[
     "tailscale::disconnect",
     "tailscale::dns::config::set",
     "tailscale::drive::share",
+    "tailscale::egress::routes::set",
+    "tailscale::egress::use",
     "tailscale::exit-node::set",
     "tailscale::file::send",
     "tailscale::keys::create",

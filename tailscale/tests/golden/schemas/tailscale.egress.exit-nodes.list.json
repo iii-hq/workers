@@ -1,0 +1,92 @@
+{
+  "description": "The exit nodes an egress route can use: the devices its own node sees offering themselves as one, whether each is online or in use, and under which name the route lists it. For choosing what to put into the route's `exit_nodes`. `reason` says why when the route's node could not be asked; an empty list without it means that no device offers itself.",
+  "function_id": "tailscale::egress::exit-nodes::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "route": {
+        "description": "Route name, as in the worker's `egress.routes` settings.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "RouteInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "RouteExitNode": {
+        "description": "A device that offers itself as an exit node to a route's own node.",
+        "properties": {
+          "addresses": {
+            "description": "Its Tailscale addresses.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dns_name": {
+            "description": "Its MagicDNS name, without the final dot.",
+            "type": "string"
+          },
+          "in_use": {
+            "description": "Whether the route's node uses it now.",
+            "type": "boolean"
+          },
+          "listed_as": {
+            "description": "The first entry of the route's `exit_nodes` that names this device and no other; null when there is none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Its host name; two devices can share one.",
+            "type": "string"
+          },
+          "online": {
+            "description": "Whether it is online.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "addresses",
+          "dns_name",
+          "in_use",
+          "name",
+          "online"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "exit_nodes": {
+        "description": "The devices, by MagicDNS name.",
+        "items": {
+          "$ref": "#/definitions/RouteExitNode"
+        },
+        "type": "array"
+      },
+      "reason": {
+        "description": "Why the route's node could not be asked; null when it was.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "route": {
+        "description": "Route name.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "exit_nodes",
+      "route"
+    ],
+    "title": "ExitNodesOutput",
+    "type": "object"
+  }
+}

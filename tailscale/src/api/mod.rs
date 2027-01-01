@@ -49,14 +49,20 @@ pub fn engine(iii: IIIClient) -> EngineCall {
         let iii = iii.clone();
         let timeout_ms = engine_timeout_ms(&function_id);
         Box::pin(async move {
-            iii.call(CallRequest {
+            // Settings live in the default namespace, whichever this worker runs in.
+            let settings = function_id.starts_with("configuration::");
+            let request = CallRequest {
                 function_id,
                 payload,
                 action: None,
                 timeout_ms: Some(timeout_ms),
-            })
-            .await
-            .map_err(|error| error.to_string())
+            };
+            let answer = if settings {
+                iii.call(request.namespace("default")).await
+            } else {
+                iii.call(request).await
+            };
+            answer.map_err(|error| error.to_string())
         })
     })
 }
@@ -188,6 +194,11 @@ impl Api {
     /// `/tailnet/{tailnet}` for the configured tailnet.
     pub fn tailnet_path(&self, rest: &str) -> String {
         format!("/tailnet/{}{rest}", self.settings().tailnet)
+    }
+
+    /// Whether there is a credential to call the API with; nothing but its token is asked for.
+    pub async fn credential(&self) -> Result<(), String> {
+        self.tokens.token(&self.settings()).await.map(drop)
     }
 
     /// Send a request, renewing the token once if the API refuses it.

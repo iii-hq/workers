@@ -1702,12 +1702,14 @@ version = "0.2.10"
 dependencies = [
  "anyhow",
  "arc-swap",
+ "base64 0.22.1",
  "clap",
  "futures-util",
  "iii-console-ui",
  "iii-sdk",
  "iii-secrets-manager",
  "iii-worker-paths",
+ "libc",
  "qrcode",
  "reqwest",
  "schemars",
@@ -1720,6 +1722,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
  "wiremock",
 ]
 

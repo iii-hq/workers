@@ -88,6 +88,14 @@ fn catalog_lists_all_functions_in_registration_order() {
             "tailscale::users::role::set",
             "tailscale::tailnet::settings::get",
             "tailscale::tailnet::settings::set",
+            "tailscale::egress::status",
+            "tailscale::egress::verify",
+            "tailscale::egress::use",
+            "tailscale::egress::exit-nodes::list",
+            "tailscale::egress::routes::list",
+            "tailscale::egress::routes::set",
+            "tailscale::egress::routes::remove",
+            "tailscale::egress::on-changed",
         ]
     );
 }

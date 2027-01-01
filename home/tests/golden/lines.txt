@@ -882,6 +882,14 @@ tailscale::dns::status  read
 tailscale::drive::list  asks
 tailscale::drive::share  each time
 tailscale::drive::unshare  asks
+tailscale::egress::exit-nodes::list  read
+tailscale::egress::on-changed  asks
+tailscale::egress::routes::list  asks
+tailscale::egress::routes::remove  each time
+tailscale::egress::routes::set  each time
+tailscale::egress::status  read
+tailscale::egress::use  each time
+tailscale::egress::verify  asks
 tailscale::exit-node::list  read
 tailscale::exit-node::set  each time
 tailscale::exit-node::suggest  asks

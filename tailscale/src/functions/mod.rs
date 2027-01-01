@@ -114,23 +114,32 @@ pub fn catalog() -> Vec<FunctionSpec> {
     specs.extend(devices::catalog());
     specs.extend(keys::catalog());
     specs.extend(tailnet::catalog());
+    specs.extend(crate::egress::functions::catalog());
     specs
 }
 
-pub fn register_all(iii: &IIIClient, config: SharedConfig) {
+/// Registers every function and starts the egress routes, whose handle it returns.
+pub fn register_all(
+    iii: &IIIClient,
+    config: SharedConfig,
+) -> std::sync::Arc<crate::egress::Egress> {
     node::register(iii, &config);
     peers::register(iii, &config);
     share::register(iii, &config);
     files::register(iii, &config);
     admin::register(iii, &config);
 
-    let api = std::sync::Arc::new(crate::api::Api::new(
-        config,
-        crate::api::engine(iii.clone()),
-    ));
+    let engine = crate::api::engine(iii.clone());
+    let api = std::sync::Arc::new(crate::api::Api::new(config.clone(), engine.clone()));
     devices::register(iii, &api);
     keys::register(iii, &api);
     tailnet::register(iii, &api);
+
+    let changed = crate::egress::functions::register_event(iii);
+    let egress = std::sync::Arc::new(crate::egress::Egress::new(config, engine, changed));
+    crate::egress::functions::register(iii, &egress);
+    egress.spawn();
+    egress
 }
 
 pub(crate) async fn run_output(config: &WorkerConfig, args: &[&str]) -> Result<Vec<u8>, String> {

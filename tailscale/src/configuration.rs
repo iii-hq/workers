@@ -82,20 +82,37 @@ struct OnConfigChangeOutput {
 /// registers `tailscale::on-config-change` and observes `configuration::on-updated`
 /// for this entry's `configuration:updated` events, delivered as output. The
 /// observer stays `pending` while the configuration source is not registered.
-pub fn observe_config_changes(iii: &IIIClient, config: SharedConfig) {
+///
+/// `applied` is called once new settings are in place.
+pub fn observe_config_changes(
+    iii: &IIIClient,
+    config: SharedConfig,
+    applied: impl Fn() + Send + Sync + 'static,
+) {
+    let applied = std::sync::Arc::new(applied);
     let started = config.load_full();
     let shared = config.clone();
     let engine = iii.clone();
+    // One reload at a time, its read included: an older read never replaces a newer one, and none
+    // undoes a lock another has just taken on.
+    let reloading = std::sync::Arc::new(tokio::sync::Mutex::new(()));
     iii.register_function(
         CONFIG_FUNCTION_ID,
         RegisterFunction::new_async(move |_input: OnConfigChangeInput| {
             let shared = shared.clone();
             let engine = engine.clone();
             let started = started.clone();
+            let applied = applied.clone();
+            let reloading = reloading.clone();
             async move {
-                let ok = match fetch_config(&engine).await {
+                let _one = reloading.lock().await;
+                let next = fetch_config(&engine).await;
+                let next =
+                    next.and_then(|next| crate::guard::on_reload(&started, &shared.load(), next));
+                let ok = match next {
                     Ok(next) => {
-                        shared.store(std::sync::Arc::new(crate::guard::on_reload(&started, next)));
+                        shared.store(std::sync::Arc::new(next));
+                        applied();
                         tracing::info!("tailscale configuration reloaded");
                         true
                     }

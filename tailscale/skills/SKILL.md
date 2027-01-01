@@ -45,6 +45,8 @@ unless `serve::reset` is called with `confirm=true`.
   an auth key or OAuth client created, listed or revoked.
 - A person wants a user approved, suspended or given a role, or the tailnet's
   DNS or settings read or changed.
+- A program's traffic must leave from another place, such as a home address,
+  while the rest of the host stays as it is.
 
 ## Boundaries
 
@@ -75,8 +77,17 @@ unless `serve::reset` is called with `confirm=true`.
   edit the tailnet policy file.
 - Tag, route, DNS, user and settings changes can cut devices off, the person's
   own included.
+- Before sending through an egress route, call `egress::status` and stop when
+  `up` is false. `routes::set` takes the name of the secret that holds the
+  auth key, never the key.
+- When editing a route, pass the list you saw as `expected_exit_nodes` and
+  on `conflict:` read `routes::list` again and check the choice before retrying.
+- Two settings hold an egress route: `locked` keeps its settings as they are
+  until the worker restarts, and `confined` (Linux) keeps its node from
+  connecting past its exit node. Either can be on without the other.
 - An answer starting with `refused:` comes from the operator's `node_guard`
-  setting and holds for every caller: report it, do not look for another way.
+  setting or a locked egress route, and holds for every caller: report it, do
+  not look for another way.
 
 ## Functions
 
@@ -128,3 +139,45 @@ Tailnet (admin API):
 - `tailscale::users::list` / `tailscale::users::get` — who is in the tailnet.
 - `tailscale::users::approve` / `tailscale::users::suspend` / `tailscale::users::restore` / `tailscale::users::delete` / `tailscale::users::role::set` — let a user in, lock them out or back in, remove them for good, change their role.
 - `tailscale::tailnet::settings::get` / `tailscale::tailnet::settings::set` — tailnet-wide settings, such as device approval and key duration.
+
+Egress routes:
+
+- `tailscale::egress::routes::list` / `tailscale::egress::routes::set` / `tailscale::egress::routes::remove` — the routes out through a chosen exit node, each with a proxy on loopback; create, change or remove one. Its node signs in with `auth_key` (`secret://NAME`), or with a one-time key the worker makes when `tag` is given.
+- `tailscale::egress::status` / `tailscale::egress::verify` — whether a route is up and its proxy; which public address its traffic leaves from.
+- `tailscale::egress::exit-nodes::list` — which exit nodes a route's own node sees, to choose what goes into its `exit_nodes`.
+- `tailscale::egress::use` — send a route through another of its exit nodes for a while.
+- `tailscale::egress::on-changed` — an egress route went up or down or changed exit node.
+
+## Observing events
+
+Observe `tailscale::egress::on-changed` when something must react as an egress
+route goes down or comes back: pause a job that sends through it, or tell a
+person. It saves polling `egress::status`, also after `egress::use`: a switch
+usually returns with the route still down, and the event says when it is up.
+To watch backups while the route stays up, compare `exit_nodes` across
+events and treat `online: null` as unknown.
+Before a single request, `egress::status` is enough.
+
+Register the target function, then observe the event for the route you use:
+
+```typescript
+iii.observe(
+  {
+    function_id: 'tailscale::egress::on-changed',
+    filters: { 'output.route': { $eq: 'home' } },
+    capture: ['output'],
+  },
+  'jobs::on-route-changed',
+)
+```
+
+Once the observer is active, read `egress::status` once because earlier
+changes are not replayed. Compare the answer with any event that arrived
+during the read and skip an `event_id` you have already handled.
+
+The event carries the route's whole state (`get function info` has its shape)
+and follows a change at the worker's next check, usually within
+`egress.check_seconds`. The route's proxy refuses connections while the route
+is down. What can still leave directly, on a route that is not `confined` in the
+settings: name lookups, when the exit node offers no DNS, and what is sent
+before the route's daemon reports a change.
