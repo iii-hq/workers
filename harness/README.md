@@ -1668,7 +1668,7 @@ it does not know.
 | `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
-| `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
+| `harness::projects::assign` | `{ session_ids, project: <id> \| "none", same_folder? }` | `{ updated }` |
 
 Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with
@@ -1710,7 +1710,10 @@ keeps it out on purpose. `bring_existing` stamps the root conversations whose
 `metadata.fs_scope.root` falls in the project's folders (only the folders an
 `update` adds) and that have no `project_id` (a `"none"` one stays out); `delete` removes
 `project_id` from its conversations; `assign` moves each conversation with its
-sub-agents (`parent_session_id`) and side chats (`side_chat_of`).
+sub-agents (`parent_session_id`) and side chats (`side_chat_of`). With
+`same_folder: true` it brings the other conversations without a project (a
+`"none"` one, too) that work in the very folder of a named one, when that is one
+of the project's folders.
 `harness::send` stamps `project_id` on a conversation that has none when its
 working folder belongs to a project, before its turn starts, whatever harness
 runs it (an iii or a `claude-code` conversation alike; the default folder

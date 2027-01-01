@@ -142,7 +142,6 @@ export function ChatPanel({
     rename,
     saveDetails,
     moveToProject,
-    moveChatsToProject,
     remove,
     setModel,
     setThinkingLevel,
@@ -583,7 +582,7 @@ export function ChatPanel({
 
   const { turnIntoProject, turnIntoProjectDialog } = useTurnIntoProject(
     conversationRecords ?? conversations,
-    moveChatsToProject,
+    moveToProject,
   )
 
   const handleBack = useCallback(() => {

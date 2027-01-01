@@ -85,6 +85,9 @@
   **Update `memory` with the harness**: it keeps one bank for all of these
   chats by `shared_root`, and until it is updated each of them gets a bank of
   its own. Nothing is lost: what such a chat learned stays in that bank.
+- **`harness::projects::assign` takes `same_folder: true`** and brings the other
+  conversations without a project that work in the same folder, whatever else
+  their `fs_scope` says. The folder has to be one of the project's.
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.

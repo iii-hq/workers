@@ -2072,12 +2072,13 @@ export interface ConversationsApi {
    * `set-meta`; the local conversation follows, and comes back on a refusal.
    */
   setClaudeAccount: (id: string, account: string | null) => Promise<void>
-  /** Move a conversation (and its subagents and sidechats) to a project, or `none`. */
-  moveToProject: (id: string, projectId: string) => Promise<void>
-  /** Several at once; ones this list doesn't hold are moved as well. */
-  moveChatsToProject: (
-    ids: readonly string[],
+  /** Move a conversation (and its subagents and sidechats) to a project, or
+      `none`. With `sameFolder` the harness brings the other ones without a
+      project in its folder; the list hears of those from the engine. */
+  moveToProject: (
+    id: string,
     projectId: string,
+    options?: { sameFolder?: boolean },
   ) => Promise<void>
   remove: (id: string, options?: DeleteSessionTreeOptions) => Promise<void>
   setModel: (id: string, model: ModelId) => void
@@ -4618,22 +4619,18 @@ export function useConversations(
     [patchConversation, editMeta],
   )
 
-  const moveChatsToProject = useCallback(
-    async (ids: readonly string[], projectId: string) => {
-      const before = new Map(
-        conversationsRef.current
-          .filter((c) => ids.includes(c.id))
-          .map((c) => [c.id, c]),
-      )
-      const patchEach = (
-        chats: Iterable<string>,
-        edit: (c: Conversation) => Conversation,
-      ) => {
-        const patched = new Set(chats)
+  const moveToProject = useCallback(
+    async (
+      id: string,
+      projectId: string,
+      options?: { sameFolder?: boolean },
+    ) => {
+      const before = conversationsRef.current.find((c) => c.id === id)
+      const patch = (edit: (c: Conversation) => Conversation) => {
         conversationsRef.current = conversationsRef.current.map((c) =>
-          patched.has(c.id) ? edit(c) : c,
+          c.id === id ? edit(c) : c,
         )
-        for (const id of patched) patchConversation(id, edit)
+        patchConversation(id, edit)
       }
       const inProject = (c: Conversation): Conversation => ({
         ...c,
@@ -4643,53 +4640,41 @@ export function useConversations(
           project_id: projectId,
         },
       })
-      patchEach(before.keys(), inProject)
-      const sent = ids.filter((id) => !before.get(id)?.draft)
-      if (!serverEnabled || sent.length === 0) return
+      patch(inProject)
+      if (!serverEnabled || before?.draft) return
       try {
-        await assignProject(sent, projectId)
+        await assignProject([id], projectId, options)
       } catch (err) {
-        patchEach(before.keys(), (c) => {
-          const was = before.get(c.id)
+        patch((c) => {
           // The engine told of it meanwhile: that is how it is.
-          if (c.serverMetadataUpdatedAt !== was?.serverMetadataUpdatedAt)
+          if (c.serverMetadataUpdatedAt !== before?.serverMetadataUpdatedAt)
             return c
           return {
             ...c,
-            projectId: was?.projectId,
+            projectId: before?.projectId,
             sessionMetadata: patchSessionMetadata(c.sessionMetadata, {
-              project_id: was?.projectId,
+              project_id: before?.projectId,
             }),
           }
         })
-        // It writes one after the other, sub-agents too: some may be there.
-        for (const id of sent) {
-          const asked = conversationsRef.current.find((c) => c.id === id)
-          void getSession(id).then(
-            (session) => {
-              if (session?.metadata?.project_id !== projectId) return
-              // What the engine told since the question is newer.
-              patchEach([id], (c) =>
-                c.serverMetadataUpdatedAt === asked?.serverMetadataUpdatedAt
-                  ? inProject(c)
-                  : c,
-              )
-            },
-            () => undefined,
-          )
-        }
+        // It writes one after the other, sub-agents too: this one may be there.
+        const asked = conversationsRef.current.find((c) => c.id === id)
+        void getSession(id).then(
+          (session) => {
+            if (session?.metadata?.project_id !== projectId) return
+            // What the engine told since the question is newer.
+            patch((c) =>
+              c.serverMetadataUpdatedAt === asked?.serverMetadataUpdatedAt
+                ? inProject(c)
+                : c,
+            )
+          },
+          () => undefined,
+        )
         throw err
       }
     },
     [serverEnabled, patchConversation],
-  )
-
-  const moveToProject = useCallback(
-    async (id: string, projectId: string) => {
-      if (conversationsRef.current.some((c) => c.id === id))
-        await moveChatsToProject([id], projectId)
-    },
-    [moveChatsToProject],
   )
 
   const saveDetails = useCallback(
@@ -5689,7 +5674,6 @@ export function useConversations(
     saveDetails,
     setClaudeAccount,
     moveToProject,
-    moveChatsToProject,
     remove,
     setModel,
     setThinkingLevel,

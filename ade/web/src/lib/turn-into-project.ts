@@ -7,7 +7,6 @@ import {
   type ChatProject,
   type createProject,
   describeProjectError,
-  NO_PROJECT,
   normalizeFolder,
   PROJECT_COLORS,
   PROJECT_NAME_MAX,
@@ -98,53 +97,29 @@ export function freeProjectColor(
   )
 }
 
-/** A chat in no project: kept out on purpose, or simply not in one. */
-function hasNoProject(chat: Pick<FolderChat, 'projectId'>): boolean {
-  return !chat.projectId || chat.projectId === NO_PROJECT
-}
-
-/**
- * The chats that go with `chat`: it, and every other one without a project
- * that works in this very folder. The harness takes their sub-agents and side
- * chats along.
- */
-export function chatsToBring(
-  chat: FolderChat,
-  chats: readonly FolderChat[],
-  folder: string,
-): string[] {
-  const own = normalizeFolder(folder)
-  const others = chats.filter(
-    (other) =>
-      !other.draft &&
-      !other.parentId &&
-      hasNoProject(other) &&
-      normalizeFolder(other.workingDir ?? '') === own,
-  )
-  return [...new Set([chat.id, ...others.map((other) => other.id)])]
-}
-
 /** What `turnIntoProject` asks of the engine: how things are now. */
 export interface TurnEngine {
   projects: () => Promise<readonly ChatProject[]>
   sharedFolders: () => Promise<readonly string[]>
   /** One chat, or null when it is gone. */
   chat: (id: string) => Promise<FolderChat | null>
-  /** The chats in a folder, those the sidebar doesn't list included. */
-  chatsIn: (folder: string) => Promise<readonly FolderChat[]>
   create: typeof createProject
-  move: (chatIds: readonly string[], projectId: string) => Promise<unknown>
+  /** Brings the chat, and the others without a project in its folder. */
+  move: (
+    chatId: string,
+    projectId: string,
+    options: { sameFolder: true },
+  ) => Promise<unknown>
 }
 
 /**
- * Makes the project and puts the chats in it. It goes by what the engine says
- * at that moment, not by the list: another window may have moved a chat, and a
- * second try finishes what the first began. Its errors are sentences for the
- * screen.
+ * Makes the project and puts the chats in it; the harness chooses which ones
+ * come along. It goes by what the engine says at that moment, not by the list:
+ * another window may have moved the chat, and a second try finishes what the
+ * first began. Its errors are sentences for the screen.
  */
 export async function turnIntoProject(
   chat: Pick<Conversation, 'id' | 'title'>,
-  listed: readonly FolderChat[],
   engine: TurnEngine,
 ): Promise<void> {
   let folder = ''
@@ -162,9 +137,8 @@ export async function turnIntoProject(
     const home = projects.find((project) => project.id === now.projectId)
     if (home && home.id !== projectWithFolder(folder, projects)?.id)
       throw new Error(`This chat is in “${home.name}” by now.`)
-    const chats = [now, ...(await chatsOf(folder, listed, engine))]
     const projectId = await projectFor(chat.title, folder, engine)
-    await engine.move(chatsToBring(now, chats, folder), projectId)
+    await engine.move(chat.id, projectId, { sameFolder: true })
   } catch (error) {
     const { message } = describeProjectError(error, {
       name: chat.title,
@@ -172,27 +146,6 @@ export async function turnIntoProject(
     })
     throw new Error(message, { cause: error })
   }
-}
-
-/**
- * The chats in `folder`: those the engine finds by it, and the listed ones it
- * can't find that way, each asked for once more.
- */
-async function chatsOf(
-  folder: string,
-  listed: readonly FolderChat[],
-  engine: TurnEngine,
-): Promise<FolderChat[]> {
-  const found = await engine.chatsIn(folder)
-  const known = new Set(found.map((chat) => chat.id))
-  const open = listed.filter(
-    (chat) =>
-      !chat.draft &&
-      !known.has(chat.id) &&
-      normalizeFolder(chat.workingDir ?? '') === folder,
-  )
-  const asked = await Promise.all(open.map((chat) => engine.chat(chat.id)))
-  return [...found, ...asked.filter((chat) => chat !== null)]
 }
 
 /** The project that has the folder, made when there is none. */
@@ -210,7 +163,8 @@ async function projectFor(
         name: projectNameFor(title, folder, projects),
         color: freeProjectColor(projects),
         folders: [folder],
-        // It would bring the chats in the folders below as well.
+        // It would bring the chats in the folders below as well, and leave those
+        // that were kept out of every project.
         bring_existing: false,
       })
       return made.project.id

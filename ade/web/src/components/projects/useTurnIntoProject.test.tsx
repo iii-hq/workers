@@ -43,7 +43,6 @@ function mount(
     projects: async () => [],
     sharedFolders: async () => ['/srv/stack'],
     chat: async (id: string) => shown.find((chat) => chat.id === id) ?? null,
-    chatsIn: async () => [],
     create,
   }
   let turn: (id: string) => void = () => {}
@@ -82,11 +81,11 @@ describe('useTurnIntoProject', () => {
     const { show, turn } = mount(move)
     await show([chat('a')])
     await turn('a', 'a')
-    expect(move.mock.calls).toEqual([[['a'], 'prj_1']])
+    expect(move.mock.calls).toEqual([['a', 'prj_1', { sameFolder: true }]])
     expect(alert()).toBeNull()
   })
 
-  it('says why it failed and tries again with the chats as they are by then', async () => {
+  it('says why it failed and tries again', async () => {
     const move = vi
       .fn<TurnEngine['move']>()
       // The engine's calls fail with plain objects.
@@ -94,20 +93,18 @@ describe('useTurnIntoProject', () => {
       .mockRejectedValueOnce({ message: 'still away' })
       .mockResolvedValue(undefined)
     const { show, turn } = mount(move)
-    await show([chat('a'), chat('b')])
+    await show([chat('a')])
     await turn('a')
     expect(alert()?.textContent).toContain('the engine is away')
 
-    // Another window took one of them elsewhere.
-    await show([chat('a'), chat('b', { projectId: 'prj_x' })])
     await press('Retry turn into project')
     expect(alert()?.textContent).toContain('still away')
     await press('Retry turn into project')
-    expect(move).toHaveBeenLastCalledWith(['a'], 'prj_1')
+    expect(move).toHaveBeenLastCalledWith('a', 'prj_1', { sameFolder: true })
     expect(alert()).toBeNull()
   })
   it('keeps each failure until its own dialog was closed', async () => {
-    const move = vi.fn<TurnEngine['move']>(async ([id]) => {
+    const move = vi.fn<TurnEngine['move']>(async (id) => {
       throw { message: `${id} failed` }
     })
     const { show, turn } = mount(move)

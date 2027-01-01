@@ -117,30 +117,16 @@ afterEach(async () => {
 })
 
 describe('session metadata writes', () => {
-  it('shows each chat where it is when only some of them could be moved', async () => {
-    const other: SessionMeta = { ...meta, session_id: 'other-chat' }
-    await act(async () => root.unmount())
-    root = createRoot(host)
-    vi.mocked(listSessions).mockResolvedValue([meta, other])
-    await act(async () => root.render(<Probe />))
-    vi.mocked(getIiiClient).mockResolvedValue({
-      call: vi.fn().mockRejectedValue(new Error('the engine is away')),
-    } as never)
-    // The engine moved the first one, then failed.
-    vi.mocked(getSession).mockImplementation(async (asked) =>
-      asked === id
-        ? { ...meta, metadata: { ...meta.metadata, project_id: 'prj_1' } }
-        : other,
-    )
-    await act(async () => {
-      await expect(
-        api.moveChatsToProject([id, 'other-chat'], 'prj_1'),
-      ).rejects.toThrow('the engine is away')
+  it('lets the harness bring the others in its folder', async () => {
+    const call = vi.fn().mockResolvedValue({ updated: 2 })
+    vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+    await act(async () => api.moveToProject(id, 'prj_1', { sameFolder: true }))
+    expect(call).toHaveBeenCalledWith('harness::projects::assign', {
+      session_ids: [id],
+      project: 'prj_1',
+      same_folder: true,
     })
-    const projectOf = (chat: string) =>
-      api.conversations.find((c) => c.id === chat)?.projectId
-    expect(projectOf(id)).toBe('prj_1')
-    expect(projectOf('other-chat')).toBeUndefined()
+    expect(api.conversations.find((c) => c.id === id)?.projectId).toBe('prj_1')
   })
 
   it('keeps what the engine told of a chat while its move failed', async () => {

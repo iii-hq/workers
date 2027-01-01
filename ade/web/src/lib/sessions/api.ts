@@ -270,38 +270,6 @@ function eachOnce(
   return [...byId.values()]
 }
 
-/**
- * The chats whose folder is exactly `folder`, archived ones and those past the
- * sidebar's page included. The filter compares the whole `fs_scope`, so one
- * that says more than its folder isn't found here.
- */
-export async function listSessionsInFolder(
-  folder: string,
-): Promise<SessionMeta[]> {
-  const client = await getIiiClient()
-  const found: SessionMeta[] = []
-  let cursor: string | null | undefined
-  do {
-    const page = await client.call<{
-      sessions?: SessionMeta[]
-      next_cursor?: string | null
-    }>(
-      'session::list',
-      {
-        limit: LIST_PAGE_LIMIT,
-        order: 'created_asc',
-        metadata: { fs_scope: { root: folder } },
-        ...(cursor ? { cursor } : {}),
-      },
-      { timeoutMs: 10_000 },
-    )
-    found.push(...(page?.sessions ?? []))
-    // A cursor that comes back unchanged would never end.
-    cursor = page?.next_cursor === cursor ? null : page?.next_cursor
-  } while (cursor)
-  return found
-}
-
 /** A half-open `[start, end)` slice of a string, in UTF-16 code units. */
 export type TextRange = readonly [number, number]
 

@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ChatProject, createProject } from '@/lib/backend/projects'
 import {
   canTurnIntoProject,
-  chatsToBring,
   freeProjectColor,
   projectNameFor,
   type TurnEngine,
@@ -10,6 +9,7 @@ import {
 } from './turn-into-project'
 
 const FOLDER = '/home/u/scratch/regex'
+const WITH_ITS_FOLDER = { sameFolder: true }
 
 function project(
   id: string,
@@ -123,27 +123,6 @@ describe('freeProjectColor', () => {
   })
 })
 
-describe('chatsToBring', () => {
-  it('takes the chats without a project in this very folder', () => {
-    const others = [
-      chat,
-      { ...chat, id: 'same', workingDir: `${FOLDER}/` },
-      { ...chat, id: 'elsewhere', workingDir: '/home/u/scratch' },
-      { ...chat, id: 'below', workingDir: `${FOLDER}/src` },
-      { ...chat, id: 'in-a-project', projectId: 'prj_a' },
-      { ...chat, id: 'sub-agent', parentId: 'chat' },
-      { ...chat, id: 'unsent', draft: true },
-      { ...chat, id: 'unmarked', projectId: undefined },
-      { ...chat, id: 'same' },
-    ]
-    expect(chatsToBring(chat, others, FOLDER)).toEqual([
-      'chat',
-      'same',
-      'unmarked',
-    ])
-  })
-})
-
 /** An engine that keeps projects and refuses as the harness does: the name
  * is looked at before the folder. */
 function engine(start: ChatProject[] = []) {
@@ -156,7 +135,6 @@ function engine(start: ChatProject[] = []) {
     projects: vi.fn(async () => [...projects]),
     sharedFolders: vi.fn(async () => ['/srv/stack']),
     chat: vi.fn<TurnEngine['chat']>(async (id) => ({ ...chat, id })),
-    chatsIn: vi.fn<TurnEngine['chatsIn']>(async () => []),
     create: vi.fn<typeof createProject>(async (input) => {
       if (projects.some((p) => p.name === input.name))
         refuse('name_taken', `A project named “${input.name}” already exists`)
@@ -178,54 +156,32 @@ function engine(start: ChatProject[] = []) {
 describe('turnIntoProject', () => {
   it('makes the project where the folder is and moves the chats', async () => {
     const e = engine()
-    e.chatsIn.mockResolvedValue([
-      { ...chat, id: 'beyond-the-list' },
-      { ...chat, id: 'in-another', projectId: 'prj_x' },
-    ])
-    // The list doesn't know yet that one of them is in a project.
-    const listed = ['chat', 'other', 'in-another'].map((id) => ({
-      ...chat,
-      id,
-    }))
-    await turnIntoProject(chat, listed, e)
+    await turnIntoProject(chat, e)
     expect(e.create).toHaveBeenCalledWith({
       name: 'Regex for log lines',
       color: 'blue',
       folders: [FOLDER],
       bring_existing: false,
     })
-    expect(e.chatsIn).toHaveBeenCalledWith(FOLDER)
-    expect(e.move.mock.calls).toEqual([
-      [['chat', 'beyond-the-list', 'other'], 'prj_1'],
-    ])
+    expect(e.move.mock.calls).toEqual([['chat', 'prj_1', WITH_ITS_FOLDER]])
   })
 
   it('finishes what a first try left', async () => {
     const e = engine()
     e.move.mockRejectedValueOnce({ message: 'the engine is away' })
-    await expect(turnIntoProject(chat, [chat], e)).rejects.toThrow(
+    await expect(turnIntoProject(chat, e)).rejects.toThrow(
       /^the engine is away$/,
     )
-    await turnIntoProject(chat, [chat], e)
+    await turnIntoProject(chat, e)
     expect(e.stored).toHaveLength(1)
-    expect(e.move).toHaveBeenLastCalledWith(['chat'], 'prj_1')
+    expect(e.move).toHaveBeenLastCalledWith('chat', 'prj_1', WITH_ITS_FOLDER)
   })
 
-  it('goes by where the chats are now, not by the list', async () => {
+  it('goes by where the chat is now, not by the list', async () => {
     const e = engine()
-    e.chat.mockImplementation(async (id) => {
-      if (id === 'gone') return null
-      const workingDir = id === 'left' ? '/w/other' : '/w/new'
-      return { ...chat, id, workingDir }
-    })
-    const listed = ['chat', 'left', 'gone', 'here'].map((id) => ({
-      ...chat,
-      id,
-      workingDir: '/w/new',
-    }))
-    await turnIntoProject(chat, listed, e)
+    e.chat.mockResolvedValue({ ...chat, workingDir: '/w/new' })
+    await turnIntoProject(chat, e)
     expect(e.stored[0].folders).toEqual(['/w/new'])
-    expect(e.move).toHaveBeenCalledWith(['chat', 'here'], 'prj_1')
   })
 
   it('leaves a chat alone that is gone, elsewhere, or shares its folder by now', async () => {
@@ -240,7 +196,7 @@ describe('turnIntoProject', () => {
     ] as const) {
       const e = engine([elsewhere])
       e.chat.mockResolvedValue(now)
-      await expect(turnIntoProject(chat, [chat], e)).rejects.toThrow(words)
+      await expect(turnIntoProject(chat, e)).rejects.toThrow(words)
       expect(e.create).not.toHaveBeenCalled()
       expect(e.move).not.toHaveBeenCalled()
     }
@@ -251,9 +207,9 @@ describe('turnIntoProject', () => {
     // Read twice before it is made.
     e.projects.mockResolvedValueOnce([]).mockResolvedValueOnce([])
     e.stored.push(project('prj_first', 'Regex for log lines', [FOLDER]))
-    await turnIntoProject(chat, [chat], e)
+    await turnIntoProject(chat, e)
     expect(e.stored).toHaveLength(1)
-    expect(e.move).toHaveBeenCalledWith(['chat'], 'prj_first')
+    expect(e.move).toHaveBeenCalledWith('chat', 'prj_first', WITH_ITS_FOLDER)
   })
 
   it('takes another name when a project elsewhere has this one by now', async () => {
@@ -261,12 +217,12 @@ describe('turnIntoProject', () => {
     // Read twice before it is made.
     e.projects.mockResolvedValueOnce([]).mockResolvedValueOnce([])
     e.stored.push(project('prj_else', 'Regex for log lines', ['/w/else']))
-    await turnIntoProject(chat, [chat], e)
+    await turnIntoProject(chat, e)
     expect(e.stored[1]).toMatchObject({
       name: 'Regex for log lines-2',
       folders: [FOLDER],
     })
-    expect(e.move).toHaveBeenCalledWith(['chat'], 'prj_2')
+    expect(e.move).toHaveBeenCalledWith('chat', 'prj_2', WITH_ITS_FOLDER)
   })
 
   it('says a refusal in the harness’s words, and moves nothing', async () => {
@@ -274,16 +230,7 @@ describe('turnIntoProject', () => {
     e.create.mockRejectedValue(
       new Error(JSON.stringify({ code: 'bad_name', message: 'No such name' })),
     )
-    await expect(turnIntoProject(chat, [chat], e)).rejects.toThrow(
-      /^No such name$/,
-    )
+    await expect(turnIntoProject(chat, e)).rejects.toThrow(/^No such name$/)
     expect(e.move).not.toHaveBeenCalled()
-  })
-
-  it('makes nothing when the folder’s chats can’t be read', async () => {
-    const e = engine()
-    e.chatsIn.mockRejectedValue(new Error('timed out'))
-    await expect(turnIntoProject(chat, [chat], e)).rejects.toThrow('timed out')
-    expect(e.create).not.toHaveBeenCalled()
   })
 })

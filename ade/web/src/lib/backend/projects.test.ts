@@ -245,6 +245,12 @@ describe('project calls', () => {
       session_ids: ['s1'],
       project: 'none',
     })
+    await assignProject(['s1'], 'prj_1', { sameFolder: true })
+    expect(call).toHaveBeenLastCalledWith('harness::projects::assign', {
+      session_ids: ['s1'],
+      project: 'prj_1',
+      same_folder: true,
+    })
   })
 
   it('reads and patches chat settings', async () => {

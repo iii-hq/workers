@@ -8,7 +8,7 @@ import {
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { refreshChatProjects } from '@/hooks/use-chat-projects'
 import { createProject, listProjects } from '@/lib/backend/projects'
-import { getSession, listSessionsInFolder } from '@/lib/sessions/api'
+import { getSession } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
 import {
   type FolderChat,
@@ -37,8 +37,6 @@ const ENGINE: Omit<TurnEngine, 'move'> = {
     const session = await getSession(id)
     return session && folderChat(session)
   },
-  chatsIn: async (folder) =>
-    (await listSessionsInFolder(folder)).map(folderChat),
   create: createProject,
 }
 
@@ -74,7 +72,7 @@ export function useTurnIntoProject(
     running.current.add(id)
     try {
       const title = conversations.find((c) => c.id === id)?.title ?? ''
-      await turnIntoProject({ id, title }, conversations, { ...engine, move })
+      await turnIntoProject({ id, title }, { ...engine, move })
     } finally {
       running.current.delete(id)
       void refreshChatProjects()
