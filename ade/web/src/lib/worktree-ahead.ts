@@ -6,7 +6,12 @@
  * chat has then. The message takes it (`startNewChat`). When another folder is
  * picked, the chat is deleted or nothing is written for a while, it is taken back.
  */
-import { dropAhead, isChatStarting, startAhead } from '@/lib/chat-start'
+import {
+  dropAhead,
+  hasUnused,
+  isChatStarting,
+  startAhead,
+} from '@/lib/chat-start'
 import { noteAhead, takeBackLeftOvers, WAITS_MS } from '@/lib/unused-worktrees'
 import type { Conversation } from '@/types/chat'
 
@@ -30,6 +35,16 @@ export function writing(chat: Conversation, text: string): void {
   if (!chat.draft || chat.parentId || !text.trim()) return
   // Its first message is out already: this is the next one.
   if (isChatStarting(chat.id)) return
+  keep(chat)
+}
+
+/** Its message was stopped and is in the box again. What was made for it waits
+    as long as for one that is being written. */
+export function waitsAgain(chat: Conversation): void {
+  if (chat.draft && hasUnused(chat.id)) keep(chat)
+}
+
+function keep(chat: Conversation): void {
   const of = JSON.stringify([
     chat.workingDir,
     chat.projectId,

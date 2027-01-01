@@ -292,7 +292,7 @@ import {
   workingDirScopeNotice,
 } from '@/lib/working-dir'
 import { onWorkingDirectoryChangeRequest } from '@/lib/working-directory-request'
-import { messageGoesOut, writing } from '@/lib/worktree-ahead'
+import { messageGoesOut, waitsAgain, writing } from '@/lib/worktree-ahead'
 import {
   consoleClaimFor,
   recordConsoleClaim,
@@ -3630,6 +3630,8 @@ export function ChatView({
           if (!goesOn) giveBack()
           else if (!held) releaseMessage(conversationId)
           begun.end()
+          if (!goesOn && conversationNowRef.current.id === conversationId)
+            waitsAgain(conversationNowRef.current)
         }
       }
 
