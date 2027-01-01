@@ -71,7 +71,7 @@
   display: inline-block;
   width: 7px;
   height: 0.85em;
-  margin-left: 3px;
+  margin-inline-start: 3px;
   border-radius: 2px;
   background: var(--color-ink);
   vertical-align: -0.1em;

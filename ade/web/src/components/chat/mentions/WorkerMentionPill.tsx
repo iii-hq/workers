@@ -88,12 +88,16 @@ export function WorkerMentionPill({
               {view.hint}
             </span>
           ) : null}
-          <span className="min-w-0 truncate font-sans font-medium leading-none">
+          <span
+            dir="auto"
+            className="min-w-0 truncate font-sans font-medium leading-none"
+          >
             {view.label}
           </span>
         </>
       ) : (
         <span
+          dir="ltr"
           className={cn(
             'min-w-0 truncate leading-none text-ink-faint',
             lastLabel ? 'font-sans font-medium' : 'font-mono text-xs',

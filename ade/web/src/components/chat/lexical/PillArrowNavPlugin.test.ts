@@ -14,7 +14,7 @@ import {
   type LexicalCommand,
   type LexicalEditor,
 } from 'lexical'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { $createFileMentionNode, FileMentionNode } from './FileMentionNode'
 import { registerPillArrowNav } from './PillArrowNavPlugin'
 
@@ -63,6 +63,8 @@ function caret(editor: LexicalEditor) {
   })
 }
 
+afterEach(() => vi.unstubAllGlobals())
+
 describe('registerPillArrowNav', () => {
   it('Left leaves a selected pill to just before it', () => {
     const editor = editorWithSelectedPill()
@@ -86,6 +88,20 @@ describe('registerPillArrowNav', () => {
     const down = editorWithSelectedPill()
     press(down, KEY_ARROW_DOWN_COMMAND)
     expect(caret(down)).toEqual({ text: ' now', offset: 0 })
+  })
+
+  it('swaps Left and Right in a line that runs from the right', () => {
+    vi.stubGlobal('getComputedStyle', () => ({ direction: 'rtl' }))
+    const leave = (command: LexicalCommand<KeyboardEvent>) => {
+      const editor = editorWithSelectedPill()
+      // No page here to draw the line on.
+      vi.spyOn(editor, 'getElementByKey').mockReturnValue({} as HTMLElement)
+      press(editor, command)
+      return caret(editor)?.text
+    }
+    expect(leave(KEY_ARROW_LEFT_COMMAND)).toBe(' now')
+    expect(leave(KEY_ARROW_RIGHT_COMMAND)).toBe('see ')
+    expect(leave(KEY_ARROW_UP_COMMAND)).toBe('see ')
   })
 
   it('never touches a range selection', () => {

@@ -73,6 +73,7 @@ export function CodeBlock({ code, language, className }: CodeBlockProps) {
   const prompts = shell ? shellPromptLines(code) : undefined
   return (
     <div
+      dir="ltr"
       className={cn('chat-code-block code-theme-editor', className)}
       data-code-block=""
       data-language={language ?? undefined}

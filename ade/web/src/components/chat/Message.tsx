@@ -377,7 +377,10 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
           <span className="flex-1 h-px bg-edge" aria-hidden="true" />
         </summary>
         {summary ? (
-          <pre className="mt-3 mx-9 p-3 bg-panel border border-border font-mono text-meta leading-relaxed text-ink-faint whitespace-pre-wrap">
+          <pre
+            dir="auto"
+            className="mt-3 mx-9 p-3 bg-panel border border-border font-mono text-meta leading-relaxed text-ink-faint whitespace-pre-wrap"
+          >
             {summary}
           </pre>
         ) : null}
@@ -711,12 +714,15 @@ function UserMessage({
           onClick={() => sideQuotes.jump(quoted.quote)}
           aria-label="Show the quoted message"
           title="Show the quoted message"
-          className="flex max-w-[92%] flex-col gap-1 rounded-md bg-surface px-3 py-2 text-left hover:bg-surface-active @2xl:max-w-[80%]"
+          className="flex max-w-[92%] flex-col gap-1 rounded-md bg-surface px-3 py-2 text-start hover:bg-surface-active @2xl:max-w-[80%]"
         >
           <Eyebrow className="text-ink-ghost">
             Quoted · {quoted.quote.agent || 'Agent'}
           </Eyebrow>
-          <span className="line-clamp-3 text-xs leading-4.5 text-ink-faint">
+          <span
+            dir="auto"
+            className="line-clamp-3 text-xs leading-4.5 text-ink-faint"
+          >
             {quoted.quote.text}
           </span>
         </Pressable>

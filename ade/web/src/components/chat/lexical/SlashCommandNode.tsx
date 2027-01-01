@@ -145,6 +145,7 @@ export function SlashCommandPill({ command, selected, pillRef }: PillProps) {
   return (
     <span
       ref={pillRef}
+      dir="ltr"
       contentEditable={false}
       data-slash-command={command}
       className={cn(

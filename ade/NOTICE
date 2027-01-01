@@ -1,4 +1,5 @@
-ADE third-party notices: the logos in the console
+ADE third-party notices: the logos in the console, and source code from
+other projects
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -48,3 +49,9 @@ provider-llamacpp and provider-sarvam name the source in the file. In
 judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
 1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
 TypeSafe's from its site's icon.
+
+web/src/lib/text-direction.ts, its test and
+web/src/lib/markdown-text-direction.ts come from T3 Code too, at commits
+9f25a242a26098cc7a69a983939773242b1d06ce and
+65724f4a03df1a436826866855f44e2f082834e8, under the MIT License above. They
+were shortened and changed for ADE.

@@ -163,6 +163,7 @@ export function AttachmentChip({
     return (
       <span
         ref={lazy ? stored.ref : undefined}
+        dir="ltr"
         data-attachment-chip="composer"
         className={cn(
           'inline-flex h-8 max-w-[min(28rem,100%)] items-center overflow-hidden rounded-md bg-surface font-inter text-sm text-ink ring-1 ring-inset ring-edge',
@@ -229,6 +230,7 @@ export function AttachmentChip({
   }
   return (
     <span
+      dir="ltr"
       ref={lazy ? stored.ref : undefined}
       className={cn(
         'inline-flex items-center gap-x-2 rounded-sm bg-surface px-2 py-1 font-mono text-xs text-ink max-w-65',

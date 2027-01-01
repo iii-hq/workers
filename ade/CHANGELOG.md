@@ -282,6 +282,13 @@
   It asks for those alone.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
+- **Arabic and Hebrew read from the right.** Each paragraph, heading, list, quote and table in a
+  message takes the direction of its own words, also when it opens with an English name; while a
+  reply is written, a block changes sides once at most. List markers and the bar of a quote stand on
+  the right with it. Code, file paths, options and links in English stay in order from the left;
+  so does code in the composer. A chat's title does the same in the sidebar and on its tab, and one
+  that is too long shows its beginning and fades at its end. Text that runs from the left looks as
+  before.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
   `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
   the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies

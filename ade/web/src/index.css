@@ -2261,10 +2261,14 @@
   border: 1px solid var(--color-rule-2);
   background: var(--color-paper-2);
   color: var(--color-ink);
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
+/* The editor gives each block the direction of its text; code has one. */
 .composer-editor .composer-code {
   display: block;
+  direction: ltr;
   margin: 0.375rem 0;
   padding: 0.625rem 0.875rem;
   border: 1px solid var(--color-rule-2);

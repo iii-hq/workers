@@ -266,12 +266,12 @@
 
 .chat-prose :is(ul, ol) {
   margin-block: 10px;
-  padding-left: 22px;
+  padding-inline-start: 22px;
 }
 
 .chat-prose li {
   margin-block: 5px;
-  padding-left: 2px;
+  padding-inline-start: 2px;
 }
 
 .chat-prose li > :is(ul, ol) {
@@ -342,7 +342,7 @@
    link is hovered, and never underlined with the text. */
 .chat-prose .chat-link-arrow {
   display: inline-block;
-  margin-left: 2px;
+  margin-inline-start: 2px;
   vertical-align: -3px;
   color: var(--color-ink-faint);
   transition:
@@ -383,7 +383,7 @@
   background: none;
   font: inherit;
   color: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 .chat-prose .chat-inline-file-button:focus-visible {
@@ -393,8 +393,10 @@
 
 .chat-prose .chat-prose-quote {
   margin: 14px 0;
-  padding: 2px 0 2px 14px;
-  border-left: 2px solid color-mix(in srgb, var(--color-ink) 22%, transparent);
+  padding-block: 2px;
+  padding-inline: 14px 0;
+  border-inline-start: 2px solid
+    color-mix(in srgb, var(--color-ink) 22%, transparent);
   font-style: normal;
 }
 
@@ -418,7 +420,8 @@
   max-width: 100%;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px 3px 8px;
+  padding-block: 3px;
+  padding-inline: 8px 10px;
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   box-shadow: inset 0 0 0 1px var(--color-edge);
@@ -445,8 +448,8 @@
 /* Never cut short: the end of a host is the part that says whose it is. Set
    off by a rule, which the name and the text beside it can't write. */
 .chat-prose-image-chip__host {
-  padding-left: 8px;
-  border-left: 2px solid var(--color-ink);
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--color-ink);
   font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
 }

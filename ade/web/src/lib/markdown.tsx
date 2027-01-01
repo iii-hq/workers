@@ -20,6 +20,7 @@ import { createPortal } from 'react-dom'
 import renderMarkdownTree, {
   type Components,
   defaultUrlTransform,
+  type Options,
   type UrlTransform,
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -61,6 +62,7 @@ import {
   markdownFileLinkError,
   parseMarkdownFileLink,
 } from '@/lib/markdown-file-link'
+import { rehypeTextDirection } from '@/lib/markdown-text-direction'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { remotePictureHost } from '@/lib/remote-picture'
@@ -246,6 +248,7 @@ function FileReferenceButton({
   problem,
   look,
   className,
+  dir,
   children,
   title,
 }: {
@@ -253,6 +256,7 @@ function FileReferenceButton({
   problem?: string | null
   look: 'link' | 'inline-file' | 'mention'
   className?: string
+  dir?: string
   children: ReactNode
   title: string
 }) {
@@ -264,12 +268,13 @@ function FileReferenceButton({
       <Pressable
         className={cn(
           look === 'link' &&
-            'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+            'chat-prose-link cursor-pointer text-start break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
           look === 'inline-file' && 'chat-inline-file-button',
           look === 'mention' &&
             'inline-flex cursor-pointer rounded-xs align-middle hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
           className,
         )}
+        dir={dir}
         title={title}
         aria-describedby={error ? id : undefined}
         onClick={async () => {
@@ -292,7 +297,8 @@ function FileReferenceButton({
         <span
           id={id}
           role="alert"
-          className="ml-2 break-words text-xs text-alert"
+          dir="auto"
+          className="ms-2 break-words text-xs text-alert"
         >
           {error}
         </span>
@@ -311,11 +317,13 @@ function StorageLinkButton({
   link,
   look,
   className,
+  dir,
   children,
 }: {
   link: StorageLink
   look: 'link' | 'inline-file'
   className?: string
+  dir?: string
   children: ReactNode
 }) {
   const [error, setError] = useState<string | null>(null)
@@ -325,10 +333,11 @@ function StorageLinkButton({
       <Pressable
         className={cn(
           look === 'link' &&
-            'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+            'chat-prose-link cursor-pointer text-start break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
           look === 'inline-file' && 'chat-inline-file-button',
           className,
         )}
+        dir={dir}
         title={`open ${storageLinkLabel(link)} in Storage`}
         aria-describedby={error ? id : undefined}
         onClick={(event) => {
@@ -352,7 +361,8 @@ function StorageLinkButton({
         <span
           id={id}
           role="alert"
-          className="ml-2 break-words text-xs text-alert"
+          dir="auto"
+          className="ms-2 break-words text-xs text-alert"
         >
           {error}
         </span>
@@ -404,6 +414,7 @@ function MarkdownLink({
 function LinkTarget({
   href,
   className,
+  dir,
   children,
   title,
 }: ComponentPropsWithoutRef<'a'>) {
@@ -411,7 +422,12 @@ function LinkTarget({
   const storage = href ? parseStorageLink(href) : null
   if (storage) {
     return (
-      <StorageLinkButton link={storage} look="link" className={className}>
+      <StorageLinkButton
+        link={storage}
+        look="link"
+        className={className}
+        dir={dir}
+      >
         {children}
       </StorageLinkButton>
     )
@@ -425,6 +441,7 @@ function LinkTarget({
         problem={problem}
         look="link"
         className={className}
+        dir={dir}
         title={
           ref
             ? `open ${ref.path}${ref.range ? `:${ref.range.from}-${ref.range.to}` : ''} in the IDE (current file on disk)`
@@ -439,6 +456,7 @@ function LinkTarget({
     <a
       href={href}
       className={cn(linkClassName, className)}
+      dir={dir}
       title={title}
       target="_blank"
       rel="noopener noreferrer"
@@ -685,12 +703,18 @@ function MarkdownImage({
       title={(from ? src : title) ?? src ?? name}
     >
       <ImageIcon aria-hidden className="size-4 shrink-0 text-ink-faint" />
-      <span className="chat-prose-image-chip__name">{name}</span>
+      <span dir="ltr" className="chat-prose-image-chip__name">
+        {name}
+      </span>
       {alt && alt !== name ? (
-        <span className="chat-prose-image-chip__alt">{alt}</span>
+        <span dir="auto" className="chat-prose-image-chip__alt">
+          {alt}
+        </span>
       ) : null}
       {from ? (
-        <span className="chat-prose-image-chip__host">{from}</span>
+        <span dir="ltr" className="chat-prose-image-chip__host">
+          {from}
+        </span>
       ) : null}
     </span>
   )
@@ -699,7 +723,7 @@ function MarkdownImage({
       <Button
         variant="secondary"
         size="xs"
-        className="ml-1.5 h-auto min-h-control-xs max-w-full whitespace-normal wrap-anywhere align-middle"
+        className="ms-1.5 h-auto min-h-control-xs max-w-full whitespace-normal wrap-anywhere align-middle"
         aria-label={`Show picture: ${alt || name}, ${from}`}
         ref={refused === src ? takeFocus : undefined}
         onClick={(event) => {
@@ -764,7 +788,8 @@ function MarkdownImage({
    inside a box as wide as the content, up to 32ch. That box is the column's
    floor: short columns stay tight, a long one wraps at a readable width, and
    a table whose floors outgrow the message scrolls instead of squeezing every
-   column to a word per line. `break-words` splits a token longer than the box
+   column to a word per line. A cell's direction goes on that box, so the
+   column keeps its edge. `break-words` splits a token longer than the box
    (a URL); `inline-block` keeps the cell's GFM alignment. */
 const MARKDOWN_CELL_CLASS = 'whitespace-normal'
 const MARKDOWN_CELL_CONTENT_CLASS =
@@ -819,7 +844,7 @@ const components: Components = {
   ul: ({ className, ...rest }) => (
     <ul
       className={cn(
-        'font-mono text-sm leading-[1.7] text-ink my-3 pl-5 list-disc marker:text-ink-faint',
+        'font-mono text-sm leading-[1.7] text-ink my-3 ps-5 list-disc marker:text-ink-faint',
         className,
       )}
       {...rest}
@@ -828,7 +853,7 @@ const components: Components = {
   ol: ({ className, ...rest }) => (
     <ol
       className={cn(
-        'font-mono text-sm leading-[1.7] text-ink my-3 pl-5 list-decimal marker:text-ink-faint tabular-nums',
+        'font-mono text-sm leading-[1.7] text-ink my-3 ps-5 list-decimal marker:text-ink-faint tabular-nums',
         className,
       )}
       {...rest}
@@ -840,7 +865,7 @@ const components: Components = {
   blockquote: ({ className, ...rest }) => (
     <blockquote
       className={cn(
-        'chat-prose-quote border-l-2 border-edge pl-4 my-3 text-ink-faint',
+        'chat-prose-quote border-s-2 border-edge ps-4 my-3 text-ink-faint',
         className,
       )}
       {...rest}
@@ -916,6 +941,7 @@ const components: Components = {
     }
     return (
       <pre
+        dir="ltr"
         className={cn(
           'rounded-lg border border-border bg-bg overflow-x-auto px-5 py-4 my-4 font-code text-xs leading-[1.55] text-ink',
           className,
@@ -971,8 +997,10 @@ const components: Components = {
      them. Inside, the table grows with its content (`inline-block
      min-w-full`) rather than losing its last columns; cells wrap their text
      at a bounded width, so one long column cannot crowd out the others. */
-  table: ({ className, ...rest }) => (
+  table: ({ className, dir, ...rest }) => (
     <TableViewport
+      // On the scroller, so a wide table starts at its first column.
+      dir={dir}
       variant="framed"
       className="my-4"
       // A keyboard stop: Safari focuses no scroll container on its own.
@@ -1002,14 +1030,18 @@ const components: Components = {
     <TableFooter className={className} {...rest} />
   ),
   tr: ({ className, ...rest }) => <TableRow className={className} {...rest} />,
-  th: ({ className, children, ...rest }) => (
+  th: ({ className, dir, children, ...rest }) => (
     <TableHead className={cn(MARKDOWN_CELL_CLASS, className)} {...rest}>
-      <span className={MARKDOWN_CELL_CONTENT_CLASS}>{children}</span>
+      <span dir={dir} className={MARKDOWN_CELL_CONTENT_CLASS}>
+        {children}
+      </span>
     </TableHead>
   ),
-  td: ({ className, children, ...rest }) => (
+  td: ({ className, dir, children, ...rest }) => (
     <TableCell className={cn(MARKDOWN_CELL_CLASS, className)} {...rest}>
-      <span className={MARKDOWN_CELL_CONTENT_CLASS}>{children}</span>
+      <span dir={dir} className={MARKDOWN_CELL_CONTENT_CLASS}>
+        {children}
+      </span>
     </TableCell>
   ),
   caption: ({ className, ref: _ref, ...rest }) => (
@@ -1069,7 +1101,13 @@ function remarkListValues() {
 }
 
 const remarkPlugins = [remarkGfm, remarkListValues]
-const rehypePlugins = [rehypeChipMarks, rehypeFnMention]
+// Chips and mentions first: their tokens are not words to count.
+const rehypePlugins = [rehypeChipMarks, rehypeFnMention, rehypeTextDirection]
+const writingRehypePlugins: Options['rehypePlugins'] = [
+  rehypeChipMarks,
+  rehypeFnMention,
+  [rehypeTextDirection, { writing: true }],
+]
 
 /** Parsed replies kept between renders and mounts; the oldest leave first. */
 const MAX_CACHED = 400
@@ -1094,7 +1132,7 @@ export function markdownTree(source: string, keep: boolean): ReactElement {
     children: source,
     urlTransform,
     remarkPlugins,
-    rehypePlugins,
+    rehypePlugins: keep ? rehypePlugins : writingRehypePlugins,
     components,
   })
   if (keep) {

@@ -209,6 +209,7 @@ export function FileMentionPill({
   return (
     <span
       ref={pillRef}
+      dir="ltr"
       contentEditable={false}
       data-file-path={formatFileMentionInner({ path, range })}
       title={openable ? `open ${path} in the IDE` : path}
