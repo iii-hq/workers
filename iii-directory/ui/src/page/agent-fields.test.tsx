@@ -105,6 +105,17 @@ describe('AgentForm loading', () => {
   })
 })
 
+describe('AgentForm pickers', () => {
+  it.each([
+    ['skills', 'directory::skills::on-change'],
+    ['functions', 'engine::on-functions-changed'],
+    ['models', 'router::models::on-changed'],
+    ['agents', 'directory::agents::on-change'],
+  ])('follows the %s while it is open', (name, source) => {
+    expect(agentFieldsSource).toContain(`useCatalog(host, '${name}', ['${source}'],`)
+  })
+})
+
 describe('AgentForm creation', () => {
   const createSource = agentFieldsSource.slice(agentFieldsSource.indexOf('function AgentCreateView'))
 

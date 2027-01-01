@@ -37,7 +37,6 @@ import {
   allowScheduleCalls,
   createSchedule,
   listAllSchedules,
-  listFunctions,
   listSystemCronObservers,
   ON_TICK_FN,
   removeSessionCronTask,
@@ -163,23 +162,14 @@ export function CronSchedulesPage({
       return row
     }),
   })
-  const catalog = useWorkerLive({
-    iii: host.iii,
-    handlerId: `iii::cron_ui_functions_${instanceId}`,
-    sources: [],
-    fetch: () => listFunctions(host),
-  })
   const { refresh: refreshTasks, loading: tasksLoading, error: tasksError, fresh: tasksFresh } = taskList
   const { refresh: refreshObservers, loading: observersLoading, error: observersError, fresh: observersFresh } = observerList
-  const { refresh: refreshFunctions } = catalog
   const tasks = useMemo(() => (taskList.data ?? []).map((row): SessionCronTask =>
     (tasksFresh && taskDetails.get(row)) || { ...row, conditions: [] },
   ), [taskList.data, taskDetails, tasksFresh])
   const observers = useMemo(() => (observerList.data ?? []).map((row): SystemCronObserver =>
     (observersFresh && observerDetails.get(row)) || { ...row, state: 'unknown' },
   ), [observerList.data, observerDetails, observersFresh])
-  const catalogReady = catalog.fresh && !catalog.loading && !catalog.error
-  const functions = catalogReady ? catalog.data ?? [] : []
   const [query, setQuery] = useState('')
   const [composer, setComposer] = useState('')
   const [sending, setSending] = useState(false)
@@ -255,9 +245,8 @@ export function CronSchedulesPage({
   const refreshAll = useCallback(() => {
     refreshTasks()
     refreshObservers()
-    refreshFunctions()
     setNow(new Date())
-  }, [refreshTasks, refreshObservers, refreshFunctions])
+  }, [refreshTasks, refreshObservers])
 
   useEffect(() => {
     // Relative labels move at minute granularity, and a hidden tab moves
@@ -458,7 +447,6 @@ export function CronSchedulesPage({
   }
 
   const sendManualTask = async (spec: ManualTaskSpec) => {
-    if (spec.delivery === 'call' && !functions.some((fn) => fn.functionId === spec.functionId)) return
     setFollowing(null)
     const request = ++sendRequest.current
     setSending(true)
@@ -693,10 +681,8 @@ export function CronSchedulesPage({
   const detailBody =
     inspector === null ? null : inspector.kind === 'new' ? (
       <ManualTaskForm
-        functions={functions}
-        catalogLoading={catalog.loading}
-        catalogError={catalog.error}
-        retryCatalog={refreshFunctions}
+        host={host}
+        handlerId={`iii::cron_ui_functions_${instanceId}`}
         sending={sending}
         onClose={closeInspector}
         onSubmit={(spec) => void sendManualTask(spec)}

@@ -141,3 +141,49 @@ it('checks the target again and keeps the payload through a catalog retry', asyn
     vi.unstubAllGlobals()
   }
 })
+
+it('reads the functions for a new schedule only, and follows them while it is open', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const node = document.createElement('div')
+  const root = createRoot(node)
+  let functions: { function_id: string }[] = []
+  const lists = vi.fn()
+  const handlers = new Map<string, () => void>()
+  const observed = new Map<string, string>()
+  const host = {
+    iii: {
+      browserId: 'test',
+      call: async (id: string) => {
+        if (id !== 'engine::functions::list') return {}
+        lists()
+        return { functions }
+      },
+      on: (id: string, handler: () => void) => {
+        handlers.set(`${id}::test`, handler)
+        return () => handlers.delete(`${id}::test`)
+      },
+      observe: (source: string, target: string) => {
+        observed.set(source, target)
+        return () => observed.delete(source)
+      },
+    },
+  } as unknown as Host
+  const button = (label: string) => Array.from(node.querySelectorAll('button')).find((b) => b.textContent === label)!
+  try {
+    await act(() => root.render(<CronSchedulesPage host={host} />))
+    expect(lists).not.toHaveBeenCalled()
+    for (const label of ['New schedule', 'Task delivery', 'Choose target', '{}']) {
+      await act(() => button(label).click())
+    }
+    expect(lists).toHaveBeenCalledTimes(1)
+    expect(button('Create schedule').disabled).toBe(true)
+    functions = [{ function_id: 'demo::run' }]
+    await act(() => handlers.get(observed.get('engine::on-functions-changed')!)!())
+    expect(lists).toHaveBeenCalledTimes(2)
+    expect(button('Create schedule').disabled).toBe(false)
+  } finally {
+    await act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
+  expect(observed.size).toBe(0)
+})

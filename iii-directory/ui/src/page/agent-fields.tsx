@@ -72,11 +72,17 @@ interface CatalogState<T> {
   error: boolean
 }
 
-function useCatalog<T>(host: Host, name: string, fetch: (host: Host) => Promise<T[]>): CatalogState<T> {
+function useCatalog<T>(
+  host: Host,
+  name: string,
+  /** The events after which the list is another one. */
+  sources: readonly string[],
+  fetch: (host: Host) => Promise<T[]>,
+): CatalogState<T> {
   const { data, error } = useWorkerLive({
     iii: host.iii,
     handlerId: `iii::iii-directory-ui::picker-${name}`,
-    sources: [],
+    sources,
     remember: ['directory::agent-picker', name],
     fetch: () => fetch(host),
   })
@@ -1200,10 +1206,10 @@ export function AgentForm(ctx: FormContext) {
   const icon = readFrontmatterField(draft, ['icon']).value.trim()
   const hidden = readFrontmatterField(draft, ['hidden']).value.trim() === 'true'
   const composerPlaceholder = readFrontmatterField(draft, ['composer_placeholder']).value
-  const skillCatalog = useCatalog(host, 'skills', fetchSkills)
-  const functionCatalog = useCatalog(host, 'functions', fetchFunctions)
-  const modelCatalog = useCatalog(host, 'models', fetchModels)
-  const agentCatalog = useCatalog(host, 'agents', fetchAgents)
+  const skillCatalog = useCatalog(host, 'skills', ['directory::skills::on-change'], fetchSkills)
+  const functionCatalog = useCatalog(host, 'functions', ['engine::on-functions-changed'], fetchFunctions)
+  const modelCatalog = useCatalog(host, 'models', ['router::models::on-changed'], fetchModels)
+  const agentCatalog = useCatalog(host, 'agents', ['directory::agents::on-change'], fetchAgents)
   const derived = useMemo(() => slugify(nameValue), [nameValue])
   // A new agent that builds on another shows what it builds on: the base's
   // instructions as chats will get them, read here, never edited from here.
