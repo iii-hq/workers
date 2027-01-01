@@ -2935,7 +2935,8 @@ events; the owning worker runs the agent, writes what it says to the
 transcript and ends the turn with `harness::turn::report`. A send without
 `options` runs in the session's `metadata.fs_scope.root`; with no folder in
 either, in `default_filesystem_root`, as an iii chat does. In a session that
-is there, only a message the person wrote picks another folder; the turn says
+is there, only a message the person wrote picks another folder; any other runs in
+the session's own, and its answer names that one in `stays_in`. The turn says
 `follow_folder: true` where `cwd` is the session's own folder and not a default. A session such a
 send creates stores its folder there.
 

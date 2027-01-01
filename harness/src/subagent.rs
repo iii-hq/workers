@@ -1020,9 +1020,17 @@ async fn seed_child(
     };
     if let Some(worktree) = worktree.as_ref().filter(|_| reused) {
         // It works there, whatever folder its last turn had, or its parent has.
-        // Its session says so again when it was sent elsewhere.
-        child_scope = Some(fs_scope_metadata(&worktree.folder));
-        options.set_filesystem_root(&worktree.folder);
+        // Its session says so again when it was sent elsewhere. One that went
+        // further into its worktree stays there: held to that folder, it could
+        // not take a task outside it.
+        let own = previous_child
+            .as_ref()
+            .and_then(|child| child.options.filesystem_root())
+            .filter(|own| std::path::Path::new(own).is_dir())
+            .filter(|own| crate::worktree_tidy::is_inside(own, &worktree.folder));
+        let folder = own.unwrap_or(&worktree.folder);
+        child_scope = Some(fs_scope_metadata(folder));
+        options.set_filesystem_root(folder);
     }
     // A re-tasked child keeps its own working directory (it may have moved
     // into a worktree it created): `send` inherits it from the child's turn.

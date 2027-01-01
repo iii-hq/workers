@@ -1533,7 +1533,6 @@ impl Worker {
                 true
             }
         };
-        self.with(&session_id, |s| crate::cli::goes_to::from_turn(s, &payload));
         // The account the harness resolved for this turn (none without tmux),
         // which the stream proxy signs the conversation's requests with.
         let account = crate::cli::accounts::SessAccount::from_turn(&payload);
@@ -1593,6 +1592,7 @@ impl Worker {
                 tracing::info!(turn = %turn_id, "turn refused: handed over after it ended as one left behind");
                 return None;
             }
+            crate::cli::goes_to::from_turn(s, &payload);
             if let Some(old) = &s.turn {
                 tracing::info!(old = %old.id, new = %turn_id, "turn replaced");
             }
@@ -4391,9 +4391,12 @@ mod tests {
             assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(!ends));
             if ends {
                 // Handed over only now: the harness ends it on that report.
-                let late = json!({ "session_id": "c1", "turn_id": "t1", "message": "hello", "user_entry_id": "e1" });
+                let late = json!({ "session_id": "c1", "turn_id": "t1", "message": "hello", "user_entry_id": "e1",
+                    "cwd": "/w/elsewhere", "follow_folder": true });
                 assert_eq!(w.on_turn(late).await, json!({ "accepted": false }));
                 assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(false));
+                // Nor does it say where the conversation goes on.
+                assert_eq!(w.with("c1", |s| s.goes_to.clone()), Some(None));
             }
             w.stop();
         }

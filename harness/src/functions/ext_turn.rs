@@ -762,7 +762,9 @@ pub async fn send(
     // with the person's own message: its agent would go on there with all that
     // folder sets up.
     let has_folder = stored.is_some() && (last.is_some() || stored_root().is_some());
-    let named = sent_root.or(init_root).filter(|_| person || !has_folder);
+    let asked = sent_root.or(init_root);
+    let named = asked.clone().filter(|_| person || !has_folder);
+    let ignored = asked.filter(|_| named.is_none());
     // Kept in the chat below, so that a message without a folder follows it there.
     let picked = named
         .clone()
@@ -777,6 +779,10 @@ pub async fn send(
     let cwd = own
         .or_else(|| last_turns.and_then(|last| last.cwd.clone()))
         .or_else(|| cfg.resolved_default_filesystem_root());
+    // Who named a folder that doesn't count hears where the message runs.
+    let stays_in = ignored
+        .filter(|asked| cwd.as_ref() != Some(asked))
+        .and_then(|_| cwd.clone());
     // Until its turn is stored, or its place in the queue.
     let _arriving = cwd.as_deref().map(|cwd| deps.arriving.enter(cwd));
     let mut opts = TurnOpts {
@@ -939,7 +945,7 @@ pub async fn send(
         }
         None => None,
     };
-    let (response, entry_id) = match (behind, steered) {
+    let (mut response, entry_id) = match (behind, steered) {
         (Some(live_turn_id), Some(entry_id)) => {
             let mut response = accepted(session_id.clone(), live_turn_id);
             response.merged = Some(true);
@@ -1006,6 +1012,7 @@ pub async fn send(
         let _ = crate::state::put_idem(&deps.iii, key, &first, cfg.session_timeout_ms).await;
     }
     drop(guard);
+    response.stays_in = stays_in;
     Ok(response)
 }
 
@@ -1364,6 +1371,7 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
         queued: None,
         deduplicated: None,
         reasoning: None,
+        stays_in: None,
         compaction: None,
     }
 }

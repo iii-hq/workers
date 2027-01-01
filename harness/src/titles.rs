@@ -283,8 +283,9 @@ pub fn patch(
 /// After a completed turn: name the conversation in the background when this
 /// was its first turn and nobody named it; else, when the turn is `terminal`
 /// (no subagent report still due), refresh the description the harness wrote.
+/// A turn with JSON output does neither, and its chat's branch is named all the same.
 pub fn after_turn(deps: &Deps, record: &TurnRecord, terminal: bool) {
-    if !turn_qualifies(record) {
+    if !is_root(record) {
         return;
     }
     let deps = deps.clone();

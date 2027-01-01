@@ -546,7 +546,7 @@ fn is_gone(error: &Error) -> bool {
 /// Whether `folder` is `worktree` or in it, compared as the IDE worker does:
 /// without links, and in lower case, as two spellings are the same folder on
 /// many disks.
-fn is_inside(folder: &str, worktree: &str) -> bool {
+pub(crate) fn is_inside(folder: &str, worktree: &str) -> bool {
     comparable(folder).starts_with(comparable(worktree))
 }
 

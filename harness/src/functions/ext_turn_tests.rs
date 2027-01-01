@@ -651,15 +651,14 @@ async fn only_the_persons_own_message_picks_another_folder() {
         report(&stack.deps, report_req(ended)).await.unwrap();
     };
     // No person's: it has no key, as from the CLI or a worker.
-    crate::functions::send::handle_call(&stack.deps, send(None))
-        .await
-        .unwrap();
+    let said = crate::functions::send::handle_call(&stack.deps, send(None)).await;
     assert_eq!(went(), "/work");
+    // It hears that the folder it named doesn't count.
+    assert_eq!(said.unwrap().stays_in.as_deref(), Some("/work"));
     done().await;
-    crate::functions::send::handle_call(&stack.deps, send(Some("k1")))
-        .await
-        .unwrap();
+    let said = crate::functions::send::handle_call(&stack.deps, send(Some("k1"))).await;
     assert_eq!(went(), "/elsewhere");
+    assert_eq!(said.unwrap().stays_in, None);
     done().await;
     // The chat keeps that folder, so what names none goes there too.
     let kept = stack.calls("session::set-meta").pop().unwrap();

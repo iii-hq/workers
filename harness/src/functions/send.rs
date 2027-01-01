@@ -320,6 +320,11 @@ pub struct SendResponse {
     /// What `options.reasoning` resolved to; absent when the send named none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<ResolvedReasoning>,
+    /// Set when the send named another folder than the one the chat has: the
+    /// message runs in this one, the chat's own. Only a person's own message takes a
+    /// chat in Claude Code, Codex or another agent to another folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stays_in: Option<String>,
     /// Set when the message was the `/compact` command: nothing was appended
     /// and no turn ran. The compaction runs in the background; its start and
     /// outcome reach every client through the transcript and
@@ -633,6 +638,7 @@ async fn handle_with_delivery_lock(
         queued: out.queued.then_some(true),
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
+        stays_in: None,
         compaction: None,
     })
 }
@@ -749,6 +755,7 @@ async fn start_compaction(
             queued: None,
             deduplicated: Some(true),
             reasoning: None,
+            stays_in: None,
             compaction: None,
         });
     }
@@ -796,6 +803,7 @@ async fn start_compaction(
             queued: None,
             deduplicated: Some(true),
             reasoning: None,
+            stays_in: None,
             compaction: None,
         });
     }
@@ -864,6 +872,7 @@ async fn start_compaction(
         queued: None,
         deduplicated: None,
         reasoning: None,
+        stays_in: None,
         compaction: Some(CompactionStarted {
             compaction_id,
             entry_id,

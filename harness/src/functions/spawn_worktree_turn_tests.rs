@@ -186,6 +186,29 @@ async fn a_re_tasked_child_keeps_its_worktree() {
     }
 }
 
+// Prevents: a second task refused because the child went further into its
+// worktree and is held to that folder now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_re_tasked_child_stays_where_it_went_inside_its_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_str().unwrap();
+    let inside = format!("{folder}/src");
+    std::fs::create_dir(&inside).unwrap();
+    let (stack, parent) = held_parent().await;
+    let own = json!({ "parent_session_id": "parent",
+        "worktree": { "branch": "agent-1", "folder": folder } });
+    let ensured = json!({ "created": false,
+        "meta": { "session_id": "child", "metadata": own } });
+    answer(&stack, "session::ensure", ensured);
+    let held = json!({ "root": inside, "boundary": "workspace" });
+    let mut before = turn("child", TurnStatus::Completed, &inside);
+    before.options.metadata = Some(json!({ "fs_scope": held }));
+    put(&stack, &before).await;
+    let child = spawn(&stack, &parent, Some("child")).await;
+    assert!(child.reused);
+    assert_eq!(scope(&stack, "child").await, held);
+}
+
 // Prevents: a direct call that makes a worktree of a folder nobody named.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worktree_needs_the_turn_it_starts_from() {

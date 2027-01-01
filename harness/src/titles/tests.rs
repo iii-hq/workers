@@ -940,6 +940,28 @@ async fn root_summaries_read_one_page() {
     assert!(lists[0].get("cursor").is_none());
 }
 
+// Prevents: a chat that only ever answers in JSON, named by the person, whose
+// branch keeps `chat-1a2b3c4d`.
+#[tokio::test]
+async fn a_chat_that_answers_in_json_has_its_branch_named_too() {
+    let fake = Fake::new(json!({ "session_id": "s_main", "title": "Retry delays",
+        "metadata": { "title_by": "client", "title_manual": true,
+            "fs_scope": { "root": "/w/shop.chat-1a2b3c4d" } } }))
+    .await;
+    let renamed = json!({ "branch": "retry-delays", "renamed": true });
+    fake.data.lock().unwrap().branch = Some(Ok(renamed));
+    let mut record = turn();
+    record.options.output = crate::types::output::OutputContract::Json { schema: None };
+    after_turn(&fake.deps, &record, true);
+    for _ in 0..200 {
+        if !fake.calls_to(NAME_BRANCH_FN).is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 1);
+}
+
 // Prevents: the IDE worker asked after every turn of every chat, or for a title
 // that is only the beginning of the message.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -262,7 +262,8 @@
   notices or not. An older context-manager ignores the list and cuts as before.
 - **Only your own message picks another folder for a chat in Claude Code, Codex or
   another agent.** A message an agent, an observer or a program sends into a chat that
-  is there runs in the folder the chat has, whatever folder it names. A chat that
+  is there runs in the folder the chat has, whatever folder it names; the answer of
+  `harness::send` names it then, in `stays_in`. A chat that
   never stored one stays in the folder of its last turn, and one that has not begun
   takes the folder its first message names.
   The turn says that the folder is the chat's own (`follow_folder`), so that its
