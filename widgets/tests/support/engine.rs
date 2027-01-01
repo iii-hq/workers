@@ -1,5 +1,6 @@
 //! An iii of the test's own, and this worker on it.
 
+use std::fs::File;
 use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -46,8 +47,20 @@ pub async fn until<F: Future<Output = bool>>(what: &str, mut is: impl FnMut() ->
 pub struct Engine {
     pub url: String,
     _process: Process,
-    _folder: TempDir,
+    folder: TempDir,
 }
+
+impl Drop for Engine {
+    /// What it logged, when the test fails.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let log = std::fs::read_to_string(self.folder.path().join(LOG));
+            eprintln!("the engine on {}:\n{}", self.url, log.unwrap_or_default());
+        }
+    }
+}
+
+const LOG: &str = "engine.log";
 
 /// `None`: there is no engine to test with here. CI has one.
 pub async fn engine() -> Option<Engine> {
@@ -73,19 +86,20 @@ pub async fn engine() -> Option<Engine> {
         "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
     );
     std::fs::write(&config, workers).unwrap();
+    let log = File::create(folder.path().join(LOG)).unwrap();
     let process = Command::new(&binary)
         .args(["--no-update-check", "--config"])
         .arg(&config)
         .current_dir(folder.path())
         .env("HOME", folder.path())
         .env("III_TELEMETRY_ENABLED", "false")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
         .spawn();
     let url = format!("ws://127.0.0.1:{port}");
     let engine = Engine {
         _process: Process(process.unwrap()),
-        _folder: folder,
+        folder,
         url,
     };
     let probe = connect(&engine.url, "test-probe");

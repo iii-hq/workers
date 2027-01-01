@@ -144,7 +144,7 @@ pub(super) async fn look_up(deps: &Deps, ending: Ending) -> Option<Event> {
     }
     if kind == Kind::Done
         && let Some(entry_id) = &message
-        && let Ok(Some(message)) = session.message(&chat, entry_id).await
+        && let Ok(Some((message, _))) = session.sent_message(&chat, entry_id).await
         && crate::compaction::parse_message(&message).is_some()
     {
         return None;
