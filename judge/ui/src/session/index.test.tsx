@@ -739,7 +739,8 @@ describe('per-session decision model provider', () => {
     const { view, option } = await mount({}, { iii })
     vi.useFakeTimers()
     const lists = () =>
-      iii.call.mock.calls.filter(([id, payload]) => id === 'engine::functions::list' && !payload?.prefix).length
+      iii.call.mock.calls.filter(([id, payload]) => id === 'engine::functions::list' && payload?.prefix === 'judge-')
+        .length
     const before = lists()
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000)
@@ -821,7 +822,8 @@ describe('per-session decision model provider', () => {
     // An entry named after no judge is news when a listed judge reads it.
     vi.useFakeTimers()
     const lists = () =>
-      iii.call.mock.calls.filter(([id, payload]) => id === 'engine::functions::list' && !payload?.prefix).length
+      iii.call.mock.calls.filter(([id, payload]) => id === 'engine::functions::list' && payload?.prefix === 'judge-')
+        .length
     const before = lists()
     iii.state.models['semif-prod'] = 'qwen3.5-9b'
     await act(async () =>
