@@ -53,6 +53,7 @@ import {
 } from '@/lib/chat-start'
 import { refillComposers } from '@/lib/composer-refills'
 import { errText } from '@/lib/errors'
+import { isGoingElsewhere } from '@/lib/going-chats'
 import {
   type HasMessage,
   heldArrived,
@@ -69,6 +70,7 @@ import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId } from '@/lib/session-id'
 import { expandSlashInvocations } from '@/lib/slash-commands'
 import { activateWorkingDir } from '@/lib/working-dir'
+import { messageGoesOut, notSent } from '@/lib/worktree-ahead'
 import {
   type Conversation,
   DEFAULT_THINKING_LEVEL,
@@ -102,6 +104,8 @@ export interface BackgroundDeps {
     | 'setDraftText'
     | 'getDraftAttachments'
     | 'setDraftAttachments'
+    | 'beginFirstSend'
+    | 'endFirstSend'
   >
   /** `harness::send` without following the answer. */
   send: NonNullable<ChatBackend['queueMessage']>
@@ -174,8 +178,17 @@ export async function startInBackground(
   drafts: readonly Conversation[],
   deps: BackgroundDeps,
 ): Promise<BackgroundStart[]> {
-  const places =
-    drafts.length > 1 ? await startChatsTogether(drafts[0], drafts.length) : []
+  // Before anything waits: the composer empties itself next, which is not the
+  // person throwing the unsent chat and its files away.
+  for (const { id } of drafts) deps.chats.beginFirstSend?.(id)
+  let places: ChatStart[] = []
+  if (drafts.length > 1)
+    try {
+      places = await startChatsTogether(drafts[0], drafts.length)
+    } catch (err) {
+      for (const { id } of drafts) deps.chats.endFirstSend?.(id)
+      throw err
+    }
   return Promise.all(
     drafts.map((draft, at) => startOne(message, draft, places[at], deps)),
   )
@@ -189,7 +202,8 @@ async function startOne(
 ): Promise<BackgroundStart> {
   const { id } = draft
   const notices: string[] = []
-  const begun = beginChatStart(id)
+  const elsewhere = isGoingElsewhere(id)
+  const begun = elsewhere ? null : beginChatStart(id)
   // Its first message is on the way already; this one must not replace it.
   if (!begun) {
     // The composer empties the draft right after its send.
@@ -198,7 +212,9 @@ async function startOne(
     return {
       chatId: id,
       state: 'draft',
-      reason: 'this chat is starting already',
+      reason: elsewhere
+        ? 'another tab is sending the first message of this chat right now'
+        : 'this chat is starting already',
       notices,
     }
   }
@@ -229,6 +245,9 @@ async function startOne(
     const model = await orStop(offeredModel(draft, deps))
     await orStop(Promise.resolve(optionChanges(id, harness)))
 
+    // What was made while it was written is taken; with a place it has its own.
+    if (place) notSent(id)
+    else messageGoesOut(id)
     const start = place ?? (await orStop(startNewChat(draft)))
     const folder = start?.folder ?? draft.workingDir ?? null
     if (folder && !start?.worktree) await orStop(checkFolder(folder))
@@ -481,6 +500,7 @@ function giveBack(
   id: string,
   { chats }: BackgroundDeps,
 ): void {
+  chats.endFirstSend?.(id)
   const back = [{ id: 'not-sent', ...message }]
   const files = filesWithPulledBack(chats.getDraftAttachments(id), back)
   const text = draftWithPulledBack(chats.getDraftText(id), back)

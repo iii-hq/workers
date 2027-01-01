@@ -29,7 +29,7 @@ it("starts a project's new chat in the folder used last in it", async () => {
           onSelect={vi.fn()}
           onRename={vi.fn()}
           onRemove={vi.fn()}
-          onNewProject={vi.fn()}
+          onAddProject={vi.fn()}
           onCreateInProject={onCreateInProject}
           chatProjects={[
             {

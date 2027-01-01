@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NewChatStart } from '@/components/projects/AskProject'
+import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { saveLastModel } from '@/lib/storage'
 import { registerExtComposerAction } from '@/lib/ui-slots'
 import { NewChatDialog } from './NewChatDialog'
@@ -103,6 +104,59 @@ describe('NewChatDialog', () => {
         attachments: [],
       }),
     )
+  })
+
+  it('keeps a message for a project that is still being cloned', async () => {
+    const web = {
+      id: 'web',
+      name: 'web',
+      color: 'teal' as const,
+      folders: ['/w/web'],
+      created_at_ms: 1,
+      updated_at_ms: 1,
+    }
+    seedChatProjectsForTests([
+      {
+        ...web,
+        clone: {
+          id: 'c1',
+          url: '',
+          path: '/w/web',
+          state: 'running',
+          revision: 1,
+          heard_at: 1,
+          started_at: 1,
+        },
+      },
+    ])
+    offs.push(() => seedChatProjectsForTests(null))
+    const { onCreate } = await mount({
+      workingDir: '/w/web',
+      noProject: false,
+      text: '',
+      files: [],
+    })
+    await type('Add tags to bookmarks')
+    const create = () =>
+      [...document.querySelectorAll('button')].find((each) =>
+        each.textContent?.startsWith('Create'),
+      )
+    expect(document.body.textContent).toContain('Cloning web')
+    expect(create()?.disabled).toBe(true)
+    await act(async () =>
+      document
+        .querySelector('textarea')
+        ?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        ),
+    )
+    expect(onCreate).not.toHaveBeenCalled()
+    expect(document.querySelector('textarea')?.value).toBe(
+      'Add tags to bookmarks',
+    )
+    await act(async () => seedChatProjectsForTests([web]))
+    await act(async () => create()?.click())
+    expect(onCreate).toHaveBeenCalledTimes(1)
   })
 
   it('opens on the project picked before it, with what was pasted', async () => {

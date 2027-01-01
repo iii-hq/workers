@@ -14,9 +14,9 @@ import {
   X,
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { LiveBadge } from '@/components/ui/LiveBadge'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
+import { LiveBadge } from '@/components/ui/LiveBadge'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import {
   PageBody,
@@ -59,7 +59,10 @@ import {
   outdatedVersion,
   selectedVersion,
 } from './model'
-import { takePendingWorkerSearch } from './pending-selection'
+import {
+  onPendingWorkerSearch,
+  takePendingWorkerSearch,
+} from './pending-selection'
 import { ProjectView } from './project'
 import './workers.css'
 
@@ -213,6 +216,12 @@ function WorkersPage({
   const [drilled, setDrilled] = useState(false)
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState(false)
+  // What the dialog's search starts with.
+  const [addSearch, setAddSearch] = useState({ query: '', count: 0 })
+  const openAdd = useCallback((query = '') => {
+    setAddSearch(({ count }) => ({ query, count: count + 1 }))
+    setAdding(true)
+  }, [])
   // Draft credentials stay in memory, scoped to this pane and worker.
   const [settingsByWorker, setSettingsByWorker] = useState(
     () => new Map<string, ContainerSettingsState>(),
@@ -439,18 +448,24 @@ function WorkersPage({
   }, [data, containers, workers, selection, setSelection])
 
   // The palette opens this screen on the worker it picked: select it when it
-  // is here, otherwise filter the list by what was asked for.
+  // is here, otherwise offer to add it, or filter the list by what was asked for.
   const [pending, setPending] = useState(takePendingWorkerSearch)
+  useEffect(
+    () => onPendingWorkerSearch(() => setPending(takePendingWorkerSearch())),
+    [],
+  )
   useEffect(() => {
     if (!pending || !data) return
     setPending(null)
+    const { term, add } = pending
     if (
-      data.workers.some((w) => w.name === pending) ||
-      containers.some((c) => c.container === pending)
+      data.workers.some((w) => w.name === term) ||
+      containers.some((c) => c.container === term)
     )
-      select(pending)
-    else setQuery(pending)
-  }, [pending, data, containers, select])
+      select(term)
+    else if (add && data.composed) openAdd(term)
+    else setQuery(term)
+  }, [pending, data, containers, select, openAdd])
 
   useEffect(
     () =>
@@ -467,7 +482,7 @@ function WorkersPage({
           title: 'Add worker',
           detail: 'Declare one from the registry or a local directory',
           keywords: ['compose', 'install', 'registry'],
-          run: () => setAdding(true),
+          run: () => openAdd(),
         },
         {
           id: 'project',
@@ -486,7 +501,7 @@ function WorkersPage({
           },
         },
       ]),
-    [commands, live.refresh, select],
+    [commands, live.refresh, select, openAdd],
   )
 
   const latest = useLatest(api, data)
@@ -595,7 +610,7 @@ function WorkersPage({
               className="wk-add-worker wk-press"
               // Named here: in a narrow pane the label folds to the +.
               aria-label="Add worker"
-              onClick={() => setAdding(true)}
+              onClick={() => openAdd()}
             >
               <Plus data-icon="inline-start" />
               <span className="wk-add-worker-label">Add worker</span>
@@ -784,7 +799,10 @@ function WorkersPage({
         </PageBody>
       </div>
       <AddWorkerDialog
+        // Each time it is asked for it starts anew, at the registry.
+        key={addSearch.count}
         open={adding}
+        initialQuery={addSearch.query}
         onOpenChange={setAdding}
         api={api}
         actions={actions}

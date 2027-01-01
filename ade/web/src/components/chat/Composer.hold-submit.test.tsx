@@ -31,6 +31,7 @@ async function render(
   }: Pick<
     ComponentProps<typeof Composer>,
     | 'submitBlocked'
+    | 'isStreaming'
     | 'holdSubmit'
     | 'isStreaming'
     | 'insertsWait'

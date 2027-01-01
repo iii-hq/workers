@@ -75,7 +75,7 @@ describe('an engine without the approval gate', () => {
     vi.mocked(getApprovalSettings).mockClear()
     const get = await mount(false)
     expect(getApprovalSettings).not.toHaveBeenCalled()
-    expect(get()).toMatchObject({ mode: undefined, loading: false })
+    expect(get()).toMatchObject({ mode: null, loading: false })
     expect(get().settled()).toBeNull()
   })
 
@@ -95,7 +95,7 @@ describe('an engine without the approval gate', () => {
       new Promise((resolve) => (answer = resolve)),
     )
     const get = await mount()
-    expect(get()).toMatchObject({ mode: undefined, loading: true })
+    expect(get()).toMatchObject({ mode: null, loading: true })
     const sent = vi.fn()
     void get().settled()?.then(sent)
     await get.show(false)

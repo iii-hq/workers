@@ -54,7 +54,6 @@ const show = (conversations: Conversation[]) =>
           onRename={vi.fn()}
           onRemove={vi.fn()}
           chatProjects={[project]}
-          onNewProject={vi.fn()}
         />
       </TooltipProvider>,
     ),
@@ -77,4 +76,15 @@ it('hands out the chats as they stand there, and none that is folded away', asyn
   expect(chatOrder()).toEqual(['third', 'first', 'second', 'loose'])
   await act(async () => root.render(null))
   expect(chatOrder()).toBeNull()
+})
+
+it('has the chats somebody wrote and never sent, where the list has them', async () => {
+  const unsent = { draft: true, draftText: 'and then' }
+  await show([
+    conversation('sent', 90),
+    conversation('blank', 99, { draft: true }),
+    conversation('written first', 10, { ...unsent, createdAt: 10 }),
+    conversation('written last', 20, { ...unsent, createdAt: 20 }),
+  ])
+  expect(chatOrder()).toEqual(['written last', 'written first', 'sent'])
 })

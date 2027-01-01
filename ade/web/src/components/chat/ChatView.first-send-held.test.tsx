@@ -183,9 +183,11 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-const settle = () =>
-  act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20))
+/** Until it is so, however busy the machine is. */
+const until = (isSo: () => void) =>
+  vi.waitFor(async () => {
+    await act(async () => {})
+    isSo()
   })
 async function show(conversation: Conversation) {
   const noop = vi.fn()
@@ -208,12 +210,11 @@ async function show(conversation: Conversation) {
       </TooltipProvider>,
     ),
   )
-  await settle()
+  await act(async () => {})
 }
 async function send(conversation = draft) {
   await show(conversation)
   await act(async () => void mocks.submit(message))
-  await settle()
 }
 /** Only what the browser and the engine keep is left; the chat is no draft. */
 async function reload() {
@@ -235,10 +236,10 @@ const options = () =>
 it('is back with its file after a reload during the upload', async () => {
   mocks.upload.mockImplementation(forever)
   await send()
-  expect(mocks.upload).toHaveBeenCalledOnce()
+  await until(() => expect(mocks.upload).toHaveBeenCalledOnce())
   expect(backend.stream).not.toHaveBeenCalled()
   await reload()
-  expect(mocks.draft).toEqual(message)
+  await until(() => expect(mocks.draft).toEqual(message))
   // It never went out, so there is nothing to look for.
   expect(notices()).toBe('')
   expect(isMessageHeld('c-new')).toBe(true)
@@ -251,21 +252,24 @@ it.each([
   'after a reload before the answer, when %s',
   async (_when, has, text, notice) => {
     await send()
-    expect(options()?.messageId).toBeTruthy()
+    await until(() => expect(options()?.messageId).toBeTruthy())
     vi.mocked(backend.hasMessage as () => unknown).mockResolvedValue(has)
     await reload()
-    expect(backend.hasMessage).toHaveBeenCalledWith(
-      'c-new',
-      `e_idem_${options()?.messageId}`,
-    )
-    expect(mocks.draft.text).toBe(text)
-    expect(notices()).toContain(notice)
-    expect(isMessageHeld('c-new')).toBe(!has)
+    await until(() => {
+      expect(backend.hasMessage).toHaveBeenCalledWith(
+        'c-new',
+        `e_idem_${options()?.messageId}`,
+      )
+      expect(mocks.draft.text).toBe(text)
+      expect(notices()).toContain(notice)
+      expect(isMessageHeld('c-new')).toBe(!has)
+    })
   },
 )
 
 it('is let go once the harness has answered', async () => {
   await send()
+  await until(() => expect(options()?.onSent).toBeTruthy())
   expect(isMessageHeld('c-new')).toBe(true)
   options()?.onSent?.()
   expect(isMessageHeld('c-new')).toBe(false)
@@ -282,18 +286,20 @@ it('stays held in the queue of a chat that works, until it is taken', async () =
       }),
   )
   await send({ ...draft, status: 'working' })
-  expect(backend.queueMessage).toHaveBeenCalledOnce()
+  await until(() => expect(backend.queueMessage).toHaveBeenCalledOnce())
   expect(isMessageHeld('c-new')).toBe(true)
   await act(async () => take())
-  expect(isMessageHeld('c-new')).toBe(false)
+  await until(() => expect(isMessageHeld('c-new')).toBe(false))
 })
 
 /** Back in the composer, and held until the session has it as its draft. */
 async function expectReturned() {
-  expect(mocks.draft).toEqual(message)
-  expect(heldMessages(true)).toMatchObject([{ returned: true }])
+  await until(() => {
+    expect(mocks.draft).toEqual(message)
+    expect(heldMessages(true)).toMatchObject([{ returned: true }])
+  })
   await reload()
-  expect(mocks.draft).toEqual(message)
+  await until(() => expect(mocks.draft).toEqual(message))
 }
 
 it('is a draft again, over a reload too, when the send is refused', async () => {
@@ -310,16 +316,16 @@ it('is a draft again, over a reload too, when the send is refused', async () => 
 
 it('is a draft again when the refusal comes after a Stop', async () => {
   await send()
+  await until(() => expect(options()?.onSendFailed).toBeTruthy())
   await act(async () => options()?.onSendFailed?.(new Error('down')))
-  await settle()
   await expectReturned()
 })
 
 it('is a draft again when the folder is gone', async () => {
   mocks.gone = true
   await send({ ...draft, keepFolder: true })
+  await until(() => expect(notices()).toContain("isn't there any more"))
   expect(backend.stream).not.toHaveBeenCalled()
-  expect(notices()).toContain('no longer exists')
   mocks.gone = false
   await expectReturned()
 })

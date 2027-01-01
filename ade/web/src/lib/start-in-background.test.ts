@@ -13,6 +13,13 @@ const mocks = vi.hoisted(() => ({
   addAlwaysAllow: vi.fn(async () => ({})),
   activateWorkingDir: vi.fn(),
   onConnection: vi.fn(),
+  messageGoesOut: vi.fn(),
+  notSent: vi.fn(),
+}))
+vi.mock('@/lib/worktree-ahead', () => ({
+  messageGoesOut: mocks.messageGoesOut,
+  notSent: mocks.notSent,
+  writing: vi.fn(),
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
@@ -167,6 +174,56 @@ beforeEach(() => {
 })
 
 const message = { text: 'fix the build', attachments: [file] }
+
+describe('the unsent chat it was', () => {
+  it('is told of the send before the composer empties, and when it came back', async () => {
+    const told: string[] = []
+    deps.chats.beginFirstSend = (id) => void told.push(`begin ${id}`)
+    deps.chats.endFirstSend = (id) => void told.push(`end ${id}`)
+    const draft = chat()
+    send.mockRejectedValue(new Error('disk full'))
+    const run = startInBackground(message, [draft], deps)
+    expect(told).toEqual([`begin ${draft.id}`])
+    expect((await run)[0]).toMatchObject({ state: 'draft' })
+    expect(told).toEqual([`begin ${draft.id}`, `end ${draft.id}`])
+  })
+
+  it('is let go of by all when several could not get their worktrees', async () => {
+    const begun = new Set<string>()
+    deps.chats.beginFirstSend = (id) => void begun.add(id)
+    deps.chats.endFirstSend = (id) => void begun.delete(id)
+    mocks.startChatsTogether.mockRejectedValue(new Error('disk full'))
+    const run = startInBackground(message, [chat(), chat()], deps)
+    expect(begun.size).toBe(2)
+    await expect(run).rejects.toThrow('disk full')
+    expect(begun.size).toBe(0)
+  })
+
+  it('keeps its message when another tab is sending it right now', async () => {
+    const draft = chat()
+    localStorage.setItem(`iii-unsent-going:${draft.id}`, String(Date.now()))
+    const [start] = await startInBackground(message, [draft], deps)
+    localStorage.clear()
+    expect(start).toMatchObject({
+      state: 'draft',
+      reason: expect.stringContaining('another tab'),
+    })
+    expect(send).not.toHaveBeenCalled()
+    expect(texts.get(draft.id)).toBe('fix the build')
+    expect(files.get(draft.id)).toEqual([file])
+  })
+
+  it('has nothing made ahead any more once its message goes out', async () => {
+    const draft = chat()
+    await startInBackground(message, [draft], deps)
+    expect(mocks.messageGoesOut).toHaveBeenCalledExactlyOnceWith(draft.id)
+    expect(mocks.notSent).not.toHaveBeenCalled()
+    // With a place of its own, what was made while it was written goes.
+    const two = [chat(), chat()]
+    await startInBackground(message, two, deps)
+    expect(mocks.notSent.mock.calls).toEqual(two.map(({ id }) => [id]))
+  })
+})
 
 describe('one chat', () => {
   it('starts in its worktree and sends the message once, with its choices', async () => {

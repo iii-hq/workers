@@ -8,7 +8,7 @@ web/src/lib/logos/t3.ts and web/src/assets/logos/antigravity.png come from
 T3 Code (https://github.com/pingdotgg/t3code, commit
 e97577c6a7620c8b806ddd137900d7012a99a847): OpenAI and Codex, Claude,
 Anthropic, Google Antigravity, Cursor, OpenCode, Pi, Kiro, Muse, fx, xAI and
-Grok, ElevenLabs, OpenRouter and Ollama. The drawings and their colours for
+Grok, ElevenLabs, OpenRouter, Ollama and (commit 5a09406d4c) GitLab. The drawings and their colours for
 light and dark are unchanged; Grok shows xAI's, where T3 Code shows Cursor's.
 OpenRouter, Ollama and Anthropic are Simple Icons' drawings
 (https://simpleicons.org, CC0 1.0).
@@ -30,7 +30,10 @@ add5baf00a4 (a copied line without the next marker) and pull request 68402 at
 
 The list a new chat picks its project from (web/src/components/projects/
 ProjectChoices.tsx and web/src/lib/project-choice-search.ts) comes from T3 Code
-as well, at commit b21c5456548f17190e7f3688f9883b98cbf5221d, changed for iii.
+as well, at commit b21c5456548f17190e7f3688f9883b98cbf5221d, changed for iii,
+and so does the card that shows how a new chat's worktree is set up
+(web/src/components/chat/FolderSetupCard.tsx and web/src/lib/folder-setup.ts),
+at commit 53de792f1363a6f92fad9c6cf64f3a57574cc97a.
 
 T3 Code is under this license:
 
@@ -56,6 +59,24 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+The console's messages in the corner are from T3 Code too (commit
+72387102edd), changed for iii and under the license above; each file says what
+changed: web/src/components/ui/Toast.tsx, toast-body.tsx, toast-helpers.ts and
+toast-layout.ts.
+
+The "Add project" page of the command palette, what a chat says while its
+project is being cloned and the page for somebody without projects come from T3
+Code too (commit 5a09406d4c), changed for iii and under the license above; each
+file says what changed. In web/src/components/projects/add-project:
+AddProjectPage.tsx, CommandPaletteAddProject.tsx, CommandPaletteContent.tsx,
+add-folder-project.ts, add-project-groups.tsx, clone-url.ts, filesystem.ts,
+new-project.ts, operations.ts, palette-logic.ts, paths.ts, sources.ts,
+use-add-project.ts, use-add-project-host.ts, use-add-project-views.ts and use-browse-folders.ts. In
+web/src: components/projects/NoProjectsHero.tsx,
+components/projects/ProjectCloneToastCoordinator.tsx,
+components/chat/useProjectCloneBanner.tsx, hooks/use-remove-cloned-project.ts,
+lib/project-clones.ts and lib/backend/project-clone-status.ts.
+
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at
 https://cdn.agentclientprotocol.com/registry/v1/latest on 23 December 2026),
@@ -70,3 +91,12 @@ provider-llamacpp and provider-sarvam name the source in the file. In
 judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
 1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
 TypeSafe's from its site's icon.
+
+The rows of the chat list are adapted from T3 Code too (commit
+72387102edd43fd1b85f61a2d8bd8946b0d04e16), under the MIT License above. Each
+file says what was changed:
+
+- web/src/components/sidebar/thread-row/: a chat's row, its status, its hover
+  card, the harness logos, files dropped on it, and the row of an unsent draft.
+- web/src/lib/sidebar-row-layout.ts: which line of a row holds what.
+- web/src/lib/text-direction.ts: which way a title reads.

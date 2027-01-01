@@ -81,7 +81,7 @@ describe('a project is counted as the list counts it (P11)', () => {
           onRename={vi.fn()}
           onRemove={vi.fn()}
           chatProjects={[acme]}
-          onNewProject={vi.fn()}
+          onAddProject={vi.fn()}
         />
       </TooltipProvider>,
     )

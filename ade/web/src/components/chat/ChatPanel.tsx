@@ -4,7 +4,6 @@ import {
   NewChatDialog,
   type NewChatDraft,
 } from '@/components/chat/NewChatDialog'
-import { OpenFolderPicker } from '@/components/chat/OpenFolderPicker'
 import {
   AskProject,
   type AskProjectHandle,
@@ -21,13 +20,16 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
-import { unsentDraft } from '@/hooks/use-conversations'
+import { blankDraft } from '@/hooks/use-conversations'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { hasDesktopPointer, useMediaQuery } from '@/hooks/use-media-query'
+import { useConversationsWithNeeds, useNeedsYou } from '@/hooks/use-needs-you'
 import {
   useConversationsWithWaiting,
   useObserverWaiting,
 } from '@/hooks/use-observer-waiting'
+import { recentFolderPaths } from '@/lib/backend/folders'
+import { NO_PROJECT } from '@/lib/backend/projects'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -49,20 +51,42 @@ import {
   pendingShownChat,
   savePaneChat,
 } from '@/lib/chat-pane-selection'
-import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
-import { requestComposerFocus, sendDraftWhenReady } from '@/lib/composer-insert'
+import {
+  type ChatDialog,
+  onChatDialogRequest,
+  onChatShownRequest,
+  onProjectChatRequest,
+  type ProjectChatRequest,
+} from '@/lib/chat-requests'
+import {
+  attachToChat,
+  claimDraftSend,
+  requestComposerFocus,
+  sendDraftWhenReady,
+} from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { draftFromStart } from '@/lib/new-chat-draft'
+import {
+  draftFromStart,
+  NOTHING_PASTED,
+  unsentChat,
+} from '@/lib/new-chat-draft'
 import { useNewChatMode } from '@/lib/new-chat-mode'
+import { placeBeside } from '@/lib/new-chat-places'
+import { hasUsedChats } from '@/lib/new-chat-rows'
+import { isAskingForProject } from '@/lib/palette/new-chat-page'
+import { requestPaletteOpen } from '@/lib/palette/open-request'
+import { useSeenFailures } from '@/lib/seen-failures'
 import {
   getRemovalPreview,
   type RemovalPreview,
 } from '@/lib/sessions/removal-preview'
+import { useChatsOnScreen } from '@/lib/shown-chats'
 import { draftLike, noticeInterruptedSends } from '@/lib/start-in-background'
 import { saveNewChatNoProject } from '@/lib/storage'
+import { offerUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
@@ -72,6 +96,10 @@ import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
 import { ConversationSkeleton } from './ConversationSkeleton'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
+import {
+  TerminalSessionsButton,
+  TerminalSessionsNotice,
+} from './TerminalSessionsNotice'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -94,6 +122,8 @@ interface ChatPanelProps {
   panelSide?: PanelSide
   /** Close the hosting pane — the header's standard ✕ when present. */
   onRequestClose?: () => void
+  /** The pane can be seen: not behind another tab. */
+  visible?: boolean
   /** The pane's command registrar; chat's keys and palette rows go through it. */
   commands?: PageCommandsApi
 }
@@ -131,6 +161,7 @@ export function ChatPanel({
   paneKey,
   panelSide = 'left',
   onRequestClose,
+  visible = true,
   commands,
 }: ChatPanelProps) {
   const {
@@ -140,6 +171,7 @@ export function ChatPanel({
     active,
     watchConversation,
     createNew,
+    discardDraft,
     select,
     rename,
     saveDetails,
@@ -169,6 +201,7 @@ export function ChatPanel({
     retryConversations,
     conversationsHasMore,
     loadMoreConversations,
+    singleConversations,
     missingConversationIds,
     restoreDraft,
     addDraft,
@@ -428,9 +461,38 @@ export function ChatPanel({
 
   // Header-level actions can create/select a conversation outside this
   // component. On phones, follow that new active id into the chat page.
+  const stayOnListRef = useRef(false)
+  const displayedIdRef = useRef(displayedId)
+  displayedIdRef.current = displayedId
   useEffect(() => {
-    if (mobileViewport && displayedId) setNarrowView('chat')
+    const stay = stayOnListRef.current
+    stayOnListRef.current = false
+    if (mobileViewport && displayedId && !stay) setNarrowView('chat')
   }, [displayedId, mobileViewport])
+
+  const handleDiscardDraft = useCallback(
+    (id: string, keyboard: boolean) => {
+      const discarded = discardDraft(id)
+      if (!discarded) return
+      const { replacement } = discarded
+      // A blank chat takes the open one's place, and gives it back on undo: a
+      // phone stays on the list through both.
+      stayOnListRef.current = replacement !== null
+      offerUndo({
+        kind: 'discard-draft',
+        summary: (count) =>
+          count === 1 ? 'Draft discarded' : `${count} drafts discarded`,
+        undo: () => {
+          stayOnListRef.current =
+            replacement !== null && displayedIdRef.current === replacement
+          discarded.undo()
+        },
+        commit: discarded.commit,
+        focus: keyboard,
+      })
+    },
+    [discardDraft],
+  )
 
   // An outside request to show a chat (a setup wizard example, a page that
   // started a turn, a @session pill) also moves a narrow desktop pane off its
@@ -444,11 +506,13 @@ export function ChatPanel({
 
   const handleSelect = useCallback(
     (id: string) => {
+      // The list calls it a draft, so opening it must not send it.
+      if (id !== displayedId) claimDraftSend(id)
       showInPane(id)
       select(id)
       setNarrowView('chat')
     },
-    [select, showInPane],
+    [select, showInPane, displayedId],
   )
 
   // New chat opens what the person chose in Settings: a blank chat (the
@@ -463,7 +527,10 @@ export function ChatPanel({
     setNewChatStart(start)
     setNewChatOpen(true)
   }, [])
+  // The chat New chat was pressed in, for as long as its question is up.
+  const askedFrom = useRef<Conversation | null>(null)
   const openNewChat = useCallback(() => {
+    if (!isAskingForProject()) askedFrom.current = displayedConversation
     if (newChatMode === 'dialog') {
       // Already open: somebody may be writing in it.
       if (newChatOpen) return
@@ -474,9 +541,16 @@ export function ChatPanel({
     showInPane(id)
     setNarrowView('chat')
     askProjectRef.current?.ask(id)
-  }, [newChatMode, newChatOpen, createNew, showInPane, openNewChatDialog])
+  }, [
+    newChatMode,
+    newChatOpen,
+    createNew,
+    showInPane,
+    openNewChatDialog,
+    displayedConversation,
+  ])
   // Start in background: the same choices in an empty chat, ready to write in.
-  // Send and go on: the next chat of the list.
+  // Send and go on: the next chat of the list, which has the unsent ones too.
   const openNextChat = useCallback(
     (from: Conversation, nextId?: string | null) => {
       if (nextId && conversations.some(({ id }) => id === nextId)) {
@@ -484,29 +558,74 @@ export function ChatPanel({
         if (hasDesktopPointer()) requestComposerFocus()
         return
       }
-      const written = (id: string) =>
-        Boolean(getDraftText(id)?.trim() || getDraftAttachments(id))
-      // One that holds words of its own is the next one already: it is in no
-      // list, so another one would hide it.
-      const begun = unsentDraft(
-        conversations.filter(({ id }) => id !== from.id),
-        null,
-        written,
-      )
-      const next = begun && written(begun.id) ? begun : draftLike(from)
-      if (next !== begun) addDraft(next)
+      const next = draftLike(from)
+      addDraft(next)
       handleSelect(next.id)
       // Not on a phone: its keyboard would come up over the notice.
       if (hasDesktopPointer()) requestComposerFocus()
     },
-    [addDraft, handleSelect, conversations, getDraftText, getDraftAttachments],
+    [addDraft, handleSelect, conversations],
   )
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, on boot.
   useEffect(() => {
     if (!pinned) void noticeInterruptedSends(backend.hasMessage)
   }, [])
-  const openNewChatRef = useRef(openNewChat)
-  openNewChatRef.current = openNewChat
+
+  // In the project of the chat this pane shows; without one, New chat asks.
+  const placeOf = (chat: Conversation | null) =>
+    placeBeside(
+      chat,
+      chatProjects.projects,
+      recentFolderPaths(),
+      chatProjects.available,
+    )
+  const beside = placeOf(displayedConversation)
+  const openNewChatBeside = (at = beside) => {
+    if (!at) openNewChat()
+    else if (newChatMode === 'page') handleProjectAdded(at.folder, true)
+    else if (!newChatOpen)
+      openNewChatDialog({
+        ...NOTHING_PASTED,
+        workingDir: at.folder,
+        noProject: false,
+      })
+  }
+  const openNewChatWithoutProject = () => {
+    if (newChatMode === 'dialog') {
+      if (!newChatOpen)
+        openNewChatDialog({
+          ...NOTHING_PASTED,
+          workingDir: null,
+          noProject: true,
+        })
+      return
+    }
+    // A blank chat is the new one already; a written one stays as it is.
+    const unsent = blankDraft(conversations, activeId, (chat) =>
+      Boolean(
+        getDraftText(chat.id)?.trim() || getDraftAttachments(chat.id)?.length,
+      ),
+    )
+    // One left before its send got to go doesn't go by itself later.
+    if (!unsent && activeId) claimDraftSend(activeId)
+    const id = createNew(unsent ? undefined : { text: '', noProject: true })
+    showInPane(id)
+    if (unsent) {
+      if (unsent.projectId !== undefined && unsent.projectId !== NO_PROJECT)
+        void moveToProject(id, NO_PROJECT).catch(() => undefined)
+      chooseNoProject(id)
+    }
+    saveNewChatNoProject(true)
+    setNarrowView('chat')
+  }
+  const startNewChat: Record<ChatDialog, () => void> = {
+    'new-chat': openNewChat,
+    'new-chat-here': () => openNewChatBeside(),
+    'new-chat-where-asked': () => openNewChatBeside(placeOf(askedFrom.current)),
+    'new-chat-without-project': openNewChatWithoutProject,
+  }
+  const startNewChatRef = useRef(startNewChat)
+  startNewChatRef.current = startNewChat
 
   // The sidebar's verbs, beside the chat's own: both live in the same pane.
   useEffect(() => {
@@ -517,7 +636,7 @@ export function ChatPanel({
         title: 'New chat',
         detail: 'Start a chat',
         keywords: ['conversation', 'session', 'create'],
-        run: () => openNewChatRef.current(),
+        run: () => startNewChatRef.current['new-chat'](),
       },
     ])
   }, [commands, pinned])
@@ -576,9 +695,8 @@ export function ChatPanel({
     [handleNewChat],
   )
 
-  // Add folder: a new chat scoped to the folder just added, so the first
-  // message lands where the user pointed.
-  const [addProjectOpen, setAddProjectOpen] = useState(false)
+  // A new chat scoped to a project's folder, so the first message lands
+  // where the user pointed.
   const handleProjectAdded = useCallback(
     (path: string, orNext?: boolean) => {
       const id = createNew()
@@ -600,11 +718,49 @@ export function ChatPanel({
         ? undefined
         : onChatDialogRequest((dialog) => {
             if (ownKey !== undefined && !isChatPaneLead(ownKey)) return
-            if (dialog === 'new-chat') openNewChatRef.current()
-            else setAddProjectOpen(true)
+            startNewChatRef.current[dialog]()
           }),
     [pinned, ownKey],
   )
+
+  // A project was added: the chat it was picked for goes there with all that
+  // is written in it, else a new one starts there. Handled a render later,
+  // when the panel knows the project too.
+  const [projectChat, setProjectChat] = useState<ProjectChatRequest | null>(
+    null,
+  )
+  useEffect(
+    () =>
+      pinned
+        ? undefined
+        : onProjectChatRequest((request) => {
+            if (ownKey === undefined || isChatPaneLead(ownKey))
+              setProjectChat(request)
+          }),
+    [pinned, ownKey],
+  )
+  useEffect(() => {
+    if (!projectChat) return
+    setProjectChat(null)
+    const { folder, chatId } = projectChat
+    const chat =
+      chatId === undefined ? undefined : unsentChat(conversations, chatId)
+    if (!chat) {
+      handleProjectAdded(folder)
+      return
+    }
+    showInPane(chat.id)
+    setWorkingDir(chat.id, folder)
+    askProjectRef.current?.check(chat.id, folder)
+    saveNewChatNoProject(false)
+    setNarrowView('chat')
+  }, [
+    projectChat,
+    conversations,
+    handleProjectAdded,
+    showInPane,
+    setWorkingDir,
+  ])
 
   const handleBack = useCallback(() => {
     setNarrowView('list')
@@ -712,22 +868,73 @@ export function ChatPanel({
   const showList =
     !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
   // A finished chat a live observer will notify reads as waiting, not idle.
-  const observerWaiting = useObserverWaiting(backend, showList)
-  const listedConversations = useConversationsWithWaiting(
-    conversations,
-    observerWaiting,
+  // An empty new chat says what waits too, also where the list is away.
+  const mayBeNew =
+    displayedConversation !== undefined &&
+    displayedConversation !== null &&
+    !displayedConversation.started &&
+    !displayedConversation.parentId
+  const showsWaiting = showList || mayBeNew
+  const observerWaiting = useObserverWaiting(backend, showsWaiting)
+  const needs = useNeedsYou(backend, showsWaiting)
+  const listedConversations = useConversationsWithNeeds(
+    useConversationsWithWaiting(conversations, observerWaiting),
+    needs,
   )
-  // A reply that landed while the reader was elsewhere stays marked until
-  // they open the chat (the list's green check).
-  const onScreen = useMemo(
-    () => new Set(displayedId ? [displayedId] : []),
-    [displayedId],
-  )
-  const finishedUnseen = useFinishedUnseen(conversations, onScreen)
   const showChat =
     pinned ||
     !narrow ||
     (narrowView === 'chat' && Boolean(displayedConversation))
+  // A reply or a failure that landed while the reader was elsewhere stays
+  // marked until they open the chat; a phone's list is elsewhere too.
+  const shows = showChat && visible && displayedId ? displayedId : null
+  const onScreen = useChatsOnScreen(shows)
+  const finishedUnseen = useFinishedUnseen(conversations, onScreen)
+  const seenFailures = useSeenFailures(
+    conversations,
+    onScreen,
+    connectionState === 'connected' && !conversationsLoading,
+  )
+
+  const newChat = showChat && mayBeNew
+  // An empty answer while the harness starts says nothing yet.
+  const needsKnown =
+    !backend.listNeedsYou || chatCaps.folders || !!needs.items?.length
+  const [listRead, setListRead] = useState(false)
+  // A reconnect reads the list again: the rows stay meanwhile.
+  if (!listRead && !conversationsLoading && !conversationsError) {
+    setListRead(true)
+  }
+  const hasMoreChats = conversationsHasMore
+  const newChatFacts = useMemo(() => {
+    // Until the list was read once nobody is taken for somebody new.
+    if (!newChat || !listRead) return null
+    // The list is its newest page: more behind it is somebody's as well.
+    if (!hasMoreChats && !hasUsedChats(conversations)) return undefined
+    // A column that is one chat's has no place to open another.
+    if (pinned) return null
+    return {
+      conversations: listedConversations,
+      finishedUnseen,
+      seenFailures,
+      // A backend that can't be asked has nothing to add.
+      needs: !needsKnown ? undefined : backend.listNeedsYou ? needs.items : [],
+      inSight: onScreen,
+    }
+  }, [
+    newChat,
+    listRead,
+    hasMoreChats,
+    pinned,
+    conversations,
+    listedConversations,
+    finishedUnseen,
+    seenFailures,
+    backend.listNeedsYou,
+    needsKnown,
+    needs.items,
+    onScreen,
+  ])
 
   return (
     <div
@@ -746,11 +953,6 @@ export function ChatPanel({
         open={importOpen}
         onOpenChange={setImportOpen}
         onImported={handleSelect}
-      />
-      <OpenFolderPicker
-        open={addProjectOpen}
-        onOpenChange={setAddProjectOpen}
-        onAdded={handleProjectAdded}
       />
       {chatProjects.available ? (
         <ProjectDialogHost
@@ -816,9 +1018,9 @@ export function ChatPanel({
             resizable
             narrow={narrow}
             /* The toggle ends the top row on the edge facing the chat;
- New chat, search and import are navigation rows inside the sidebar. */
+ Search, the view options and New chat share its row in the sidebar. */
             togglePlacement="inner"
-            /* Level with New chat, which sits 6px lower than the default row. */
+            /* Level with that row, which sits 6px lower than the default one. */
             toggleClassName="top-3.5"
             /* The shadcn sidebar trigger: one panel glyph for both states,
  on the edge the pane hugs, at the nav rows' 16px stroke. */
@@ -827,41 +1029,67 @@ export function ChatPanel({
                 ? { expanded: PanelRight, collapsed: PanelRight }
                 : { expanded: PanelLeft, collapsed: PanelLeft }
             }
-            /* No title row: New chat shares the toggle's row, so the list
+            /* No title row: Search shares the toggle's row, so the list
                starts at the top instead of under an empty band. */
             headerRow={false}
             collapsedActions={
-              <IconButton
-                label="New chat"
-                tooltipSide={panelSide === 'left' ? 'right' : 'left'}
-                onClick={openNewChat}
-                size="sm"
-              >
-                <SquarePen aria-hidden />
-              </IconButton>
+              <>
+                <IconButton
+                  label="New chat"
+                  tooltipSide={panelSide === 'left' ? 'right' : 'left'}
+                  onClick={(event) =>
+                    event.shiftKey ? openNewChatBeside() : openNewChat()
+                  }
+                  size="sm"
+                >
+                  <SquarePen aria-hidden />
+                </IconButton>
+                <TerminalSessionsButton
+                  side={panelSide === 'left' ? 'right' : 'left'}
+                  onOpened={handleSelect}
+                />
+              </>
             }
           >
             <ConversationSidebar
               conversations={listedConversations}
+              modelOptions={modelOptions}
               finishedUnseen={finishedUnseen}
+              seenFailures={seenFailures}
               activeId={displayedId ?? null}
               narrow={narrow}
-              toggleGutter={!narrow}
+              toggleGutter={
+                narrow ? undefined : panelSide === 'right' ? 'left' : 'right'
+              }
               onCreate={openNewChat}
+              onCreateBeside={beside ? () => openNewChatBeside() : undefined}
               onClose={
                 narrow && !pinned && displayedConversation
                   ? () => setNarrowView('chat')
                   : undefined
               }
-              onAddProject={() => setAddProjectOpen(true)}
+              onAddProject={() => requestPaletteOpen({ page: 'add-project' })}
               onCreateInProject={handleProjectAdded}
               onImport={() => setImportOpen(true)}
+              notice={
+                <TerminalSessionsNotice
+                  narrow={narrow}
+                  onOpened={handleSelect}
+                />
+              }
               onSelect={handleSelect}
+              onDropFiles={(id, files) => {
+                // Open in another pane, it has them there: a second composer
+                // here would not.
+                if (!attachToChat(id, files)) handleSelect(id)
+              }}
               onLoadMore={
                 conversationsHasMore ? loadMoreConversations : undefined
               }
+              single={conversationsLoading ? undefined : singleConversations}
               onRename={rename}
               onRemove={requestRemoval}
+              onDiscardDraft={handleDiscardDraft}
               chatProjects={
                 chatProjects.available && chatProjects.loaded
                   ? chatProjects.projects
@@ -871,10 +1099,7 @@ export function ChatPanel({
               onSaveDetails={saveDetails}
               onMoveToProject={moveToProject}
               agentSwitch={agentSwitch}
-              onNewProject={() => requestProjectDialog({ mode: 'new' })}
-              onEditProject={(projectId) =>
-                requestProjectDialog({ mode: 'edit', projectId })
-              }
+              onEditProject={(projectId) => requestProjectDialog({ projectId })}
             />
           </PageSidebar>
         ) : null}
@@ -908,6 +1133,8 @@ export function ChatPanel({
             onPatchMessage={updateMessage}
             onCompactConversation={compactConversation}
             asideSide={panelSide === 'right' ? 'left' : 'right'}
+            newChatFacts={newChatFacts}
+            onOpenChat={handleSelect}
           />
         ) : !narrow || pinned ? (
           <section className="flex-1 flex flex-col min-w-0 min-h-0">

@@ -69,16 +69,17 @@ describe('composer controls placement', () => {
 
     const html = renderComposer(controls)
     // Wider panes: the folder and a project control (the branch) sit in the
-    // tray above the card; a footer control (the judge) sits in the card's
+    // tray, which comes after the card and is drawn on top of it (`order`); a
+    // footer control (the judge) sits in the card's
     // toolbar, after attach, folding to its icon there (never into a menu).
     const tray = html.indexOf('composer-tray')
     const card = html.indexOf('composer-card')
     const desktop = html.indexOf('composer-desktop-toolbar')
     expect(tray).toBeGreaterThan(-1)
-    expect(card).toBeGreaterThan(tray)
+    expect(tray).toBeGreaterThan(card)
     expect(desktop).toBeGreaterThan(card)
     expect(html).not.toContain('composer-project-context')
-    const above = html.slice(tray, card)
+    const above = html.slice(tray)
     const folder = above.indexOf(
       'aria-label="select folder, current folder: repo"',
     )
@@ -88,7 +89,7 @@ describe('composer controls placement', () => {
     expect(folder).toBeGreaterThan(-1)
     expect(worktree).toBeGreaterThan(folder)
     expect(above).not.toContain('judge-provider')
-    const toolbar = html.slice(desktop)
+    const toolbar = html.slice(desktop, tray)
     const attach = toolbar.indexOf('aria-label="attach files"')
     const judge = toolbar.indexOf('data-control="judge-provider"')
     expect(toolbar).toContain('data-fold="controls"')
