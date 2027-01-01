@@ -3890,14 +3890,32 @@ export function ChatView({
   const submitRef = useRef(submit)
   submitRef.current = submit
   const onQuoteSent = side?.onQuoteSent
+  // A command took the words of a chat that was never sent, so no send will let
+  // go of them. What the composer holds by now stays: typed since, or given back.
+  const letTakenDraftGo = useCallback(() => {
+    if (!conversationsCtx) return
+    const id = conversation.id
+    conversationsCtx.endFirstSend?.(id)
+    conversationsCtx.setDraftText(id, conversationsCtx.getDraftText(id) ?? '')
+    conversationsCtx.setDraftAttachments(
+      id,
+      conversationsCtx.getDraftAttachments(id) ?? [],
+    )
+  }, [conversationsCtx, conversation.id])
   const submitWithQuote = useCallback(
     async (payload: ComposerSubmitPayload) => {
       const stopsBefore = stops.get(conversation.id) ?? 0
       const message = messageRef.current?.trim() === payload.text
       messageRef.current = null
+      // As in `submit`, and before a command is looked up: the composer empties
+      // itself meanwhile, and a reload must still find the words.
+      if (conversation.draft) beginFirstSend?.(conversation.id)
       const command = message ? null : runChatCommandRef.current(payload)
       if (command) {
-        if (await command) return
+        if (await command) {
+          if (conversation.draft) letTakenDraftGo()
+          return
+        }
         // A Stop while it was looked up holds this back too.
         if ((stops.get(conversation.id) ?? 0) !== stopsBefore) {
           await composerCleared()
@@ -3927,7 +3945,16 @@ export function ChatView({
         sendingQuoteRef.current = null
       }
     },
-    [sideQuote, onQuoteSent, conversation.id, restoreDraft, onAppendMessage],
+    [
+      sideQuote,
+      onQuoteSent,
+      conversation.id,
+      conversation.draft,
+      beginFirstSend,
+      letTakenDraftGo,
+      restoreDraft,
+      onAppendMessage,
+    ],
   )
   const handleSubmit = useMemo(
     () =>
