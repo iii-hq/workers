@@ -17,13 +17,6 @@
         "description": "Move the chat although its old agent's worker is gone and cannot let go of it: what that agent remembers of the chat is lost. Only after a `release_failed` refusal with `worker_gone: true`; a worker that runs is still asked, and its refusal stands.",
         "type": "boolean"
       },
-      "confirmed": {
-        "description": "The person read why the new agent may ask less than the chat does now, and said yes: the `id` of the `needs_yes` they were shown, in the refusal of a switch or, with `when`, in `pending`. It counts for that sentence alone, and only from one of the person's own apps; with `when`, until another pick is made.",
-        "type": [
-          "string",
-          "null"
-        ]
-      },
       "harness": {
         "description": "The harness to move it to: an id from harness::harnesses::list.",
         "type": "string"
@@ -109,12 +102,23 @@
         "description": "What the person has to say yes to before the chat moves.",
         "properties": {
           "id": {
-            "description": "The yes is this id, sent as `confirmed`. Another chat, harness, permission mode or sentence has another one.",
+            "description": "The question_id for approval::confirm-move.",
+            "type": "string"
+          },
+          "mode": {
+            "default": "",
+            "description": "The chat's mode when asked.",
             "type": "string"
           },
           "sentence": {
             "description": "What the person says yes to.",
             "type": "string"
+          },
+          "valid_for_ms": {
+            "default": 0,
+            "description": "Add this to the current time in milliseconds for until.",
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
@@ -149,7 +153,7 @@
                 "type": "null"
               }
             ],
-            "description": "The person has to say yes first: a message is refused until the pick was made once more with `confirmed` as this `id`."
+            "description": "Confirm this question with approval::confirm-move before sending."
           },
           "permissions": {
             "description": "What the handover changes about what the chat asks before it acts, in a sentence for the person; absent when nothing changes.",

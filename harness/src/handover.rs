@@ -106,6 +106,9 @@ pub(crate) struct Details {
     /// The chat went to another permission mode with the move, in a sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<String>,
+    /// A question raised at release, for the next attempt at the same move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -197,6 +200,7 @@ pub(crate) fn planned(from: &str, to: &str, old_agent: Agent, new_name: &str) ->
         not_brought_back: None,
         approvals_ended: false,
         permissions: None,
+        question_id: None,
     }
 }
 

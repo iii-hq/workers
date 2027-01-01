@@ -1,25 +1,24 @@
 //! What a chat of iii's own asks after a handover, over the mock of
 //! `switch_tests.rs`: `acp-two` is the one it goes to.
 use super::*;
-use crate::calling_chat::tests::call_by;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::tests::{Stack, request};
 use crate::functions::pending_handover::PENDING_KEY;
 use crate::functions::send::handle_call as send_call;
-use crate::functions::switch::tests::{iii_stack, lines, moved_line};
-use crate::functions::switch::{SwitchRequest, handle as switch, handle_call};
+use crate::functions::switch::tests::{iii_stack, moved_line};
+use crate::functions::switch::{SwitchRequest, handle as switch};
 
 const NOT_MANUAL: &str =
     "Two doesn't follow this chat's Manual: what it does without asking is up to its own settings.";
-const GATE_STOPPED: &str = "The approval gate isn't running, so nobody can say which permission mode this chat has or hold Two to it: what it does without asking is up to its own settings.";
-
 /// The gate's settings of a chat on `mode`, as the deployment has it: nobody
 /// set it here.
 fn on_mode(mode: &str) -> Value {
     json!({"mode": mode, "always_allow": [], "approved_always": []})
 }
 fn set_mode(stack: &Stack, mode: &str) {
-    stack.data.lock().unwrap().approvals = on_mode(mode);
+    let mut data = stack.data.lock().unwrap();
+    data.move_answer = Value::Null;
+    data.approvals = on_mode(mode);
 }
 /// A chat of iii's own on an engine whose gate answers `approvals`.
 async fn with(approvals: Value) -> Stack {
@@ -36,31 +35,33 @@ async fn with(approvals: Value) -> Stack {
 async fn on(mode: &str) -> Stack {
     with(on_mode(mode)).await
 }
-fn to_two(confirmed: Value) -> SwitchRequest {
-    let req = json!({"session_id": "s1", "harness": "acp-two", "confirmed": confirmed});
-    serde_json::from_value(req).unwrap()
-}
 fn body(error: HarnessError) -> Value {
     serde_json::from_str(&error.to_string()).unwrap()
 }
 /// Moves the chat to `acp-two`; `Err` is the refusal's body.
-async fn move_now(stack: &Stack, confirmed: Value) -> Result<(), Value> {
-    let moved = switch(&stack.deps, to_two(confirmed)).await;
+async fn move_now(stack: &Stack, question: Value) -> Result<(), Value> {
+    if !question.is_null() {
+        stack.confirm_move("acp-two", &question);
+    }
+    let req = json!({"session_id": "s1", "harness": "acp-two"});
+    let moved = switch(&stack.deps, serde_json::from_value(req).unwrap()).await;
     moved.map(drop).map_err(body)
 }
-/// The id of the yes that `answer` was refused for.
 #[track_caller]
 fn needs_yes(answer: Result<(), Value>, sentence: &str) -> Value {
     let refused = answer.unwrap_err();
-    let id = refused["needs_yes"]["id"].clone();
-    assert!(id.is_string(), "{refused}");
+    let q = &refused["needs_yes"];
+    assert!(q["id"].is_string(), "{refused}");
+    assert_eq!(q["sentence"], sentence);
     assert_eq!(
-        refused,
-        json!({"code": "switch_refused", "message": sentence, "reason": "needs_yes",
-            "session_id": "s1", "from": "iii", "to": "acp-two",
-            "needs_yes": {"id": id, "sentence": sentence}})
+        refused["message"],
+        format!("{sentence} Confirm this move first.")
     );
-    id
+    assert_eq!(refused["code"], "switch_refused");
+    assert_eq!(refused["reason"], "needs_yes");
+    assert_eq!(refused["from"], "iii");
+    assert_eq!(refused["to"], "acp-two");
+    q.clone()
 }
 #[track_caller]
 fn moved(stack: &Stack) {
@@ -104,8 +105,12 @@ async fn leaving_iii_for_an_agent_with_its_own_settings_needs_a_yes_on_manual_an
     ] {
         let stack = with(approvals).await;
         let yes = needs_yes(move_now(&stack, Value::Null).await, sentence);
-        // Asked again it is the same question.
-        assert_eq!(needs_yes(move_now(&stack, json!("")).await, sentence), yes);
+        assert_eq!(yes["valid_for_ms"], 600_000);
+        assert_eq!(yes["mode"], stack.data.lock().unwrap().approvals["mode"]);
+        assert_eq!(
+            needs_yes(move_now(&stack, Value::Null).await, sentence),
+            yes
+        );
         untouched(&stack);
         move_now(&stack, yes).await.unwrap();
         moved(&stack);
@@ -120,7 +125,7 @@ async fn leaving_iii_for_an_agent_with_its_own_settings_needs_a_yes_on_manual_an
 
 // Prevents: a stopped gate taken for none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stopped_gate_needs_a_yes() {
+async fn a_record_or_configuration_keeps_the_chat_while_the_gate_is_away() {
     let record = |stack: &Stack| {
         let key = (GATE_RECORDS.to_string(), "s1".to_string());
         let mut data = stack.data.lock().unwrap();
@@ -130,17 +135,29 @@ async fn a_stopped_gate_needs_a_yes() {
         let mut data = stack.data.lock().unwrap();
         (data.gate_rules, data.gate_stopped) = (json!([]), true);
     };
-    let nobody_knows = |stack: &Stack| stack.data.lock().unwrap().gate_rules = json!("down");
-    let left_behind: [&dyn Fn(&Stack); 3] = [&record, &entry, &nobody_knows];
-    for (case, leave) in left_behind.iter().enumerate() {
+    let left_behind: [&dyn Fn(&Stack); 2] = [&record, &entry];
+    for leave in left_behind {
         let stack = with(Value::Null).await;
         leave(&stack);
-        let yes = needs_yes(move_now(&stack, Value::Null).await, GATE_STOPPED);
+        let refused = move_now(&stack, Value::Null).await.unwrap_err();
+        assert_eq!(refused["message"], GATE_STOPPED);
+        assert_eq!(
+            pick(&stack, json!({})).await.unwrap_err()["message"],
+            GATE_STOPPED
+        );
         untouched(&stack);
-        let went = move_now(&stack, yes).await;
-        assert_eq!(went, Ok(()), "{case}");
-        moved(&stack);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_configuration_keeps_the_chat() {
+    let stack = with(Value::Null).await;
+    stack.data.lock().unwrap().gate_rules = json!("down");
+    assert_eq!(
+        move_now(&stack, Value::Null).await.unwrap_err()["message"],
+        GATE_STOPPED
+    );
+    untouched(&stack);
 }
 
 // Prevents: a mode nobody could read taken for Full.
@@ -205,8 +222,14 @@ async fn the_mode_is_read_once_more_right_before_the_move() {
         &NOT_MANUAL.replace("Manual", "Auto"),
     );
     looked_at(&stack, "auto");
-    set_mode(&stack, "full");
-    move_now(&stack, yes).await.unwrap();
+    stack.data.lock().unwrap().approvals = on_mode("full");
+    stack.data.lock().unwrap().at_take = Some(Value::Null);
+    needs_yes(
+        move_now(&stack, yes).await,
+        &NOT_MANUAL.replace("Manual", "Auto"),
+    );
+    untouched(&stack);
+    move_now(&stack, Value::Null).await.unwrap();
     moved(&stack);
 }
 
@@ -222,46 +245,48 @@ fn a_yes_is_for_one_chat_one_agent_and_one_mode() {
         to: to.into(),
         to_name: "Two".into(),
         mode,
+        valid_for_ms: 600_000,
     };
     let asked = rights("s1", "acp-two", Mode::Manual);
-    let yes = asked.question().unwrap().id;
+    let yes = asked.question().unwrap();
     assert_eq!(asked.unanswered(Some(&yes)), None);
     assert!(asked.unanswered(None).is_some());
-    assert!(asked.unanswered(Some("yes")).is_some());
+    let mut other = yes.clone();
+    other.sentence.push_str(" More.");
+    assert!(asked.unanswered(Some(&other)).is_some());
     for other in [
         rights("s2", "acp-two", Mode::Manual),
         rights("s1", "acp-three", Mode::Manual),
         rights("s1", "acp-two", Mode::Auto),
-        rights("s1", "acp-two", Mode::GateStopped),
     ] {
         assert!(other.unanswered(Some(&yes)).is_some(), "{other:?}");
     }
 }
 
-// Prevents: an agent, or a worker that calls for one, that says yes in the
-// person's place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_the_persons_apps_say_yes() {
-    let stack = on("manual").await;
-    let yes = needs_yes(move_now(&stack, Value::Null).await, NOT_MANUAL);
-    let by = async |worker: &str, confirmed: &Value| {
-        let call = handle_call(&stack.deps, to_two(confirmed.clone()));
-        let answer = iii_sdk::scope(call_by(worker), call).await;
-        answer.map(drop).map_err(body)
+async fn the_gate_decides_for_every_invocation() {
+    let ctx = iii_sdk::InvocationCtx {
+        function_id: "harness::switch".into(),
+        invocation_id: "i".into(),
+        caller: Some(iii_sdk::Caller {
+            function_id: Some("test::move".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
     };
-    for worker in ["harness", "iii-cli:call", "kanban", "acp-client"] {
-        let refused = by(worker, &yes).await.unwrap_err();
-        assert_eq!(refused["code"], "yes_not_from_person", "{worker}");
-        // It may ask, and is told what is missing.
-        needs_yes(by(worker, &Value::Null).await, NOT_MANUAL);
+    for context in [None, Some(ctx)] {
+        let stack = on("manual").await;
+        let run = || iii_sdk::scope(context.clone(), move_now(&stack, Value::Null));
+        let question = needs_yes(run().await, NOT_MANUAL);
+        untouched(&stack);
+        stack.confirm_move("acp-two", &question);
+        run().await.unwrap();
+        moved(&stack);
     }
-    // A caller nobody names.
-    let refused = handle_call(&stack.deps, to_two(yes.clone())).await;
-    assert_eq!(body(refused.unwrap_err())["code"], "yes_not_from_person");
-    untouched(&stack);
-    assert!(lines(&stack, "harness_switch_failed").is_empty());
-    by("browser:387093df", &yes).await.unwrap();
-    moved(&stack);
 }
 
 /// Picks `acp-two` for the next message; `Err` is the refusal's body.
@@ -280,13 +305,14 @@ fn pick_of(more: Value) -> SwitchRequest {
 fn shown(stack: &Stack) -> Value {
     stack.data.lock().unwrap().metadata[PENDING_KEY].clone()
 }
-/// The id of the question the pick shows.
+/// The question the pick shows.
 #[track_caller]
 fn asked(stack: &Stack, sentence: &str) -> Value {
     let pick = shown(stack);
     assert_eq!(pick["permissions"], sentence);
     assert_eq!(pick["needs_yes"]["sentence"], sentence);
-    pick["needs_yes"]["id"].clone()
+    assert_eq!(pick["needs_yes"]["valid_for_ms"], 86_400_000);
+    pick["needs_yes"].clone()
 }
 /// The person's next message.
 async fn send(stack: &Stack) -> Result<(), Value> {
@@ -316,44 +342,30 @@ fn waits(stack: &Stack) {
     }
 }
 
-// Prevents: a chat that goes with a message whose writer was never asked, and a
-// yes that counts for a later pick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pick_needs_the_yes_before_the_message_goes() {
-    let not_auto = NOT_MANUAL.replace("Manual", "Auto");
-    let stopped = json!({"stopped": true});
-    for (approvals, sentence) in [
-        (on_mode("manual"), NOT_MANUAL),
-        (on_mode("auto"), not_auto.as_str()),
-        (stopped.clone(), GATE_STOPPED),
-    ] {
-        let stack = with(Value::Null).await;
-        {
-            let mut data = stack.data.lock().unwrap();
-            if approvals == stopped {
-                (data.gate_rules, data.gate_stopped) = (json!([]), true);
-            } else {
-                data.approvals = approvals;
-            }
-        }
+async fn a_pick_can_be_confirmed_before_the_next_message() {
+    for mode in ["manual", "auto"] {
+        let stack = on(mode).await;
+        let sentence = NOT_MANUAL.replace("Manual", if mode == "auto" { "Auto" } else { "Manual" });
         pick(&stack, json!({})).await.unwrap();
         let first = shown(&stack);
-        let id = asked(&stack, sentence);
-        assert_eq!(needs_yes(send(&stack).await, sentence), id);
-        assert_eq!(shown(&stack), first, "the pick stays");
+        let question = asked(&stack, &sentence);
+        assert_eq!(needs_yes(send(&stack).await, &sentence), question);
+        assert_eq!(shown(&stack), first);
         waits(&stack);
-
-        pick(&stack, json!({"confirmed": id})).await.unwrap();
-        assert!(shown(&stack)["needs_yes"].is_null());
-        assert_eq!(shown(&stack)["permissions"], sentence);
-        // The next pick is not the one the person said yes to.
-        pick(&stack, json!({"speed": "fast"})).await.unwrap();
-        assert_eq!(needs_yes(send(&stack).await, sentence), id);
-        waits(&stack);
-
-        let again = json!({"speed": "fast", "confirmed": id});
-        pick(&stack, again).await.unwrap();
+        stack.confirm_move("acp-two", &question);
+        if mode == "manual" {
+            pick(&stack, json!({"speed":"fast"})).await.unwrap();
+            assert!(shown(&stack)["needs_yes"].is_null());
+        }
+        assert!(
+            stack
+                .calls("approval::confirmed-move")
+                .iter()
+                .all(|p| p["end"].is_null())
+        );
         send(&stack).await.unwrap();
+        assert!(stack.data.lock().unwrap().move_answer.is_null());
         moved(&stack);
     }
     for approvals in [on_mode("full"), Value::Null] {
@@ -378,21 +390,26 @@ async fn the_mode_is_read_again_when_the_message_comes() {
             pick(&stack, json!({})).await.unwrap();
             if before == "auto" {
                 let yes = asked(&stack, &not_auto);
-                pick(&stack, json!({"confirmed": yes})).await.unwrap();
+                stack.confirm_move("acp-two", &yes);
+                pick(&stack, json!({})).await.unwrap();
             }
             let picked = shown(&stack);
             assert!(picked["needs_yes"].is_null());
-            set_mode(&stack, "manual");
             if meanwhile {
-                stack.data.lock().unwrap().earlier_approvals =
-                    [on_mode(before), on_mode(before)].into();
+                let mut data = stack.data.lock().unwrap();
+                data.earlier_approvals = [on_mode(before), on_mode(before)].into();
+                data.approvals = on_mode("manual");
+                data.at_take = Some(Value::Null);
+            } else {
+                set_mode(&stack, "manual");
             }
             let id = needs_yes(send(&stack).await, NOT_MANUAL);
             waits(&stack);
             // Every client sees what there is to say yes to; the pick is the same.
             assert_eq!(asked(&stack, NOT_MANUAL), id);
             assert_eq!(shown(&stack)["picked_at"], picked["picked_at"]);
-            pick(&stack, json!({"confirmed": id})).await.unwrap();
+            stack.data.lock().unwrap().at_take = None;
+            stack.confirm_move("acp-two", &id);
             send(&stack).await.unwrap();
             moved(&stack);
         }
@@ -431,22 +448,22 @@ async fn a_mode_that_is_not_said_stops_the_pick_and_the_message() {
     }
 }
 
-// Prevents: an agent that says yes with a pick, for the person's next message.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_the_persons_apps_say_yes_with_a_pick() {
+async fn a_confirmation_field_is_refused_on_a_switch_or_a_pick() {
     let stack = on("manual").await;
-    pick(&stack, json!({})).await.unwrap();
-    let yes = json!({"confirmed": asked(&stack, NOT_MANUAL)});
-    let by = async |worker: &str| {
-        let call = handle_call(&stack.deps, pick_of(yes.clone()));
-        let answer = iii_sdk::scope(call_by(worker), call).await;
-        answer.map(drop).map_err(body)
-    };
-    let refused = by("iii-cli:call").await.unwrap_err();
-    assert_eq!(refused["code"], "yes_not_from_person");
-    needs_yes(send(&stack).await, NOT_MANUAL);
-    waits(&stack);
-    by("browser:387093df").await.unwrap();
-    send(&stack).await.unwrap();
-    moved(&stack);
+    for when in [Value::Null, json!("next_message")] {
+        for value in [json!("yes"), Value::Null, json!(false)] {
+            let req =
+                json!({"session_id":"s1", "harness":"acp-two", "when":when, "confirmed":value});
+            let result = switch(&stack.deps, serde_json::from_value(req).unwrap()).await;
+            let refused = body(result.unwrap_err());
+            assert_eq!(refused["code"], "unknown_field");
+            assert_eq!(
+                refused["message"],
+                "Leave out `confirmed` and confirm the move with approval::confirm-move."
+            );
+        }
+    }
+    untouched(&stack);
+    assert!(stack.calls("approval::confirmed-move").is_empty());
 }

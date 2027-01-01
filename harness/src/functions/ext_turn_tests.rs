@@ -67,6 +67,10 @@ pub(crate) struct Data {
     /// What `approval::get-settings` answers as `settings`: unset, there is no
     /// gate; `"down"`, it fails.
     pub(crate) approvals: Value,
+    /// A confirmation held by the gate, scoped to the chat and target.
+    pub(crate) move_answer: Value,
+    /// What the gate holds when the harness takes the answer.
+    pub(crate) at_take: Option<Value>,
     /// What it answers before that, one after the other: the person changed
     /// [`Self::approvals`] meanwhile.
     pub(crate) earlier_approvals: VecDeque<Value>,
@@ -484,14 +488,38 @@ impl Data {
             }
             "approval::list-pending" if self.held_calls.is_null() => Err(NOT_FOUND.into()),
             "approval::list-pending" => Ok(json!({"pending": self.held_calls})),
+            "approval::confirmed-move" => {
+                let end = p["end"] == true;
+                if end && let Some(answer) = self.at_take.take() {
+                    self.move_answer = answer;
+                }
+                match self.move_answer.as_str() {
+                    Some("missing") => return Err(NOT_FOUND.into()),
+                    Some("hang") => return Err(NO_REPLY.into()),
+                    Some("invalid") => return Ok(json!({"question_id": "q"})),
+                    _ => {}
+                }
+                if self.move_answer["session_id"] != p["session_id"]
+                    || self.move_answer["to"] != p["to"]
+                {
+                    return Ok(json!({}));
+                }
+                let answer = self.move_answer["answer"].clone();
+                if end {
+                    self.move_answer = Value::Null;
+                }
+                Ok(answer)
+            }
             "approval::set-mode" if self.fail_set_mode => Err("gate stopped".into()),
             "approval::set-mode" if self.approvals.is_null() => Err(NOT_FOUND.into()),
             "approval::set-mode" => {
+                self.move_answer = Value::Null;
                 self.approvals["mode"] = p["mode"].clone();
                 Ok(json!({"settings": self.approvals}))
             }
             "approval::clear-grants" if self.fail_clear_grants => Err("gate stopped".into()),
             "approval::clear-grants" => {
+                self.move_answer = Value::Null;
                 self.approvals["always_allow"] = json!([]);
                 self.approvals["approved_always"] = json!([]);
                 if self.lose_clear_grants_answer {
@@ -771,6 +799,16 @@ impl Stack {
     }
     pub(crate) async fn with_switch_workers(self) -> Self {
         self.with_registry(&SWITCH_REGISTRY).await
+    }
+    pub(crate) fn confirm_move(&self, to: &str, question: &Value) {
+        let now = crate::types::message::AgentMessage::now_ms();
+        let until = now + question["valid_for_ms"].as_i64().unwrap();
+        self.data.lock().unwrap().move_answer = json!({
+            "session_id": "s1", "to": to, "answer": {
+                "question_id": question["id"], "sentence": question["sentence"],
+                "mode": question["mode"], "confirmed_at": now, "until": until
+            }
+        });
     }
     pub(crate) fn calls(&self, function: &str) -> Vec<Value> {
         self.data

@@ -24,11 +24,12 @@ pub(super) fn two_goes_its_own_way(stack: &Stack) {
     );
 }
 fn set_mode(stack: &Stack, mode: &str) {
-    stack.data.lock().unwrap().approvals =
-        json!({"mode": mode, "always_allow": [], "approved_always": []});
+    let mut data = stack.data.lock().unwrap();
+    data.move_answer = Value::Null;
+    data.approvals = json!({"mode": mode, "always_allow": [], "approved_always": []});
 }
 /// A chat of Fake's on `mode`, on an engine with an approval gate.
-async fn on(mode: &str) -> Stack {
+pub(super) async fn on(mode: &str) -> Stack {
     let stack = switch_stack_with_gate(true).await;
     set_mode(&stack, mode);
     stack
@@ -43,19 +44,22 @@ fn harness_of(stack: &Stack) -> Value {
 fn shown(stack: &Stack) -> Value {
     stack.data.lock().unwrap().metadata[PENDING_KEY].clone()
 }
-/// The id of the question the pick shows.
-fn asked(stack: &Stack) -> Value {
-    let id = shown(stack)["needs_yes"]["id"].clone();
-    assert!(id.is_string(), "nothing to say yes to");
-    id
+/// The question the pick shows.
+pub(super) fn asked(stack: &Stack) -> Value {
+    let question = shown(stack)["needs_yes"].clone();
+    assert!(question["id"].is_string(), "nothing to say yes to");
+    assert_eq!(question["valid_for_ms"], 86_400_000);
+    question
 }
-/// Moves the chat to `acp-two` now; `Err` is the refusal's body.
-async fn move_now(stack: &Stack, confirmed: Value) -> Result<(), Value> {
-    let req = json!({"session_id": "s1", "harness": "acp-two", "confirmed": confirmed});
+pub(super) async fn move_now(stack: &Stack, question: Value) -> Result<(), Value> {
+    if !question.is_null() {
+        stack.confirm_move("acp-two", &question);
+    }
+    let req = json!({"session_id": "s1", "harness": "acp-two"});
     let moved = switch(&stack.deps, serde_json::from_value(req).unwrap()).await;
     moved.map(drop).map_err(body)
 }
-async fn pick(stack: &Stack, more: Value) {
+pub(super) async fn pick(stack: &Stack, more: Value) {
     let mut req = json!({"session_id": "s1", "harness": "acp-two", "when": "next_message"});
     for (key, value) in more.as_object().unwrap() {
         req[key] = value.clone();
@@ -65,7 +69,7 @@ async fn pick(stack: &Stack, more: Value) {
         .unwrap();
 }
 /// The person's message, from a client that knows nothing of any of this.
-async fn send(stack: &Stack) -> Result<(), Value> {
+pub(super) async fn send(stack: &Stack) -> Result<(), Value> {
     let req = json!({"session_id": "s1", "message": "go on", "idempotency_key": "k"});
     let sent = handle_call(&stack.deps, request(req)).await;
     sent.map(drop).map_err(body)
@@ -74,7 +78,7 @@ fn body(error: HarnessError) -> Value {
     let text = error.to_string();
     serde_json::from_str(&text).unwrap_or(json!(text))
 }
-/// The id of the yes that `answer` was refused for.
+/// The question the gate needs to confirm.
 #[track_caller]
 fn needs_yes(answer: Result<(), Value>, sentence: &str) -> Value {
     let refused = answer.unwrap_err();
@@ -83,15 +87,15 @@ fn needs_yes(answer: Result<(), Value>, sentence: &str) -> Value {
         (
             &json!("switch_refused"),
             &json!("needs_yes"),
-            &json!(sentence)
+            &json!(format!("{sentence} Confirm this move first."))
         )
     );
     assert_eq!(refused["needs_yes"]["sentence"], sentence);
-    refused["needs_yes"]["id"].clone()
+    refused["needs_yes"].clone()
 }
 /// The old agent has the chat and was never asked to let go.
 #[track_caller]
-fn untouched(stack: &Stack) {
+pub(super) fn untouched(stack: &Stack) {
     assert_eq!(harness_of(stack), "acp-fake");
     for call in [
         "acp-fake::harness::release",
@@ -137,6 +141,7 @@ fn what_a_handover_changes_is_a_yes_a_change_or_nothing() {
         to: "acp-opencode".into(),
         to_name: "OpenCode".into(),
         follows,
+        valid_for_ms: 600_000,
         mode,
         asks,
     };
@@ -208,21 +213,14 @@ fn what_a_handover_changes_is_a_yes_a_change_or_nothing() {
         let asked = rights.question().map(|question| question.sentence);
         assert_eq!(asked, sentence, "{case}");
     }
-    // Without a gate there is no mode, so following it helps nobody.
     for follows in [true, false] {
-        for (mode, asks, yes) in [
-            (NoGate, NoMore, false),
-            (NoGate, Unknown, true),
-            (NoGate, More, true),
-            (GateStopped, NoMore, true),
-            (GateStopped, Unknown, true),
-        ] {
-            let rights = rights(follows, mode, asks);
-            assert_eq!(rights.question().is_some(), yes, "{mode:?} {asks:?}");
-            assert!(!rights.sets_manual(), "{mode:?} {asks:?}");
+        for asks in [NoMore, More, Unknown] {
+            let rights = rights(follows, NoGate, asks);
+            assert_eq!(rights.information().is_some(), asks != NoMore);
+            assert!(rights.question().is_none());
+            assert!(!rights.sets_manual());
         }
-        assert!(rights(follows, GateStopped, More).is_stuck());
-        assert!(!rights(follows, NoGate, More).is_stuck());
+        assert!(rights(follows, GateStopped, More).question().is_none());
     }
 }
 
@@ -374,23 +372,15 @@ async fn an_agent_that_does_not_follow_the_mode_needs_a_yes_with_the_pick() {
     two_goes_its_own_way(&stack);
     pick(&stack, json!({})).await;
     let first = shown(&stack);
-    let id = asked(&stack);
-    assert_eq!(
-        first["needs_yes"],
-        json!({"id": id, "sentence": NOT_MANUAL})
-    );
+    let question = asked(&stack);
+    assert_eq!(question["mode"], "manual");
     assert_eq!(first["permissions"], NOT_MANUAL);
-    assert_eq!(needs_yes(send(&stack).await, NOT_MANUAL), id);
+    assert_eq!(needs_yes(send(&stack).await, NOT_MANUAL), question);
     untouched(&stack);
     assert_eq!(shown(&stack), first, "the pick stays");
-    pick(&stack, json!({"confirmed": id})).await;
-    assert!(shown(&stack)["needs_yes"].is_null());
-    // The next pick is not the one the person said yes to.
+    stack.confirm_move("acp-two", &question);
     pick(&stack, json!({"speed": "fast"})).await;
-    needs_yes(send(&stack).await, NOT_MANUAL);
-    untouched(&stack);
-
-    pick(&stack, json!({"speed": "fast", "confirmed": id})).await;
+    assert!(shown(&stack)["needs_yes"].is_null());
     assert_eq!(shown(&stack)["permissions"], NOT_MANUAL);
     send(&stack).await.unwrap();
     assert_eq!(harness_of(&stack), "acp-two");
@@ -404,18 +394,16 @@ async fn a_yes_counts_for_the_sentence_that_was_shown() {
     two_goes_its_own_way(&stack);
     pick(&stack, json!({})).await;
     let to_auto = asked(&stack);
-    assert_eq!(
-        needs_yes(move_now(&stack, Value::Null).await, &not_auto),
-        to_auto
-    );
+    let question = needs_yes(move_now(&stack, Value::Null).await, &not_auto);
+    assert_eq!(question["id"], to_auto["id"]);
+    assert_eq!(question["valid_for_ms"], 600_000);
     set_mode(&stack, "manual");
-    // The answer brings the new sentence, with the pick and with a switch.
-    pick(&stack, json!({"confirmed": to_auto})).await;
+    stack.confirm_move("acp-two", &to_auto);
+    pick(&stack, json!({})).await;
     assert_eq!(shown(&stack)["needs_yes"]["sentence"], NOT_MANUAL);
-    let to_manual = needs_yes(move_now(&stack, to_auto.clone()).await, NOT_MANUAL);
-    assert_eq!(to_manual, asked(&stack));
-    assert_ne!(to_manual, to_auto);
-    needs_yes(move_now(&stack, json!("yes")).await, NOT_MANUAL);
+    let to_manual = needs_yes(move_now(&stack, Value::Null).await, NOT_MANUAL);
+    assert_eq!(to_manual["id"], asked(&stack)["id"]);
+    assert_ne!(to_manual["id"], to_auto["id"]);
     untouched(&stack);
     move_now(&stack, to_manual).await.unwrap();
     assert_eq!(harness_of(&stack), "acp-two");
@@ -441,12 +429,14 @@ async fn the_mode_is_read_again_when_the_message_comes() {
     let stack = on("auto").await;
     two_goes_its_own_way(&stack);
     pick(&stack, json!({})).await;
-    pick(&stack, json!({"confirmed": asked(&stack)})).await;
+    stack.confirm_move("acp-two", &asked(&stack));
+    pick(&stack, json!({})).await;
     assert!(shown(&stack)["needs_yes"].is_null());
     set_mode(&stack, "manual");
     needs_yes(send(&stack).await, NOT_MANUAL);
     untouched(&stack);
-    pick(&stack, json!({"confirmed": asked(&stack)})).await;
+    stack.confirm_move("acp-two", &asked(&stack));
+    pick(&stack, json!({})).await;
     send(&stack).await.unwrap();
     assert_eq!(harness_of(&stack), "acp-two");
 }
@@ -488,7 +478,8 @@ async fn full_needs_a_yes_when_nobody_knows_what_the_old_agent_asked() {
         pick(&stack, json!({})).await;
         assert_eq!(needs_yes(send(&stack).await, sentence), asked(&stack));
         untouched(&stack);
-        pick(&stack, json!({"confirmed": asked(&stack)})).await;
+        stack.confirm_move("acp-two", &asked(&stack));
+        pick(&stack, json!({})).await;
         send(&stack).await.unwrap();
         assert_eq!(
             (mode_of(&stack), harness_of(&stack)),
@@ -557,7 +548,9 @@ async fn a_release_that_brings_up_a_yes_keeps_the_chat() {
         assert_eq!(refused["needs_yes"]["sentence"], both);
         let message = refused["message"].as_str().unwrap();
         assert!(
-            message.starts_with(&format!("{both} Fake already ended")),
+            message.starts_with(&format!(
+                "{both} Confirm this move first. Fake already ended"
+            )),
             "{message}"
         );
         assert_eq!(harness_of(stack), "acp-fake");
@@ -570,26 +563,29 @@ async fn a_release_that_brings_up_a_yes_keeps_the_chat() {
     let refused = move_now(&stack, Value::Null).await.unwrap_err();
     stays(&stack, &refused);
 
-    // Its yes counts, though the worker says before the next release, too, that
-    // the agent asks for nothing.
-    let yes = refused["needs_yes"]["id"].clone();
-    pick(&stack, json!({"confirmed": yes})).await;
-    let pick_now = shown(&stack);
-    assert!(pick_now["needs_yes"].is_null());
-    assert_eq!(pick_now["permissions"], both);
+    stack.confirm_move("acp-two", &refused["needs_yes"]);
+    pick(&stack, json!({})).await;
+    assert!(shown(&stack)["needs_yes"].is_null());
+    assert_eq!(shown(&stack)["permissions"], both);
+    send(&stack).await.unwrap();
+    assert_eq!(mode_of(&stack), "manual");
 
-    // Before each release nobody can say it, so the person is asked something
-    // else first. The yes to what the release said counts all the same.
+    // A release can ask a different question after the gate answered the first.
+    let stack = on("full").await;
+    two_goes_its_own_way(&stack);
     stack.data.lock().unwrap().options_view = json!("down");
+    stack.data.lock().unwrap().release = json!({"status": "released", "asks": true});
     pick(&stack, json!({})).await;
     let unsure = asked(&stack);
-    pick(&stack, json!({"confirmed": unsure})).await;
+    stack.confirm_move("acp-two", &unsure);
     stays(&stack, &send(&stack).await.unwrap_err());
     let told = asked(&stack);
-    assert_ne!(told, unsure);
-    // Sent again without a yes, it stays the same question.
+    assert_ne!(told["id"], unsure["id"]);
+    let again = needs_yes(move_now(&stack, Value::Null).await, &both);
+    assert_eq!(again["id"], told["id"]);
     assert_eq!(needs_yes(send(&stack).await, &both), told);
-    pick(&stack, json!({"confirmed": told})).await;
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+    stack.confirm_move("acp-two", &told);
     send(&stack).await.unwrap();
     assert_eq!(
         (mode_of(&stack), harness_of(&stack)),
@@ -613,8 +609,9 @@ async fn the_mode_is_read_once_more_right_before_the_move() {
     assert!(stack.calls("session::set-harness").is_empty());
     assert_eq!(lines(&stack, "harness_switch_failed").len(), 1);
     // The pick shows it, and the yes to it counts.
-    assert_eq!(asked(&stack), refused["needs_yes"]["id"]);
-    pick(&stack, json!({"confirmed": asked(&stack)})).await;
+    assert_eq!(asked(&stack), refused["needs_yes"]);
+    stack.confirm_move("acp-two", &asked(&stack));
+    pick(&stack, json!({})).await;
     send(&stack).await.unwrap();
     assert_eq!(harness_of(&stack), "acp-two");
 
@@ -646,43 +643,30 @@ async fn the_mode_is_read_once_more_right_before_the_move() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn without_a_gate_what_asked_or_may_have_needs_a_yes() {
+async fn without_a_gate_the_sentence_goes_with_the_move() {
     for view in [json!("down"), json!({"asks": true})] {
         let stack = switch_stack().await;
         finished_turn(&stack).await;
         stack.data.lock().unwrap().options_view = view;
         pick(&stack, json!({})).await;
-        // A phone has no place for a yes.
-        assert_eq!(send(&stack).await.unwrap_err()["reason"], "needs_yes");
-        untouched(&stack);
-        pick(&stack, json!({"confirmed": asked(&stack)})).await;
+        let shown = shown(&stack);
+        assert!(shown["needs_yes"].is_null());
+        assert!(shown["permissions"].is_string());
         send(&stack).await.unwrap();
         assert_eq!(harness_of(&stack), "acp-two");
+        assert_eq!(moved_line(&stack)["permissions"], shown["permissions"]);
         assert!(stack.calls("approval::set-mode").is_empty());
+        assert!(stack.calls("approval::confirmed-move").is_empty());
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stopped_gate_holds_nobody_to_a_mode() {
-    let stack = switch_stack().await;
-    finished_turn(&stack).await;
-    let key = ("approval_settings".to_string(), "s1".to_string());
-    let record = json!({"mode": "full", "always_allow": [], "approved_always": []});
-    stack.data.lock().unwrap().state.insert(key, record);
+async fn a_gate_seen_in_the_registry_still_counts_while_away() {
+    use crate::functions::ext_turn::tests::SWITCH_REGISTRY;
+    let stack = on("full").await.with_registry(&SWITCH_REGISTRY).await;
+    stack.data.lock().unwrap().approvals = Value::Null;
     let refused = move_now(&stack, Value::Null).await.unwrap_err();
-    assert_eq!(refused["reason"], "needs_yes");
-    stack.data.lock().unwrap().options_view = json!({"asks": true});
-    let yes = refused["needs_yes"]["id"].clone();
-    let refused = move_now(&stack, yes).await.unwrap_err();
-    assert_eq!(
-        (&refused["reason"], &refused["message"]),
-        (
-            &json!("mode_unread"),
-            &json!(
-                "Fake asked you first in this chat, so the chat goes to Manual when it goes to Two, but the approval-gate worker isn't running. Start approval-gate, then switch."
-            )
-        )
-    );
+    assert_eq!(refused["message"], GATE_STOPPED);
     untouched(&stack);
 }
 

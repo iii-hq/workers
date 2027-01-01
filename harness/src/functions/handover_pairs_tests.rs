@@ -21,6 +21,7 @@ async fn chat(from: &str, mode: &str) -> Stack {
     ids.extend([
         "approval::get-settings",
         "approval::clear-grants",
+        "approval::confirmed-move",
         "claude-code::harness::describe",
         "claude-code::harness::turn",
         "claude-code::harness::release",
@@ -46,7 +47,10 @@ async fn chat(from: &str, mode: &str) -> Stack {
 }
 
 async fn move_to(stack: &Stack, to: &str, yes: Value) -> Result<(), Value> {
-    let req = json!({"session_id":"s1", "harness":to, "confirmed":yes});
+    if !yes.is_null() {
+        stack.confirm_move(to, &yes);
+    }
+    let req = json!({"session_id":"s1", "harness":to});
     switch(&stack.deps, serde_json::from_value(req).unwrap())
         .await
         .map(drop)
@@ -81,7 +85,7 @@ fn question(answer: Result<(), Value>) -> Value {
     assert_eq!(refused["reason"], "needs_yes", "{refused}");
     let id = refused["needs_yes"]["id"].clone();
     assert!(id.is_string(), "{refused}");
-    id
+    refused["needs_yes"].clone()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -115,6 +119,15 @@ async fn each_move_asks_only_when_the_new_agent_may_ask_less() {
                 answer = move_to(&stack, to, yes).await;
             }
             assert_eq!(answer, Ok(()), "{case}");
+            let reads = stack.calls("approval::confirmed-move");
+            if asks {
+                let read = json!({"session_id":"s1", "to":to});
+                let take = json!({"session_id":"s1", "to":to, "end":true});
+                assert_eq!(reads, [read.clone(), read, take], "{case}");
+                assert!(stack.data.lock().unwrap().move_answer.is_null());
+            } else {
+                assert!(reads.is_empty(), "{case}");
+            }
             assert_eq!(stack.data.lock().unwrap().harness, to, "{case}");
             assert_eq!(stack.data.lock().unwrap().approvals["mode"], mode, "{case}");
             if from != III {
@@ -291,9 +304,8 @@ async fn a_pick_for_iii_takes_the_release_into_account() {
     let body: Value = serde_json::from_str(&refused.to_string()).unwrap();
     assert_eq!(body["reason"], "needs_yes");
     assert_eq!(stack.data.lock().unwrap().harness, CLAUDE);
-    let mut pick = pick;
-    pick["confirmed"] = body["needs_yes"]["id"].clone();
-    picked(&stack, pick).await;
+    stack.confirm_move(III, &body["needs_yes"]);
+    assert!(picked(&stack, pick).await.needs_yes.is_none());
     send(&stack.deps, message()).await.unwrap();
     assert_eq!(stack.data.lock().unwrap().harness, III);
     assert_eq!(stack.data.lock().unwrap().approvals["mode"], "full");

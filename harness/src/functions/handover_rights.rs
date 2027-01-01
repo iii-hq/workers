@@ -8,8 +8,8 @@
 //!   Manual with it ([`Rights::set_manual`]).
 //! - iii's own agent asks about more on Manual and on Auto than another one that
 //!   follows the mode, and a new agent that does not follow it may ask less than
-//!   the chat did. So may any without a gate, or on Auto or Full when nobody knows what
-//!   the old one asked. Then the person has to say yes first ([`Rights::question`]).
+//!   the chat did. On Auto or Full the old agent's settings may be unknown.
+//!   The gate confirms these moves ([`Rights::question`]).
 //!
 //! The old agent can also say at release that it asked for more. One that
 //! follows the mode and has no options says it only there, so nothing is asked
@@ -28,6 +28,10 @@ use super::switch_iii::GATE_ENTRY;
 use crate::deps::Deps;
 use crate::discovery::FunctionsSnapshot;
 use crate::standing_approvals::{GATE_RECORDS, GET_SETTINGS_FN};
+
+#[path = "move_confirmation.rs"]
+mod confirmation;
+pub(super) use confirmation::{GATE_STOPPED, Timing};
 
 /// The one way of writing the mode that counts as chosen.
 const SET_MODE_FN: &str = "approval::set-mode";
@@ -73,11 +77,16 @@ enum Asks {
 /// What the person has to say yes to before the chat moves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NeedsYes {
-    /// The yes is this id, sent as `confirmed`. Another chat, harness,
-    /// permission mode or sentence has another one.
+    /// The question_id for approval::confirm-move.
     pub id: String,
     /// What the person says yes to.
     pub sentence: String,
+    /// The chat's mode when asked.
+    #[serde(default)]
+    pub mode: String,
+    /// Add this to the current time in milliseconds for until.
+    #[serde(default)]
+    pub valid_for_ms: i64,
 }
 
 /// How much a chat asks before and after a handover.
@@ -92,6 +101,7 @@ pub(super) struct Rights {
     follows: bool,
     mode: Mode,
     asks: Asks,
+    valid_for_ms: i64,
 }
 
 impl Rights {
@@ -103,6 +113,7 @@ impl Rights {
         from_follows: bool,
         to: &HarnessEntry,
         snapshot: &FunctionsSnapshot,
+        timing: Timing<'_>,
     ) -> Result<Self, String> {
         let mode = read_mode(deps, session_id).await?;
         let options_get = format!("{from}{OPTIONS_GET_SUFFIX}");
@@ -125,6 +136,7 @@ impl Rights {
             follows: to.follows_chat_mode,
             mode,
             asks,
+            valid_for_ms: timing.valid_for_ms(),
         })
     }
 
@@ -148,14 +160,17 @@ impl Rights {
 
     /// Whether the chat has to be set to Manual before it moves. Also one that
     /// is on Manual by default: from now on that is chosen.
-    /// With a gate that is stopped this fails, and the chat stays.
     pub(super) fn sets_manual(&self) -> bool {
         self.asks == Asks::More && self.mode != Mode::NoGate
     }
 
-    /// The chat has to go to Manual, and there is nobody to set it.
-    pub(super) fn is_stuck(&self) -> bool {
-        self.sets_manual() && self.mode == Mode::GateStopped
+    /// Without a gate the sentence is information for the transcript.
+    pub(super) fn information(&self) -> Option<String> {
+        if self.mode == Mode::NoGate {
+            self.sentence()
+        } else {
+            None
+        }
     }
 
     /// The sentence that says so; none when the chat is on Manual already.
@@ -177,9 +192,7 @@ impl Rights {
     fn loose(&self) -> Option<String> {
         let (from, to) = (&self.from_name, &self.to_name);
         let why = match (self.mode, self.asks) {
-            (Mode::GateStopped, _) => format!(
-                "The approval gate isn't running, so nobody can say which permission mode this chat has or hold {to} to it"
-            ),
+            (Mode::GateStopped, _) => return None,
             (Mode::NoGate, Asks::NoMore | Asks::AtRelease) => return None,
             (Mode::NoGate, Asks::More) => format!(
                 "{from} asked you first in this chat, and without an approval gate nothing holds {to} to that"
@@ -238,6 +251,12 @@ impl Rights {
 
     /// The question the person has to answer before the chat moves.
     pub(super) fn question(&self) -> Option<NeedsYes> {
+        let name = match self.mode {
+            Mode::Manual => "manual",
+            Mode::Auto => "auto",
+            Mode::Full => "full",
+            Mode::NoGate | Mode::GateStopped => return None,
+        };
         self.loose()?;
         let sentence = self.sentence()?;
         let mode = format!("{:?}", self.mode);
@@ -247,20 +266,21 @@ impl Rights {
         Some(NeedsYes {
             id: format!("yes_{}", &digest[..16]),
             sentence,
+            mode: name.into(),
+            valid_for_ms: self.valid_for_ms,
         })
     }
 
-    /// The question, unless the person said `yes` to this very one.
-    pub(super) fn unanswered(&self, yes: Option<&str>) -> Option<NeedsYes> {
-        self.question()
-            .filter(|question| yes != Some(question.id.as_str()))
+    /// A release or a change of mode can raise a different question.
+    pub(super) fn unanswered(&self, taken: Option<&NeedsYes>) -> Option<NeedsYes> {
+        self.question().filter(|question| taken != Some(question))
     }
 
     /// The question `id` was asked after a release, which said that the old agent
     /// asked for more, or nothing. The next one may say less, as the agent's session
     /// is gone by then: without this, the question before a release and the one
     /// after it would take turns for ever.
-    pub(super) fn recall(&mut self, id: Option<&str>) {
+    fn recall(&mut self, id: Option<&str>) {
         if self.from == III || id.is_none() {
             return;
         }
@@ -332,6 +352,9 @@ async fn read_mode(deps: &Deps, session_id: &str) -> Result<Mode, String> {
 /// Whether a gate that nobody registers left something behind: its record of
 /// the chat, or its configuration. What cannot be read counts as there.
 async fn is_gate_stopped(deps: &Deps, session_id: &str) -> bool {
+    if deps.functions().await.gate_seen || deps.hooks.approval_gate_bound() {
+        return true;
+    }
     let timeout = deps.cfg().await.session_timeout_ms;
     let record = crate::state::state_get(&deps.iii, GATE_RECORDS, session_id, timeout).await;
     if !matches!(record, Ok(Value::Null)) {
@@ -398,3 +421,7 @@ mod iii_tests;
 #[cfg(test)]
 #[path = "handover_pairs_tests.rs"]
 mod pairs;
+
+#[cfg(test)]
+#[path = "move_confirmation_tests.rs"]
+mod confirmation_tests;

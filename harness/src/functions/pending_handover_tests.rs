@@ -570,10 +570,8 @@ async fn a_pick_keeps_the_yes_to_leave_a_worker_that_is_gone() {
     let refused = switch(&stack.deps, pick_of("acp-two", json!({}))).await;
     assert_eq!(body(refused.unwrap_err())["worker_gone"], true);
     picked(&stack, "acp-two", json!({"anyway": true})).await;
-    // Nobody can say how much the agent asked whose worker is gone.
-    let id = stored_pick(&stack)["needs_yes"]["id"].clone();
-    let yes = json!({"anyway": true, "confirmed": id});
-    picked(&stack, "acp-two", yes).await;
+    assert!(stored_pick(&stack)["needs_yes"].is_null());
+    assert!(stored_pick(&stack)["permissions"].is_string());
     assert_eq!(own_row(&stack)["anyway"], true);
     assert_eq!(stored_pick(&stack)["anyway"], Value::Null);
     handle_call(&stack.deps, message("go on", json!({})))

@@ -3144,7 +3144,7 @@ stays the one it started in. A spawn of this kind is refused,
 
 ### Switching a chat's harness
 
-`harness::switch { session_id, harness, anyway?, confirmed?, when? }` (internal) answers
+`harness::switch { session_id, harness, anyway?, when? }` (internal) answers
 `{ session_id, from, to }`. It moves a chat from a harness that advertises
 `switch_from` (or one no longer listed) to one that advertises `switch_to`; iii's
 own loop does both. Legacy, read-only, archived and sub-agent
@@ -3157,8 +3157,8 @@ Before the session lock, refused with `{ session_id, to }`:
 - `target_unavailable`: the target is unknown, not ready, or its worker is
   not running.
 - `target_cannot_switch`: the target does not advertise `switch_to`.
-- `yes_not_from_person`: `confirmed` came from something else than one of the
-  person's apps.
+- `unknown_field` means the request includes a confirmation. Use
+  `approval::confirm-move` for that decision.
 
 Under the lock, `switch_refused { reason, session_id, from, to }`, and what a reason names beside it:
 
@@ -3202,10 +3202,12 @@ Under the lock, `switch_refused { reason, session_id, from, to }`, and what a re
   chat holds something or cannot be read: start it first; `approvals_outdated_gate`: they did, and the
   gate has no `approval::clear-grants` to end it.
 - `mode_unread`: the approval gate did not say which permission mode the chat has.
-- `needs_yes { id, sentence }`: the move needs the person's confirmation.
-  `sentence` is what to show them, and
-  `confirmed` with that `id` is their yes. See
-  [below](#what-a-chat-asks-after-a-switch).
+- `needs_yes { id, sentence, mode, valid_for_ms }` means the move needs the
+  person's confirmation. Show the sentence and
+  [confirm the move at the gate](#what-a-chat-asks-after-a-switch).
+- `confirmation_unavailable` means the gate cannot confirm a move. Update
+  approval-gate. With `confirmation_unread`, the gate gave no usable answer.
+  Try the move again in a moment.
 
 Other failures are not refusals and carry no `extra`:
 `harness/invalid_request` (no such chat, or it is being deleted),
@@ -3290,12 +3292,11 @@ The person has to confirm a move when the new agent may ask less.
   Claude Code, says so at release (`asks`): nothing is asked before, and the
   question comes only if it says nothing there. With `asks: true`, which Claude Code
   answers for a project set to Ask, the chat goes to Manual.
-- A stopped gate needs confirmation. If the chat needs Manual, the gate
-  must be running to set it. A gate that left its record of the
-  chat (state scope `approval_settings`) or its configuration (`approval-gate`)
-  counts as stopped, even when the record or configuration cannot be read.
-- On an engine without a gate, a stricter pick or unknown permissions need
-  confirmation. There is no mode to set.
+- A stopped gate keeps the chat with its agent. A stored record for the chat,
+  a gate configuration or a gate seen in the registry since the harness started
+  counts. If the record or configuration cannot be read, the chat stays too.
+- On an engine with no gate, a stricter pick or unknown permissions are shown
+  in `permissions`. The move goes through without a question.
 
 If release changes the question, the chat stays with the old agent until
 the person answers the new question.
@@ -3306,22 +3307,34 @@ question. If the worker does not confirm support in its description, the turn
 fails with `harness.chat_mode_not_followed`. If the worker does not answer, it
 fails with `harness.agent_no_answer`.
 
-A yes counts for the sentence that was shown. `needs_yes.id` is made from the
-chat, the two harnesses, its mode and that sentence, and `confirmed` carries it,
-in a switch and in a pick. With another id nothing is confirmed, and the answer
-brings the sentence that holds now. The mode is read again before the chat moves.
-A stricter one that needs a yes nobody gave refuses the switch with
-`needs_yes`, and one that can't be read again with `mode_unread`. A mode the person
-made freer meanwhile is their own word.
+A move to an agent that asks less is confirmed by the gate, like a looser mode.
+Show the person `needs_yes.sentence`. If they agree, read `session::get` at
+that moment and call
+`approval::confirm-move { session_id, title, created_at, from, to, question_id, sentence, mode, until }`.
 
-`confirmed` counts only from one of the person's apps (iii on a phone, a tablet or
-a desktop, and a page in a browser, such as the ADE), and not from a function that
-such an app hosts.
+- Take `title` and `created_at` from `meta`. For `from`, use `meta.harness`,
+  else `meta.metadata.agent`, else `iii`. Use the target harness id for `to`.
+- Send the exact `id` as `question_id`, plus the sentence and mode from
+  `needs_yes`. Set `until` to the current time in epoch milliseconds plus
+  `valid_for_ms`. That is ten minutes for an immediate move and 24 hours for
+  a pick. If the gate answers `approval/move_changed`, ask for the question again.
+- After `{ confirmed_at, until }`, repeat the switch. For a pick, the next
+  message can go straight to the picked agent.
+
+The harness reads `approval::confirmed-move` for this chat and target. The
+question id covers the chat, both harnesses, the mode and the sentence. The
+harness checks the id, sentence, mode and time. An immediate move accepts an
+answer at most ten minutes old. The harness takes the answer once just before
+release. If it ends in between, the chat stays. A different question needs
+its own confirmation. The mode is read again before the chat moves.
+
+Only the last confirmation for the chat counts. Setting the mode, clearing
+grants or settings, deleting the chat or restarting the gate ends it.
 
 #### A switch with the next message
 
 `harness::switch { session_id, harness, when: "next_message", model?,
-thinking_level?, speed?, model_options?, anyway?, confirmed? }` only picks the harness. It is
+thinking_level?, speed?, model_options?, anyway? }` only picks the harness. It is
 refused as a switch is, with the same codes, but lets nobody go, moves nothing
 and writes no entry. Every refusal above can come with the pick, `release_failed`
 with `worker_gone: true` too, but for what only the old agent's worker, or a side
@@ -3352,13 +3365,11 @@ does not is older, ignores `when` and moves the chat at once.
 
 - `pending.permissions` is a sentence that says what the handover changes about
   [what the chat asks](#what-a-chat-asks-after-a-switch), and absent when nothing
-  changes. With `pending.needs_yes { id, sentence }` the person has to say yes
-  first: the pick is stored, and a message is refused with `switch_refused`,
-  `reason: "needs_yes"` and the same `needs_yes`. The yes is the pick once more,
-  whole, with `confirmed` as that `id`; when it counts, the answer has no
-  `needs_yes` any more, else it has the one that holds now. It is kept in the
-  harness's own state, and ends with the next pick and when the question is
-  another one.
+  changes. The pick is stored even when it needs confirmation.
+  `pending.needs_yes { id, sentence, mode, valid_for_ms }` gives the question.
+  After confirmation, picking again shows the pick without `needs_yes`.
+  The next message checks the gate either way. Without confirmation the
+  message is refused with `switch_refused`, `reason: "needs_yes"` and the question.
 - The mode is read again when the message comes. One that needs a yes by then
   refuses the message, and `metadata.pending_handover` shows the new `needs_yes`.
 - The last pick counts, whole: it replaces what an earlier one named. Picking

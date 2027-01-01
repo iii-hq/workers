@@ -27,11 +27,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::ext_turn;
-use super::handover_rights::{NeedsYes, Rights};
+use super::handover_rights::{NeedsYes, Rights, Timing};
 use super::harnesses::{III, ModelRow, Route, models, resolve_route, session_harness};
 use super::send::{SendRequest, SendResponse};
 use super::stop::StopRequest;
-use super::switch::{self, SwitchRequest, SwitchResponse, Target, Yes, target_error};
+use super::switch::{self, SwitchRequest, SwitchResponse, Target, target_error};
 use super::switch_iii;
 use crate::clients::session::{MetaPatch, StoredSession};
 use crate::deps::Deps;
@@ -66,8 +66,7 @@ pub struct PendingHandover {
     /// sentence for the person; absent when nothing changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<String>,
-    /// The person has to say yes first: a message is refused until the pick was
-    /// made once more with `confirmed` as this `id`.
+    /// Confirm this question with approval::confirm-move before sending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_yes: Option<NeedsYes>,
 }
@@ -80,9 +79,6 @@ struct Row {
     /// the person's yes to a loss.
     #[serde(default)]
     anyway: bool,
-    /// The question the person said yes to, by its id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    yes: Option<String>,
 }
 
 /// How much of a chat goes along to its next agent, counted as
@@ -104,27 +100,22 @@ impl Row {
         (row.pick == shown && shown.harness != runs_in(chat)).then_some(row)
     }
 
-    /// The row of `pick` in a chat that asks as `rights` say. A `yes` counts
-    /// only for the question there is.
-    fn judged(mut pick: PendingHandover, anyway: bool, rights: &Rights, yes: Option<&str>) -> Self {
-        let question = rights.question();
+    fn judged(
+        mut pick: PendingHandover,
+        anyway: bool,
+        rights: &Rights,
+        question: Option<NeedsYes>,
+    ) -> Self {
         pick.permissions = rights.sentence();
-        pick.needs_yes = rights.unanswered(yes);
-        Self {
-            yes: question
-                .filter(|_| pick.needs_yes.is_none())
-                .map(|question| question.id),
-            pick,
-            anyway,
-        }
+        pick.needs_yes = question.map(|mut question| {
+            question.valid_for_ms = Timing::Pick.valid_for_ms();
+            question
+        });
+        Self { pick, anyway }
     }
 
-    /// The question the person was shown last, answered or not.
     fn shown(&self) -> Option<&str> {
-        let open = self.pick.needs_yes.as_ref();
-        self.yes
-            .as_deref()
-            .or(open.map(|question| question.id.as_str()))
+        self.pick.needs_yes.as_ref().map(|q| q.id.as_str())
     }
 }
 
@@ -249,8 +240,11 @@ pub(super) async fn ask_again(deps: &Deps, id: &str, chat: &StoredSession, right
         let row = Row::counting(&read(deps, id).await?, chat);
         match row.filter(|row| row.pick.harness == rights.to()) {
             Some(row) => {
-                let row = Row::judged(row.pick, row.anyway, rights, None);
-                store(deps, id, &row).await
+                let now = Row::judged(row.pick.clone(), row.anyway, rights, rights.question());
+                if now == row {
+                    return Ok(());
+                }
+                store(deps, id, &now).await
             }
             None => Ok(()),
         }
@@ -294,10 +288,8 @@ pub(super) async fn pick(deps: &Deps, req: SwitchRequest) -> Result<SwitchRespon
         let _guard = deps.locks.guard(id).await;
         let chat = switch::chat(deps, id).await?;
         // Looked at and let go again: only the next message moves the chat.
-        let mut ready = switch::check(deps, id, chat, &target, None, req.anyway).await?;
-        let yes = req.confirmed.as_deref();
-        ready.rights.recall(yes);
-        let row = Row::judged(pick, req.anyway, &ready.rights, yes);
+        let ready = switch::check(deps, id, chat, &target, None, req.anyway, Timing::Pick).await?;
+        let row = Row::judged(pick, req.anyway, &ready.rights, ready.needs_yes);
         store(deps, id, &row).await?;
         row
     };
@@ -480,12 +472,18 @@ pub(super) async fn send(
     if let Some(first) = known_send(deps, &req, id, &from).await? {
         return Ok(Met::Sent(ext_turn::deduplicated(first)));
     }
-    let mut ready = switch::check(deps, id, chat, &target, sent_folder(&req), anyway).await?;
-    ready.rights.recall(picked.shown());
-    // The mode as it is now: a yes to another one does not count.
-    let yes = picked.yes.as_deref();
-    let now = Row::judged(pick.clone(), anyway, &ready.rights, yes);
-    if let Some(needs_yes) = &now.pick.needs_yes {
+    let ready = switch::check(
+        deps,
+        id,
+        chat,
+        &target,
+        sent_folder(&req),
+        anyway,
+        Timing::Send(picked.shown()),
+    )
+    .await?;
+    if let Some(needs_yes) = &ready.needs_yes {
+        let now = Row::judged(pick.clone(), anyway, &ready.rights, Some(needs_yes.clone()));
         // Else no client shows what there is to say yes to.
         if now != picked
             && let Err(error) = store(deps, id, &now).await
@@ -504,11 +502,7 @@ pub(super) async fn send(
         None => Ok(()),
     };
     stopped(false)?;
-    let says_yes = Yes {
-        anyway,
-        confirmed: now.yes.as_deref(),
-    };
-    crate::stack::boxed(|| switch::hand_over(deps, id, &target, ready, says_yes, pick.chosen()))
+    crate::stack::boxed(|| switch::hand_over(deps, id, &target, ready, anyway, pick.chosen()))
         .await?;
     stopped(true)?;
     // Still under the lock, so nothing else reaches the new agent first.

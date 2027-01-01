@@ -17,7 +17,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::calling_chat;
 use crate::clients::SessionClient;
 use crate::clients::session::{SET_HARNESS_FN, StoredSession};
 use crate::compaction::Running;
@@ -25,7 +24,7 @@ use crate::deps::Deps;
 use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::ExtTurnRecord;
-use crate::functions::handover_rights::{NeedsYes, Rights};
+use crate::functions::handover_rights::{GATE_STOPPED, NeedsYes, Rights, Timing};
 use crate::functions::harnesses::{
     HarnessEntry, HarnessState, III, RELEASE_SUFFIX, describe_all, find_described, iii_entry,
     namespace_of, registered, session_harness, turn_registered,
@@ -39,7 +38,7 @@ use crate::types::message::AgentMessage;
 use crate::types::turn::{FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY, TurnRecord, TurnStatus};
 
 pub const SWITCH_ID: &str = "harness::switch";
-pub const SWITCH_DESC: &str = "Internal control-plane: move a started chat to another harness between turns, { session_id, harness, anyway?, confirmed?, when?, model?, thinking_level?, speed?, model_options? } -> { session_id, from, to, pending?, earlier? }. Only from a harness that advertises switch_from to one that advertises switch_to. iii's own loop does both. It uses the picked model, its last model in this chat or the default for new chats. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, the chat takes its new harness and settings, and a harness_switch entry in the transcript says from whom to whom, and once the new agent has read the earlier part, that it is done and how much it got. Refused with target_unavailable, target_cannot_switch, or switch_refused and a reason; a refusal during release leaves the chat on the old harness. A release_failed with worker_gone: true can be repeated with anyway: true, which moves the chat without its old worker. With when: \"next_message\" nothing moves yet: the pick is checked and stored as metadata.pending_handover, and the person's next harness::send hands the chat over and goes to the picked agent; naming the chat's own harness takes the pick back. iii follows the chat's permission mode directly. Other agents declare follows_chat_mode in their description. The person has to say yes if the new agent may ask less: a switch is refused with switch_refused, reason: \"needs_yes\" and the sentence to show, unless confirmed is the id of its needs_yes { id, sentence }; a pick is stored with pending.needs_yes and refuses the message until the pick comes again with that id. Only the person's own apps may send confirmed. The mode is read again right before the chat moves. With an approval gate, a stricter pick or asks: true at release takes the chat to Manual before it moves.";
+pub const SWITCH_DESC: &str = "Internal control-plane: move a started chat to another harness between turns, { session_id, harness, anyway?, when?, model?, thinking_level?, speed?, model_options? } -> { session_id, from, to, pending?, earlier? }. Only from a harness that advertises switch_from to one that advertises switch_to. iii's own loop does both. It uses the picked model, its last model in this chat or the default for new chats. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, the chat takes its new harness and settings, and a harness_switch entry in the transcript says from whom to whom, and once the new agent has read the earlier part, that it is done and how much it got. Refused with target_unavailable, target_cannot_switch, or switch_refused and a reason; a refusal during release leaves the chat on the old harness. A release_failed with worker_gone: true can be repeated with anyway: true, which moves the chat without its old worker. With when: \"next_message\" nothing moves yet: the pick is checked and stored as metadata.pending_handover, and the person's next harness::send hands the chat over and goes to the picked agent; naming the chat's own harness takes the pick back. iii follows the chat's permission mode directly. Other agents declare follows_chat_mode in their description. A move to an agent that asks less is confirmed by the gate, like a looser mode. Show the sentence in needs_yes { id, sentence, mode, valid_for_ms } from a refusal or pending pick. Call approval::confirm-move when the person agrees, then repeat the switch or send the next message for a pick. The mode is read again right before the chat moves. With an approval gate, a stricter pick or asks: true at release takes the chat to Manual before it moves.";
 
 const RELEASE_TIMEOUT_MS: u64 = 15_000;
 /// The most of what a worker names that a refusal says.
@@ -77,12 +76,6 @@ pub struct SwitchRequest {
     /// is still asked, and its refusal stands.
     #[serde(default)]
     pub anyway: bool,
-    /// The person read why the new agent may ask less than the chat does now,
-    /// and said yes: the `id` of the `needs_yes` they were shown, in the
-    /// refusal of a switch or, with `when`, in `pending`. It counts for that
-    /// sentence alone, and only from one of the person's own apps; with `when`,
-    /// until another pick is made.
-    pub confirmed: Option<String>,
     /// `next_message`: only pick the harness. Everything is checked as for a
     /// switch, but nothing moves until the person's next message, which goes
     /// to the picked harness. The last pick counts, and picking the harness
@@ -98,6 +91,9 @@ pub struct SwitchRequest {
     /// With `when`: the model's other options, as `metadata.model_options`
     /// holds them.
     pub model_options: Option<Value>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    extra: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -161,7 +157,7 @@ pub(super) fn not_switchable(why: &str, message: String, ids: Ids<'_>) -> Harnes
 /// The chat may ask less with the new agent, and the person has not said yes
 /// to `question`. `tail` is what else they have to know.
 pub(super) fn needs_yes(question: &NeedsYes, tail: &str, ids: Ids<'_>) -> HarnessError {
-    let message = format!("{} {tail}", question.sentence);
+    let message = format!("{} Confirm this move first. {tail}", question.sentence);
     let more = Some(("needs_yes", json!(question)));
     refused("needs_yes", message.trim_end().into(), more, ids)
 }
@@ -309,22 +305,15 @@ fn capitalized(text: &str) -> String {
     first.to_uppercase() + rest
 }
 
-/// `harness::switch` as it is called from outside: the yes in it is the
-/// person's to give, so nobody else's counts.
-pub async fn handle_call(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, HarnessError> {
-    let by_person = calling_chat::is_a_persons_app(iii_sdk::current_invocation().as_ref());
-    if req.confirmed.is_some() && !by_person {
+pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, HarnessError> {
+    if req.extra.contains_key("confirmed") {
         return Err(target_error(
-            "yes_not_from_person",
-            "Only the person can say yes to this, in one of iii's apps or in the browser. Nothing changed.".into(),
+            "unknown_field",
+            "Leave out `confirmed` and confirm the move with approval::confirm-move.".into(),
             &req.session_id,
             &req.harness,
         ));
     }
-    handle(deps, req).await
-}
-
-pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, HarnessError> {
     if req.when.is_some() {
         return Box::pin(pending_handover::pick(deps, req)).await;
     }
@@ -334,12 +323,8 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     let target = target(deps, id, &req.harness, None).await?;
     let _guard = deps.locks.guard(id).await;
     let stored = chat(deps, id).await?;
-    let ready = check(deps, id, stored, &target, None, req.anyway).await?;
-    let says_yes = Yes {
-        anyway: req.anyway,
-        confirmed: req.confirmed.as_deref(),
-    };
-    let from = hand_over(deps, id, &target, ready, says_yes, Map::new()).await?;
+    let ready = check(deps, id, stored, &target, None, req.anyway, Timing::Now).await?;
+    let from = hand_over(deps, id, &target, ready, req.anyway, Map::new()).await?;
     Ok(SwitchResponse {
         session_id: req.session_id,
         from,
@@ -446,6 +431,7 @@ pub(super) struct Ready {
     old_worker: OldWorker,
     /// What the move changes about what the chat asks.
     pub(super) rights: Rights,
+    pub(super) needs_yes: Option<NeedsYes>,
     _compaction: Option<Running>,
     _activity: LockGuard,
 }
@@ -460,6 +446,7 @@ pub(super) async fn check(
     target: &Target,
     folder: Option<&str>,
     anyway: bool,
+    timing: Timing<'_>,
 ) -> Result<Ready, HarnessError> {
     let Target {
         entry,
@@ -712,12 +699,7 @@ pub(super) async fn check(
                     "What you always allowed in this chat was allowed to {from_name} and ends when the chat goes to {to_name}, but this engine's approval-gate worker is too old to end it. Update approval-gate, or remove these approvals by hand, then switch."
                 ),
             ),
-            Standing::GateStopped => (
-                "approvals_unread",
-                format!(
-                    "The approval-gate worker isn't running, so what you always allowed in this chat can't end, as it does when the chat goes to {to_name}. Start approval-gate, then switch."
-                ),
-            ),
+            Standing::GateStopped => ("approvals_unread", GATE_STOPPED.into()),
             Standing::Unread(detail) => {
                 tracing::warn!(session_id = id, %detail, "harness switch: the chat's standing approvals were not read");
                 (
@@ -741,18 +723,20 @@ pub(super) async fn check(
         return Err(worker_gone(&from_name, ids));
     }
     let from_follows = source.as_ref().is_some_and(|e| e.follows_chat_mode);
-    let rights = Rights::read(deps, id, (&from, &from_name), from_follows, entry, snapshot)
-        .await
-        .map_err(|detail| mode_unread(&detail, to_name, ids))?;
-    if rights.is_stuck() {
-        return Err(refuse(
-            "mode_unread",
-            format!(
-                "{from_name} asked you first in this chat, so the chat goes to Manual when it goes to {to_name}, but the approval-gate worker isn't running. Start approval-gate, then switch."
-            ),
-        ));
-    }
+    let mut rights = Rights::read(
+        deps,
+        id,
+        (&from, &from_name),
+        from_follows,
+        entry,
+        snapshot,
+        timing,
+    )
+    .await
+    .map_err(|detail| mode_unread(&detail, to_name, ids))?;
+    let needs_yes = rights.awaiting(deps, timing).await?;
     Ok(Ready {
+        needs_yes,
         rights,
         from,
         from_name,
@@ -796,15 +780,6 @@ async fn is_folder_gone(deps: &Deps, folder: &str) -> bool {
     }
 }
 
-/// What the person said yes to.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Yes<'a> {
-    /// The chat leaves although its old agent's worker is gone.
-    pub anyway: bool,
-    /// The new agent may ask less than the chat did: the id of the question.
-    pub confirmed: Option<&'a str>,
-}
-
 /// Move a chat that [`check`] found ready, and store what was `picked` for the
 /// new harness with it. The harness it came from.
 pub(super) async fn hand_over(
@@ -812,7 +787,7 @@ pub(super) async fn hand_over(
     id: &str,
     target: &Target,
     ready: Ready,
-    Yes { anyway, confirmed }: Yes<'_>,
+    anyway: bool,
     mut picked: Map<String, Value>,
 ) -> Result<String, HarnessError> {
     let (to, to_name) = (target.entry.id.as_str(), target.entry.name.as_str());
@@ -820,8 +795,7 @@ pub(super) async fn hand_over(
     let ids = (id, from, to);
     let refuse = |reason: &str, message: String| refused(reason, message, None, ids);
     let mut rights = ready.rights;
-    rights.recall(confirmed);
-    if let Some(question) = rights.unanswered(confirmed) {
+    if let Some(question) = ready.needs_yes {
         return Err(needs_yes(&question, "", ids));
     }
     let last_turn = ready.last_turn.as_deref();
@@ -844,11 +818,17 @@ pub(super) async fn hand_over(
     if from == III {
         let stricter = rights.is_stricter_now(deps).await;
         if stricter.map_err(|detail| mode_unread(&detail, to_name, ids))?
-            && let Some(question) = rights.unanswered(confirmed)
+            && let Some(question) = rights.question()
         {
             pending_handover::ask_again(deps, id, &ready.stored, &rights).await;
             return Err(needs_yes(&question, "", ids));
         }
+    }
+    // Take it before the first change, including settling iii's side chats.
+    let taken = rights.take(deps).await?;
+    if let Some(question) = rights.unanswered(taken.as_ref()) {
+        pending_handover::ask_again(deps, id, &ready.stored, &rights).await;
+        return Err(needs_yes(&question, "", ids));
     }
     switch_iii::settle_side_chats(deps, last_iii_turn, ids).await?;
     let release = format!("{from}{RELEASE_SUFFIX}");
@@ -907,13 +887,15 @@ pub(super) async fn hand_over(
     }
     // The agent asked for more than its worker said before, and the new one
     // would not.
-    if let Some(question) = rights.unanswered(confirmed) {
+    if let Some(question) = rights.unanswered(taken.as_ref()) {
         pending_handover::ask_again(deps, id, &ready.stored, &rights).await;
+        planned.question_id = Some(question.id.clone());
         handover::not_moved(deps, id, planned, &question.sentence, true).await;
         return Err(needs_yes(&question, &tail, ids));
     }
     // Before anything else changes: a chat that can't be set to Manual stays
     // with the agent that asked.
+    planned.permissions = rights.information();
     if rights.sets_manual() {
         let change = rights.change();
         if let Err(detail) = rights.set_manual(deps).await {
@@ -977,9 +959,10 @@ pub(super) async fn hand_over(
     match rights.is_stricter_now(deps).await {
         Ok(false) => {}
         Ok(true) => {
-            if let Some(question) = rights.unanswered(confirmed) {
+            if let Some(question) = rights.unanswered(taken.as_ref()) {
                 handover::undo(deps, id).await;
                 pending_handover::ask_again(deps, id, &ready.stored, &rights).await;
+                planned.question_id = Some(question.id.clone());
                 handover::not_moved(deps, id, planned, &question.sentence, true).await;
                 return Err(needs_yes(&question, &tail, ids));
             }

@@ -71,6 +71,8 @@ pub struct FunctionsSnapshot {
     /// Every id the registry knows, internal ones included — presence only.
     /// Not part of the fingerprint: ephemeral internals must not bump it.
     pub internal_ids: BTreeSet<String>,
+    /// A gate listed since this harness started still counts while it is away.
+    pub(crate) gate_seen: bool,
 }
 
 impl FunctionsSnapshot {
@@ -136,11 +138,16 @@ pub fn new_cell() -> FunctionsCell {
 /// A standalone generation-0 snapshot over `functions`, with no internal ids.
 pub fn snapshot_of(functions: Vec<FunctionDescriptor>) -> FunctionsSnapshot {
     FunctionsSnapshot {
+        gate_seen: functions.iter().any(|f| is_gate_function(&f.function_id)),
         fingerprint: fingerprint_of(&functions),
         functions,
         generation: 0,
         internal_ids: BTreeSet::new(),
     }
+}
+
+fn is_gate_function(id: &str) -> bool {
+    id.starts_with("approval::") || id == "approval-gate::configuration-id"
 }
 
 /// Content fingerprint over the sorted (namespace, id, description,
@@ -216,7 +223,11 @@ pub async fn apply_with_internal(
     }
     CHANGES.send_modify(|changes| *changes = changes.wrapping_add(1));
     let generation = guard.generation + u64::from(fingerprint != guard.fingerprint);
+    let gate_seen = guard.gate_seen
+        || functions.iter().any(|f| is_gate_function(&f.function_id))
+        || internal_ids.iter().any(|id| is_gate_function(id));
     *guard = Arc::new(FunctionsSnapshot {
+        gate_seen,
         functions,
         generation,
         fingerprint,

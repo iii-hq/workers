@@ -18,16 +18,6 @@ const SET_HARNESS_ERROR: &str =
 fn req(to: &str) -> SwitchRequest {
     serde_json::from_value(json!({ "session_id": "s1", "harness": to })).unwrap()
 }
-/// `req`, with the yes to what it is refused with first.
-async fn agreed(stack: &Stack, req: SwitchRequest) -> SwitchRequest {
-    let error = handle(&stack.deps, req.clone()).await.unwrap_err();
-    let refused: Value = serde_json::from_str(&error.to_string()).unwrap();
-    let id = refused["needs_yes"]["id"].as_str().unwrap().to_string();
-    SwitchRequest {
-        confirmed: Some(id),
-        ..req
-    }
-}
 async fn refusal(stack: &Stack, to: &str) -> Value {
     let error = handle(&stack.deps, req(to)).await.unwrap_err();
     serde_json::from_str(&error.to_string()).unwrap()
@@ -819,14 +809,10 @@ async fn a_chat_leaves_a_worker_that_is_gone_when_the_person_says_so() {
         assert_eq!(refusal(&stack, "acp-two").await, expected);
         not_moved(&stack);
         assert!(lines(&stack, "harness_switch_failed").is_empty());
-        let mut anyway = SwitchRequest {
+        let anyway = SwitchRequest {
             anyway: true,
             ..req("acp-two")
         };
-        if registry_knows {
-            // Nobody is there to say how much Fake asked.
-            anyway = agreed(&stack, anyway).await;
-        }
         assert_eq!(handle(&stack.deps, anyway).await.unwrap().to, "acp-two");
         let line = moved_line(&stack);
         assert_eq!(line["state"], "handing_over");
@@ -860,8 +846,7 @@ async fn an_agent_that_is_gone_before_its_first_turn_keeps_its_name() {
         anyway: true,
         ..req("acp-fake")
     };
-    let yes = agreed(&stack, anyway).await;
-    handle(&stack.deps, yes).await.unwrap();
+    handle(&stack.deps, anyway).await.unwrap();
     let mut back = lines(&stack, "harness_switch");
     back.retain(|line| line["to"] == "acp-fake");
     assert_eq!(back.len(), 1, "{back:?}");
@@ -871,7 +856,7 @@ async fn an_agent_that_is_gone_before_its_first_turn_keeps_its_name() {
 // Prevents: a person asked about a worker that is gone when it runs and only the
 // agent was removed from its settings, and that agent shown by its id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_chat_leaves_a_removed_agent_with_confirmation() {
+async fn a_chat_leaves_a_removed_agent_and_says_what_may_change() {
     let mut ids: Vec<&str> = SWITCH_REGISTRY
         .into_iter()
         .filter(|id| !id.starts_with("acp-fake::"))
@@ -880,12 +865,20 @@ async fn a_chat_leaves_a_removed_agent_with_confirmation() {
     let stack = switch_stack().await;
     finished_turn(&stack).await;
     let stack = stack.with_registry(&ids).await;
-    let yes = agreed(&stack, req("acp-two")).await;
-    handle(&stack.deps, yes).await.unwrap();
+    handle(&stack.deps, req("acp-two")).await.unwrap();
     assert!(stack.calls("acp-fake::harness::release").is_empty());
-    assert_eq!(
-        moved_line(&stack)["message"],
-        "Handing over from Fake to Two."
+    let line = moved_line(&stack);
+    assert!(
+        line["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Handing over from Fake to Two.")
+    );
+    assert!(
+        line["permissions"]
+            .as_str()
+            .unwrap()
+            .contains("without an approval gate")
     );
 }
 
@@ -1013,7 +1006,6 @@ async fn a_failed_move_from_an_unlisted_agent_says_nothing_was_released() {
         anyway: true,
         ..req("acp-two")
     };
-    let anyway = agreed(&stack, anyway).await;
     assert_eq!(
         handle(&stack.deps, anyway).await.unwrap_err().to_string(),
         format!(
@@ -1236,8 +1228,7 @@ async fn an_unlisted_agent_that_still_registers_release_is_released() {
     ids.push("acp-gone::harness::release");
     let stack = Stack::new().await.with_registry(&ids).await;
     stack.data.lock().unwrap().harness = json!("acp-gone");
-    let yes = agreed(&stack, req("acp-two")).await;
-    handle(&stack.deps, yes).await.unwrap();
+    handle(&stack.deps, req("acp-two")).await.unwrap();
     assert_eq!(
         stack.calls("acp-gone::harness::release"),
         vec![json!({"session_id":"s1","moves":true})]
@@ -1551,19 +1542,15 @@ async fn a_stopped_gate_is_asked_through_its_record_of_the_chat() {
         record(held.clone());
         assert_eq!(
             refusal(&stack, "acp-two").await,
-            refused(
-                "approvals_unread",
-                "The approval-gate worker isn't running, so what you always allowed in this chat can't end, as it does when the chat goes to Two. Start approval-gate, then switch."
-            ),
+            refused("approvals_unread", GATE_STOPPED),
             "{held}"
         );
         untouched(&stack);
         assert_eq!(stack.data.lock().unwrap().state[&key], held, "read only");
     }
     record(seeded.clone());
-    let yes = agreed(&stack, req("acp-two")).await;
-    handle(&stack.deps, yes).await.unwrap();
-    assert!(moved_line(&stack)["approvals_ended"].is_null());
+    assert_eq!(refusal(&stack, "acp-two").await["message"], GATE_STOPPED);
+    untouched(&stack);
     assert_eq!(stack.data.lock().unwrap().state[&key], seeded, "read only");
 }
 
@@ -2070,8 +2057,8 @@ async fn a_limit_that_cannot_be_checked_is_not_claimed() {
     let stack = iii_stack(options_with(denied)).await;
     stack.data.lock().unwrap().gate_rules = json!(["!shell::exec"]);
     stack.data.lock().unwrap().gate_stopped = true;
-    let yes = agreed(&stack, req("acp-two")).await;
-    handle(&stack.deps, yes).await.unwrap();
+    assert_eq!(refusal(&stack, "acp-two").await["message"], GATE_STOPPED);
+    untouched(&stack);
 }
 
 // Prevents: a cap on a chat's tokens or cost that ends without a word.

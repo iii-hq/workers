@@ -1010,7 +1010,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         switch::SWITCH_ID,
         switch::SWITCH_DESC,
-        |d, r| async move { switch::handle_call(&d, r).await },
+        |d, r| async move { switch::handle(&d, r).await },
     );
 
     // harness-hub W1: the accounts of every agent harness.

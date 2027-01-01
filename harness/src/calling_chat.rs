@@ -121,32 +121,6 @@ pub(crate) async fn named(deps: &Deps, session_id: &str) -> Sender {
     Sender::session(session_id, title)
 }
 
-/// How the names of the person's apps begin: iii on Android, on iPhone, iPad
-/// and Mac, the one for desktops, and a page in a browser, which the ADE is.
-/// The home and the voice worker know them by the same (`home/src/caller.rs`).
-const APPS: [&str; 4] = ["ide-android-", "ide-apple-", "iii-desktop-", "browser:"];
-/// The digits a process id has at most.
-const PID_DIGITS: usize = 7;
-
-/// Whether one of the person's apps made the call `ctx` is of, by itself: not
-/// an agent, a worker or `iii call`, nor a function an app hosts for others.
-pub fn is_a_persons_app(ctx: Option<&InvocationCtx>) -> bool {
-    let Some(caller) = ctx
-        .filter(|ctx| ctx.activation.is_none())
-        .and_then(|ctx| ctx.caller.as_ref())
-        .filter(|caller| caller.function_id.is_none())
-    else {
-        return false;
-    };
-    caller.worker_name.as_deref().is_some_and(|name| {
-        // `<host>:<process id>` is what the SDK calls a program without a name.
-        let pid = name.split_once(':').is_some_and(|(_, rest)| {
-            (1..=PID_DIGITS).contains(&rest.len()) && rest.bytes().all(|c| c.is_ascii_digit())
-        });
-        !pid && APPS.iter().any(|app| name.starts_with(app))
-    })
-}
-
 /// The session a call is proven to be made for. Every way to prove one is
 /// tried here, so its users never learn how.
 async fn proven(deps: &Deps, ctx: &InvocationCtx) -> Option<String> {
@@ -195,64 +169,9 @@ async fn from_own_connection(deps: &Deps, ctx: &InvocationCtx) -> bool {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::{Sender, is_a_persons_app};
+mod tests {
+    use super::Sender;
     use serde_json::json;
-
-    /// A call of `harness::switch` by a connection of that name.
-    pub(crate) fn call_by(worker: &str) -> iii_sdk::InvocationCtx {
-        iii_sdk::InvocationCtx {
-            function_id: "harness::switch".into(),
-            invocation_id: "i".into(),
-            caller: Some(iii_sdk::Caller {
-                worker_name: Some(worker.into()),
-                ..Default::default()
-            }),
-            activation: None,
-            observe_depth: 0,
-            metadata: None,
-            traceparent: None,
-            baggage: None,
-        }
-    }
-
-    // Prevents: an agent's, a worker's or a script's call taken for the person's.
-    #[test]
-    fn only_the_persons_apps_are_taken_for_the_person() {
-        for (name, app) in [
-            ("ide-android-884bb31224de-2d89d0a8", true),
-            ("ide-apple-1a2b3c4d-9f8e7d6c", true),
-            ("iii-desktop-1a2b3c4d", true),
-            ("browser:387093df", true),
-            ("browser:38709312", true),
-            // `iii call`, with telemetry and without.
-            ("iii-cli:call", false),
-            ("my-computer:309794", false),
-            ("browser:4194304", false),
-            // This harness, for one of its agents, and what an observer calls.
-            ("harness", false),
-            ("iii-engine", false),
-            ("acp-client", false),
-            ("kanban", false),
-            ("browser", false),
-            ("", false),
-        ] {
-            assert_eq!(is_a_persons_app(Some(&call_by(name))), app, "{name}");
-        }
-        let mut hosted = call_by("browser:387093df");
-        hosted.caller.as_mut().unwrap().function_id = Some("page::act".into());
-        let mut observed = call_by("browser:387093df");
-        observed.activation = Some(iii_sdk::protocol::Activation {
-            observer_id: "obs".into(),
-            activation_id: None,
-        });
-        let mut nameless = call_by("");
-        nameless.caller = None;
-        for ctx in [&hosted, &observed, &nameless] {
-            assert!(!is_a_persons_app(Some(ctx)), "{ctx:?}");
-        }
-        assert!(!is_a_persons_app(None));
-    }
 
     #[test]
     fn a_kind_from_a_later_version_reads_and_names_no_chat() {
