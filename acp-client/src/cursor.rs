@@ -25,7 +25,7 @@ pub static GROK_BUILD: Own = Own {
     }),
     before: Before {
         notice: Some(Notice {
-            text: "Grok Build (Cursor) runs on your Cursor account. Cursor bills it to your plan, separately from an xAI or Grok subscription. Your messages and the code it reads go to Cursor. It also runs the hooks and MCP servers in your own Cursor settings without asking. The project's Cursor settings are left out.",
+            text: "Grok Build (Cursor) runs on your Cursor account. Cursor bills it to your plan, separately from an xAI or Grok subscription. Your messages and the code it reads go to Cursor. It also runs the hooks and MCP servers in your, your team's and your organization's Cursor settings without asking. The project's Cursor settings are left out.",
             url: Some("https://cursor.com/pricing"),
         }),
         full_only: true,
@@ -35,7 +35,7 @@ pub static GROK_BUILD: Own = Own {
         "It runs on your Cursor account. Cursor bills it to your plan there, separately from an xAI or Grok subscription. Your messages and the code it reads go to Cursor.",
         "You sign in on Cursor's page. The key it makes for iii is kept in iii's secrets worker, which has to run for that.",
         "It can't ask before each step yet, so it runs only in chats on Full, or where iii's settings for agents allow every request.",
-        "It goes by your own Cursor settings, with the hooks and MCP servers in them. Those of the project's folder are left out.",
+        "It goes by your, your team's and your organization's Cursor settings, with the hooks and MCP servers in them. Those of the project's folder are left out.",
         "Each chat that is open with it takes about 110 to 250 MB of memory, until it was quiet for a while.",
     ],
 };
