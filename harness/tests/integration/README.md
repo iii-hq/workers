@@ -73,6 +73,7 @@ No provider key or network access is required.
 | INT-079 | `attachment-names` | direct | a message's file tokens reach the router as the files' names, and each picture right behind its own note, whatever order the blocks came in; a later mention keeps the token beside the name, and every request extends the one before it; after a compaction the kept turn is sent as it was, and the files only the summary has keep their names |
 | INT-080 | `compaction-keeps-question` | direct | a forced compaction keeps the last question although the harness logged a notice right after it: only the turn before is summarised, and the next request has the question, the notice and the answer as they were sent |
 | INT-086 | `ask-answer-files` | direct | an answer with a file and a picture just under the 6 MiB limit crosses the engine and arrives as the blocks of one message; the question is listed after it with the picture's type and no bytes |
+| INT-105 | `ask-sub-agent` | direct | a sub-agent asks two scope questions. Its parent answers one and passes the other to the person. The child reads both answers and reports its end once |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
 | UI-003 | `console-anthropic-messages-error` | playground | an Anthropic Messages permanent provider failure is shown and the chat recovers |
