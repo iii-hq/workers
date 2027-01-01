@@ -872,13 +872,7 @@ impl Turn {
                     subagents,
                     between,
                     named: Named::default(),
-                    calls: iii_hooks::Calls {
-                        covers: iii_hooks::Covers {
-                            watched: self.row.needs_hook,
-                            must_agree: self.row.needs_hook,
-                        },
-                        ..Default::default()
-                    },
+                    calls: iii_hooks::Calls::new(self.row.needs_hook),
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),

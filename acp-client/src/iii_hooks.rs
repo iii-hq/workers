@@ -102,6 +102,18 @@ type Key = (String, String);
 const CALLS_KEPT: usize = 2_000;
 
 impl Calls {
+    /// Of a chat in which a hook `needs` to agree, as its row keeps it.
+    pub(crate) fn new(needs: bool) -> Self {
+        let covers = Covers {
+            watched: needs,
+            must_agree: needs,
+        };
+        Self {
+            covers,
+            ..Self::default()
+        }
+    }
+
     /// What the hooks want to hear of the turn that starts (`reports`).
     pub(crate) fn hear(&mut self, reports: &[String]) {
         self.hears_ended = reports.iter().any(|moment| moment == ENDED);
