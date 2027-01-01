@@ -134,6 +134,10 @@
   press Tab or choose "Use it" in its card. Dictated words light up too ("baby sit this PR"), but not
   a phrase that only the clean-up wrote. Pasted text, quotes, code and a message that starts with `/`
   never light up. Settings › Chat has the switch. Needs an iii-directory that answers `phrases`.
+  **Skills by meaning**, a second switch there, is off by default: "tell me when CI is done" gets
+  the same dotted offer without any phrase. For that the sentences you write, each with the
+  names and descriptions of your skills, go to your judge's provider while you write, before you
+  send, so it needs the `judge` worker.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its

@@ -5039,6 +5039,7 @@ export function ChatView({
       </>
     ) : undefined
 
+  const judgeProvider = conversation.sessionMetadata?.judge_provider
   /* All the composer may use of this chat (`composer/host`). */
   const composerHost: ComposerHost = {
     chat: {
@@ -5047,6 +5048,10 @@ export function ChatView({
       externalInput: !side,
       harness: harnessUi ? harnessId : undefined,
       capabilities: harnessControls,
+      judge:
+        typeof judgeProvider === 'string' && judgeProvider
+          ? judgeProvider
+          : undefined,
       blocked: harnessBlocked,
       blockedPlaceholder: conversationsCtx
         ? harnessComposerPlaceholder(conversationsCtx.harnessStatus)

@@ -19,6 +19,7 @@ export const GENERAL_ANCHOR = {
   sendKey: 'settings-general-send-key',
   composer: 'settings-general-composer',
   skillPhrases: 'settings-general-skill-phrases',
+  skillMeaning: 'settings-general-skill-meaning',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -144,6 +145,15 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'Words in your message take a skill along.',
     keywords: ['skills', 'triggers', 'highlight', 'composer'],
     anchor: A.skillPhrases,
+    fallbackAnchor: A.composer,
+  },
+  {
+    key: 'skill-meaning',
+    label: 'Skills by meaning',
+    trail: ['Chat'],
+    description: 'Offers a skill that fits a sentence, without its phrase.',
+    keywords: ['skills', 'judge', 'decision model', 'suggest', 'privacy'],
+    anchor: A.skillMeaning,
     fallbackAnchor: A.composer,
   },
 ]

@@ -80,6 +80,7 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { SkillMeaningRow } from './SkillMeaningRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { TerminalSessionsRow } from './TerminalSessionsRow'
 
@@ -590,6 +591,9 @@ export function ConsoleSettingsTab({
                 />
               }
             />
+          ) : null}
+          {composer === 'rich' && skillPhrasesOn ? (
+            <SkillMeaningRow probe={realBackend} />
           ) : null}
         </SettingsList>
       </SettingsSection>

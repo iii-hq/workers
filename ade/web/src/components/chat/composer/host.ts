@@ -80,6 +80,9 @@ export interface ComposerChatHost {
   harness?: string
   /** The controls that harness takes; absent = every control. */
   capabilities?: HarnessCapabilities
+  /** The judge this chat picked (its `judge_provider`), `off` for none; absent
+   *  = the default one. */
+  judge?: string
   /** The chat cannot be used at all: editor and send are locked. */
   blocked: boolean
   blockedPlaceholder?: string

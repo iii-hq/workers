@@ -7,7 +7,7 @@ type Props = ComponentProps<typeof Composer>
 const nothing = () => {}
 
 /** The rich composer under the classic one's props, so its tests run on both. */
-export function RichComposerFromProps(props: Props) {
+export function RichComposerFromProps(props: Props & { judge?: string }) {
   const host: ComposerHost = {
     chat: {
       sessionId: props.sessionId ?? 'chat',
@@ -15,6 +15,7 @@ export function RichComposerFromProps(props: Props) {
       externalInput: props.externalInput ?? true,
       harness: props.harness,
       capabilities: props.harnessControls,
+      judge: props.judge,
       blocked: props.blocked ?? false,
       blockedPlaceholder: props.blockedPlaceholder,
       idlePlaceholder: props.idlePlaceholder,

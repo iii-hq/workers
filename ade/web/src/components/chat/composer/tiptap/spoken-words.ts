@@ -67,11 +67,29 @@ export const dictate = (
     })),
   )
 
-/** The words of `spoken` that a change took letters from, or wrote into. */
-export const spokenIn = (
-  spoken: readonly Spoken[],
+/** The ranges that a change took letters from, or wrote into. */
+export const touchedBy = <T extends TextRange>(
   { start, oldEnd }: Change,
-): Spoken[] => spoken.filter((word) => word.start < oldEnd && word.end > start)
+  ranges: readonly T[],
+): T[] => ranges.filter((range) => range.start < oldEnd && range.end > start)
+
+/** Places in the text after a change, without those that nothing is left of. */
+export function moveRanges<T extends TextRange>(
+  ranges: readonly T[],
+  { start, oldEnd, newEnd }: Change,
+): T[] {
+  const shift = newEnd - oldEnd
+  return ranges
+    .map((range) => ({
+      ...range,
+      start:
+        range.start < start
+          ? range.start
+          : Math.max(range.start, oldEnd) + shift,
+      end: range.end > oldEnd ? range.end + shift : Math.min(range.end, start),
+    }))
+    .filter((range) => range.end > range.start)
+}
 
 /** A word whose first or last letter was taken away, once the text has it as it
  *  was written again. */
@@ -89,23 +107,15 @@ function whole(word: Spoken, text: string): Spoken {
  *  same edit took out or wrote anew, and that are looked for in what it put in. */
 export function followSpoken(
   spoken: readonly Spoken[],
-  { start, oldEnd, newEnd }: Change,
+  change: Change,
   text: string,
   moved: readonly Spoken[] = [],
 ): Spoken[] {
-  const shift = newEnd - oldEnd
-  const kept = spoken
-    .map((word) => ({
-      ...word,
-      start:
-        word.start < start ? word.start : Math.max(word.start, oldEnd) + shift,
-      end: word.end > oldEnd ? word.end + shift : Math.min(word.end, start),
-    }))
-    .filter((word) => word.end > word.start)
-    .map((word) => whole(word, text))
+  const kept = moveRanges(spoken, change).map((word) => whole(word, text))
   if (moved.length === 0) return kept
   const left = [...moved]
-  const found = wordsIn(text, { start, end: newEnd }).flatMap((word) => {
+  const place = { start: change.start, end: change.newEnd }
+  const found = wordsIn(text, place).flatMap((word) => {
     const written = text.slice(word.start, word.end)
     const at = left.findIndex((each) => each.written === written)
     const isKept = kept.some(

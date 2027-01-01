@@ -198,6 +198,41 @@ test('dictated words light up when they were said', async ({ page }) => {
   })
 })
 
+// Prevents: what is written leaves the page before anybody switched it on, or
+// an offer over a whole sentence covers the words or can't be taken.
+test('a sentence that means a skill gets an offer, once it is on', async ({
+  page,
+}) => {
+  const asked = () =>
+    page.evaluate(() => (window as unknown as { asked: string[] }).asked)
+  const offer = page.locator('.composer-phrase-offer')
+  await page.setViewportSize({ width: 900, height: 480 })
+  await open(page)
+  await page.keyboard.type('Tell me when CI is done.')
+  await page.waitForTimeout(1_500)
+  expect(await asked()).toEqual([])
+
+  await page.evaluate(() => localStorage.setItem('iii-skill-meaning', 'on'))
+  await page.reload()
+  await editor(page).click()
+  await page.keyboard.type('Look at the login page. Tell me when CI is done.')
+  await expect(offer).toHaveText('Tell me when CI is done.')
+  expect(await asked()).toEqual(['Tell me when CI is done.'])
+  await offer.hover()
+  await expect(card(page)).toContainText('Babysit a pull request')
+  // The skill has a phrase, but this sentence is none.
+  await expect(card(page)).not.toContainText('your phrase')
+  await expect(editor(page)).toBeFocused()
+  await shot(page, '6-by-meaning')
+  await page.mouse.move(5, 5)
+  await expect(card(page)).toHaveCount(0)
+  await page.keyboard.press('Tab')
+  await expect(lit(page)).toHaveText(['Tell me when CI is done.'])
+  await shot(page, '7-by-meaning-taken')
+  await page.keyboard.press('Enter')
+  expect(await sent(page)).toMatchObject({ skills: ['babysit-pr'] })
+})
+
 // Prevents: a phone's keyboard still writes the word, nothing is lit, and the
 // skill goes along all the same.
 test('a word an input method still writes counts once it is lit', async ({

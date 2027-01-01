@@ -10,6 +10,7 @@ import { indexPhrases, type PhraseIndex } from '@/lib/skill-phrases'
 export interface SkillPhrases {
   /** Null: there is nothing to look for. */
   index: PhraseIndex | null
+  /** All that are listed, also without a phrase. */
   skills: ReadonlyMap<string, SkillEntry>
 }
 
@@ -48,9 +49,9 @@ export function useSkillPhrases(): SkillPhrases {
 }
 
 function take(rows: readonly SkillEntry[]) {
-  const phrased = rows.filter((row) => row.phrases?.length)
   const before = JSON.stringify([...known.skills.values()])
-  if (JSON.stringify(phrased) === before) return
+  if (JSON.stringify(rows) === before) return
+  const phrased = rows.filter((row) => row.phrases?.length)
   const index = indexPhrases(
     phrased.map((row) => ({
       id: row.id,
@@ -60,9 +61,12 @@ function take(rows: readonly SkillEntry[]) {
     })),
   )
   show(
-    phrased.length === 0
+    rows.length === 0
       ? NONE
-      : { index, skills: new Map(phrased.map((row) => [row.id, row])) },
+      : {
+          index: phrased.length > 0 ? index : null,
+          skills: new Map(rows.map((row) => [row.id, row])),
+        },
   )
 }
 

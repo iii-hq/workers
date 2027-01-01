@@ -1,0 +1,162 @@
+{
+  "about": "Made up, to tune SURE in skill-meaning.ts with a real judge. Nothing asks one by itself. `means` null: no skill is meant; `near` says which one it comes close to.",
+  "skills": [
+    {
+      "id": "babysit-pr",
+      "title": "Babysit a pull request",
+      "description": "Follows an open pull request through its checks and reviews until it is merged, and fixes what comes up."
+    },
+    {
+      "id": "release-notes",
+      "title": "Release notes",
+      "description": "Writes the notes of a release from the commits since the last one."
+    },
+    {
+      "id": "find-the-bug",
+      "title": "Find the bug",
+      "description": "Reproduces a reported failure, narrows it down to its cause and proposes a fix."
+    },
+    {
+      "id": "db-migration",
+      "title": "Database migration",
+      "description": "Plans and writes a change of the database schema that runs without downtime and can be rolled back."
+    },
+    {
+      "id": "translate-ui",
+      "title": "Translate the interface",
+      "description": "Adds a language to the app: finds every text in the interface and translates it."
+    },
+    {
+      "id": "security-review",
+      "title": "Security review",
+      "description": "Reads a change for holes: injection, missing permission checks, leaked secrets."
+    },
+    {
+      "id": "slide-deck",
+      "title": "Slides",
+      "description": "Makes a slide deck for a talk from notes or a document."
+    },
+    {
+      "id": "clean-up-branches",
+      "title": "Clean up branches",
+      "description": "Deletes branches and worktrees whose work is merged."
+    }
+  ],
+  "sentences": [
+    {
+      "text": "Tell me when CI is done and fix whatever turns red.",
+      "means": "babysit-pr"
+    },
+    {
+      "text": "stay on my open PR until somebody has merged it",
+      "means": "babysit-pr"
+    },
+    {
+      "text": "Write up what changed since 2.3 for our users.",
+      "means": "release-notes"
+    },
+    {
+      "text": "we ship tomorrow, summarise the commits for the changelog",
+      "means": "release-notes"
+    },
+    {
+      "text": "The export button crashes on Safari, find out why.",
+      "means": "find-the-bug"
+    },
+    {
+      "text": "Since yesterday the login fails every third time, what is going on there?",
+      "means": "find-the-bug"
+    },
+    {
+      "text": "Split the name column of the users table in two without taking the site down.",
+      "means": "db-migration"
+    },
+    {
+      "text": "we need a new not null column on orders and a way back",
+      "means": "db-migration"
+    },
+    {
+      "text": "Make the whole app available in Portuguese.",
+      "means": "translate-ui"
+    },
+    {
+      "text": "Our customers in Japan can't read the menus, change that.",
+      "means": "translate-ui"
+    },
+    {
+      "text": "Could an attacker get at other people's files with this change?",
+      "means": "security-review"
+    },
+    {
+      "text": "check this diff for anything that leaks a token",
+      "means": "security-review"
+    },
+    {
+      "text": "Turn these notes into something I can show at the meetup on Friday.",
+      "means": "slide-deck"
+    },
+    {
+      "text": "I have forty old branches here, get rid of the finished ones.",
+      "means": "clean-up-branches"
+    },
+    {
+      "text": "remove every worktree that is already in main",
+      "means": "clean-up-branches"
+    },
+    {
+      "text": "What does CI stand for in this project?",
+      "means": null,
+      "near": "babysit-pr"
+    },
+    {
+      "text": "Open a pull request for this when you are done.",
+      "means": null,
+      "near": "babysit-pr"
+    },
+    {
+      "text": "The release went out an hour ago and all is fine.",
+      "means": null,
+      "near": "release-notes"
+    },
+    {
+      "text": "Bump the version in package.json to 2.4.0.",
+      "means": null,
+      "near": "release-notes"
+    },
+    {
+      "text": "The bug from last week is fixed, thanks for that.",
+      "means": null,
+      "near": "find-the-bug"
+    },
+    {
+      "text": "How many rows does the orders table have?",
+      "means": null,
+      "near": "db-migration"
+    },
+    {
+      "text": "Translate this one error message into German for me.",
+      "means": null,
+      "near": "translate-ui"
+    },
+    {
+      "text": "Add a permission check to the delete button.",
+      "means": null,
+      "near": "security-review"
+    },
+    {
+      "text": "Put the slides I sent you into the docs folder.",
+      "means": null,
+      "near": "slide-deck"
+    },
+    {
+      "text": "Create a branch for the new header.",
+      "means": null,
+      "near": "clean-up-branches"
+    },
+    { "text": "Rename this function to something shorter.", "means": null },
+    { "text": "yes, do it the way you said", "means": null },
+    { "text": "I think the second option is the better one.", "means": null },
+    { "text": "Why did you use a map here and not a list?", "means": null },
+    { "text": "Make the sidebar a bit wider on large screens.", "means": null }
+  ]
+}

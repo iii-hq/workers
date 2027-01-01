@@ -42,6 +42,7 @@ import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
 import { SkillPhraseCard } from './SkillPhraseCard'
 import { useDraftState } from './use-draft-state'
+import { useSkillByMeaning } from './use-skill-by-meaning'
 import '../../conversation-design.css'
 
 /** A control that folds to its icon in a narrow pane (`.composer-fold`). */
@@ -88,6 +89,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       return animateComposerHeight(slotRef.current, editor.view.dom)
     }
   }, [editor])
+  useSkillByMeaning(editor, chat.judge)
 
   const submit = () =>
     state.submit(() => {

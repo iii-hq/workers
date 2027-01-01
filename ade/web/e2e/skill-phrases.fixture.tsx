@@ -5,6 +5,7 @@ import { TooltipProvider } from '../src/components/shadcn/tooltip'
 import '../src/index.css'
 import type { SkillEntry } from '../src/lib/backend/directory-prompts'
 import { holdComposerPlace } from '../src/lib/composer-place'
+import { __setIiiClientDepsForTests } from '../src/lib/iii-client'
 import { seedSkillPhrasesForTests } from '../src/lib/skill-phrase-source'
 
 const skill = (
@@ -44,6 +45,52 @@ seedSkillPhrasesForTests([
   ),
 ])
 
+// A made-up judge: a sentence with "CI" in it means the first skill. Nothing
+// else answers here, and what it was asked is on the page for the test.
+const asked: string[] = []
+const answerOf = (id: string, payload: unknown): unknown => {
+  if (id === 'engine::functions::list') {
+    return { functions: [{ function_id: 'judge::evaluate' }] }
+  }
+  if (id === 'judge::models::list') {
+    return { status: 'ok', models: [{ name: 'made-up' }] }
+  }
+  if (id !== 'judge::evaluate') return new Promise(() => {})
+  const { evaluations } = payload as {
+    evaluations: { state: { sentence: string } }[]
+  }
+  const { sentence } = evaluations[0].state
+  asked.push(sentence)
+  const choice = sentence.includes('CI') ? 'babysit-pr' : 'none of these'
+  return {
+    status: 'ok',
+    results: { sentence: { answers: { skill: { choice, confidence: 0.95 } } } },
+  }
+}
+const engine = {
+  call: async ({
+    function_id,
+    payload,
+  }: {
+    function_id: string
+    payload: unknown
+  }) => answerOf(function_id, payload),
+  registerFunction: () => ({ unregister: () => {} }),
+  observe: () => ({ id: 'none', dispose: async () => {} }),
+  addConnectionStateListener: () => () => {},
+  shutdown: async () => {},
+}
+__setIiiClientDepsForTests({
+  resolveWsUrl: () => 'ws://made-up.invalid/ws',
+  resolveNamespace: async () => undefined,
+  savedEngine: () => undefined,
+  registerWorker: () =>
+    engine as unknown as ReturnType<
+      typeof import('iii-browser-sdk').registerWorker
+    >,
+})
+Object.assign(window, { asked })
+
 // What `host.chat.holdPlace` gives a worker's page, for the test to dictate.
 Object.assign(window, { holdPlace: holdComposerPlace })
 
@@ -55,7 +102,7 @@ function Page() {
     <TooltipProvider>
       <main className="flex h-dvh flex-col justify-end gap-3 p-3">
         <output data-sent="" className="text-sm break-words text-ink-faint">
-          {JSON.stringify(sent)}
+          {sent && JSON.stringify(sent)}
         </output>
         <RichComposerFromProps
           model="acme::model-1"
