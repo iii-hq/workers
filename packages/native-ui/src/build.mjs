@@ -260,9 +260,10 @@ function plainChoicesPlugin() {
  * without the catalogue's names. The part is marked by comments, and not by
  * a flag in the code: esbuild gives its short names by how often each letter
  * is in the sources, so that a flag would rename things in every bundle.
+ * A checkout on Windows ends its lines with \r\n.
  */
 function withoutIconNames(source) {
-  const rest = source.replace(/^ *\/\/ <icon names>[\s\S]*?\/\/ <\/icon names>\n/m, '')
+  const rest = source.replace(/^ *\/\/ <icon names>[\s\S]*?\/\/ <\/icon names>\r?\n/m, '')
   if (rest === source) throw new Error('widget.ts has no <icon names> part')
   return rest
 }
@@ -287,7 +288,7 @@ async function mayPickFiles(options) {
 
 /** iii.ts without `iii.files`: its parts are marked by comments, as the icons' names in widget.ts. */
 function withoutFiles(source) {
-  const parts = /^ *\/\/ <files>[\s\S]*?\/\/ <\/files>\n/gm
+  const parts = /^ *\/\/ <files>[\s\S]*?\/\/ <\/files>\r?\n/gm
   if (source.match(parts)?.length !== 2) throw new Error('iii.ts has not the two <files> parts')
   return source.replace(parts, '')
 }
