@@ -542,6 +542,47 @@ it.each<[string, string, string, (box: DraftEditorHandle) => unknown]>([
   expect(view.state.selection).toBeInstanceOf(TextSelection)
 })
 
+it.each(['one\r\ntwo', 'one\rtwo', 'one\ntwo'])(
+  'takes %j from a dictation tool as two lines',
+  async (data) => {
+    const { view } = (await open('')).editor()!
+    await act(async () => {
+      const event = new InputEvent('beforeinput', {
+        inputType: 'insertText',
+        data,
+        cancelable: true,
+      })
+      view.someProp('handleDOMEvents', (on) => on.beforeinput?.(view, event))
+      expect(event.defaultPrevented).toBe(true)
+    })
+    expect(saved()).toBe('one\ntwo')
+  },
+)
+
+it('puts lines from a dictation tool where the browser says', async () => {
+  const { view } = (await open('a old b')).editor()!
+  const text = view.domAtPos(1).node.firstChild ?? view.domAtPos(1).node
+  const event = new InputEvent('beforeinput', {
+    inputType: 'insertText',
+    data: 'New.\nMore.',
+    cancelable: true,
+  })
+  Object.assign(event, {
+    getTargetRanges: () => [
+      {
+        startContainer: text,
+        startOffset: 2,
+        endContainer: text,
+        endOffset: 5,
+      },
+    ],
+  })
+  await act(async () => {
+    view.someProp('handleDOMEvents', (on) => on.beforeinput?.(view, event))
+  })
+  expect(saved()).toBe('a New.\nMore. b')
+})
+
 it('breaks the line on every Enter that does not send', async () => {
   await open('one')
   await press('Enter', { altKey: true })
