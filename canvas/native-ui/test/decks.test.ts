@@ -89,3 +89,34 @@ describe('the library, with a canvas open in another deck', () => {
     expect(drawn(root)).not.toContain(LATE)
   })
 })
+
+describe('a chat that fails to open from a page beside a conversation', () => {
+  async function asked() {
+    let fail = () => {}
+    const chat = () =>
+      new Promise<boolean>((answer) => {
+        fail = () => answer(false)
+      })
+    host = await app(only(checkout('draft')), { env: DESKTOP, ui: { chat } })
+    await host.mount('root')
+    const page = await host.mount('agent', { id: 'checkout', alone: true } as never)
+    await host.tick(300)
+    await host.press('chat')
+    return { page, fail: () => fail() }
+  }
+
+  it('is said while the page is open', async () => {
+    const { fail } = await asked()
+    fail()
+    await host.settle()
+    expect(host.toasts.map((t) => t.text)).toEqual([expect.stringContaining('The chat didn’t open.')])
+  })
+
+  it('is not said once the page is closed', async () => {
+    const { page, fail } = await asked()
+    await host.unmount(page)
+    fail()
+    await host.settle()
+    expect(host.toasts).toEqual([])
+  })
+})

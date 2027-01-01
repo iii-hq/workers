@@ -58,22 +58,22 @@ export const FN = {
 
 /** Whether the calling page is on screen: not under another one. */
 export const OnScreen = createContext<Accessor<boolean>>(() => true)
+type Place = { apart: boolean }
 /** The pages open now, the one on top last. */
-const [pages, setPages] = createSignal<readonly symbol[]>([])
+const [pages, setPages] = createSignal<readonly Place[]>([])
 
-/** The page on top: what took long is only said to who is still there. */
-export const onTop = (): symbol | undefined => untrack(pages)[untrack(pages).length - 1]
+/** The page opened last, whatever its deck: what took long is only said to who is still there. */
+export const onTop = (): Place | undefined => untrack(pages)[untrack(pages).length - 1]
 
 /**
  * In a page: whether it is the one on top. One in a deck of its own (`apart`: a tab beside a conversation) covers nothing
  * here, and nothing here covers it.
  */
 export function usePlace(apart = false): Accessor<boolean> {
-  if (apart) return () => true
-  const me = Symbol()
+  const me: Place = { apart }
   setPages((all) => [...all, me])
   onCleanup(() => setPages((all) => all.filter((page) => page !== me)))
-  return () => pages()[pages().length - 1] === me
+  return () => apart || pages().filter((page) => !page.apart).pop() === me
 }
 
 const [listing, setListing] = createSignal<Listing | null>(null)
