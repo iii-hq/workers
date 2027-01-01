@@ -329,13 +329,15 @@ async fn what_is_switched_off_is_off_in_codex_from_the_next_message_on() {
     let known = json!({"id": "one", "path": file, "body": "Do it.\n"});
     lab.host.answer("directory::skills::get", known);
     assert!(lab.leaves_out().await);
+    let probes = sent(&lab.codex, "thread/start").len();
+    let checks = sent(&lab.codex, "initialize").len();
 
     // One that is off and picked by hand still arrives, as text.
     let block = "<skill id=\"one\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\nDo it.\n\n</skill>";
     let off: (&[&str], &[&str]) = (&["ONE"], &["linear", "not in Codex"]);
     lab.start_without("t1", &[block], Some(off)).await;
     assert_eq!(lab.heard("t1").await, "direct");
-    let config = sent(&lab.codex, "thread/start")[0]["config"].clone();
+    let config = sent(&lab.codex, "thread/start")[probes]["config"].clone();
     let rule = json!([{"path": file, "enabled": false}, {"name": "one", "enabled": false}]);
     assert_eq!(config["skills.config"], rule);
     assert_eq!(config["mcp_servers"], json!({"Linear": {"enabled": false}}));
@@ -355,7 +357,7 @@ async fn what_is_switched_off_is_off_in_codex_from_the_next_message_on() {
     assert_eq!(resumed[0]["threadId"], THREAD);
     let config = resumed[0]["config"].as_object().unwrap();
     assert!(!config.contains_key("skills.config") && !config.contains_key("mcp_servers"));
-    assert_eq!(sent(&lab.codex, "initialize").len(), 2);
+    assert_eq!(sent(&lab.codex, "initialize").len(), checks + 2);
 
     lab.set(false).await;
     assert!(!lab.leaves_out().await);
@@ -419,6 +421,7 @@ async fn a_stop_before_a_message_with_a_skill_went_out_ends_its_turn() {
     codex["answers"]["skills/list"] = json!({"result": {"data": [{"skills": [listed]}]}});
     let lab = Lab::new(Some(codex)).await;
     let get = "directory::skills::get";
+    let probes = sent(&lab.codex, "thread/start").len();
     lab.host.answer_with(get, |_| Err(HANG.into()));
     let block = "<skill id=\"one\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\nDo it.\n\n</skill>";
     lab.start("t1", &["go", block]).await;
@@ -435,7 +438,7 @@ async fn a_stop_before_a_message_with_a_skill_went_out_ends_its_turn() {
     let started = sent(&lab.codex, "turn/start");
     assert_eq!(started.len(), 1, "{started:?}");
     assert_eq!(started[0]["input"][0]["text"], "hi");
-    assert_eq!(sent(&lab.codex, "thread/start").len(), 1);
+    assert_eq!(sent(&lab.codex, "thread/start").len(), probes + 1);
     assert!(sent(&lab.codex, "thread/resume").is_empty());
 }
 
