@@ -801,7 +801,7 @@ async fn what_moves_by_itself_is_no_change() {
     let day = Day::new().await;
     let mut news = given::news();
     let mut answer = opened(&day, PULL).await;
-    answer.read_at = at("18:00:00").into();
+    answer.read_at = at("18:00:00");
     answer.refresh_after_ms = 7;
     let author = answer.item.author.as_mut().unwrap();
     author.avatar_url = Some("https://avatars.test/1?token=2".into());
