@@ -54,6 +54,14 @@ describe('splitOversized', () => {
     )
   })
 
+  it('knows a picture without a type by its name here, too', () => {
+    const { fit, notice } = splitOversized([file('scan.png', 40 * MB, '')])
+    expect(fit).toEqual([])
+    expect(notice).toBe(
+      'scan.png is 40 MB. Pictures can be up to 32 MB, so it was not attached.',
+    )
+  })
+
   it('names every file it turned away', () => {
     const { notice } = splitOversized([
       file('a.zip', MAX_ATTACHMENT_BYTES + MB),

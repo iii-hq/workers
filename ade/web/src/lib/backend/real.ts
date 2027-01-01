@@ -51,6 +51,7 @@ import {
   toSkillOptions,
   toSystemPromptOptions,
 } from './harness-send'
+import { listNeedsYou, startNeedsYouSubscription } from './needs-you'
 import {
   disposeSessionObserver,
   listSessionObservers,
@@ -527,7 +528,10 @@ async function* realStream(
       opts,
     )
     void sendTurn(client, sendRequest)
-      .then((response) => push({ kind: 'send-resolved', response }))
+      .then((response) => {
+        opts?.onSent?.()
+        push({ kind: 'send-resolved', response })
+      })
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
         kickoffCode = errorCode(err)
@@ -576,13 +580,14 @@ async function* realStream(
 /**
  * The session's server-side message queue: `harness::status` → `queued` rows
  * mapped to previews keyed by their eventual transcript entry id. Includes
- * messages queued by other tabs and subagent/observer notifications.
+ * messages queued by other tabs and subagent/observer notifications. A read
+ * that fails rejects: a queue nobody could read is not an empty one.
  */
 async function realListQueued(
   sessionId: string,
 ): Promise<QueuedMessagePreview[]> {
   const client = await getIiiClient()
-  const status = await getTurnStatus(client, sessionId).catch(() => null)
+  const status = await getTurnStatus(client, sessionId)
   return (status?.queued ?? []).map((row) => ({
     id: row.entry_id,
     text: queuedText(row.message.content),
@@ -590,6 +595,17 @@ async function realListQueued(
     channel: row.channel,
     origin: row.origin,
   }))
+}
+
+async function realConnected(): Promise<void> {
+  const client = await getIiiClient()
+  let off = () => {}
+  await new Promise<void>((resolve) => {
+    off = client.addConnectionStateListener((state) => {
+      if (state === 'connected') resolve()
+    })
+  })
+  off()
 }
 
 /** The words of a waiting message. A file's mark is none of them. */
@@ -784,15 +800,21 @@ function realOnQueuedMessage(
 ): () => void {
   let disposed = false
   let off: (() => void) | null = null
+  let offConn: (() => void) | null = null
   getIiiClient()
     .then((client) => {
       if (disposed) return
       off = startQueuedEventsSubscription(client, sessionId, () => onEvent())
+      // What was queued while the connection was down rang nobody.
+      offConn = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onEvent()
+      })
     })
     .catch(() => {})
   return () => {
     disposed = true
     off?.()
+    offConn?.()
   }
 }
 
@@ -829,26 +851,43 @@ function realOnObserversChanged(
   }
 }
 
-/** `harness::on-observers-changed` for every session, with the same
- *  reconnect catch-up as `realOnObserversChanged`. */
-function realOnAnyObserversChanged(onEvent: () => void): () => void {
-  let disposed = false
-  let off: (() => void) | null = null
-  let offConn: (() => void) | null = null
-  getIiiClient()
-    .then((client) => {
-      if (disposed) return
-      off = startAnyObserversChangedSubscription(client, onEvent)
-      offConn = client.addConnectionStateListener((state) => {
-        if (state === 'connected') onEvent()
+/** A doorbell for every session, with the same reconnect catch-up as
+ *  `realOnObserversChanged`. */
+function everySessionDoorbell(
+  start: (
+    client: Awaited<ReturnType<typeof getIiiClient>>,
+    onEvent: () => void,
+  ) => () => void,
+): (onEvent: () => void) => () => void {
+  return (onEvent) => {
+    let disposed = false
+    let off: (() => void) | null = null
+    let offConn: (() => void) | null = null
+    getIiiClient()
+      .then((client) => {
+        if (disposed) return
+        off = start(client, onEvent)
+        offConn = client.addConnectionStateListener((state) => {
+          if (state === 'connected') onEvent()
+        })
       })
-    })
-    .catch(() => {})
-  return () => {
-    disposed = true
-    off?.()
-    offConn?.()
+      .catch(() => {})
+    return () => {
+      disposed = true
+      off?.()
+      offConn?.()
+    }
   }
+}
+
+const realOnAnyObserversChanged = everySessionDoorbell(
+  startAnyObserversChangedSubscription,
+)
+
+const realOnNeedsYouChanged = everySessionDoorbell(startNeedsYouSubscription)
+
+async function realListNeedsYou() {
+  return listNeedsYou(await getIiiClient())
 }
 
 async function realListWaitingSessions() {
@@ -1258,6 +1297,7 @@ export const realBackend: ChatBackend = {
   stream: realStream,
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
+  connected: realConnected,
   hasMessage: realHasMessage,
   contextUsage: realContextUsage,
   checklist: realChecklist,
@@ -1270,6 +1310,8 @@ export const realBackend: ChatBackend = {
   onObserversChanged: realOnObserversChanged,
   listWaitingSessions: realListWaitingSessions,
   onAnyObserversChanged: realOnAnyObserversChanged,
+  listNeedsYou: realListNeedsYou,
+  onNeedsYouChanged: realOnNeedsYouChanged,
   askStates: realAskStates,
   onAskChanged: realOnAskChanged,
   dismissAsk: realDismissAsk,

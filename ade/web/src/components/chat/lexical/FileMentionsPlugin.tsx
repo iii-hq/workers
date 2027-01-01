@@ -47,7 +47,7 @@ class FileMentionOption extends MenuOption {
  space ends the match) never flash the menu; the rest mirrors `@`. */
 const HASH_PATTERN = /(^|\s|\()(#([^\s#()]{1,200}))$/
 
-export function hashTriggerFn(text: string, _editor: LexicalEditor) {
+export function hashTriggerFn(text: string, _editor?: LexicalEditor) {
   const match = HASH_PATTERN.exec(text)
   if (!match) return null
   return {

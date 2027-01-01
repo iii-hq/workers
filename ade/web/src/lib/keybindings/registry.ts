@@ -38,6 +38,8 @@ export type KeybindingActionId =
   | 'app.shortcuts'
   | 'chat.new'
   | 'chat.undo'
+  | 'chat.newLocal'
+  | 'chat.newWithoutProject'
   | 'project.add'
   | 'page.chat'
   | 'page.workers'
@@ -261,12 +263,20 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
   // character, the way ⌘K is.
   {
     id: 'project.add',
-    title: 'Add folder',
+    title: 'Add project',
     group: 'Chat',
     scope: 'global',
     bindings: ['Mod+O'],
     firesWhileTyping: true,
-    keywords: ['folder', 'directory', 'open', 'working directory'],
+    keywords: [
+      'folder',
+      'directory',
+      'open',
+      'working directory',
+      'clone',
+      'repository',
+      'git',
+    ],
   },
   {
     id: 'chat.new',
@@ -277,6 +287,27 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: ['Mod+Shift+O'],
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'create', 'start'],
+  },
+  // The two that don't ask take ⌃⌘ and Alt+Shift, like the pages: ⇧⌘N is the
+  // browser's, and Ctrl+Alt is AltGr, which types letters on some keyboards.
+  // Safari keeps ⌃⌘N for a tab group, so that one is ⌃⇧N.
+  {
+    id: 'chat.newLocal',
+    title: 'New chat in this project',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+G'], other: ['Alt+Shift+G'] },
+    firesWhileTyping: true,
+    keywords: ['conversation', 'session', 'current', 'here', 'folder'],
+  },
+  {
+    id: 'chat.newWithoutProject',
+    title: 'New chat without a project',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Shift+N'], other: ['Alt+Shift+N'] },
+    firesWhileTyping: true,
+    keywords: ['conversation', 'session', 'no project', 'none', 'scratch'],
   },
   {
     id: 'chat.undo',

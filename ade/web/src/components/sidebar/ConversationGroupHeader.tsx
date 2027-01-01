@@ -47,6 +47,8 @@ interface ConversationGroupHeaderProps {
   chatProject?: ChatProject
   /** Start a chat in one of the chat project's folders. */
   onCreateIn?: (folder: string) => void
+  /** Start one in the folder last used there. */
+  onCreateInLast?: () => void
   /** The project's "⋯" menu. */
   menu?: ReactNode
   /** The Archived section, or a project filed in it. */
@@ -75,6 +77,7 @@ export function ConversationGroupHeader({
   onCreate,
   chatProject,
   onCreateIn,
+  onCreateInLast,
   menu,
   archived = false,
   reorder,
@@ -91,6 +94,7 @@ export function ConversationGroupHeader({
         onToggle={onToggle}
         narrow={narrow}
         onCreateIn={onCreateIn}
+        onCreateInLast={onCreateInLast}
         menu={menu}
       />
     )
@@ -112,8 +116,8 @@ export function ConversationGroupHeader({
     )
   }
   if (harness) {
-    // A harness's section: its logo in the rows' glyph column, so it sits
-    // right above the chats' state dots, then its name in full ink.
+    // A harness's section: its logo where the rows under it begin, then its
+    // name in full ink.
     return (
       <Pressable
         aria-expanded={!collapsed}
@@ -184,6 +188,7 @@ function ChatProjectHeader({
   onToggle,
   narrow,
   onCreateIn,
+  onCreateInLast,
   menu,
   reorder,
   archived,
@@ -196,6 +201,7 @@ function ChatProjectHeader({
   onToggle: () => void
   narrow: boolean
   onCreateIn?: (folder: string) => void
+  onCreateInLast?: () => void
   menu?: ReactNode
 }) {
   const folders = project.folders.length
@@ -266,7 +272,7 @@ function ChatProjectHeader({
                 data-project-new=""
                 size={narrow ? 'icon-touch' : 'icon-sm'}
                 aria-label={plusLabel}
-                onClick={() => onCreateIn(project.folders[0])}
+                onClick={onCreateInLast}
               >
                 <Plus className="size-4" aria-hidden />
               </Button>
