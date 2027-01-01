@@ -215,6 +215,8 @@ export interface Row {
   hasFresh: boolean
   note: string
   noteIcon: IconName
+  /** That a message was edited is only said, as in the ADE: nothing is to be done about it. */
+  hasNoteIcon: boolean
   noteTone: Tone
   hasNote: boolean
   failed: boolean
@@ -342,7 +344,7 @@ function note(m: Message): [string, IconName, Tone] {
   if (m.doubt === 'changed_key')
     return ['Written with a key you have not accepted. Check it on their page.', 'triangle-alert', 'warning']
   if (m.doubt === 'removed_machine') return ['Written from a machine that was removed', 'triangle-alert', 'warning']
-  return m.edited && !m.deleted ? ['Edited', 'pencil', 'faint'] : ['', 'pencil', 'faint']
+  return m.edited && !m.deleted ? ['(edited)', 'pencil', 'faint'] : ['', 'pencil', 'faint']
 }
 
 /** A place of a row with nothing in it. What it does not say is nothing to the app, too. */
@@ -678,6 +680,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     hasFresh: !!answered?.unread,
     note: told,
     noteIcon,
+    hasNoteIcon: noteTone !== 'faint',
     noteTone,
     hasNote: told !== '',
     failed: !!m.error,

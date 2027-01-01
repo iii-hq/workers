@@ -185,6 +185,50 @@ describe('on a wide window', () => {
   })
 })
 
+describe('on a phone', () => {
+  const width = (host: Host, of: string) => host.findAll(of, { templates: true })[0].props?.width ?? null
+
+  test('a card takes the line, and on an open foldable no more than it is worth', async () => {
+    const { host } = await open(world())
+    await host.env({ windowClass: 'compact', platform: 'ios', width: 390, height: 844 })
+    await into(host)
+    expect([width(host, 'file-0'), width(host, 'page-0')]).toEqual([null, null])
+    await host.env({ width: 690, height: 980 })
+    await host.tick(20)
+    expect([width(host, 'file-0'), width(host, 'page-0')]).toEqual([340, 400])
+  })
+
+  test('the field has what the keyboard has not', async () => {
+    const { host } = await open(world())
+    await host.env({ windowClass: 'compact', platform: 'ios', width: 390, height: 844 })
+    await into(host)
+    const there = (id: string) => host.findAll(id).length
+    expect(['attach', 'format', 'add-emoji', 'mention', 'send'].map(there)).toEqual([1, 1, 1, 0, 1])
+    await wide(host)
+    expect(there('mention')).toBe(1)
+  })
+})
+
+test('an edit is said in a word, and only what asks for a look has a sign', async () => {
+  const w = world()
+  w.messages = [
+    message('a', 1, 'words', { edited: true }),
+    message('b', 2, 'words', { edited: true, doubt: 'changed_key' } as never),
+    message('c', 3, 'words'),
+  ]
+  const { host } = await open(w)
+  await into(host)
+  const said = (host.items('messages') as Record<string, unknown>[]).map((r) => [
+    r.key,
+    r.hasNote,
+    r.hasNoteIcon,
+    r.note,
+  ])
+  expect(said).toContainEqual(['a', true, false, '(edited)'])
+  expect(said).toContainEqual(['b', true, true, expect.stringContaining('a key you have not accepted')])
+  expect(said).toContainEqual(['c', false, false, ''])
+})
+
 describe('a thread beside its conversation', () => {
   const answered = () => {
     const w = world()
