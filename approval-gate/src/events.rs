@@ -36,9 +36,10 @@ pub const ON_PENDING_RESOLVED_DESC: &str = "Called when a pending approval left 
      input.session_id or input.session_metadata.<key>.";
 
 pub const ON_SETTINGS_CHANGED_FN: &str = "approval::on-settings-changed";
-pub const ON_SETTINGS_CHANGED_DESC: &str = "Called when a session's stored approval settings (mode, lists, let-through) were \
-     changed or dropped by one of the settings functions, or dropped with the session. The \
-     event names no value: read approval::get-settings for what holds. No args; filter on input.session_id.";
+pub const ON_SETTINGS_CHANGED_DESC: &str = "Called after a session's approval settings (mode, lists, let-through) are stored or cleared, \
+     including on session deletion. No args. Filter on input.session_id. Nothing is replayed. \
+     Observe first, then read approval::get-settings once and again on each event or reconnect. \
+     The same change keeps its event_id across deliveries.";
 
 /// Register the event functions: private, no args, each handler returning
 /// the event it is called with. Runs before `functions::register_all`, whose
@@ -140,6 +141,7 @@ mod tests {
 
     #[test]
     fn descriptions_name_the_filterable_fields() {
+        assert!(ON_SETTINGS_CHANGED_DESC.contains("input.session_id"));
         for description in [ON_PENDING_CREATED_DESC, ON_PENDING_RESOLVED_DESC] {
             assert!(description.contains("input.session_id"), "{description}");
             assert!(
@@ -275,7 +277,7 @@ mod tests {
                     ("approval::clear-settings", json!({ "session_id": "s_1" })),
                 ];
                 for (n, (function_id, payload)) in changes.into_iter().enumerate() {
-                    crate::testkit::call(&stack.iii, function_id, payload)
+                    let reply = crate::testkit::call(&stack.iii, function_id, payload)
                         .await
                         .unwrap();
                     assert!(
@@ -285,6 +287,23 @@ mod tests {
                         .await,
                         "{function_id} says so once"
                     );
+                    let events = crate::testkit::log_snapshot(&stack.settings_changed);
+                    let id = &events[n]["event_id"];
+                    let held = crate::testkit::call(
+                        &stack.iii,
+                        "approval::get-settings",
+                        json!({ "session_id": "s_1" }),
+                    )
+                    .await
+                    .unwrap();
+                    if function_id == "approval::clear-settings" {
+                        assert_eq!(held["source"], "defaults");
+                        let previous = events[n - 1]["event_id"].as_str().unwrap();
+                        assert_eq!(id, &json!(format!("clear:{previous}")));
+                    } else {
+                        assert_eq!(id, &reply["settings"]["event_id"]);
+                        assert_eq!(id, &held["settings"]["event_id"]);
+                    }
                 }
                 // The same grant twice is one change, and a deleted session's
                 // settings are gone too.
@@ -313,6 +332,12 @@ mod tests {
                 )
                 .await
                 .unwrap();
+                assert!(
+                    crate::testkit::wait_for(3_000, || {
+                        crate::testkit::log_snapshot(&stack.settings_changed).len() >= 8
+                    })
+                    .await
+                );
                 crate::testkit::settle().await;
                 let said = crate::testkit::log_snapshot(&stack.settings_changed);
                 let of = |session: &str| {
@@ -321,10 +346,27 @@ mod tests {
                         .count()
                 };
                 assert_eq!((of("s_1"), of("s_2"), said.len()), (6, 2, 8));
+                let mut ids = std::collections::HashSet::new();
                 for event in &said {
+                    let id = event["event_id"].as_str().unwrap();
+                    assert!(!id.is_empty() && ids.insert(id));
                     assert!(event["changed_at"].as_i64().unwrap() > 0);
-                    assert_eq!(event.as_object().unwrap().len(), 2, "names no value");
+                    assert_eq!(event.as_object().unwrap().len(), 3, "names no value");
                 }
+
+                // Deliver the first change a second time, after newer ones.
+                let first: SettingsChangedEvent = serde_json::from_value(said[0].clone()).unwrap();
+                stack.deps.sink.settings_changed(&first).await;
+                assert!(
+                    crate::testkit::wait_for(3_000, || {
+                        crate::testkit::log_snapshot(&stack.settings_changed).len() == 9
+                    })
+                    .await
+                );
+                assert_eq!(
+                    crate::testkit::log_snapshot(&stack.settings_changed)[8],
+                    said[0]
+                );
             },
         )
         .await;

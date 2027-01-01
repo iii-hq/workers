@@ -251,6 +251,12 @@ read (a state outage errors rather than re-seeding over an unreadable
 record); the gate uses a **tolerant** read (outage degrades to defaults —
 manual mode allows nothing extra, so degradation can't widen access).
 
+A changed record gets a fresh UUID in `event_id` before it is written. Defaults
+and older records have none. Clearing a record names the removed revision with
+a `clear:` prefix, allocating a UUID at deletion if the old record has none.
+The event keeps its id across deliveries. If a write or delete loses its reply,
+the gate checks state under the same lock and announces only a confirmed change.
+
 Mutation helpers are immutable: `with_grant` (idempotent on exact
 `function_id`) and `without_grant` return new lists.
 

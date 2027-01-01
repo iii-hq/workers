@@ -69,6 +69,13 @@
             },
             "type": "array"
           },
+          "event_id": {
+            "description": "Id of the change that wrote this record. Absent on defaults and older records.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "limits_ask": {
             "description": "The session's own limits do the asking (`approval::let-through`): a call nothing else decided on runs, in every mode, while the harness says the session has them. Absent while false.",
             "type": "boolean"

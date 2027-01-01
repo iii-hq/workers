@@ -71,13 +71,16 @@ only), `session_metadata`, `resolved_at`.
 
 ### `approval::on-settings-changed`
 
-A session's stored settings were changed or dropped by one of the settings
-functions, or dropped with the session, or a write of them failed and may have been
-made all the same. Event:
-`session_id` and `changed_at`, no value: delivery is unordered, so an older
-event could bring an older mode. Read `approval::get-settings` once per event
-and after a gap. Not called for a change that leaves the record as it was, nor
-when the configuration's default changes. There is no `session_metadata` to filter on.
+A settings function wrote or cleared a session's settings, or session deletion
+removed them. The event carries `session_id`, `event_id` and `changed_at` (epoch
+milliseconds). It takes no args. Filter on `input.session_id`. It carries no
+settings or `session_metadata`.
+
+Observe first, then read `approval::get-settings` once. Read again on each event
+and after reconnecting. Delivery is unordered and nothing is replayed. To act
+once, remember each `event_id` and compare with `settings.event_id` in the read.
+Two changes can have the same `changed_at`. An unchanged record and a change
+to configuration defaults raise no event.
 
 ### Observing them
 

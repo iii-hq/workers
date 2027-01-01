@@ -63,6 +63,7 @@ pub fn seeded_from(cfg: &WorkerConfig, granted_at: i64) -> ApprovalSettings {
         approved_always: Vec::new(),
         limits_ask: false,
         mode_set_at: 0,
+        event_id: None,
     }
 }
 
@@ -141,8 +142,9 @@ where
         Some(stored) => effective(Some(stored), &cfg).0,
         None => seeded_from(&cfg, now),
     };
-    let next = mutate(base, now);
+    let mut next = mutate(base, now);
     if stored.as_ref() != Some(&next) {
+        let event = record_change(session_id, &mut next, now);
         let written = state::set(
             &deps.iii,
             SETTINGS_SCOPE,
@@ -150,13 +152,34 @@ where
             serde_json::to_value(&next).unwrap_or(Value::Null),
         )
         .await;
+        // A lost reply can hide a committed write. Check its id before announcing it.
+        let committed = written.is_ok()
+            || read_strict(&deps.iii, session_id)
+                .await
+                .is_ok_and(|held| held.is_some_and(|s| s.event_id == next.event_id));
         drop(one_at_a_time);
-        // Also when it failed: a write without an answer may have been made.
-        say_changed(deps, session_id, now).await;
+        if committed {
+            deps.sink.settings_changed(&event).await;
+        }
         written
             .map_err(|e| ApprovalError::StateUnavailable(format!("settings write failed: {e}")))?;
     }
     Ok(next)
+}
+
+/// Stamp the record once, before the write. Delivery never allocates an id.
+fn record_change(
+    session_id: &str,
+    next: &mut ApprovalSettings,
+    changed_at: i64,
+) -> SettingsChangedEvent {
+    let event_id = uuid::Uuid::new_v4().to_string();
+    next.event_id = Some(event_id.clone());
+    SettingsChangedEvent {
+        event_id,
+        session_id: session_id.to_string(),
+        changed_at,
+    }
 }
 
 /// Drop the stored record (the session reverts to configuration
@@ -164,23 +187,41 @@ where
 pub async fn clear(deps: &Deps, session_id: &str) -> Result<bool, ApprovalError> {
     validate_id("session_id", session_id)?;
     let one_at_a_time = WRITES.lock().await;
+    // Keep the old record in case the delete succeeds but its reply is lost.
+    let before = state::get(&deps.iii, SETTINGS_SCOPE, session_id).await;
     let removed = state::delete(&deps.iii, SETTINGS_SCOPE, session_id).await;
+    let deleted = if let Ok(old) = &removed {
+        Some(old)
+    } else if state::get(&deps.iii, SETTINGS_SCOPE, session_id)
+        .await
+        .is_ok_and(|v| v.is_null())
+    {
+        before.as_ref().ok()
+    } else {
+        None
+    };
     drop(one_at_a_time);
-    if !removed.as_ref().is_ok_and(Value::is_null) {
-        say_changed(deps, session_id, now_ms()).await;
+    if let Some(old) = deleted.filter(|v| !v.is_null()) {
+        deps.sink
+            .settings_changed(&cleared(session_id, old, now_ms()))
+            .await;
     }
     let old = removed
         .map_err(|e| ApprovalError::StateUnavailable(format!("settings delete failed: {e}")))?;
     Ok(!old.is_null())
 }
 
-async fn say_changed(deps: &Deps, session_id: &str, changed_at: i64) {
-    deps.sink
-        .settings_changed(&SettingsChangedEvent {
-            session_id: session_id.to_string(),
-            changed_at,
-        })
-        .await;
+fn cleared(session_id: &str, old: &Value, changed_at: i64) -> SettingsChangedEvent {
+    // Each stored revision can be removed once. Earlier gates wrote no id.
+    let revision = old["event_id"]
+        .as_str()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .unwrap_or_else(uuid::Uuid::new_v4);
+    SettingsChangedEvent {
+        event_id: format!("clear:{revision}"),
+        session_id: session_id.to_string(),
+        changed_at,
+    }
 }
 
 /// Idempotent append keyed on exact `(namespace, function_id)` (prior art:
@@ -227,6 +268,28 @@ mod tests {
     use super::*;
     use crate::types::PermissionMode;
     use serde_json::json;
+
+    #[test]
+    fn changes_in_one_millisecond_have_distinct_ids_even_after_a_clear() {
+        let mut record = parse_settings(&json!({"mode": "auto"})).unwrap();
+        assert_eq!(record.event_id, None);
+        record.limits_ask = true;
+        let first = record_change("s", &mut record, 42);
+        assert_eq!(record.event_id.as_ref(), Some(&first.event_id));
+        record.limits_ask = false;
+        let second = record_change("s", &mut record, 42);
+        let old = json!(record);
+        let deletion = cleared("s", &old, 42);
+        assert_eq!(deletion.event_id, cleared("s", &old, 43).event_id);
+        let mut fresh = ApprovalSettings::default();
+        let third = record_change("s", &mut fresh, 42);
+        let again = cleared("s", &json!(fresh), 42);
+        let mut ids = std::collections::HashSet::new();
+        for event in [first, second, deletion, third, again] {
+            assert_eq!(event.changed_at, 42);
+            assert!(ids.insert(event.event_id));
+        }
+    }
 
     fn defaults_with_seed() -> WorkerConfig {
         WorkerConfig {

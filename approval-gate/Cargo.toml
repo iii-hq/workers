@@ -33,6 +33,7 @@ opentelemetry = { version = "0.32", default-features = false }
 schemars = "0.8"
 base64 = "0.22"
 regex = "1"
+uuid = { version = "1", features = ["v4"] }
 
 [features]
 # Test-only seam: exposes `testkit` (engine bootstrap for the engine-backed

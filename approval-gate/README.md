@@ -398,7 +398,15 @@ are counted per function and reason) and unordered. Reconcile with one
 |---|---|---|---|
 | `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, session context: self-sufficient for notification copy |
 | `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, outcome: "allow" \| "deny" \| "aborted", reason?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny |
-| `approval::on-settings-changed` | none; filter on `input.session_id` | a session's stored settings (mode, `always_allow`, `approved_always`, let-through) were changed or dropped by one of the settings functions, also with the session itself, or a write of them failed and may have been made all the same. Picking the same mode again counts, because it stamps the time; the same grant again doesn't | `SettingsChangedEvent { session_id, changed_at }` — no value, because delivery is unordered: read `approval::get-settings` for what holds. A new default in the configuration calls nothing |
+| `approval::on-settings-changed` | none, filter on `input.session_id` | a settings function stored or cleared the session's mode, lists or let-through setting, or session deletion removed its settings | `SettingsChangedEvent { event_id, session_id, changed_at }` |
+
+Observe `approval::on-settings-changed` first, then read `approval::get-settings`
+once. Read again on each event and after reconnecting. Delivery is unordered
+and nothing is replayed. The event carries no settings. Each change keeps its
+`event_id` across deliveries. Compare it with `settings.event_id` in a read to
+recognize a write you already saw. Defaults and older records have no id.
+A pick that updates `mode_set_at` counts, even for the same mode. An unchanged
+grant and a change to the configuration defaults raise no event.
 
 A multi-tenant notification worker observes only its own sessions by
 filtering on the record's denormalized `session_metadata`, and reads the
