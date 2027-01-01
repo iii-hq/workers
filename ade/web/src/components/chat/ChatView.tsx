@@ -42,6 +42,7 @@ import {
   uid,
 } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
+import { useFolderBranch } from '@/hooks/use-folder-branch'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
 import {
   harnessComposerPlaceholder,
@@ -136,6 +137,7 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import { requestChatDialog } from '@/lib/chat-requests'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
@@ -303,12 +305,14 @@ import {
   ConversationDetailsDialog,
   type ConversationDetailsSection,
 } from './ConversationDetailsDialog'
+import { ConversationPhoneHeader } from './ConversationPhoneHeader'
 import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
 import { ChecklistDock, ChecklistStatus } from './checklist/ChecklistDock'
 import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
+import { basename } from './FolderBrowser'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
@@ -4337,6 +4341,13 @@ export function ChatView({
     worktreeEnabled && workingDirEnabled,
     worktreeRefresh,
   )
+  // A plain folder's branch, for the phone header's second line; read again
+  // when a turn ends.
+  const folderBranch = useFolderBranch(
+    conversation.workingDir ?? null,
+    phoneViewport && realBackend && !side,
+    streamingIndicator,
+  )
   const worktreeInfoRef = useRef<WorktreeInfo | null>(worktreeInfo)
   worktreeInfoRef.current = worktreeInfo
 
@@ -4934,7 +4945,49 @@ export function ChatView({
       data-phone-chrome={phoneViewport ? '' : undefined}
       className="conversation-surface @container flex-1 flex flex-col min-w-0 min-h-0"
     >
-      {side ? null : (
+      {side ? null : phoneViewport ? (
+        <ConversationPhoneHeader
+          title={panelTitle ?? 'Chat'}
+          onBack={onBack}
+          harness={harnessUi ? harness : null}
+          working={streamingIndicator}
+          failed={
+            conversation.status === 'error'
+              ? (conversation.statusReason ?? 'error')
+              : null
+          }
+          folder={
+            conversation.workingDir
+              ? basename(conversation.workingDir)
+              : (chatProject?.name ?? null)
+          }
+          branch={worktreeInfo?.branch ?? folderBranch}
+          note={headerAside}
+          onPlace={canEditDetails ? () => openDetails() : undefined}
+          meter={
+            readOnly ? null : hasInjectedContextChip ? (
+              sessionChips
+            ) : (
+              <ContextUsage
+                messages={conversation.messages}
+                contextWindow={contextWindow}
+                reported={reportedContext}
+                autocompact={autocompact ?? undefined}
+              />
+            )
+          }
+          contextCount={contextCount}
+          onContext={asideEnabled ? () => setAsideSheetOpen(true) : undefined}
+          onNewChat={
+            onBack && !freshChat
+              ? () => requestChatDialog('new-chat')
+              : undefined
+          }
+          onSideChat={asideEnabled ? () => showAside('side-chat') : undefined}
+          onDetails={canEditDetails ? () => openDetails() : undefined}
+          onClose={onBack ? undefined : onRequestClose}
+        />
+      ) : (
         <PageHeader
           /* Dark: the header sits on the chat's black canvas, framed by a
  neutral-900 edge on its bottom and sides. */
@@ -4968,8 +5021,7 @@ export function ChatView({
                 </div>
                 {asideEnabled ? (
                   /* The pane button (§1.3.4): panel-right, panel-right-close
-                     while the pane is open beside the chat; on a phone it
-                     opens the drawer. No item count on it: a filled number
+                     while the pane is open beside the chat. No item count on it: a filled number
                      on an icon reads as something waiting to be handled,
                      and these are just what the chat has touched. The
                      count lives on the pane's Context tab. */
@@ -4979,14 +5031,9 @@ export function ChatView({
                     }
                     aria-expanded={asideVisible}
                     data-context-pane-button=""
-                    size={phoneViewport ? 'touch' : 'md'}
                     className="relative"
                     onClick={() =>
-                      asideVisible
-                        ? hideAside()
-                        : phoneViewport
-                          ? setAsideSheetOpen(true)
-                          : showAside('context')
+                      asideVisible ? hideAside() : showAside('context')
                     }
                   >
                     {asideVisible ? (
@@ -5003,10 +5050,9 @@ export function ChatView({
                 `self-stretch px-1` turns a 6px dot into a full-height hover
  target without letting an error widen the header. */}
                 <Tooltip>
-                  {/* viewport: phone chrome — hidden from the phone header, touch size */}
                   <TooltipTrigger
                     render={
-                      <div className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4">
+                      <div className="flex size-10 items-center justify-center @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4">
                         <StatusDot
                           tone={
                             conversation.status === 'error'
@@ -5044,11 +5090,9 @@ export function ChatView({
               <IconButton
                 label="Show chats"
                 aria-label="show chats"
-                // Phone: the app bar's 44px column, so this icon sits
-                // straight under the workspace menu's.
-                size={phoneViewport ? 'touch' : 'sm'}
+                size="sm"
                 onClick={onBack}
-                className={phoneViewport ? 'relative' : 'relative -ml-1'}
+                className="relative -ml-1"
               >
                 {/* Under a finger the hit area grows to 48px. */}
                 <span
@@ -5058,11 +5102,8 @@ export function ChatView({
                 <Sidebar aria-hidden className="size-5 shrink-0" />
               </IconButton>
             ) : null}
-            {/* Who runs this chat (D7): the harness's mark before the title.
- A phone's app bar already carries iii's mark, so there it shows
- only for another harness. */}
-            {harnessUi &&
-            !(phoneViewport && harness.id === DEFAULT_HARNESS_ID) ? (
+            {/* Who runs this chat (D7): the harness's mark before the title. */}
+            {harnessUi ? (
               <span
                 role="img"
                 aria-label={`Harness: ${harness.name}`}
@@ -5074,11 +5115,7 @@ export function ChatView({
               </span>
             ) : null}
             <h2
-              className={cn(
-                'min-w-0 truncate font-medium text-ink',
-                // Phone: the chat's name is the screen's title.
-                phoneViewport && 'text-base font-semibold',
-              )}
+              className="min-w-0 truncate font-medium text-ink"
               title={panelTitle ?? 'Chat'}
             >
               {canEditDetails ? (
@@ -5108,7 +5145,9 @@ export function ChatView({
           </div>
         </PageHeader>
       )}
-      {!side && (chatProject || chipAccount || chipAutocompact !== null) ? (
+      {!side &&
+      !phoneViewport &&
+      (chatProject || chipAccount || chipAutocompact !== null) ? (
         /* The chips row under the header (chat-projects §1.3.4): the
            project and folder chips. The description is not shown here; it
            lives in Conversation details. */

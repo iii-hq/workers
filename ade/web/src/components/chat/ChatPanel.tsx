@@ -50,6 +50,8 @@ import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { useNewChatMode } from '@/lib/new-chat-mode'
+import { loadPhoneChatView, savePhoneChatView } from '@/lib/phone-chat-view'
+import { useHoldPhoneBar, usePhoneBack } from '@/lib/phone-shell'
 import {
   getRemovalPreview,
   type RemovalPreview,
@@ -78,6 +80,8 @@ interface ChatPanelProps {
   density?: ChatPanelDensity
   /** Session pinned to this workspace pane; leaves the global chat untouched. */
   conversationId?: string
+  /** On show: its pane is the one in front, and not behind another tab. */
+  visible?: boolean
   /**
    * The hosting workspace pane (`chatPaneKey(tab, pane)`): an unpinned pane
    * keeps its own chat under it instead of mirroring the one picked last
@@ -117,12 +121,16 @@ const MOBILE_VIEWPORT_QUERY = '(max-width: 639px)'
  * Layout adapts both to the panel width (the console can host it in panes)
  * and to the phone breakpoint used by the surrounding UI. In narrow mode,
  * the session list is its own full-width page; opening a conversation swaps
- * it for the chat with a ← back button. The view defaults to the chat so
- * squeezing a pane mid-conversation never yanks the operator to the list.
+ * it for the chat with a back button. A narrow pane on a desktop defaults to
+ * the chat, so squeezing it mid-conversation never yanks the operator to the
+ * list. On a phone the list is the chat's root screen, and only opening a
+ * chat (here, or by a request from outside) leaves it; the browser tab
+ * remembers which of the two it showed, so a reload lands where it was.
  */
 export function ChatPanel({
   density = 'route',
   conversationId,
+  visible = true,
   paneKey,
   panelSide = 'left',
   onRequestClose,
@@ -385,7 +393,12 @@ export function ChatPanel({
   const narrow = containerNarrow || mobileViewport
   // Which page the narrow flow shows. Only consulted while narrow; kept
   // across resizes so widening and re-squeezing lands where you left off.
-  const [narrowView, setNarrowView] = useState<'list' | 'chat'>('chat')
+  const [narrowView, setNarrowView] = useState<'list' | 'chat'>(() =>
+    mobileViewport && !pinned ? loadPhoneChatView(ownKey) : 'chat',
+  )
+  useEffect(() => {
+    if (mobileViewport && !pinned) savePhoneChatView(ownKey, narrowView)
+  }, [mobileViewport, pinned, ownKey, narrowView])
   // Snapshot the identity: server deletion events can remove the sidebar row
   // before the tree operation is terminal, without dismissing this dialog.
   const [pendingRemoval, setPendingRemoval] = useState<RemovalPreview | null>(
@@ -411,34 +424,17 @@ export function ChatPanel({
     [],
   )
 
-  // Header-level actions can create/select a conversation outside this
-  // component. On phones, follow that new active id into the chat page.
-  const stayOnListRef = useRef(false)
-  const displayedIdRef = useRef(displayedId)
-  displayedIdRef.current = displayedId
-  useEffect(() => {
-    const stay = stayOnListRef.current
-    stayOnListRef.current = false
-    if (mobileViewport && displayedId && !stay) setNarrowView('chat')
-  }, [displayedId, mobileViewport])
-
   const handleDiscardDraft = useCallback(
     (id: string, keyboard: boolean) => {
       const discarded = discardDraft(id)
       if (!discarded) return
-      const { replacement } = discarded
-      // A blank chat takes the open one's place, and gives it back on undo: a
-      // phone stays on the list through both.
-      stayOnListRef.current = replacement !== null
+      // A blank chat takes the open one's place, and gives it back on undo;
+      // the list stays on show through both.
       offerUndo({
         kind: 'discard-draft',
         summary: (count) =>
           count === 1 ? 'Draft discarded' : `${count} drafts discarded`,
-        undo: () => {
-          stayOnListRef.current =
-            replacement !== null && displayedIdRef.current === replacement
-          discarded.undo()
-        },
+        undo: () => discarded.undo(),
         commit: discarded.commit,
         focus: keyboard,
       })
@@ -570,6 +566,16 @@ export function ChatPanel({
   const handleBack = useCallback(() => {
     setNarrowView('list')
   }, [])
+  // A phone's open chat is one level in: the bottom bar leaves, and the
+  // phone's own back returns to the list.
+  const phoneChatOpen =
+    visible &&
+    mobileViewport &&
+    !pinned &&
+    narrowView === 'chat' &&
+    Boolean(displayedConversation)
+  useHoldPhoneBar(phoneChatOpen)
+  usePhoneBack(phoneChatOpen, handleBack)
 
   const performRemoval = useCallback(
     async (target: RemovalPreview, silent = false) => {

@@ -75,7 +75,7 @@ describe('neutral selection contract', () => {
     const sources = [
       'ade/web/src/components/chat/DirectoryPicker.tsx',
       'ade/web/src/components/workspace/EmptyPane.tsx',
-      'ade/web/src/components/workspace/MobileWorkspaceMenu.tsx',
+      'ade/web/src/components/workspace/PhoneHome.tsx',
       'ade/web/src/components/chat/ModelPicker.tsx',
       'ade/web/src/components/chat/SessionAddonsPicker.tsx',
       'ade/web/src/components/chat/MemoryChip.tsx',

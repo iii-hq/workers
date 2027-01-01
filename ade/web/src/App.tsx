@@ -35,6 +35,8 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
 import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
+import { PhoneBar } from '@/components/workspace/PhoneBar'
+import { PhoneHome } from '@/components/workspace/PhoneHome'
 import {
   EdgeAddZone,
   PanelDragHandle,
@@ -289,6 +291,8 @@ export function App({
       return next
     })
   }, [])
+  // The phone's Home, over the workspace; anything that opens a page leaves it.
+  const [phoneHome, setPhoneHome] = useState(false)
   const layoutSignature = JSON.stringify(
     workspace.tabs.map((tab) => [tab.id, tabPaneIds(tab), paneTabIds(tab)]),
   )
@@ -395,6 +399,7 @@ export function App({
   const panelCommandsRef = useRef<WorkspacePanelCommands | null>(null)
   const openWorkspaceScreen = useCallback(
     (screen: TabScreen, placement?: ScreenPlacement) => {
+      setPhoneHome(false)
       // The keyboard asked for this screen, so the keyboard lands in it: the
       // panes consume the request once the screen has a pane.
       requestPaneFocus(screen)
@@ -648,8 +653,6 @@ export function App({
       <Sheet>
         <WorkspaceHeader
           workspace={workspace}
-          mobilePanelIndex={mobilePanelIndex}
-          onMobilePanelIndexChange={setMobilePanelIndex}
           onCloseTab={requestCloseTab}
           settingsOpen={view === 'configuration'}
           onToggleSettings={toggleSettings}
@@ -661,15 +664,53 @@ export function App({
           onThemeChange={setThemePreference}
         />
         <ConnectionNotice />
-        <WorkspacePanes
+        {phoneHome ? (
+          <PhoneHome
+            workspace={workspace}
+            onOpenWorkspace={(tabId) => {
+              workspace.activateTab(tabId)
+              setPhoneHome(false)
+            }}
+            onCloseWorkspace={requestCloseTab}
+            onOpenScreen={openWorkspaceScreen}
+            onOpenPalette={() => {
+              setPaletteQuery('')
+              setPaletteOpen(true)
+            }}
+            onOpenSettings={openSettings}
+          />
+        ) : null}
+        {/* Under Home the workspace stays mounted: coming back finds every
+            page, draft and scroll as it was. */}
+        <div
+          className={cn(
+            'flex min-h-0 flex-1 flex-col',
+            phoneHome && 'max-sm:hidden',
+          )}
+        >
+          <WorkspacePanes
+            workspace={workspace}
+            commandsRef={panelCommandsRef}
+            mobilePanelIndex={mobilePanelIndex}
+            onMobilePanelIndexChange={setMobilePanelIndex}
+            onRequestClosePanes={requestClosePanes}
+            onRequestClosePaneTab={requestClosePaneTab}
+            onPaneInteraction={(paneId) => {
+              decisionCaller.current = { tabId: activeTabId, paneId }
+            }}
+          />
+        </div>
+        <PhoneBar
           workspace={workspace}
-          commandsRef={panelCommandsRef}
-          mobilePanelIndex={mobilePanelIndex}
-          onMobilePanelIndexChange={setMobilePanelIndex}
-          onRequestClosePanes={requestClosePanes}
-          onRequestClosePaneTab={requestClosePaneTab}
-          onPaneInteraction={(paneId) => {
-            decisionCaller.current = { tabId: activeTabId, paneId }
+          home={phoneHome}
+          panelIndex={Math.max(
+            0,
+            Math.min(tabColumns(workspace.activeTab) - 1, mobilePanelIndex),
+          )}
+          onHome={() => setPhoneHome(true)}
+          onOpen={(column) => {
+            setMobilePanelIndex(column)
+            setPhoneHome(false)
           }}
         />
         <ExtOverlays />
@@ -1644,8 +1685,8 @@ export function WorkspacePanes({
               }
               className={cn(
                 'group/panel relative flex min-h-0 min-w-full basis-full shrink-0 flex-col overflow-hidden',
-                // A phone shows one panel at a time, picked with the header
-                // dots; no sideways swiping.
+                // A phone shows one panel at a time, picked in the bottom
+                // bar; no sideways swiping.
                 !selectedOnMobile && 'max-sm:hidden',
                 'focus-visible:ring-inset focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50',
                 'sm:min-w-[17.5rem] sm:basis-0 sm:shrink sm:grow-[var(--panel-grow)]',
@@ -1730,7 +1771,7 @@ export function WorkspacePanes({
                   A top border of the pane's own would run under that tab as
                   a second line, so the surface draws its sides and foot.
                   A phone draws none: the pane fills the screen and its own
-                  header's hairline is the only line under the app bar. */}
+                  header's hairline is the only line at the top. */}
               <div className="workspace-panel-surface flex min-h-0 min-w-full flex-1 flex-col overflow-hidden border-edge bg-panel sm:min-w-[17.5rem] sm:rounded-b-sm sm:border sm:border-t-0">
                 {screen === null ? (
                   <EmptyPane
@@ -1916,6 +1957,7 @@ function ScreenBody({
         panelSide={panelSide}
         onRequestClose={onClose}
         conversationId={conversationId ?? undefined}
+        visible={visible}
         paneKey={chatPaneKey(tabId, paneId)}
         commands={commands}
       />
@@ -1994,6 +2036,7 @@ function PaneScreens({
   const closeEntry = (id: string) => (several ? onCloseTab(id) : onClosePane())
   return (
     <>
+      {/* On a phone the bottom bar lists these tabs. */}
       {several && active ? (
         <PaneTabStrip
           tabs={entries.map((entry) => {

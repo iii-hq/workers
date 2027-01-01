@@ -1717,6 +1717,37 @@ a.iii-ui-tree-item {
     both;
 }
 
+/* A menu, a popover or a form dialog as a phone's bottom sheet: full bleed,
+   a grabber, the safe area, and the sheet's own rise instead of the
+   anchored zoom. Written once; the components opt in below 640px. */
+@utility phone-sheet {
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  box-shadow: 0 -1px 0 var(--color-edge);
+  padding: 0.5rem 0.5rem max(0.75rem, env(safe-area-inset-bottom));
+  animation: iii-ui-sheet-enter var(--duration-fast) var(--ease-smooth-out) both;
+
+  &[data-closed],
+  &[data-ending-style] {
+    animation: iii-ui-sheet-exit var(--duration-quick) var(--ease-smooth-out)
+      both;
+  }
+
+  &::before {
+    content: "";
+    display: block;
+    flex: none;
+    width: 2.25rem;
+    height: 0.25rem;
+    margin: 0 auto 0.375rem;
+    border-radius: 9999px;
+    background: var(--input);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
 /* Radix keeps dialog content mounted while its closed keyframe runs. This is
    the panel-reveal recipe expressed as keyframes so every BottomSheet gets
    the same enter and exit presence behavior without consumer-owned timers. */

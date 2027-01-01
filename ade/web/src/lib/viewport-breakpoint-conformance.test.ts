@@ -22,9 +22,9 @@ const SHEET =
 
 const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'App.tsx': {
-    max: 14,
+    max: 15,
     reason:
-      'phone chrome: the workspace strip snaps one panel at a time on phones, dialog sized against the viewport',
+      'phone chrome: one panel at a time on phones, Home over the workspace, dialog sized against the viewport',
   },
   'components/CommandPalette.tsx': {
     max: 15,
@@ -34,10 +34,6 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'components/chat/ActiveSubagentChips.tsx': { max: 1, reason: TOUCH },
   'components/chat/AddProviderPanel.tsx': { max: 8, reason: SHEET },
   'components/chat/AttachmentButton.tsx': { max: 1, reason: TOUCH },
-  'components/chat/ChatView.tsx': {
-    max: 4,
-    reason: 'phone chrome: phone header hides the status dot; touch sizes',
-  },
   'components/chat/checklist/ChecklistDock.tsx': { max: 1, reason: TOUCH },
   'components/chat/Composer.tsx': {
     max: 4,
@@ -114,9 +110,17 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'components/ui/Selector.tsx': { max: 2, reason: TOUCH },
   'components/ui/SettingsDeck.tsx': { max: 4, reason: TOUCH },
   'components/workspace/TabStrip.tsx': { max: 7, reason: TOUCH },
+  'components/workspace/PhoneBar.tsx': {
+    max: 1,
+    reason: 'phone chrome: the bottom bar itself',
+  },
+  'components/workspace/PhoneHome.tsx': {
+    max: 1,
+    reason: 'phone chrome: the phone Home itself',
+  },
   'components/workspace/WorkspaceHeader.tsx': {
-    max: 2,
-    reason: 'phone chrome: phone header vs desktop menu bar',
+    max: 1,
+    reason: 'phone chrome: the desktop menu bar, absent on a phone',
   },
   'components/workspace/pane-controls.tsx': {
     max: 5,

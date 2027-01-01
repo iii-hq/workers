@@ -221,8 +221,8 @@ export const BottomSheetContent = React.forwardRef<
           <DialogPrimitive.Popup
             ref={ref}
             className={cn(
-              'iii-ui-motion-sheet fixed inset-x-3 bottom-3 z-50 flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden overscroll-contain md:hidden',
-              'rounded-lg border border-edge bg-panel-raised text-ink shadow-floating',
+              'iii-ui-motion-sheet fixed inset-x-0 bottom-0 z-50 flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden overscroll-contain md:hidden',
+              'rounded-t-xl border-t border-edge bg-popover font-inter text-ink shadow-floating',
               'pb-[max(0.75rem,env(safe-area-inset-bottom))] focus:outline-none',
               className,
             )}
@@ -240,10 +240,10 @@ export const BottomSheetContent = React.forwardRef<
             {...props}
           >
             <div
-              className="flex h-6 shrink-0 items-center justify-center"
+              className="flex h-4 shrink-0 items-center justify-center pt-1"
               aria-hidden
             >
-              <span className="h-1 w-10 rounded-full bg-ink-ghost/60" />
+              <span className="h-1 w-9 rounded-full bg-input" />
             </div>
 
             <BottomSheetPageNavigationContext.Provider value={pageNavigation}>
@@ -257,7 +257,7 @@ export const BottomSheetContent = React.forwardRef<
                   {heading ? (
                     <div
                       className={cn(
-                        'shrink-0 px-4 pb-4 pr-14',
+                        'shrink-0 px-4 pt-1.5 pb-3 pr-14',
                         headerClassName,
                       )}
                     >
@@ -284,7 +284,7 @@ export const BottomSheetContent = React.forwardRef<
 
             <SheetClose
               ref={closeButtonRef}
-              className="absolute right-2 top-2 flex size-12 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              className="absolute top-2 right-1.5 flex size-11 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               <X className="size-5" aria-hidden />
               <span className="sr-only">{closeLabel}</span>
@@ -316,7 +316,7 @@ export const BottomSheetDescription = React.forwardRef<
   <SheetDescription
     ref={ref}
     className={cn(
-      'font-sans text-base leading-relaxed text-ink-faint',
+      'font-sans text-body leading-normal text-ink-faint',
       className,
     )}
     {...props}

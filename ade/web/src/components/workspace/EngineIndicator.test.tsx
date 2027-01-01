@@ -171,16 +171,24 @@ describe('EngineIndicator', () => {
     }
   })
 
-  it('reads out the engine on the phone row', async () => {
+  it('heads the phone Home with the engine, its state and the way to switch', async () => {
     await act(async () => {
-      root.render(<EngineIndicator variant="row" />)
+      root.render(<EngineIndicator variant="home" />)
     })
+    expect(host.querySelector('h1')?.textContent).toBe('Local engine')
     expect(host.textContent).toContain('127.0.0.1:49134')
     expect(host.textContent).toContain('Connecting…')
-    // The row opens the engines dialog: the phone's way to switch.
-    expect(host.querySelector('button')?.getAttribute('aria-label')).toMatch(
-      /Switch engine$/,
+    expect(host.querySelector('button')?.getAttribute('aria-label')).toBe(
+      'Switch engine',
     )
+  })
+
+  it('is a dot and a name on a phone header’s second line', async () => {
+    await act(async () => {
+      root.render(<EngineIndicator variant="line" />)
+    })
+    expect(host.textContent).toContain('Local engine')
+    expect(host.querySelector('button')).toBeNull()
   })
 
   it('renders nothing for a backend without an engine', async () => {

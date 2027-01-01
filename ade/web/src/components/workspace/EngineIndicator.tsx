@@ -17,7 +17,6 @@ import {
   PopoverTrigger,
 } from '@/components/shadcn/popover'
 import { IconButton } from '@/components/ui/IconButton'
-import { Pressable } from '@/components/ui/Pressable'
 import { getDefaultBackend } from '@/lib/backend'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { bootEngineId } from '@/lib/engine-storage'
@@ -103,8 +102,10 @@ interface EngineIndicatorProps {
   enabled?: boolean
   /** `pill` is the menu bar's control with its popover: a 28px quiet
  Button, no fill at rest, a wash on hover and while the popover is open.
- `row` is a one-line readout for the phone's workspace sheet. */
-  variant?: 'pill' | 'row'
+ `home` is the head of the phone's Home: the engine large, its state, and
+ Switch. `line` is the dot and the name alone, for the second line of a phone
+ page's header (the caller's control opens `engineUi.openList`). */
+  variant?: 'pill' | 'home' | 'line'
   className?: string
 }
 
@@ -238,32 +239,56 @@ export function EngineIndicator({
     />
   )
 
-  if (variant === 'row') {
-    // A footnote, not a control: the dot, the state, then where.
-    return (
-      <Pressable
-        className={cn(
-          'flex min-h-9 min-w-0 items-center gap-2 rounded-md font-inter text-sm text-ink-faint',
-          className,
-        )}
-        aria-label={`Engine: ${current?.saved ? `${current.name}, ` : ''}${label}, ${status}. Switch engine`}
-        onClick={engineUi.openList}
-      >
-        {dot}
-        <span className="shrink-0 text-ink">{status}</span>
-        <span className="min-w-0 truncate tabular-nums">
-          {current?.saved ? `${current.name} · ${label}` : label}
-        </span>
-        <span className="ml-auto shrink-0 text-ink">Switch</span>
-      </Pressable>
-    )
-  }
-
   const display = current?.saved
     ? { ...engineDisplay(current.saved.url), name: current.name }
     : address
       ? engineDisplay(address)
       : null
+
+  if (variant === 'line') {
+    return (
+      <>
+        <span
+          aria-hidden
+          className={cn('size-1.5 shrink-0 rounded-full', statusTone(state))}
+        />
+        <span className="min-w-0 truncate">{display?.name ?? 'Engine'}</span>
+        {state !== 'connected' && state !== 'unknown' ? (
+          <span className="shrink-0">· {status}</span>
+        ) : null}
+      </>
+    )
+  }
+
+  if (variant === 'home') {
+    return (
+      <div className={cn('flex items-center gap-3', className)}>
+        <span className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-edge bg-card text-ink">
+          <EngineGlyph kind={kind} className="size-5.5" />
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <h1 className="truncate text-2xl leading-7.5 font-semibold tracking-tight text-ink">
+            {display?.name ?? 'Engine'}
+          </h1>
+          <span className="flex min-w-0 items-center gap-1.5 text-sm leading-4.5 text-ink-faint">
+            {dot}
+            <span className="shrink-0">{status}</span>
+            <span className="min-w-0 truncate tabular-nums">· {label}</span>
+          </span>
+        </div>
+        <Button
+          variant="secondary"
+          size="touch"
+          className="shrink-0"
+          aria-label="Switch engine"
+          onClick={engineUi.openList}
+        >
+          Switch
+        </Button>
+      </div>
+    )
+  }
+
   const summary =
     state === 'connected'
       ? 'This page’s chats and workers run here.'

@@ -124,13 +124,16 @@ test('workspace tabs stay deterministic across keys, reloads, deep links and oth
     await other.close()
   }
 
-  // On a phone the bottom sheet switches workspaces.
+  // On a phone Home, in the bottom bar, switches workspaces.
   await page.setViewportSize({ width: 375, height: 812 })
-  await page.getByRole('button', { name: 'open workspace menu' }).click()
-  const list = page.getByRole('list', { name: 'Workspaces' })
+  await page
+    .getByRole('navigation', { name: 'Workspace' })
+    .getByRole('button', { name: 'Home' })
+    .click()
+  const list = page.getByRole('region', { name: 'Workspaces' })
   await expect(list.getByRole('listitem')).toHaveCount(2)
   await list.getByRole('listitem').nth(0).getByRole('button').first().click()
-  await expect(page.getByRole('list', { name: 'Workspaces' })).toHaveCount(0)
+  await expect(list).toHaveCount(0)
   await page.setViewportSize({ width: 1280, height: 800 })
   await expect(activeTab(page)).toHaveAttribute('data-tab-id', homeId ?? '')
 

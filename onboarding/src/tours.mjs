@@ -155,8 +155,9 @@ export const TOURS = [
         // The step's button opens Traces beside the chat. Until then the page
         // points at where it opens by hand too — the + first, then the traces
         // row of the new tab's picker (best match first, so the box moves on
-        // once the picker is up). A phone has no tab row: its search button
-        // is how Traces opens there.
+        // once the picker is up). A phone has no tab row: Home, first in
+        // its bottom bar (or the older ADE's search button), is how Traces
+        // opens there.
         to_open: {
           screen: "traces",
           label: "Open traces",
@@ -167,6 +168,7 @@ export const TOURS = [
             '[role="option"][data-screen="traces"]',
             ".learn-iii-new-tab",
             '[aria-label="New workspace"]',
+            "[data-phone-bar] button",
             '[aria-label="search the ADE"]',
           ],
         },

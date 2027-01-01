@@ -75,7 +75,7 @@ export function SheetPage({
 
   return (
     <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', className)}>
-      <div className="flex shrink-0 items-start gap-2 px-4 pb-4 pr-14">
+      <div className="flex shrink-0 items-start gap-2 px-4 pt-1.5 pb-3 pr-14">
         {onBack ? (
           <button
             ref={backButtonRef}
@@ -114,7 +114,7 @@ export function SheetPage({
             ) : (
               <p
                 id={descriptionId}
-                className="font-sans text-base leading-relaxed text-ink-faint"
+                className="font-sans text-body leading-normal text-ink-faint"
               >
                 {description}
               </p>
@@ -143,7 +143,7 @@ export function SheetMenuGroup({ children, className }: SheetMenuGroupProps) {
   return (
     <div
       className={cn(
-        'divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge',
+        'divide-y divide-edge overflow-hidden rounded-xl bg-background ring-1 ring-inset ring-edge',
         className,
       )}
     >
@@ -177,14 +177,14 @@ export function SheetMenuRow({
       onClick={onClick}
       disabled={disabled}
       className={cn(
-        'flex min-h-14 w-full min-w-0 items-center gap-3 px-3 text-left font-sans text-base text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40',
+        'flex min-h-13 w-full min-w-0 items-center gap-3.5 px-4 text-left font-sans text-base text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40',
         className,
       )}
     >
       {icon ? <span className="shrink-0 text-ink-faint">{icon}</span> : null}
       <span className="min-w-0 flex-1 font-medium">{label}</span>
       {value ? (
-        <span className="min-w-0 max-w-[55%] truncate text-ink-faint">
+        <span className="min-w-0 max-w-[55%] truncate text-sm text-ink-faint">
           {value}
         </span>
       ) : null}
@@ -226,7 +226,7 @@ export function SheetOptionList<Value extends string>({
   return (
     <div
       className={cn(
-        'divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge',
+        'divide-y divide-edge overflow-hidden rounded-xl bg-background ring-1 ring-inset ring-edge',
         className,
       )}
     >
@@ -236,7 +236,7 @@ export function SheetOptionList<Value extends string>({
           <label
             key={option.value}
             className={cn(
-              'relative flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-left font-sans text-base text-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50',
+              'relative flex min-h-13 w-full min-w-0 cursor-pointer items-center gap-3.5 px-4 py-2 text-left font-sans text-base text-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50',
               (disabled || option.disabled) &&
                 'pointer-events-none cursor-default opacity-40',
             )}
@@ -259,7 +259,7 @@ export function SheetOptionList<Value extends string>({
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="font-medium">{option.label}</span>
               {option.description ? (
-                <span className="text-base leading-relaxed text-ink-faint">
+                <span className="text-body leading-normal text-ink-faint">
                   {option.description}
                 </span>
               ) : null}

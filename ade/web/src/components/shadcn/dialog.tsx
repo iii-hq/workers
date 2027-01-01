@@ -43,6 +43,9 @@ function DialogOverlay({
   )
 }
 
+// viewport: phone chrome — `sheet` is a bottom sheet below 640px and a
+// centred dialog from there up.
+
 /* Centred by `inset-0` + auto margins, never by a -50% translate: a
    translate on an odd width or height lands the box on a half pixel and
    the browser blurs every line of text in it.
@@ -63,6 +66,10 @@ const DIALOG_VARIANT = {
   default: '',
   palette:
     'flex h-full max-h-none max-w-none min-w-0 flex-col gap-0 overflow-hidden rounded-none p-0 tracking-[-0.006em] antialiased ring-0 sm:mt-[12vh] sm:mb-auto sm:h-[min(32rem,76vh)] sm:w-[min(42rem,92vw)] sm:max-w-none sm:rounded-xl sm:ring-1',
+  /** `sheet`: a form or a list. On a phone it rises from the foot of the
+   *  screen and scrolls inside itself; with a pointer it is the default. */
+  sheet:
+    'max-sm:phone-sheet max-sm:inset-x-0 max-sm:top-auto max-sm:bottom-0 max-sm:m-0 max-sm:max-h-[calc(100dvh-1.5rem)] max-sm:max-w-none max-sm:overflow-y-auto',
   /** `screen`: the whole screen at every width, growing down from the top,
    *  so a height set for a phone's keyboard keeps it at the top. */
   screen:
