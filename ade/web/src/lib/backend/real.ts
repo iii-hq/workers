@@ -622,7 +622,6 @@ async function realResumeState(sessionId: string): Promise<ResumeState> {
     how?: ResumeState['how']
     why_not?: string
     turn_id?: string
-    until_ms?: number
   } | null>(
     'harness::resume::get',
     { session_id: sessionId },
@@ -631,7 +630,6 @@ async function realResumeState(sessionId: string): Promise<ResumeState> {
   return {
     how: res?.how ?? null,
     turnId: res?.turn_id ?? null,
-    untilMs: res?.until_ms ?? null,
     passing: ['running', 'needs_you', 'not_connected'].includes(
       res?.why_not ?? '',
     ),

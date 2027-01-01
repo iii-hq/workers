@@ -5,9 +5,6 @@ import type {
   ResumeState,
 } from '@/lib/backend/types'
 
-/** The longest a timer can wait. */
-const LONGEST_MS = 2 ** 31 - 1
-
 export interface ResumeInput {
   conversationId: string
   /** Nothing runs, and somebody who may resume it looks at the chat. */
@@ -62,19 +59,11 @@ export function useResume({
       return
     }
     let left = false
-    let timer: ReturnType<typeof setTimeout> | undefined
     resumeState(conversationId).then(
       (state) => {
         if (left) return
         setUnread(false)
         setKnown({ ...state, conversationId })
-        if (!state.untilMs) return
-        // The server's clock can be behind: then it still says no at the time.
-        const wait = Math.max(state.untilMs - Date.now(), 1_000)
-        timer = setTimeout(
-          () => setReads((count) => count + 1),
-          Math.min(wait, LONGEST_MS),
-        )
       },
       () => {
         if (left) return
@@ -84,7 +73,6 @@ export function useResume({
     )
     return () => {
       left = true
-      clearTimeout(timer)
     }
   }, [conversationId, idle, resumeState, held, revision, reads])
 

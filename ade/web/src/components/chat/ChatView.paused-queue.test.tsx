@@ -105,7 +105,7 @@ beforeEach(() => {
   stopAndHold.mockReset().mockResolvedValue(true)
   resumeState
     .mockReset()
-    .mockResolvedValue({ how: 'continue', turnId: 't-1', untilMs: null })
+    .mockResolvedValue({ how: 'continue', turnId: 't-1' })
   resumeTurn.mockReset().mockResolvedValue(undefined)
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
@@ -837,7 +837,6 @@ describe('with a harness that goes on with a stopped chat', () => {
       resumeState.mockResolvedValue({
         how: null,
         turnId: 't-2',
-        untilMs: null,
         passing: false,
       })
     })
@@ -866,7 +865,7 @@ describe('with a harness that goes on with a stopped chat', () => {
     expect(sendButton('resume')).toBeNull()
     expect(resume()).toBeDefined()
     // A card waits, say: the queue can still be sent.
-    const cannot = { how: null, turnId: 't-1', untilMs: null, passing: true }
+    const cannot = { how: null, turnId: 't-1', passing: true }
     resumeState.mockResolvedValue(cannot)
     await show('idle')
     expect(sendButton('resume')).toBeNull()

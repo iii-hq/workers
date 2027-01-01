@@ -118,8 +118,9 @@
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **The send button goes on where a chat stopped.** After Stop, an error or the step limit, and
   with nothing written, it shows a play sign: one click and the agent goes on, in every harness,
-  and paused messages follow. Write something and it is Send again. It stays away while a question
-  or an approval waits, and until a usage limit has ended. Needs a harness with `harness::resume`.
+  and paused messages follow. Write something and it is Send again. At a usage limit it tries
+  at once, with the model and account picked by then. It stays away while a question or an approval
+  waits. Needs a harness with `harness::resume`.
 - **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
   reads the whole chat and writes its name again. It keeps the name when that still fits, and says
   so. While a name is being written, the first one of a new chat included, a light runs over it in

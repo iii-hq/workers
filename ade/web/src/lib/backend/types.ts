@@ -348,8 +348,6 @@ export interface ResumeState {
   how: 'continue' | 'resend' | 'release' | null
   /** The turn this is about, for {@link ChatBackend.resumeTurn}. */
   turnId: string | null
-  /** A usage limit stands in the way until then (epoch ms). */
-  untilMs: number | null
   /** Why not, for reasons that pass without the chat changing: a turn that
    *  is just ending, a card, a harness that is not there. */
   passing: boolean

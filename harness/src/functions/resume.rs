@@ -67,8 +67,6 @@ pub enum WhyNot {
     Running,
     /// A question, an approval or another card waits: its answer goes on.
     NeedsYou,
-    /// A usage limit that ends at `until_ms`: going on now would only fail.
-    Limit,
     /// The agent's own sub-agent.
     ReadOnly,
     /// The worker of its harness is not there.
@@ -86,6 +84,8 @@ pub struct GetResponse {
     pub turn_id: Option<String>,
     /// Messages held in the queue, which going on releases too.
     pub held: usize,
+    /// When the usage limit ends that the last turn failed on. The person can go on before:
+    /// another model or account may be picked, or the limit lifted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_ms: Option<i64>,
 }
@@ -213,6 +213,7 @@ struct Facts {
     connected: bool,
 }
 
+/// `now_ms`: for a limit that is over by then.
 fn answer(facts: &Facts, now_ms: i64) -> GetResponse {
     let last = facts.last.as_ref();
     let end = last.map(|last| last.end);
@@ -233,10 +234,7 @@ fn answer(facts: &Facts, now_ms: i64) -> GetResponse {
         Some(how) => {
             let limit = last.and_then(|last| last.limit_until_ms);
             until_ms = limit.filter(|until| how != How::Release && *until > now_ms);
-            match until_ms {
-                Some(_) => no(WhyNot::Limit),
-                None => (Some(how), None),
-            }
+            (Some(how), None)
         }
     };
     GetResponse {
@@ -304,7 +302,7 @@ pub async fn get(deps: &Deps, req: GetRequest) -> Result<GetResponse, HarnessErr
 
 fn refused(why: WhyNot) -> HarnessError {
     let message = match why {
-        WhyNot::Nothing | WhyNot::Running | WhyNot::Limit => {
+        WhyNot::Nothing | WhyNot::Running => {
             "There is nothing to go on with: the conversation's last turn ended by itself."
         }
         WhyNot::NeedsYou => "The conversation waits for your answer to a card first.",
@@ -320,9 +318,7 @@ pub async fn resume(deps: &Deps, req: ResumeRequest) -> Result<ResumeResponse, H
     let asked_at = deps.cancels.tick(None);
     let session_id = req.session_id.as_str();
     let (facts, route) = look(deps, session_id).await?;
-    // The person asked, so a limit that would still hold is tried: another model or
-    // account may have been picked since.
-    let state = answer(&facts, i64::MAX);
+    let state = answer(&facts, AgentMessage::now_ms());
     let is_another = |turn: &String| state.turn_id.as_ref() != Some(turn);
     if state.why_not == Some(WhyNot::Running) || req.turn_id.as_ref().is_some_and(is_another) {
         return Ok(ResumeResponse {
@@ -449,7 +445,8 @@ mod tests {
         assert_eq!(how(&done), Err(WhyNot::Nothing));
     }
 
-    // Prevents: a Resume that can only fail again until the limit ends, and none after.
+    // Prevents: a person who can't try before the limit ends, though they picked another
+    // account, and a time shown that is over.
     #[test]
     fn a_limit_says_until_when() {
         let limited = |until| {
@@ -459,8 +456,8 @@ mod tests {
         };
         let ahead = limited(Some(NOW + 1));
         assert_eq!(
-            (ahead.why_not, ahead.until_ms),
-            (Some(WhyNot::Limit), Some(NOW + 1))
+            (ahead.how, ahead.why_not, ahead.until_ms),
+            (Some(How::Continue), None, Some(NOW + 1))
         );
         for until in [Some(NOW), None] {
             let over = limited(until);
