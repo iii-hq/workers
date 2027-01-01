@@ -19,6 +19,7 @@ use crate::events::dispatcher::EngineDispatcher;
 use crate::events::pollers::{cf_queue, pubsub, sqs};
 use crate::events::source::{self, WiredBuckets};
 use crate::handlers::{AppState, Catalog};
+use crate::latest::watched::Watched;
 use crate::material::{self, BucketError, Material, Stage};
 use crate::secrets::Refetch;
 use async_trait::async_trait;
@@ -240,6 +241,7 @@ impl StorageRuntime {
         let previous = state.catalog.read().await.clone();
         let mut new_backends = HashMap::new();
         let mut new_fingerprints = HashMap::new();
+        let mut identities = HashMap::new();
         let mut materials = HashMap::new();
         let mut errors = HashMap::new();
         for (name, invalid) in &cfg.invalid {
@@ -254,6 +256,7 @@ impl StorageRuntime {
                     if !matches!(cfg.buckets.get(&name), Some(BucketConfig::Local(_))) {
                         new_fingerprints.insert(name.clone(), bucket.fingerprint);
                     }
+                    identities.insert(name.clone(), bucket.identity);
                     new_backends.insert(name.clone(), bucket.backend);
                     materials.insert(name, bucket.material);
                 }
@@ -274,6 +277,8 @@ impl StorageRuntime {
         // unchanged, prepare the new ones; a source that cannot be prepared
         // leaves its buckets working without object events.
         let specs = poller_specs(&cfg, &materials);
+        let sources: HashMap<String, String> =
+            specs.iter().flat_map(|spec| spec.buckets.clone()).collect();
         let running: HashSet<String> = self
             .pollers
             .lock()
@@ -293,10 +298,10 @@ impl StorageRuntime {
             match spec.source.prepare().await {
                 Ok(poller) => {
                     live_sources.insert(spec.key.clone());
-                    prepared.push((spec.key, poller));
+                    prepared.push((spec.key, spec.buckets, poller));
                 }
                 Err(error) => {
-                    for bucket in spec.buckets {
+                    for bucket in spec.buckets.into_keys() {
                         if previous.notification_errors.get(&bucket) != Some(&error) {
                             tracing::warn!(bucket = %bucket, error = %error, "notifications source unavailable; object events will not be called");
                         }
@@ -313,6 +318,9 @@ impl StorageRuntime {
         // the multi-resource publication atomic from their perspective.
         let _publish = state.reconfigure_gate.write().await;
         self.local.commit(local_update).await;
+        state
+            .latest
+            .configure(&cfg, &errors, &new_backends, &identities, &sources);
         *state.backends.write().await = new_backends;
         *self.wired_buckets.write().await = new_wired_buckets;
         // Under the gate: an observer admitted from here on sees the new set.
@@ -326,8 +334,8 @@ impl StorageRuntime {
                 }
                 keep
             });
-            for (key, poller) in prepared {
-                pollers.insert(key, poller.spawn(self.dispatcher.clone()));
+            for (key, buckets, poller) in prepared {
+                pollers.insert(key, poller.spawn(Arc::new(self.dispatcher.of(buckets))));
             }
         }
         *self.fingerprints.lock().await = new_fingerprints;
@@ -452,7 +460,17 @@ fn bucket_names(cfg: &WorkerConfig) -> BTreeSet<&String> {
 struct BuiltBucket {
     backend: Arc<dyn Backend>,
     fingerprint: u64,
+    identity: u64,
     material: Material,
+}
+
+/// Which bucket `name` is: its entry with every reference resolved
+/// (`fingerprint`), and a local one's directory. The same references may come
+/// to mean another account, whose files are not this one's.
+fn identity(cfg: &WorkerConfig, name: &str, fingerprint: u64) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (fingerprint, cfg.generation(name)).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Build every bucket concurrently (a slow provider costs one wait, not
@@ -474,6 +492,7 @@ async fn build_buckets(
             }
             let material = Material::resolve(bucket, |key| state.secrets.lookup(key))?;
             let fingerprint = material::fingerprint(name, bucket, &material);
+            let identity = identity(cfg, name, fingerprint);
             if !matches!(bucket, BucketConfig::Local(_))
                 && let (Some(backend), Some(previous)) = (current.get(name), fingerprints.get(name))
                 && *previous == fingerprint
@@ -481,6 +500,7 @@ async fn build_buckets(
                 return Ok(BuiltBucket {
                     backend: backend.clone(),
                     fingerprint,
+                    identity,
                     material,
                 });
             }
@@ -495,6 +515,16 @@ async fn build_buckets(
             )
             .await
             .map_err(|error| BucketError::from_build(error, &material))?;
+            // A local bucket's commits report themselves.
+            let backend: Arc<dyn Backend> = match bucket {
+                BucketConfig::Local(_) => backend,
+                _ => Arc::new(Watched::new(
+                    name.clone(),
+                    identity,
+                    backend,
+                    state.latest.clone(),
+                )),
+            };
             if current.contains_key(name) {
                 tracing::debug!(bucket = %name, provider = backend.provider(), "backend rebuilt");
             } else {
@@ -503,6 +533,7 @@ async fn build_buckets(
             Ok(BuiltBucket {
                 backend,
                 fingerprint,
+                identity,
                 material,
             })
         }
@@ -579,7 +610,9 @@ struct PollerSpec {
     /// Cloudflare token only as a hash): an unchanged key keeps the running
     /// poller.
     key: String,
-    buckets: Vec<String>,
+    /// Each with what tells its news: this source, and its bucket there. One
+    /// that comes or goes changes the key and not the others' news.
+    buckets: HashMap<String, String>,
     source: PollerSource,
 }
 
@@ -714,10 +747,11 @@ fn poller_specs(cfg: &WorkerConfig, materials: &HashMap<String, Material>) -> Ve
         }
     }
 
-    let served = |reverse: &BTreeMap<String, String>| {
-        let mut buckets: Vec<String> = reverse.values().cloned().collect();
-        buckets.sort();
-        buckets
+    let served = |source: &str, reverse: &BTreeMap<String, String>| {
+        reverse
+            .iter()
+            .map(|(underlying, name)| (name.clone(), format!("{source}|{underlying}")))
+            .collect()
     };
     let reverse_key = |reverse: &BTreeMap<String, String>| {
         reverse
@@ -728,9 +762,10 @@ fn poller_specs(cfg: &WorkerConfig, materials: &HashMap<String, Material>) -> Ve
     };
     let mut specs = Vec::new();
     for (queue_url, (region, reverse)) in sqs_queues {
+        let source = format!("sqs|{queue_url}|{region}");
         specs.push(PollerSpec {
-            key: format!("sqs|{queue_url}|{region}|{}", reverse_key(&reverse)),
-            buckets: served(&reverse),
+            key: format!("{source}|{}", reverse_key(&reverse)),
+            buckets: served(&source, &reverse),
             source: PollerSource::Sqs {
                 queue_url,
                 region,
@@ -739,9 +774,10 @@ fn poller_specs(cfg: &WorkerConfig, materials: &HashMap<String, Material>) -> Ve
         });
     }
     for (subscription, reverse) in pubsub_subs {
+        let source = format!("pubsub|{subscription}");
         specs.push(PollerSpec {
-            key: format!("pubsub|{subscription}|{}", reverse_key(&reverse)),
-            buckets: served(&reverse),
+            key: format!("{source}|{}", reverse_key(&reverse)),
+            buckets: served(&source, &reverse),
             source: PollerSource::Pubsub {
                 subscription,
                 reverse,
@@ -751,9 +787,10 @@ fn poller_specs(cfg: &WorkerConfig, materials: &HashMap<String, Material>) -> Ve
     for ((account_id, queue_id, api_token), reverse) in cf_queues {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (&account_id, &queue_id, &api_token).hash(&mut hasher);
+        let source = format!("cf|{:016x}", hasher.finish());
         specs.push(PollerSpec {
-            key: format!("cf|{:016x}|{}", hasher.finish(), reverse_key(&reverse)),
-            buckets: served(&reverse),
+            key: format!("{source}|{}", reverse_key(&reverse)),
+            buckets: served(&source, &reverse),
             source: PollerSource::CfQueue {
                 account_id,
                 queue_id,
@@ -1200,7 +1237,10 @@ mod tests {
             "one SQS queue, one CF queue; `down` did not build"
         );
         let sqs = specs.iter().find(|s| s.key.starts_with("sqs|")).unwrap();
-        assert_eq!(sqs.buckets, vec!["a".to_string(), "b".to_string()]);
+        let queue = "sqs|https://sqs.test/q|eu-west-1";
+        let told = [("a", "ua"), ("b", "b")]
+            .map(|(name, there)| (name.to_string(), format!("{queue}|{there}")));
+        assert_eq!(sqs.buckets, HashMap::from(told));
         assert!(
             sqs.key.contains("eu-west-1"),
             "the first bucket's region: {}",
@@ -1221,7 +1261,10 @@ mod tests {
 
     fn test_runtime(state: &AppState) -> Arc<StorageRuntime> {
         StorageRuntime::new(
-            Arc::new(EngineDispatcher::new(IIIClient::new("ws://127.0.0.1:1"))),
+            Arc::new(EngineDispatcher::new(
+                IIIClient::new("ws://127.0.0.1:1"),
+                state.latest.clone(),
+            )),
             state,
             Arc::new(RwLock::new(HashSet::new())),
         )
@@ -1305,12 +1348,72 @@ mod tests {
         runtime.shutdown().await;
     }
 
+    /// The configuration names an account by reference: the same words may
+    /// come to mean another one, whose files are not the first one's.
+    #[tokio::test]
+    async fn the_newest_files_of_an_account_go_with_it() {
+        use crate::backend::mock::{Hold, Memory, MemoryBackend};
+        let fake = crate::secrets::testing::FakeSecrets::default();
+        fake.set("env://ACCOUNT", Ok(&"1".repeat(32)));
+        fake.set("secret://KEY", Ok("k1"));
+        let state = AppState::with_secrets(HashMap::new(), Arc::new(fake.cache()));
+        let runtime = test_runtime(&state);
+        let cfg = WorkerConfig::from_json_isolating(&serde_json::json!({
+            "buckets": { "a": {
+                "provider": "r2", "account_id": "env://ACCOUNT",
+                "access_key_id": "k", "secret_access_key": "secret://KEY"
+            } }
+        }))
+        .unwrap();
+        runtime.apply_config(&state, cfg).await.unwrap();
+        let names = ["a".to_string()];
+        let shown = || {
+            let query = crate::latest::page::Query {
+                limit: 9,
+                ..Default::default()
+            };
+            state.latest.answer(&names, &query).0.len()
+        };
+        // What a question does, with an account that answers.
+        let one = MemoryBackend::with([("one.txt".to_string(), 1)]);
+        let read = |refresh| {
+            let backend = Arc::new(Memory(one.clone()));
+            state.latest.want("a", backend, refresh);
+            state.latest.settle(&names, refresh)
+        };
+        read(false).await;
+        assert_eq!(shown(), 1);
+        runtime.reapply(&state).await.unwrap();
+        runtime.on_secret_changed(&state, "env://ACCOUNT").await;
+        assert_eq!(shown(), 1, "read again and still the same account");
+
+        fake.set("env://ACCOUNT", Ok(&"2".repeat(32)));
+        runtime.on_secret_changed(&state, "env://ACCOUNT").await;
+        assert_eq!(shown(), 0);
+
+        // A reading of the old account ends with it.
+        let hold = Hold::default();
+        *one.hold_list.lock().unwrap() = Some(hold.clone());
+        let reading = read(false);
+        hold.reached().await;
+        fake.set("secret://KEY", Ok("k2"));
+        runtime.on_secret_changed(&state, "secret://KEY").await;
+        hold.release();
+        reading.await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(shown(), 0);
+        runtime.shutdown().await;
+    }
+
     #[tokio::test]
     async fn runtime_applies_bucket_add_remove_and_listener_changes_live() {
         let data_dir = tempfile::tempdir().unwrap();
         let state = AppState::new(HashMap::new());
         let wired = Arc::new(RwLock::new(HashSet::new()));
-        let dispatcher = Arc::new(EngineDispatcher::new(IIIClient::new("ws://127.0.0.1:1")));
+        let dispatcher = Arc::new(EngineDispatcher::new(
+            IIIClient::new("ws://127.0.0.1:1"),
+            state.latest.clone(),
+        ));
         let runtime = StorageRuntime::new(dispatcher, &state, wired.clone());
         let configured = WorkerConfig::from_json(&serde_json::json!({
             "providers": {
@@ -1398,7 +1501,10 @@ mod tests {
         let data_dir = tempfile::tempdir().unwrap();
         let state = AppState::new(HashMap::new());
         let wired = Arc::new(RwLock::new(HashSet::new()));
-        let dispatcher = Arc::new(EngineDispatcher::new(IIIClient::new("ws://127.0.0.1:1")));
+        let dispatcher = Arc::new(EngineDispatcher::new(
+            IIIClient::new("ws://127.0.0.1:1"),
+            state.latest.clone(),
+        ));
         let runtime = StorageRuntime::new(dispatcher, &state, wired);
         let initial = WorkerConfig::from_json(&serde_json::json!({
             "providers": {

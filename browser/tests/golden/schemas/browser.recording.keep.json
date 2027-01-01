@@ -1,0 +1,67 @@
+{
+  "function_id": "browser::recording::keep",
+  "description": "Put a recording in Storage and return where: bucket, key and the iii://storage/... link that opens it in the iii apps. Without `bucket` it goes to the only one that takes files. Needs the storage worker. The worker's own copy stays until it is deleted.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RecordingKeepInput",
+    "type": "object",
+    "required": [
+      "recording_id"
+    ],
+    "properties": {
+      "bucket": {
+        "description": "A bucket of the storage worker, by its name there.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "folder": {
+        "description": "The folder in the bucket; `recordings` when left out, an empty string for the bucket's top.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "recording_id": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RecordingKeepOutput",
+    "type": "object",
+    "required": [
+      "bucket",
+      "key",
+      "ok",
+      "size_bytes"
+    ],
+    "properties": {
+      "bucket": {
+        "type": "string"
+      },
+      "key": {
+        "type": "string"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "size_bytes": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "uri": {
+        "description": "`iii://storage/<bucket>/<key>`: what to show the person.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    }
+  }
+}

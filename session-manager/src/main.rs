@@ -19,7 +19,9 @@
 //!      runtime per call), the `session::on-config-change` handler with its
 //!      observer of `configuration::on-updated` (which rebuilds and swaps the
 //!      runtime on an adapter change), and `session::config-status`.
-//!   7. Sweep the attachment uploads left idle, now and every 15 minutes.
+//!   7. Sweep the attachment uploads left idle, now and every 15 minutes, and
+//!      trim the session files that are mostly superseded lines, every 30
+//!      seconds.
 //!   8. Sleep on Ctrl+C, then `shutdown_async` cleanly (both connections when a
 //!      bridge runtime is live).
 //!
@@ -39,6 +41,7 @@ use tokio::sync::RwLock;
 use session_manager::configuration::{self, AppState, ConfigCell};
 use session_manager::functions::{self, store_protocol};
 use session_manager::runtime::{SessionBuildContext, build_runtime, worker_metadata};
+use session_manager::trim_timer::trim_session_files;
 use session_manager::{config, events, manifest};
 
 #[derive(Parser, Debug)]
@@ -165,6 +168,7 @@ async fn main() -> Result<()> {
     configuration::register_config_observer(&iii, state.clone());
     configuration::register_config_status(&iii, state.clone());
     tokio::spawn(sweep_uploads(state.clone()));
+    tokio::spawn(trim_session_files(state.clone()));
 
     tracing::info!(
         "session-manager ready: 39 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
@@ -172,9 +176,16 @@ async fn main() -> Result<()> {
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("session-manager shutting down");
-    // Retire the bridge relay and remote connection too, if a bridge runtime
-    // is live.
-    state.runtime.read().await.close_bridge().await;
+    {
+        let runtime = state.runtime.read().await;
+        // Tokio waits for a running trim before the process ends.
+        if let Some(fs_store) = &runtime.fs_store {
+            fs_store.retire();
+        }
+        // Retire the bridge relay and remote connection too, if a bridge
+        // runtime is live.
+        runtime.close_bridge().await;
+    }
     iii.shutdown_async().await;
     Ok(())
 }

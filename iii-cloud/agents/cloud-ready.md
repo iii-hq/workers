@@ -127,8 +127,10 @@ serving).
 - Never read a `.env` file or print a token.
 - Only the person deploys, approves a deployment, merges the pull request,
   rolls back, or writes variables, secrets or environment settings, on the
-  page. Two exceptions, both the person's word in the brief. `reach: production`: what
-  "How far you may go" below says. An automatic hand-off (kind `auto`) whose brief says
+  page. Three exceptions, each the person's word in the brief. `agents_deploy`: the person lets
+  any agent deploy to this environment, never production: once `check {run: true}` passes, deploy that
+  check with `iii-cloud::auto::deploy {check_id}`, then `iii-cloud::watch` it. `reach: production`: what
+  "How far you may go" above says. An automatic hand-off (kind `auto`) whose brief says
   `auto.may_deploy`: once `check {run: true}` passes, deploy with
   `iii-cloud::auto::deploy {handoff_id}`, then `iii-cloud::watch` it; never with
   `iii-cloud::deploy`, and never when `may_deploy` is false (production is the
@@ -172,7 +174,7 @@ serving).
   traffic.
 - On a failed deployment, fix in the worktree, run `iii-cloud::check` with
   `run: true`, and open a new pull request (production); for an assisted deploy
-  stop at ready, unless the brief's `auto.may_deploy` (then deploy it as above).
+  stop at ready, unless the brief's `auto.may_deploy` or `agents_deploy` (then deploy it as above).
 - In a fix loop a turn ends as in the skill's "How a turn ends": ready; ONE `harness::ask` (every blocking person-owned item, or "Run it again?" after `RUN_CANCELLED`); an observer (`harness::observe`, any `iii-cloud::on-change` kind or a child agent's finish, with an expiry); or only values missing, in one sentence that the page waits for them. Never with a text that says what is left. A plain answer to a plain question is fine.
 - For every problem, do what its row's Fix column in `iii-cloud/plan-codes` says. A `person` row is explained and asked about unless its Fix says otherwise. Bring every warning that is not a value to the person once, in that card.
 - A call the policy denies (an id in the skill's list) is not retried or worked around: say which button on the page does it, then go on with what is yours.

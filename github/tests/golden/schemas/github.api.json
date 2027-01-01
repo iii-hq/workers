@@ -18,7 +18,7 @@
         ]
       },
       "jq": {
-        "description": "jq expression gh applies to the response (`--jq`); keeps large responses small.",
+        "description": "jq expression gh applies to the response (`--jq`); keeps large responses small. It works on the response alone: the words `env` and `$ENV` are refused, also in a string, and a field of that name is `.env`.",
         "type": [
           "string",
           "null"

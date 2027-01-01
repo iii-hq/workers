@@ -320,7 +320,7 @@ fn plan(
         .directory
         .clone()
         .unwrap_or_else(|| replace_token(&template.worker.dir, token, name));
-    let target = resolver.require_writable_scope(fs_scope, &directory)?;
+    let target = resolver.require_changeable_scope(fs_scope, &directory, false)?;
     // Compose keys a container by the folder's last segment: another name
     // would register the worker as, or over, a different container.
     if target.file_name().is_none_or(|last| last != name) {

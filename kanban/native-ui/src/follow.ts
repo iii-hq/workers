@@ -125,6 +125,9 @@ function apply(t: Ticket, { field, to }: Activity['changes'][number], around: Ar
   if (field === 'description') {
     if (typeof to !== 'string') return false
     t.description = to
+  } else if (field === 'claim' || (t.claim && (field === 'status' || field === 'assignee'))) {
+    // Who took it since when, and whether that is over, is only on the ticket.
+    return false
   } else if (field === 'parent') {
     const parent = t.parent_id ? around.card(t.parent_id) : undefined
     t.parent = parent ? briefOf(parent) : null

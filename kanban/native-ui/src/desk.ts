@@ -31,11 +31,11 @@ import {
   type Summary,
   type Ticket,
 } from './api'
-import { answersOf, EMPTY_PICK, endOf, endWords, type Pick } from './asks'
+import { answersOf, EMPTY_PICK, endOf, endWords, forMe, type Pick } from './asks'
 import { allRows, findRow, isOlder, subtaskStats, type WriteKind } from './board'
 import { asksOf, isReady, scene, toldOf, workOf } from './derived'
 import { type Around, follow } from './follow'
-import { cut, mark, priorityLabel, shareText, statusLabel } from './format'
+import { cut, last, mark, priorityLabel, shareText, statusLabel } from './format'
 import { onward } from './ground'
 import { type Item, ringItem, stepsSaid, type TicketLink, ticketItems, tieItems } from './items'
 import { type LinkedTicket, TICKET_HREF } from './links'
@@ -43,7 +43,7 @@ import { faceHue } from './look'
 import { pickDay } from './pages/day'
 import { pick, pickAfter, pickAgent } from './pages/pick'
 import { hueOfProject } from './progress'
-import { followProject, projectAt, subject, when } from './pulse'
+import { every, followProject, projectAt, subject, when } from './pulse'
 import { shared } from './read'
 import { linesOf, mergeLines, subtaskDefaults } from './rules'
 import { arrived, type Doubt, doubtOf } from './said'
@@ -51,6 +51,7 @@ import {
   agentOf,
   columns,
   complete,
+  hasCode,
   lanes,
   meta,
   moveTicket,
@@ -60,12 +61,14 @@ import {
   projects,
   readable,
   releases,
+  signed,
   summaryOf,
+  switchBoard,
   toast,
   unsure,
   wrote,
 } from './state'
-import { answer, askerOf, type Given, givenAs, writerOf } from './waiting'
+import { answer, askerOf, type Given, givenAs, isPerson, writerOf } from './waiting'
 
 /** One row per linked ticket, whichever side of the link it is on. */
 function mergeLinks(mentions: readonly Summary[], mentionedBy: readonly Summary[]): TicketLink[] {
@@ -172,6 +175,8 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
       const [at, shownAt] = [Date.parse(next.updated_at), Date.parse(shown.updated_at)]
       if (next.id !== shown.id || at < shownAt || (at === shownAt && next.activity_total < shown.activity_total)) return
     }
+    // What names its columns, its people and its project is of the board it is on: a link or a widget can lead to the other.
+    if (!shown) void switchBoard(next.board ?? 'local')
     setTicket(next)
     setError(null)
   }
@@ -308,7 +313,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
 
   const deleted = () => !!ticket()?.deleted_at
   const editable = () => !!ticket() && !deleted() && online() && busy() === 0
-  const asker = (id: string) => askerOf({ author: id }, ticket()?.assignee)
+  const asker: Who['asker'] = (author, owner = null) => askerOf({ author, owner }, ticket()?.assignee)
   const who: Who = {
     name: writerOf,
     hue: (id) => {
@@ -316,6 +321,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
       return faceHue(agent?.name ?? id, agent?.color)
     },
     asker,
+    person: isPerson,
   }
 
   /** The tickets the text may link to: the ones the worker says it mentions or is mentioned by. */
@@ -355,7 +361,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
   createEffect(() => {
     const id = projectId()
     // With no root, it also says who works on it, what waits, and what day it is.
-    if (alone() ? ticket() : id && ticket()?.milestone_ids.length && id !== subject()) followProject(id)
+    if (alone() ? ticket() : id && ticket()?.milestone_ids.length && id !== subject()) followProject(id || every())
   })
   const said = createMemo(() => {
     const t = ticket()
@@ -419,7 +425,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
     const out: Question[] = []
     for (const c of t.comments) {
       const ask = openAsk(c, t.id)
-      if (!ask) continue
+      if (!ask || !forMe(ask)) continue
       const reply = t.comments.find((r) => r.parent_id === c.id && r.answer)
       const mine = answered().get(c.id)
       if (reply?.answer && !met().has(c.id)) continue
@@ -428,7 +434,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
       const ended = mine
         ? endOf(mine.outcome, 'You', mine.answers && mine.said)
         : reply?.answer
-          ? endWords(reply.answer, landed ? 'You' : who.name(reply.author))
+          ? endWords(reply.answer, landed ? 'You' : who.name(reply.author, reply.owner))
           : null
       // Words that are in the answer it got are not left over.
       const used = ((mine ?? landed)?.answers ?? []).map((a) => a.other)
@@ -730,7 +736,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
     const before = unsaved.get(slot)
     let was = before?.was ?? t[field]
     let text = before?.text ?? was
-    for (;;) {
+    editor: for (;;) {
       const result = await iii.nav.push<{ text: string }>('text', {
         title: field === 'title' ? 'Edit title' : 'Edit description',
         initial: text,
@@ -740,25 +746,60 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
       text = field === 'title' ? result.text.trim() : result.text
       if ((!text && field === 'title') || text === was) break
       unsaved.set(slot, { was, text })
-      const now = (await latest())?.[field]
-      if (now === undefined) return
-      if (text === now) break
-      // Written by somebody else since: whose stays is the person's to say, and what they wrote is still there.
-      const over =
-        now === was ||
-        (await iii.ui.confirm({
-          title: `Somebody changed the ${field}`,
-          message: `It changed while you were writing. Saving puts yours in its place; Cancel takes you back to your text. It says now: ${cut(now, 200) || 'nothing'}`,
-          confirm: 'Save mine',
-          destructive: true,
-        }))
-      if (over) {
-        if (await patch({ [field]: text })) break
-        return
+      for (;;) {
+        const now = await latest()
+        if (!now) return
+        if (text === now[field]) break editor
+        // Written by somebody else since: whose stays is the person's to say, and what they wrote is still there.
+        const stays = now[field] === was ? 'mine' : await whose(field, now)
+        if (stays === 'theirs') break editor
+        was = now[field]
+        if (stays === 'neither') continue editor
+        const end = await saveOver(field, now, text)
+        if (end === 'saved') break editor
+        if (end === 'failed') return
       }
-      was = now
     }
     unsaved.delete(slot)
+  }
+
+  /** Somebody else changed the text the person was writing: which of the two stays. Dismissed, what was written isn't lost. */
+  const whose = async (field: 'title' | 'description', now: Ticket): Promise<'mine' | 'theirs' | 'neither'> => {
+    const change = last(now.activity.filter((a) => a.changes.some((c) => c.field === field)))
+    const choice = await iii.ui.actionMenu(null, {
+      title: `${change ? signed(change.actor, change.owner) : 'Somebody'} changed the ${field} while you were writing`,
+      subtitle: cut(now[field], 300) || '(empty)',
+      actions: [
+        { label: 'Save mine over theirs', icon: 'check' },
+        { label: 'Go on editing mine', icon: 'pencil' },
+        { label: 'Drop mine, keep theirs', icon: 'x', destructive: true },
+      ],
+    })
+    return choice === 0 ? 'mine' : choice === 2 ? 'theirs' : 'neither'
+  }
+
+  /** Saves a text in the place of the one `now` has, unless that changed since. */
+  const saveOver = async (
+    field: 'title' | 'description',
+    now: Ticket,
+    text: string,
+  ): Promise<'saved' | 'changed' | 'failed'> => {
+    // It can go while the person is writing.
+    if (now.deleted_at) {
+      toast(`Nothing changed: ${now.key} was deleted`)
+      return 'failed'
+    }
+    let end: 'changed' | 'failed' = 'failed'
+    const saved = await save(async () => {
+      try {
+        return await kanban.update(now.id, { [field]: text, if_unchanged_since: now.updated_at })
+      } catch (err) {
+        if (!hasCode(err, 'EDIT_CONFLICT')) throw err
+        end = 'changed'
+        return null
+      }
+    })
+    return saved ? 'saved' : end
   }
 
   const addSubtask = async () => {

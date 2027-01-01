@@ -687,7 +687,12 @@ pub enum AutoHow {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutoDeployRequest {
-    pub handoff_id: String,
+    /// Your hand-off, when it lets you deploy: its newest ready check is deployed. This or `check_id`.
+    #[serde(default)]
+    pub handoff_id: Option<String>,
+    /// The ready check to deploy, where the person lets agents deploy (`Status.agents_deploy`). This or `handoff_id`.
+    #[serde(default)]
+    pub check_id: Option<String>,
     /// Why, in one plain sentence. The person reads it. Required when the hand-off has a `reach`.
     #[serde(default)]
     pub why: Option<String>,
@@ -1389,6 +1394,10 @@ pub struct HandoffBrief {
     #[serde(default)]
     pub problem_ids: Vec<String>,
     pub deploy: Option<BriefDeploy>,
+    /// The person lets any agent on this machine deploy a ready check to this environment, you too:
+    /// `iii-cloud::auto::deploy {check_id}`. Always false in production.
+    #[serde(default)]
+    pub agents_deploy: bool,
     /// What an automatic hand-off may do; absent for the other kinds.
     #[serde(default)]
     pub auto: Option<AutoBrief>,
@@ -2256,7 +2265,7 @@ pub struct Deploy {
     /// deployment made elsewhere.
     #[serde(default)]
     pub check_id: Option<String>,
-    /// An agent made it, in this hand-off. Absent: a person did.
+    /// An agent made it. Absent: a person did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<DeployBy>,
 }
@@ -2264,8 +2273,8 @@ pub struct Deploy {
 /// Who made a deployment, when it was an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeployBy {
-    /// The hand-off's id.
-    pub agent: String,
+    /// The hand-off's id. Null: it had none, and the person lets agents deploy there.
+    pub agent: Option<String>,
 }
 
 impl Deploy {
@@ -2405,6 +2414,10 @@ pub struct Status {
     /// the environment's file changed since. Null: the environment's file.
     #[serde(default)]
     pub work_file: Option<String>,
+    /// The person lets any agent on this machine deploy a ready check to the selected environment
+    /// (`agents::allow`): `iii-cloud::auto::deploy {check_id}`. Always false in production.
+    #[serde(default)]
+    pub agents_deploy: bool,
     /// The functions of this worker a screen may use, by id: one that isn't here has no button.
     #[serde(default)]
     pub can: Vec<String>,
@@ -2807,6 +2820,22 @@ pub enum OverrideChoice {
     File,
     /// The console's value is kept, which takes a change to the file.
     Console,
+}
+
+/// `iii-cloud::agents::allow` input: the page's own.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentsAllow {
+    pub environment_id: String,
+    /// Any agent on this machine may deploy a ready check there, until it is false again. Never production.
+    pub deploy: bool,
+}
+
+/// What agents may do in the environment after `iii-cloud::agents::allow`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentsAllowed {
+    pub environment_id: String,
+    pub deploy: bool,
 }
 
 /// `iii-cloud::override::choose` input: the page's own.

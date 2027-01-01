@@ -1,0 +1,101 @@
+{
+  "description": "List the comments on a gist the token can read, by id, oldest first, with their authors and times. limit counts from the oldest: the default 30 returns the 30 oldest comments.",
+  "function_id": "github::gist::comments",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "id": {
+        "description": "Gist id (hex).",
+        "pattern": "^[0-9a-fA-F]{1,64}$",
+        "type": "string"
+      },
+      "limit": {
+        "default": 30,
+        "description": "Maximum number of comments, 1 to 1000 (default 30). All pages share one timeout (default_timeout_ms) and one max_output_bytes.",
+        "format": "uint32",
+        "maximum": 1000.0,
+        "minimum": 1.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "CommentsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "GistComment": {
+        "description": "One comment on a gist.",
+        "properties": {
+          "author_association": {
+            "description": "The author's relation to the gist (OWNER, NONE, …).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "avatar_url": {
+            "description": "The author's avatar.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "body": {
+            "description": "Comment body (markdown).",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "When the comment was written (ISO 8601).",
+            "type": "string"
+          },
+          "id": {
+            "description": "Comment id: the `comment_id` of github::gist::comment::edit and ::delete.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "updated_at": {
+            "description": "When the comment last changed (ISO 8601).",
+            "type": "string"
+          },
+          "user": {
+            "description": "The author's login; null for a deleted account.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "body",
+          "created_at",
+          "id",
+          "updated_at"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::gist::comments` response.",
+    "properties": {
+      "value": {
+        "description": "The comments, at most `limit`.",
+        "items": {
+          "$ref": "#/definitions/GistComment"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "value"
+    ],
+    "title": "CommentsResponse",
+    "type": "object"
+  }
+}

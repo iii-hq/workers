@@ -20,10 +20,12 @@ in-process.
 | [src/names.rs](../src/names.rs) | `unique_name`: an attachment's name, numbered when the session has it. Pure, unit-tested. |
 | [src/manifest.rs](../src/manifest.rs) | `--manifest` JSON for the registry publish pipeline; `default_config` mirrors `WorkerConfig::default()`. |
 | [src/types.rs](../src/types.rs) | Wire contracts: `Role`, `ContentBlock` (5 variants), `AgentMessage` (4 roles), `SessionEntry` (message/custom envelope), `SessionMeta`, `SessionStatus`, `CustomPayload`, `ArchivedFilter`, `SessionSize`, `metadata_matches` (subset-equality helper for `session::list`). All serde + `schemars::JsonSchema`; serde tags keep the JSON byte-compatible with the spec's TypeScript. |
-| [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child` / `keep_archived_at` (`set-meta` keeps the stored mark), `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage` and `archived_ids`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
+| [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child`, `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage` and `archived_ids`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
+| [src/stored_keys.rs](../src/stored_keys.rs) | `STORED_KEYS`: the metadata keys `set-meta` leaves as stored (`archived_at`, `context_kept`), and why. Pure. |
 | [src/error.rs](../src/error.rs) | `SessionError` — every variant renders as `code: message` with a stable `session/*` code; `From<SessionError> for Error` puts that string on the bus. |
 | [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (`attachment_owners` with a scanning default, `add_attachment` naming a new file, the uploads in parts with defaults that take none; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
 | [src/store/fs.rs](../src/store/fs.rs) | Filesystem backend (JSONL per session). |
+| [src/trim_timer.rs](../src/trim_timer.rs) | The timer that alone starts the trims of the fs backend, on the live runtime's store (§5.2). |
 | [src/store/uploads.rs](../src/store/uploads.rs) | The uploads in parts the fs backend stages on disk, and the one place a session's file gets its name. |
 | [src/store/bridge.rs](../src/store/bridge.rs) | Bridge backend (defers to a main instance's `session::store::*`). |
 | [src/service.rs](../src/service.rs) | **All domain logic.** Per-session locks, id/clock injection, cursors, active-path walks, fork copying. Returns `(response, Vec<EmittableEvent>)` — never emits itself. |
@@ -71,7 +73,10 @@ State per session (logical model, independent of backend):
   `fork`, never changed afterwards; absent in pre-`kind` records, which read
   back as `user`), optional `harness` (the worker name of the loop that runs
   it, set at creation, changed only by `session::set-harness`, copied by
-  `fork`; absent reads as `metadata.agent`, else `iii`), optional app `metadata` (the tenancy hook), optional
+  `fork`; absent reads as `metadata.agent`, else `iii`), optional
+  `earlier_harnesses` (the harnesses that ran it before, written only by
+  `session::set-harness` in the same record, copied by `fork`), optional app
+  `metadata` (the tenancy hook), optional
   `forked_from`, optional `draft` (unsent composer input, written only by the
   event-silent `session::set-draft`), `created_at`, `updated_at`,
   `message_count`.
@@ -105,8 +110,9 @@ one is a regression even if all types still line up):
    cause), `working` (phase detail), and `done` (terminal detail such as a
    user stop); `idle` clears it.
 8. **`set_meta` replaces `metadata` wholesale** when supplied (it is the
-   tenancy hook; merging would leak stale keys). An all-`None` request is a
-   silent no-op.
+   tenancy hook; merging would leak stale keys), all but the few keys of
+   [src/stored_keys.rs](../src/stored_keys.rs), which stay as stored. An
+   all-`None` request is a silent no-op.
 9. **Fork is copy-on-fork:** the root→`entry_id` path (including custom
    entries) is copied with fresh ids, structure preserved, revisions reset to
    0, original timestamps kept, source `metadata` copied (tenancy follows),
@@ -196,7 +202,48 @@ Record per line, discriminated by `type`:
   entry writes *and* updates (full snapshot at the new revision), leaf moves.
   Replay is last-wins per key (last meta, last record per entry id, last
   leaf). Streaming a long reply therefore appends one entry record per
-  update; there is **no compaction** today (see §11).
+  update; the superseded ones go when the file is trimmed.
+- **Trims.** A timer looks at the folder every 30 seconds (`trim_timer.rs`), so
+  no read or write of a session starts a trim. A file holding at least 16 MiB of
+  superseded lines, and more of them than live ones, is rewritten without them
+  on the blocking pool, one file at a time. A look takes the lengths of the
+  files and reads one of 16 MiB or more only when its length changed since the
+  last look, or asks the index when the session is cached. It caches nothing,
+  and the next one waits for it to end. Without a connection to the engine there
+  is no look, and no swap: another worker may have taken over the folder.
+- **The index of a trim.** A file that is not cached is read off the cache lock,
+  so an append can overlap that read. The index ends at the first line without a
+  newline, which may be half written, and all after it is copied as it is. It
+  counts only when no write of this process came in between: once the session is
+  cached, the cached index is taken, and after an eviction the file waits for
+  the next look.
+- **The swap.** The live lines go to
+  `<encoded_session_id>.jsonl.trim` without the cache lock; lines appended
+  meanwhile are copied after them, and the file is renamed into place under
+  the lock. All but the last few lines are synced before the rename, those
+  right after it. A rewrite or a delete in between drops the copy; a failed
+  trim leaves the file as it is and is tried again 16 MiB later. A shutdown,
+  and an adapter change to another folder or to a bridge, retire the store,
+  which ends its trims. A file with a whole line the index lacks (a record of
+  another version, or a write of another process) is not trimmed until a replay
+  reads every line, and entries and the meta keep fields this version does not
+  know.
+  The new file gets the owner, group and mode of the old one; where the worker
+  may not set them, there is no trim. Access lists beyond the mode are not
+  copied.
+- **One cache per folder.** After an adapter change the old store finishes its
+  requests while a new one may be on the same folder, under another spelling of
+  its path. `FsStore::open` gives all stores of the process on one folder the
+  same cache, with its lock and its index. Every append, trim and delete is made
+  under that lock, so none works from an index that another store has made
+  stale. This does not reach another process on the same folder, nor the same
+  folder mounted twice.
+- **Leftover copies.** The first store a process opens on a folder removes the
+  `*.jsonl.trim` files a crash left there, and deleting a chat's entries or meta
+  removes its copy. Both only try: a copy that cannot be removed is logged and
+  stays, with the text in it. Where that text has to be gone, check that no such
+  file is left. A version without trims does not know them: after going back to
+  one, stop the worker and remove them by hand.
 - **Deletes rewrite or remove.** `delete_entries` / `delete_meta` rewrite
   the file from the live snapshot via tmp-file + rename; when the session
   state becomes empty the file is removed. `delete_active_leaf` appends a
@@ -543,10 +590,13 @@ III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
 
 ## 11. Sharp edges and known limitations
 
-- **No JSONL compaction.** Heavy streaming appends one full entry snapshot
-  per update; files grow until the session is deleted (deletes rewrite). If
-  this bites, add compaction on load (rewrite when live records ≪ lines) —
-  the tmp+rename machinery already exists in `persist_snapshot`.
+- **Superseded lines stay until the next look of the timer** (§5.2), 30 seconds
+  after the last one ended, and until they outweigh the live ones. The harness
+  stores a streamed reply whole every 150 ms, so the file grows in between. For
+  a reply that grew to 200 KB in 5 minutes it reached 37 MB in a chat that held
+  nothing else, and 225 MB in one with 100 MB of live text; for a reply of 1 MB,
+  190 MB and 303 MB. The first look after a start reads every file of 16 MiB or
+  more once.
 - **`session::list` is O(all sessions)** — full meta scan + in-memory sort
   per call. Fine for thousands of sessions; an index is a backend concern if
   it ever isn't.

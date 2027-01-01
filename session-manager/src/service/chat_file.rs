@@ -611,6 +611,7 @@ impl SessionService {
             status_reason: None,
             kind: head.kind,
             harness: import.harness.take(),
+            earlier_harnesses: None,
             metadata: (!metadata.is_empty()).then_some(metadata),
             forked_from: None,
             draft: None,

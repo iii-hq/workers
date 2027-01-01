@@ -1,17 +1,18 @@
 /**
- * The bars of an open tab (design §8.2-§8.4): the address bar (back,
- * forward, the address pill, reload, the page keyboard; tapping the pill
- * edits the URL) and the find bar that takes its place. One node holds
- * them so the page can move it between its top (wide) and bottom
- * (compact) slots without losing a half-typed address.
+ * The bars of an open tab (design §8.2-§8.4; screens.md §7): the address bar
+ * (the address pill, and what fits beside it; tapping the pill edits the
+ * address) and the find bar that takes its place. One node holds them so the
+ * page can move it without losing a half-typed address.
  */
 
 import {
+  Button,
   Chip,
   Column,
   createSignal,
   IconButton,
   iii,
+  type NodeRef,
   onCleanup,
   Row,
   Show,
@@ -19,17 +20,36 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
-import { displayUrl, isBlank, isSecure, NOT_WEB, stripControls, webAddress } from '../address'
+import { displayUrl, hostOf, isBlank, isSecure, NOT_WEB, typedAs } from '../address'
 import { browser } from '../api'
 import { readable } from '../format'
-import { type HistoryAction, history, navigate, type OpenTab, sessionOf } from '../state'
+import { type HistoryAction, history, navigate, type OpenTab, order, sessionOf } from '../state'
 
-export function Bars(props: { tab: OpenTab }) {
+export interface BarsProps {
+  tab: OpenTab
+  /**
+   * `dock`: under the page, on what is touched (back, the site, the menu, how
+   * many tabs). `desk`: over it, on a computer (all of them). `classic`: the
+   * page has a title bar with the menu in it, in an app without the grid.
+   */
+  kind: 'dock' | 'desk' | 'classic'
+  onMenu?: (anchor: NodeRef | undefined) => void
+  /** Out of the way of the keyboard, where that takes the page's room. */
+  away?: boolean
+  /** Records the page, or stops that; where there is room for a button of it. */
+  onRecord?: () => void
+  recording?: boolean
+  /** It is about to begin or to end: neither can be asked for. */
+  recordBusy?: boolean
+  /** To the tabs, or their panel. Absent: they are in view. */
+  onTabs?: () => void
+}
+
+export function Bars(props: BarsProps) {
   const tab = props.tab
-  const wide = () => iii.env.windowClass === 'wide'
   return (
-    <Column testTag="bars" visible={!tab.closed() && (wide() || !tab.keyboard())}>
-      <Show when={tab.find()} fallback={<AddressBar tab={tab} />}>
+    <Column testTag="bars" visible={!tab.closed() && !props.away}>
+      <Show when={tab.find()} fallback={<AddressBar {...props} />}>
         <FindBar tab={tab} />
       </Show>
     </Column>
@@ -37,17 +57,19 @@ export function Bars(props: { tab: OpenTab }) {
 }
 
 /** A history button that turns into a spinner while its call is out. */
-function HistoryButton(props: { tab: OpenTab; action: HistoryAction; icon: string; label: string }) {
+function HistoryButton(props: { tab: OpenTab; action: HistoryAction; icon: string; label: string; size?: number }) {
   const tab = props.tab
+  const size = props.size ?? 36
   return (
     <Show
       when={tab.busy() !== props.action}
-      fallback={<Spinner testTag={`${props.action}-busy`} size={18} padding={9} />}
+      fallback={<Spinner testTag={`${props.action}-busy`} size={18} padding={(size - 18) / 2} />}
     >
       <IconButton
         testTag={props.action}
         icon={props.icon}
         label={props.label}
+        size={size}
         enabled={iii.env.online && tab.busy() === null}
         onPress={() => void history(tab, props.action)}
       />
@@ -55,12 +77,26 @@ function HistoryButton(props: { tab: OpenTab; action: HistoryAction; icon: strin
   )
 }
 
-function AddressBar(props: { tab: OpenTab }) {
+/** Goes where the person typed: an address, or a search for its words. False when it is neither. */
+export function goes(text: string, go: (url: string) => void): boolean {
+  const typed = typedAs(text)
+  if (!typed) return false
+  if (typed.kind === 'refused') {
+    iii.ui.toast(NOT_WEB, 'error')
+    return false
+  }
+  go(typed.url)
+  return true
+}
+
+function AddressBar(props: BarsProps) {
   const tab = props.tab
   const online = () => iii.env.online
   const readOnly = () => sessionOf(tab.id)?.read_only === true
   const [draft, setDraft] = createSignal(isBlank(tab.url()) ? '' : tab.url())
+  const small = props.kind === 'dock'
   let blur: number | undefined
+  let more: NodeRef | undefined
 
   const stopBlur = () => {
     if (blur !== undefined) clearTimeout(blur)
@@ -76,15 +112,10 @@ function AddressBar(props: { tab: OpenTab }) {
     stopBlur()
     tab.setEditing(false)
   }
-  // D10: web addresses only. The console UI's rule adds the scheme; anything
-  // that is not then http(s) with a host is refused here, before the worker.
   const go = (text: string) => {
     stopBlur()
     tab.setEditing(false)
-    if (!stripControls(text).trim()) return
-    const url = webAddress(text)
-    if (url) void navigate(tab, url)
-    else iii.ui.toast(NOT_WEB, 'error')
+    goes(text, (url) => void navigate(tab, url))
   }
   // Focus left the field (Back, a tap on the page): back to the pill, unless
   // the person was reaching for Go or Cancel (their press comes right after).
@@ -92,36 +123,94 @@ function AddressBar(props: { tab: OpenTab }) {
     stopBlur()
     if (!focused) blur = setTimeout(cancel, 250)
   }
+  const tabs = () => order().length
 
   return (
-    <Row testTag="address-bar" gap={4} padding={[6, 8]}>
+    <Row testTag="address-bar" gap={4} padding={small ? [6, 6] : [6, 8]}>
       <Show
         when={tab.editing()}
         fallback={
           <>
-            <HistoryButton tab={tab} action="back" icon="arrow-left" label="Back" />
-            <HistoryButton tab={tab} action="forward" icon="arrow-right" label="Forward" />
+            <Show when={!small && props.onTabs}>
+              <IconButton
+                testTag="tabs-count"
+                icon="panel-left-open"
+                label="Show the tabs"
+                onPress={() => props.onTabs?.()}
+              />
+            </Show>
+            <HistoryButton
+              tab={tab}
+              action="back"
+              icon={small ? 'chevron-left' : 'arrow-left'}
+              label="Back"
+              size={small ? 44 : undefined}
+            />
+            <Show when={!small}>
+              <HistoryButton tab={tab} action="forward" icon="arrow-right" label="Forward" />
+            </Show>
+            <Show when={props.kind === 'desk'}>
+              <HistoryButton tab={tab} action="reload" icon="refresh-cw" label="Reload" />
+            </Show>
             <Chip
               testTag="address"
               weight={1}
               icon={isSecure(tab.url()) ? 'lock' : null}
-              text={displayUrl(tab.url()) || 'Type an address'}
+              text={(small ? hostOf(tab.url()) : displayUrl(tab.url())) || 'Search or type an address'}
               enabled={online()}
               onPress={edit}
             />
-            <HistoryButton tab={tab} action="reload" icon="refresh-cw" label="Reload" />
-            <IconButton
-              testTag="keyboard"
-              visible={!readOnly()}
-              icon={tab.keyboard() ? 'keyboard-off' : 'keyboard'}
-              label={tab.keyboard() ? 'Hide the keyboard' : 'Type into the page'}
-              active={tab.keyboard()}
-              onPress={() => tab.setKeyboard((open) => !open)}
-            />
+            <Show when={props.kind === 'classic'}>
+              <HistoryButton tab={tab} action="reload" icon="refresh-cw" label="Reload" />
+            </Show>
+            <Show when={!small}>
+              <IconButton
+                testTag="keyboard"
+                visible={!readOnly()}
+                icon={tab.keyboard() ? 'keyboard-off' : 'keyboard'}
+                label={tab.keyboard() ? 'Hide the keyboard' : 'Type into the page'}
+                active={tab.keyboard()}
+                onPress={() => tab.setKeyboard((open) => !open)}
+              />
+            </Show>
+            <Show when={props.onRecord}>
+              <IconButton
+                testTag="record"
+                icon={props.recording ? 'circle-stop' : 'film'}
+                label={props.recording ? 'Stop recording' : 'Record this page'}
+                tone={props.recording ? 'danger' : 'muted'}
+                enabled={online() && !props.recordBusy}
+                onPress={() => props.onRecord?.()}
+              />
+            </Show>
+            <Show when={props.onMenu}>
+              <IconButton
+                testTag="tab-menu"
+                ref={(node) => {
+                  more = node
+                }}
+                icon="ellipsis"
+                label="Page menu"
+                size={small ? 44 : undefined}
+                enabled={online()}
+                onPress={() => props.onMenu?.(more)}
+              />
+            </Show>
+            <Show when={small && props.onTabs}>
+              <Button
+                testTag="tabs-count"
+                kind="outline"
+                small
+                a11yLabel={tabs() === 1 ? '1 tab' : `${tabs()} tabs`}
+                onPress={() => props.onTabs?.()}
+              >
+                {String(tabs())}
+              </Button>
+            </Show>
           </>
         }
       >
-        <IconButton testTag="address-cancel" icon="x" label="Cancel" onPress={cancel} />
+        <IconButton testTag="address-cancel" icon="x" label="Cancel" size={small ? 44 : undefined} onPress={cancel} />
         <TextField
           testTag="address-field"
           weight={1}
@@ -129,9 +218,10 @@ function AddressBar(props: { tab: OpenTab }) {
           onChange={setDraft}
           onSubmit={go}
           onFocus={focus}
-          placeholder="Type an address"
-          keyboard="url"
+          placeholder="Search or type an address"
+          keyboard="search"
           imeAction="go"
+          autocorrect={false}
           autofocus
           selectAllOnFocus
         />
@@ -139,6 +229,7 @@ function AddressBar(props: { tab: OpenTab }) {
           testTag="address-go"
           icon="arrow-right"
           label="Go"
+          size={small ? 44 : undefined}
           enabled={online() && draft().trim() !== ''}
           onPress={() => go(draft())}
         />

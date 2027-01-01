@@ -10,7 +10,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { coderReadFile, joinPath } from './coder'
 import { type DiffSource, diffSourceLabel } from './diff-source'
 import { imageMimeFromPath } from './file-kinds'
-import { gitHeadBaseline } from './git'
+import { gitHeadBaseline, IN_ENGLISH, READ_ONLY } from './git'
 import { EDITOR_FULL_READ_BUDGET } from './large-file'
 import { isMissingFileError } from './load-error'
 import { fetchSessionTurn, relativeToRoot, type SessionTurn, type TurnFileRecord, type TurnPreImage } from './turns'
@@ -69,9 +69,10 @@ interface ExecResponse {
 async function gitSide(host: Host, root: string, spec: string): Promise<string | null> {
   const out = await host.iii.call<ExecResponse>('shell::exec', {
     command: 'git',
-    args: ['show', spec],
+    args: [READ_ONLY, 'show', spec],
     cwd: root,
     timeout_ms: 15_000,
+    env: IN_ENGLISH,
   })
   if (out.exit_code !== 0) {
     const detail = out.stderr.trim()

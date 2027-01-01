@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "eval"
-version = "0.3.14"
+version = "0.3.15"
 dependencies = [
  "anyhow",
  "clap",
@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "1.29.1"
+version = "1.29.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -587,6 +587,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "whatlang",
 ]

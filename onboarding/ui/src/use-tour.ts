@@ -1,7 +1,9 @@
 import type { Host } from '@iii-dev/console-ui'
+import { sendInChat } from '@iii-dev/console-ui/chat'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { bindCondition, type Condition, type Fired, reconcileCondition } from './conditions'
+import { sendPrompt } from './send-prompt'
 
 /** The state scope the tour's agent steps report into; its chat is kept there too. */
 const STATE_SCOPE = 'learn-iii'
@@ -23,8 +25,7 @@ export interface Step {
   condition?: Condition
   /**
    * A prompt the step sends: into a new chat under `agent` (a profile id),
-   * the way a setup example prompt starts one, or into the chat the
-   * operator is in.
+   * the way a setup example prompt starts one, or into the tour's chat.
    */
   ask?: { text: string; label: string; agent?: string }
   /** A screen the step suggests closing, with what to show once it is gone. */
@@ -74,6 +75,8 @@ export interface TourController {
   stateOf: (step: Step) => StepState
   complete: (stepId: string, fired?: Fired) => void
   ask: (step: Step) => void
+  /** Why a step's prompt is not on its way. */
+  notSent: { stepId: string; note: string } | null
   /** Open the step's `to_open` screen beside the chat. */
   openScreen: (step: Step) => void
   /** The open step's `to_open` screen is not open yet, here or anywhere. */
@@ -190,20 +193,21 @@ export function useTour(host: Host): TourController {
   }, [host, tour, settle])
 
   /**
-   * Send the step's prompt. With an `agent` the console starts a new chat
-   * under that profile and sends it there, the way the setup wizard's
-   * example prompts start one (`host.chat.startChat`); without one the
-   * prompt goes to the chat the operator is in. The console does the
-   * sending either way, so the message is a normal turn — the same one the
-   * step's condition is waiting for.
+   * Send the step's prompt (`sendPrompt`). The console does the sending, so the
+   * message is a normal turn — the same one the step's condition is waiting
+   * for.
    *
    * A step with a condition closes when its observer fires; one without closes
    * here, because sending WAS the step.
    */
-  // The chat the first step started, kept in the engine's state so a later
+  // The chat the tour started last, kept in the engine's state so a later
   // step (or a reload) sends to that chat: shown again when the operator
   // closed its pane, selected again when they moved to another one.
   const chatSession = useRef<string | null>(null)
+  /** The step whose prompt is being sent: a click meanwhile does nothing. */
+  const asking = useRef<string | null>(null)
+  /** Why a step's prompt is not on its way, shown under its button. */
+  const [notSent, setNotSent] = useState<{ stepId: string; note: string } | null>(null)
   /** The stored tour chat, read now: a reset (which forgets it) must not
    * leave a cached id that an old chat's turn could complete a fresh step with. */
   const readTourChat = useCallback(async (): Promise<string | null> => {
@@ -222,39 +226,31 @@ export function useTour(host: Host): TourController {
 
   const ask = useCallback(
     (step: Step) => {
-      if (!step.ask) return
-      const { text, agent } = step.ask
-      if (agent && host.chat?.startChat) {
-        const { selectConversation } = host.chat
-        void host.chat
-          .startChat({ text, agent })
-          .then((id) => {
-            chatSession.current = id
-            // The pane in front follows the active chat on its own; a pane
-            // that was not leading (the operator last touched another one)
-            // is brought to the new chat here, so the message is seen going.
-            selectConversation?.(id)
-            return host.iii.call('state::set', { scope: STATE_SCOPE, key: CHAT_SESSION_KEY, value: id })
-          })
-          .catch((cause: unknown) => setError(errorMessage(cause)))
-      } else if (!agent && host.chat?.compose) {
-        // A step that starts the tour's chat needs `startChat`: composed into
-        // whatever chat is open, it runs under the wrong profile and never
-        // becomes the tour's chat.
-        const { compose, selectConversation } = host.chat
-        void tourChat().then((id) => {
-          // Back to the tour's chat first: the pane opens again when it was
-          // closed, and the prompt lands in that chat and no other.
-          if (id && selectConversation) selectConversation(id)
-          compose({ text, submit: true })
-        })
-      } else {
-        setError('This console is too old to send a prompt for you. Type it in the chat instead.')
-        return
+      const { ask: prompt } = step
+      if (!prompt || asking.current === step.id) return
+      const send = async () => {
+        const known = await tourChat()
+        const agent = tour?.steps.find((other) => other.ask?.agent)?.ask?.agent
+        const id = await sendPrompt(host, prompt, { chat: known, agent }, sendInChat)
+        if (!id) {
+          setNotSent({ stepId: step.id, note: 'The tour chat did not open, so nothing was sent. Try again.' })
+          return
+        }
+        chatSession.current = id
+        if (!step.condition) complete(step.id)
+        if (id !== known) {
+          await host.iii.call('state::set', { scope: STATE_SCOPE, key: CHAT_SESSION_KEY, value: id })
+        }
       }
-      if (!step.condition) complete(step.id)
+      setNotSent(null)
+      asking.current = step.id
+      void send()
+        .catch((cause: unknown) => setError(errorMessage(cause)))
+        .finally(() => {
+          asking.current = null
+        })
     },
-    [complete, host, tourChat],
+    [complete, host, tour, tourChat],
   )
 
   /**
@@ -365,6 +361,7 @@ export function useTour(host: Host): TourController {
     stateOf,
     complete,
     ask,
+    notSent,
     openScreen,
     awaitingScreen,
     screenElsewhere,
