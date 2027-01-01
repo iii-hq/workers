@@ -73,8 +73,8 @@ pub struct PreviewRequest {
 pub enum Effect {
     /// The turn ends as failed. It does not go on by itself.
     Ends,
-    /// The turn needs the worker for its next step, and fails when it is away
-    /// for more than a few seconds.
+    /// The turn may fail without a worker it needs or lose access to calls
+    /// when the approval gate stays down.
     MayEnd,
     /// The call it is making is cut off. The agent gets an error for it, or
     /// that its result is unknown, and goes on.
@@ -112,7 +112,7 @@ pub enum Unread {
 pub struct PreviewResponse {
     /// What ends first, then by title.
     pub chats: Vec<Chat>,
-    /// How many background commands end. The ide gives no command lines in its
+    /// How many background commands end or lose their controls. The ide gives no command lines in its
     /// list, because they can hold credentials.
     pub commands: u64,
     /// How many open terminals close.
@@ -124,8 +124,17 @@ pub struct PreviewResponse {
 
 /// What the stop of `workers` does to a turn of iii's own loop. `owners` maps a
 /// function (namespace, id) to the worker that registered it.
-fn own_effect(record: &TurnRecord, workers: &BTreeSet<&str>, owners: &Owners) -> Option<Effect> {
+fn own_effect(
+    record: &TurnRecord,
+    workers: &BTreeSet<&str>,
+    owners: &Owners,
+    stop: bool,
+) -> Option<Effect> {
     let running = record.status == TurnStatus::Running;
+    // A restart can finish within the gate's grace period. A stop cannot.
+    if running && stop && workers.contains("approval-gate") {
+        return Some(Effect::MayEnd);
+    }
     // Under way when the harness stops, a call's result is unknown afterwards.
     let harness = workers.contains(crate::WORKER_NAME);
     let cut = record
@@ -192,11 +201,26 @@ pub async fn handle(deps: &Deps, req: PreviewRequest) -> Result<PreviewResponse,
         return Ok(PreviewResponse::default());
     }
     let ide = workers.contains(IDE);
+    let live = if ide {
+        deps.background.live_shell_jobs()
+    } else {
+        BTreeSet::new()
+    };
     let ((foreign, all_foreign), (own, all_own), commands, terminals) = tokio::join!(
         foreign_chats(deps, &workers, req.stop),
-        own_chats(deps, &workers),
-        count(deps, ide, COMMANDS_ID, "jobs", |job| job["status"]
-            == "running"),
+        own_chats(deps, &workers, req.stop),
+        count(deps, ide, COMMANDS_ID, "jobs", |job| {
+            if job["status"] == "running" {
+                return true;
+            }
+            // A caller-chosen id has its start time appended in the Chat.
+            let (Some(id), Some(start)) = (job["id"].as_str(), job["started_at_ms"].as_u64())
+            else {
+                return false;
+            };
+            live.contains(&(id.to_string(), start))
+                || live.contains(&(format!("{id}@{start}"), start))
+        }),
         count(deps, ide, TERMINALS_ID, "sessions", |_| true),
     );
     let mut chats = join_all(
@@ -269,7 +293,7 @@ async fn foreign_chats(deps: &Deps, workers: &BTreeSet<&str>, stop: bool) -> (Ve
 
 /// The turns of iii's own loop that `workers` reach, and whether everything
 /// that tells was read.
-async fn own_chats(deps: &Deps, workers: &BTreeSet<&str>) -> (Vec<Found>, bool) {
+async fn own_chats(deps: &Deps, workers: &BTreeSet<&str>, stop: bool) -> (Vec<Found>, bool) {
     let session = deps.session().await;
     let timeout = deps.cfg().await.session_timeout_ms;
     let Some(sessions) = in_time("the chats at work", session.working_sessions()).await else {
@@ -311,7 +335,7 @@ async fn own_chats(deps: &Deps, workers: &BTreeSet<&str>) -> (Vec<Found>, bool) 
             )
         })
         .filter_map(|record| {
-            let effect = own_effect(&record, workers, &owners)?;
+            let effect = own_effect(&record, workers, &owners, stop)?;
             Some((record.session_id, III.to_string(), effect))
         })
         .collect();
@@ -348,7 +372,7 @@ async fn count(
     ide_stops: bool,
     function_id: &str,
     rows: &str,
-    matches: fn(&serde_json::Value) -> bool,
+    matches: impl Fn(&serde_json::Value) -> bool,
 ) -> Option<u64> {
     if !ide_stops {
         return Some(0);

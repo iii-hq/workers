@@ -4,8 +4,8 @@ import { parallelWorkers } from '../parallel-workers'
 
 export default defineConfig({
   testDir: '..',
-  testMatch: 'workers-settings.spec.ts',
-  // One file holds the suite: each test owns its page and its in-memory
+  testMatch: ['workers-settings.spec.ts', 'workers-when-done.spec.ts'],
+  // Each test owns its page and its in-memory
   // backend, so they run side by side and split across shards.
   fullyParallel: true,
   workers: parallelWorkers(1),
@@ -26,7 +26,7 @@ export default defineConfig({
   },
   webServer: {
     command:
-      'pnpm exec vite build --config e2e/workers-harness/vite.config.ts && pnpm exec vite preview --config e2e/workers-harness/vite.config.ts',
+      'pnpm exec vite build --config e2e/workers-harness/vite.config.ts && pnpm exec vite preview --host 127.0.0.1 --config e2e/workers-harness/vite.config.ts',
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
     url: 'http://127.0.0.1:4180/e2e/workers-harness/index.html',
     reuseExistingServer: true,

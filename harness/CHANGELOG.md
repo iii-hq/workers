@@ -28,6 +28,8 @@
   it (it ends, may end, loses the call it is making, or goes on by itself), and how many
   background commands and terminals end. A harness says with `capabilities.outlives_restart` that its
   running turns go on when its worker restarts. What could not be read is named.
+  Stopping approval-gate warns about running iii turns. Restarting the ide also
+  counts processes the Chat still follows after their jobs finished.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

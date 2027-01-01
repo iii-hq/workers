@@ -3132,6 +3132,9 @@ consumers re-read `harness::needs-you::list`.
 
 ### What a restart would interrupt
 
+Agents cannot call the Workers page's `ade::compose::when-done::*` functions
+or use them as observer targets.
+
 `harness::restart::preview { workers, stop? }` (internal) says what stopping or
 restarting `workers` would interrupt right now, for the question a person is
 asked before it: `{ chats, commands, terminals, unread? }`. It changes nothing. A chat is
@@ -3141,12 +3144,13 @@ its open card in the Needs-you index:
 | `effect` | When |
 |---|---|
 | `ends` | A turn of another harness whose worker restarts and does not declare `outlives_restart`, or whose worker stays down (`stop: true`): it ends as failed and does not go on by itself. |
-| `may_end` | A turn of iii's own loop when a worker its every step calls (session-manager, context-manager, llm-router, state, queue, its provider) is away: a step tries again for about five seconds (for about a minute to save a finished answer), then the turn fails. |
+| `may_end` | A turn of iii's own loop when a worker its every step calls (session-manager, context-manager, llm-router, state, queue, its provider) is away: a step tries again for about five seconds (for about a minute to save a finished answer), then the turn fails. Also a running turn when approval-gate stays down. Calls wait about ten seconds, then are refused. |
 | `call_cut` | A turn of iii's own loop that is calling a function of the worker, or any function when the harness restarts: the agent gets an error for the call, or that its result is unknown, and goes on. |
 | `goes_on` | A turn of iii's own loop with no call under way when the harness restarts, and a turn whose harness declares `outlives_restart`. |
 
 `commands` counts the background commands and `terminals` the open terminals
-that end with the `ide`: its list of commands leaves the command lines out,
+affected by the `ide` restart. A finished job whose process the Chat still
+follows counts too. Its output and Stop button are lost. The list leaves command lines out,
 because they can hold credentials. A chat of iii's own loop that waits on the
 person is not in the answer: its card is stored. A call that another worker
 makes for the agent (code-runner calling the `ide`) counts for the worker the

@@ -286,6 +286,37 @@ The ADE worker adds what the daemon does not expose, read from the compose file 
 
 `ade::compose::on-changed` is called when the daemon writes `state.json` or the compose file changes (no args; filter on `input.kind`, `input.file` or `input.namespace`; the event carries `kind`, `file`, `namespace`, `state_dir`, `path`, `captured_at`). The first observer starts the watch and the last one closes it. Defined in [`src/compose/`](src/compose/).
 
+#### When they're done
+
+Choose **When they're done** before a restart, a stop or an update. The line
+at the top of Workers follows the same change on every device. Run it now or
+cancel it there. Closing the page leaves it waiting. Stopping ADE forgets it.
+Agents cannot schedule changes. The choice is there only while a chat would be
+interrupted.
+
+ADE checks `harness::restart::preview` after `harness::on-turn-completed` and
+`harness::on-needs-you`, and every 30 seconds. Two clear answers two seconds
+apart release the change. Chats that need an answer count too. Chats that go
+on by themselves, terminals and background commands don't hold it up. An
+unread result keeps it waiting without a deadline. A new turn can still start
+after the last check, including while Compose installs an update.
+
+The internal functions under `ade::compose::when-done::` are:
+
+| Function | Input | Result |
+|---|---|---|
+| `start` | `{ operation, workers, versions? }` | One request in memory for this project. Choose `restart` or `stop` for one named container or all declared names, or `set-versions` for containers named after their packages. |
+| `get` | `{}` | `current` is null or the request with its id, start time in milliseconds, phase, counts and any failure. |
+| `now`, `cancel` | `{ id? }` | Run or forget the request and return the current state. An id protects against an old click after another device replaces the request. |
+| `on-changed` | `{}` | Read again. |
+| `recheck` | Observer delivery | Check the waiting request again. |
+
+For example, `{"operation":"set-versions","workers":["ide"],"versions":{"ide":{"package":"ide","version":"1.2.3"}}}`
+installs the exact release shown. A worker that followed a channel stays on
+that release afterwards. ADE checks the file and declarations again before running, including
+for **Update now**. A changed file or a failed operation leaves a message.
+A failure never triggers another attempt.
+
 ## Architecture
 
 ```mermaid

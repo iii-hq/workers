@@ -322,6 +322,7 @@ export interface ConfirmOptions {
   description?: React.ReactNode
   confirmLabel?: string
   cancelLabel?: string
+  whenDone?: () => void
   /** `danger` paints the confirm control in the alert colour. */
   tone?: 'default' | 'danger'
 }
@@ -355,6 +356,7 @@ function ConfirmBox({
       confirmLabel={confirmLabel}
       cancelLabel={cancelLabel}
       tone={tone}
+      alternative={options.whenDone ? { label: "When they're done", onSelect: options.whenDone } : undefined}
       onConfirm={() => onSettle(true)}
       onCancel={() => onSettle(false)}
       // A confirmed action focuses what it reveals (the review region).

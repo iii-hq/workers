@@ -12,6 +12,9 @@
   stories before, clear the browser's cache once after the update: files it kept can leave a preview
   empty. Behind a proxy that signs people in with a cookie or HTTP login a preview can stay empty,
   and clearing the cache does not help there.
+- **Workers can wait for chats to finish.** Choose **When they're done** for a
+  restart, stop or pinned update. The change waits even with the page closed.
+  Run it now or cancel it from any device. Restarting ADE forgets the request.
 - **Sub-agents no longer push your chats off the list.** The sidebar lists the 200 newest
   conversations, and the sub-agents and side chats beside them no longer count, a workflow's
   included. Older ones come with "Load more" at the end of the list, and the number on a group counts

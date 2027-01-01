@@ -4,15 +4,15 @@
 //! `ade::compose::on-changed`, called when the daemon writes its state
 //! or the compose file changes.
 //!
-//! Lifecycle stays the daemon's: the page calls `compose::*` itself. The one
-//! write here, `ade::compose::edit`, merges a settings change with the
-//! declared entry and hands the result to `compose::add`.
+//! The page calls Compose directly for immediate actions. ADE hands it
+//! settings edits and changes that wait for chats to finish.
 
 pub mod declaration;
 pub mod entry;
 pub mod inspect;
 pub mod registry;
 pub mod watch;
+mod when_done;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -151,7 +151,7 @@ async fn read_compose_file(iii: &IIIClient, file: Option<&str>) -> Result<(Strin
 
 /// Register `ade::compose::on-changed` with the watch hooks, then every
 /// other `ade::compose::*` function.
-pub fn register(iii: &Arc<IIIClient>) {
+pub fn register(iii: &Arc<IIIClient>) -> impl FnOnce() + use<> {
     let watcher = StateWatcher::new(iii.clone());
     iii.on_observer_added_for(ON_CHANGED_FN, watcher.clone());
     iii.on_observer_removed_for(ON_CHANGED_FN, watcher);
@@ -253,6 +253,7 @@ pub fn register(iii: &Arc<IIIClient>) {
             ),
         );
     }
+    when_done::register(iii)
 }
 
 async fn versions(iii: &IIIClient, input: VersionsInput) -> Result<VersionsResult, Error> {

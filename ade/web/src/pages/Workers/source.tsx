@@ -40,9 +40,11 @@ import {
   entryYaml,
   inPlaceVersion,
   matchParts,
+  selectedVersion,
   shortPath,
   withAlsoStarts,
 } from './model'
+import { pinUpdate } from './when-done'
 
 type Props = {
   api: ComposeApi
@@ -205,7 +207,11 @@ function PackageSource({
           ? `Update ${declared.name}`
           : 'Update and restart all',
       },
-      { containers: inPlace ? [declared.name] : actions.everyone },
+      {
+        containers: inPlace ? [declared.name] : actions.everyone,
+        later: pinUpdate([declared.name], [declared], () =>
+          policy === 'pin' ? selector : selectedVersion(policy, versions?.versions ?? [])),
+      },
     )
     if (ok)
       await actions.track(

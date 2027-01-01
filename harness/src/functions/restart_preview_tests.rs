@@ -209,3 +209,41 @@ async fn what_could_not_be_read_is_named_and_hides_nothing_else() {
     assert_eq!(answer.unread, [Unread::Chats]);
     assert_eq!(rows(&answer), [("Read the logs", "Codex", Effect::Ends)]);
 }
+
+// Prevents stopping the gate unnoticed while the next agent call needs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_outlasts_the_approval_gates_grace_period() {
+    let stack = stack(json!({}), false).await;
+    let gate = ["approval-gate"];
+    assert!(preview(&stack, &gate, false).await.chats.is_empty());
+    assert_eq!(
+        rows(&preview(&stack, &gate, true).await),
+        [("Fix the login form", "iii", Effect::MayEnd)]
+    );
+    own_turn(&stack, |turn| turn["status"] = json!("awaiting_functions"));
+    assert!(preview(&stack, &gate, true).await.chats.is_empty());
+}
+
+// Prevents losing a dev server's output and Stop button without warning.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn counts_what_a_finished_job_left_running_once() {
+    let stack = stack(json!({}), false).await;
+    stack.data.lock().unwrap().jobs = json!([
+        {"id":"dev", "started_at_ms":1, "status":"finished"},
+        {"id":"still", "started_at_ms":1, "status":"running"},
+        {"id":"reused", "started_at_ms":2, "status":"finished"}
+    ]);
+    let record = |id, state, rev| {
+        let job = json!({"id":id, "session_id":"s1", "started_at_ms":1, "state":state, "rev":rev});
+        stack
+            .deps
+            .background
+            .record_job(serde_json::from_value(job).unwrap());
+    };
+    for id in ["dev@1", "still", "reused"] {
+        record(id, "running", 1);
+    }
+    assert_eq!(preview(&stack, &["ide"], false).await.commands, 2);
+    record("dev@1", "exited", 2);
+    assert_eq!(preview(&stack, &["ide"], true).await.commands, 1);
+}

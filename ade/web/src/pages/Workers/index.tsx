@@ -35,6 +35,8 @@ import type {
   PageCommandsApi,
   PanelSide,
 } from '@/types/injectable-ui'
+import { type Change, pins } from './when-done'
+import { useWhenDone } from './WhenDoneLine'
 import { AddWorkerDialog } from './add-worker'
 import {
   type ConfirmOptions,
@@ -62,6 +64,7 @@ import {
   mayLose,
   readInterruptions,
   workersOf,
+  worthWaiting,
 } from './interruptions'
 import {
   groupContainers,
@@ -126,7 +129,7 @@ export type Actions = {
    */
   confirmRestart: (
     options: ConfirmOptions,
-    what: { containers: string[]; stop?: boolean; onlyIfLost?: boolean },
+    what: { containers: string[]; stop?: boolean; onlyIfLost?: boolean; later?: Change },
   ) => Promise<boolean>
   /** Declared containers that are stopped or failed: an add or remove starts them. */
   idle: string[]
@@ -245,6 +248,7 @@ function WorkersPage({
     null,
   )
   const { confirm, dialog } = useConfirm()
+  const { line, start } = useWhenDone(iii)
   const { ref: bodyRef, narrow } = useContainerNarrow({ below: 840 })
   const filterRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLElement>(null)
@@ -343,7 +347,7 @@ function WorkersPage({
       everyone,
       async confirmRestart(
         options,
-        { containers: names, stop = false, onlyIfLost },
+        { containers: names, stop = false, onlyIfLost, later },
       ) {
         if (lookingNow.current) return false
         lookingNow.current = true
@@ -358,6 +362,14 @@ function WorkersPage({
         setLooking(false)
         if (onlyIfLost && !mayLose(found)) return true
         const sentences = interruptionSentences(found, stop)
+        if (later && start && worthWaiting(found)) {
+          const versions = pins(later)
+          if (versions)
+            sentences.push(
+              `“When they're done” installs exactly ${versions} and stays on that until the next update.`,
+            )
+          options = { ...options, whenDone: () => start(later) }
+        }
         return confirm(
           sentences.length
             ? {
@@ -447,7 +459,7 @@ function WorkersPage({
         }
       },
     }),
-    [api, busy, confirm, project, everyone, finish, idle, iii],
+    [api, busy, confirm, project, everyone, finish, idle, iii, start],
   )
 
   const settingsResultHeadline =
@@ -679,6 +691,7 @@ function WorkersPage({
         }
         onClose={onRequestClose}
       />
+      {line}
       <div ref={bodyRef} className="wk-body">
         <PageBody side={panelSide}>
           {showSide ? sidebar : null}

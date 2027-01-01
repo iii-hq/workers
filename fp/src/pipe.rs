@@ -805,6 +805,7 @@ fn forbidden_unprefixed_step(
     if function_id.starts_with("shell::scm::")
         || function_id.starts_with("github::webhooks::")
         || function_id.starts_with("ade::conversations::")
+        || function_id.starts_with("ade::compose::when-done::")
         || matches!(
             function_id,
             "directory::pre-generate"
@@ -2285,6 +2286,12 @@ pub(crate) mod tests {
             ("shell::scm::commit-message", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
             ("ade::conversations::import", "policy denies"),
+            ("ade::compose::when-done::start", "policy denies"),
+            ("ade::compose::when-done::get", "policy denies"),
+            ("ade::compose::when-done::now", "policy denies"),
+            ("ade::compose::when-done::cancel", "policy denies"),
+            ("ade::compose::when-done::on-changed", "policy denies"),
+            ("ade::compose::when-done::future", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),
             ("kanban::release::delete", "policy denies"),
             ("eval::step", "policy denies"),

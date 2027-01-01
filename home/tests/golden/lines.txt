@@ -23,6 +23,12 @@ a2ui::template::delete  each time
 a2ui::template::get  asks
 a2ui::template::list  asks
 a2ui::template::save  asks
+ade::compose::when-done::cancel  each time
+ade::compose::when-done::get  each time
+ade::compose::when-done::now  each time
+ade::compose::when-done::on-changed  each time
+ade::compose::when-done::recheck  each time
+ade::compose::when-done::start  each time
 approval::add-always-allow  never
 approval::approve-always  never
 approval::clear-settings  never

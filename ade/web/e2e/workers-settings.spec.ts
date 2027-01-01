@@ -24,6 +24,7 @@ declare global {
       loadFailures: number
       snapshotMode: 'success' | 'error'
       restartMode: 'success' | 'error'
+      finishWaiting: () => void
       interruptions: {
         chats: {
           session_id: string
@@ -6762,7 +6763,7 @@ test('a restart says which chats and commands it interrupts, and asks only then'
   await expect(dialog).toContainText('Restart agent?')
   for (const line of [
     "“Read the logs” (Codex) waits for your answer. Its question goes away, and it doesn't go on by itself.",
-    '2 background commands end.',
+    '2 background commands may stop. You lose their output and Stop buttons.',
     '1 open terminal closes.',
   ])
     await expect(dialog.getByText(line, { exact: true })).toBeVisible()

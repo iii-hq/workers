@@ -221,7 +221,7 @@ async fn main() -> Result<()> {
 
     // ade::status is agent-callable: never hand out URL credentials.
     let engine_url_redacted = redact_url(&engine_url);
-    functions::register_all(
+    let stop_waiting = functions::register_all(
         &iii,
         port.clone(),
         &engine_url_redacted,
@@ -288,6 +288,7 @@ async fn main() -> Result<()> {
     println!("[stdout] {}", ready_message(ready_addr));
 
     wait_for_shutdown_signal().await?;
+    stop_waiting();
     tracing::info!("ade shutting down");
 
     // Serialize shutdown with any in-flight rebind. `rebind` also refuses to

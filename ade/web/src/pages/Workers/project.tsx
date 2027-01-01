@@ -37,6 +37,7 @@ import {
   waveLabel,
   withAlsoStarts,
 } from './model'
+import { pinUpdate } from './when-done'
 import type { UpdateReasons } from './update-reasons'
 
 type Validation =
@@ -181,7 +182,7 @@ export function ProjectView({
           confirmLabel: verb === 'down' ? 'Stop all' : 'Restart all',
           tone: verb === 'down' ? 'danger' : 'default',
         },
-        { containers: everyone, stop: verb === 'down' },
+        { containers: everyone, stop: verb === 'down', later: { operation: verb === 'down' ? 'stop' : 'restart', workers: everyone } },
       )
       if (!ok) return
     }
@@ -226,7 +227,7 @@ export function ProjectView({
         ),
         confirmLabel: inPlace ? 'Update' : 'Update and restart all',
       },
-      { containers: inPlace ? names : everyone },
+      { containers: inPlace ? names : everyone, later: pinUpdate(names, packages, latest.of) },
     )
     if (!ok) return
     await actions.track(

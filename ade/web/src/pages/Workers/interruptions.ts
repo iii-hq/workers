@@ -13,7 +13,7 @@ export type Interruptions = {
     /** The kind of its open card. */
     waiting?: string
   }[]
-  /** Background commands that end. */
+  /** Background commands that stop or lose their output and Stop button. */
   commands: number
   /** Open terminals that close. */
   terminals: number
@@ -93,6 +93,14 @@ export function mayLose(found: Interruptions): boolean {
   )
 }
 
+/** Whether waiting helps: a chat would be cut off now, or may be. A terminal never ends by itself. */
+export function worthWaiting(found: Interruptions): boolean {
+  return (
+    !!found.unread?.includes('chats') ||
+    found.chats.some((chat) => chat.effect !== 'goes_on')
+  )
+}
+
 type Chat = Interruptions['chats'][number]
 
 function named(chat: Chat): string {
@@ -146,8 +154,8 @@ export function interruptionSentences(
   if (found.commands)
     sentences.push(
       found.commands === 1
-        ? '1 background command ends.'
-        : `${found.commands} background commands end.`,
+        ? '1 background command may stop. You lose its output and Stop button.'
+        : `${found.commands} background commands may stop. You lose their output and Stop buttons.`,
     )
   if (found.terminals)
     sentences.push(

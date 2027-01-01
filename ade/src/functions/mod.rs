@@ -40,7 +40,7 @@ pub fn register_all(
     engine_url: &str,
     ui: Option<Arc<UiRegistry>>,
     workspace: Arc<WorkspaceStore>,
-) {
+) -> impl FnOnce() + use<> {
     register_status(iii, port, engine_url);
     register_ui_manifest(iii, ui.clone());
     register_ui_serve(iii, ui);
@@ -51,11 +51,12 @@ pub fn register_all(
     workspace::register(iii, workspace);
     subscribe::register(iii);
     crate::conversations::register(iii);
-    crate::compose::register(iii);
+    let stop_waiting = crate::compose::register(iii);
     mentions::register(iii);
     tracing::info!(
         "registered ade::status, ade::ui-manifest, ade::ui::serve, ade::subscribe, ade::working-directory::{{propose,inject-guidance}}, ade::workspace::{{get,set,list,open,close}}, ade::conversations::*, ade::onboarding::{{scan,get,set,prompts}}, ade::compose::*, ade::mentions::trace::{{search,get}}, ade::workspace::on-changed and ade::compose::on-changed"
     );
+    stop_waiting
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

@@ -72,7 +72,7 @@
             "type": "string"
           },
           {
-            "description": "The turn needs the worker for its next step, and fails when it is away for more than a few seconds.",
+            "description": "The turn may fail without a worker it needs or lose access to calls when the approval gate stays down.",
             "enum": [
               "may_end"
             ],
@@ -126,7 +126,7 @@
         "type": "array"
       },
       "commands": {
-        "description": "How many background commands end. The ide gives no command lines in its list, because they can hold credentials.",
+        "description": "How many background commands end or lose their controls. The ide gives no command lines in its list, because they can hold credentials.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"

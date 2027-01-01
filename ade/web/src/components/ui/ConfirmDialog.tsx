@@ -19,6 +19,7 @@ export interface ConfirmDialogProps {
   description?: React.ReactNode
   confirmLabel?: string
   cancelLabel?: string
+  alternative?: { label: string; onSelect: () => void }
   /** `danger` paints the confirm control in `destructive` for destructive actions. */
   tone?: 'default' | 'danger'
   /**
@@ -57,6 +58,7 @@ export function ConfirmDialog({
   description,
   confirmLabel = 'Continue',
   cancelLabel = 'Cancel',
+  alternative,
   tone = 'default',
   onConfirm,
   onCancel,
@@ -152,7 +154,7 @@ export function ConfirmDialog({
           </p>
         ) : null}
         {/* The actions sit on their own band, one surface step down. */}
-        <DialogFooter className="m-0 shrink-0 px-6 py-4">
+        <DialogFooter className="m-0 shrink-0 flex-wrap px-6 py-4">
           <Button
             ref={cancelRef}
             size="lg"
@@ -163,6 +165,20 @@ export function ConfirmDialog({
           >
             {error ? 'Close' : cancelLabel}
           </Button>
+          {alternative && !error ? (
+            <Button
+              type="button"
+              size="lg"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => {
+                alternative.onSelect()
+                onOpenChange(false)
+              }}
+            >
+              {alternative.label}
+            </Button>
+          ) : null}
           <Button
             type="button"
             size="lg"

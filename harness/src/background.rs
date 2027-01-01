@@ -697,6 +697,27 @@ impl World {
 }
 
 impl Background {
+    /// What the Chat still follows here, even after the command itself exited.
+    pub(crate) fn live_shell_jobs(&self) -> BTreeSet<(String, u64)> {
+        let here = own_shell();
+        self.world()
+            .conversations
+            .values()
+            .flat_map(|c| c.jobs.values())
+            .filter(|known| known.namespace == here && known.state().is_live())
+            .map(|known| (known.job.id.clone(), known.job.started_at_ms))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_job(&self, job: Job) {
+        let at = Instant::now();
+        let now = now_ms();
+        self.change(&job.session_id.clone(), at, now, |c| {
+            c.apply(&own_shell(), job, at, now).into_iter().collect()
+        });
+    }
+
     fn world(&self) -> MutexGuard<'_, World> {
         self.world.lock().unwrap_or_else(|p| p.into_inner())
     }

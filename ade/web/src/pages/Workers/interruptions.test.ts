@@ -7,6 +7,7 @@ import {
   readInterruptions,
   withDependents,
   workersOf,
+  worthWaiting,
 } from './interruptions'
 
 const container = (
@@ -66,10 +67,10 @@ describe('what an update interrupts, in words', () => {
     const own = (effect: Chat['effect'], title = 'Fix the form') =>
       chat(title, { harness: 'iii', effect })
     expect(said(found([own('call_cut')], { commands: 2, terminals: 1 }))).toBe(
-      '“Fix the form” (iii) loses the call it is making, then goes on. 2 background commands end. 1 open terminal closes.',
+      '“Fix the form” (iii) loses the call it is making, then goes on. 2 background commands may stop. You lose their output and Stop buttons. 1 open terminal closes.',
     )
     expect(said(found([own('may_end')], { commands: 1 }))).toBe(
-      '“Fix the form” (iii) may end with an error. 1 background command ends.',
+      '“Fix the form” (iii) may end with an error. 1 background command may stop. You lose its output and Stop button.',
     )
     const paused = found([own('goes_on'), own('goes_on', 'Write tests')])
     expect(said(paused)).toBe(
@@ -95,6 +96,16 @@ describe('what an update interrupts, in words', () => {
     expect(mayLose(found([], { commands: 1 }))).toBe(true)
     expect(mayLose(found([], { terminals: 1 }))).toBe(true)
     expect(mayLose(found([], { unread: ['chats'] }))).toBe(true)
+  })
+
+  // Prevents a request that waits forever: for a terminal, or without a harness to ask.
+  it('offers to wait only for chats', () => {
+    expect(worthWaiting(found([chat('A')]))).toBe(true)
+    expect(worthWaiting(found([], { unread: ['chats'] }))).toBe(true)
+    expect(worthWaiting(found([chat('A', { effect: 'goes_on' })]))).toBe(false)
+    expect(
+      worthWaiting(found([], { commands: 1, terminals: 1, unread: ['commands'] })),
+    ).toBe(false)
   })
 })
 

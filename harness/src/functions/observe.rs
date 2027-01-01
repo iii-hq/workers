@@ -675,6 +675,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             crate::handoff::HANDOFF_PREFIX,
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
+            // Only the person can schedule or release a restart.
+            "ade::compose::when-done::",
             // A call that is charged by the minute, and the person's yes to it.
             "voice::talk::",
         ]
@@ -3469,6 +3471,12 @@ pub(crate) mod tests {
         // They reach a foreign harness's adopt one hop later.
         "ade::conversations::import",
         "ade::conversations::attach",
+        "ade::compose::when-done::start",
+        "ade::compose::when-done::get",
+        "ade::compose::when-done::now",
+        "ade::compose::when-done::cancel",
+        "ade::compose::when-done::on-changed",
+        "ade::compose::when-done::future",
     ];
 
     pub(crate) fn disconnected_deps() -> Deps {

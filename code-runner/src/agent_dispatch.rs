@@ -371,6 +371,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // An import with `continue_in`, and an attach, make the ADE call
             // `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
+            // Only the person can schedule or release a restart.
+            "ade::compose::when-done::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))

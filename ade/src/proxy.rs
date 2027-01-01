@@ -504,9 +504,11 @@ pub(crate) fn is_provider_registration(text: &str) -> bool {
     if msg.get("type").and_then(|t| t.as_str()) != Some("registerfunction") {
         return false;
     }
-    msg.get("id")
-        .and_then(|id| id.as_str())
-        .is_some_and(|id| id.starts_with(PROVIDER_PREFIX) || PROVIDER_FUNCTIONS.contains(&id))
+    msg.get("id").and_then(|id| id.as_str()).is_some_and(|id| {
+        id.starts_with(PROVIDER_PREFIX)
+            || id.starts_with("ade::compose::when-done::")
+            || PROVIDER_FUNCTIONS.contains(&id)
+    })
 }
 
 /// What a page's registration may not declare: an event source's settings
@@ -779,6 +781,8 @@ mod tests {
             "ade::ui::anything-else",
             "ade::workspace::on-changed",
             "ade::compose::on-changed",
+            "ade::compose::when-done::on-changed",
+            "ade::compose::when-done::start",
         ] {
             let wire = format!(r#"{{"type":"registerfunction","id":"{id}"}}"#);
             assert!(is_provider_registration(&wire), "{id} was forwarded");

@@ -161,6 +161,10 @@ export const harness = {
   restartMode: 'success',
   // What `harness::restart::preview` answers; null: no harness registers it.
   interruptions: null,
+  finishWaiting() {
+    pending = null
+    changed()
+  },
   readDelay: 0,
   savedCount: 0,
   readsCompleted: 0,
@@ -174,6 +178,12 @@ export const harness = {
 }
 
 window.__WORKERS_HARNESS__ = harness
+let pending = null
+function changed() {
+  for (const [target, source] of observers)
+    if (source === 'ade::compose::when-done::on-changed')
+      handlers.get(target)?.({})
+}
 const operations = new Map()
 const containers = names.map((container, index) => ({
   container,
@@ -195,6 +205,26 @@ async function call(functionId, payload = {}, options) {
     ...(options?.namespace ? { options: structuredClone(options) } : {}),
   })
   switch (functionId) {
+    case 'ade::compose::when-done::get':
+      return { current: structuredClone(pending) }
+    case 'ade::compose::when-done::start': {
+      const chats = (harness.interruptions?.chats ?? []).filter((c) => c.effect !== 'goes_on')
+      pending = {
+        id: 'pending', request: payload, phase: 'waiting', since_ms: Date.now(), error: null,
+        counts: {
+          chats: chats.length, waiting: chats.filter((c) => c.waiting).length,
+          commands: 0, terminals: 0, unread: false,
+        },
+      }
+      changed()
+      return structuredClone(pending)
+    }
+    case 'ade::compose::when-done::now':
+    case 'ade::compose::when-done::cancel':
+      if (!pending || payload.id !== pending.id) throw new Error('Wrong request')
+      pending = null
+      changed()
+      return { current: null }
     case 'compose::status':
       if (harness.snapshotMode === 'error')
         throw new Error('Mock runtime state is unavailable')

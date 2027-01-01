@@ -228,7 +228,8 @@ another harness with its own permissions:
 call the agent's `adopt`); and a `harness::send` to a
 conversation another harness runs (the request's `harness`, else the session's
 stored one), or one whose payload is no object. A guest gives no yes in the
-person's place either: refused are `approval::*`, its reads and events included,
+person's place either: refused are `ade::compose::when-done::*` (the Workers page),
+`approval::*`, its reads and events included,
 `harness::function::*` (a call that waits), `harness::ask::*`, `harness::on-ask*`, `harness::needs-you::*` and
 `harness::on-needs-you` (question cards), `control-plane::*` (the same cards, of every
 conversation), `kanban::question::{on-ask,on-ask-settled}`, `harness::hook::*`,

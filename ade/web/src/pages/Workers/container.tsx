@@ -175,7 +175,7 @@ export function ContainerView({
           confirmLabel: 'Stop',
           tone: 'danger',
         },
-        { containers: withDependents(name, all), stop: true },
+        { containers: withDependents(name, all), stop: true, later: declared ? { operation: 'stop', workers: [name] } : undefined },
       )
       if (!ok) return
     }
@@ -186,7 +186,7 @@ export function ContainerView({
           description: `Compose restarts only ${name}.`,
           confirmLabel: 'Restart',
         },
-        { containers: [name], onlyIfLost: true },
+        { containers: [name], onlyIfLost: true, later: declared ? { operation: 'restart', workers: [name] } : undefined },
       )
       if (!ok) return
     }
