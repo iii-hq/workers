@@ -151,14 +151,14 @@ impl Stack {
         let registered = harness.wait_until_registered(Duration::from_secs(10));
         registered.await.expect("the harness is registered");
         let sink = heard.clone();
-        let widgets = connect(&engine, "widgets", |iii| {
+        let widgets = connect(&engine, "cockpit", |iii| {
             let hears = move |observed: Value| {
                 let observer = observed["observer_id"].as_str().unwrap_or_default();
                 let event = observed["output"]["event"].clone();
                 sink.lock().unwrap().push((observer.to_string(), event));
                 Ok::<_, Error>(json!({}))
             };
-            iii.register_function("widgets::on-event", RegisterFunction::new(hears));
+            iii.register_function("cockpit::widgets::on-event", RegisterFunction::new(hears));
         });
         let widgets = widgets.await;
         Some(Self {
@@ -189,7 +189,7 @@ impl Stack {
             .args(args)
             .capture([Capture::Output]);
         let options = ObserverOptions::default().id(session);
-        let observer = (self.widgets).observe_with(source, "widgets::on-event", options);
+        let observer = (self.widgets).observe_with(source, "cockpit::widgets::on-event", options);
         observer.ready().await.unwrap();
         observer
     }

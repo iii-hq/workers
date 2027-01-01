@@ -389,10 +389,10 @@ policy offers it:
 | Words | Function | Goes under | In a spawn without a parent turn | In a sub-agent |
 |---|---|---|---|---|
 | "Asking for a key" | `secrets::form::ask` | iii's own prompt, and every profile | the same | no |
-| "Showing something" | `widgets::write` | iii's own prompt and profiles | the same | no |
+| "Showing something" | `cockpit::widgets::write` | iii's own prompt and profiles | the same | no |
 
 A spawn without a parent turn (the console, a worker, the CLI) is a conversation at the top:
-the harness lets it show a form, and `widgets::write` takes its widgets.
+the harness lets it show a form, and `cockpit::widgets::write` takes its widgets.
 
 iii's own words are the embedded prompt and a profile that the directory marks as built in, or
 as the `iii/base` kit's and not modified, and that extends nothing. A profile that a person or
@@ -2079,7 +2079,7 @@ message sent into one that a person wrote: any other (a notification, another ag
 not be taken for a command of the agent's (`!ls`, `/login`) or for the answer to a card. One
 that declares `limits` lets its
 agent skip none of its own permission questions in such a conversation and puts every shell
-command to `harness::limits::check` before it runs (a call of `widgets::*` in one has to say this
+command to `harness::limits::check` before it runs (a call of `cockpit::widgets::*` in one has to say this
 conversation's `session_id`: its function gets no more than the agent's word). One that does not declare it gets no
 message under a policy that asks: `limits_not_held`, whose message says which harnesses do.
 That is by what its worker declares when the message would reach it, so an older worker put
@@ -2133,7 +2133,7 @@ permission question.
 
 A widget that the agent wrote reads while the person looks at it, and does something when
 they touch a button of it. No turn makes those calls, so the worker that runs the widget
-(`widgets`) hands each one to the harness, which holds it to what the conversation itself
+(`cockpit`) hands each one to the harness, which holds it to what the conversation itself
 may do: the lists of its last turn's policy, its limits and what the person always allows
 in it, `approval::evaluate`, and the other `pre_call` and `post_call` hooks.
 

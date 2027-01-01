@@ -79,8 +79,8 @@ async fn is_from_a_screen<Answer: Future<Output = Option<Value>>>(
         }
     }
     // The list leaves out who gives no process id. The phones and the browsers
-    // don't; the harness, `iii call` and the workers do. The home worker, which
-    // writes who changed what, takes one that it can't name for nobody known.
+    // don't; the harness, `iii call` and the workers do. The cockpit worker,
+    // which writes who changed what, takes one that it can't name for nobody known.
     true
 }
 

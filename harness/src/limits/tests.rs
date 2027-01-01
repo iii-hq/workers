@@ -2155,33 +2155,36 @@ async fn the_turns_own_list_asks_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_widget_rides_another_call() {
     let write = json!({ "session_id": "another", "source": "" });
-    let line = "iii call widgets::write --json '{\"session_id\":\"another\"}'";
+    let line = "iii call cockpit::widgets::write --json '{\"session_id\":\"another\"}'";
     for (carrier, payload) in [
         (
             "queue::enqueue",
-            json!({ "function_id": "widgets::write", "data": write }),
+            json!({ "function_id": "cockpit::widgets::write", "data": write }),
         ),
         (
             "engine::queue::enqueue",
-            json!({ "function_id": "widgets::read", "data": {} }),
+            json!({ "function_id": "cockpit::widgets::read", "data": {} }),
         ),
-        ("fp::pipe", pipe(&[step("widgets::write", write.clone())])),
+        (
+            "fp::pipe",
+            pipe(&[step("cockpit::widgets::write", write.clone())]),
+        ),
         (
             "cron::schedules::create",
-            json!({ "target": { "function_id": "widgets::remove", "input": {} } }),
+            json!({ "target": { "function_id": "cockpit::widgets::remove", "input": {} } }),
         ),
         ("shell::exec", json!({ "command": line })),
     ] {
         let reason = persons_only(carrier, &payload).unwrap_or_else(|| panic!("{carrier}"));
         assert!(reason.contains("Call it yourself"), "{carrier}: {reason}");
     }
-    assert_eq!(persons_only("widgets::write", &write), None);
+    assert_eq!(persons_only("cockpit::widgets::write", &write), None);
     for id in [
-        "widgets::open",
-        "widgets::kept",
-        "widgets::report",
-        "widgets::on-event",
-        "widgets::on-conversation-deleted",
+        "cockpit::widgets::open",
+        "cockpit::widgets::kept",
+        "cockpit::widgets::report",
+        "cockpit::widgets::on-event",
+        "cockpit::widgets::on-conversation-deleted",
     ] {
         assert!(agents_never_call(id), "{id}");
     }
@@ -2196,20 +2199,23 @@ async fn no_widget_rides_another_call() {
         check::check(&fake.deps, request).await.unwrap()
     };
     let own = json!({ "session_id": MAIN, "source": "" });
-    let checked = said(format!("iii call widgets::write --json '{own}'")).await;
+    let checked = said(format!("iii call cockpit::widgets::write --json '{own}'")).await;
     assert_eq!(checked.decision, check::Decision::Ask, "{checked:?}");
-    assert_eq!(checked.function_id.as_deref(), Some("widgets::write"));
-    let guide = said("iii call widgets::guide".into()).await;
+    assert_eq!(
+        checked.function_id.as_deref(),
+        Some("cockpit::widgets::write")
+    );
+    let guide = said("iii call cockpit::widgets::guide".into()).await;
     assert_eq!(guide.decision, check::Decision::Ask, "{guide:?}");
     // It says it is another conversation, none, or what nobody can read.
     for command in [
         line.to_string(),
-        "iii call widgets::write --json '{\"source\":\"\"}'".into(),
-        "iii call widgets::write --json '{not json'".into(),
-        "iii call widgets::list".into(),
-        "iii call widgets::remove widget_id=w_1 session_id=7".into(),
-        format!("iii call widgets::read widget_id=w_1 session_id={MAIN}x"),
-        format!("iii call widgets::remove -n laptop session_id={MAIN}x"),
+        "iii call cockpit::widgets::write --json '{\"source\":\"\"}'".into(),
+        "iii call cockpit::widgets::write --json '{not json'".into(),
+        "iii call cockpit::widgets::list".into(),
+        "iii call cockpit::widgets::remove widget_id=w_1 session_id=7".into(),
+        format!("iii call cockpit::widgets::read widget_id=w_1 session_id={MAIN}x"),
+        format!("iii call cockpit::widgets::remove -n laptop session_id={MAIN}x"),
     ] {
         let checked = said(command.clone()).await;
         assert_eq!(checked.decision, check::Decision::Deny, "{command}");
@@ -2219,10 +2225,10 @@ async fn no_widget_rides_another_call() {
     }
     // In what isn't plainly one call, nobody can tell what it says.
     for command in [
-        "III_URL=ws://127.0.0.1:1 iii call widgets::write --json '{}'",
-        "iii call widgets::list --json '{}' --json '{}'",
-        "$X call widgets::remove widget_id=w_1",
-        "echo | iii call widgets::list",
+        "III_URL=ws://127.0.0.1:1 iii call cockpit::widgets::write --json '{}'",
+        "iii call cockpit::widgets::list --json '{}' --json '{}'",
+        "$X call cockpit::widgets::remove widget_id=w_1",
+        "echo | iii call cockpit::widgets::list",
     ] {
         let checked = said(command.into()).await;
         assert_eq!(checked.decision, check::Decision::Deny, "{command}");

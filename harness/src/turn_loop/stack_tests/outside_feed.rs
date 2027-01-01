@@ -94,7 +94,7 @@ async fn observes_judging_every(deps: &Deps, session: &str, args: Value, judged_
         .extend(args.as_object().unwrap().clone());
     let added = json!({ "type": "observeradded", "function_id": FEED_ID, "revision": 2,
         "observer": { "id": THEIRS, "args": given, "filters": {},
-            "target": "widgets::on-event", "capture": ["output"] } });
+            "target": "cockpit::widgets::on-event", "capture": ["output"] } });
     engine_sends(deps, &[added]).await;
     until(deps, "the harness's yes or no", |calls| {
         !answered(calls).is_empty()

@@ -236,12 +236,15 @@ conversation), `kanban::question::{on-ask,on-ask-settled}`, `harness::hook::*`,
 allow in it), `harness::projects::*`, `harness::chat-settings::set`,
 `harness::filesystem::{grant,revoke}`, `harness::budget::*`, `harness::retry`,
 `provider::claude-code::install*` (it runs Anthropic's installer on their
-computer), `voice::talk::*` (a call that is charged by the minute), `home::chat::*` (who
-runs Home's chat, and what it may do) and the rest of home that is not an
-agent's: `home::state::*` and
-`home::{import,here,on-engine-change,on-session-deleted}`. Refused too are
-`widgets::*` and `widget::*`, for a guest's call doesn't say whose conversation
-it is. Nor does it make, change, run or read their schedules:
+computer) and `voice::talk::*` (a call that is charged by the minute). Of `cockpit`, which
+shows and arranges the iii app, a guest has the Dashboard
+(`cockpit::dashboard::{get,look,widgets,apply,undo,show}`), what shows beside a
+conversation (`cockpit::context::get`) and their events, and nothing else: who
+runs the Dashboard's chat and what it may do is the person's, and of the widgets
+that agents write (`cockpit::widgets::*`, `widget::*`) a guest's call doesn't say
+whose conversation it is. The same holds for the Dashboard's names of before: refused
+are `home::chat::*`, `home::state::*` and
+`home::{import,here,on-engine-change,on-session-deleted}`. Nor does it make, change, run or read their schedules:
 `cron::schedules::*` and `cron::runs::*` are refused, and a function of its own
 can still observe `cron::on-tick`. Nor does it end a
 milestone or say how many agents of a project work at once:

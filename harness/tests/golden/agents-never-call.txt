@@ -13,6 +13,12 @@ claude-code::sessions::list
 claude::harness::adopt
 claude::harness::cancel
 claude::harness::release
+cockpit::state::compare-and-set
+cockpit::widgets::kept
+cockpit::widgets::on-conversation-deleted
+cockpit::widgets::on-event
+cockpit::widgets::open
+cockpit::widgets::report
 cron::state::compare-and-set
 cron::state::get
 cron::state::list
@@ -95,8 +101,3 @@ shell::kill-session-jobs
 state::claim-namespace
 widget::call
 widget::feed
-widgets::kept
-widgets::on-conversation-deleted
-widgets::on-event
-widgets::open
-widgets::report
