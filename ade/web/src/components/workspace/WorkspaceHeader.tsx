@@ -1,5 +1,6 @@
 import { Menu, Search, Settings, SquareHelp } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
+import { AgentLookInBar } from '@/components/AgentLookNotice'
 import { Button } from '@/components/shadcn/button'
 import { Kbd } from '@/components/shadcn/kbd'
 import {
@@ -212,6 +213,7 @@ export function WorkspaceHeader({
  right, not centre, so the tab strip gets every other pixel of
  the bar. */}
         <div className="flex items-center gap-1">
+          <AgentLookInBar />
           {/* Which engine this ADE talks to, always in view but quiet: a
  status dot and the engine's host:port as plain text, with the full
  address a click away. It is status, not an action. */}

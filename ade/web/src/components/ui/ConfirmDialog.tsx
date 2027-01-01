@@ -185,7 +185,12 @@ export function ConfirmDialog({
 export interface ConfirmOptions
   extends Pick<
     ConfirmDialogProps,
-    'title' | 'description' | 'confirmLabel' | 'cancelLabel' | 'tone'
+    | 'title'
+    | 'description'
+    | 'confirmLabel'
+    | 'cancelLabel'
+    | 'tone'
+    | 'returnFocus'
   > {}
 
 /**
@@ -199,6 +204,8 @@ export function useConfirm(): {
   dialog: React.ReactNode
 } {
   const [options, setOptions] = React.useState<ConfirmOptions | null>(null)
+  // Apart from the options: they still count while the dialog closes.
+  const [open, setOpen] = React.useState(false)
   const resolveRef = React.useRef<((confirmed: boolean) => void) | null>(null)
   const resolve = (confirmed: boolean) => {
     resolveRef.current?.(confirmed)
@@ -210,6 +217,7 @@ export function useConfirm(): {
         resolveRef.current?.(false)
         resolveRef.current = resolvePromise
         setOptions(next)
+        setOpen(true)
       }),
     [],
   )
@@ -218,15 +226,14 @@ export function useConfirm(): {
   // only onConfirm/onCancel settle the promise.
   const dialog = (
     <ConfirmDialog
-      open={options !== null}
-      onOpenChange={(open) => {
-        if (!open) setOptions(null)
-      }}
+      open={open}
+      onOpenChange={setOpen}
       title={options?.title ?? ''}
       description={options?.description}
       confirmLabel={options?.confirmLabel}
       cancelLabel={options?.cancelLabel}
       tone={options?.tone}
+      returnFocus={options?.returnFocus}
       onConfirm={() => resolve(true)}
       onCancel={() => resolve(false)}
     />

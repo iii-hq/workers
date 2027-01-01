@@ -25,15 +25,14 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{CallAction, CallRequest, IIIClient, Observer, RegisterFunction};
+use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::for_observer;
+use super::doorbell;
 use crate::workspace_store::{self, WorkspaceStore};
 
 pub const CHAT_SCREEN: &str = "chat";
@@ -50,7 +49,6 @@ const CODE_CONFLICT: &str = "WORKSPACE_CONFLICT";
 
 /// Called after every layout write; the event is empty, re-read with `list`.
 pub const ON_CHANGED_FN: &str = "ade::workspace::on-changed";
-const RING_GAP: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Tab {
@@ -832,77 +830,6 @@ pub struct SetOutput {
     pub ok: bool,
 }
 
-/// The event `ade::workspace::on-changed` is called with: empty, a
-/// doorbell. Re-read the layout with `ade::workspace::list`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-pub struct ChangedEvent {}
-
-/// Ring `ade::workspace::on-changed` after each store write: browsers do
-/// not poll the layout, they re-read it on the ring. The writer's own tab is
-/// rung too: an injected page (learn-iii) calling `open` over the bus is the
-/// tab that has to show the result.
-fn register_changed(iii: &Arc<IIIClient>, store: &WorkspaceStore) {
-    // Every observer is rung once as soon as it is active: a browser's first
-    // read raced its observe, and an observer announced again after its
-    // browser reattached missed whatever was written while it was away. The
-    // ring is a call of the function for that observer alone, delivered like
-    // every ring.
-    let ring_iii = iii.clone();
-    iii.on_observer_added_for(ON_CHANGED_FN, move |obs: Observer| {
-        let iii = ring_iii.clone();
-        async move {
-            tokio::spawn(async move {
-                if obs.accepted().await.is_err() {
-                    return;
-                }
-                let request = for_observer::void_call(ON_CHANGED_FN, json!({}), obs.id());
-                if let Err(error) = iii.call(request).await {
-                    tracing::debug!(observer_id = obs.id(), %error, "workspace ring failed");
-                }
-            });
-            Ok(())
-        }
-    });
-    iii.on_observation_match_for(ON_CHANGED_FN, for_observer::every_call());
-    iii.register_function(
-        ON_CHANGED_FN,
-        RegisterFunction::new(|event: ChangedEvent| Ok::<_, Error>(event))
-            .description(
-                "Called after every change to the console workspace layout: open, close, or \
-                 a browser's own edit. Each new observer also gets one call of its own as \
-                 soon as it is active (metadata for_observer). The event is empty; re-read \
-                 the layout with ade::workspace::list.",
-            )
-            .private(),
-    );
-    // Subscribed before the task starts, so no save slips between the two.
-    let mut changed = store.subscribe();
-    let iii = iii.clone();
-    tokio::spawn(async move {
-        while changed.changed().await.is_ok() {
-            if iii.is_observed(ON_CHANGED_FN) {
-                ring(&iii).await;
-            }
-            // ponytail: a fixed gap bounds a burst (the divider writes on every
-            // keydown) to ~10 rings/s; the watch channel still rings once more
-            // after the burst ends.
-            tokio::time::sleep(RING_GAP).await;
-        }
-    });
-}
-
-async fn ring(iii: &IIIClient) {
-    let request = CallRequest {
-        function_id: ON_CHANGED_FN.to_string(),
-        payload: json!({}),
-        action: Some(CallAction::Void),
-        timeout_ms: None,
-    };
-    if let Err(error) = iii.call(request).await {
-        tracing::debug!(%error, "workspace ring failed");
-    }
-}
-
 async fn open(store: &WorkspaceStore, input: OpenInput) -> Result<OpenOutput, Error> {
     let screen = validated_screen_target(&input.screen, input.session_id.as_deref())?;
     let relative_to = match input.relative_to.as_deref() {
@@ -1000,7 +927,15 @@ async fn set(store: &WorkspaceStore, input: SetInput) -> Result<SetOutput, Error
 }
 
 pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
-    register_changed(iii, &store);
+    doorbell::register(
+        iii,
+        ON_CHANGED_FN,
+        "Called after every change to the console workspace layout: open, close, or \
+         a browser's own edit. Each new observer also gets one call of its own as \
+         soon as it is active (metadata for_observer). The event is empty; re-read \
+         the layout with ade::workspace::list.",
+        store.subscribe(),
+    );
     let workspace = store.clone();
     iii.register_function(
         "ade::workspace::get",
@@ -1624,8 +1559,11 @@ mod tests {
 
     #[test]
     fn the_changed_event_is_an_empty_object() {
-        assert_eq!(serde_json::to_value(ChangedEvent {}).unwrap(), json!({}));
-        assert!(serde_json::from_value::<ChangedEvent>(json!({})).is_ok());
+        assert_eq!(
+            serde_json::to_value(doorbell::ChangedEvent {}).unwrap(),
+            json!({})
+        );
+        assert!(serde_json::from_value::<doorbell::ChangedEvent>(json!({})).is_ok());
     }
 
     #[tokio::test]

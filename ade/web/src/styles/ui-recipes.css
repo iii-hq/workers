@@ -1719,29 +1719,35 @@ a.iii-ui-tree-item {
 
 /* Radix keeps dialog content mounted while its closed keyframe runs. This is
    the panel-reveal recipe expressed as keyframes so every BottomSheet gets
-   the same enter and exit presence behavior without consumer-owned timers. */
+   the same enter and exit presence behavior without consumer-owned timers.
+   A person who sets panels faster gets faster sheets too. */
 .iii-ui-motion-sheet {
-  animation: iii-ui-sheet-enter var(--duration-slow) var(--ease-smooth-out) both;
+  animation: iii-ui-sheet-enter
+    min(var(--duration-slow), var(--panel-duration) * 2) var(--ease-smooth-out)
+    both;
   will-change: transform, opacity, filter;
 }
 
 .iii-ui-motion-sheet[data-state="closed"],
 .iii-ui-motion-sheet[data-ending-style] {
   pointer-events: none;
-  animation: iii-ui-sheet-exit var(--duration-medium) var(--ease-smooth-out)
-    both;
+  animation: iii-ui-sheet-exit
+    min(var(--duration-medium), var(--panel-duration) * 2)
+    var(--ease-smooth-out) both;
 }
 
 .iii-ui-motion-sheet-overlay {
-  animation: iii-ui-sheet-overlay-enter var(--duration-slow)
-    var(--ease-smooth-out) both;
+  animation: iii-ui-sheet-overlay-enter
+    min(var(--duration-slow), var(--panel-duration) * 2) var(--ease-smooth-out)
+    both;
   will-change: opacity;
 }
 
 .iii-ui-motion-sheet-overlay[data-state="closed"],
 .iii-ui-motion-sheet-overlay[data-ending-style] {
   pointer-events: none;
-  animation: iii-ui-sheet-overlay-exit var(--duration-medium)
+  animation: iii-ui-sheet-overlay-exit
+    min(var(--duration-medium), var(--panel-duration) * 2)
     var(--ease-smooth-out) both;
 }
 

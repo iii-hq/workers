@@ -26,6 +26,11 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     reason:
       'phone chrome: the workspace strip snaps one panel at a time on phones, dialog sized against the viewport',
   },
+  'components/AgentLookNotice.tsx': {
+    max: 2,
+    reason:
+      'the menu bar spans the window: the note is in it where it has room, and floats below the header everywhere else',
+  },
   'components/CommandPalette.tsx': {
     max: 15,
     reason:

@@ -107,6 +107,38 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **Menu opacity in Settings, Appearance.** Menus and popovers can let the page shine through, from solid,
+  which stays the default, down to 40 %. The settings say from where on quiet text can be hard to read.
+  Dialogs, approvals, the composer and a menu that takes a key stay solid; so do all with more contrast, or when the device asks
+  for less transparency.
+- **Themes.** Settings, Appearance has one theme for light and one for dark: iii's own look, which
+  stays the default, or Grove, Ocean, Ember and Iris. Worker pages follow without a new version. The
+  console opens in the theme's colours at once. A theme is colours only, and each one is checked as
+  it is painted: text, buttons and status colours stay readable, also for people who can't tell red
+  from green.
+- **A theme editor.** Make a theme starts from the one you use: two colours are enough, the others can
+  be set, too. The page shows it while you work, with undo, and is as before if you leave without saving.
+  Pointing at a theme shows it, too.
+- **Your own themes from a file.** Settings, Appearance, Your themes takes theme files from iii, VS
+  Code and T3 Code, and exports them. Only colours are read; own CSS is left out and no address in a
+  file is opened. A broken or too big file says so and changes nothing. The ADE worker keeps them in its
+  data directory, so every browser that uses this server has them; which one is used stays up to each.
+- **Ask an agent for a look.** "Make iii look like a forest": the agent makes a theme and it shows in
+  the browsers that have that chat open, with Undo and Keep. Undo is back at what you had, also after
+  several changes and a reload. An agent sets colours and nothing else, through the same checks as a theme
+  from a file, never changes a theme of yours, and at most four times a minute
+  (`ade::themes::list`, `ade::themes::set`).
+- **Code follows the theme.** The code editor, code in the chat and the Traces page lie on the chosen
+  theme's page, in the theme's own code colours where it brings some and in iii's otherwise, made
+  readable there.
+- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
+  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
+  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
+  has a reset. Nothing changes until something is chosen.
+- **A background picture for the chat, in Settings, Appearance.** A JPEG, PNG or WebP file of your own, kept
+  in this browser and nowhere else, without the place and camera a photo carries. The page's colour
+  lies over it, as thick as the picture's own colours need for text to be readable, and contrast is
+  More while it is there. Approvals and opened calls lie on a solid card.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
@@ -219,6 +251,9 @@
   used no row yet, they answer the only waiting call.
 - "Next message" and "Previous message" reach every call of a group. They stopped at its first one.
   "Expand or collapse" and "Copy" act on the call in focus, not on the first of its group.
+- **Light and dark change in one frame.** Buttons, fields, chosen rows and an open menu kept the old
+  colours and faded for a moment on a page that had changed already. The same for the contrast, and
+  when the device changes by itself.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
