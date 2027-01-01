@@ -700,6 +700,93 @@ async fn a_conversation_that_is_filled_in_refuses_nothing() {
     assert_eq!(says, [none, mine, none, none, mine, none]);
 }
 
+/// The harness of an agent's shell fills in the conversation for each function
+/// that says its field is the caller's, and "undo that" finds the change by it.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_change_is_its_conversations_when_its_shell_says_so() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let phone = live.connect_to_home("ide-android-1").await;
+    let brought = call(&phone, "cockpit::dashboard::import", today(&["chat"])).await;
+    brought.unwrap();
+    let here = json!({ "device": mac(), "view": null, "visible": true });
+    call(&phone, "cockpit::dashboard::here", here)
+        .await
+        .unwrap();
+    let defaults = defaults_of(&phone, "s-2").await;
+    for name in ["apply", "undo", "show"] {
+        for id in [
+            format!("cockpit::dashboard::{name}"),
+            format!("home::{name}"),
+        ] {
+            assert_eq!(defaults["default"][&id], json!({ "session_id": "s-2" }));
+        }
+    }
+    let changes = observe(&phone, "cockpit::dashboard::on-changed").await;
+    let shown = observe(&phone, "cockpit::dashboard::on-show").await;
+    let without = |id: &str, payload: &Value| live.cli(true, id, payload);
+    let with = |id: &str, payload: &Value| live.cli_with(Some(&defaults), true, id, payload);
+
+    // The same change again, by an agent that started again in between.
+    let (apply, undo) = ("cockpit::dashboard::apply", "cockpit::dashboard::undo");
+    let first = without(apply, &add("tmux", "tmux")).unwrap();
+    let again = with(apply, &add("tmux", "tmux")).unwrap();
+    assert_eq!(again["change"]["id"], first["change"]["id"]);
+    with(apply, &add("engine", "engine")).unwrap();
+    with("home::apply", &add("storage", "storage")).unwrap();
+    // One that it names, of before, and then its own last, which needs no name.
+    let named = json!({ "change_id": "tmux" });
+    let took = with(undo, &named).unwrap();
+    assert_eq!(took["change"]["ops"][0]["id"], "tmux");
+    let own = with(undo, &json!({})).unwrap();
+    assert_eq!(own["change"]["ops"][0]["id"], "storage");
+    let show = json!({ "view": "Today" });
+    for shows in [&without, &with] as [&dyn Fn(&str, &Value) -> Result<Value, Value>; 2] {
+        let shown = shows("cockpit::dashboard::show", &show).unwrap();
+        assert_eq!(shown["device"]["id"], "mac");
+    }
+
+    live.until("each is told", async || {
+        changes.lock().unwrap().len() == 5 && shown.lock().unwrap().len() == 2
+    })
+    .await;
+    let says = |seen: &Seen| -> Vec<Value> {
+        let seen = seen.lock().unwrap();
+        seen.iter()
+            .map(|told| told["by"]["session_id"].clone())
+            .collect()
+    };
+    let (none, mine) = (Value::Null, json!("s-2"));
+    let all = [
+        none.clone(),
+        mine.clone(),
+        mine.clone(),
+        mine.clone(),
+        mine.clone(),
+    ];
+    assert_eq!(says(&changes), all);
+    assert_eq!(says(&shown), [none, mine]);
+
+    // A client gave its conversation an id that is none here.
+    let odd = defaults_of(&phone, "the shop of Ana").await;
+    for (id, payload) in [
+        (apply, add("folders", "folders")),
+        (undo, json!({ "change_id": "folders" })),
+        ("cockpit::dashboard::show", show),
+    ] {
+        live.cli_with(Some(&odd), true, id, &payload).unwrap();
+    }
+
+    // Two conversations give the same change the same id. Without a name for
+    // either the second was told that it is done, and nothing was.
+    let (one, other) = (add("folders", "tidy"), defaults_of(&phone, "s-3").await);
+    with(apply, &one).unwrap();
+    let refused = live.cli_with(Some(&other), true, apply, &one).unwrap_err();
+    assert_eq!(refused["code"], "COCKPIT_BAD_OP", "{refused}");
+}
+
 /// A page that an agent made, on the Dashboard: the person puts it there, and
 /// the worker that has the page takes it off when it is gone.
 #[tokio::test(flavor = "multi_thread")]

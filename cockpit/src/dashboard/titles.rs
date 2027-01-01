@@ -40,7 +40,7 @@ const TITLES: [(&str, &str); 22] = [
 
 /// Those whose `session_id` is the caller's own conversation. Who runs an agent
 /// with a shell of its own reads this, and `iii call` then sends it by itself.
-const OF_THE_CALLER: [&str; 2] = [SHOW_FN, open::OPEN_FN];
+const OF_THE_CALLER: [&str; 4] = [APPLY_FN, UNDO_FN, SHOW_FN, open::OPEN_FN];
 
 /// The metadata `function_id` registers with. `tests/titles.rs` fails for one
 /// that has no title here.

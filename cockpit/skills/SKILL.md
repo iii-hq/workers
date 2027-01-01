@@ -56,7 +56,8 @@ Inside the iii harness call the functions themselves, with the same payloads.
 If you run anywhere else, read your chat's id once with
 `printenv III_SESSION_ID || true` and write it out as `session_id` in `apply`,
 `undo`, `show` and `cockpit::open`: by it the person finds the chat, and undo
-finds what is yours.
+finds what is yours. Some harnesses send it with `iii call` by themselves: write it
+out all the same.
 
 ### The ops
 
