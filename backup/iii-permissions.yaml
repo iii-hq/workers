@@ -1,0 +1,9 @@
+version: 1
+rules:
+  - '!backup::run'
+  - '!backup::prepare'
+  - '!backup::finish'
+  - '!backup::rehearse'
+  - '!backup::on-schedule'
+  - '!backup::on-config-change'
+  - backup::status

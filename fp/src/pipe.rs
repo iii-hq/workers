@@ -639,6 +639,12 @@ fn forbidden_unprefixed_step(
              calls, so Home would show the change as the person's: call it from the turn",
         );
     }
+    if function_id.starts_with("backup::") && function_id != "backup::status" {
+        return Some(
+            "only backup::status is supported in a pipe — a run is long and deletes old snapshots, \
+             and a shutdown backup belongs to a stop the person plans",
+        );
+    }
     if function_id.starts_with("configuration::")
         || function_id.starts_with("oauth::")
         // An account's token, whoever holds the account (chat-projects phase
@@ -1637,6 +1643,8 @@ pub(crate) mod tests {
             ("secrets::on-changed", "secrets::list/get/status/detect"),
             ("identity::member::invite", "for a person to say"),
             ("identity-iii-cloud::token", "for a person to say"),
+            ("backup::run", "only backup::status"),
+            ("laptop::backup::finish", "only backup::status"),
             ("chat-client::message::send", "call it from the turn"),
             ("chat-client::message::list", "call it from the turn"),
             ("chat-server::team::call", "call it from the turn"),
@@ -2232,6 +2240,20 @@ pub(crate) mod tests {
         }
         // Another worker whose name ends alike is none of this.
         assert_eq!(forbidden_step("my-home::apply", true), None);
+    }
+
+    #[test]
+    fn of_backup_only_the_status_rides_a_pipe() {
+        for prefix in ["", "laptop::", "a::b::"] {
+            let status = format!("{prefix}backup::status");
+            assert_eq!(forbidden_step(&status, true), None);
+            for other in ["run", "prepare", "finish", "rehearse"] {
+                let id = format!("{prefix}backup::{other}");
+                let reason = forbidden_step(&id, false).unwrap_or_else(|| panic!("{id}"));
+                assert!(reason.contains("only backup::status"), "{id}: {reason}");
+            }
+        }
+        assert_eq!(forbidden_step("my-backup::run", true), None);
     }
 
     #[test]

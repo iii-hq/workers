@@ -1,0 +1,30 @@
+iii: v1
+name: backup
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: backup
+tags: [backup, restore, restic]
+description: Encrypted incremental backups of a Compose project with isolated restore checks and online SQLite copies.
+targets:
+  - aarch64-apple-darwin
+  - x86_64-apple-darwin
+  - x86_64-unknown-linux-gnu
+  - x86_64-unknown-linux-musl
+  - aarch64-unknown-linux-gnu
+  - armv7-unknown-linux-gnueabihf
+runtime:
+  kind: rust
+scripts:
+  install: cargo build
+  start: cargo run --bin backup
+dependencies:
+  configuration: "latest"
+  cron: "latest"
+  secrets: "latest"
+config:
+  destination: local
+  daily_at: "03:00"
+  keep_days: 14

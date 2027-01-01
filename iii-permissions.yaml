@@ -314,6 +314,15 @@ rules:
   - '!session::on-config-change'
   # (coder::on-config-change retired: the code surface folded into the shell
   # worker, whose shell::on-config-change is already denied above.)
+  # backup: a run is long, writes to the repository and prunes it, and
+  # prepare/finish belong to a shutdown the person plans. Status only reads.
+  - '!backup::run'
+  - '!backup::prepare'
+  - '!backup::finish'
+  - '!backup::rehearse'
+  - '!backup::on-schedule'
+  - '!backup::on-config-change'
+  - backup::status
   # storage: the secrets::on-changed sink and bucket management (rewrites which
   # providers and credentials the worker uses; testBucket sends a candidate's
   # credentials wherever the candidate points; getBucket returns stored

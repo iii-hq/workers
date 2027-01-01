@@ -14,6 +14,7 @@
   through the bucket's list, about a second a call and at most about 1,000 files and folders an answer, and
   `next_cursor` says where to go on. Folders more than 64 deep aren't named: `deeper` says there are some.
   Agents may call it without asking.
+- `storage::listBuckets` answers `local_data_dir`, the folder that the local buckets are really in.
 
 ## 0.4.0
 

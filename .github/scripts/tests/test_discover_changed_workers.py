@@ -115,6 +115,9 @@ def test_shared_test_support_runs_the_workers_that_compile_it(
         ("memory/tests/fixtures/automatic-model-cases.json", "memory-consolidate"),
         ("memory/tests/fixtures/ticket-key-cases.json", "memory-consolidate"),
         ("llm-router/tests/writing_prompts/kinds/ide.json", "ide"),
+        ("secrets/src/vault.rs", "backup"),
+        ("storage/src/backend/local.rs", "backup"),
+        ("queue/Cargo.lock", "backup"),
     ],
 )
 def test_a_shared_case_table_runs_the_worker_that_reads_it(

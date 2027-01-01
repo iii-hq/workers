@@ -265,6 +265,7 @@ def test_every_rust_worker_ships_windows_or_justifies_its_absence():
         "sandbox-code-runner",
         "sandbox-libkrun",  # microVMs need KVM or Hypervisor.framework; neither exists on Windows.
         "ios-simulator",  # Drives Xcode's iOS Simulators; macOS only.
+        "backup",  # Needs Unix file modes, signals and a named pipe for restic's credentials.
         "tmux",  # Drives the host's tmux server; tmux has no Windows build.
         "provider-antigravity",  # Drives the Antigravity CLI (agy), which ships for macOS and Linux only.
         "system",  # Reads Linux's /proc and /sys or macOS's IOKit; no Windows reader.

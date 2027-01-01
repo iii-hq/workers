@@ -123,6 +123,25 @@ workers:
         outputs:
         - dist
     publish: true
+  backup:
+    source:
+      path: backup
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: backup
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-gnu
+      - armv7-unknown-linux-gnueabihf
+      windows_exception: Requires Unix file permissions, signals and a private password pipe
+    publish: true
   bridge:
     source:
       path: bridge

@@ -78,7 +78,7 @@ pub struct LocalHttpConfig {
 /// each file it counts.
 const LATEST_MAX_FILES_MOST: u32 = 1_000_000;
 
-fn default_local_data_dir() -> String {
+pub(crate) fn default_local_data_dir() -> String {
     iii_worker_paths::default_path("data/storage")
 }
 

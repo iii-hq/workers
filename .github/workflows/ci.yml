@@ -263,6 +263,8 @@ jobs:
           )
           # Its end-to-end tests run State, whose build embeds its frontends.
           if [[ "$WORKER" == home ]]; then roots+=(../state); fi
+          # The same for the workers that backup loses and recovers.
+          if [[ "$WORKER" == backup ]]; then roots+=(../cron ../state ../storage ../queue); fi
 
           bundles=()
           for root in "${roots[@]}"; do
@@ -575,6 +577,51 @@ jobs:
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
+
+      # backup: the suite above uses a stub for restic. These run the real one,
+      # also against an S3 server, and a whole backup and recovery with a real
+      # engine and workers.
+      - name: Install restic, rclone and iii, build the other workers (backup)
+        if: matrix.worker == 'backup'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESTIC_VERSION: 0.18.1
+          RESTIC_SHA256: 680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d
+          RCLONE_VERSION: 1.76.1
+          RCLONE_SHA256: 76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31
+          # Shared, so that their common dependencies are built once.
+          CARGO_TARGET_DIR: ${{ runner.temp }}/workers
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/restic.bz2"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/restic/restic/releases/download/v$RESTIC_VERSION/restic_${RESTIC_VERSION}_linux_amd64.bz2"
+          echo "$RESTIC_SHA256  $archive" | sha256sum -c -
+          bunzip2 "$archive"
+          chmod 755 "$RUNNER_TEMP/restic"
+          archive="$RUNNER_TEMP/rclone.zip"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/rclone/rclone/releases/download/v$RCLONE_VERSION/rclone-v$RCLONE_VERSION-linux-amd64.zip"
+          echo "$RCLONE_SHA256  $archive" | sha256sum -c -
+          unzip -q -j "$archive" '*/rclone' -d "$RUNNER_TEMP"
+          chmod 755 "$RUNNER_TEMP/rclone"
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          iii --version
+          {
+            echo "TEST_RESTIC=$RUNNER_TEMP/restic"
+            echo "TEST_RCLONE=$RUNNER_TEMP/rclone"
+            echo "III_ENGINE_BIN=$(command -v iii)"
+          } >> "$GITHUB_ENV"
+          for worker in secrets cron state storage queue; do
+            cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker"
+            echo "III_${worker^^}_BIN=$CARGO_TARGET_DIR/debug/$worker" >> "$GITHUB_ENV"
+          done
+
+      - name: Real restic, backup and recovery end to end (backup)
+        if: matrix.worker == 'backup'
+        run: cargo test --locked --all-features -- --ignored
 
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.
