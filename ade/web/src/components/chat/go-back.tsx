@@ -16,13 +16,14 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { IconButton } from '@/components/ui/IconButton'
+import { Pressable } from '@/components/ui/Pressable'
 import { hydrateDraftAttachments } from '@/lib/attachments/draft-hydrate'
 import { base64ToBlob } from '@/lib/attachments/store'
 import type { ChatBackend, GoBackPlace } from '@/lib/backend'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { cn } from '@/lib/utils'
 import type { Attachment, Message, UserMessage } from '@/types/chat'
+import { messageActionClassName } from './CopyMessageButton'
 
 // "Edit from here" (`harness::go-back`): the chat goes on from before one of the
 // person's messages, whose words and files return to the composer. What came
@@ -106,24 +107,23 @@ export function EditFromHere({ message }: { message: UserMessage }) {
     <Tooltip>
       <TooltipTrigger
         render={
-          <IconButton
-            label={label}
-            size="sm"
+          <Pressable
+            aria-label={label}
             data-message-action="edit"
             data-edit-from-here=""
             data-last={goBack.lastId === message.id || undefined}
             // Still reached by keyboard and pointer, so that it can say why.
             aria-disabled={goBack.blocked !== null || undefined}
             className={cn(
-              'chat-message-action',
+              messageActionClassName,
               goBack.blocked && 'cursor-default',
             )}
             onClick={() => {
               if (!goBack.blocked) goBack.edit(message)
             }}
           >
-            <Pencil aria-hidden className="size-4" />
-          </IconButton>
+            <Pencil aria-hidden className="size-4 shrink-0" />
+          </Pressable>
         }
       />
       <TooltipContent side="bottom">{label}</TooltipContent>

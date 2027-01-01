@@ -257,7 +257,9 @@ async fn a_chat_that_works_or_waits_stays_as_it_is() {
 
     let gone = go(&stack, json!({ "before_entry_id": "e_gone" })).await;
     assert_eq!(reason(&gone.unwrap_err()), "not_found");
-    let reply = format!("e_{turn}_0");
+    let entries = stack.data.lock().unwrap().messages["s1"].clone();
+    let is_reply = |entry: &&Value| entry["message"]["role"] == "assistant";
+    let reply = entries.iter().find(is_reply).unwrap()["entry_id"].clone();
     let reply = go(&stack, json!({ "before_entry_id": reply })).await;
     assert_eq!(reason(&reply.unwrap_err()), "not_theirs");
 
