@@ -409,6 +409,12 @@ export async function createWorktree(
   }
 }
 
+/** How a real `CACHEDIR.TAG` begins, as in the worker's own look (`is_cache` in
+    `src/worktree/ignored.rs`). A file that only has the name says nothing. */
+const CACHE_TAG = 'Signature: 8a477f597d28d172789f06886806bc55'
+/** Each line with it: the file, the line's number and the line. */
+const TAG_LINES = ['grep', '--no-index', '--no-recurse-submodules', '--no-color', '-a', '-n', '-z', '-F', '-e', CACHE_TAG]
+
 /** The files in `wt` that git ignores and nothing rebuilds, such as `.env`: a
     plain `git worktree remove` deletes them without a word. Null when there
     are none. Packages (`node_modules`) and folders tagged as a cache
@@ -422,8 +428,11 @@ async function ignoredFiles(host: Host, wt: string): Promise<string | null> {
   const tagged = new Set<string>()
   // As many as fit on any system's command line.
   for (let at = 0; at < tags.length; at += 100) {
-    const found = await run(host, wt, [...list, '--', ...tags.slice(at, at + 100)], 'git ls-files')
-    for (const tag of found.stdout.split('\0')) tagged.add(tag)
+    const found = await git(host, wt, [READ_ONLY, ...TAG_LINES, '--', ...tags.slice(at, at + 100)])
+    // None has it, or git can't say: then they count as files to keep.
+    if (found.exit_code !== 0) continue
+    for (const [, tag, line, text] of found.stdout.matchAll(/([^\0]*)\0(\d+)\0([^\n]*)\n/g))
+      if (line === '1' && text.startsWith(CACHE_TAG)) tagged.add(tag)
   }
   const kept = entries.filter((entry) => !tagged.has(`${entry}CACHEDIR.TAG`))
   if (kept.length === 0) return null

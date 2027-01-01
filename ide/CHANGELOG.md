@@ -413,7 +413,8 @@
 - **Removing a worktree names the files git ignores.** `git worktree remove`
   deletes an `.env` or a local database without a word, and so did the IDE page
   when nothing else was uncommitted. The page now asks first and names them.
-  `node_modules` and folders tagged as a cache (`CACHEDIR.TAG`) go as before.
+  `node_modules` and folders tagged as a cache (`CACHEDIR.TAG`) go as before. A
+  file that only has that name, without the tag's first line, is no tag.
 - **A `worker:` written as a bare path, and a reserved `environment` name, get
   their notice too.** The check of a written `worker-compose.yaml` passed on
   one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,
