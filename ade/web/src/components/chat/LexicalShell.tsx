@@ -52,6 +52,7 @@ import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import { isNewLineEvent, isSendEvent, useSendKey } from '@/lib/send-key'
+import type { SlashCommand } from '@/lib/slash-commands'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 import {
   type ComposerEditorSize,
@@ -102,6 +103,8 @@ interface LexicalShellProps {
   autoFocus?: boolean
   /** Offer `/compact` in the `/` menu; false when the chat's harness cannot compact. */
   slashCompact?: boolean
+  /** The `/` commands the page around the composer carries out itself. */
+  slashCommands?: readonly SlashCommand[]
   /** The chat's harness: one other than iii fills the `/` menu with its own commands. */
   slashHarness?: string
   /**
@@ -840,6 +843,7 @@ export function LexicalShell({
   onHistoryNav,
   mentionContext,
   slashCompact = true,
+  slashCommands,
   slashHarness,
 }: LexicalShellExtendedProps) {
   /* LexicalComposer reads initialConfig once on mount; lock it behind useMemo
@@ -936,6 +940,7 @@ export function LexicalShell({
           menuOpenRef={menuOpenRef}
           frameRef={menuFrameRef}
           compact={slashCompact}
+          page={slashCommands}
           harness={slashHarness}
         />
         <FunctionMentionTransformPlugin />

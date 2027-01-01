@@ -15,6 +15,7 @@
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
+ * | `accounts`       | `harness::accounts::list`   | no `/usage-limits`                            |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
  * | `autocompact`    | `harness::autocompact::models` | no Auto-compact setting, section, row, tick or chip (phase 3, D168) |
@@ -63,6 +64,8 @@ export interface ChatCapabilities {
   sideChats: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
+  /** `harness::accounts::list`: every agent's accounts and what of them is used. */
+  accounts: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
   tmuxAccounts: boolean
   /** `tmux::accounts::credential`: a tmux worker new enough for the Chat. */
@@ -124,6 +127,7 @@ export const CAPABILITY_FUNCTIONS = {
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   harnessRetry: 'harness::retry',
+  accounts: 'harness::accounts::list',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
   autocompact: 'harness::autocompact::models',
@@ -144,6 +148,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   chatSettings: false,
   sideChats: false,
   harnessRetry: false,
+  accounts: false,
   tmuxAccounts: false,
   tmuxCredential: false,
   claudeAccounts: false,
@@ -235,6 +240,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
+    accounts: ids.has(CAPABILITY_FUNCTIONS.accounts),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),
     claudeAccounts:
@@ -253,6 +259,18 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
   }
 }
 
+type CatalogReader = (response: unknown) => void
+const catalogReaders = new Set<CatalogReader>()
+
+/** Hands every catalogue read here on, so that what else comes from the
+ *  engine's functions follows them without a read and a watch of its own. */
+export function onCatalog(read: CatalogReader): () => void {
+  catalogReaders.add(read)
+  return () => {
+    catalogReaders.delete(read)
+  }
+}
+
 /** Read the catalogue now; a newer read wins and a failed one keeps the last answer. */
 export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
   if (frozen) return current
@@ -263,7 +281,10 @@ export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
       'engine::functions::list',
       CATALOG_REQUEST,
     )
-    if (seq === readSeq && !frozen) set(capabilitiesFromCatalog(response))
+    if (seq === readSeq && !frozen) {
+      set(capabilitiesFromCatalog(response))
+      for (const read of catalogReaders) read(response)
+    }
   } catch {
     // keep the last known answer
   }

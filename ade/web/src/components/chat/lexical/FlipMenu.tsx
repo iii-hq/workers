@@ -1,5 +1,5 @@
 import type { MenuOption } from '@lexical/react/LexicalTypeaheadMenuPlugin'
-import { Fragment, type ReactNode, useLayoutEffect, useRef } from 'react'
+import { Fragment, type ReactNode, useId, useLayoutEffect, useRef } from 'react'
 import { Eyebrow } from '@/components/ui/Eyebrow'
 import { cn } from '@/lib/utils'
 
@@ -42,6 +42,8 @@ interface FlipMenuProps<T extends MenuOption> {
   selectOptionAndCleanUp: (option: T) => void
   setHighlightedIndex: (index: number) => void
   getOptionKey: (option: T) => string
+  /** Listed in quiet ink and not to be picked; the row says why. */
+  isDisabled?: (option: T) => boolean
   /** Inner row content (glyph + labels); the row shell is shared. */
   renderOption: (option: T) => ReactNode
   /**
@@ -88,10 +90,12 @@ export function FlipMenu<T extends MenuOption>({
   selectOptionAndCleanUp,
   setHighlightedIndex,
   getOptionKey,
+  isDisabled,
   renderOption,
   getOptionSection,
 }: FlipMenuProps<T>) {
   const menuRef = useRef<HTMLDivElement>(null)
+  const titleId = useId()
 
   /* Re-run on options.length so the menu repositions when the option count
  changes (the menu's height shifts and the flip threshold may cross). */
@@ -152,7 +156,10 @@ export function FlipMenu<T extends MenuOption>({
     >
       {title ? (
         <div className="flex shrink-0 items-baseline justify-between gap-3 px-3 pt-2.5 pb-1">
-          <span className="truncate font-inter text-sm font-medium text-foreground">
+          <span
+            id={titleId}
+            className="truncate font-inter text-sm font-medium text-foreground"
+          >
             {title}
           </span>
           {titleMeta != null ? (
@@ -172,7 +179,11 @@ export function FlipMenu<T extends MenuOption>({
  listbox/option roles preserve the screen-reader semantics without
  dragging in semantic <ul>/<li> structure that Biome's a11y rules
           (correctly) treat as non-interactive. */}
-      <div role="listbox" className="min-h-0 overflow-y-auto py-1">
+      <div
+        role="listbox"
+        aria-labelledby={title ? titleId : undefined}
+        className={cn('min-h-0 overflow-y-auto', options.length > 0 && 'py-1')}
+      >
         {options.map((opt, i) => {
           const active = i === selectedIndex
           const section = getOptionSection?.(opt) ?? null
@@ -196,10 +207,18 @@ export function FlipMenu<T extends MenuOption>({
               {header}
               <div
                 role="option"
+                // The id Lexical names in the editor's aria-activedescendant.
+                id={`typeahead-item-${i}`}
                 tabIndex={-1}
                 aria-selected={active}
+                aria-disabled={isDisabled?.(opt) || undefined}
                 ref={(el) => opt.setRefElement(el)}
-                onMouseEnter={() => setHighlightedIndex(i)}
+                // Not on enter: a menu that opens under a resting pointer
+                // would hand it the row that Enter picks.
+                onMouseMove={(e) => {
+                  if (active || (e.movementX === 0 && e.movementY === 0)) return
+                  setHighlightedIndex(i)
+                }}
                 onMouseDown={(e) => {
                   e.preventDefault()
                   selectOptionAndCleanUp(opt)
@@ -208,6 +227,7 @@ export function FlipMenu<T extends MenuOption>({
                   'mx-1 flex cursor-pointer items-center gap-2 rounded-sm px-2 transition-colors',
                   rowSize === 'md' ? 'h-control-md' : 'h-7',
                   active ? 'bg-surface-hover' : 'hover:bg-surface-hover',
+                  isDisabled?.(opt) && 'cursor-default opacity-60',
                 )}
               >
                 {renderOption(opt)}
@@ -217,7 +237,13 @@ export function FlipMenu<T extends MenuOption>({
         })}
       </div>
       {footer ? (
-        <div className="shrink-0 border-t border-border px-3 py-1 font-mono text-xs text-ink-faint">
+        <div
+          role="status"
+          className={cn(
+            'shrink-0 px-3 py-1 font-mono text-xs text-ink-faint',
+            options.length > 0 && 'border-t border-border',
+          )}
+        >
           {footer}
         </div>
       ) : null}

@@ -26,7 +26,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function render(compact: boolean) {
+async function render(compact: boolean, modelPickerOpenRequest?: number) {
   await act(async () =>
     root?.render(
       <Composer
@@ -39,6 +39,7 @@ async function render(compact: boolean) {
         onPermissionModeChange={vi.fn()}
         onSubmit={vi.fn()}
         compact={compact}
+        modelPickerOpenRequest={modelPickerOpenRequest}
       />,
     ),
   )
@@ -78,4 +79,19 @@ describe('the compact composer on a phone', () => {
     expect(document.querySelector('[data-composer-compact]')).toBeNull()
     expect(button('Attach files')).toBeUndefined()
   })
+})
+
+// Prevents: `/model` doing nothing in a pane too narrow for the picker.
+it('a request for the model picker opens the settings where the picker is hidden', async () => {
+  await render(false, 1)
+  await render(false, 2)
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  // What conversation-design.css does under 300 pixels.
+  const style = document.head.appendChild(document.createElement('style'))
+  style.textContent = '.composer-mobile-model { display: none }'
+  await render(false, 3)
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+    'Model',
+  )
+  style.remove()
 })

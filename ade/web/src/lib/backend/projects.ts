@@ -117,6 +117,8 @@ export interface ChatProject {
   updated_at_ms: number
   /** Phase 4: its Claude Code account, as the engine sent it (read it with `parseProjectAccount`). */
   account?: unknown
+  /** Its accounts of other agents by family (`codex`), each as `account`. */
+  accounts?: unknown
   /**
    * Phase 3: its auto-compact setting, as the engine sent it (read it with
    * `parseAutocompactSetting`; absent or malformed is `inherit`).
@@ -209,6 +211,7 @@ export function parseProject(raw: unknown): ChatProject | null {
     updated_at_ms: num(record.updated_at_ms),
   }
   if ('account' in record) project.account = record.account
+  if ('accounts' in record) project.accounts = record.accounts
   if ('autocompact' in record) project.autocompact = record.autocompact
   if ('skip_permissions' in record)
     project.skip_permissions = record.skip_permissions
