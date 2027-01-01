@@ -6584,10 +6584,12 @@ async fn spawn_event_pumps(
     // The request for the page comes along: why it failed isn't in the error
     // page's own event. One task takes all three, requests first (`biased`),
     // as Chromium sends them.
-    let started =
-        page.event_listener::<cdp_network::EventRequestWillBeSent>()
-            .await;
-    let failed = page.event_listener::<cdp_network::EventLoadingFailed>().await;
+    let started = page
+        .event_listener::<cdp_network::EventRequestWillBeSent>()
+        .await;
+    let failed = page
+        .event_listener::<cdp_network::EventLoadingFailed>()
+        .await;
     if let Ok(mut navigated) = page.event_listener::<cdp_page::EventFrameNavigated>().await {
         // A missing network stream disables retries, never the frame checks.
         let mut started = futures::stream::iter(started.ok()).flatten();
