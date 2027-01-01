@@ -7,7 +7,7 @@ import { cn } from '../lib/cn'
 import type { Annotation } from './annotations'
 import type { LiveStream } from '../lib/live-stream'
 import { createHintScheduler, type HintScheduler } from './hint-scheduler'
-import { TypingField } from './TypingField'
+import { type RemoteField, TypingField, takesKeyboard } from './TypingField'
 import { keyRoute, paste, type pictureInput, type Typing } from './typing'
 import { streamPoint, streamPress, useStreamInput } from './stream-input'
 import type { LiveFrame } from './useLiveFrames'
@@ -28,6 +28,10 @@ export interface ViewportAnnotation {
   onResizeShape?: (x2: number, y2: number) => void
   onEndShape?: () => void
 }
+
+/** A tap, and not a scroll or a long press: how far it moves in pixels, and how long it takes. */
+const TAP_MOVES = 10
+const TAP_LASTS_MS = 500
 
 /**
  * The session viewport: the latest screencast frame scaled to fit the pane
@@ -177,6 +181,8 @@ export function Viewport({
   const surfaceRef = useRef<HTMLDivElement>(null)
   const fieldRef = useRef<HTMLTextAreaElement>(null)
   const touch = useRef(false)
+  const remote = useRef<RemoteField | null>(null)
+  const pressed = useRef<{ x: number; y: number; at: number } | null>(null)
   const annotating = annotation !== null
   const imgRef = useRef<HTMLImageElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -471,6 +477,20 @@ export function Viewport({
         if (fieldRef.current === document.activeElement) return
         const target = touch.current ? e.currentTarget : fieldRef.current ?? e.currentTarget
         target.focus({ preventScroll: true })
+        pressed.current = { x: e.clientX, y: e.clientY, at: e.timeStamp }
+      }}
+      onPointerUp={(e) => {
+        const from = pressed.current
+        pressed.current = null
+        const field = fieldRef.current
+        if (!from || !field || !touch.current || annotating || !writable) return
+        const moved = Math.hypot(e.clientX - from.x, e.clientY - from.y)
+        if (moved > TAP_MOVES || e.timeStamp - from.at > TAP_LASTS_MS) return
+        // The page's field has the focus already, so it says nothing new, and
+        // some phones open the keyboard only during the tap itself.
+        if (!takesKeyboard(remote.current, mapToPage(e.clientX, e.clientY))) return
+        field.inputMode = remote.current?.mode ?? 'text'
+        field.focus({ preventScroll: true })
       }}
       onMouseDown={(e) => {
         if (fieldRef.current === document.activeElement) e.preventDefault()
@@ -568,6 +588,7 @@ export function Viewport({
           fieldRef={fieldRef}
           surfaceRef={surfaceRef}
           touch={touch}
+          remote={remote}
           typing={typing}
         />
       ) : null}

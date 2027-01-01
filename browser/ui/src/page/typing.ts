@@ -16,6 +16,9 @@ export function pictureInput(
   let buffer = ''
   let click: (() => Promise<void>) | null = null
   let timer: number | undefined
+  // What was queued behind a step that failed was meant for what that step
+  // would have done: a Backspace would take a letter that was there before.
+  let round = 0
 
   function idle(sent: Promise<void>) {
     if (sent === tail && !buffer && !click) setBusy(false)
@@ -23,7 +26,16 @@ export function pictureInput(
 
   function send(action: () => Promise<void>) {
     setBusy(true)
-    const sent = tail.then(() => runAction(action))
+    const mine = round
+    const sent = tail.then(() => {
+      if (mine !== round) return
+      return runAction(() =>
+        action().catch((error) => {
+          round++
+          throw error
+        }),
+      )
+    })
     tail = sent
     void sent.then(() => idle(sent))
   }
@@ -85,14 +97,26 @@ export interface Typing {
  * removes one grapheme, including any combining marks. */
 const letters = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
-export function compose(typing: Typing, before: string, after: string) {
+export function compose(typing: Typing, before: string, after: string, room = Number.POSITIVE_INFINITY) {
   if (before === after) return
-  const had = Array.from(letters.segment(before), (part) => part.segment)
-  const has = Array.from(letters.segment(after), (part) => part.segment)
+  const had = fitting(before, room)
+  const has = fitting(after, room)
   let same = 0
   while (same < had.length && had[same] === has[same]) same++
   for (let i = same; i < had.length; i++) typing.key('Backspace')
   if (same < has.length) typing.text(has.slice(same).join(''))
+}
+
+/** The letters of `text` that a field with `room` characters left has taken. */
+function fitting(text: string, room: number) {
+  const taken: string[] = []
+  let length = 0
+  for (const { segment } of letters.segment(text)) {
+    length += segment.length
+    if (length > room) break
+    taken.push(segment)
+  }
+  return taken
 }
 
 /** Edits that have no keydown, including a phone's Enter and Backspace. */
