@@ -354,6 +354,11 @@
 
 ### Changed
 
+- A function of iii's workers that gets a new name and goes on under the old one
+  is refused, or asked for at each call, under both names, whichever the policy's
+  `deny` or `ask_each` says, and a hook's `functions` glob covers both. An
+  `allow` or `ask` gives only the name it says. The first ones are the functions
+  of `home`, which the worker `cockpit` will serve; until it is out nothing changes.
 - **Permission settings and chat projects are changed by a person, in the console.** An agent's
   call is refused in every chat and every mode, with no card, and the refusal says what to ask
   the person: the writes of `harness::projects` and `harness::folders`, `harness::chat-settings::set`,

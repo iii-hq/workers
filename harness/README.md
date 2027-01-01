@@ -100,6 +100,10 @@ A sandbox operation answers as the router's `sandbox::<op>` and as the adapter's
 once a read of `sandbox::adapter::info` succeeds, at startup and on each registry change. If it
 fails, for example because RBAC refuses it, the harness logs a warning and the adapter's ids stay
 callable until a later read succeeds.
+A function of iii's workers that got a new name answers under both
+([`crates/renamed-functions`](https://github.com/iii-hq/workers/blob/main/crates/renamed-functions/src/lib.rs)).
+A `functions.deny` or `ask_each` glob, or a hook's `functions` glob, written for either name covers
+both; `functions.allow` and `functions.ask` give only the name they say.
 Between running a function and refusing it there is asking the person:
 `options.functions.ask` and `ask_each` (see [A conversation's limits](#a-conversations-limits)).
 
