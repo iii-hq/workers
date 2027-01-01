@@ -1,4 +1,5 @@
-//! Which chat is calling? The answer for a message (`sender`).
+//! Which chat is calling? The one answer for a message (`sender`) and a stop
+//! (`stopped_by`).
 //!
 //! An agent's call leaves on this harness's own connection, stamped with the
 //! session it is made for ([`SESSION_STAMP`]) and as that agent's own
@@ -28,15 +29,15 @@ use crate::clients::EngineClient;
 use crate::clients::engine::{AGENT_STAMP, SESSION_STAMP};
 use crate::deps::Deps;
 
-/// How long a send waits to learn whether its caller is this
+/// How long a send or a stop waits to learn whether its caller is this
 /// harness. Asked once per connection.
 const OWN_CONNECTION_TIMEOUT: Duration = Duration::from_millis(1_000);
 /// How long it waits for the calling chat's title.
 const TITLE_TIMEOUT: Duration = Duration::from_millis(500);
-/// The longest title kept with a message, in characters.
+/// The longest title kept with a message or a stop, in characters.
 const TITLE_MAX: usize = 200;
 
-/// Who sent a message, when no person at this chat did.
+/// Who sent a message or stopped a run, when no person at this chat did.
 /// Every field but `kind` is optional so a kind this version does not know
 /// still reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -124,10 +125,6 @@ pub(crate) async fn named(deps: &Deps, session_id: &str) -> Sender {
 /// The session a call is proven to be made for. Every way to prove one is
 /// tried here, so its users never learn how.
 async fn proven(deps: &Deps, ctx: &InvocationCtx) -> Option<String> {
-    // The second way goes here: `caller.context.session_id`, which the engine
-    // fills in from a chat's own key (a call from a shell, or from another
-    // harness's agent). It is not in a released engine yet, and the key has to
-    // be compared with the one this harness gave that chat.
     stamped(deps, ctx).await
 }
 

@@ -30,6 +30,20 @@ pub struct LoadedEntry {
     pub origin: Option<Value>,
 }
 
+impl LoadedEntry {
+    /// An observer's notification or a child report, sent in the user role.
+    pub fn is_notification(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_some_and(|origin| origin["notification"] == Value::Bool(true))
+    }
+
+    /// Another chat's agent sent it, in the user role.
+    pub fn is_from_a_chat(&self) -> bool {
+        (self.sender.as_ref()).is_some_and(|sender| sender.session_id().is_some())
+    }
+}
+
 /// How much of each message [`SessionClient::messages_from`] asks for.
 /// `Usage` keeps the message shapes but not their bulk: assistant content
 /// is only its `function_call` blocks (no arguments), other roles' content
@@ -1004,24 +1018,24 @@ impl SessionClient {
         Ok(resp.get("entry").filter(|entry| !entry.is_null()).cloned())
     }
 
-    /// The message stored as `entry_id`, image bytes included: `None` when
-    /// the session or the entry is unknown, or the entry is not a message.
-    pub async fn message(
+    /// The message stored as `entry_id`, image bytes included, with who sent
+    /// it when that is known: `None` when the session or the entry is unknown,
+    /// or the entry is not a message.
+    pub async fn sent_message(
         &self,
         session_id: &str,
         entry_id: &str,
-    ) -> Result<Option<AgentMessage>, HarnessError> {
+    ) -> Result<Option<(AgentMessage, Option<crate::calling_chat::Sender>)>, HarnessError> {
         let resp = self
             .call(
                 "session::get-message",
                 json!({ "session_id": session_id, "entry_id": entry_id }),
             )
             .await?;
-        Ok(resp
-            .get("entry")
-            .and_then(|entry| entry.get("message"))
-            .filter(|message| !message.is_null())
-            .and_then(|message| serde_json::from_value(message.clone()).ok()))
+        let entry = &resp["entry"];
+        let message = serde_json::from_value(entry["message"].clone()).ok();
+        let sender = serde_json::from_value(entry["sender"].clone()).ok();
+        Ok(message.map(|message| (message, sender)))
     }
 
     /// An entry's revision (0 when it is gone): every `update_message` moves it.

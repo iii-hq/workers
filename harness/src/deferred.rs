@@ -15,6 +15,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::function_resolve::{FunctionResolveRequest, FunctionResolveResponse};
 use crate::ids;
+use crate::stack::boxed;
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage, FunctionResultRoleTag};
 use crate::types::turn::{CallState, FunctionContractLedgerEntry, TurnStatus};
@@ -28,7 +29,14 @@ fn apply_deferred_contract_updates_after_append(
 }
 
 /// Settle a pending call and resume the parked turn.
-pub async fn resolve(
+pub fn resolve(
+    deps: &Deps,
+    req: FunctionResolveRequest,
+) -> impl Future<Output = Result<FunctionResolveResponse, HarnessError>> + Send {
+    boxed(|| resolve_unboxed(deps, req))
+}
+
+async fn resolve_unboxed(
     deps: &Deps,
     req: FunctionResolveRequest,
 ) -> Result<FunctionResolveResponse, HarnessError> {
@@ -57,6 +65,10 @@ pub async fn resolve(
         // Already delivered / unknown — duplicate resolves are no-ops.
         return Ok(not_resolved());
     }
+    if req.checked_holder.is_some() && req.checked_holder != checkpoint.held_by {
+        // Their first release went through, and a later hook holds the call now.
+        return Ok(not_resolved());
+    }
 
     let action = req.action.as_deref().unwrap_or("deliver");
     match action {
@@ -83,11 +95,12 @@ pub async fn resolve(
             if let Some(changes) = checkpoint.reconciled.as_deref() {
                 crate::reconcile::note_result(&mut delivered, &mut origin, changes, &function_id);
             }
+            let delivered = crate::side_chat::consult::mask::result(&record, delivered);
             let message = AgentMessage::FunctionResult(FunctionResultMessage {
                 role: FunctionResultRoleTag::FunctionResult,
                 function_call_id: req.function_call_id.clone(),
                 function_id,
-                content: crate::side_chat::consult::mask::result(&record, &delivered.content),
+                content: delivered.content,
                 details: delivered.details,
                 is_error: delivered.is_error,
                 timestamp: AgentMessage::now_ms(),
@@ -131,6 +144,11 @@ pub async fn resolve(
             if held_by == crate::limits::HOLDER && !req.by_card {
                 return Ok(not_resolved());
             }
+            // approval-gate sends `fs_scope`, empty or not, only with the answer to a
+            // folder request, and its folder watch holds the calls that wait for one.
+            if held_by == crate::hooks::APPROVAL_GATE_ID && req.fs_scope.is_some() {
+                return Ok(not_resolved());
+            }
             let function_id = checkpoint.function_id.clone().unwrap_or_default();
             let namespace = crate::clients::engine::resolve_namespace(
                 &function_id,
@@ -149,6 +167,7 @@ pub async fn resolve(
             {
                 let entry_id =
                     ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
+                let data = crate::side_chat::consult::mask::result(&record, data);
                 let message = AgentMessage::FunctionResult(FunctionResultMessage {
                     role: FunctionResultRoleTag::FunctionResult,
                     function_call_id: req.function_call_id.clone(),
@@ -232,6 +251,7 @@ pub async fn resolve(
                     }
                     let entry_id =
                         ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
+                    let data = crate::side_chat::consult::mask::result(&record, data);
                     let message = AgentMessage::FunctionResult(FunctionResultMessage {
                         role: FunctionResultRoleTag::FunctionResult,
                         function_call_id: req.function_call_id.clone(),
@@ -335,11 +355,12 @@ pub async fn resolve(
                 .await;
                 let entry_id =
                     ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
+                let data = crate::side_chat::consult::mask::result(&record, data);
                 let message = AgentMessage::FunctionResult(FunctionResultMessage {
                     role: FunctionResultRoleTag::FunctionResult,
                     function_call_id: req.function_call_id.clone(),
                     function_id,
-                    content: crate::side_chat::consult::mask::result(&record, &data.content),
+                    content: data.content,
                     details: data.details,
                     is_error: data.is_error,
                     timestamp: AgentMessage::now_ms(),
@@ -524,6 +545,7 @@ pub async fn resolve(
             let file_result = (namespace == implicit
                 && crate::context_items::files::file_function(&function_id).is_some())
             .then(|| (function_id.clone(), data.clone()));
+            let data = crate::side_chat::consult::mask::result(&record, data);
             let message = AgentMessage::FunctionResult(FunctionResultMessage {
                 role: FunctionResultRoleTag::FunctionResult,
                 function_call_id: req.function_call_id.clone(),
@@ -713,9 +735,10 @@ pub async fn resolve_parent(
         is_error: Some(is_error),
         details: Some(details),
         by_card: false,
+        checked_holder: None,
     };
-    // Boxed: every child finalize awaits this inline, and a debug build reserves
-    // `resolve`'s large state in each of their frames (`turn_loop::stack_tests`).
+    // Every child finalize awaits this inline. `resolve` hands out a box, so its
+    // large state is in none of their frames (`crate::stack`).
     match Box::pin(resolve(deps, req)).await {
         Ok(resp) => resp.resolved,
         Err(e) => {
@@ -787,6 +810,7 @@ pub async fn sweep_expired(
             is_error: Some(true),
             details: Some(json!({ "error": "pending_timeout" })),
             by_card: false,
+            checked_holder: None,
         };
         match resolve(deps, req).await {
             Ok(r) if r.resolved => resolved += 1,
@@ -796,7 +820,7 @@ pub async fn sweep_expired(
     Ok(resolved)
 }
 
-fn not_resolved() -> FunctionResolveResponse {
+pub(crate) fn not_resolved() -> FunctionResolveResponse {
     FunctionResolveResponse {
         resolved: false,
         turn_resumed: false,

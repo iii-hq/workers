@@ -174,7 +174,7 @@ mod pty {
             command.args(spec.args);
             // `new` copies the worker's whole environment.
             command.env_clear();
-            for (key, value) in env_of(spec) {
+            for (key, value) in env_of(spec).0 {
                 command.env(key, value);
             }
             command.cwd(spec.cwd);

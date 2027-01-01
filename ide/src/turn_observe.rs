@@ -566,30 +566,50 @@ mod tests {
         std::fs::rename(root.join("big"), root.join("big2")).unwrap();
         tokio::time::sleep(Duration::from_millis(COALESCE_MS * 4)).await;
         let file = root.join("big2").join(&last).join("a.txt");
-        std::fs::write(&file, "a").unwrap();
         assert!(
-            observed(&observers, |path| path == file).await,
+            observed_once_watched(&observers, &root, &file).await,
             "a write in a renamed tree was never observed"
         );
 
-        // The deletion fills turn t1 (a directory gone reads as a deleted
-        // path): the tree moved in next lands in t2.
         std::fs::remove_dir_all(root.join("big2")).unwrap();
         let big2 = root.join("big2");
-        assert!(observed(&observers, |path| path.starts_with(&big2)).await);
-        tokio::time::sleep(Duration::from_millis(COALESCE_MS * 2)).await;
-        observers
-            .ensure("s1", "t2", Some(&root.to_string_lossy()))
-            .await;
+        // Not the file above: that one is under it too, and seen already.
+        assert!(observed(&observers, |path| path.starts_with(&big2) && path != file).await);
         wide(&dir.path().join("staged"));
         std::fs::rename(dir.path().join("staged"), root.join("big3")).unwrap();
         tokio::time::sleep(Duration::from_millis(COALESCE_MS * 4)).await;
         let file = root.join("big3").join(&last).join("b.txt");
-        std::fs::write(&file, "b").unwrap();
         assert!(
-            observed(&observers, |path| path == file).await,
+            observed_once_watched(&observers, &root, &file).await,
             "a write in a tree moved in after a deleted one was never observed"
         );
+    }
+
+    /// Whether a write to `file` is recorded once its directory is watched.
+    /// No fixed wait is enough for that on a busy machine, and what a big
+    /// deletion still has to report (a directory gone reads as a deleted
+    /// path) can fill a turn. So the file is written again, each time in a
+    /// turn of its own; a directory that stays unwatched fails every time.
+    async fn observed_once_watched(
+        observers: &Arc<TurnObservers>,
+        root: &Path,
+        file: &Path,
+    ) -> bool {
+        let name = file.file_name().unwrap().to_string_lossy();
+        for attempt in 0..4 {
+            observers
+                .ensure(
+                    "s1",
+                    &format!("{name}-{attempt}"),
+                    Some(&root.to_string_lossy()),
+                )
+                .await;
+            std::fs::write(file, attempt.to_string()).unwrap();
+            if observed(observers, |path| path == file).await {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether a turn of `s1` records a path `wanted` takes, polled for up

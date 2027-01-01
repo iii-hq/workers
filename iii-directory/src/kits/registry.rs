@@ -98,6 +98,10 @@ pub struct KitWorker {
     pub kind: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+    /// This computer's target, when that version has no build for it: the kit installs without the worker. Never the
+    /// registry's own word.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub no_build_for: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -341,6 +345,21 @@ pub trait KitRegistry: Send + Sync {
     async fn updates(&self, queries: &[UpdateQuery]) -> Result<Vec<UpdateAnswer>, String>;
     /// Raw file body by content hash; `None` when unknown.
     async fn blob(&self, sha256: &str) -> Result<Option<String>, String>;
+    /// The targets `version` of a binary worker has a build for; empty when the registry doesn't say.
+    async fn worker_targets(&self, _worker: &str, _version: &str) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// Whether one of `targets` runs on `host`: Compose picks among a system's own (glibc or musl).
+pub fn runs_on(host: &str, targets: &[String]) -> bool {
+    let system = |target: &str| {
+        let os = ["linux", "darwin", "windows"]
+            .into_iter()
+            .find(|os| target.contains(os));
+        (target.split('-').next().unwrap_or_default().to_string(), os)
+    };
+    targets.iter().any(|t| system(t) == system(host))
 }
 
 /// The registry over HTTP. Blobs are immutable, so they are memoized.
@@ -469,6 +488,17 @@ struct DetailEnvelope {
 }
 
 #[derive(Deserialize)]
+struct WorkerEnvelope {
+    worker: WorkerTargets,
+}
+
+#[derive(Deserialize)]
+struct WorkerTargets {
+    #[serde(default)]
+    supported_targets: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct FunctionsEnvelope {
     #[serde(default)]
     functions: Vec<KitFunction>,
@@ -577,6 +607,12 @@ impl KitRegistry for HttpKitRegistry {
             .await
             .map_err(|e| format!("D520 registry_error: could not decode /k/updates: {e}"))?;
         Ok(body.kits)
+    }
+
+    async fn worker_targets(&self, worker: &str, version: &str) -> Result<Vec<String>, String> {
+        let path = format!("/w/{worker}");
+        let of: Option<WorkerEnvelope> = self.get_json(&path, &[("version", version)]).await?;
+        Ok(of.map(|e| e.worker.supported_targets).unwrap_or_default())
     }
 
     async fn blob(&self, sha256: &str) -> Result<Option<String>, String> {

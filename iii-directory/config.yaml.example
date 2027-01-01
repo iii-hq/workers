@@ -65,9 +65,10 @@ agents_folder: ./agents
 # kit_agents_skills_folder: ~/.agents/skills
 
 # At boot, and whenever a worker connects, download the skills and profiles of
-# the installed workers. In a project Compose runs, also install the base kit
-# (iii/base: the `default` profile and its skills) if the project does not have
-# it and did not remove it. Changing it requires a restart.
+# the workers installed from the registry (not of `path://` ones). In a project
+# Compose runs, also install the base kit (iii/base: the `default` profile and
+# its skills) if the project does not have it and did not remove it. Changing it
+# requires a restart.
 # auto_download: true
 
 # Workers registry base URL — used by `directory::skills::download` and

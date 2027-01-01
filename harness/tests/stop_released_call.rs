@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use harness::config::WorkerConfig;
 use harness::deps::Deps;
-use harness::functions::{function_resolve, stop};
+use harness::functions::stop;
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
 use tokio::sync::{RwLock, oneshot};
@@ -210,7 +210,7 @@ impl Stack {
         let request = serde_json::from_value(json!({ "session_id": "s", "turn_id": turn_id,
             "function_call_id": call, "action": "execute" }));
         let released = tokio::spawn(async move {
-            let done = function_resolve::handle(&deps, request.unwrap()).await;
+            let done = harness::deferred::resolve(&deps, request.unwrap()).await;
             serde_json::to_value(done.expect("the release answers")).unwrap()
         });
         let runs = async {

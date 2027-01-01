@@ -74,6 +74,9 @@ pub(crate) struct Data {
     /// `session::patch-meta` merges its `set`/`unset` into the session's row
     /// in `sessions`, else into `metadata`; unset, it is not registered.
     pub(crate) patch_meta: bool,
+    /// What `approval::evaluate` says of every call; unset, it is not
+    /// registered.
+    pub(crate) verdict: Value,
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
@@ -81,6 +84,9 @@ pub(crate) struct Data {
     pub(crate) made_at: Option<i64>,
     /// A private scope whose calls fail for as long as it is named here.
     pub(crate) down_scope: Option<&'static str>,
+    /// The connected workers `engine::workers::info` knows, by name: the
+    /// connection's id and the functions it registered.
+    pub(crate) workers: BTreeMap<String, (String, Vec<String>)>,
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -296,6 +302,14 @@ impl Data {
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
             "acp-fake::harness::answer" => Ok(json!({"delivered":true})),
             "engine::workers::register" => Ok(json!({"success":true})),
+            "engine::workers::info" => {
+                let name = p["name"].as_str().unwrap_or_default();
+                let (id, functions) = self.workers.get(name).ok_or("not_found")?;
+                Ok(json!({
+                    "worker": {"id": id, "name": name},
+                    "functions": functions.iter().map(|f| json!({"function_id": f})).collect::<Vec<_>>()
+                }))
+            }
             "engine::functions::list" => Ok(json!({
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
             })),
@@ -303,6 +317,9 @@ impl Data {
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
             | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),
+            "approval::evaluate" if !self.verdict.is_null() => {
+                Ok(json!({"verdict": self.verdict, "reason": "a rule"}))
+            }
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
@@ -434,7 +451,12 @@ impl Stack {
                     match result {
                         Ok(value) => reply["result"] = value,
                         Err(error) => {
-                            reply["error"] = json!({"code":"offline_denied","message":error})
+                            let code = if error == "not_found" {
+                                "not_found"
+                            } else {
+                                "offline_denied"
+                            };
+                            reply["error"] = json!({"code":code,"message":error})
                         }
                     }
                     reply
@@ -830,13 +852,13 @@ async fn a_repeated_send_its_agent_never_answered_is_new() {
         match ended {
             // Its agent is told, and has not ended yet.
             "stopping" => {
-                stop_with_deadline(&stack.deps, &stop_req(None), 60_000)
+                stop_with_deadline(&stack.deps, &stop_req(None), None, 60_000)
                     .await
                     .unwrap();
                 assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
             }
             "stopped" => {
-                stop_with_deadline(&stack.deps, &stop_req(None), 50)
+                stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
                     .await
                     .unwrap();
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1170,6 +1192,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         worker: "fake".into(),
         status: TurnStatus::Completed,
         stopping: false,
+        stopped_by: None,
         started_at: 1,
         last_report_at: None,
         context: None,
@@ -1305,6 +1328,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         worker: "fake".into(),
         status: TurnStatus::Running,
         stopping: false,
+        stopped_by: None,
         started_at: 1,
         last_report_at: Some(7),
         context: Some(ReportedContext {
@@ -1686,7 +1710,7 @@ async fn stop_cancels_then_finalizes_after_the_deadline() {
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
 
-    let answer = stop_with_deadline(&stack.deps, &stop_req(None), 50)
+    let answer = stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
         .await
         .unwrap();
 
@@ -1715,7 +1739,7 @@ async fn a_report_before_the_deadline_wins() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
-    stop_with_deadline(&stack.deps, &stop_req(None), 50)
+    stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1751,7 +1775,7 @@ async fn stop_naming_another_turn_is_not_stopping() {
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
 
-    let other = stop_with_deadline(&stack.deps, &stop_req(Some("t_other")), 50)
+    let other = stop_with_deadline(&stack.deps, &stop_req(Some("t_other")), None, 50)
         .await
         .unwrap();
 
@@ -1763,7 +1787,7 @@ async fn stop_naming_another_turn_is_not_stopping() {
     )
     .await
     .unwrap();
-    let ended = stop_with_deadline(&stack.deps, &stop_req(None), 50)
+    let ended = stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
         .await
         .unwrap();
     assert!(!ended.unwrap().stopping, "a finished turn is not stopping");
@@ -2137,6 +2161,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         worker: "fake".into(),
         status: TurnStatus::Running,
         stopping: false,
+        stopped_by: None,
         started_at: 1,
         last_report_at: None,
         context: None,
@@ -2730,7 +2755,7 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
     ask_open(&stack.deps, open(&turn)).await.unwrap();
-    stop_with_deadline(&stack.deps, &stop_req(None), 50)
+    stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -3202,6 +3227,33 @@ async fn a_direct_post_turn_observe_on_a_foreign_session_is_refused() {
     .unwrap_err()
     .to_string();
     assert!(err.contains("never run a post-turn validator"), "{err}");
+}
+
+// Prevents: a direct call and the session's own agent getting different answers
+// for one validator.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_validator_made_by_a_direct_call_is_held_to_the_same() {
+    let stack = Stack::new().await;
+    let observe = || {
+        crate::functions::observe::direct_observe(
+            &stack.deps,
+            direct_observe_req(json!({
+                "session_id": "s1", "function_id": crate::hooks::ON_POST_TURN_FN,
+                "target": { "function_id": "fp::pipe" }, "_caller_worker_id": "cli"
+            })),
+        )
+    };
+    stack.data.lock().unwrap().verdict = json!("needs_approval");
+    let err = observe().await.unwrap_err().to_string();
+    assert!(err.contains("`fp::pipe` is `needs_approval`"), "{err}");
+
+    stack.data.lock().unwrap().verdict = json!("allow");
+    let id = observe().await.unwrap().observer_id;
+    assert!(crate::ids::is_agents_validator(&id), "{id}");
+    assert_eq!(stack.deps.hooks.owner_of(&id).as_deref(), Some("s1"));
+    let asked = stack.calls("approval::evaluate");
+    assert_eq!(asked.len(), 2);
+    assert!(asked.iter().all(|asked| asked["session_id"] == "s1"));
 }
 
 // Prevents: an agent another harness runs that spawns an iii sub-agent naming
@@ -4702,6 +4754,34 @@ async fn only_the_verbose_status_shows_skip_permissions() {
     );
 }
 
+// Prevents: iii's Auto-compact size stopping short of a Claude Code chat, or
+// Claude Code's own size over one that somebody chose for the chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_turn_carries_where_it_compacts() {
+    let own = json!({ "tokens": 400_000, "default": true });
+    let limit = json!({ "tokens": null });
+    let cases = [
+        (json!({}), "off", own),
+        (json!({}), "tokens", json!({ "tokens": 300_000 })),
+        (
+            json!({ "autocompact": { "mode": "tokens", "tokens": 160_000 } }),
+            "tokens",
+            json!({ "tokens": 160_000 }),
+        ),
+        (json!({ "autocompact": { "mode": "off" } }), "tokens", limit),
+    ];
+    for (metadata, global, expected) in cases {
+        let (stack, _dir) = claude_code_harness(false).await;
+        let mut cfg = (*stack.deps.cfg().await).clone();
+        cfg.autocompact =
+            serde_json::from_value(json!({ "mode": global, "tokens": 300_000 })).unwrap();
+        crate::configuration::apply_config(&stack.deps.config, cfg).await;
+        stack.data.lock().unwrap().metadata = metadata.clone();
+        let turn = claude_code_turn(&stack).await;
+        assert_eq!(turn["auto_compact"], expected, "{metadata} {global}");
+    }
+}
+
 // Prevents: another harness (even one that runs Claude Code accounts) told
 // to skip prompts it knows nothing about.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4719,6 +4799,7 @@ async fn other_harnesses_get_no_skip_permissions() {
     let turns = stack.calls("cc-fake::harness::turn");
     assert_eq!(turns.len(), 1);
     assert!(turns[0].get("skip_permissions").is_none(), "{}", turns[0]);
+    assert!(turns[0].get("auto_compact").is_none(), "{}", turns[0]);
     assert!(stack.record("s1").await.skip_permissions.is_none());
     assert!(
         verbose_status(&stack)

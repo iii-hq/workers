@@ -543,7 +543,7 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
             session_id: id.clone(),
             ..Default::default()
         };
-        if let Err(error) = super::ext_turn::stop(deps, &stop).await {
+        if let Err(error) = super::ext_turn::stop(deps, &stop, None).await {
             tracing::warn!(session_id = %id, %error, "could not stop a foreign member before its deletion");
         }
     }
@@ -741,9 +741,11 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     crate::todo::delete(&deps.iii, id, timeout).await?;
     crate::ask_settlement::purge(deps, id, timeout).await?;
     crate::ask_store::purge(deps, id).await?;
+    crate::chat_key::end(deps, id).await?;
     crate::side_chat::delete_lock(deps, id).await?;
     crate::file_ledger::forget(deps, id, timeout).await?;
     deps.context_items.forget(id);
+    deps.context_widgets.forget(id);
     // Approval owns its data. Its existing purge is best effort; explicitly
     // read the inbox afterwards so a failed purge cannot be reported completed.
     // No approval gate on this stack: nothing of it to purge (as the

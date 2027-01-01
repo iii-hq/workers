@@ -3,6 +3,7 @@ import { Fragment, type ReactNode, useId, useState } from 'react'
 import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
 import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
+import { withoutSecrets } from '@/lib/without-secrets'
 import type { FunctionCallMessage } from '@/types/chat'
 import {
   type FunctionCallStatus,
@@ -21,7 +22,11 @@ export function isObserveCall(message: { functionId?: string }): boolean {
 /** What one observe watches, in its row's words: the function id, else the
  * intent its description names, else nothing yet. */
 function observedName(call: FunctionCallMessage): string | null {
-  const title = observeRowTitle(call.input, call.description?.trim())
+  const words = call.description?.trim() ?? ''
+  const title = observeRowTitle(
+    call.input,
+    call.pendingApproval ? words : withoutSecrets(words),
+  )
   if (!title) return null
   return 'functionId' in title
     ? title.functionId

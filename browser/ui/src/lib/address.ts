@@ -30,24 +30,43 @@ export function toUrl(draft: string): string {
 /** Where the console's address bar sends a query that is not an address. */
 export const SEARCH_URL = 'https://www.google.com/search?q='
 
+/** `name:password@host`, where the name can be an email address and the password
+ * can hold spaces, brackets and slashes. Never a search, which would send the
+ * password to the search engine. With a space right after the colon it reads as
+ * words (`to: ann@example.com`), and so does a password with a space before a
+ * lone word (`python:how to use @dataclass`). */
+const WITH_PASSWORD =
+  /^[^\s:/?#]+:(?:\S+@[^\s@]+$|\S.*@(?:localhost|\[[0-9a-f:]+\]|[^\s@:/?#]+(?:\.[^\s@:/?#]+|:\d+))(?![^\s:/?#]))/i
+
+/** `react@19.0.0`: a package and its version, which would open as a name at an
+ * IP address. Three numbers and nothing behind them, so a real address stays one. */
+const PACKAGE_VERSION = /^[a-z\d-][\w.-]*@\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/i
+
 /** The console's address bar, the way a browser's reads what you type: an
  * address (a scheme, a local host, a dot or a port in the host) goes
- * through `toUrl`; anything else — words with spaces, a lone word — is a
- * search. */
+ * through `toUrl`; anything else — words with spaces, a lone word, a time
+ * (`10:30`), a piece of code (`Promise.all()`), a package's version, an
+ * address with words behind its host — is a search. */
 export function toUrlOrSearch(draft: string): string {
   const url = draft.trim()
   if (!url) return ''
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(url) || url.startsWith('about:')) return url
+  const search = `${SEARCH_URL}${encodeURIComponent(url)}`
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(url) || url.startsWith('about:')) {
+    return /^https?:\/\/[^/?#]*\/?\s/i.test(url) && !url.includes('@') ? search : url
+  }
+  if (PACKAGE_VERSION.test(url)) return search
+  if (WITH_PASSWORD.test(url)) return toUrl(url)
   const hostPort = url.split(/[/?#]/)[0] ?? ''
   const host = hostPort.replace(/:\d+$/, '')
+  const isCode = /[()]/.test(host)
   const looksLikeHost =
     !/\s/.test(url) &&
     host.length > 0 &&
     (isLocalHost(host) ||
       /^\[[0-9a-f:]+\]$/i.test(host) ||
-      /:\d+$/.test(hostPort) ||
-      /^[^.\s]+(\.[^.\s]+)+$/.test(host))
-  return looksLikeHost ? toUrl(url) : `${SEARCH_URL}${encodeURIComponent(url)}`
+      (!isCode &&
+        ((/:\d+$/.test(hostPort) && !/^\d+(:\d+)+$/.test(hostPort)) || /^[^.\s]+(\.[^.\s]+)+$/.test(host))))
+  return looksLikeHost ? toUrl(url) : search
 }
 
 /** How the bar reads a page it is not editing, the way Chrome shows it: the

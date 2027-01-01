@@ -190,6 +190,61 @@ async fn unreachable_remote_serves_the_stale_cache_with_a_warning() {
     assert_eq!(back.info.warning, None);
 }
 
+/// A refresh is a new clone, so what the settings of the cached one came to
+/// name has no part in it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refresh_runs_nothing_the_cached_clone_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let remote = Remote::new();
+    let cache = tempfile::tempdir().unwrap();
+    let cfg = remote.cfg(cache.path());
+    let first = resolve_source(&cfg, false).await.unwrap();
+    let clone = first.root.parent().unwrap();
+
+    let programs = tempfile::tempdir().unwrap();
+    let program = |name: &str, then: &str| {
+        let path = programs.path().join(name);
+        let note = path.with_extension("ran");
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\n: > '{}'\n{then}\n", note.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    };
+    for (key, value) in [
+        (
+            "remote.origin.uploadpack",
+            program("fetch", "exec git-upload-pack \"$@\""),
+        ),
+        ("core.fsmonitor", program("watch", "printf '1\\0/\\0'")),
+        ("filter.x.smudge", program("smudge", "cat")),
+    ] {
+        git(clone, &["config", key, &value]);
+    }
+    std::fs::write(clone.join(".git/info/attributes"), "* filter=x\n").unwrap();
+    std::fs::create_dir_all(clone.join(".git/hooks")).unwrap();
+    let hook = clone.join(".git/hooks/post-index-change");
+    std::os::unix::fs::symlink(program("hook", ""), hook).unwrap();
+
+    let two = remote.commit("two");
+    let refreshed = resolve_source(&cfg, true).await.unwrap();
+    let ran: Vec<_> = std::fs::read_dir(programs.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().ends_with(".ran"))
+        .collect();
+    assert!(ran.is_empty(), "{ran:?}");
+    assert_eq!(refreshed.info.revision.as_deref(), Some(two.as_str()));
+    assert_eq!(refreshed.info.warning, None);
+    let manifest = std::fs::read_to_string(refreshed.root.join("template.yaml")).unwrap();
+    assert!(manifest.contains("two"), "{manifest}");
+    let left: Vec<_> = std::fs::read_dir(cache.path()).unwrap().collect();
+    assert_eq!(left.len(), 1, "one clone in the cache: {left:?}");
+}
+
 #[tokio::test]
 async fn unreachable_remote_without_a_cache_is_c230() {
     let tmp = tempfile::tempdir().unwrap();

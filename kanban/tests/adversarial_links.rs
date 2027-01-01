@@ -24,6 +24,7 @@ fn comment(ticket: &str, n: usize, body: &str) -> Comment {
         ticket_id: ticket.into(),
         body: body.into(),
         author: "user".into(),
+        owner: None,
         created_at: "2026-01-01T00:00:00.000Z".into(),
         ..Comment::default()
     }

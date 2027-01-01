@@ -997,8 +997,9 @@ gate is that hook plus a `harness::function::resolve` call on the decision (see
 
 Settle a `pending` call and resume the parked turn (see
 [Deferred trigger](#deferred-trigger-pending-function-results)). Called by the harness itself
-(child completion) or by a trusted sibling (an approval decision — see
-[approval-gate.md](approval-gate.md)); denied to in-run agents. Two actions:
+(child completion) or by the worker whose hook holds the call (an approval decision — see
+[approval-gate.md](approval-gate.md)), which the engine-stamped connection proves; denied to
+in-run agents. Two actions:
 
 - **`deliver`** (default) — the caller supplies the call's result: the harness appends the
   `function_result` under the deterministic entry id and flips the checkpoint to `done`. This is

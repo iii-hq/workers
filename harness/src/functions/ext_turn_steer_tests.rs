@@ -216,6 +216,7 @@ async fn a_turn_being_stopped_takes_nothing_in() {
             turn_id: Some(first.turn_id.clone()),
             ..Default::default()
         },
+        None,
         60_000,
     )
     .await

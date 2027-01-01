@@ -17,6 +17,8 @@ interface Options {
   catalog: HarnessCatalog
   /** harness::switch succeeded, here or in another client: ChatView calls setHarness(conversation.id, harness). */
   onSwitched: (harness: string) => void
+  /** The switch was tried, and the chat stays where it was. */
+  onStayed: () => void
   /** One line for the transcript: ChatView appends a warn notice row and announces it. */
   onNotice: (text: string) => void
 }
@@ -39,6 +41,7 @@ export function useHarnessSwitch(options: Options): {
     const { backend, sessionId, onSwitched, onNotice } = current.current
     if (active.current || !backend.switchHarness) return
     active.current = true
+    let stayed = false
     try {
       const accepted = await confirm({
         title: `Continue in ${target.name}?`,
@@ -47,11 +50,15 @@ export function useHarnessSwitch(options: Options): {
       if (!accepted) return
       // No idle re-check: the server refuses a running turn with its own sentence.
       setPending(true)
+      stayed = true
       const result = await backend.switchHarness(sessionId, target.id)
-      if (result.status === 'switched') onSwitched(result.to)
-      else onNotice(result.message)
+      if (result.status === 'switched') {
+        stayed = false
+        onSwitched(result.to)
+      } else onNotice(result.message)
     } finally {
       active.current = false
+      if (stayed) current.current.onStayed()
       setPending(false)
     }
   }

@@ -36,6 +36,7 @@ const STATUS_KEYS: Record<keyof Status, true> = {
   refresh_error: true,
   override_choices: true,
   skipped_problems: true,
+  agents_deploy: true,
   can: true,
 }
 

@@ -3,7 +3,7 @@ name: claude-code
 description: >-
   Run headless Claude Code turns over the iii bus — file edits, shell, and
   web against any host directory — with a verbatim message feed, session
-  resume, and full Agent SDK option pass-through. Also serves Claude Code as
+  resume, and a fixed list of Agent SDK options. Also serves Claude Code as
   an interactive terminal page on the console.
 ---
 
@@ -13,12 +13,12 @@ The claude-code worker exposes the Claude Code API as iii functions. One
 `claude::run` call executes one headless Claude Code turn — the same agent
 the user runs in their terminal, with the same login, filesystem, and
 permission model — in a chosen working directory, and returns the final
-result, token usage, and cost. The worker is a pure pass-through: named
-payload fields cover the common path, the `options` field forwards any Agent
-SDK option verbatim, and every message Claude Code emits is published untouched
-on `claude::on-raw-event`. A translated AgentEvent view is published on
-`claude::on-agent-event`, which is what the iii console and the acp worker
-render. Observe either with args `{ session_id }`
+result, token usage, and cost. Named payload fields cover the common path, the
+`options` field takes a fixed list of Agent SDK options, and every message
+Claude Code emits is published untouched on `claude::on-raw-event`. A
+translated AgentEvent view is published on `claude::on-agent-event`, which is
+what the iii console and the acp worker render. Observe either with args
+`{ session_id }`
 (`iii.observe({ function_id: 'claude::on-agent-event', args: { session_id }, capture: ['output'] }, target)`;
 the target receives each frame at `payload.output`);
 frames are live only (not stored or replayed), ordered by `(epoch, seq)`.
@@ -49,17 +49,19 @@ instead of bolting anything onto this one.
 - Act on the whole backend: turns carry the iii runtime context by default,
   so the agent discovers and calls any registered function through the iii
   CLI (engine::functions::list, `iii call <fn> --help`) with the
-  matching Bash allow rule pre-set; disable per turn with
-  `iii_context: false`. With mcp-server on the engine, turns get the
-  `default` profile and the `iii` MCP tools in place of that CLI context.
+  matching Bash allow rule pre-set (not with `approval_gate` on, where those
+  calls ask first); disable per turn with `iii_context: false`. With
+  mcp-server on the engine, turns get the `default` profile and the `iii` MCP
+  tools in place of that CLI context.
 - Plan before touching anything: `permission_mode: "plan"` runs Claude
   Code's native plan mode (read-only, returns the plan as the result);
   then send "implement the plan" on the same `session_id` with
   `permission_mode: "acceptEdits"`.
-- Reach past the named payload fields: anything the Agent SDK accepts goes
-  through `options` unchanged — `{"options": {"forkSession": true,
-  "includePartialMessages": true}}` — and `includePartialMessages` puts
-  token-level `stream_event` frames on `claude::on-raw-event`.
+- Reach past the named payload fields: `options` takes the Agent SDK options
+  the request schema lists — `{"options": {"forkSession": true,
+  "includePartialMessages": true}}` — and refuses any other by name.
+  `includePartialMessages` puts token-level `stream_event` frames on
+  `claude::on-raw-event`.
 
 ## Boundaries
 
@@ -67,8 +69,10 @@ instead of bolting anything onto this one.
   authenticated; not available inside a bare container without it.
 - Function execution happens inside Claude Code's own permission model
   (`permission_mode`, `allowed_tools`, `disallowed_tools`), not the
-  engine's; set `approval_gate: true` to route every call through
-  `policy::check_permissions` (fail-closed, needs the harness worker).
+  engine's. With `approval_gate: true`, calls that need permission ask
+  `policy::check_permissions`: a worker must register it, and without one
+  those calls are refused, the `iii` CLI included.
+- A headless turn reads none of its folder's Claude Code settings.
 - One turn per session at a time: check `claude::status` (`live: true`)
   before sending another `claude::run` for the same `session_id`; parallel
   runs against one session race on the underlying Claude Code resume. A
@@ -84,9 +88,9 @@ instead of bolting anything onto this one.
 - `claude::run` — run one Claude Code turn and wait; accepts `prompt` (or a
   `messages` array whose last user entry becomes the prompt), plus `model`,
   `cwd`, `permission_mode`, `allowed_tools`, `disallowed_tools`,
-  `max_turns`, `system_prompt`, `append_system_prompt`, and raw `options`;
-  returns `{session_id, turn_id, claude_session_id, result, stop_reason,
-  usage, total_cost_usd}`.
+  `max_turns`, `system_prompt`, `append_system_prompt`, and the `options` its
+  schema lists; returns `{session_id, turn_id, claude_session_id, result,
+  stop_reason, usage, total_cost_usd}`.
 - `claude::start` — same payload (plus an optional `turn_id`), returns
   `{session_id, turn_id, started}` immediately; progress arrives on the event
   feeds, the settle in state scope `claude_turns`.

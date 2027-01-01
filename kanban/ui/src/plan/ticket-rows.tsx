@@ -56,7 +56,7 @@ export function TicketRows({
               <span className="kb-plan-trow__labels">
                 <LabelList labels={ticket.labels} max={2} />
               </span>
-              <AssigneeName agents={agents} id={ticket.assignee} />
+              <AssigneeName agents={agents} id={ticket.assignee} owner={ticket.assignee_owner} />
             </button>
           </li>
         ))}

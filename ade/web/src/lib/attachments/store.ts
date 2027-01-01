@@ -21,6 +21,7 @@
 
 import { putAttachment } from '@/lib/sessions/api'
 import type { Attachment } from '@/types/chat'
+import { inNameOrder, nameToAsk, storedName } from './names'
 import { isOffset, type PlacedFileBlock } from './placement'
 import {
   type AttachmentFailure,
@@ -76,8 +77,11 @@ export interface UploadedAttachments {
    * chip's place in the words when it has one (see `placement.ts`).
    */
   blocks: PlacedFileBlock[]
-  /** Chip id → server id, so the local message's chips can be patched. */
-  uploaded: Array<{ id: string; attachmentId: string }>
+  /**
+   * Chip id → server id and the name the store keeps the file under, so the
+   * local message's chips can be patched.
+   */
+  uploaded: Array<{ id: string; attachmentId: string; name: string }>
   /** Everything that could not be stored, for the notices above the composer. */
   failures: AttachmentFailure[]
 }
@@ -116,8 +120,8 @@ export function fileBlockFromAttachment(
 }
 
 /**
- * The chips with the ids the store just gave them, for the expansion that
- * follows an upload. `expandAttachments` stamps a picture's inline image
+ * The chips with the ids and names the store just gave them, for the expansion
+ * that follows an upload. `expandAttachments` stamps a picture's inline image
  * block with `attachment.attachmentId`, and a chip fresh from the composer
  * has none until `uploadAttachments` answers — so the two run in that order
  * and this joins them. A chip the store refused keeps no id, and its image
@@ -128,11 +132,11 @@ export function linkStoredAttachments(
   uploaded: UploadedAttachments['uploaded'],
 ): Attachment[] {
   if (uploaded.length === 0) return attachments
-  const byId = new Map(uploaded.map((u) => [u.id, u.attachmentId]))
+  const byId = new Map(uploaded.map((u) => [u.id, u]))
   return attachments.map((a) => {
-    const attachmentId = byId.get(a.id)
-    return attachmentId && a.attachmentId !== attachmentId
-      ? { ...a, attachmentId }
+    const stored = byId.get(a.id)
+    return stored && a.attachmentId !== stored.attachmentId
+      ? { ...a, attachmentId: stored.attachmentId, name: stored.name }
       : a
   })
 }
@@ -167,23 +171,26 @@ export async function uploadAttachments(
    * `attachmentId`) are not counted — there is nothing to wait for.
    */
   onProgress?: (progress: { done: number; total: number; id?: string }) => void,
+  /** The chips it stands beside, when not all of them go now. */
+  beside: readonly Attachment[] = attachments,
 ): Promise<UploadedAttachments> {
   const storable = attachments.filter((a) => a.file || a.attachmentId)
   if (storable.length === 0) return EMPTY_UPLOAD
   const total = storable.filter((a) => !a.attachmentId).length
   let done = 0
 
-  const blocks: PlacedFileBlock[] = []
+  const byChip = new Map<Attachment, PlacedFileBlock>()
   const place = (block: FileBlock, attachment: Attachment): PlacedFileBlock =>
     isOffset(attachment.offset)
       ? { ...block, offset: attachment.offset }
       : block
-  const uploaded: Array<{ id: string; attachmentId: string }> = []
+  const uploaded: UploadedAttachments['uploaded'] = []
   const failures: AttachmentFailure[] = []
 
-  for (const attachment of storable) {
+  for (const attachment of inNameOrder(storable)) {
     if (attachment.attachmentId) {
-      blocks.push(
+      byChip.set(
+        attachment,
         place(
           fileBlockFromAttachment(
             attachment as Attachment & { attachmentId: string },
@@ -194,6 +201,7 @@ export async function uploadAttachments(
       uploaded.push({
         id: attachment.id,
         attachmentId: attachment.attachmentId,
+        name: attachment.name,
       })
       continue
     }
@@ -202,7 +210,7 @@ export async function uploadAttachments(
       const data = await fileToBase64(attachment.file as File)
       const request = {
         session_id: sessionId,
-        name: attachment.name,
+        name: nameToAsk(attachment, beside),
         // A file dragged out of an archive often arrives with no type at all;
         // the store requires one, and the generic binary type is the honest
         // answer rather than a guess from the extension.
@@ -218,10 +226,15 @@ export async function uploadAttachments(
       if (!response?.block?.attachment_id) {
         throw new Error('the store returned no attachment reference')
       }
-      blocks.push(place(response.block, attachment))
+      const name = storedName(response.block.name, attachment, [
+        ...uploaded,
+        ...beside.filter((chip) => chip.attachmentId),
+      ])
+      byChip.set(attachment, place({ ...response.block, name }, attachment))
       uploaded.push({
         id: attachment.id,
         attachmentId: response.block.attachment_id,
+        name,
       })
     } catch (err) {
       failures.push({
@@ -233,6 +246,7 @@ export async function uploadAttachments(
   }
   if (total > 0) onProgress?.({ done, total })
 
+  const blocks = storable.flatMap((chip) => byChip.get(chip) ?? [])
   return { blocks, uploaded, failures }
 }
 

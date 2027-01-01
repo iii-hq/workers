@@ -1,0 +1,111 @@
+{
+  "description": "List the revisions of a gist the token can read, by id, newest first: version, commit time, line changes and the author's login.",
+  "function_id": "github::gist::revisions",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "id": {
+        "description": "Gist id (hex).",
+        "pattern": "^[0-9a-fA-F]{1,64}$",
+        "type": "string"
+      },
+      "limit": {
+        "default": 30,
+        "description": "Maximum number of revisions, 1 to 1000 (default 30). All pages share one timeout (default_timeout_ms) and one max_output_bytes.",
+        "format": "uint32",
+        "maximum": 1000.0,
+        "minimum": 1.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "RevisionsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ChangeStatus": {
+        "description": "Lines a revision changed.",
+        "properties": {
+          "additions": {
+            "default": 0,
+            "description": "Lines added.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "deletions": {
+            "default": 0,
+            "description": "Lines deleted.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "total": {
+            "default": 0,
+            "description": "Lines changed in all.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "GistRevision": {
+        "description": "One revision of a gist.",
+        "properties": {
+          "change_status": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/ChangeStatus"
+              }
+            ],
+            "description": "Lines it changed."
+          },
+          "committed_at": {
+            "description": "When it was committed (ISO 8601).",
+            "type": "string"
+          },
+          "user": {
+            "description": "The author's login; null when GitHub reports none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "The revision's commit SHA.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change_status",
+          "committed_at",
+          "version"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::gist::revisions` response.",
+    "properties": {
+      "value": {
+        "description": "The revisions, at most `limit`.",
+        "items": {
+          "$ref": "#/definitions/GistRevision"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "value"
+    ],
+    "title": "RevisionsResponse",
+    "type": "object"
+  }
+}

@@ -215,3 +215,44 @@ describe('downloadStoredAttachment', () => {
     expect(save.mock.calls[0][1]).toBe('shot.png')
   })
 })
+
+describe('the chip in a sentence', () => {
+  const chip = (over: Partial<Attachment>) =>
+    renderToStaticMarkup(
+      <AttachmentChip
+        appearance="composer"
+        attachment={{ ...lazyShot, attachmentId: undefined, ...over }}
+      />,
+    )
+  const tile = /<span class="flex size-8 [^"]*">(<\w+)/
+
+  it('shows the picture itself, small, in the place of the glyph', () => {
+    const html = chip({ dataUrl: 'data:image/png;base64,AAAA' })
+    expect(html).toContain('src="data:image/png;base64,AAAA"')
+    expect(tile.exec(html)?.[1]).toBe('<img')
+  })
+
+  // Prevents: a line that jumps when the picture arrives.
+  it('keeps the glyph in the same tile while there is none', () => {
+    const waiting = renderToStaticMarkup(
+      <AttachmentChip
+        appearance="composer"
+        attachment={lazyShot}
+        sessionId="s-1"
+      />,
+    )
+    expect(tile.exec(waiting)?.[1]).toBe('<svg')
+    const picked = new File(['x'], 'big.png', { type: 'image/png' })
+    expect(tile.exec(chip({ file: picked }))?.[1]).toBe('<svg')
+  })
+
+  it('keeps the glyph of a file that is no picture', () => {
+    const html = chip({
+      name: 'notes.txt',
+      type: 'text/plain',
+      dataUrl: 'data:text/plain;base64,AAAA',
+    })
+    expect(html).not.toContain('<img')
+    expect(tile.exec(html)?.[1]).toBe('<svg')
+  })
+})
