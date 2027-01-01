@@ -226,10 +226,15 @@ your worker never answered. Stop your process yourself.
 ## A message while it works
 
 [Steer](../../acp-client/src/runtime.rs) receives `session_id,turn_id,harness,message,user_entry_id`
-and optional `said`. Accept within 3 seconds, and only once the agent
-really has the message: it can end its turn before it reads one. If unsure,
-return `{accepted:false}`, and the message waits for the next turn. Errors and
-timeouts also queue it. Never deliver a late copy.
+and optional `said`. Answer within 3 seconds, before you hand the message to
+your agent. Return `{accepted:false,reason}` whenever you already know that the
+running turn can’t take it: the message then waits for the next turn. Errors
+and timeouts also queue it, so never hand over a message you answered too late.
+
+Once you have sent it to the agent, or can’t tell whether it arrived, don’t
+answer `false`, or the agent gets it twice. If the agent refuses it after you
+accepted, say so in the chat with a notice. If your agent confirms or refuses
+at once, you can wait for that, as long as you stay well below 3 seconds.
 
 ## The chat’s permission mode
 
