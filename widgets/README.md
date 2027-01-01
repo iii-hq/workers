@@ -174,9 +174,9 @@ notification.
 `dashboard`, `page`. A page opens beside its conversation, as large as the person
 makes it, and has a card there: a small picture of itself with `Open`. Its blocks
 have a `testTag` each, by which they are spoken of; `warnings` says so when none
-has one. The person points at one for a change, and their message quotes it:
-`> [what it says](iii://widget/<widget_id>#<testTag>)`, or without `#<testTag>`
-for the whole page.
+has one. The person points at one, to ask for a change or about it, and their
+message quotes it: `> [what it says](iii://widget/<widget_id>#<testTag>)`, or
+without `#<testTag>` for the whole page.
 
 `can` says each function of the widget's lists, for the person: `{ function_id,
 does: "reads" | "changes" | "observes", title?, here }`. `here: false`: no worker
