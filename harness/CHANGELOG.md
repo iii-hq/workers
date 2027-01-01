@@ -117,10 +117,12 @@
   the move and requires a worker that follows the chat's permission mode.
   A busy worker can name the commands that keep a chat in place. A pick
   with an effort its model doesn't offer is refused with `unknown_effort`.
-- **The chat's permission mode follows it between ACP agents.** A stricter
-  pick takes the chat to Manual. If the new agent may ask less, the switch
-  waits for your confirmation. A pick for the next message shows the same
-  question in `pending.needs_yes`.
+- **Every switch checks the chat's permission mode.** iii follows the mode
+  directly. Other agents say whether they follow it in `follows_chat_mode`.
+  A stricter pick or a Claude Code project set to Ask takes an Auto or Full
+  chat to Manual. If the new agent may ask less, the switch waits for your
+  confirmation. A pick for the next message shows the same question in
+  `pending.needs_yes`.
 - **A client can tell whether a handover can wait.** `harness::harnesses::list`
   answers `switch_when: ["next_message"]`. An older harness ignores `when` and
   moves the chat at once.
@@ -146,22 +148,18 @@
   the message is refused with `no_model` and the chat stays. The chat's permission
   mode holds from the first turn on. A profile, instructions and skills it had in
   iii before do not come back, and the chat's line says which.
-- **A chat of iii's own that asks first leaves with the person's yes.** What a
-  chat asks before it acts is set by its permission mode in the approval gate,
-  and the new agent goes by its own settings. So on Manual, also by default, on
-  Auto, and while the gate is not running, `harness::switch` is refused with
-  `needs_yes { id, sentence }` until `confirmed` carries that `id`. It counts for
-  that sentence alone, and only from one of the person's apps
-  (`yes_not_from_person`). On Full, and on an engine without an approval gate,
-  nothing is asked. A pick for the next message is stored with `needs_yes` and
-  refuses the message until the pick was made once more with that `confirmed`;
-  `pending.permissions` says what changes. The mode is read once more right before
-  the chat moves; `mode_unread`: the gate did not say it.
-  - **If a script switches chats,** it now may be refused with `needs_yes`, and
-    the chat stays until the person agreed to its sentence.
+- **A yes to a switch counts for the question shown.** On Manual and Auto,
+  a chat leaving iii for an agent that uses its own settings needs a yes.
+  A stopped gate also needs a yes. Send the `id` in `needs_yes { id, sentence }`
+  as `confirmed` from one of the person's apps (`yes_not_from_person`).
+  For a pick, send the pick again with that `confirmed`. The message waits
+  for it and `pending.permissions` says what changes. The harness reads
+  the mode again before the chat moves (`mode_unread` if the gate cannot say).
+  - **If a script switches chats,** it may be refused with `needs_yes`, and
+    the chat stays until the person agrees to the sentence.
 - **Standing approvals end when a chat goes to another agent.** What a person
   always allowed in a chat, and the folders they let it reach, were given to the
-  agent that had it. The permission mode and the chat's folder stay. A chat with
+  agent that had it. The chat keeps its folder. A chat with
   such approvals needs an approval-gate with `approval::clear-grants`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the

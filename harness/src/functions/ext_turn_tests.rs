@@ -4774,7 +4774,7 @@ async fn claude_code_harness(global: bool) -> (Stack, tempfile::TempDir) {
 }
 
 /// A project whose `skip_permissions` is `{mode}`; its id.
-async fn project_with(stack: &Stack, name: &str, mode: &str) -> String {
+pub(crate) async fn project_with(stack: &Stack, name: &str, mode: &str) -> String {
     let path = stack.deps.cfg().await.projects_file_path.clone();
     stack
         .deps

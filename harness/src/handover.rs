@@ -29,10 +29,6 @@ use crate::types::turn::{TurnRecord, TurnStatus};
 
 pub const SCOPE: &str = "harness_handover";
 
-pub(crate) fn between_acp_agents(from: &str, to: &str) -> bool {
-    from.starts_with("acp-") && to.starts_with("acp-")
-}
-
 /// The most characters of a failure's reason the line shows.
 const REASON_CHARS: usize = 300;
 
@@ -269,7 +265,7 @@ pub(crate) async fn open(
     let before = read(deps, session_id).await?;
     let older = parse(session_id, &before).and_then(|row| row.that_led_to(&details.from));
     let mut owes_mode = Vec::new();
-    if follows {
+    if follows && uses_stored_mode_flag(&details.to) {
         owes_mode.push(details.to.clone());
     }
     let row = Row {
@@ -680,13 +676,22 @@ pub(crate) async fn owes_mode(
     )
 }
 
-/// Whether a turn in the ACP agent `harness` has to say that the chat's permission mode
+/// iii uses the gate directly. Claude Code gets the time of the move on every turn.
+fn uses_stored_mode_flag(harness: &str) -> bool {
+    harness != III && harness != crate::skip_permissions::HARNESS
+}
+
+/// Whether a turn in `harness` has to say that the chat's permission mode
 /// decides there: from the handover on until one that said so has completed, as
 /// a worker may take a turn and then fail to keep it. A copy of a chat that was
 /// handed over has no such row, whoever made it, so each of its turns says it:
 /// once too often changes nothing. What can't be read counts as owed.
-pub(crate) async fn acp_owes_mode(deps: &Deps, session_id: &str, harness: &str) -> bool {
-    if !harness.starts_with("acp-") {
+pub(crate) async fn owes_mode_until_completed(
+    deps: &Deps,
+    session_id: &str,
+    harness: &str,
+) -> bool {
+    if !uses_stored_mode_flag(harness) {
         return false;
     }
     let owed = async {
@@ -699,16 +704,7 @@ pub(crate) async fn acp_owes_mode(deps: &Deps, session_id: &str, harness: &str) 
             return Ok(None);
         }
         let copied = match deps.session().await.origin(session_id).await? {
-            Some((Some(_), metadata)) => metadata
-                .get(PAST_KEY)
-                .and_then(Value::as_array)
-                .and_then(|past| past.last())
-                .is_some_and(|last| {
-                    last["to"] == harness
-                        && last["harness"]
-                            .as_str()
-                            .is_some_and(|from| between_acp_agents(from, harness))
-                }),
+            Some((Some(_), metadata)) => came_to(&metadata, harness),
             _ => false,
         };
         Ok::<_, HarnessError>((!copied).then_some(false))

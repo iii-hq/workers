@@ -24,6 +24,7 @@ fn set_mode(stack: &Stack, mode: &str) {
 /// A chat of iii's own on an engine whose gate answers `approvals`.
 async fn with(approvals: Value) -> Stack {
     let stack = iii_stack(json!({})).await;
+    super::tests::two_goes_its_own_way(&stack);
     {
         let mut data = stack.data.lock().unwrap();
         data.approvals = approvals;
@@ -91,7 +92,7 @@ fn untouched(stack: &Stack) {
 // Prevents: a chat that asked the person first and goes, without a word, to an
 // agent that decides by its own settings; and a question where iii asked nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_chat_that_asks_first_leaves_iii_only_with_a_yes() {
+async fn leaving_iii_for_an_agent_with_its_own_settings_needs_a_yes_on_manual_and_auto() {
     let mut set = on_mode("manual");
     set["mode_set_at"] = json!(1);
     let not_auto = NOT_MANUAL.replace("Manual", "Auto");

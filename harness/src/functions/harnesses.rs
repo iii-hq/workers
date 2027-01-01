@@ -417,7 +417,7 @@ pub fn iii_entry() -> HarnessEntry {
         // Its `claude-code` turns run on Claude Code's accounts (D139).
         account_family: Some(crate::accounts_facade::tmux::CLAUDE_CODE.into()),
         limits_detail: None,
-        follows_chat_mode: false,
+        follows_chat_mode: true,
         capabilities: HarnessCapabilities {
             model: true,
             effort: true,
@@ -1505,7 +1505,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_is_read_from_the_description_and_iii_only_gives_chats_away() {
+    fn iii_takes_and_gives_chats_and_follows_their_mode() {
         let list = catalogue(vec![
             (
                 "acp-agy::harness::describe",
@@ -1525,6 +1525,7 @@ mod tests {
         assert!(!list.harnesses[2].capabilities.switch_to);
         // The ADE reads the keys from the wire, so both are always written.
         let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][0]["follows_chat_mode"], true);
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], true);
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], true);
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);

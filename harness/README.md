@@ -3217,8 +3217,9 @@ move). A client shows their text as is.
 What the person allowed for good in the chat was allowed to the agent that has
 it, and ends with it: the gate's "approve always" grants and the auto-mode
 entries they added (`approval::clear-grants`), and the folders they let the chat
-reach (`harness::filesystem::grant`). The chat keeps its folder. Its permission mode can change to Manual
-between ACP agents. Standing approvals end before the chat moves; when that fails, the chat stays
+reach (`harness::filesystem::grant`). The chat keeps its folder. If the old agent
+asked for more than the chat's mode calls for, the chat goes to Manual.
+Standing approvals end before the chat moves. If that fails, the chat stays
 with the old agent (`harness/dependency`). On an engine without an approval
 gate, and without a record of one for the chat (state scope
 `approval_settings`), only the folders end.
@@ -3269,31 +3270,33 @@ as calls of its own.
 
 #### What a chat asks after a switch
 
-Between ACP agents, the harness reads the chat's permission mode and checks
-the old agent's `options::get`. A stricter pick (`asks_more`, or `asks` from
-an older worker) or `asks: true` at release takes the chat to Manual before
-it moves. If the gate cannot set Manual, the chat stays. The pending pick
-and the transcript say when the mode changes.
+Every switch checks the permission mode in the approval gate. iii follows
+that mode directly. An external agent that declares `follows_chat_mode: true`
+gets `follow_chat_mode: true` until a turn completes, and on every turn of
+a copy.
 
-An agent that declares `follows_chat_mode: true` gets `follow_chat_mode: true`
-on each turn until one completes. Copies of the chat get it on every turn.
-The harness asks for confirmation if the new agent may ask less, including
-when the gate has stopped or the old agent's permissions are unclear on
-Auto or Full. Without a gate, a stricter pick or unknown permissions also
-need confirmation. If the question changes during release, the chat stays
-with the old agent and the new question takes effect.
+The harness checks the old agent's `options::get` when available. A stricter
+pick (`asks_more`, or `asks` from an older worker) or `asks: true` at release
+takes the chat to Manual before it moves. If the gate cannot set Manual, the
+chat stays. The pending pick and the transcript say when the mode changes.
 
-What a chat of iii's own asks before it acts is set by its permission mode in the
-approval gate (Manual, Auto, Full), which the person sees and can change. A move
-from iii needs confirmation in the following cases.
+The person has to confirm a move when the new agent may ask less.
 
-- on Manual and on Auto, whether somebody set the mode or it is the default;
-- while the approval gate is not running, as nobody can say the mode then. A gate
-  that left its record of the chat (state scope `approval_settings`) or its
-  configuration entry (`approval-gate`) counts as one that is not running, also
-  when neither can be read.
+- On Manual or Auto, this includes any agent that goes by its own settings.
+- On Auto or Full, it includes a move where nobody can say whether the old agent
+  asked for more. An agent that follows the mode and has no `options::get`, such as
+  Claude Code, says so at release (`asks`): nothing is asked before, and the
+  question comes only if it says nothing there. With `asks: true`, which Claude Code
+  answers for a project set to Ask, the chat goes to Manual.
+- A stopped gate needs confirmation. If the chat needs Manual, the gate
+  must be running to set it. A gate that left its record of the
+  chat (state scope `approval_settings`) or its configuration (`approval-gate`)
+  counts as stopped, even when the record or configuration cannot be read.
+- On an engine without a gate, a stricter pick or unknown permissions need
+  confirmation. There is no mode to set.
 
-On Full, and on an engine without an approval gate, nothing is asked.
+If release changes the question, the chat stays with the old agent until
+the person answers the new question.
 
 For a chat handed to Claude Code, each turn names the move in `handed_over_at`
 and carries `follow_chat_mode: true`. Claude Code checks the chat's mode at each

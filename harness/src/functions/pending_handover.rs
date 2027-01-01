@@ -106,15 +106,10 @@ impl Row {
 
     /// The row of `pick` in a chat that asks as `rights` say. A `yes` counts
     /// only for the question there is.
-    fn judged(
-        mut pick: PendingHandover,
-        anyway: bool,
-        rights: Option<&Rights>,
-        yes: Option<&str>,
-    ) -> Self {
-        let question = rights.and_then(Rights::question);
-        pick.permissions = rights.and_then(Rights::sentence);
-        pick.needs_yes = rights.and_then(|rights| rights.unanswered(yes));
+    fn judged(mut pick: PendingHandover, anyway: bool, rights: &Rights, yes: Option<&str>) -> Self {
+        let question = rights.question();
+        pick.permissions = rights.sentence();
+        pick.needs_yes = rights.unanswered(yes);
         Self {
             yes: question
                 .filter(|_| pick.needs_yes.is_none())
@@ -254,7 +249,7 @@ pub(super) async fn ask_again(deps: &Deps, id: &str, chat: &StoredSession, right
         let row = Row::counting(&read(deps, id).await?, chat);
         match row.filter(|row| row.pick.harness == rights.to()) {
             Some(row) => {
-                let row = Row::judged(row.pick, row.anyway, Some(rights), None);
+                let row = Row::judged(row.pick, row.anyway, rights, None);
                 store(deps, id, &row).await
             }
             None => Ok(()),
@@ -301,10 +296,8 @@ pub(super) async fn pick(deps: &Deps, req: SwitchRequest) -> Result<SwitchRespon
         // Looked at and let go again: only the next message moves the chat.
         let mut ready = switch::check(deps, id, chat, &target, None, req.anyway).await?;
         let yes = req.confirmed.as_deref();
-        if let Some(rights) = &mut ready.rights {
-            rights.recall(yes);
-        }
-        let row = Row::judged(pick, req.anyway, ready.rights.as_ref(), yes);
+        ready.rights.recall(yes);
+        let row = Row::judged(pick, req.anyway, &ready.rights, yes);
         store(deps, id, &row).await?;
         row
     };
@@ -488,12 +481,10 @@ pub(super) async fn send(
         return Ok(Met::Sent(ext_turn::deduplicated(first)));
     }
     let mut ready = switch::check(deps, id, chat, &target, sent_folder(&req), anyway).await?;
-    if let Some(rights) = &mut ready.rights {
-        rights.recall(picked.shown());
-    }
+    ready.rights.recall(picked.shown());
     // The mode as it is now: a yes to another one does not count.
     let yes = picked.yes.as_deref();
-    let now = Row::judged(pick.clone(), anyway, ready.rights.as_ref(), yes);
+    let now = Row::judged(pick.clone(), anyway, &ready.rights, yes);
     if let Some(needs_yes) = &now.pick.needs_yes {
         // Else no client shows what there is to say yes to.
         if now != picked

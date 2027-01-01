@@ -7,12 +7,13 @@
 //! - An old agent that asked for more than the mode says takes the chat to
 //!   Manual with it ([`Rights::set_manual`]).
 //! - A new agent that does not follow the mode may ask less than the chat did,
-//!   and so may any without a gate, or on Full when nobody knows what the old
-//!   one asked. Then the person has to say yes first ([`Rights::question`]).
+//!   and so may any without a gate, or on Auto or Full when nobody knows what
+//!   the old one asked. Then the person has to say yes first ([`Rights::question`]).
 //!
-//! Everything is read before the old agent is let go, and the mode once more
-//! right before the chat moves. What nobody can say counts as unknown, never as
-//! a no.
+//! The old agent can also say at release that it asked for more. One that
+//! follows the mode and has no options says it only there, so nothing is asked
+//! before. The gate is read again right before the chat moves. What nobody can
+//! say counts as unknown, never as a no.
 
 use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
@@ -63,6 +64,8 @@ impl Mode {
 enum Asks {
     More,
     NoMore,
+    /// Its worker says it when it lets the chat go ([`Rights::released`]).
+    AtRelease,
     Unknown,
 }
 
@@ -96,6 +99,7 @@ impl Rights {
         deps: &Deps,
         session_id: &str,
         (from, from_name): (&str, &str),
+        from_follows: bool,
         to: &HarnessEntry,
         snapshot: &FunctionsSnapshot,
     ) -> Result<Self, String> {
@@ -106,6 +110,8 @@ impl Rights {
             Asks::NoMore
         } else if mode != Mode::Manual && registered(snapshot, &options_get) {
             read_asks(deps, session_id, options_get, mode).await
+        } else if from_follows && matches!(mode, Mode::Auto | Mode::Full) {
+            Asks::AtRelease
         } else {
             Asks::Unknown
         };
@@ -115,19 +121,23 @@ impl Rights {
             from_name: from_name.into(),
             to: to.id.clone(),
             to_name: to.name.clone(),
-            follows: from != III && to.follows_chat_mode,
+            follows: to.follows_chat_mode,
             mode,
             asks,
         })
     }
 
-    /// What the old agent's worker said when it let the chat go. Only a yes
-    /// counts: a no does not take back what the person has read by then, that
-    /// the chat goes to Manual, and an older worker says nothing.
+    /// What the old agent's worker said when it let the chat go; `None` also when
+    /// nobody was there to say it. A no counts only where the answer was waited
+    /// for: it does not take back what the person has read by then, that the chat
+    /// goes to Manual, and an older worker says nothing.
     pub(super) fn released(&mut self, asks: Option<bool>) {
-        if asks == Some(true) {
-            self.asks = Asks::More;
-        }
+        self.asks = match (self.asks, asks) {
+            (_, Some(true)) => Asks::More,
+            (Asks::AtRelease, Some(false)) => Asks::NoMore,
+            (Asks::AtRelease, None) => Asks::Unknown,
+            (known, _) => known,
+        };
     }
 
     /// The harness the chat goes to.
@@ -169,7 +179,7 @@ impl Rights {
             (Mode::GateStopped, _) => format!(
                 "The approval gate isn't running, so nobody can say which permission mode this chat has or hold {to} to it"
             ),
-            (Mode::NoGate, Asks::NoMore) => return None,
+            (Mode::NoGate, Asks::NoMore | Asks::AtRelease) => return None,
             (Mode::NoGate, Asks::More) => format!(
                 "{from} asked you first in this chat, and without an approval gate nothing holds {to} to that"
             ),
@@ -187,11 +197,11 @@ impl Rights {
                 ));
             }
             _ if self.follows => return None,
-            (Mode::Full, Asks::NoMore) => return None,
+            (Mode::Full, Asks::NoMore | Asks::AtRelease) => return None,
             (Mode::Full, Asks::Unknown) => format!(
                 "Nobody can say whether {from} asked for more than this chat's Full, and {to} doesn't follow the chat's mode"
             ),
-            (Mode::Auto, Asks::NoMore | Asks::Unknown) => {
+            (Mode::Auto, Asks::NoMore | Asks::AtRelease | Asks::Unknown) => {
                 format!("{to} doesn't follow this chat's Auto")
             }
             // The one it goes to, too.
@@ -233,21 +243,28 @@ impl Rights {
             .filter(|question| yes != Some(question.id.as_str()))
     }
 
-    /// The person was told, by the question `id`, that the old agent asked for
-    /// more. Only a release says that where nobody could say it before, and it
-    /// does not say it until the next one: without this, the question before a
-    /// release and the one after it would take turns for ever.
+    /// The question `id` was asked after a release, which said that the old agent
+    /// asked for more, or nothing. The next one may say less, as the agent's session
+    /// is gone by then: without this, the question before a release and the one
+    /// after it would take turns for ever.
     pub(super) fn recall(&mut self, id: Option<&str>) {
         if self.from == III || id.is_none() {
             return;
         }
-        let told = Self {
-            asks: Asks::More,
-            ..self.clone()
-        };
         let asks = |rights: &Self| rights.question().is_some_and(|q| Some(q.id.as_str()) == id);
-        if !asks(self) && asks(&told) {
-            self.asks = Asks::More;
+        if asks(self) {
+            return;
+        }
+        let waited = self.asks == Asks::AtRelease;
+        for said in [Asks::More, Asks::Unknown] {
+            let told = Self {
+                asks: said,
+                ..self.clone()
+            };
+            if (said == Asks::More || waited) && asks(&told) {
+                self.asks = said;
+                return;
+            }
         }
     }
 
@@ -364,3 +381,7 @@ mod tests;
 #[cfg(test)]
 #[path = "handover_rights_iii_tests.rs"]
 mod iii_tests;
+
+#[cfg(test)]
+#[path = "handover_pairs_tests.rs"]
+mod pairs;

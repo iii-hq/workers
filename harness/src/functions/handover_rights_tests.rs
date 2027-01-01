@@ -16,7 +16,7 @@ const NOT_MANUAL: &str =
 const TO_MANUAL: &str = "This chat goes to Manual, because Fake asked for more than Full.";
 
 /// `acp-two`, as one that asks as its own settings say.
-fn two_goes_its_own_way(stack: &Stack) {
+pub(super) fn two_goes_its_own_way(stack: &Stack) {
     stack.data.lock().unwrap().describe.insert(
         "acp-two".into(),
         json!({"id": "acp-two", "name": "Two", "worker": "two", "state": "ready",
