@@ -36,6 +36,23 @@ async function schedules(
   return observers.map((observer) => observer.label)
 }
 
+/** The calls of a chat that ended on the person's no. */
+async function deniedByPerson(
+  stack: HarnessStack,
+  session: string,
+): Promise<(string | undefined)[]> {
+  const { messages } = (await stack.invoke('session::messages', {
+    session_id: session,
+  })) as {
+    messages: {
+      message: { function_call_id?: string; details?: { denied_by?: string } }
+    }[]
+  }
+  return messages
+    .filter(({ message }) => message.details?.denied_by === 'user')
+    .map(({ message }) => message.function_call_id)
+}
+
 /** Answer a held call the way the person does, on its card in the chat. */
 async function answer(
   page: Page,
@@ -126,7 +143,58 @@ test('the Cron page releases the calls its button asked for, and no other', asyn
     await expect(chat).toContainText('left as it was')
     expect(await schedules(stack, made)).toEqual(['Monthly report'])
 
-    for (const session of [stack.ready.session.id, made]) {
+    // Nobody is there to ask when a schedule calls a function, so the harness makes
+    // none for a function the gate holds: the person lets this one run first.
+    const id = 'approval-gate'
+    const { value } = (await stack.invoke('configuration::get', {
+      id,
+      raw: true,
+    })) as { value: { rules: unknown[] } }
+    await stack.invoke('configuration::set', {
+      id,
+      value: { ...value, rules: [...value.rules, STATE_SET] },
+    })
+    await expect
+      .poll(() =>
+        stack.invoke('approval::evaluate', {
+          session_id: made,
+          function_id: STATE_SET,
+        }),
+      )
+      .toMatchObject({ verdict: 'allow' })
+
+    // The form: the time and the function the scripted calls are compared with.
+    await page
+      .getByRole('button', { name: 'New schedule', exact: true })
+      .click()
+    await page.getByLabel('Task', { exact: true }).fill('Yearly report')
+    await page.getByLabel('Cron expression').fill('0 0 9 1 1 * 2099')
+    await page.getByLabel('Task delivery').click()
+    await page.getByRole('option', { name: 'Call a function' }).click()
+    await page.getByLabel('Target function').click()
+    await page.getByLabel('Search functions').fill(STATE_SET)
+    await page.getByRole('option', { name: /^state::set / }).click()
+    await page.getByRole('button', { name: 'Create schedule' }).click()
+    await expect(chat).not.toHaveAttribute('data-chat-session-id', made)
+    const formed = (await chat.getAttribute('data-chat-session-id')) ?? ''
+
+    // Its own call comes last in the step: once that one ran, the page has seen
+    // the one with another time and the one with another function.
+    await expect.poll(() => schedules(stack, formed)).toEqual(['Yearly report'])
+    const others = ['call-form-other-target', 'call-form-other-time']
+    await expect
+      .poll(async () => (await heldCalls(stack, formed)).sort())
+      .toEqual(others)
+    await answer(page, OBSERVE, 'deny')
+    await expect.poll(() => heldCalls(stack, formed)).toHaveLength(1)
+    await answer(page, OBSERVE, 'deny')
+    await expect(chat).toContainText('yearly report scheduled')
+    expect(await schedules(stack, formed)).toEqual(['Yearly report'])
+    // This chat may not call the other function, so the harness makes no schedule of
+    // it even when its call is released: the list alone does not tell.
+    expect((await deniedByPerson(stack, formed)).sort()).toEqual(others)
+
+    for (const session of [stack.ready.session.id, made, formed]) {
       expect(
         await stack.invoke('approval::get-settings', { session_id: session }),
       ).toMatchObject({ settings: { approved_always: [] } })

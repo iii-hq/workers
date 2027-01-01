@@ -4,7 +4,7 @@
 //! Driven by Playwright (`ade/web/e2e/cron-schedule-calls.spec.ts`), which also
 //! runs the approval gate beside this stack: with its defaults the gate holds
 //! every call the agent makes here. Two turns of the run's chat, then two of a
-//! chat the page makes:
+//! chat the page makes and one of another it makes:
 //!
 //! 1. The manifest's `send`: nobody pressed a button, so the agent's
 //!    `harness::observe` waits for the person, who approves its card.
@@ -26,9 +26,16 @@
 //!    releases its observer.
 //! 4. The person's own message in that chat, once that turn ended: the same
 //!    call waits like any other.
+//! 5. The page's form, with a time and a function to call, in another chat of its
+//!    own. The agent asks for a schedule at another time, for one that calls
+//!    another function and, last, for the form's: by what the gate reports of each,
+//!    the page releases the last alone, and has seen the other two by the time that
+//!    schedule is there. The person denies them. First the person lets agents run
+//!    the form's function without asking: the harness makes no schedule that calls
+//!    a function the gate would hold.
 //!
 //! `verify` reads what ran in the run's chat: a call the person denied has an
-//! error result. The spec reads the other chat.
+//! error result. The spec reads the other chats.
 
 use serde_json::json;
 
@@ -50,6 +57,9 @@ const OTHER_TARGET: &str = "call-other-target";
 const CONDITIONED: &str = "call-conditioned";
 const RETIRE: &str = "call-retire";
 const REPLACEMENT: &str = "call-replacement";
+const FORM_OTHER_TIME: &str = "call-form-other-time";
+const FORM_OTHER_TARGET: &str = "call-form-other-target";
+const FORM: &str = "call-form";
 
 const SCHEDULED: &str = "daily report scheduled";
 const REPLACED: &str = "daily report replaced";
@@ -78,6 +88,20 @@ pub(super) fn scenario() -> ScenarioFixture {
     });
     let mut conditioned = schedule("Conditioned");
     conditioned["conditions"] = json!([{ "function_id": STATE_SET }]);
+    // What the spec types into the page's form, written out and not read from
+    // the instruction: the page has to find it in what the gate reports.
+    let mut form = schedule("Yearly report");
+    form["target"] = json!({
+        "function_id": STATE_SET,
+        "payload": {},
+        "event_into": "/cron_event"
+    });
+    let mut form_other_time = form.clone();
+    form_other_time["label"] = json!("Another time");
+    form_other_time["args"]["expression"] = json!("0 0 10 1 1 * 2099");
+    let mut form_other_target = form.clone();
+    form_other_target["label"] = json!("Another target");
+    form_other_target["target"]["function_id"] = json!("state::delete");
     let request = |step| {
         Request::new()
             .turn_request_step(step)
@@ -106,8 +130,8 @@ pub(super) fn scenario() -> ScenarioFixture {
         ID,
         "console-schedule-calls",
         "With the approval gate running, the Cron page's button releases the calls it asked for; \
-         another function, another target, a condition and a later turn's call wait for the \
-         person.",
+         another function, another target, another time than the form's, a condition and a later \
+         turn's call wait for the person.",
         ScenarioDriver::Playground,
         Model::scripted("fixture-model"),
     )
@@ -164,7 +188,21 @@ pub(super) fn scenario() -> ScenarioFixture {
     .generation(says(7, 1, "monthly report scheduled"))
     .generation(observes(8, "call-later", "Later report"))
     .generation(says(9, 1, "left as it was"))
-    // The page's own chat is not the tracked session: its turns complete where
+    .generation(
+        Generation::new(10)
+            .expect(request(0))
+            .respond(Response::function_calls_raw(
+                vec![
+                    (FORM_OTHER_TIME, OBSERVE, form_other_time),
+                    (FORM_OTHER_TARGET, OBSERVE, form_other_target),
+                    (FORM, OBSERVE, form),
+                ],
+                12,
+                8,
+            )),
+    )
+    .generation(says(11, 1, "yearly report scheduled"))
+    // The page's own chats are not the tracked session: their turns complete where
     // no observer of the run listens, so the run waits on the router instead.
     .await_generations()
     .scenario_timeout_ms(90_000)
@@ -246,5 +284,32 @@ mod tests {
             assert!(at(&steps[1], RETIRE) < at(&steps[1], call));
             assert!(at(&steps[1], call) < at(&steps[1], REPLACEMENT));
         }
+    }
+
+    #[test]
+    fn asks_for_the_forms_schedule_after_one_at_another_time_and_one_for_another_function() {
+        let frames = serde_json::to_value(&scenario().script.generations[9].frames).unwrap();
+        let calls = frames[0]["message"]["content"].as_array().unwrap();
+        let asked: Vec<_> = calls
+            .iter()
+            .map(|call| {
+                let arguments = &call["arguments"];
+                (
+                    call["id"].as_str().unwrap(),
+                    arguments["args"]["expression"].as_str().unwrap(),
+                    arguments["target"]["function_id"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        // The last is what the spec types into the form. Each of the others differs
+        // from it in the one thing it is there for.
+        assert_eq!(
+            asked,
+            [
+                (FORM_OTHER_TIME, "0 0 10 1 1 * 2099", STATE_SET),
+                (FORM_OTHER_TARGET, "0 0 9 1 1 * 2099", "state::delete"),
+                (FORM, "0 0 9 1 1 * 2099", STATE_SET),
+            ]
+        );
     }
 }
