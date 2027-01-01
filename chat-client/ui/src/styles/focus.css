@@ -1,33 +1,37 @@
 /* focus */
 
-/* The ring of the console's own buttons is a pale one, about 1.5:1 on white. This one is over 3:1 on all that is under it here. */
-[data-iii-ui="chat-client"] {
-  --tc-focus: color-mix(in oklab, var(--color-ink) 60%, transparent);
+/* One ring for all that can be pressed: in the colour of the words, a little away from its edge. */
+[data-iii-ui="chat-client"] :where(a, button, [role="button"], [role="checkbox"], [role="switch"], [role="tab"], [role="slider"]):focus-visible {
+  /* the console's own pale one, about 1.5:1 on white */
+  --tw-ring-shadow: 0 0 transparent;
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
 }
-[data-iii-ui="chat-client"] :where(a, button, [role="button"], [role="checkbox"], [role="switch"]):focus-visible {
-  outline: 2px solid var(--tc-focus);
-  outline-offset: -1px;
+/* The console draws an edge on its bare buttons then, which would be a second ring. */
+[data-iii-ui="chat-client"] .tc-head button:focus-visible {
+  border-color: transparent;
 }
 /* Among words there is no edge to stand on. */
-[data-iii-ui="chat-client"] :where(.tc-text, .tc-event, .tc-forward__head) :where(a, button):focus-visible {
+[data-iii-ui="chat-client"] :where(.tc-text, .tc-event, .tc-quote, .tc-message__head, .tc-section__head) :where(a, button):focus-visible {
   border-radius: var(--radius-sm);
-  outline-offset: 1px;
 }
-
-[data-iii-ui="chat-client"] .tc-tool:focus-visible,
-[data-iii-ui="chat-client"] .tc-replies:focus-visible,
-[data-iii-ui="chat-client"] .tc-mention:focus-visible,
-[data-iii-ui="chat-client"] .tc-picture:focus-visible,
-[data-iii-ui="chat-client"] .tc-link:focus-visible,
-[data-iii-ui="chat-client"] .tc-mark:focus-visible,
-[data-iii-ui="chat-client"] .tc-section__fold:focus-visible,
-[data-iii-ui="chat-client"] .tc-choice:focus-visible,
-[data-iii-ui="chat-client"] .tc-emoji__one:focus-visible,
-[data-iii-ui="chat-client"] .tc-bar__title:focus-visible,
-[data-iii-ui="chat-client"] .tc-bar__people:focus-visible,
-[data-iii-ui="chat-client"] .tc-message__name:focus-visible,
-[data-iii-ui="chat-client"] .tc-message__left button:focus-visible,
-[data-iii-ui="chat-client"] .tc-notice__open:focus-visible {
-  outline: 2px solid var(--tc-focus);
-  outline-offset: -1px;
+/* What scrolls, or is cut off at its edge, has no room around it. */
+[data-iii-ui="chat-client"] :where(.tc-menu, .tc-side, .tc-beside, .tc-emoji, .tc-uploads, .tc-marks) :where(a, button, [role="tab"]):focus-visible {
+  outline-offset: -2px;
+}
+/* The whole card, also where its picture is. */
+[data-iii-ui="chat-client"] .tc-preview__open:focus-visible {
+  outline: 0;
+}
+[data-iii-ui="chat-client"] .tc-preview:has(> .tc-preview__open:focus-visible) {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
+}
+/* The same for a result that has more to press in it. */
+[data-iii-ui="chat-client"] .tc-hit__open:focus-visible {
+  outline: 0;
+}
+[data-iii-ui="chat-client"] .tc-hit--acts:has(> .tc-hit__open:focus-visible) {
+  outline: 2px solid var(--color-ink);
+  outline-offset: -2px;
 }

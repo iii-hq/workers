@@ -1,0 +1,35 @@
+{
+  "function_id": "harness::outside::answer",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "allow": {
+        "description": "The person's yes, for this call and this once.",
+        "type": "boolean"
+      },
+      "ask_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "allow",
+      "ask_id"
+    ],
+    "title": "AnswerRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "kept": {
+        "description": "`false`: nothing waits for it any more.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "kept"
+    ],
+    "title": "AnswerResponse",
+    "type": "object"
+  }
+}

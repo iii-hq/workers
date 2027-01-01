@@ -26,7 +26,7 @@ use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use crate::util;
 
 pub const PIPE_ID: &str = "fp::pipe";
-pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, bridge.*, configuration::, oauth::, secrets:: (but list/get/status/detect), identity:: (but team::get and servers::list), chat-client:: (but status and person::list), chat-server:: (but status), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), home:: (but get and look), or any other call the agent policy denies (hooks, terminals, console UI) except state writes (never in the scopes harness_*, approval_* and workflow's own) and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
+pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, bridge.*, configuration::, oauth::, secrets:: (but list/get/status/detect), identity:: (but team::get and servers::list), chat-client:: (but status and person::list), chat-server:: (but status), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), home:: (but get and look), widgets::, or any other call the agent policy denies (hooks, terminals, console UI) except state writes (never in the scopes harness_*, approval_* and workflow's own) and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
 // Worked example (fetch → get → take → state::set) lives in the crate README. shell::*/coder::*
 // steps need the harness-stamped fs_scope and database writes are refused while
 // `approval::gate` is registered — both surface as step errors.
@@ -624,6 +624,15 @@ fn forbidden_unprefixed_step(
              kanban::milestone::list say the same, whole",
         );
     }
+    if ["widget::", "widgets::"]
+        .iter()
+        .any(|prefix| function_id.starts_with(prefix))
+    {
+        return Some(
+            "widgets are not supported in a pipe — a step doesn't say who calls, so another \
+             conversation's would be open to it: call widgets::write from the turn",
+        );
+    }
     if function_id.starts_with("home::") && !HOME_READS.contains(&function_id) {
         return Some(
             "only home::get and home::look are supported in a pipe — a step doesn't say who \
@@ -789,6 +798,8 @@ fn forbidden_unprefixed_step(
                 | "computer::journal::picture"
                 // The names a widget's settings offer in the iii app.
                 | "queue::options"
+                // The files a message of the Chat draws, in parts.
+                | "storage::readForMessage"
                 | "ios-simulator::touch"
                 | "ios-simulator::watch"
                 | "ios-simulator::frame"
@@ -2160,6 +2171,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn no_widget_rides_a_pipe() {
+        for prefix in ["", "laptop::", "a::b::"] {
+            for id in ["widgets::write", "widgets::read", "widget::call"] {
+                let id = format!("{prefix}{id}");
+                let reason = forbidden_step(&id, false).unwrap_or_else(|| panic!("{id}"));
+                assert!(reason.contains("from the turn"), "{id}: {reason}");
+            }
+        }
+        assert_eq!(forbidden_step("my-widgets::write", true), None);
+    }
+
+    #[test]
     fn a_step_reads_who_is_on_a_team_and_invites_nobody() {
         for prefix in ["", "laptop::", "a::b::"] {
             for read in IDENTITY_READS {
@@ -2283,6 +2306,8 @@ pub(crate) mod tests {
             ("computer::journal::picture", "console UI"),
             ("queue::options", "console UI"),
             ("queue::native-ui", "console UI"),
+            ("storage::native-ui", "console UI"),
+            ("storage::readForMessage", "console UI"),
             ("a2ui::action", "console UI"),
             ("slack::interactions", "console UI"),
             ("github::repo::options", "console UI"),

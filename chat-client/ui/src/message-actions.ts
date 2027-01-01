@@ -2,18 +2,20 @@
 
 import { copyText } from '@iii-dev/console-ui/format'
 import {
-  Bookmark,
-  BookmarkPlus,
+  Bot,
   Clock,
   Copy,
-  CornerDownRight,
-  EyeOff,
+  Flag,
+  Inbox,
   Link,
   MessageSquareQuote,
   MessageSquareText,
   PenLine,
   Pin,
   PinOff,
+  Reply,
+  Send,
+  SquareKanban,
   Trash2,
 } from '@iii-workers/icons'
 import type { ComponentType } from 'react'
@@ -32,6 +34,10 @@ export interface MessageActions {
   quote(message: Message): void
   forward(message: Message): void
   unread?(message: Message): void
+  /** To one of the person's agents. Absent where none can run. */
+  give?(message: Message): void
+  /** Absent without a board to put it on. */
+  ticket?(message: Message): void
   /** Absent inside a thread. */
   reply?(message: Message): void
 }
@@ -40,8 +46,6 @@ export interface MessageActions {
 export interface OnMessage {
   message: Message
   canWrite: boolean
-  /** The buttons over the message are out of reach: what they do is in the menu, too. */
-  touch: boolean
   actions: MessageActions
   /** Opens the emoji to choose from. */
   pick(): void
@@ -49,7 +53,7 @@ export interface OnMessage {
 }
 
 /** In the order they are listed, with a line between them. */
-const GROUPS = ['answer', 'keep', 'change'] as const
+const GROUPS = ['answer', 'keep', 'hand', 'change'] as const
 
 export interface MessageAction {
   id: string
@@ -57,8 +61,8 @@ export interface MessageAction {
   /** Of the message: a pinned one shows how to unpin it. */
   icon(message: Message): ComponentType<{ size?: number }>
   group: (typeof GROUPS)[number]
-  /** A button over the message, too. */
-  bar?: boolean
+  /** A button over the message, too, with this icon. */
+  bar?: ComponentType<{ size?: number }>
   /** It is the submenu of moments to be reminded at, which does the rest. */
   reminds?: boolean
   when(on: OnMessage): boolean
@@ -72,19 +76,11 @@ const writes = (on: OnMessage) => !on.screen.outside
 
 export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
-    id: 'react',
-    label: 'More reactions',
-    icon: () => Smile,
-    group: 'answer',
-    when: (on) => on.canWrite && on.touch,
-    run: (on) => on.pick(),
-  },
-  {
     id: 'reply',
     label: 'Reply in a thread',
     icon: () => MessageSquareText,
     group: 'answer',
-    bar: true,
+    bar: Reply,
     when: (on) => on.canWrite && !!on.actions.reply,
     run: (on) => on.actions.reply?.(on.message),
   },
@@ -99,7 +95,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
     id: 'forward',
     label: 'Forward…',
-    icon: () => CornerDownRight,
+    icon: () => Send,
     group: 'answer',
     when: writes,
     run: (on) => on.actions.forward(on.message),
@@ -130,9 +126,17 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     done: 'Copied',
   },
   {
+    id: 'react',
+    label: 'More reactions',
+    icon: () => Smile,
+    group: 'answer',
+    when: (on) => on.canWrite,
+    run: (on) => on.pick(),
+  },
+  {
     id: 'save',
     label: (m) => (m.saved ? 'Remove from Later' : 'Save for later'),
-    icon: (m) => (m.saved ? Bookmark : BookmarkPlus),
+    icon: () => Flag,
     group: 'keep',
     when: writes,
     run: ({ screen, message: m }) => screen.act(() => screen.model.call('saved::set', { message: m.id, on: !m.saved })),
@@ -158,10 +162,28 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
     id: 'unread',
     label: 'Mark unread from here',
-    icon: () => EyeOff,
+    icon: () => Inbox,
     group: 'keep',
     when: (on) => !!on.actions.unread && !on.message.mine,
     run: (on) => on.actions.unread?.(on.message),
+  },
+  {
+    id: 'agent',
+    label: 'Give it to an agent',
+    icon: () => Bot,
+    group: 'hand',
+    bar: Bot,
+    // It answers there.
+    when: (on) => on.canWrite && !!on.actions.give,
+    run: (on) => on.actions.give?.(on.message),
+  },
+  {
+    id: 'ticket',
+    label: 'Make a ticket of it',
+    icon: () => SquareKanban,
+    group: 'hand',
+    when: (on) => writes(on) && !!on.actions.ticket,
+    run: (on) => on.actions.ticket?.(on.message),
   },
   {
     id: 'edit',
@@ -180,6 +202,13 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     run: (on) => on.actions.remove(on.message),
   },
 ]
+
+/** It says something without words of the person, too. */
+export const hasMore = (m: Message): boolean =>
+  m.forward !== null || m.ask !== null || m.voice !== null || m.things.length > 0 || m.files.length > 0
+
+/** One that waits can go back into the field whole. A file and a voice can not: they would be lost on the way. */
+export const comesBack = (m: Message): boolean => m.files.length === 0 && m.voice === null
 
 /** What it says, or what the message it passed on says. */
 export const wordsOf = (m: Message) =>
