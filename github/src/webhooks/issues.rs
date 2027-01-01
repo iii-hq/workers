@@ -220,6 +220,8 @@ pub struct IssueWatchHealth {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct IssueWatchResponse {
     pub watch_id: String,
+    /// The repository and number for display, such as acme/shop#12.
+    pub title: String,
     pub repo: String,
     pub number: u64,
     pub status: WatchState,
@@ -281,6 +283,7 @@ impl Service {
         let d = self.store()?.read()?;
         let w = d.watch(id, Topic::Issue)?;
         Ok(IssueWatchResponse {
+            title: format!("{}#{}", w.spec.repo, w.spec.number),
             watch_id: id.into(),
             repo: w.spec.repo.clone(),
             number: w.spec.number,
