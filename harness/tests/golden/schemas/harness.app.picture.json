@@ -1,0 +1,259 @@
+{
+  "function_id": "harness::app::picture",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "again": {
+        "default": false,
+        "description": "Draw again where there was no picture the last time.",
+        "type": "boolean"
+      },
+      "dark": {
+        "default": false,
+        "description": "The person's theme now. A picture keeps the one it was drawn in.",
+        "type": "boolean"
+      },
+      "entry_id": {
+        "description": "The transcript entry of the call's result.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "entry_id",
+      "session_id"
+    ],
+    "title": "AppPictureRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "anyOf": [
+      {
+        "$ref": "#/definitions/AppPicture"
+      },
+      {
+        "type": "null"
+      }
+    ],
+    "definitions": {
+      "AppPicture": {
+        "properties": {
+          "at": {
+            "description": "Epoch ms.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "changed": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Changed"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "left_out": {
+            "description": "Addresses the app didn't get, as it wrote them. At most five.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "namespace": {
+            "default": "",
+            "description": "Where the server's functions are.",
+            "type": "string"
+          },
+          "picture": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Drawn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/NoPicture"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "server": {
+            "description": "The MCP server's name in this installation's settings.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "server"
+        ],
+        "type": "object"
+      },
+      "Changed": {
+        "description": "What the person is asked about a server that is another one now.",
+        "properties": {
+          "identity": {
+            "description": "Goes back with a yes, to `harness::app::choose`.",
+            "type": "string"
+          },
+          "read": {
+            "description": "The app's page was read, so it is known what it loads from (`left_out`, empty for nothing). Without that nobody can say yes.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "identity",
+          "read"
+        ],
+        "type": "object"
+      },
+      "Drawn": {
+        "properties": {
+          "attachment_id": {
+            "description": "Read with `session::get-attachment`.",
+            "type": "string"
+          },
+          "cut": {
+            "description": "The app goes on below the picture.",
+            "type": "boolean"
+          },
+          "height": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "reduced": {
+            "description": "Drawn without what a hook changed or didn't clear.",
+            "type": "boolean"
+          },
+          "unasked": {
+            "default": false,
+            "description": "The app never asked for its call, so it may show nothing of it.",
+            "type": "boolean"
+          },
+          "width": {
+            "description": "In CSS pixels.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attachment_id",
+          "cut",
+          "height",
+          "reduced",
+          "width"
+        ],
+        "type": "object"
+      },
+      "NoPicture": {
+        "description": "Why there is no picture.",
+        "oneOf": [
+          {
+            "enum": [
+              "too_big",
+              "too_slow"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The app loads from addresses outside, and none is let through.",
+            "enum": [
+              "needs_internet"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The server, or the app's page, couldn't be read.",
+            "enum": [
+              "unread"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No browser worker, or none that draws apps.",
+            "enum": [
+              "no_browser"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Whether there is one, or whether the call brought an app, couldn't be asked. Not kept.",
+            "enum": [
+              "no_answer"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No Chromium to draw with.",
+            "enum": [
+              "no_chromium"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Chromium has no sandbox on this machine.",
+            "enum": [
+              "no_sandbox"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "This session had its pictures for the hour. Not kept.",
+            "enum": [
+              "too_many"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The app went to another page.",
+            "enum": [
+              "left_its_page"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The app drew nothing.",
+            "enum": [
+              "empty"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The app drew nothing from what is left of a call that a hook changed, or failed on.",
+            "enum": [
+              "withheld"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Another server stands behind the name the person knows, and they have not answered for it yet (`changed`). Not kept.",
+            "enum": [
+              "server_changed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Anything else that went wrong while it was drawn.",
+            "enum": [
+              "failed"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "title": "Nullable_AppPicture"
+  }
+}

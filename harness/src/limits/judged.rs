@@ -374,6 +374,41 @@ fn unwritten_scope(named: &str) -> String {
     format!("The scope {named} writes must be written in its own payload.")
 }
 
+/// The call, and every call of this engine that its payload names plainly, as
+/// function and namespace: whom somebody else than the agent then calls.
+pub(crate) fn reached(
+    function_id: &str,
+    namespace: &str,
+    payload: &Value,
+) -> Vec<(String, String)> {
+    fn add(call: Called, depth: usize, found: &mut Vec<(String, String)>) {
+        found.push((call.function_id.into(), call.namespace.into()));
+        if depth == DEEPEST {
+            return;
+        }
+        for inner in inside(call) {
+            if let Inside::Call(inner) = inner
+                && !inner.elsewhere
+            {
+                let call = Called {
+                    function_id: &inner.function_id,
+                    namespace: &inner.namespace,
+                    payload: &inner.payload,
+                };
+                add(call, depth + 1, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let call = Called {
+        function_id,
+        namespace,
+        payload,
+    };
+    add(call, 0, &mut found);
+    found
+}
+
 enum Inside {
     Call(Inner),
     /// It makes one, and which can't be read: what the card says of it.

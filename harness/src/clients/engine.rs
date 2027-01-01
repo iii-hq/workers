@@ -755,6 +755,13 @@ fn descriptor_id(v: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+/// The parameters schema of a descriptor, under any of the names engines give it.
+pub(crate) fn parameters_of(v: &Value) -> Option<&Value> {
+    ["parameters", "request_format", "request_schema"]
+        .iter()
+        .find_map(|name| v.get(name))
+}
+
 /// Extract id + namespace (`default` when absent) + description + parameters schema from a descriptor in the
 /// shapes engines return (`function_id` or `id`; parameters at the top level,
 /// under `request_format`, or `request_schema`).
@@ -769,11 +776,7 @@ fn descriptor_of(v: &Value) -> Option<FunctionDescriptor> {
         .get("description")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let parameters = v
-        .get("parameters")
-        .or_else(|| v.get("request_format"))
-        .or_else(|| v.get("request_schema"))
-        .cloned();
+    let parameters = parameters_of(v).cloned();
     Some(FunctionDescriptor {
         function_id,
         namespace,

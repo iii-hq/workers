@@ -214,9 +214,13 @@ async fn resolve_unboxed(
             };
             // The wrapper's description lives only in the transcript.
             let description = find_call_description(deps, &record, &req.function_call_id).await;
+            // A call held before the note existed has none: nobody can tell.
+            let held_changed = checkpoint
+                .changed_by_hook
+                .unwrap_or(crate::hooks::changed::ChangedByHook::BOTH);
             // What came to be refused since the hold does not run, whatever
             // the person answered.
-            let released = crate::limits::release(
+            let released = Box::pin(crate::limits::release(
                 deps,
                 &record,
                 &held_by,
@@ -225,13 +229,14 @@ async fn resolve_unboxed(
                 &namespace,
                 arguments,
                 description.as_deref(),
-            )
+            ))
             .await;
-            let (arguments, pre_annotations) = match released {
+            let (arguments, pre_annotations, pre_changed) = match released {
                 crate::hooks::runner::PreCallOutcome::Continue {
                     arguments,
                     annotations,
-                } => (arguments, annotations),
+                    changed_by_hook,
+                } => (arguments, annotations, held_changed.and(changed_by_hook)),
                 crate::hooks::runner::PreCallOutcome::Deny(reason) => {
                     let mut data = crate::call::ResultData {
                         content: vec![ContentBlock::text(reason.clone())],
@@ -289,12 +294,14 @@ async fn resolve_unboxed(
                     held_by,
                     arguments,
                     annotations: _,
+                    changed_by_hook,
                 } => {
                     // A later hook held the released call: re-park under the
                     // new holder, keeping the chain's mutations so far.
                     if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
                         cp.held_by = Some(held_by);
                         cp.held_arguments = Some(arguments);
+                        cp.changed_by_hook = Some(held_changed.and(changed_by_hook));
                         cp.pending_at = Some(AgentMessage::now_ms());
                     }
                     record.status = TurnStatus::AwaitingFunctions;
@@ -326,13 +333,13 @@ async fn resolve_unboxed(
                 // Released by the approval gate's hold: the person approved
                 // it. A hold of another hook is no approval of theirs.
                 let released_by_gate = held_by == crate::hooks::APPROVAL_GATE_ID;
-                let (mut data, child) = match crate::subagent::spawn_from_turn(
+                let (mut data, child) = match Box::pin(crate::subagent::spawn_from_turn(
                     deps,
                     &record,
                     &req.function_call_id,
                     &arguments,
                     released_by_gate,
-                )
+                ))
                 .await
                 {
                     Ok(child) => (crate::subagent::spawned_result(&child), Some(child)),
@@ -341,7 +348,7 @@ async fn resolve_unboxed(
                 let mut origin = serde_json::Map::new();
                 origin.insert("turn_id".into(), json!(record.turn_id));
                 origin.extend(pre_annotations);
-                crate::reconcile::settle_result(
+                Box::pin(crate::reconcile::settle_result(
                     deps,
                     &cfg,
                     &mut data,
@@ -351,7 +358,7 @@ async fn resolve_unboxed(
                     &function_id,
                     &arguments,
                     crate::reconcile::contract_in_context(&record, &namespace, &function_id),
-                )
+                ))
                 .await;
                 let entry_id =
                     ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
@@ -443,9 +450,9 @@ async fn resolve_unboxed(
                 kind: crate::policy::CallKind::Call,
                 namespace: checkpoint.namespace.clone(),
             };
-            let Some(raw) = crate::turn_loop::invoke_unless_stopped(
+            let Some(raw) = Box::pin(crate::turn_loop::invoke_unless_stopped(
                 deps, &engine, &policy, &record, &call, &arguments,
-            )
+            ))
             .await
             else {
                 // The stop waits for this session's lock to end the turn. If it
@@ -458,32 +465,33 @@ async fn resolve_unboxed(
                 });
             };
             let info_raw = (function_id == "engine::functions::info").then(|| raw.clone());
-            let post_outcome = deps
-                .hooks
-                .run_post_call(
-                    &record,
-                    record.step,
-                    &req.function_call_id,
-                    &function_id,
-                    &namespace,
-                    &arguments,
-                    raw,
-                )
-                .await;
-            let (data, annotations, moved_root) = match post_outcome {
+            let post_outcome = Box::pin(deps.hooks.run_post_call(
+                &record,
+                record.step,
+                &req.function_call_id,
+                &function_id,
+                &namespace,
+                &arguments,
+                raw,
+            ))
+            .await;
+            let (data, annotations, moved_root, post_changed) = match post_outcome {
                 crate::hooks::runner::PostCallOutcome::Result {
                     result,
                     annotations,
                     fs_scope_root,
-                } => (result, annotations, fs_scope_root),
+                    changed_by_hook,
+                } => (result, annotations, fs_scope_root, changed_by_hook),
                 crate::hooks::runner::PostCallOutcome::Hold {
                     held_by,
                     annotations: _,
+                    changed_by_hook,
                 } => {
                     if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
                         cp.state = CallState::Pending;
                         cp.held_by = Some(held_by);
                         cp.held_arguments = Some(arguments.clone());
+                        cp.changed_by_hook = Some(pre_changed.and(changed_by_hook));
                         cp.pending_at = Some(AgentMessage::now_ms());
                     }
                     record.status = TurnStatus::AwaitingFunctions;
@@ -521,6 +529,7 @@ async fn resolve_unboxed(
             for (k, v) in annotations {
                 origin.insert(k, v);
             }
+            pre_changed.and(post_changed).write_to(&mut origin);
             // Repairs applied before the hold (MOT-4847) ride on the
             // checkpoint: settle exactly as the turn loop would have. The
             // diagnosis reads the arguments without the harness's own stamp.
@@ -528,7 +537,7 @@ async fn resolve_unboxed(
             if let Some(map) = unstamped.as_object_mut() {
                 map.remove(crate::filesystem_scope::FS_SCOPE_FIELD);
             }
-            crate::reconcile::settle_result(
+            Box::pin(crate::reconcile::settle_result(
                 deps,
                 &cfg,
                 &mut data,
@@ -538,7 +547,7 @@ async fn resolve_unboxed(
                 &function_id,
                 &unstamped,
                 crate::reconcile::contract_in_context(&record, &namespace, &function_id),
-            )
+            ))
             .await;
             let moved_from = crate::turn_loop::adopt_moved_root(&mut record, &mut data, moved_root);
             // A released file call feeds the read ledger (chat-ux W2.2).
@@ -1019,6 +1028,7 @@ mod tests {
             held_by: held_by.map(str::to_string),
             held_arguments: None,
             reconciled: None,
+            changed_by_hook: None,
             pending_timeout_ms: timeout_ms,
             pending_at: Some(pending_at),
             namespace: None,

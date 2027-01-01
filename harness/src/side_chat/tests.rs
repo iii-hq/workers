@@ -26,6 +26,9 @@ pub(crate) struct Data {
     /// `claude-code::permissions::check`'s answer by the command, path or
     /// address asked about; another one is `ask` with a card.
     pub(crate) allowed: BTreeMap<String, Value>,
+    /// The metadata `engine::functions::info` answers for a function; `null`:
+    /// it answers an error.
+    pub(crate) functions: BTreeMap<String, Value>,
     /// How many reads of a turn's record fail before one answers.
     pub(crate) unread_turns: usize,
     /// How many `state::list` fail before one answers.
@@ -121,6 +124,14 @@ impl Data {
             "state::claim-namespace" => json!({ "claimed": true }),
             "engine::functions::list" => json!({ "functions": [] }),
             "engine::workers::register" => json!({ "success": true }),
+            "engine::functions::info" => {
+                let id = p["function_id"].as_str().unwrap_or_default();
+                match self.functions.get(id) {
+                    Some(Value::Null) => return Err(("timeout".into(), "no answer".into())),
+                    Some(metadata) => json!({ "function_id": id, "metadata": metadata }),
+                    None => Value::Null,
+                }
+            }
             "session::get" => self
                 .sessions
                 .get(&sid)

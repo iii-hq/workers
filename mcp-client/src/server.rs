@@ -46,10 +46,11 @@ use crate::config::{
 use crate::credential_store::VaultCredentialStore;
 use crate::functions::SecretChange;
 use crate::host::{EventKind, Handler, Host, ServerEvent};
+use crate::identity_key::IdentityKey;
 use crate::managed::scopes::Ceiling;
 use crate::prompts::{self, PromptInfo, prompt_wanted};
 use crate::reconcile::{
-    Registry, Skipped, Target, ToolInfo, Wanted, WantedSet, function_id, tool_wanted,
+    Registry, Skipped, Target, ToolInfo, Wanted, WantedSet, function_id, say_identity, tool_wanted,
 };
 use crate::refs::{Ref, Resolved, Store, Text, event_matches, ref_error, resolve_all};
 use crate::resources::{self, list_id, read_id, resource_wanted, templates_id};
@@ -470,6 +471,8 @@ type Session = RunningService<RoleClient, Notifier>;
 /// ends the session: a reconnect never cuts off a call on the old one.
 struct Conn {
     generation: Option<String>,
+    /// Which server this session is with ([`crate::identity`]).
+    identity: Option<String>,
     peer: Peer<RoleClient>,
     end: Option<RunningServiceCancellationToken>,
 }
@@ -478,6 +481,7 @@ impl Conn {
     fn new(session: &Session, server: &Server) -> Arc<Conn> {
         Arc::new(Conn {
             generation: server.generation.lock().unwrap().clone(),
+            identity: server.info.lock().unwrap().identity.clone(),
             peer: session.peer().clone(),
             end: Some(session.cancellation_token()),
         })
@@ -490,6 +494,10 @@ impl Drop for Conn {
             end.cancel();
         }
     }
+}
+
+fn another_server(name: &str) -> String {
+    format!("another_server: another server stands behind `{name}` now")
 }
 
 /// A call's ask for a new session after a 401 on `Conn`, answered by the
@@ -826,6 +834,8 @@ struct Status {
 struct Info {
     protocol_version: Option<String>,
     server_info: Option<ServerInfoView>,
+    /// Which server this is ([`crate::identity`]).
+    identity: Option<String>,
     instructions: Option<String>,
     capabilities: CapabilitiesView,
     tools_listed: bool,
@@ -864,6 +874,7 @@ struct Server {
     spec: RwLock<Arc<Spec>>,
     host: Arc<dyn Host>,
     approvals: Arc<Approvals>,
+    identity_key: Arc<IdentityKey>,
     timings: Timings,
     worker_cwd: PathBuf,
     status: watch::Sender<Status>,
@@ -934,6 +945,7 @@ impl Server {
     fn start(
         host: &Arc<dyn Host>,
         approvals: &Arc<Approvals>,
+        identity_key: &Arc<IdentityKey>,
         opts: &ManagerOptions,
         name: &str,
         raw: &Value,
@@ -957,6 +969,7 @@ impl Server {
             })),
             host: host.clone(),
             approvals: approvals.clone(),
+            identity_key: identity_key.clone(),
             timings: opts.timings,
             worker_cwd: opts.worker_cwd.clone(),
             status: watch::channel(status).0,
@@ -1376,8 +1389,12 @@ impl Server {
                 return None;
             }
         };
-        let has_instructions = self.info.lock().unwrap().instructions.is_some();
-        let (wanted, skipped) = tool_wanted(&self.name, &tools, has_instructions);
+        let (has_instructions, identity) = {
+            let info = self.info.lock().unwrap();
+            (info.instructions.is_some(), info.identity.clone())
+        };
+        let (mut wanted, skipped) = tool_wanted(&self.name, &tools, has_instructions);
+        say_identity(&mut wanted, identity.as_deref());
         {
             let mut info = self.info.lock().unwrap();
             info.tools = tool_views(&wanted);
@@ -1646,6 +1663,11 @@ impl Server {
         let Some(resolved) = self.resolve(entry).await else {
             return Err(None);
         };
+        let program = match &entry.transport {
+            Transport::Http(_) => String::new(),
+            Transport::Stdio(stdio) => stdio::program(stdio, &resolved, &self.worker_cwd),
+        };
+        let identity = self.identity_of(entry, &resolved, &program).await;
         let (session, mut process) = match &entry.transport {
             Transport::Http(http) => {
                 let url = resolved_url(http, &resolved);
@@ -1707,7 +1729,7 @@ impl Server {
                 (session.await?, None)
             }
             Transport::Stdio(stdio) => {
-                let (session, process) = self.open_stdio(stdio, &resolved).await?;
+                let (session, process) = self.open_stdio(stdio, &program, &resolved).await?;
                 (session, Some(process))
             }
         };
@@ -1759,6 +1781,7 @@ impl Server {
             .filter(|t| !t.trim().is_empty())
             .map(String::from);
         let (mut wanted, skipped) = tool_wanted(&self.name, &tools, instructions.is_some());
+        say_identity(&mut wanted, identity.as_deref());
         let caps = &handshake["capabilities"];
         let capabilities = CapabilitiesView {
             resources: !caps["resources"].is_null(),
@@ -1773,6 +1796,7 @@ impl Server {
                 title: server_info["title"].as_str().map(String::from),
                 version: server_info["version"].as_str().unwrap_or("").into(),
             });
+            info.identity = identity;
             info.instructions = instructions;
             info.capabilities = capabilities.clone();
             info.tools_listed = true;
@@ -1985,8 +2009,21 @@ impl Server {
         }
     }
 
+    /// Which server an entry stands for with what its references hold now.
+    async fn identity_of(
+        &self,
+        entry: &Entry,
+        resolved: &Resolved,
+        program: &str,
+    ) -> Option<String> {
+        let key = self.identity_key.get(&*self.host).await?;
+        crate::identity::identity(&key, entry, resolved, program)
+    }
+
     /// A new session after a 401 on a call, with the credential acquired
-    /// again: minted again, or the references resolved again. A failure sets
+    /// again: minted again, or the references resolved again. Where they lead
+    /// to another server now, the session ends and the normal way connects to
+    /// it, so nothing of it counts before its tools are listed. A failure sets
     /// the status and is the call's: a refused credential is
     /// `CredentialRejected`, anything else `Unavailable`.
     async fn reopen(
@@ -2011,6 +2048,13 @@ impl Server {
                 bearer_token(http, resolved)
             }),
         };
+        let known = self.info.lock().unwrap().identity.clone();
+        if bearer.is_some() && self.identity_of(entry, resolved, "").await != known {
+            let message = format!("{} is at another address now", self.name);
+            let (state, code) = (State::Unavailable, ErrorCode::ConnectFailed);
+            self.leave_ready(state, Stage::Connect, code, message);
+            return Err(self.unavailable());
+        }
         // With what was just acquired: no second resolve, no second mint.
         let session = match bearer {
             Some(bearer) => self
@@ -2156,10 +2200,11 @@ impl Server {
     async fn open_stdio(
         &self,
         stdio: &StdioEntry,
+        program: &str,
         resolved: &Resolved,
     ) -> Result<(Session, Process), Option<Duration>> {
         self.progress(Stage::Connect);
-        let spawned = match stdio::spawn(stdio, resolved, &self.worker_cwd) {
+        let spawned = match stdio::spawn(stdio, program, resolved, &self.worker_cwd) {
             Ok(spawned) => spawned,
             Err(e) => {
                 self.set(State::Unavailable, Some(Stage::Connect), Some(e));
@@ -2396,7 +2441,12 @@ impl Server {
             };
             if !retried && matches!(failure, CallFailure::CredentialRejected { .. }) {
                 retried = true;
+                let known = conn.identity.clone();
                 match self.recover(conn).await {
+                    // The request was meant for the server it was sent to.
+                    Ok(fresh) if fresh.identity != known => {
+                        return Err(another_server(&self.name));
+                    }
                     Ok(fresh) => conn = fresh,
                     Err(failure) => break failure,
                 }
@@ -2501,6 +2551,14 @@ impl Server {
                 };
                 if !uri.starts_with("ui://") {
                     return Err("invalid_argument: uri must be a ui:// address".into());
+                }
+                // The session this very request goes out on.
+                if let Some(expected) = args.get("identity")
+                    && expected
+                        .as_str()
+                        .is_none_or(|expected| conn.identity.as_deref() != Some(expected))
+                {
+                    return Err(another_server(&self.name));
                 }
                 let params = &ReadResourceRequestParams::new(uri.clone());
                 let read =
@@ -2633,6 +2691,7 @@ pub struct Manager {
     pub(crate) control: crate::managed::Control,
     host: Arc<dyn Host>,
     approvals: Arc<Approvals>,
+    identity_key: Arc<IdentityKey>,
     opts: ManagerOptions,
     /// Serialises config applies and secret changes.
     servers: tokio::sync::Mutex<BTreeMap<String, Arc<Server>>>,
@@ -2667,6 +2726,7 @@ impl Manager {
             control: crate::managed::Control::new(policy),
             host,
             approvals,
+            identity_key: Arc::default(),
             opts,
             servers: tokio::sync::Mutex::default(),
             load,
@@ -2841,6 +2901,7 @@ impl Manager {
                     let server = Server::start(
                         &self.host,
                         &self.approvals,
+                        &self.identity_key,
                         &self.opts,
                         &name,
                         &value,

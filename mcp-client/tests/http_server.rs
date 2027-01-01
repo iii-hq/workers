@@ -60,9 +60,14 @@ async fn connects_lists_and_registers_tools() {
         json!({"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
     );
     assert_eq!(echo.response_format, tool_response_format());
+    // Which server stands behind the name: every tool of it says the same.
+    let identity = echo.metadata["mcp"]["identity"].as_str().expect("one");
+    let save = host.def("mcp::mock::save_thing").unwrap();
+    assert_eq!(save.metadata["mcp"]["identity"], identity);
     assert_eq!(
         echo.metadata,
-        json!({"mcp": {"server": "mock", "tool": "echo", "annotations": {"readOnlyHint": true}}})
+        json!({"mcp": {"server": "mock", "tool": "echo", "identity": identity,
+            "annotations": {"readOnlyHint": true}}})
     );
 
     let init = &mock.requests("initialize").await[0]["params"];
@@ -81,6 +86,50 @@ async fn connects_lists_and_registers_tools() {
             && listed["accept"].contains("application/json")
     );
     assert!(!listed.contains_key("authorization"));
+}
+
+/// What `echo` says of its server, once it is connected on `host`.
+async fn said(host: &Arc<FakeHost>, mock: &McpMock) -> Option<String> {
+    let config = cfg(json!({"mock": {"type": "http", "url": mock.url()}}));
+    let manager = connect(host, config).await;
+    assert!(manager.wait_for("mock", State::Ready, WAIT).await);
+    let echo = host.def("mcp::mock::echo").unwrap();
+    manager.shutdown().await;
+    echo.metadata["mcp"]["identity"]
+        .as_str()
+        .map(str::to_string)
+}
+
+#[tokio::test]
+async fn which_server_it_is_is_hashed_with_this_installations_own_key() {
+    const KEY: &str = "secret://MCP_CLIENT_IDENTITY_KEY";
+    let mock = McpMock::start().await;
+    mock.tools(tools()).await;
+    let host = FakeHost::new();
+    let first = said(&host, &mock).await.expect("one");
+    // The key stays, so a restart finds the same server.
+    assert_eq!(said(&host, &mock).await.as_ref(), Some(&first));
+    let other = said(&FakeHost::new(), &mock).await.expect("one");
+    assert_ne!(other, first);
+
+    // Without the key nothing is said, and the server works all the same.
+    host.forbid(KEY);
+    assert_eq!(said(&host, &mock).await, None);
+    let broken = FakeHost::new();
+    broken.set_secret(KEY, "not a key");
+    assert_eq!(said(&broken, &mock).await, None);
+}
+
+#[tokio::test]
+async fn two_that_make_the_key_at_once_end_with_the_same_one() {
+    use mcp_client::identity_key::IdentityKey;
+    let host = FakeHost::new();
+    // Somebody else was faster.
+    host.refuse_next_swap();
+    let (one, two) = (IdentityKey::default(), IdentityKey::default());
+    let (one, two) = tokio::join!(one.get(&*host), two.get(&*host));
+    let tag = |key: Option<ring::hmac::Key>| ring::hmac::sign(&key.expect("a key"), b"garden");
+    assert_eq!(tag(one).as_ref(), tag(two).as_ref());
 }
 
 #[tokio::test]
@@ -503,6 +552,85 @@ async fn a_url_secret_is_scrubbed_in_its_normalized_form() {
     assert!(!listed.contains("SENTINEL-KEY"), "{listed}");
 }
 
+/// What is registered for a server with an app, written down for whoever reads
+/// it: the harness's `tests/app_picture_engine.rs` registers just this in its
+/// place. `UPDATE_GOLDENS=1` writes it anew.
+#[tokio::test]
+async fn what_the_harness_reads_of_a_server_with_an_app() {
+    let mock = McpMock::start().await;
+    mock.with_resources().await;
+    mock.tools(json!([
+        {"name": "beds", "inputSchema": {"type": "object"},
+            "_meta": {"ui": {"resourceUri": "ui://garden/beds.html"}}},
+        {"name": "water", "inputSchema": {"type": "object"}}
+    ]))
+    .await;
+    let host = FakeHost::new();
+    let config = cfg(json!({"garden": {"type": "http", "url": mock.url()}}));
+    let manager = connect(&host, config).await;
+    assert!(manager.wait_for("garden", State::Ready, WAIT).await);
+    let identity = host.def("mcp::garden::beds").unwrap().metadata["mcp"]["identity"].clone();
+    let registered: Vec<Value> = host
+        .registered_ids()
+        .iter()
+        .map(|id| {
+            let mut def = host.def(id).unwrap();
+            // The hash is this installation's own.
+            if let Some(said) = def.metadata["mcp"].get_mut("identity") {
+                assert_eq!(*said, identity, "{id}");
+                *said = json!("IDENTITY");
+            }
+            json!({"id": id, "request_format": def.request_format, "metadata": def.metadata})
+        })
+        .collect();
+    let written = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/server_with_an_app.json"
+    );
+    let now = format!("{:#}\n", Value::Array(registered));
+    if std::env::var_os("UPDATE_GOLDENS").is_some() {
+        std::fs::write(written, &now).unwrap();
+    }
+    let kept = std::fs::read_to_string(written).unwrap_or_default();
+    assert_eq!(
+        kept.replace("\r\n", "\n"),
+        now,
+        "UPDATE_GOLDENS=1 writes it"
+    );
+}
+
+#[tokio::test]
+async fn a_server_nobody_can_name_gives_no_page_to_who_asks_for_one_by_name() {
+    let mock = McpMock::start().await;
+    mock.tools(json!([{"name": "draw", "inputSchema": {"type": "object"},
+        "_meta": {"ui": {"resourceUri": "ui://mock/app.html"}}}]))
+        .await;
+    mock.on_read(
+        "ui://mock/app.html",
+        json!({"contents": [{"uri": "ui://mock/app.html",
+            "mimeType": "text/html;profile=mcp-app", "text": "<p>Beds"}]}),
+    )
+    .await;
+    let host = FakeHost::new();
+    host.forbid("secret://MCP_CLIENT_IDENTITY_KEY");
+    let config = cfg(json!({"mock": {"type": "http", "url": mock.url()}}));
+    let manager = connect(&host, config).await;
+    assert!(manager.wait_for("mock", State::Ready, WAIT).await);
+    let draw = host.def("mcp::mock::draw").unwrap();
+    assert_eq!(draw.metadata["mcp"].get("identity"), None);
+
+    for named in [json!(7), Value::Null, json!("one"), json!([]), json!("")] {
+        let asked = json!({"uri": "ui://mock/app.html", "identity": named});
+        let refused = host.call("mcp::mock::ui::read", asked).await.unwrap_err();
+        assert!(refused.starts_with("another_server"), "{named}: {refused}");
+    }
+    assert!(mock.requests("resources/read").await.is_empty());
+    // Whoever names nobody reads it as before.
+    let asked = json!({"uri": "ui://mock/app.html"});
+    let view = host.call("mcp::mock::ui::read", asked).await.unwrap();
+    assert_eq!(view["text"], "<p>Beds");
+}
+
 #[tokio::test]
 async fn a_server_s_view_is_kept_and_read_whole_through_ui_read() {
     let mock = McpMock::start().await;
@@ -534,6 +662,19 @@ async fn a_server_s_view_is_kept_and_read_whole_through_ui_read() {
         .unwrap();
     assert_eq!(view["text"].as_str().unwrap().len(), html.len());
     assert_eq!(view["_meta"], json!({"ui": {"prefersBorder": true}}));
+    // Asked for one server's page, it reads no other's.
+    let identity = host.def("mcp::mock::draw").unwrap().metadata["mcp"]["identity"].clone();
+    let from = |identity: Value| {
+        let asked = json!({"uri": "ui://mock/app.html", "identity": identity});
+        host.call("mcp::mock::ui::read", asked)
+    };
+    assert_eq!(from(identity).await, Ok(view));
+    let reads = mock.requests("resources/read").await.len();
+    for other in [json!("another"), json!(""), Value::Null, json!(7)] {
+        let refused = from(other.clone()).await.unwrap_err();
+        assert!(refused.starts_with("another_server"), "{other}: {refused}");
+    }
+    assert_eq!(mock.requests("resources/read").await.len(), reads);
     let refused = host
         .call(
             "mcp::mock::ui::read",

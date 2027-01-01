@@ -130,6 +130,25 @@ def test_a_shared_case_table_runs_the_worker_that_reads_it(
 
 
 @pytest.mark.parametrize(
+    "path",
+    [
+        "browser/tests/golden/schemas/browser.render-html.json",
+        "mcp-client/tests/fixtures/server_with_an_app.json",
+    ],
+)
+def test_what_the_app_picture_test_reads_of_others_runs_harness(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "harness" in payload["changed_workers"]
+    assert "harness" not in payload["source_changed"]
+
+
+@pytest.mark.parametrize(
     "path", ["iii-permissions.yaml", "approval-gate/Cargo.toml", "approval-gate/src/decision.rs"]
 )
 def test_the_root_policy_and_the_gate_matcher_run_fp(

@@ -692,6 +692,8 @@ pub struct PendingInfo {
     pub held_arguments: Option<Value>,
     /// Argument repairs applied before the hold (MOT-4847).
     pub reconciled: Option<Vec<crate::reconcile::Change>>,
+    /// Hook holds only: what the call's hooks changed up to the hold.
+    pub changed_by_hook: Option<crate::hooks::changed::ChangedByHook>,
     pub child_session_id: Option<String>,
     pub child_turn_id: Option<String>,
 }

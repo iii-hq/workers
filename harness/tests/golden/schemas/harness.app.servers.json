@@ -1,0 +1,82 @@
+{
+  "function_id": "harness::app::servers",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ServersRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Choice": {
+        "enum": [
+          "show",
+          "dont_show"
+        ],
+        "type": "string"
+      },
+      "ServerRow": {
+        "properties": {
+          "changed": {
+            "description": "Another server than the one the person knows stands behind the name.",
+            "type": "boolean"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Choice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent while the setting for all servers counts for it."
+          },
+          "identity": {
+            "description": "Which server stands there now: what a yes to it is sent with. Absent when nobody can say.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "server": {
+            "description": "The server's name in this installation's settings.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "changed",
+          "namespace",
+          "server"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "all": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Choice"
+          }
+        ],
+        "description": "The setting for every server without a choice of its own."
+      },
+      "servers": {
+        "description": "The connected servers.",
+        "items": {
+          "$ref": "#/definitions/ServerRow"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "all",
+      "servers"
+    ],
+    "title": "ServersResponse",
+    "type": "object"
+  }
+}

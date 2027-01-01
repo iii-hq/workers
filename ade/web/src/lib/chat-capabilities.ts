@@ -26,6 +26,7 @@
  * | `optionHarnesses` | `<harness>::harness::options::get` (and `set`, `reset`, `on-changed`) | no mode or option control in that ACP agent's chats |
  * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
  * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
+ * | `appPictures`    | `harness::app::picture`     | a call's MCP App has no picture under it (`appTools`: the tools that bring one) |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
  * has `harness::retry`, `tmux::accounts::credential` and `session::patch-meta`
@@ -101,6 +102,10 @@ export interface ChatCapabilities {
    * the composer calls the first three and observes the last.
    */
   optionHarnesses: string[]
+  /** `harness::app::picture`: a call's MCP App is shown as a picture. */
+  appPictures: boolean
+  /** The MCP servers' tools that bring an app, while their server is there. */
+  appTools: string[]
 }
 
 /** The flags named by one function; `claudeAccounts` is three of them. */
@@ -112,6 +117,7 @@ type FunctionCapability = Exclude<
   | 'sessionHarnesses'
   | 'backgroundHarnesses'
   | 'optionHarnesses'
+  | 'appTools'
 >
 
 export const CAPABILITY_FUNCTIONS = {
@@ -131,6 +137,7 @@ export const CAPABILITY_FUNCTIONS = {
   harnessModels: 'harness::harnesses::models',
   sessionPreview: 'acp-client::sessions::preview',
   agentSignIn: 'acp-client::sign_in::start',
+  appPictures: 'harness::app::picture',
 } as const satisfies Record<FunctionCapability, string>
 
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
@@ -156,6 +163,8 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   sessionHarnesses: [],
   backgroundHarnesses: [],
   optionHarnesses: [],
+  appPictures: false,
+  appTools: [],
 }
 
 const ADOPT_SUFFIX = '::harness::adopt'
@@ -214,6 +223,18 @@ function set(next: ChatCapabilities): void {
   emit()
 }
 
+/** The tools of MCP servers that bring an app: their metadata names its page. */
+function toolsWithAnApp(rows: unknown): string[] {
+  if (!Array.isArray(rows)) return []
+  return rows
+    .filter((row) => {
+      const uri = row?.metadata?.ui?.resourceUri
+      return typeof uri === 'string' && uri.startsWith('ui://')
+    })
+    .map((row) => row.function_id)
+    .filter((id) => typeof id === 'string' && id.startsWith('mcp::'))
+}
+
 /** The capabilities in an `engine::functions::list` answer. */
 export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
   const rows = (response as { functions?: unknown } | null)?.functions
@@ -250,6 +271,8 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
     backgroundHarnesses: harnessesWithAll(ids, BACKGROUND_FUNCTION_SUFFIXES),
     optionHarnesses: harnessesWithAll(ids, AGENT_OPTIONS_SUFFIXES),
+    appPictures: ids.has(CAPABILITY_FUNCTIONS.appPictures),
+    appTools: toolsWithAnApp(rows),
   }
 }
 

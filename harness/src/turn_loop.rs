@@ -2364,6 +2364,7 @@ fn restore_checkpoints(
                     held_by: None,
                     held_arguments: None,
                     reconciled: None,
+                    changed_by_hook: None,
                     pending_timeout_ms: None,
                     pending_at: None,
                     namespace: None,
@@ -3118,7 +3119,8 @@ async fn finish_step(
                 crate::filesystem_scope::session_grants_in(&namespace, &implicit, &session_grants),
                 filesystem_boundary,
             );
-            let (eff_args, pre_ann) = match boxed(|| {
+            let repaired = crate::hooks::changed::ChangedByHook::repaired(reconciled.is_some());
+            let (eff_args, pre_ann, pre_changed) = match boxed(|| {
                 crate::limits::pre_call(
                     deps,
                     &record,
@@ -3136,6 +3138,7 @@ async fn finish_step(
                 crate::hooks::runner::PreCallOutcome::Continue {
                     arguments,
                     annotations,
+                    changed_by_hook,
                 } => {
                     let arguments = crate::filesystem_scope::inject(
                         &call.function_id,
@@ -3148,7 +3151,7 @@ async fn finish_step(
                         ),
                         filesystem_boundary,
                     );
-                    (arguments, annotations)
+                    (arguments, annotations, repaired.and(changed_by_hook))
                 }
                 crate::hooks::runner::PreCallOutcome::Deny(reason) => {
                     let mut data = call::ResultData {
@@ -3186,13 +3189,17 @@ async fn finish_step(
                     continue;
                 }
                 crate::hooks::runner::PreCallOutcome::Hold {
-                    held_by, arguments, ..
+                    held_by,
+                    arguments,
+                    changed_by_hook,
+                    ..
                 } => {
                     let info = call::PendingInfo {
                         pending_timeout_ms: None,
                         held_by: Some(held_by),
                         held_arguments: Some(arguments),
                         reconciled: reconciled.as_ref().map(|r| r.changes.clone()),
+                        changed_by_hook: Some(repaired.and(changed_by_hook)),
                         child_session_id: None,
                         child_turn_id: None,
                     };
@@ -3263,6 +3270,7 @@ async fn finish_step(
                         held_by: None,
                         held_arguments: None,
                         reconciled: None,
+                        changed_by_hook: None,
                         pending_timeout_ms: None,
                         pending_at: None,
                         namespace: call.namespace.clone(),
@@ -3291,6 +3299,7 @@ async fn finish_step(
                     held_by: None,
                     held_arguments: None,
                     reconciled: None,
+                    changed_by_hook: None,
                     pending_timeout_ms: None,
                     pending_at: None,
                     namespace: call.namespace.clone(),
@@ -3327,15 +3336,17 @@ async fn finish_step(
                 )
                 .await;
             let mut annotations = pre_ann;
-            let (data, post_ann, moved_root) = match post_outcome {
+            let (data, post_ann, moved_root, post_changed) = match post_outcome {
                 crate::hooks::runner::PostCallOutcome::Result {
                     result,
                     annotations,
                     fs_scope_root,
-                } => (result, annotations, fs_scope_root),
+                    changed_by_hook,
+                } => (result, annotations, fs_scope_root, changed_by_hook),
                 crate::hooks::runner::PostCallOutcome::Hold {
                     held_by,
                     annotations: _,
+                    changed_by_hook,
                 } => {
                     let info = call::PendingInfo {
                         pending_timeout_ms: None,
@@ -3344,6 +3355,7 @@ async fn finish_step(
                         // the fully pre-mutated args, not the model originals.
                         held_arguments: Some(eff_args.clone()),
                         reconciled: reconciled.as_ref().map(|r| r.changes.clone()),
+                        changed_by_hook: Some(pre_changed.and(changed_by_hook)),
                         child_session_id: None,
                         child_turn_id: None,
                     };
@@ -3386,6 +3398,7 @@ async fn finish_step(
             if moved_from.is_some() {
                 filesystem_root = record.options.filesystem_root().map(str::to_string);
             }
+            pre_changed.and(post_changed).write_to(&mut annotations);
             let entry_origin = origin_with(&record.turn_id, &annotations);
             let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
             append_function_result(&session, &record, call, &data, &entry_id, &entry_origin)
@@ -5420,6 +5433,7 @@ fn checkpoint_pending(
             held_by: info.held_by.clone(),
             held_arguments: info.held_arguments.clone(),
             reconciled: info.reconciled.clone(),
+            changed_by_hook: info.changed_by_hook,
             pending_timeout_ms: info.pending_timeout_ms,
             pending_at: Some(AgentMessage::now_ms()),
             namespace: call.namespace.clone(),
@@ -5443,6 +5457,7 @@ fn mark_done(record: &mut TurnRecord, call_id: &str, entry_id: &str) {
             held_by: None,
             held_arguments: None,
             reconciled: None,
+            changed_by_hook: None,
             pending_timeout_ms: None,
             pending_at: None,
             namespace: record.calls.get(call_id).and_then(|c| c.namespace.clone()),
@@ -5473,13 +5488,17 @@ async fn append_function_result_unboxed(
     entry_id: &str,
     origin: &Value,
 ) -> Result<(), HarnessError> {
-    let data = crate::side_chat::consult::mask::result(record, data.clone());
+    let shown = crate::side_chat::consult::mask::result(record, data.clone());
+    let mut origin = origin.clone();
+    if shown.content != data.content || shown.details != data.details {
+        crate::hooks::changed::ChangedByHook::add_result_to(&mut origin);
+    }
     let message = AgentMessage::FunctionResult(crate::types::message::FunctionResultMessage {
         role: crate::types::message::FunctionResultRoleTag::FunctionResult,
         function_call_id: call.id.clone(),
         function_id: call.function_id.clone(),
-        content: data.content,
-        details: data.details,
+        content: shown.content,
+        details: shown.details,
         is_error: data.is_error,
         timestamp: AgentMessage::now_ms(),
     });
@@ -5497,7 +5516,7 @@ async fn append_function_result_unboxed(
                 &message,
                 Some(entry_id),
                 None,
-                Some(origin),
+                Some(&origin),
             )
             .await
         {

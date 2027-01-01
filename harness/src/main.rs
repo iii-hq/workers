@@ -177,6 +177,7 @@ async fn main() -> Result<()> {
     // harness::turn, as the turns it releases may start some.
     harness::background::register(&deps);
     functions::register_all(&iii, &deps);
+    harness::app_picture::servers::watch(deps.clone());
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
     functions::harnesses::observe_router_changes(&iii);

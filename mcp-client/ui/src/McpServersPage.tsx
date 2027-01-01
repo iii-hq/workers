@@ -23,6 +23,7 @@ import { useContainerNarrow, useCopyFlash, usePaneState, useWorkerLive } from '@
 import { ChevronLeft, Copy, Download, FileJson, Plug, Plus, RefreshCw, X } from '@iii-workers/icons'
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AgentAccessView, coded } from './AgentAccessView'
+import { AppsSetting } from './AppsSetting'
 import { serverAccess } from './access'
 import { createApi } from './api'
 import { ConnectionView, Lines, ReviewPanel } from './ConnectionView'
@@ -38,9 +39,9 @@ import {
   sameJson,
 } from './config-model'
 import { FunctionDetail } from './FunctionDetail'
-import { ImportDialog } from './ImportDialog'
 import { type GateRead, gateDeps, probeVerdicts, readGate, writeBlock } from './gate-io'
 import { gateStatus, orphanBlocks, type Verdict } from './gate-rules'
+import { ImportDialog } from './ImportDialog'
 import { JsonView } from './JsonView'
 import { ProcessView } from './ProcessView'
 import {
@@ -716,7 +717,17 @@ export function McpServersPage({
                           {selection.server ? back('contents', selection.server) : null}
                           {adding ? back('contents', 'New server') : null}
                           {server?.manual === false && (item?.kind === 'connection' || item?.kind === 'access') ? (
-                            <StatusPanel variant="warn" headline="Manage this account in the worker that added it." />
+                            <>
+                              <StatusPanel variant="warn" headline="Manage this account in the worker that added it." />
+                              {item.kind === 'connection' ? (
+                                <AppsSetting
+                                  key={server.name}
+                                  iii={host.iii}
+                                  server={server.name}
+                                  functions={data.functions}
+                                />
+                              ) : null}
+                            </>
                           ) : (server || adding || selection.server) && item?.kind === 'connection' && draft ? (
                             <ConnectionView
                               key={adding ? '' : selection.server}
@@ -733,6 +744,11 @@ export function McpServersPage({
                               onRemove={server && !adding ? () => void remove(server) : null}
                               saving={saving}
                               blocked={data.workerDown ? WORKER_DOWN : null}
+                              apps={
+                                server && !adding ? (
+                                  <AppsSetting iii={host.iii} server={server.name} functions={data.functions} />
+                                ) : null
+                              }
                               action={
                                 server && !adding ? (
                                   <>

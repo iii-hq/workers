@@ -24,6 +24,7 @@ use crate::ask_store::Entry;
 use crate::call_card::{self, Always, CallCard, function_name};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::hooks::changed::ChangedByHook;
 use crate::hooks::runner::PreCallOutcome;
 use crate::types::turn::TurnRecord;
 
@@ -245,12 +246,16 @@ pub async fn pre_call(
         Ok(consult) => consult,
         Err(error) => return PreCallOutcome::Deny(error.to_string()),
     };
-    let mut arguments = arguments.clone();
+    let given = arguments;
+    let mut arguments = given.clone();
+    // An app's picture gets the arguments the chat shows, or none.
+    let mut changed = ChangedByHook::default();
     if let Some(consult) = consult {
         let root = record.options.filesystem_root();
         let (verdict, judged) =
             verdict(deps, &consult, function_id, namespace, &arguments, root).await;
         arguments = judged;
+        changed.input = arguments != *given;
         if let Verdict::Refuse(reason) = verdict {
             return PreCallOutcome::Deny(reason);
         }
@@ -273,6 +278,7 @@ pub async fn pre_call(
                     held_by: HOLDER.into(),
                     arguments,
                     annotations: Map::new(),
+                    changed_by_hook: changed,
                 },
                 Err(error) => PreCallOutcome::Deny(format!(
                     "The person would have to allow this, and could not be asked: {error}"
@@ -292,6 +298,7 @@ pub async fn pre_call(
             None,
         )
         .await
+        .noting(changed)
 }
 
 /// A held call the person allowed, about to run: what the conversation

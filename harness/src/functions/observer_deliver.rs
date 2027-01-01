@@ -737,10 +737,11 @@ fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
 
 /// Make `payload` what a call that `session_id`'s agent set up sends to
 /// `target` now, with nobody there to ask, or say why the call does not run:
-/// the conversation's limits, its folder, and the approval gate on the payload
-/// as it goes out. What an observer calls and a post-turn validator go through
-/// here. `turn` is the session's, `now` the policy it has by now, and `advice`
-/// what the agent reads when the gate refuses.
+/// the conversation's limits, whether the function is for agents at all, the
+/// conversation's folder, and the approval gate on the payload as it goes out.
+/// What an observer calls and a post-turn validator go through here. `turn` is
+/// the session's, `now` the policy it has by now, and `advice` what the agent
+/// reads when the gate refuses.
 pub(crate) async fn as_agents_call(
     deps: &Deps,
     session_id: &str,
@@ -775,6 +776,7 @@ pub(crate) async fn as_agents_call(
         crate::limits::still_runs(now, adds, payload)
             .map_err(|reason| format!("{reason}. {files_only}"))?;
     }
+    Box::pin(crate::page_only::check(&deps.iii, target, None, payload)).await?;
     let limited = now.is_some_and(FunctionPolicy::asks);
     let grants = if turn.is_some() {
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -1355,6 +1357,37 @@ mod tests {
             let ran = fake.calls_to(scaffold).len() > before;
             assert_eq!(ran, runs, "{allow:?} {start}: {outcome:?}");
         }
+    }
+
+    // Prevents: an observer that goes on calling a tool its server has since
+    // marked for its app's page only, as the target or as a condition.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tool_that_is_for_the_page_only_by_now_is_not_called() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let tool = "mcp::garden::water";
+        let fake = Fake::with_conversation().await;
+        let binding: Binding = serde_json::from_value(json!({
+            "id": "b_1", "created_at": 0, "owner": { "session_id": MAIN },
+            "capability": { "allow": ["*"] }, "target": { "function_id": tool },
+            "conditions": [{ "function_id": tool }],
+        }))
+        .unwrap();
+        let mark = json!({ "ui": { "visibility": ["app"] } });
+        fake.data.lock().unwrap().functions = [(tool.to_string(), mark)].into();
+        let (_, outcome) = call_target(&fake.deps, &binding, tool, json!({})).await;
+        assert!(outcome.unwrap_err().contains("only for its app's page"));
+        let steps = json!({ "through": [{ "function": tool, "payload": {} }] });
+        let (_, outcome) = call_target(&fake.deps, &binding, "fp::pipe", steps).await;
+        assert!(outcome.unwrap_err().contains("only for its app's page"));
+        // A queue would call it later, where nobody looks at the mark.
+        const QUEUE: &str = "engine::queue::enqueue";
+        let message = json!({ "queue": "later", "function_id": tool, "data": {} });
+        let (_, outcome) = call_target(&fake.deps, &binding, QUEUE, message).await;
+        assert!(outcome.unwrap_err().contains("only for its app's page"));
+        assert!(fake.calls_to(QUEUE).is_empty());
+        let skipped = conditions::evaluate(&fake.deps, &binding, json!({})).await;
+        assert!(skipped.is_err());
+        assert!(fake.calls_to(tool).is_empty() && fake.calls_to("fp::pipe").is_empty());
     }
 
     // Prevents: a function the conversation may not call, called for it by a

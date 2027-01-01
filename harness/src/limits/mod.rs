@@ -29,13 +29,14 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::observe::{agents_never_call, own_turn_only};
 use crate::functions::send::is_compact_command;
+use crate::hooks::changed::ChangedByHook;
 use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::consult::judge as consulted;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
 use judged::{Asks, By, Called, Judged, Made, judged};
 
-pub(crate) use judged::{FILES_ONLY, also_calls, in_another_stack, starts_elsewhere};
+pub(crate) use judged::{FILES_ONLY, also_calls, in_another_stack, reached, starts_elsewhere};
 
 pub mod check;
 mod judged;
@@ -593,16 +594,23 @@ pub async fn release(
     arguments: Value,
     description: Option<&str>,
 ) -> PreCallOutcome {
+    let given = arguments.clone();
     let judged = consulted::release(deps, record, function_id, namespace, arguments).await;
     let arguments = match judged {
         Ok(arguments) => arguments,
         Err(reason) => return PreCallOutcome::Deny(reason),
+    };
+    // An app's picture gets the arguments the chat shows, or none.
+    let changed = ChangedByHook {
+        input: arguments != given,
+        result: false,
     };
     let hooked = if held_by == HOLDER {
         // Held here after the whole chain: no hook is left to run.
         PreCallOutcome::Continue {
             arguments,
             annotations: Map::new(),
+            changed_by_hook: ChangedByHook::default(),
         }
     } else {
         deps.hooks
@@ -617,7 +625,8 @@ pub async fn release(
                 consulted::resumes_after(held_by),
             )
             .await
-    };
+    }
+    .noting(changed);
     let asked = if [HOLDER, consulted::HOLDER, crate::hooks::APPROVAL_GATE_ID].contains(&held_by) {
         Asked::Allowed
     } else {
@@ -767,11 +776,13 @@ async fn judge(
             PreCallOutcome::Continue {
                 arguments,
                 annotations,
+                changed_by_hook,
             },
         ) => PreCallOutcome::Hold {
             held_by: HOLDER.into(),
             arguments,
             annotations,
+            changed_by_hook,
         },
         (Ok(()), hooked) => hooked,
         (Err(error), _) => PreCallOutcome::Deny(format!(

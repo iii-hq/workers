@@ -32,6 +32,8 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 struct Settings {
     tools: Option<Value>,
     instructions: Option<String>,
+    /// It advertises resources.
+    resources: bool,
     /// Per tool name: the `result` or `error` member of the JSON-RPC answer.
     calls: HashMap<String, Value>,
     /// Per resource uri: the `result` of a `resources/read`.
@@ -80,6 +82,9 @@ impl Respond for Responder {
                     });
                     if let Some(text) = &s.instructions {
                         result["instructions"] = json!(text);
+                    }
+                    if s.resources {
+                        result["capabilities"]["resources"] = json!({});
                     }
                     json!({ "result": result })
                 }
@@ -165,6 +170,10 @@ impl McpMock {
 
     pub async fn on_read(&self, uri: &str, result: Value) {
         self.settings().reads.insert(uri.into(), result);
+    }
+
+    pub async fn with_resources(&self) {
+        self.settings().resources = true;
     }
 
     pub async fn instructions(&self, text: &str) {

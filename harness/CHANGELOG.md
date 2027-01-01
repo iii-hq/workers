@@ -29,7 +29,23 @@
   cannot call these, nor the shell worker's `shell::background::*` behind them.
   A job that a `fp::pipe` or `fp::batch` step or an observer's delivery started is
   its conversation's too: the person sees it, and `harness::stop` ends it.
-
+- **A picture of the MCP App a call brought.** `harness::app::picture
+  {session_id, entry_id, dark?, again?}`, internal, for the page that shows the
+  call: the app's page is read from the call's own server, told the stored
+  input and result, drawn by `browser::render-html` and kept with the session.
+  What a hook changed is not handed to the app. An app that loads from outside
+  has no picture. Needs a browser worker whose `render-html` takes `app`, and
+  an mcp-client that says which server stands behind a name (`mcp.identity`).
+- **Whose apps show is the person's choice.** `harness::app::servers` and
+  `harness::app::choose {server?, namespace?, choice, identity?}`, internal:
+  `show` or `dont_show` for one server, or for all that have no choice of their
+  own. When another server stands behind a known name, none of its apps shows
+  until the person has said yes to exactly that one (`identity`). Agents can call nothing under
+  `harness::app::`.
+- **A stored result says whether hooks changed the call.** Its entry's
+  `origin` carries `changed_by_hook {input, result}`, saved with the call when
+  it is held and added to after the release. A hook that fails or times out
+  counts as a change of both.
 - **Workers' widgets beside a conversation.** `harness::context-widgets { session_id }`
   (internal, agents are refused it) asks each worker whose native UI declares a widget
   for the Context what it knows of the conversation, and
@@ -416,6 +432,10 @@
   and the docs call iii function calls function calls; the usage-report keys keep their names
   (`tool_calls_total`, `tool_call_errors_total`).
 
+- **An agent's call to a tool that is only for its app's page is refused.** As MCP Apps hosts
+  do, it is not just left out of the agent's lists: a tool whose metadata has `ui.visibility`
+  without `model` isn't run as an agent's call, nor as an observer's target or condition. The
+  registry is asked at that moment, and only about the functions of MCP servers.
 - Claude Code's accounts, with a tmux that knows these fields: a sign-in's code goes to
   `tmux::accounts::login_code` as `secret_code`, masked in iii's traces, unless tmux's schema
   says it takes only `code` (read once until tmux's functions change); with no schema to read,

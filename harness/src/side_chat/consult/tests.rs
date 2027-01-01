@@ -619,11 +619,21 @@ async fn a_search_runs_without_the_files_the_conversation_may_not_read() {
         fake.data.lock().unwrap().allowed =
             BTreeMap::from([(FOLDER.to_string(), answer(decision))]);
         match judged(&fake, &turn, "coder::search", args.clone()).await {
-            PreCallOutcome::Continue { arguments, .. } if decision == "allow" => {
+            PreCallOutcome::Continue {
+                arguments,
+                changed_by_hook,
+                ..
+            } if decision == "allow" => {
                 assert_eq!(arguments["exclude_globs"], left);
+                assert!(changed_by_hook.input, "other arguments than the chat shows");
             }
-            PreCallOutcome::Hold { arguments, .. } if decision == "ask" => {
+            PreCallOutcome::Hold {
+                arguments,
+                changed_by_hook,
+                ..
+            } if decision == "ask" => {
                 assert_eq!(arguments["exclude_globs"], left);
+                assert!(changed_by_hook.input, "other arguments than the chat shows");
             }
             other => panic!("{other:?}"),
         }

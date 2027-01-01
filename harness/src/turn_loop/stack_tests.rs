@@ -5019,6 +5019,20 @@ fn observed_hook_points(hooks: &Value) -> Vec<String> {
         .collect()
 }
 
+/// What a test's `hooks` entry answers. `target`, `targets` and `observers` say who
+/// observes the hook point and are no part of a hook's answer.
+fn scripted_answer(function: &str, entry: &Value) -> Value {
+    let mut answer = entry.clone();
+    if let Some(fields) = answer.as_object_mut()
+        && function.starts_with("harness::hook::")
+    {
+        for who in ["target", "targets", "observers"] {
+            fields.remove(who);
+        }
+    }
+    answer
+}
+
 /// The observers of hook point `id`, as `hook` describes them. `observers` gives
 /// them as they are: a call through one is recorded and answered under its
 /// target, unless its id starts with `o_`.
@@ -5265,7 +5279,7 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 continue;
             }
             let result = match function.as_str() {
-                hook if !hooks[hook].is_null() => hooks[hook].clone(),
+                hook if !hooks[hook].is_null() => scripted_answer(hook, &hooks[hook]),
                 "engine::workers::register" => json!({"success": true}),
                 // `other_turns`: the turn records of other sessions, by session.
                 "state::get" | "harness::state::get" if data["scope"] == "harness_turn" => {
@@ -7024,4 +7038,245 @@ async fn an_extend_whose_profile_does_not_resolve_is_refused_and_the_turn_goes_o
     // A third identical call is answered locally, without the directory.
     let counts: Vec<u32> = record.failed_calls.values().map(|f| f.count).collect();
     assert_eq!(counts, [crate::call::REPEATED_FAILURE_LIMIT]);
+}
+
+/// What the app in a picture of `call_hold` is handed once `calls` stored its
+/// result.
+fn handed_to_the_app(calls: &[(String, Value)]) -> Value {
+    let stored = calls
+        .iter()
+        .rfind(|(function, data)| {
+            function == "session::append" && data["message"]["role"] == "function_result"
+        })
+        .map(|(_, data)| data.clone())
+        .expect("the result was stored");
+    let mut reply = bed_reply();
+    reply["entry_id"] = json!("e_reply");
+    let entries: Vec<crate::clients::LoadedEntry> =
+        serde_json::from_value(json!([reply, stored])).unwrap();
+    let entry = crate::ids::function_result_entry_id("t1", "call_hold");
+    let handed = crate::app_picture::handover(&entries, &entry).unwrap();
+    let mut given = json!({ "result": handed.result });
+    if let Some(input) = handed.input {
+        given["input"] = input;
+    }
+    given
+}
+
+/// [`hold_reply`] with an argument.
+fn bed_reply() -> Value {
+    let mut reply = hold_reply();
+    reply["message"]["content"][0]["arguments"]["payload"] = json!({"bed": "rose"});
+    reply
+}
+
+/// What `test::hold` returns: "tulip" in every field an app reads.
+fn bed_result() -> Value {
+    json!({"content": [{"type": "text", "text": "tulip"}],
+        "structuredContent": {"bed": "tulip"}, "_meta": {"ui": "tulip"}})
+}
+
+fn text_only(text: &str) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": false})
+}
+
+/// A call no hook changed is handed over whole. Once one did, the app gets what
+/// the chat shows: the changed text, and the input only if it is as the model
+/// gave it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_app_is_handed_what_the_chat_shows_of_its_call() {
+    let run = |mut hooks: Value| async move {
+        hooks["test::hold"] = bed_result();
+        let (_, calls, _) = generate_observed(bed_reply()["message"].clone(), hooks).await;
+        handed_to_the_app(&calls)
+    };
+    let unchanged = json!({"decision": "continue"});
+    let whole = run(json!({"harness::hook::on-pre-call": unchanged,
+        "harness::hook::on-post-call": unchanged}))
+    .await;
+    assert_eq!(whole["input"], json!({"bed": "rose"}));
+    assert_eq!(
+        whole["result"]["structuredContent"],
+        json!({"bed": "tulip"})
+    );
+    assert_eq!(whole["result"]["_meta"], json!({"ui": "tulip"}));
+
+    let masked = json!({"mutations": {"content": [{"type": "text", "text": "***"}]}});
+    let handed = run(json!({"harness::hook::on-post-call": masked})).await;
+    assert_eq!(
+        handed,
+        json!({"input": {"bed": "rose"}, "result": text_only("***")})
+    );
+    assert!(!handed.to_string().contains("tulip"), "{handed}");
+
+    let one_field = json!({"mutations": {"details": {"_meta": {"ui": "***"}}}});
+    let handed = run(json!({"harness::hook::on-post-call": one_field})).await;
+    assert_eq!(
+        handed,
+        json!({"input": {"bed": "rose"}, "result": text_only("tulip")})
+    );
+
+    let added = json!({"mutations": {"arguments": {"bed": "lily", "key": "k-1"}}});
+    let handed = run(json!({"harness::hook::on-pre-call": added})).await;
+    assert_eq!(handed, json!({"result": text_only("tulip")}));
+}
+
+/// The harness repairs arguments before the hooks see them, so the call ran
+/// with others than the stored ones, whether it ran at once or was held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_app_is_not_handed_arguments_the_harness_repaired() {
+    let mut reply = bed_reply();
+    reply["message"]["content"][0]["arguments"]["payload"] = json!({"bed": "5"});
+    let run = |hooks: Value| {
+        let reply = reply["message"].clone();
+        run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(reply),
+            hooks,
+            |deps| async move {
+                let mut hold = hold_in("default");
+                hold.parameters = Some(json!({"type": "object",
+                    "properties": {"bed": {"type": "integer"}}}));
+                crate::discovery::apply(&deps.functions, vec![hold]).await;
+                step_one(deps).await
+            },
+        )
+    };
+    let (_, calls, _) = run(json!({"test::hold": bed_result()})).await;
+    assert!(
+        calls
+            .iter()
+            .any(|(id, sent)| id == "test::hold" && sent["bed"] == 5),
+        "{calls:?}"
+    );
+    // The text says what was repaired, as the chat shows it.
+    let handed = handed_to_the_app(&calls);
+    assert_eq!(handed["result"]["content"][0]["text"], "tulip");
+    assert!(handed.get("input").is_none(), "{handed}");
+    assert!(
+        handed["result"].get("structuredContent").is_none(),
+        "{handed}"
+    );
+
+    let hold = json!({"harness::hook::on-pre-call": {"decision": "hold"}});
+    let (_, _, turn) = run(hold).await;
+    assert_eq!(
+        turn["calls"]["call_hold"]["changed_by_hook"],
+        json!({"input": true, "result": false}),
+        "{turn}"
+    );
+}
+
+/// The hook answers with an error: the call's result stands, and the app gets
+/// its text alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_app_is_handed_the_text_alone_after_a_failed_hook() {
+    let (_, calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(bed_reply()["message"].clone()),
+        json!({"harness::hook::on-post-call": {}, "test::hold": bed_result()}),
+        |function, _| function == "harness::hook::on-post-call",
+        step_one,
+    )
+    .await;
+    assert_eq!(
+        handed_to_the_app(&calls),
+        json!({"result": text_only("tulip")})
+    );
+}
+
+/// The note is saved with the held call, by a hook before the call and by one
+/// after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_call_is_saved_with_what_its_hooks_changed() {
+    let changing = json!({"decision": "hold", "mutations": {"arguments": {"bed": "lily"}}});
+    let plain = json!({"decision": "hold"});
+    for (hooks, input) in [
+        (json!({"harness::hook::on-pre-call": changing}), true),
+        (json!({"harness::hook::on-pre-call": plain}), false),
+        (
+            json!({"harness::hook::on-pre-call":
+                    {"mutations": {"arguments": {"bed": "lily"}}},
+                "harness::hook::on-post-call": plain}),
+            true,
+        ),
+        (json!({"harness::hook::on-post-call": plain}), false),
+    ] {
+        let (_, _, turn) = generate_observed(bed_reply()["message"].clone(), hooks.clone()).await;
+        let held = &turn["calls"]["call_hold"];
+        assert_eq!(held["state"], "pending", "{hooks}");
+        assert_eq!(
+            held["changed_by_hook"],
+            json!({"input": input, "result": false}),
+            "{hooks}"
+        );
+    }
+}
+
+/// After the yes the app gets what the note from the hold and the hooks since
+/// then leave it. A call held without a note counts as changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_released_call_adds_to_the_note_it_was_held_with() {
+    let nothing = json!({"input": false, "result": false});
+    let input = json!({"input": true, "result": false});
+    let mask = json!({"harness::hook::on-post-call":
+        {"mutations": {"content": [{"type": "text", "text": "***"}]}}});
+    for (note, hooks, expected) in [
+        (
+            input.clone(),
+            json!({}),
+            json!({"result": text_only("tulip")}),
+        ),
+        (
+            nothing.clone(),
+            mask.clone(),
+            json!({"input": {"bed": "rose"}, "result": text_only("***")}),
+        ),
+        (input, mask, json!({"result": text_only("***")})),
+        (
+            Value::Null,
+            json!({}),
+            json!({"result": text_only("tulip")}),
+        ),
+    ] {
+        let mut hooks = hooks;
+        hooks["test::hold"] = bed_result();
+        let mut held = held_call();
+        held["held_arguments"] = json!({"bed": "lily"});
+        held["changed_by_hook"] = note.clone();
+        let (_, calls, _) = release(json!({"call_hold": held}), hooks).await;
+        assert_eq!(handed_to_the_app(&calls), expected, "{note}");
+    }
+
+    let mut held = held_call();
+    held["held_arguments"] = json!({"bed": "rose"});
+    held["changed_by_hook"] = nothing;
+    let hooks = json!({"test::hold": bed_result()});
+    let (_, calls, _) = release(json!({"call_hold": held}), hooks).await;
+    let whole = handed_to_the_app(&calls);
+    assert_eq!(whole["input"], json!({"bed": "rose"}));
+    assert_eq!(whole["result"]["_meta"], json!({"ui": "tulip"}));
+}
+
+/// A released call another hook holds keeps the note of its first hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_held_again_keeps_the_note_of_its_first_hold() {
+    let mut held = held_call();
+    held["changed_by_hook"] = json!({"input": true, "result": false});
+    for hooks in [
+        json!({"harness::hook::on-pre-call":
+            {"decision": "hold", "targets": ["test::gate", "test::second"]}}),
+        json!({"harness::hook::on-post-call": {"decision": "hold"}}),
+    ] {
+        let (_, _, turn) = release(json!({"call_hold": held.clone()}), hooks.clone()).await;
+        let again = &turn["calls"]["call_hold"];
+        assert_eq!(again["state"], "pending", "{hooks}");
+        assert_eq!(
+            again["changed_by_hook"],
+            json!({"input": true, "result": false}),
+            "{hooks}"
+        );
+    }
 }

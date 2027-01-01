@@ -14,6 +14,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { AppPicture } from '@/components/chat/AppPicture'
 import { DrawnCheck } from '@/components/chat/ChatGlyphs'
 import { CopyMessageButton } from '@/components/chat/CopyMessageButton'
 import { ResultPictures } from '@/components/chat/MessagePicture'
@@ -1206,6 +1207,9 @@ export function FunctionCallCard({
             {customDisplay ?? customTerminal}
           </FunctionRendererPresence>
         </div>
+      ) : null}
+      {!running && !pending && message.functionId.startsWith('mcp::') ? (
+        <AppPicture message={message} text={!open} />
       ) : null}
       {/* A worker's display card is the row's content; the identity strip
  and raw payload follow it rather than sitting between the header

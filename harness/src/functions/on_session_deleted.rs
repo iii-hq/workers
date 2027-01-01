@@ -58,6 +58,7 @@ pub async fn handle(
     let cfg = deps.cfg().await;
     crate::filesystem_grants::purge(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     crate::budget::purge(deps, &event.session_id, cfg.session_timeout_ms).await?;
+    crate::app_picture::draw::forget(deps, &event.session_id, cfg.session_timeout_ms).await?;
     crate::context_snapshot::delete(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     // Best-effort: a back-off or a log line left behind is harmless (nothing
     // reads a deleted conversation's back-off, and the log ring rotates the

@@ -97,6 +97,22 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::needs_you::ListRequest, crate::needs_you::ListResponse>(
             crate::needs_you::LIST_ID,
         ),
+        spec::<
+            crate::app_picture::draw::AppPictureRequest,
+            crate::app_picture::draw::AppPictureResponse,
+        >(crate::app_picture::draw::PICTURE_ID),
+        spec::<
+            crate::app_picture::draw::AppPicturesRequest,
+            crate::app_picture::draw::AppPicturesResponse,
+        >(crate::app_picture::draw::PICTURES_ID),
+        spec::<
+            crate::app_picture::servers::ServersRequest,
+            crate::app_picture::servers::ServersResponse,
+        >(crate::app_picture::servers::SERVERS_ID),
+        spec::<
+            crate::app_picture::servers::ChooseRequest,
+            crate::app_picture::servers::ServersResponse,
+        >(crate::app_picture::servers::CHOOSE_ID),
         spec::<crate::background::ListRequest, crate::background::ListAnswer>(
             crate::background::LIST_ID,
         ),

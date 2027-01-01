@@ -351,7 +351,8 @@ async fn dropping_the_guard_kills_the_group() {
     let resolved = Resolved {
         values: Default::default(),
     };
-    let mut s = mcp_client::stdio::spawn(&entry, &resolved, &std::env::temp_dir()).unwrap();
+    let mut s =
+        mcp_client::stdio::spawn(&entry, &entry.command, &resolved, &std::env::temp_dir()).unwrap();
     let child = s.pid.unwrap() as i32;
     let mut line = String::new();
     BufReader::new(&mut s.stderr)

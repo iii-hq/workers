@@ -163,6 +163,10 @@ SHARED_TEST_SUPPORT = {
     "identity/src/": ("chat-client",),
     "chat-server/Cargo.toml": ("chat-client",),
     "chat-server/src/": ("chat-client",),
+    # harness's app picture test stands in for the browser worker with its schema, and for
+    # mcp-client with what that one registers.
+    "browser/tests/golden/schemas/browser.render-html.json": ("harness",),
+    "mcp-client/tests/fixtures/server_with_an_app.json": ("harness",),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),

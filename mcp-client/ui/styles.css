@@ -1598,3 +1598,11 @@
     align-items: stretch;
   }
 }
+
+/* Whose apps show: the choice, and a changed server's own button beside it. */
+[data-iii-ui="mcp-client"] .mcp-ui-apps-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

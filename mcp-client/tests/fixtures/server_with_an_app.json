@@ -1,0 +1,99 @@
+[
+  {
+    "id": "mcp::garden::beds",
+    "metadata": {
+      "mcp": {
+        "identity": "IDENTITY",
+        "server": "garden",
+        "tool": "beds"
+      },
+      "ui": {
+        "resourceUri": "ui://garden/beds.html"
+      },
+      "ui_read": "mcp::garden::ui::read"
+    },
+    "request_format": {
+      "type": "object"
+    }
+  },
+  {
+    "id": "mcp::garden::resources::list",
+    "metadata": {
+      "mcp": {
+        "resource": "list",
+        "server": "garden"
+      }
+    },
+    "request_format": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "id": "mcp::garden::resources::read",
+    "metadata": {
+      "mcp": {
+        "resource": "read",
+        "server": "garden"
+      }
+    },
+    "request_format": {
+      "additionalProperties": false,
+      "properties": {
+        "uri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "id": "mcp::garden::ui::read",
+    "metadata": {
+      "internal": true,
+      "mcp": {
+        "identity": "IDENTITY",
+        "server": "garden",
+        "views": true
+      }
+    },
+    "request_format": {
+      "additionalProperties": false,
+      "properties": {
+        "identity": {
+          "description": "The server it has to come from, as the tools' metadata says it (`mcp.identity`). Refused as `another_server` when another one answers.",
+          "type": "string"
+        },
+        "uri": {
+          "description": "The view's ui:// address",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "id": "mcp::garden::water",
+    "metadata": {
+      "mcp": {
+        "identity": "IDENTITY",
+        "server": "garden",
+        "tool": "water"
+      }
+    },
+    "request_format": {
+      "type": "object"
+    }
+  }
+]

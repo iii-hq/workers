@@ -178,6 +178,22 @@ pub struct Wanted {
 
 pub type WantedSet = BTreeMap<String, Wanted>;
 
+/// Writes which server stands behind the name ([`crate::identity`]) beside it,
+/// in the metadata of each of its tools.
+pub fn say_identity(wanted: &mut WantedSet, identity: Option<&str>) {
+    let Some(identity) = identity else { return };
+    for tool in wanted.values_mut() {
+        if let Some(mcp) = tool
+            .def
+            .metadata
+            .get_mut("mcp")
+            .and_then(Value::as_object_mut)
+        {
+            mcp.insert("identity".into(), json!(identity));
+        }
+    }
+}
+
 /// The functions a tool listing wants, in id order, and the tools it skips.
 /// The first of two tools with the same name wins.
 pub fn tool_wanted(
@@ -267,7 +283,10 @@ pub fn tool_wanted(
             ),
             request_format: json!({
                 "type": "object",
-                "properties": {"uri": {"type": "string", "description": "The view's ui:// address"}},
+                "properties": {
+                    "uri": {"type": "string", "description": "The view's ui:// address"},
+                    "identity": {"type": "string", "description": "The server it has to come from, as the tools' metadata says it (`mcp.identity`). Refused as `another_server` when another one answers."}
+                },
                 "required": ["uri"],
                 "additionalProperties": false
             }),

@@ -408,6 +408,34 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        crate::app_picture::draw::PICTURE_ID,
+        crate::app_picture::draw::PICTURE_DESC,
+        |d, r| async move { crate::app_picture::draw::picture(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::app_picture::draw::PICTURES_ID,
+        crate::app_picture::draw::PICTURES_DESC,
+        |d, r| async move { crate::app_picture::draw::pictures(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::app_picture::servers::SERVERS_ID,
+        crate::app_picture::servers::SERVERS_DESC,
+        |d, r| async move { crate::app_picture::servers::servers(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::app_picture::servers::CHOOSE_ID,
+        crate::app_picture::servers::CHOOSE_DESC,
+        |d, r| async move { crate::app_picture::servers::choose(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         crate::background::LIST_ID,
         crate::background::LIST_DESC,
         |d, r| async move { crate::background::list(&d, r).await },

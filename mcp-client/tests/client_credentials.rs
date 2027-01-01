@@ -193,6 +193,36 @@ async fn a_401_re_resolves_a_bearer_key_and_retries_once() {
     assert_eq!(mock.requests("tools/call").await.len(), 2);
 }
 
+/// A refused key is looked up again together with the address: when that leads
+/// to another server by then, its session is a new connection, not a retry.
+#[tokio::test]
+async fn a_401_never_carries_a_call_over_to_another_server() {
+    let (first, second) = (echo_mock().await, echo_mock().await);
+    first.require_bearer("k1").await;
+    second.require_bearer("k2").await;
+    let host = FakeHost::new();
+    host.set_secret("secret://KEY", "k1");
+    host.set_secret("secret://URL", &first.url());
+    let entry = json!({"type": "http", "url": "secret://URL",
+        "auth": {"type": "bearer", "token": "secret://KEY"}});
+    let manager = connect(&host, json!({"mcpServers": {"srv": entry}})).await;
+    settle(&manager, State::Ready).await;
+    let said = || host.def(ECHO).unwrap().metadata["mcp"]["identity"].clone();
+    let known = said();
+    assert!(known.is_string(), "{known}");
+
+    host.set_secret("secret://KEY", "k2");
+    host.set_secret("secret://URL", &second.url());
+    first.require_bearer("k2").await;
+    assert!(host.call(ECHO, json!({})).await.is_err());
+    assert!(second.requests("tools/call").await.is_empty());
+    // The normal way: its tools are listed first, and say who it is.
+    eventually("the other server's tools", || async { said() != known }).await;
+    settle(&manager, State::Ready).await;
+    assert_eq!(host.call(ECHO, json!({})).await, Ok(hi()));
+    assert_eq!(second.requests("tools/call").await.len(), 1);
+}
+
 #[tokio::test]
 async fn a_rejected_bearer_key_fails_after_exactly_one_retry() {
     let (mock, host, manager) = keyed_ready().await;

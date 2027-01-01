@@ -457,6 +457,16 @@ pub async fn invoke(
     if function_id == OBSERVE_ID {
         return intercept_observe(deps, arguments, session_id, caller, policy).await;
     }
+    if let Err(refusal) = Box::pin(crate::page_only::check(
+        &deps.iii,
+        function_id,
+        namespace,
+        arguments,
+    ))
+    .await
+    {
+        return error_result(refusal);
+    }
     let files_only;
     let mut start_note = None;
     let arguments =
@@ -686,6 +696,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
             "mcp-client::",
+            // Whose apps show is the person's choice, and the pictures are for
+            // the page that shows the chat.
+            "harness::app::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
             // The target of the shells' notices: whoever calls it, or has an
@@ -1665,6 +1678,9 @@ async fn resolve_target(
             if let Some(reason) = crate::limits::persons_only(&target.function_id, &arguments) {
                 return Err(HarnessError::InvalidRequest(reason));
             }
+            crate::page_only::check(&deps.iii, &target.function_id, None, &arguments)
+                .await
+                .map_err(HarnessError::InvalidRequest)?;
             crate::limits::inner_calls(
                 deps,
                 session_id,
@@ -1714,6 +1730,9 @@ async fn authorize_conditions(
             "context": { "owner_session_id": session_id },
         });
         let id = &condition.function_id;
+        crate::page_only::check(&deps.iii, id, None, &Value::Null)
+            .await
+            .map_err(HarnessError::InvalidRequest)?;
         approval_allows_unattended(deps, id, session_id, &arguments, policy.asks())
             .await
             .map_err(HarnessError::InvalidRequest)?;
@@ -1915,6 +1934,9 @@ async fn observe_post_turn(
         .map_err(HarnessError::InvalidRequest)?;
     crate::limits::still_runs(functions, &validator, &template)
         .map_err(|reason| told(&reason, VALIDATOR_ADVICE))?;
+    crate::page_only::check(&deps.iii, &validator, None, &template)
+        .await
+        .map_err(HarnessError::InvalidRequest)?;
     let limited = policy.asks();
     approval_allows(
         deps,
@@ -3549,6 +3571,8 @@ pub(crate) mod tests {
         // send a stored secret, and a sign-in mints a credential.
         "mcp-client::servers::approve",
         "mcp-client::login::start",
+        crate::app_picture::servers::CHOOSE_ID,
+        crate::app_picture::draw::PICTURE_ID,
         // Console controls that take any session's id.
         crate::functions::UNQUEUE_ID,
         crate::functions::TEARDOWN_ID,

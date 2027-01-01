@@ -32,6 +32,8 @@ iii-console-ui = { path = "../crates/console-ui" }
 rmcp = { version = "=3.11.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider", "transport-child-process", "auth"] }
 # ring, not aws-lc-rs: no C build on musl, armv7 and Windows.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+# The random key and the keyed hash of a server's identity.
+ring = "0.17"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 process-wrap = { version = "10", features = ["tokio1"] }
 async-trait = "0.1"

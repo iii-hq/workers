@@ -58,6 +58,7 @@ import { JumpPill } from '@/components/ui/JumpPill'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { useBringsAnApp, useKeptAppPictures } from '@/lib/app-pictures'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import {
@@ -732,6 +733,8 @@ export function MessageList({
   // pushes the transcript down under the reader. Once per id; the store
   // dedupes reads still in flight, and opening a card is the retry.
   const requestedDisplayIdsRef = useRef(new Set<string>())
+  const bringsAnApp = useBringsAnApp()
+  useKeptAppPictures(rawMessages)
   useEffect(() => {
     if (!onLoadActivityEntries) return
     const display = new Map<string, boolean>()
@@ -751,7 +754,7 @@ export function MessageList({
         ? flat.row.items.flatMap((item) =>
             item.kind === 'function-call' &&
             item.message.unloaded &&
-            isDisplay(item.message.functionId)
+            (isDisplay(item.message.functionId) || bringsAnApp(item.message))
               ? [item.message]
               : [],
           )
@@ -763,7 +766,7 @@ export function MessageList({
     if (ids.length === 0) return
     for (const id of ids) requestedDisplayIdsRef.current.add(id)
     void onLoadActivityEntries(ids)
-  }, [flatRows, renderers, onLoadActivityEntries])
+  }, [flatRows, renderers, onLoadActivityEntries, bringsAnApp])
   const [stickyRowKeys, setStickyRowKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   )
@@ -2257,6 +2260,7 @@ function FunctionCallGroup({
       (renderer) =>
         renderer.isMatch(functionId) && renderer.metadata?.display === true,
     )
+  const bringsAnApp = useBringsAnApp()
   const collapsedItems = collapsedTimelineActivities(row.items, (call) => {
     if (awaitingQuestionIds?.has(call.id)) return true
     // A call whose shell or monitor still runs keeps its chip or live card
@@ -2266,6 +2270,8 @@ function FunctionCallGroup({
     // Observe receipts stay visible as durable activity receipts without
     // opting the engine renderer into the richer `display` presentation.
     if (call.functionId === 'harness::observe') return true
+    // The picture of its app is what the call is there to show.
+    if (bringsAnApp(call)) return true
     if (call.unloaded) return hasDisplayRenderer(call.functionId)
 
     const rendered = firstRendered(renderers, (renderer) => {

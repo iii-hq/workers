@@ -532,6 +532,11 @@ pub struct CallCheckpoint {
     /// still notes them on the result and its origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconciled: Option<Vec<crate::reconcile::Change>>,
+    /// What the call's hooks had changed when it was held; what the hooks
+    /// after the release change is added to it. Absent on a call that was
+    /// never held, and on records written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_by_hook: Option<crate::hooks::changed::ChangedByHook>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1246,6 +1251,7 @@ pub(crate) mod tests {
             held_by: None,
             held_arguments: None,
             reconciled: None,
+            changed_by_hook: None,
             pending_timeout_ms: None,
             pending_at: None,
             namespace: None,

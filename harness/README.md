@@ -3148,6 +3148,53 @@ harness's agent ran on that account), the `harness_switch { from, to }`
 custom entry. A crash between steps leaves a chat that still sends. Callers
 give the call a timeout above the 15 s release (the ADE uses 60 s).
 
+## MCP Apps in the chat (`harness::app`)
+
+When a tool of an MCP server brings an app along (a `ui://` page), the page that
+shows the call can have a still picture of it. These functions are internal and
+refused to agents:
+
+- `harness::app::picture { session_id, entry_id, dark?, again? }` answers the
+  picture of the call whose result is `entry_id`, and draws it when there is none
+  yet: `{ server, namespace, picture?: { attachment_id, width, height, cut,
+  reduced, unasked }, changed?: { identity, read }, reason?, left_out?, at }`, or
+  `null` when the call brought no app or the person doesn't want this server's.
+  `again` tries once more where there is no picture; a picture that is there
+  stays.
+- `harness::app::pictures { session_id }` answers the kept ones, by entry.
+- `harness::app::servers {}` answers whose apps show: `{ all, servers: [{ server,
+  namespace, choice?, changed, identity? }] }`, the connected ones.
+- `harness::app::choose { choice, server?, namespace?, identity? }` keeps the
+  person's choice, `show` or `dont_show`, and answers as `servers` does. `null`
+  takes a server's own choice back. Without `server` it is the choice for all
+  that have none of their own. A request without `choice`, or with a field nobody
+  knows, is refused.
+
+The app's page is read from the call's own server (`mcp::<server>::ui::read`) and
+drawn by `browser::render-html`, 760 px wide and up to 2,000 px high. It is told
+the stored arguments and result. When a hook changed the call or its result, it
+gets no arguments and only the text the chat shows (`changed_by_hook`, under
+[Hook points](#hook-points)).
+
+`reason` says why there is no picture: `needs_internet` (the app loads from
+addresses outside; `left_out` names them), `unread` (the server or the page
+couldn't be read), `no_browser` (no browser worker, or one that draws no apps),
+`no_answer` (whether there is one, or whether the call brought an app, couldn't
+be asked), `no_chromium`, `no_sandbox`, `too_big`, `too_slow`, `too_many` (this
+session tried 20 within the last hour), `left_its_page`, `empty`, `withheld`
+(the app shows nothing from what is left of a changed call), `server_changed`
+(below) and `failed`. All but `no_answer`, `too_many` and `server_changed` are
+kept with the session, as a picture is.
+
+Whose apps show is the person's choice, for one server or for all that have none
+of their own. The choice belongs to the server and not to its name: the harness
+notes the `mcp.identity` that mcp-client writes on a server's tools. While another
+server stands behind a known name, `harness::app::picture` answers
+`server_changed` and draws nothing, until the person has said yes to that one:
+`harness::app::choose` takes `show` for a changed server only with the `identity`
+that stands there now, and answers `changed_again` otherwise. A server whose tools
+carry no identity, or not all the same one, has no picture.
+
 ## Chats that call other chats
 
 **Who sent a message.** An agent's `harness::send` leaves a message that knows
@@ -3373,6 +3420,20 @@ target is never called.
 | `harness::hook::on-post-call` | After the called function returns, before the result is persisted. May rewrite the result, withhold it, or move the session's working directory (below). | `call`, `result { function_call_id, function_id, content, is_error, details }` | `decision`, `held_by?`, `result?`, `annotations?` |
 | `harness::hook::on-post-turn` | At finalize, after the output contract validated the result. A deny re-prompts the turn (bounded by `max_validation_retries`). | `result` (the turn's result) | `decision`, `reason?`, `prompt?` |
 
+A called function's result entry says in its `origin` what the call's hooks
+changed: `changed_by_hook { input, result }`. A hook that fails, times out or
+gives an answer that does not say for certain what it changed (a field the
+point does not take, one in another place, or a `null` for `arguments`,
+`content`, `is_error` or `fs_scope`) counts as a change of both. A held call
+keeps the note on its checkpoint, and what the hooks after the release change is
+added to it. Arguments the harness repaired to fit the function's schema count as
+a changed input too: the call ran with others than the stored ones.
+An app's picture gets what the chat shows, so a call that ran with other
+arguments than the ones shown, and a result shown with other text, count as
+changed too. Only the harness writes the note: an annotation of that name is
+dropped.
+An entry without the note counts as changed.
+
 Hook args: `{ functions?, sessions?, payload?, result_into?, retry_prompt?,
 priority?, timeout_ms?, on_error?, inject_prompt?, input? }` — `functions` globs select
 the called functions (`on-pre-call`, `on-post-call`), `sessions` globs the
@@ -3564,7 +3625,9 @@ and its sub-agents did themselves, nor of its own `session::*` events (`own-call
 would notify itself for as long as nobody looks. The
 session's dispatch policy must allow that function, as it must allow a target
 or a condition; functions no agent may call (credential and private state
-accessors, `harness::observer::deliver`) are refused either way. `workflow::start`
+accessors, `harness::observer::deliver`) are refused either way. A tool an MCP server
+marks for its app's page only (`ui.visibility` without `model`) is refused as an agent's
+call, and as a target or a condition. `workflow::start`
 is refused as a target, and a stored binding that names it does not fire: a
 delivered call skips the pre-call hook that stamps the caller's folder. Allowing a
 private event source (`state::on-changed`, `shell::on-job-finished`,

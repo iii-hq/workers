@@ -348,6 +348,10 @@ harness::accounts::update  each time
 harness::accounts::usage::read  read
 harness::agent-named  asks
 harness::agent::extend  asks
+harness::app::choose  asks
+harness::app::picture  asks
+harness::app::pictures  asks
+harness::app::servers  asks
 harness::ask  asks
 harness::ask::answer  asks
 harness::ask::dismiss  asks
