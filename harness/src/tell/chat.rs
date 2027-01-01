@@ -1,6 +1,8 @@
 //! What two chats are to each other: may one write to the other, and is the
 //! person asked first.
 
+use serde_json::json;
+
 use crate::clients::session::SessionSummary;
 use crate::deps::Deps;
 use crate::functions::harnesses::III;
@@ -10,20 +12,60 @@ use crate::skip_permissions::SkipPermissionsSource;
 const ARCHIVED_AT: &str = "archived_at";
 const APPROVAL_SETTINGS_TIMEOUT_MS: u64 = 3_000;
 
+/// The longest title anybody is told, in characters.
+const TITLE_MAX: usize = 200;
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Chat {
     pub session_id: String,
+    /// What may be told of it: empty until [`told`].
     pub title: String,
     pub harness: String,
     /// None: the chat is in no project.
     pub project: Option<String>,
+    /// As its title: None until [`told`].
     pub folder: Option<String>,
     pub working: bool,
     /// Why nobody writes to it, nor it to others.
     pub closed: Option<&'static str>,
+    pub(super) stored: Stored,
+}
+
+/// A chat's title and folder as they are: to compare and to cut private values
+/// out of ([`told`]), and for nobody to be told.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Stored {
+    title: String,
+    folder: Option<String>,
+}
+
+/// Fill in what the chat `to`, and its person, may be told of `chats` when the
+/// agent of `by` writes to it, or asks for itself: their titles and folders
+/// without private values, all of them in one question. When nobody could check
+/// them in time they have neither.
+pub async fn told(deps: &Deps, by: &str, to: &str, chats: &mut [Chat]) {
+    // Before the cut: a value with a mark nobody sees in it is whole again
+    // without the mark.
+    let seen = |it: &Stored| {
+        let folder = it.folder.as_deref().map(super::visible);
+        json!([super::visible(&it.title), folder])
+    };
+    let stored: Vec<_> = chats.iter().map(|chat| seen(&chat.stored)).collect();
+    let clean =
+        crate::calling_chat::without_private_values(deps, by, Some(to), json!(stored)).await;
+    let clean = clean.and_then(|clean| serde_json::from_value(clean).ok());
+    let clean: Vec<(String, Option<String>)> = clean.unwrap_or_default();
+    let mut clean = clean.into_iter();
+    for chat in chats {
+        let (title, folder) = clean.next().unwrap_or_default();
+        // Shortened after the cut: a part of a value is not known for one.
+        chat.title = crate::description::one_line(&title, TITLE_MAX);
+        chat.folder = folder;
+    }
 }
 
 impl Chat {
+    /// Without a title and a folder until it is [`told`].
     pub fn of(summary: &SessionSummary) -> Self {
         let metadata = summary.metadata.as_ref();
         let get = |key: &str| metadata.and_then(|m| m.get(key));
@@ -49,7 +91,7 @@ impl Chat {
         };
         Self {
             session_id: summary.session_id.clone(),
-            title: super::visible(&crate::description::one_line(&summary.title, 200)),
+            title: String::new(),
             harness: summary
                 .harness
                 .clone()
@@ -59,9 +101,13 @@ impl Chat {
                 .meta_str(crate::projects::METADATA_KEY)
                 .filter(|id| *id != crate::projects::NONE)
                 .map(str::to_string),
-            folder,
+            folder: None,
             working: summary.status.as_deref() == Some("working"),
             closed,
+            stored: Stored {
+                title: summary.title.clone(),
+                folder,
+            },
         }
     }
 
@@ -85,7 +131,9 @@ impl Chat {
     pub fn same_project(&self, other: &Chat) -> bool {
         match (&self.project, &other.project) {
             (Some(mine), Some(theirs)) => mine == theirs,
-            (None, None) => self.folder.is_some() && self.folder == other.folder,
+            (None, None) => {
+                self.stored.folder.is_some() && self.stored.folder == other.stored.folder
+            }
             _ => false,
         }
     }
@@ -195,6 +243,7 @@ mod tests {
             folder: None,
             working: false,
             closed: None,
+            stored: Stored::default(),
         };
         let mut cfg = (*stack.deps.cfg().await).clone();
         for on in [false, true] {
@@ -239,9 +288,14 @@ mod tests {
         let top = chat(json!({ "fs_scope": { "root": "/" } }));
         assert!(top.same_project(&in_project("none", "//")));
         assert_eq!(
-            (top.folder_name(), loose.folder_name()),
-            (Some("/"), Some("shop"))
+            (&top.folder, top.folder_name()),
+            (&None, None),
+            "until told"
         );
+        for (mut chat, name) in [(top, "/"), (loose, "shop")] {
+            chat.folder = chat.stored.folder.clone();
+            assert_eq!(chat.folder_name(), Some(name));
+        }
         assert!(
             !chat(json!({})).same_project(&chat(json!({}))),
             "no folder says nothing"

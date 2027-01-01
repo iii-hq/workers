@@ -57,7 +57,7 @@ async fn acknowledge(stack: &Stack, record: &TurnRecord, annotations: Value) {
     let outcome = stack
         .deps
         .hooks
-        .run_pre_generate(record, 0, None, &[], 0, &[], &entries)
+        .run_pre_generate(&stack.deps, record, 0, None, &[], 0, &[], &entries)
         .await;
     assert!(matches!(
         outcome,
@@ -494,11 +494,11 @@ async fn concurrent_duplicate_ack_cas_retry_and_terminal_are_immutable() {
         stack
             .deps
             .hooks
-            .run_pre_generate(&record, 0, None, &[], 0, &[], &entries),
+            .run_pre_generate(&stack.deps, &record, 0, None, &[], 0, &[], &entries),
         stack
             .deps
             .hooks
-            .run_pre_generate(&record, 0, None, &[], 0, &[], &entries)
+            .run_pre_generate(&stack.deps, &record, 0, None, &[], 0, &[], &entries)
     );
     assert!(matches!(
         a,
@@ -679,7 +679,7 @@ async fn a_memory_hook_turn_lists_once_reads_no_transcript_and_acks_once() {
         let outcome = stack
             .deps
             .hooks
-            .run_pre_generate(&record, step, None, &[], 0, &[], &entries)
+            .run_pre_generate(&stack.deps, &record, step, None, &[], 0, &[], &entries)
             .await;
         assert!(matches!(
             outcome,
@@ -718,7 +718,7 @@ async fn a_failed_memory_call_makes_the_next_step_ask_the_registry_again() {
         stack
             .deps
             .hooks
-            .run_pre_generate(&record, n, None, &[], 0, &[], &entries)
+            .run_pre_generate(&stack.deps, &record, n, None, &[], 0, &[], &entries)
     };
     let lists = || {
         let calls = stack.data.lock().unwrap().calls.clone();
@@ -764,7 +764,7 @@ async fn a_stalled_recall_ledger_holds_the_memory_hook_one_timeout_at_most() {
     let outcome = stack
         .deps
         .hooks
-        .run_pre_generate(&record, 0, None, &[], 0, &[], &entries)
+        .run_pre_generate(&stack.deps, &record, 0, None, &[], 0, &[], &entries)
         .await;
     let held = started.elapsed();
     assert!(matches!(

@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Claude Code knows when and how to use a canvas.** The note sessions get about
+  iii says that screens are shown on a canvas of the `canvas` worker before they
+  are built, where the guide to pulling what one has and saving to it is
+  (`directory::skills::get id=canvas`, then `id=canvas/craft`), and to give the
+  session id in every `canvas::` call: without it the call counts as the
+  person's, and their notes don't reach the conversation. A conversation that
+  already has the note keeps the old one until it is compacted or you start a new
+  one.
 - **Claude Code is told how to write to another conversation's agent**
   (`harness::tell`, `harness::peers`), whatever account or harness that one runs
   in. In the modes that ask you about commands it does so without a permission
@@ -209,6 +217,11 @@
   Chat says why. A message that Claude Code took while its Enter waited is not said to be
   lost, and a permission's dialog is not closed as the screen of a command. Words in the
   prompt that read like a dialog's ("Do you want …") no longer keep a turn from ending.
+- **A Monitor's permission card says what it runs.** It showed only the description
+  Claude wrote. A Monitor that runs a command now has the card the same command has in
+  `Bash`: the command, its marks and its Always choices. One that opens a WebSocket shows
+  the address and says that it reaches the internet. A `Bash` rule or "accept edits" that
+  you removed in the Chat has Claude Code ask again for a Monitor's command too.
 - **A worker that runs for long doesn't end up asking about every call.** What a
   conversation runs reaches the internet through the worker's proxy. When a program
   was gone and the server it had talked to never closed its side, the proxy kept both
