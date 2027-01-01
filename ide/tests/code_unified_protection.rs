@@ -16,6 +16,8 @@
 //! protect a matching in-jail path with the redacted S211.
 
 use ide::code::config::CoderConfig;
+use ide::code::functions::{move_file, search};
+use ide::code::path::PathResolver;
 use ide::config::{FsConfig, ShellConfig};
 use ide::configuration::build_runtime;
 use ide::fs::{ReadArgs, StatArgs};
@@ -106,4 +108,53 @@ async fn fs_surface_not_protected_without_code_glob() {
         "without code.non_accessible_globs the path must be reachable; got {:?}",
         ok.err()
     );
+}
+
+/// What `fs.denylist_paths` closes stays closed to a call that begins above
+/// it, on both surfaces: a search does not read what is inside, and the folder
+/// it is in does not take it along to where it would be open.
+#[tokio::test]
+async fn a_denied_folder_is_closed_from_above_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let denied = tmp.path().join("data/secrets");
+    std::fs::create_dir_all(&denied).unwrap();
+    std::fs::write(denied.join("vault.json"), "needle\n").unwrap();
+    std::fs::write(tmp.path().join("notes.md"), "needle\n").unwrap();
+    let cfg = ShellConfig {
+        fs: FsConfig {
+            host_roots: vec![tmp.path().to_path_buf()],
+            denylist_paths: vec![denied.clone()],
+            ..FsConfig::default()
+        },
+        ..ShellConfig::default()
+    };
+    let iii = iii_sdk::IIIClient::new("ws://stub-not-connected:0");
+    let host = build_runtime(&cfg, &iii).unwrap().host_backend;
+
+    let grep = serde_json::json!({ "path": ".", "pattern": "needle", "recursive": true });
+    let found = host.grep(serde_json::from_value(grep).unwrap()).await;
+    let found = found.unwrap().matches;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].path.ends_with("notes.md"));
+    let mv = serde_json::json!({ "src": "data", "dst": "elsewhere" });
+    let refused = host.mv(serde_json::from_value(mv).unwrap()).await;
+    assert_eq!(refused.unwrap_err().code, "S211");
+
+    let code = std::sync::Arc::new(cfg.code_resolver_config());
+    let resolver = std::sync::Arc::new(PathResolver::new(&code).unwrap());
+    let search = serde_json::json!({ "query": "needle", "path": "." });
+    let found = search::handle(
+        resolver.clone(),
+        code.clone(),
+        serde_json::from_value(search).unwrap(),
+    )
+    .await
+    .unwrap();
+    let found = serde_json::to_string(&found).unwrap();
+    assert!(found.contains("notes.md") && !found.contains("vault.json"));
+    let moves = serde_json::json!({ "files": [{ "from": "data", "to": "elsewhere" }] });
+    let moved = move_file::handle(resolver, serde_json::from_value(moves).unwrap()).await;
+    let moved = serde_json::to_value(moved.unwrap()).unwrap();
+    assert_eq!(moved["results"][0]["error"]["code"], "C211", "{moved}");
+    assert!(denied.join("vault.json").is_file());
 }

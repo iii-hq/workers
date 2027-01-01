@@ -145,7 +145,11 @@ fn move_one(
     spec: MoveFileSpec,
 ) -> MoveFileResult {
     // Resolve source.
-    let abs_from = match resolver.require_changeable_scope(fs_scope, &spec.from, true) {
+    let from = resolver.require_changeable_scope(fs_scope, &spec.from, true);
+    let abs_from = match from.and_then(|abs| match resolver.holds_denied(&abs) {
+        true => Err(CoderError::not_found_or_denied(&spec.from)),
+        false => Ok(abs),
+    }) {
         Ok(p) => p,
         Err(e) => {
             return MoveFileResult {
