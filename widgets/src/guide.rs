@@ -17,6 +17,8 @@ pub struct Example {
     pub title: &'static str,
     pub calls: &'static [&'static str],
     pub observes: &'static [&'static str],
+    /// None: the conversation.
+    pub places: &'static [&'static str],
     pub source: &'static str,
 }
 
@@ -26,6 +28,7 @@ pub const EXAMPLES: [Example; 3] = [
         title: "Your photos on their way",
         calls: &["photos::progress", "photos::pause", "photos::resume"],
         observes: &["photos::on-progress"],
+        places: &[],
         source: include_str!("../native-ui/examples/photos.tsx"),
     },
     Example {
@@ -33,6 +36,7 @@ pub const EXAMPLES: [Example; 3] = [
         title: "What the plan costs",
         calls: &[],
         observes: &[],
+        places: &[],
         source: include_str!("../native-ui/examples/seats.tsx"),
     },
     Example {
@@ -40,24 +44,43 @@ pub const EXAMPLES: [Example; 3] = [
         title: "Orders by day",
         calls: &["orders::by-day"],
         observes: &[],
+        places: &[],
         source: include_str!("../native-ui/examples/orders.tsx"),
     },
 ];
 
+/// The one of a page, which most widgets aren't: said to who asks for it.
+pub const PAGE: Example = Example {
+    what: "Several answers that belong together, and the picture of them in the conversation",
+    title: "The winter sale",
+    calls: &["shop::sale"],
+    observes: &["shop::on-sale"],
+    places: &["page"],
+    source: include_str!("../native-ui/examples/sale.tsx"),
+};
+
 pub static TEXT: LazyLock<String> = LazyLock::new(|| {
-    let mut text = include_str!("guide/text.md").to_string();
-    for example in &EXAMPLES {
-        let Example { what, title, .. } = example;
-        let _ = write!(text, "\n## {what}\n\n`title: {title:?}");
-        for (name, ids) in [("calls", example.calls), ("observes", example.observes)] {
-            if !ids.is_empty() {
-                let _ = write!(text, ", {name}: {ids:?}");
+    let examples = EXAMPLES.iter().map(Example::said);
+    include_str!("guide/text.md").to_string() + &examples.collect::<String>()
+});
+
+impl Example {
+    fn said(&self) -> String {
+        let Self { what, title, .. } = self;
+        let mut said = format!("\n## {what}\n\n`title: {title:?}");
+        for (name, given) in [
+            ("calls", self.calls),
+            ("observes", self.observes),
+            ("places", self.places),
+        ] {
+            if !given.is_empty() {
+                let _ = write!(said, ", {name}: {given:?}");
             }
         }
-        let _ = write!(text, "`\n\n```tsx\n{}```\n", example.source);
+        let _ = write!(said, "`\n\n```tsx\n{}```\n", self.source);
+        said
     }
-    text
-});
+}
 
 /// The parts of the SDK that `names` are. A name that is none of them is said to be, beside the
 /// others: an agent that guessed one wrong still gets the rest. Refused when all of them are wrong.
@@ -77,6 +100,7 @@ pub fn of(names: &[String]) -> Res<String> {
 /// What `name` is, or that it is nothing.
 fn one(name: &str) -> Result<String, String> {
     match name {
+        "page" => return Ok(include_str!("guide/page.md").to_string() + &PAGE.said()),
         "components" => return Ok(components()),
         "icons" => return Ok(format!("Icons:\n{}", sorted(TABLE.icons.iter()))),
         "common" => return Ok(common()),
@@ -200,12 +224,13 @@ mod tests {
 
     #[test]
     fn its_examples_compile_and_their_lists_are_what_they_reach() {
-        for example in &EXAMPLES {
+        for example in EXAMPLES.iter().chain([&PAGE]) {
             let ids = |ids: &[&str]| ids.iter().map(ToString::to_string).collect();
             let options = Options {
                 calls: ids(example.calls),
                 observes: ids(example.observes),
                 title: example.title.to_string(),
+                page: !example.places.is_empty(),
                 ..Options::default()
             };
             match compile(example.source, &options) {
@@ -224,6 +249,12 @@ mod tests {
         // About 3,000 tokens.
         assert!(TEXT.len() < 13_000, "{} bytes", TEXT.len());
         assert_eq!(TEXT.matches("```tsx").count(), 3);
+        // And who writes a page reads one more, no longer than half of that.
+        let page = one("page").unwrap();
+        assert!(TEXT.contains("\"of\": [\"page\"]") && page.contains("places: [\"page\"]"));
+        assert!(page.len() < 6_500, "{} bytes", page.len());
+        // How the person's message quotes a block is the apps' to say.
+        assert!(page.contains("> [Where people leave](iii://widget/w_…#steps)"));
     }
 
     #[test]

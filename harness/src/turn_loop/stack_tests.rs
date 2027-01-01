@@ -5105,8 +5105,10 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
     let calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
     let observed = calls.clone();
     let (ready_tx, ready_rx) = oneshot::channel();
+    // `session`: a test's own conversation, where it is told apart from another test's.
+    let session = hooks["session"].as_str().unwrap_or("s").to_string();
     let turn = Arc::new(Mutex::new(json!({
-        "session_id": "s", "turn_id": "t1", "status": "running",
+        "session_id": session, "turn_id": "t1", "status": "running",
         "step": 1, "turn_count": 2, "depth": 0,
         "options": {"model": "fake", "max_turns": 16,
             "functions": hooks.get("turn_functions").cloned().unwrap_or_else(|| json!(
@@ -5181,10 +5183,13 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 continue;
             }
             // `observes`: the state of what is observed (`true`: active), at once. It is
-            // recorded with what is said of an observer.
+            // recorded with what is said of an observer and what an event is answered.
             let kind = message["type"].as_str().unwrap_or_default().to_string();
             if !hooks["observes"].is_null()
-                && matches!(kind.as_str(), "observe" | "unobserve" | "observerack")
+                && matches!(
+                    kind.as_str(),
+                    "observe" | "unobserve" | "observerack" | "invocationresult"
+                )
             {
                 let state = match kind.as_str() {
                     "observe" => json!({"type": "observeresult", "id": message["id"],
@@ -5268,6 +5273,8 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             let result = match function.as_str() {
                 hook if !hooks[hook].is_null() => hooks[hook].clone(),
                 "engine::workers::register" => json!({"success": true}),
+                // All that came until now, for a test that waits for a thing of it.
+                "test::calls" => json!(*observed.lock().unwrap()),
                 // `private`: what `secrets` keeps.
                 "secrets::form::scrub" => {
                     crate::private_form::tests::scrubbed(&data, hooks["private"].as_str())
@@ -5329,7 +5336,7 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 "state::list" | "harness::state::list" => json!([]),
                 "state::list_keys" if data["scope"] == "harness_turn" => json!({"keys": ["s"]}),
                 "state::list_keys" => json!({"keys": []}),
-                "session::get" => json!({"meta": {"session_id": "s", "metadata": {}}}),
+                "session::get" => json!({"meta": {"session_id": session, "metadata": {}}}),
                 // A session-manager that serves `start_at` (opt-in).
                 "session::messages" if hooks["serves_start_at"] == true => {
                     serve_path(&base_path(&stored), &data)

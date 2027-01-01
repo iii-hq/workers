@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::error::{Res, bad, codes, disk, not_found, refuse};
+use crate::error::{Res, codes, disk, not_found, refuse};
 use crate::sdk;
 
 /// The largest file the iii app runs (`limits.maxBundleBytes`).
@@ -36,13 +36,14 @@ const WHOLE: usize = 512 << 20;
 const SHARE: usize = 8 << 20;
 const QUIET: i64 = 7;
 const DAY: i64 = 24 * 60 * 60 * 1000;
-/// Places one widget is kept in.
-const KEEPERS: usize = 32;
 
 /// An id, which is the name of a folder: `w_` and hexadecimal digits.
 const OURS: &str = "w_";
 const DIGITS: usize = 16;
 const ABOUT: &str = "widget.json";
+/// The widgets that went while they were on the Dashboard, and whose views there
+/// are still to be taken off.
+const LEFT: &str = "left.json";
 const SDKS: &str = "sdk";
 
 /// Where a widget may be drawn.
@@ -96,9 +97,10 @@ pub struct Widget {
     pub places: Vec<Place>,
     /// The last few, the newest last. Never empty.
     versions: Vec<Version>,
-    /// Where somebody kept it, by the names the keepers gave.
-    #[serde(default)]
-    pub kept: BTreeSet<String>,
+    /// The person keeps it on the Dashboard, and this is what they saw there. Only
+    /// what the worker `home` says is written here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboard: Option<Saw>,
     pub created_ms: i64,
     pub looked_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,6 +156,14 @@ pub struct Draft {
     pub places: Vec<Place>,
 }
 
+/// What the person saw that a widget may do, when they put it on the Dashboard or
+/// said yes to a version that does more.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saw {
+    pub calls: BTreeSet<String>,
+    pub observes: BTreeSet<String>,
+}
+
 /// What a writing did.
 #[derive(Debug)]
 pub struct Wrote {
@@ -165,6 +175,8 @@ pub struct Wrote {
 pub struct Shelf {
     root: PathBuf,
     widgets: Mutex<HashMap<String, Widget>>,
+    /// What [`LEFT`] has. Locked after `widgets`.
+    left: Mutex<BTreeSet<String>>,
     /// The SDK of this binary.
     sdk: String,
     /// [`WHOLE`], but in a test.
@@ -209,9 +221,12 @@ impl Shelf {
                 }
             }
         }
+        let left = fs::read_to_string(root.join(LEFT)).ok();
+        let left = left.and_then(|text| serde_json::from_str(&text).ok());
         let shelf = Self {
             root,
             widgets: Mutex::new(widgets),
+            left: Mutex::new(left.unwrap_or_default()),
             sdk: sha256(&[sdk::SCRIPT]),
             whole: WHOLE,
             share: SHARE,
@@ -308,7 +323,7 @@ impl Shelf {
             observes: Vec::new(),
             places: Vec::new(),
             versions: Vec::new(),
-            kept: BTreeSet::new(),
+            dashboard: None,
             created_ms: now,
             looked_ms: now,
             trouble: None,
@@ -390,7 +405,7 @@ impl Shelf {
             ));
         }
         let quiet = |other: &&Widget| {
-            other.kept.is_empty() && widget.looked_ms - other.looked_ms > QUIET * DAY
+            other.dashboard.is_none() && widget.looked_ms - other.looked_ms > QUIET * DAY
         };
         let mut quiet: Vec<_> = others().filter(quiet).collect();
         quiet.sort_by_key(|other| other.looked_ms);
@@ -471,21 +486,48 @@ impl Shelf {
         })
     }
 
-    /// Somebody keeps it at `place`, or no longer does.
-    pub fn keep(&self, id: &str, place: &str, kept: bool) -> Res<Widget> {
-        if place.trim().is_empty() || place.len() > 200 {
-            return Err(bad("`where` is a name of 1 to 200 characters"));
+    /// What is on the Dashboard now, and nothing else is.
+    pub fn keep(&self, dashboard: &HashMap<String, Saw>) -> Res<()> {
+        let all: Vec<_> = self.all().keys().cloned().collect();
+        for id in all {
+            let saw = dashboard.get(&id).cloned();
+            let changed = self.change(&id, |widget| {
+                widget.dashboard = saw;
+                Ok(())
+            });
+            // It may have gone meanwhile.
+            changed.or_else(|refusal| match refusal.code {
+                codes::NOT_FOUND => Ok(()),
+                _ => Err(refusal),
+            })?;
         }
-        self.change(id, |widget| {
-            if !kept {
-                widget.kept.remove(place);
-            } else if widget.kept.len() < KEEPERS || widget.kept.contains(place) {
-                widget.kept.insert(place.to_string());
-            } else {
-                return Err(refuse(codes::TOO_BIG, "it is kept in too many places"));
-            }
-            Ok(widget.clone())
-        })
+        Ok(())
+    }
+
+    fn left_ones(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The widgets that are gone and whose views may still be on the Dashboard.
+    pub fn left(&self) -> BTreeSet<String> {
+        self.left_ones().clone()
+    }
+
+    /// The Dashboard has none of these any more.
+    pub fn taken_off(&self, ids: &BTreeSet<String>) -> Res<()> {
+        self.change_left(|left| left.retain(|id| !ids.contains(id)))
+    }
+
+    fn change_left(&self, change: impl FnOnce(&mut BTreeSet<String>)) -> Res<()> {
+        let mut left = self.left_ones();
+        let mut after = left.clone();
+        change(&mut after);
+        if after != *left {
+            let text = serde_json::to_string(&after).expect("strings serialize");
+            put(&self.root.join(LEFT), &text).map_err(disk("what left the Dashboard"))?;
+            *left = after;
+        }
+        Ok(())
     }
 
     /// Whether this is the first trouble with this version, which is the one
@@ -507,20 +549,27 @@ impl Shelf {
 
     fn take(&self, all: &mut HashMap<String, Widget>, id: &str) -> Res<Widget> {
         let widget = all.get(id).cloned().ok_or_else(|| gone(id))?;
+        // First, so that whatever happens next its view is not forgotten.
+        if widget.dashboard.is_some() {
+            self.change_left(|left| {
+                left.insert(id.to_string());
+            })?;
+        }
         fs::remove_dir_all(self.of(id)).map_err(disk("the widget"))?;
         all.remove(id);
         Ok(widget)
     }
 
-    /// The conversation was deleted, and with it its widgets, but for the ones
-    /// kept somewhere. The ones that went.
+    /// The conversation was deleted, and with it its widgets, also the ones on the
+    /// Dashboard. The ones that went.
     pub fn forget(&self, session_id: &str) -> Vec<Widget> {
-        self.drop_those(|widget| widget.session_id == session_id && widget.kept.is_empty())
+        self.drop_those(|widget| widget.session_id == session_id)
     }
 
     /// Nobody looked at them for long, and nobody kept them.
     pub fn sweep(&self, now: i64) -> Res<Vec<Widget>> {
-        let old = |widget: &Widget| widget.kept.is_empty() && now - widget.looked_ms > DAYS * DAY;
+        let old =
+            |widget: &Widget| widget.dashboard.is_none() && now - widget.looked_ms > DAYS * DAY;
         let gone = self.drop_those(old);
         let all = self.all();
         let versions = all.values().flat_map(|widget| &widget.versions);

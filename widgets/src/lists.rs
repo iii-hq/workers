@@ -1,7 +1,7 @@
 //! Which functions a widget may have in its lists, and which of them run
 //! without a touch. The rules of its conversation come after these.
 
-use iii_read_functions::{READ, TELLS, more_in};
+use iii_read_functions::{READ, SPENDS, TELLS, more_in};
 use serde_json::Value;
 
 use crate::others::Function;
@@ -72,6 +72,11 @@ pub fn does_more(function_id: &str, known: Option<&Function>, given: &Value) -> 
         known.map_or(&[], |known| &known.more_with),
         given,
     )
+}
+
+/// Whether each call of it spends the quota of a service outside, by the same two.
+pub fn spends(function_id: &str, known: Option<&Function>) -> bool {
+    SPENDS.contains(&function_id) || known.is_some_and(|known| known.spends_quota)
 }
 
 /// Why no widget observes `function_id`, unless it is known to only tell of what

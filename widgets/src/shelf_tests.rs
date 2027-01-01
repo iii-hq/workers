@@ -110,18 +110,35 @@ fn a_conversation_has_so_many() {
 }
 
 #[test]
-fn a_conversation_takes_its_widgets_with_it_but_for_the_kept() {
+fn a_conversation_takes_its_widgets_with_it() {
     let (_folder, shelf) = shelf();
     let gone = shelf.write(draft("s1", "gone()")).unwrap().widget;
     let kept = shelf.write(draft("s1", "kept()")).unwrap().widget;
     let other = shelf.write(draft("s2", "other()")).unwrap().widget;
-    shelf.keep(&kept.id, "home/work/1", true).unwrap();
+    keep(&shelf, &[&kept, &other]);
 
-    let went: Vec<_> = shelf.forget("s1").into_iter().map(|one| one.id).collect();
-    assert_eq!(went, [gone.id.as_str()]);
-    assert!(!shelf.folder().join(&gone.id).exists());
-    assert!(shelf.get(&kept.id).is_ok() && shelf.get(&other.id).is_ok());
-    assert_eq!(code(shelf.keep(&kept.id, " ", true)), codes::BAD_REQUEST);
+    let mut went = ids(shelf.forget("s1"));
+    went.sort();
+    let mut both = [gone.id.clone(), kept.id.clone()];
+    both.sort();
+    assert_eq!(went, both);
+    for id in [&gone.id, &kept.id] {
+        assert!(!shelf.folder().join(id).exists());
+    }
+    assert!(shelf.get(&other.id).is_ok());
+    // What was on the Dashboard is remembered, also by a worker that starts.
+    let shelf = Shelf::open(shelf.folder().to_path_buf()).unwrap();
+    assert_eq!(shelf.left(), BTreeSet::from([kept.id.clone()]));
+    shelf.taken_off(&shelf.left()).unwrap();
+    let shelf = Shelf::open(shelf.folder().to_path_buf()).unwrap();
+    assert!(shelf.left().is_empty());
+    assert!(shelf.get(&other.id).unwrap().dashboard.is_some());
+}
+
+/// These are on the Dashboard, and no other.
+fn keep(shelf: &Shelf, some: &[&Widget]) {
+    let some = some.iter().map(|one| (one.id.clone(), Saw::default()));
+    shelf.keep(&some.collect()).unwrap();
 }
 
 #[test]
@@ -129,7 +146,7 @@ fn what_nobody_looks_at_goes_with_its_sdk() {
     let (_folder, shelf) = shelf();
     let old = shelf.write(draft("s1", "old()")).unwrap().widget;
     let kept = shelf.write(draft("s1", "kept()")).unwrap().widget;
-    shelf.keep(&kept.id, "home/work/1", true).unwrap();
+    keep(&shelf, &[&kept]);
     let lonely = shelf.sdk_file(&"0".repeat(64));
     fs::write(&lonely, "an older worker's").unwrap();
 
@@ -140,8 +157,8 @@ fn what_nobody_looks_at_goes_with_its_sdk() {
     assert_eq!(went.len(), 1);
     assert_eq!(went[0].id, old.id);
 
-    // No longer kept anywhere, it goes too.
-    shelf.keep(&kept.id, "home/work/1", false).unwrap();
+    // No longer on the Dashboard, it goes too.
+    keep(&shelf, &[]);
     assert_eq!(shelf.sweep(later(DAYS + 1)).unwrap().len(), 1);
 }
 
@@ -168,7 +185,7 @@ fn all_of_them_have_so_much_room_and_the_quiet_ones_make_it() {
     let [oldest, old, kept, fresh] =
         ["s1", "s2", "s3", "s4"].map(|session| write(&shelf, session).unwrap().widget);
     assert_eq!(fresh.on_disk(), ONE);
-    shelf.keep(&kept.id, "dashboard", true).unwrap();
+    keep(&shelf, &[&kept]);
     ago(&shelf, &oldest, 30);
     ago(&shelf, &old, 8);
     ago(&shelf, &kept, 60);
