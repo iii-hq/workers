@@ -343,3 +343,32 @@ async fn a_refusal_has_no_private_value_in_it() {
     assert_eq!(said["decision"], "deny");
     assert!(!said.to_string().contains(KEY), "{said}");
 }
+
+// Prevents: a call that runs although a hook refused it in time, because
+// `secrets` took longer over the reason than the worker waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_does_not_wait_for_its_reason_to_be_checked() {
+    use crate::private_form::{Reader, clean_text, tests::KEY};
+    // What the worker keeps for the way back (`ANSWER_MARGIN`).
+    const MARGIN: Duration = Duration::from_millis(400);
+    let says = json!({ "decision": "deny", "reason": format!("{KEY} is no branch") });
+    // No hook has to agree: without an answer the call would go on.
+    let args = json!({ "harnesses": ["*"], "on_error": "fail_open" });
+    let stack = stack(args, says).await;
+    stack.data.lock().unwrap().private = Some(KEY);
+    clean_text(&stack.deps, Reader::agent("s1"), KEY.into()).await;
+    stack.data.lock().unwrap().silent_scrub = true;
+    let mut request = asked();
+    request.wait_ms = Some(600);
+    let started = Instant::now();
+    let response = handle(&stack.deps, request, worker()).await.unwrap();
+    assert!(started.elapsed() < Duration::from_millis(600) + MARGIN);
+    let said = serde_json::to_value(response).unwrap();
+    assert_eq!(
+        (&said["decision"], &said["must_answer"]),
+        (&json!("deny"), &json!(false))
+    );
+    let reason = said["reason"].as_str().unwrap();
+    assert!(reason.starts_with("A hook of iii refused this."), "{said}");
+    assert!(!said.to_string().contains(KEY), "{said}");
+}

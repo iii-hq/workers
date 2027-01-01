@@ -295,7 +295,8 @@ impl HookRegistry {
     /// transcript the step already loaded and the Memory ownership its turn
     /// already proved, for its post_turn call, whose `deps` say what an
     /// agent's validator may do, or for a caller that waits only until
-    /// `deadline`: a hook still thinking then has failed.
+    /// `deadline`: a hook still thinking then has failed, and what is not
+    /// checked for private values then is held back.
     ///
     /// Everything a hook says passes here on its way to `reader`, and no
     /// private value passes with it.
@@ -338,7 +339,7 @@ impl HookRegistry {
             )
         });
         match tokio::time::timeout(Duration::from_millis(CHAIN_TIMEOUT_MS), chain).await {
-            Ok(outcome) => Some(clean_outcome(deps, reader, outcome).await),
+            Ok(outcome) => Some(clean_outcome(deps, reader, outcome, deadline).await),
             Err(_) => chain_timed_out(point),
         }
     }

@@ -206,3 +206,29 @@ async fn a_note_has_no_private_value_in_it() {
         assert!(!json!(kept(&stack)).to_string().contains(KEY));
     }
 }
+
+// Prevents: a turn that waits for `secrets` because a hook had something to say.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_nobody_checks_in_time_holds_up_no_turn() {
+    use crate::private_form::{Reader, clean_text, tests::KEY};
+    let stack = stack(true, says(&format!("The key is {KEY}."))).await;
+    start(&stack, "bake bread").await;
+    let message: AgentMessage = serde_json::from_value(json!({
+        "role": "user", "content": [{ "type": "text", "text": "which key?" }], "timestamp": 1
+    }))
+    .unwrap();
+    let record = stack.record("s1").await;
+    let entry_id = record.user_entry_id.clone().unwrap();
+    stack.data.lock().unwrap().private = Some(KEY);
+    clean_text(&stack.deps, Reader::agent("s1"), KEY.into()).await;
+    let asks = || {
+        let until = Instant::now() + Duration::from_millis(600);
+        prompt_note::ask(&stack.deps, &record, None, &message, &entry_id, until)
+    };
+    assert!(asks().await.is_some());
+    stack.data.lock().unwrap().silent_scrub = true;
+    let started = Instant::now();
+    assert!(asks().await.is_none());
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(stack.calls(MEMORY).len(), 3);
+}
