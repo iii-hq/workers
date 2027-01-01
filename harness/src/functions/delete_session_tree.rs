@@ -219,6 +219,11 @@ async fn guard_owner_uncached(
     Ok(None)
 }
 
+/// Whether nothing holds `session_id` any more: it is ready and not being deleted.
+pub(crate) async fn is_free(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
+    Ok(guard_owner(deps, session_id).await?.is_none())
+}
+
 pub(crate) async fn ensure_live(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     if let Some(owner) = guard_owner(deps, session_id).await? {
         return Err(failure(format!(

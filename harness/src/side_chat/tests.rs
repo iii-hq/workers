@@ -263,7 +263,16 @@ impl Data {
                 let entries = self.entries.get(&sid).cloned().unwrap_or_default();
                 let after = &p["after_entry_id"];
                 let start = entries.iter().position(|e| e["entry_id"] == *after);
-                json!({ "messages": entries[start.map_or(0, |at| at + 1)..] })
+                let mut page = entries[start.map_or(0, |at| at + 1)..].to_vec();
+                // The short form says neither whom an entry is for nor who wrote it.
+                if p["content"] == "usage" {
+                    for entry in page.iter_mut().filter_map(Value::as_object_mut) {
+                        entry.remove("origin");
+                        entry.remove("sender");
+                    }
+                }
+                page.truncate(p["limit"].as_u64().unwrap_or(50) as usize);
+                json!({ "messages": page })
             }
             "session::get-message" => {
                 let entries = self.entries.get(&sid).into_iter().flatten();

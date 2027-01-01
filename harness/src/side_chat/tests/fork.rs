@@ -174,6 +174,33 @@ async fn a_fork_does_not_end_with_what_only_the_person_sees() {
     let card = json!({ "session_id": MAIN, "entry_id": "e_am_1_card" });
     let card = fake.fork(card).await.unwrap_err();
     assert_eq!(code(&card).as_deref(), Some("cannot_fork"));
+    // Nor with a result of theirs that comes right after the reply.
+    fake.data
+        .lock()
+        .unwrap()
+        .entries
+        .get_mut(MAIN)
+        .unwrap()
+        .retain(|e| e["entry_id"] != "e_am_1_card");
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    assert_eq!(fake.cut_at(), "e_a2");
+}
+
+// Prevents: calls without their answers in the copy, where a reply made more of them
+// than one page holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_ends_with_the_last_of_many_results() {
+    let fake = Fake::with_conversation().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let entries = data.entries.get_mut(MAIN).unwrap();
+        for at in 1..=45 {
+            entries.push(json!({ "entry_id": format!("e_r{at}"),
+                                 "message": { "role": "function_result" } }));
+        }
+    }
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    assert_eq!(fake.cut_at(), "e_r45");
 }
 
 // Prevents: one question in two chats, and an answer given in the copy that
@@ -592,6 +619,22 @@ async fn the_same_click_twice_makes_one_fork() {
     assert_ne!(again.session_id, one.session_id);
     let other = json!({ "session_id": MAIN, "idempotency_key": "click-2" });
     assert_ne!(fake.fork(other).await.unwrap().session_id, again.session_id);
+}
+
+// Prevents: a fork reported as made that takes no message, as the harness stopped
+// between writing the click down and letting the copy go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_click_never_answers_a_copy_that_is_still_held() {
+    let fake = Fake::with_conversation().await;
+    let click = json!({ "session_id": MAIN, "idempotency_key": "click-1" });
+    let made = fake.fork(click.clone()).await.unwrap();
+    delete_session_tree::give_up(&fake.deps, &made.session_id)
+        .await
+        .unwrap();
+    let again = fake.fork(click).await.unwrap();
+    assert_ne!(again.session_id, made.session_id);
+    let on = json!({ "message": "Go on" });
+    fake.send(&again.session_id, on).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

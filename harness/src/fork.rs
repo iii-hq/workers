@@ -138,9 +138,13 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
         Some(_) => Some(deps.locks.guard(&format!("fork:{from}")).await),
         None => None,
     };
+    // The record is written before the copy is let go, so it alone doesn't say that
+    // the copy can go on.
     if let Some(key) = &key
         && let Some(made) = crate::state::get_idem(&deps.iii, key, timeout).await?
         && let Some(meta) = record_of(&session, &made.session_id).await?
+        && meta["forked_from"] == from
+        && crate::functions::delete_session_tree::is_free(deps, &made.session_id).await?
     {
         return Ok(ForkResponse {
             session_id: made.session_id,
@@ -241,9 +245,10 @@ pub(crate) fn wrote(running: Option<&str>, entry_id: &str) -> bool {
 }
 
 /// Whether `entry` is of the turn `turn_id`: what it says of itself counts, and
-/// only for an entry that says nothing the turn that its id is named after.
+/// only for an entry that names none the turn that its id is named after.
 fn is_of(turn_id: &str, entry: &Value) -> bool {
-    match entry["origin"]["turn_id"].as_str() {
+    let named = entry["origin"]["turn_id"].as_str();
+    match named.filter(|of| !of.is_empty()) {
         Some(of) => of == turn_id,
         None => wrote(
             Some(turn_id),
@@ -437,7 +442,7 @@ async fn reply(
 
 /// The last result of the calls `reply` made, else `reply`: a turn that was
 /// stopped or failed ends with them, and without them the copy would hold
-/// calls nothing answered. `usage` leaves out what the results say.
+/// calls nothing answered.
 async fn end_of(session: &SessionClient, id: &str, reply: &str) -> Result<End, HarnessError> {
     // An agent can speak after its turn, with nothing running: what it still writes
     // is longer there than in the copy.
@@ -448,24 +453,37 @@ async fn end_of(session: &SessionClient, id: &str, reply: &str) -> Result<End, H
         )
         .await?;
     let written = written["entry"]["message"]["streaming"] != true;
-    let after = session
-        .call_raw(
-            "session::messages",
-            json!({ "session_id": id, "after_entry_id": reply, "limit": 500,
-                    "include_custom": false, "content": "usage" }),
-        )
-        .await?;
-    let after = after["messages"].as_array().into_iter().flatten();
-    // A session-manager that predates it may list records too.
-    let counts = |entry: &&Value| !entry["message"].is_null() && !is_person_only(entry);
-    let mut after = after.filter(counts).peekable();
-    let mut last = reply;
-    while let Some(result) = after.next_if(|entry| entry["message"]["role"] == "function_result") {
-        last = result["entry_id"].as_str().unwrap_or(last);
+    let (mut last, mut seen) = (reply.to_string(), reply.to_string());
+    for _ in 0..PAGES {
+        // Whole entries: the short form leaves out whom an entry is for.
+        let page = session
+            .call_raw(
+                "session::messages",
+                json!({ "session_id": id, "after_entry_id": seen, "limit": 20,
+                        "include_custom": false, "include_image_data": false }),
+            )
+            .await?;
+        let entries: Vec<&Value> = page["messages"].as_array().into_iter().flatten().collect();
+        // A session-manager that predates it may list records too.
+        let counts = |entry: &&&Value| !entry["message"].is_null() && !is_person_only(entry);
+        for entry in entries.iter().filter(counts) {
+            if entry["message"]["role"] != "function_result" {
+                let whole = false;
+                return Ok(End {
+                    entry_id: last,
+                    whole,
+                });
+            }
+            last = entry["entry_id"].as_str().unwrap_or(&last).to_string();
+        }
+        match entries.last().and_then(|entry| entry["entry_id"].as_str()) {
+            Some(newest) if newest != seen => seen = newest.to_string(),
+            _ => break,
+        }
     }
     Ok(End {
-        entry_id: last.to_string(),
-        whole: written && after.peek().is_none(),
+        entry_id: last,
+        whole: written,
     })
 }
 
@@ -563,5 +581,8 @@ mod tests {
         assert!(!is_of("t_1", &says));
         assert!(is_of("t_2", &says));
         assert!(is_of("t_3", &entry("cc_1", json!({ "turn_id": "t_3" }))));
+        for none in [json!({ "turn_id": "" }), json!({ "turn_id": 7 }), json!({})] {
+            assert!(is_of("t_1", &entry("e_t_1_0_assistant", none)));
+        }
     }
 }

@@ -3218,6 +3218,8 @@ sub-agent that outlived its turn, no later merge brings.
 - `start_unknown`: the fork has no `fork_point`, so nobody can say what is new
   in it.
 - `source_deleted`, `source_archived`, `source_read_only`.
+- `question_waits`: the fork added a question card and one of its questions still
+  waits for an answer. Answer or dismiss it, then merge.
 - `answers_unreadable`: the fork added a question card and the answers can't be
   read right now. Merged without its answer the card would stay so, as the next
   merge starts after it.
