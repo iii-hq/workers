@@ -123,6 +123,22 @@ describe('the default permission mode', () => {
     expect(shown()).toBe('Full')
   })
 
+  it('closes the allowlist when the gate goes away, and locks it until it is read', async () => {
+    const manage = () =>
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Manage',
+      )
+    const open = () => document.querySelector('[role="dialog"]') !== null
+    await again(async () => full)
+    await act(async () => manage()?.click())
+    expect(open()).toBe(true)
+    await again(async () => {
+      throw new Error('no answer')
+    })
+    await vi.waitFor(() => expect(open()).toBe(false))
+    expect(manage()?.disabled).toBe(true)
+  })
+
   it('does not take the defaults without a gate for what it read', async () => {
     await again(async () => ({
       hasGate: false,

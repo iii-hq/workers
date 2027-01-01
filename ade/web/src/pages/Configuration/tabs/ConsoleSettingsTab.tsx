@@ -181,6 +181,7 @@ export function ConsoleSettingsTab({
   const [loaded, setLoaded] = useState(false)
   const [unread, setUnread] = useState(false)
   const [pendingFull, setPendingFull] = useState(false)
+  const [allowlistOpen, setAllowlistOpen] = useState(false)
   const [completionBellEnabled, setCompletionBellEnabled] = useState(
     loadCompletionBellEnabled,
   )
@@ -237,14 +238,18 @@ export function ConsoleSettingsTab({
     })()
     return () => {
       cancelled = true
-      // What was read from a gate that went away is read again.
+      // What was read from a gate that went away is read again. A dialog that
+      // is still open would save it.
       setLoaded(false)
       setUnread(false)
+      setPendingFull(false)
+      setAllowlistOpen(false)
     }
   }, [approvalGateAvailable])
 
   const persistDefaults = useCallback(
     async (mode: PermissionMode, list: string[]) => {
+      if (!loaded) return
       try {
         const next = await saveApprovalGateDefaults(mode, list)
         setDefaultMode(next.default_mode)
@@ -256,7 +261,7 @@ export function ConsoleSettingsTab({
         )
       }
     },
-    [],
+    [loaded],
   )
 
   const commitMode = useCallback(
@@ -312,7 +317,6 @@ export function ConsoleSettingsTab({
     () => filterAllowlistCandidates(functionEntries),
     [functionEntries],
   )
-  const [allowlistOpen, setAllowlistOpen] = useState(false)
 
   return (
     <SettingsPageBody>
