@@ -1,5 +1,5 @@
 import type { Host } from '@iii-dev/console-ui'
-import { type RefObject, useRef } from 'react'
+import { type RefObject, useImperativeHandle, useRef } from 'react'
 import { z } from 'zod'
 import { BROWSER_ON_FIELD_EVENT_FUNCTION_ID } from '../lib/browser'
 import { useBrowserSessionEvent } from '../lib/events'
@@ -57,12 +57,24 @@ interface Props {
   touch: RefObject<boolean>
   /** Kept here for the tap on a field that has the focus already: then the page tells nothing new. */
   remote: RefObject<RemoteField | null>
+  /** Where a finger came down, until the page says that the field there has the focus. */
+  tapped: RefObject<{ x: number; y: number } | null>
+  /** Writes an unfinished word where it began. Says whether there was one. */
+  finishRef: RefObject<(() => boolean) | null>
   typing: Typing
 }
 
 /** The local keyboard works out the text. Only the page shows it. */
-export function TypingField({ host, sessionId, fieldRef, surfaceRef, touch, remote, typing }: Props) {
-  const composing = useRef<{ write: ReturnType<typeof composition>; asItGrows: boolean } | null>(null)
+export function TypingField({ host, sessionId, fieldRef, surfaceRef, touch, remote, tapped, finishRef, typing }: Props) {
+  const composing = useRef<{ write: ReturnType<typeof composition>; text: string } | null>(null)
+  const finish = () => {
+    if (!composing.current) return false
+    const { write, text } = composing.current
+    composing.current = null
+    write(typing, text)
+    return true
+  }
+  useImperativeHandle(finishRef, () => finish)
   const revision = useRef(0)
   useBrowserSessionEvent({
     host,
@@ -75,6 +87,7 @@ export function TypingField({ host, sessionId, fieldRef, surfaceRef, touch, remo
       if (!next) return
       revision.current = next.rev
       remote.current = next
+      if (takesKeyboard(next, tapped.current)) tapped.current = null
       const field = fieldRef.current
       if (!field || !touch.current || !surfaceRef.current?.contains(document.activeElement)) return
       if (next.mode === 'none') {
@@ -97,27 +110,29 @@ export function TypingField({ host, sessionId, fieldRef, surfaceRef, touch, remo
       autoCorrect="off"
       spellCheck={false}
       onFocus={(e) => reset(e.currentTarget)}
-      onBlur={() => {
-        composing.current = null
-      }}
+      onBlur={finish}
       onCopy={(e) => e.preventDefault()}
       onCut={(e) => e.preventDefault()}
       onCompositionStart={() => {
-        // A field with a limit gets the finished word: a correction would take
-        // back letters for some that it never took.
-        composing.current = { write: composition(), asItGrows: touch.current && !remote.current?.limited }
+        composing.current = { write: composition(), text: '' }
+      }}
+      onCompositionUpdate={(e) => {
+        if (composing.current) composing.current.text = e.data
       }}
       onCompositionEnd={(e) => {
-        if (!composing.current) return
-        composing.current.write(typing, e.data)
-        composing.current = null
-        reset(e.currentTarget)
+        if (composing.current) composing.current.text = e.data
+        if (finish()) reset(e.currentTarget)
       }}
       onInput={(e) => {
         const edit = e.nativeEvent as InputEvent
         if (composing.current) {
-          const { write, asItGrows } = composing.current
-          if (asItGrows && edit.inputType === 'insertCompositionText') write(typing, edit.data ?? '')
+          // A field with a limit, or one the page hasn't told of yet, gets the
+          // finished word: a correction would take back letters for some that it
+          // never took.
+          const field = touch.current && !tapped.current ? remote.current : null
+          if (field && !field.limited && edit.inputType === 'insertCompositionText') {
+            composing.current.write(typing, edit.data ?? '')
+          }
           return
         }
         input(typing, edit)

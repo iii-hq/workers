@@ -182,6 +182,8 @@ export function Viewport({
   const fieldRef = useRef<HTMLTextAreaElement>(null)
   const touch = useRef(false)
   const remote = useRef<RemoteField | null>(null)
+  const tapped = useRef<{ x: number; y: number } | null>(null)
+  const finishRef = useRef<(() => boolean) | null>(null)
   const pressed = useRef<{ x: number; y: number; at: number } | null>(null)
   const annotating = annotation !== null
   const imgRef = useRef<HTMLImageElement>(null)
@@ -471,11 +473,18 @@ export function Viewport({
           ? 'browser viewport, annotate mode: click an element to drop a numbered pin on the frozen view'
           : 'browser viewport: clicks, scrolling, and typing forward to the page'
       }
+      onPointerDownCapture={(e) => {
+        // Before the press reaches the page, over video too: what is half written
+        // belongs to the field it began in. Losing the focus ends it here as well.
+        if (finishRef.current?.()) e.currentTarget.focus({ preventScroll: true })
+      }}
       onPointerDown={(e) => {
         if ((e.target as HTMLElement).closest('[data-annotation-pin], [data-annotation-callout]')) return
         touch.current = e.pointerType === 'touch'
         // A second finger makes it a gesture, not a tap.
         pressed.current = e.isPrimary ? { x: e.clientX, y: e.clientY, at: e.timeStamp } : null
+        const point = touch.current ? mapToPage(e.clientX, e.clientY) : null
+        if (point && !takesKeyboard(remote.current, point)) tapped.current = point
         if (fieldRef.current === document.activeElement) return
         const target = touch.current ? e.currentTarget : fieldRef.current ?? e.currentTarget
         target.focus({ preventScroll: true })
@@ -595,6 +604,8 @@ export function Viewport({
           surfaceRef={surfaceRef}
           touch={touch}
           remote={remote}
+          tapped={tapped}
+          finishRef={finishRef}
           typing={typing}
         />
       ) : null}

@@ -103,20 +103,23 @@ describe('typing into a live tab', () => {
     expect(limited({})).toBe(false)
   })
 
-  it('leaves out the rest of a word once something came between', () => {
+  it('leaves out the rest of a word once a part of it failed, but follows it to another connection', () => {
     let place = 1
-    const typing = { ...recorder(), place: () => place }
+    const pictures = { ...recorder(), place: () => place }
+    const video = { ...recorder(), place: () => 'video' }
     const write = composition()
-    write(typing, 'he')
-    write(typing, 'ha')
+    write(pictures, 'he')
+    write(pictures, 'ha')
+    write(video, 'hat')
+    expect(pictures.sent).toEqual(['he', 'Backspace', 'a'])
+    expect(video.sent).toEqual(['t'])
+    const failed = composition()
+    failed(pictures, 'x')
     place = 2
-    write(typing, 'hat')
-    write(typing, '')
-    expect(typing.sent).toEqual(['he', 'Backspace', 'a'])
-    const next = composition()
-    place = 3
-    next(typing, 'x')
-    expect(typing.sent.slice(3)).toEqual(['x'])
+    failed(pictures, 'y')
+    failed(video, 'y')
+    expect(pictures.sent.slice(3)).toEqual(['x'])
+    expect(video.sent).toEqual(['t'])
   })
 
   afterEach(() => vi.unstubAllGlobals())
