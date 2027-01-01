@@ -253,8 +253,11 @@ export function ProjectChoices({
         <div className="flex h-10 shrink-0 items-center gap-4 border-t border-border bg-muted/80 px-4 text-xs text-muted-foreground">
           <Hint keys={['↑', '↓']}>Navigate</Hint>
           <Hint keys={['Enter']}>Select</Hint>
-          <Hint keys={['Backspace']}>Search everything</Hint>
-          <Hint keys={['Esc']}>{escapeLabel}</Hint>
+          <Hint keys={['Backspace']}>Search</Hint>
+          {/* It can hold a project's name: the one that gives way. */}
+          <Hint keys={['Esc']} shrinks>
+            {escapeLabel}
+          </Hint>
         </div>
       )}
     </Autocomplete.Root>
@@ -263,13 +266,20 @@ export function ProjectChoices({
 
 function Hint({
   keys,
+  shrinks = false,
   children,
 }: {
   keys: readonly string[]
+  shrinks?: boolean
   children: ReactNode
 }) {
   return (
-    <span className="flex min-w-0 items-center gap-1.5">
+    <span
+      className={cn(
+        'flex items-center gap-1.5',
+        shrinks ? 'min-w-0' : 'shrink-0',
+      )}
+    >
       {keys.map((key) => (
         <Kbd key={key}>{key}</Kbd>
       ))}
