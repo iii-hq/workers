@@ -55,7 +55,8 @@ export function useFolder(bucket: string, prefix: string) {
   const [slow, setSlow] = createSignal(false)
   let folders: string[] = []
   let entries: Entry[] = []
-  let files = new Map<string, Stored>()
+  /** By their keys; a signal, so that what shows one of them hears that it is gone. */
+  const [files, setFiles] = createSignal<ReadonlyMap<string, Stored>>(new Map())
   let turn = 0
   onCleanup(() => {
     turn = -1
@@ -117,8 +118,8 @@ export function useFolder(bucket: string, prefix: string) {
         if (rows.items().length && cursor) continue
         folders = [...all.folders].sort((a, b) => (sortable(a) < sortable(b) ? -1 : 1))
         entries = [...all.entries]
-        files = new Map(entries.map((e) => [e.file.key, e.file]))
         batch(() => {
+          setFiles(new Map(entries.map((e) => [e.file.key, e.file])))
           show()
           setLoading(false)
           setFailure(null)
@@ -166,17 +167,17 @@ export function useFolder(bucket: string, prefix: string) {
     order,
     selected,
     read,
-    file: (key: string) => files.get(key),
+    file: (key: string) => files().get(key),
     /** Its files as they are in the list. */
     files: () => entries.map((e) => e.file),
-    taken: (name: string) => files.has(prefix + name) || folders.includes(`${prefix}${name}/`),
+    taken: (name: string) => files().has(prefix + name) || folders.includes(`${prefix}${name}/`),
     sort(next: Order) {
       setOrder(next)
       show()
     },
     pick(key: string | null) {
       const before = selected()
-      const has = (k: string) => files.has(k) || folders.includes(k)
+      const has = (k: string) => files().has(k) || folders.includes(k)
       if (before === key) return
       if (before !== null && has(before)) rows.update(before, { selected: false })
       if (key !== null && has(key)) rows.update(key, { selected: true })

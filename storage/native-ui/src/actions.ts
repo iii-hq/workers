@@ -57,16 +57,11 @@ const share = (f: Stored) => attempt(() => iii.share({ file: whole(f), filename:
 let shown: () => readonly Stored[] = () => []
 export const among = () => shown
 
-export const openFile = (f: Stored, files: () => readonly Stored[] = () => []) => {
-  shown = files
-  void iii.nav.push('file', {
-    bucket: f.bucket,
-    key: f.key,
-    etag: f.etag,
-    size: f.size,
-    at: f.last_modified,
-    type: f.content_type ?? null,
-  })
+export const openFile = (f: Stored, from: Pick<Around, 'files' | 'changed'>) => {
+  shown = from.files ?? (() => [])
+  const { bucket, key, etag, size, last_modified: at, content_type: type = null } = f
+  // Its page goes when a file is deleted, renamed or duplicated there, and the one under it reads again.
+  void iii.nav.push('file', { bucket, key, etag, size, at, type }).then((came) => came === 'changed' && from.changed())
 }
 
 /** "Find a file", in `bucket` at first when the person is in one. */
@@ -143,7 +138,7 @@ export function fileMenu(anchor: NodeRef | null, f: Stored, around: Around): Pro
   // The desktop app says macos on a Mac and web on Linux and Windows.
   const computer = iii.env.platform === 'macos' || iii.env.platform === 'web'
   return choose(anchor, nameOf(f.key), [
-    { label: 'View', icon: 'eye', run: () => openFile(f, around.files) },
+    { label: 'View', icon: 'eye', run: () => openFile(f, around) },
     { label: computer ? 'Save as…' : 'Download', icon: 'download', run: () => download(f) },
     !computer && { label: 'Share', icon: 'share', run: () => share(f) },
     { label: 'Copy link', icon: 'link', run: () => copyLink(f.bucket, f.key) },

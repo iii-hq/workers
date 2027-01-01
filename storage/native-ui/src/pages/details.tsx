@@ -14,7 +14,7 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { copyLink, download, openFile } from '../actions'
+import { copyLink, download } from '../actions'
 import { type Stored, whole } from '../api'
 import { hasPages, kindWords, nameOf } from '../kinds'
 import { faceOf } from '../piece'
@@ -72,9 +72,9 @@ const Face = (props: { file: Stored; onPress(): void }) => {
 }
 
 /** The file, what is known of it, and what to do with it. */
-const About = (props: { file: Stored; files(): readonly Stored[] }) => {
+const About = (props: { file: Stored; onOpen(f: Stored): void }) => {
   const [f, wrong] = asItIs(() => props.file)
-  const open = () => openFile(f(), props.files)
+  const open = () => props.onOpen(f())
   return (
     <>
       <Show when={hasPages(f())} fallback={<Face file={f()} onPress={open} />}>
@@ -121,10 +121,10 @@ const More = (props: { onMenu(anchor: NodeRef | null): void }) => {
 }
 
 /** The page beside a list. */
-export const Beside = (props: { file: Stored; files(): readonly Stored[]; onMenu(anchor: NodeRef | null): void }) => (
+export const Beside = (props: { file: Stored; onOpen(f: Stored): void; onMenu(anchor: NodeRef | null): void }) => (
   <Page title={nameOf(props.file.key)} testTag="beside" actions={<More onMenu={props.onMenu} />}>
     <Column weight={1}>
-      <About file={props.file} files={props.files} />
+      <About file={props.file} onOpen={props.onOpen} />
     </Column>
   </Page>
 )
@@ -132,7 +132,7 @@ export const Beside = (props: { file: Stored; files(): readonly Stored[]; onMenu
 const LAST = 380
 
 /** The last of the columns. Its title has a width of its own: the desktop gives no share to anything inside a sideways Scroll. */
-export const Last = (props: { file: Stored; files(): readonly Stored[]; onMenu(anchor: NodeRef | null): void }) => (
+export const Last = (props: { file: Stored; onOpen(f: Stored): void; onMenu(anchor: NodeRef | null): void }) => (
   <Column width={LAST} height={-1} testTag="beside">
     <Row gap={8} align="center" padding={[10, 8, 10, 16]}>
       <Column width={LAST - 72}>
@@ -143,7 +143,7 @@ export const Last = (props: { file: Stored; files(): readonly Stored[]; onMenu(a
       <More onMenu={props.onMenu} />
     </Row>
     <Scroll weight={1}>
-      <About file={props.file} files={props.files} />
+      <About file={props.file} onOpen={props.onOpen} />
     </Scroll>
   </Column>
 )

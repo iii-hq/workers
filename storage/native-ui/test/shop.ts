@@ -168,7 +168,11 @@ export async function shop(given: Partial<Shop> = {}, options: Partial<TestHostO
     if (from) s.files.push({ ...from, key })
     return {}
   }
-  for (const fn of 'putObject deleteObject deleteBucket'.split(' ')) answers[fn] = () => ({})
+  answers.deleteObject = ({ bucket, key }: any) => {
+    s.files = s.files.filter((f) => f.bucket !== bucket || f.key !== key)
+    return {}
+  }
+  for (const fn of 'putObject deleteBucket'.split(' ')) answers[fn] = () => ({})
   const host = await createTestHost({
     bundle: inject('screens'),
     ns: 'storage',

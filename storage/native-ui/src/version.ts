@@ -14,7 +14,8 @@ export function asItIs(file: () => Stored): [now: () => Stored, wrong: (why: str
   let tries = 0
   const name = () => `${file().bucket}/${file().key}`
   createEffect((was: string | undefined) => {
-    const is = name()
+    // The folder that was read again may have a version that is newer still.
+    const is = `${name()}/${file().etag}`
     if (is !== was) {
       tries = 0
       untrack(() => setNewer(null))
