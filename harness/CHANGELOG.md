@@ -51,8 +51,8 @@
   harness adds it after the prompt of a conversation that can ask one: the function is on the
   engine, the policy offers it and a person answers, also one that `harness::spawn` begins
   without a parent turn. It goes under the profiles that a person or another kit wrote, too.
-  Their files, and what the directory shows and exports, don't change. Sub-agents, which can't
-  ask, are no longer told to.
+  Their files, and what the directory shows and exports, don't change. A conversation from
+  before this goes on being told. Sub-agents, which can't ask, are no longer told to.
 - **An agent knows when to show a widget.** iii's own prompt, and iii's own profiles as they
   came, end with a few words on it in a conversation that can write one: `widgets::write` is
   on the engine and the policy offers it. The conversation's first prompt decides, for good.

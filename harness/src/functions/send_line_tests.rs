@@ -363,6 +363,64 @@ async fn a_task_for_a_conversation_that_is_there_keeps_its_lines() {
     assert_eq!(task, Some(first));
 }
 
+/// How the default prompt and the built-in `iii` said it before it was a line.
+const BEFORE: &str = "\
+Always ask for a key, a password, a token or a postal address with a private form, never in the
+conversation and never with `harness::ask`: call `secrets::form::ask { title, why, for, name, fields }`.
+`for` is the one worker that uses it (see `secrets::form::readers`; to one with `fields` send only
+`{ id, suggested }`). Your turn ends there; a notification gives you `secret://NAME` to write where it
+takes the value, never the value itself.";
+
+/// A conversation that an older harness began goes on being told, whatever
+/// resolves its prompt again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_that_had_the_paragraph_has_the_line() {
+    let stack = Stack::new().await;
+    workers(&stack, false).await;
+    let all = json!({ "allow": ["*"] });
+    let begun = async |session: &str, before: &str| {
+        prompt(&stack, session, json!({ "functions": all })).await;
+        let mut turn = crate::state::get_turn(&stack.deps.iii, session, 1000)
+            .await
+            .unwrap()
+            .unwrap();
+        let (top, rest) = crate::prompt::DEFAULT.split_once("\n\n").unwrap();
+        turn.options.system_prompt = Some(format!("{top}\n\n{before}{rest}"));
+        crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+            .await
+            .unwrap();
+        turn.options.system_prompt.unwrap()
+    };
+    let asks = with(crate::prompt::DEFAULT, &[ASK]);
+    let before = format!("{BEFORE}\n\n");
+
+    begun("enrich", &before).await;
+    let added = json!({ "system_prompt": "Be brief.", "system_prompt_strategy": "enrich", "functions": all });
+    for _ in 0..2 {
+        // Again from the prompt that the first of these left.
+        let now = prompt(&stack, "enrich", added.clone()).await;
+        assert_eq!(now, format!("{asks}\n\nBe brief."));
+    }
+
+    begun("bare", &before).await;
+    let bare = json!({ "system_prompt_strategy": "enrich", "functions": all });
+    assert_eq!(prompt(&stack, "bare", bare.clone()).await, asks);
+
+    begun("task", &before).await;
+    let options = json!({ "functions": all });
+    let task = spawned(&stack, "task", Value::Null, options.clone()).await;
+    assert_eq!(task, Some(asks));
+
+    // A message that names no prompt leaves it as it is, to the byte.
+    let had = begun("said", &before).await;
+    assert_eq!(prompt(&stack, "said", options).await, had);
+
+    // One that never had it isn't told now.
+    begun("never", "").await;
+    let never = prompt(&stack, "never", bare).await;
+    assert_eq!(never, crate::prompt::DEFAULT);
+}
+
 /// What is shown as the prompt is the one that a conversation has, or would
 /// have: also what was added to a person's profile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

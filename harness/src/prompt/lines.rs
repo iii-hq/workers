@@ -16,9 +16,13 @@ pub struct Line {
 impl Line {
     /// It is in `prompt`, the one that the conversation has: what is there
     /// stays, and a worker that comes or goes changes no prompt that a provider
-    /// has cached.
+    /// has cached. Its words count, and not its heading or where it is wrapped:
+    /// the default prompt had it as a paragraph of its own until 2027-01, and a
+    /// conversation of that time goes on being told.
     pub fn is_in(&self, prompt: Option<&str>) -> bool {
-        prompt.is_some_and(|prompt| prompt.contains(self.says))
+        let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (_, words) = self.says.split_once("\n\n").unwrap_or(("", self.says));
+        prompt.is_some_and(|prompt| flat(prompt).contains(&flat(words)))
     }
 }
 

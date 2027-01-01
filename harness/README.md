@@ -403,7 +403,8 @@ once the conversation has begun.
 
 The first prompt of the conversation decides, and later ones repeat it, also when a spawn
 gives a task to a conversation that is there, so a worker that comes or goes changes no prompt
-that a provider has cached. A conversation that begins with a
+that a provider has cached. One that an older harness began, with these words in its default
+prompt, has the line wherever its prompt is made again. A conversation that begins with a
 turn that owes a JSON value has no words on private forms, as nobody is there to fill one in;
 in a later turn of that kind the harness refuses the form. A sub-agent has none of these
 words, and neither has a prompt that a caller sends with `override`, nor the person's own
