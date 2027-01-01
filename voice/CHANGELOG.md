@@ -169,6 +169,8 @@
   record does not exist yet. It was a warning, and the file was ignored. Fix the
   file or remove the option before the first upgrade.
 - **Voice chat pins the router provider** shown when you turn it on.
+  For an empty or bare model ID, Voice asks `router::speech::target` who would read.
+  It checks the catalog itself only on older routers without that function.
   An empty model keeps the provider's default. A bare ID needs a single
   provider. If Voice cannot identify one, the button says why it is disabled.
   Choose `provider::model` or read manually. Automatic presets need a worker

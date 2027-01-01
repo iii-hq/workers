@@ -819,19 +819,21 @@ speech:
   Queued chat also limits attempts. It checks the worker instance and
   reading route so a speed edit can take effect without interrupting a reply.
   Queued chat sets `require_provider: true`. When the router default
-  can read, `voice::doctor` resolves an empty or bare `tts.router.model`
-  using the router's rules. An empty model selects the first registered
-  TTS provider by ID and leaves the model up to that provider. A bare ID
-  must have exactly one TTS provider in the catalog. For a qualified
+  can read and `tts.router.model` is empty or a bare ID, `voice::doctor` asks
+  `router::speech::target` which provider would get the text. The lookup
+  sends no text.
+  With older routers that lack this function, Voice checks the catalog.
+  An empty model selects the first registered TTS provider by ID and leaves
+  the model up to that provider. A bare ID needs one TTS owner. For a qualified
   `provider::model`, Voice reports the named provider even if the catalog
   omits the model. A default that no chat text can reach is left out.
   The chat row shows the router default provider before playback. Each
   chunk echoes `chat_router_provider` as `if_router_provider`. Voice checks it against
   the last reported choice for that route and sends the provider explicitly
-  without looking it up again. If a model or provider lookup fails or times
-  out, Voice keeps the last provider for the same reading settings. A
-  successful lookup that changes or loses the choice advances `tts_revision`
-  and stops the old queue even if the provider returns later. An older
+  without looking it up again. If the lookup fails or times out, Voice
+  keeps the last provider for the same reading settings. If the router
+  picks a different provider or can no longer pick one, Voice advances
+  `tts_revision` and stops the old queue even if the provider returns later. An older
   overlapping check cannot replace a newer report.
   If Voice cannot identify a provider, the button is
   disabled and `chat_problem` explains why. Choose `provider::model` to
@@ -943,7 +945,7 @@ speech:
   stale `--config`. Earlier versions ignored a broken seed. This version
   stops with a broken seed if the speech record is missing, even if inline or
   preview settings exist. Voice chat can still use an empty or bare
-  router default when the catalog identifies a provider. If it cannot,
+  router default when the router identifies a provider. If it cannot,
   choose `provider::model` or use manual reading.
   The inline and preview imports are for
   people who ran preview builds of speech settings before their first

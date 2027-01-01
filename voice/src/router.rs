@@ -848,6 +848,37 @@ pub async fn writes_live(iii: &IIIClient, cfg: &WorkerConfig) -> bool {
         && models.is_ok_and(|models| is_live(&models, id, model))
 }
 
+/// Only a missing function means we need the older router's catalog rules.
+pub(crate) enum SpeechTarget {
+    Provider(String),
+    NoTarget,
+    Unavailable,
+    OlderRouter,
+}
+
+pub(crate) async fn tts_target(iii: &IIIClient, model: &str) -> SpeechTarget {
+    let payload = json!({ "modality": "tts", "model": model });
+    match invoke(iii, "router::speech::target", payload, LOOK_TIMEOUT_MS).await {
+        Ok(reply) => match reply["provider"].as_str() {
+            Some(id) => SpeechTarget::Provider(id.to_owned()),
+            None => SpeechTarget::Unavailable,
+        },
+        Err(e) if is_not_found(&e) => SpeechTarget::OlderRouter,
+        Err(Error::Remote { code, .. })
+            if matches!(
+                code.as_str(),
+                "router/unknown_provider"
+                    | "router/no_provider_for_model"
+                    | "router/ambiguous_model"
+                    | "router/invalid_request"
+            ) =>
+        {
+            SpeechTarget::NoTarget
+        }
+        Err(_) => SpeechTarget::Unavailable,
+    }
+}
+
 /// Every provider the router knows, speech or not. `None`: no router.
 pub async fn providers(iii: &IIIClient) -> Option<Vec<RouterProvider>> {
     let reply = invoke(iii, PROVIDERS, json!({}), LOOK_TIMEOUT_MS)

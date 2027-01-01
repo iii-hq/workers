@@ -159,7 +159,7 @@ pub struct Response {
     pub worker_instance: String,
     /// Pass as if_tts_revision to refuse a change to the reading route.
     pub tts_revision: u64,
-    /// Resolved router default for Voice chat. Echo as if_router_provider.
+    /// Provider named in settings or chosen by the router for Voice chat. Echo as if_router_provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_router_provider: Option<String>,
     /// Why automatic reading cannot start. Manual playback is independent.

@@ -2670,6 +2670,88 @@ fn answer_chat_speech(bus: &Bus) {
     );
 }
 
+const SPEECH_TARGET: &str = "router::speech::target";
+
+#[tokio::test]
+async fn voice_chat_uses_the_router_answer_even_when_the_catalog_disagrees() {
+    for model in ["", "voice"] {
+        let world = World::new(json!({
+            "tts": { "backend": "router", "router": { "model": model } }
+        }))
+        .await;
+        let report = async || {
+            voice::functions::doctor::handle(&world.state, Default::default())
+                .await
+                .unwrap()
+        };
+        world.bus.answer(
+            "router::models::list",
+            json!({
+                "models": [{"provider":"other", "id":"voice"}]
+            }),
+        );
+        world.bus.answer(
+            "router::provider::list",
+            json!({"providers":[{"id":"other"}]}),
+        );
+        world.bus.answer(SPEECH_TARGET, json!({"provider":"first"}));
+        let first = report().await;
+        assert_eq!(first.chat_router_provider.as_deref(), Some("first"));
+        assert_eq!(
+            world.bus.asked(SPEECH_TARGET),
+            [json!({"modality":"tts", "model":model})]
+        );
+        answer_chat_speech(&world.bus);
+        let request = || speak::Request {
+            text: "Example".into(),
+            require_provider: true,
+            if_router_provider: first.chat_router_provider.clone(),
+            if_instance: Some(first.worker_instance.clone()),
+            if_tts_revision: Some(first.tts_revision),
+            ..Default::default()
+        };
+        speak::handle(&world.state, request()).await.unwrap();
+        assert_eq!(world.bus.asked(SPEECH_TARGET).len(), 1);
+        assert_eq!(world.bus.asked("router::speak")[0]["provider"], "first");
+
+        // A message mentioning a missing function must not select the legacy route.
+        world.bus.fail(SPEECH_TARGET, "function_not_found");
+        assert_eq!(report().await.tts_revision, first.tts_revision);
+        world.bus.answer(SPEECH_TARGET, json!({}));
+        assert_eq!(
+            report().await.chat_router_provider,
+            first.chat_router_provider
+        );
+        world.bus.fail_with_code(SPEECH_TARGET, "timeout", "late");
+        assert_eq!(
+            report().await.chat_router_provider,
+            first.chat_router_provider
+        );
+        for code in [
+            "router/unknown_provider",
+            "router/no_provider_for_model",
+            "router/ambiguous_model",
+            "router/invalid_request",
+        ] {
+            world.bus.fail_with_code(SPEECH_TARGET, code, "no target");
+            let lost = report().await;
+            assert!(lost.chat_router_provider.is_none(), "{code}");
+            assert!(lost.chat_problem.is_some());
+            assert!(speak::handle(&world.state, request()).await.is_err());
+            world.bus.answer(SPEECH_TARGET, json!({"provider":"first"}));
+            let restored = report().await;
+            assert_eq!(restored.chat_router_provider, first.chat_router_provider);
+            assert_ne!(restored.tts_revision, first.tts_revision);
+        }
+        world
+            .bus
+            .answer(SPEECH_TARGET, json!({"provider":"bad::id"}));
+        assert!(report().await.chat_router_provider.is_none());
+        assert_eq!(world.bus.asked("router::speak").len(), 1);
+    }
+}
+
+// With no answer registered for the lookup, the bus returns function_not_found.
 #[tokio::test]
 async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
     for model in ["", "voice"] {
@@ -2700,6 +2782,7 @@ async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
         };
         catalog("first");
         let first = report().await;
+        assert_eq!(world.bus.asked(SPEECH_TARGET).len(), 1);
         assert_eq!(first.chat_router_provider.as_deref(), Some("first"));
         assert!(first.chat_problem.is_none());
         answer_chat_speech(&world.bus);
@@ -2723,6 +2806,7 @@ async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
             speak::handle(&world.state, request()).await.unwrap();
         }
         assert_eq!(world.bus.asked("router::models::list").len(), before);
+        assert_eq!(world.bus.asked(SPEECH_TARGET).len(), 1);
         let sent = world.bus.asked("router::speak");
         assert_eq!(sent.len(), 2);
         assert_eq!(world.bus.asked("router::provider::list").len(), looks);
@@ -2897,6 +2981,7 @@ async fn voice_chat_reports_the_explicit_provider_only_when_the_default_can_read
     }))
     .unwrap();
     assert!(report().await.chat_router_provider.is_none());
+    assert!(world.bus.asked(SPEECH_TARGET).is_empty());
 }
 
 const MIRA: &str = "Demo0Voice0Id0000001";

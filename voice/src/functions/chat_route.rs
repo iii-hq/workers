@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::config::{TtsBackend, WorkerConfig};
 use crate::preset_speech::engine_entries;
-use crate::router::{RouterSpeechModel, speech_provider};
+use crate::router::{RouterSpeechModel, SpeechTarget, speech_provider, tts_target};
 use iii_sdk::IIIClient;
 
 /// Only the latest report can authorize a default. A new catalog owner
@@ -85,8 +85,7 @@ fn needs_default(cfg: &WorkerConfig) -> bool {
 }
 
 impl ChatRoute {
-    /// Report an explicit provider, or match llm-router's resolve_speech_target for implicit routes.
-    /// Catalog order is arbitrary. An empty model stays empty on the wire.
+    /// Report an explicit provider or ask the router where it would send the text.
     pub(super) async fn resolve(
         &self,
         iii: &IIIClient,
@@ -103,6 +102,25 @@ impl ChatRoute {
         if model.contains("::") {
             return None;
         }
+        let provider = match tts_target(iii, model).await {
+            SpeechTarget::Provider(id) => id,
+            SpeechTarget::NoTarget => return None,
+            SpeechTarget::Unavailable => return self.last_provider(cfg.tts_revision),
+            SpeechTarget::OlderRouter => self.legacy_provider(iii, cfg, models, model).await?,
+        };
+        (!provider.is_empty() && provider == provider.trim() && !provider.contains("::"))
+            .then_some(provider)
+    }
+
+    /// Temporary fallback for llm-router versions before `router::speech::target`.
+    /// Remove when Voice no longer supports those versions.
+    async fn legacy_provider(
+        &self,
+        iii: &IIIClient,
+        cfg: &WorkerConfig,
+        models: Option<&[RouterSpeechModel]>,
+        model: &str,
+    ) -> Option<String> {
         // A failed lookup says nothing about the route. A successful empty
         // list, on the other hand, revokes the choice for every queued chunk.
         let Some(models) = models else {
@@ -131,8 +149,7 @@ impl ChatRoute {
             }
             first
         };
-        (!provider.is_empty() && provider == provider.trim() && !provider.contains("::"))
-            .then(|| provider.to_owned())
+        Some(provider.to_owned())
     }
 }
 

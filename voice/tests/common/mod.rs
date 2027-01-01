@@ -34,7 +34,7 @@ pub struct Bus {
     /// Simulate a write between the startup read and observer activation.
     pub speech_at_activation: Mutex<Option<Value>>,
     /// Answers by function; a function that is not here does not exist.
-    answers: Mutex<HashMap<String, Value>>,
+    answers: Mutex<HashMap<String, Result<Value, Value>>>,
     /// See [`Self::answer_when`].
     whens: Mutex<HashMap<String, Value>>,
     asked: Mutex<Vec<(String, Value)>>,
@@ -72,7 +72,7 @@ pub const SECRET: &str = "demo-9f3c";
 impl Bus {
     pub fn answer(&self, function_id: &str, answer: Value) {
         let mut answers = self.answers.lock().unwrap();
-        answers.insert(function_id.to_string(), answer);
+        answers.insert(function_id.to_string(), Ok(answer));
     }
 
     /// Nobody has `function_id` any more.
@@ -99,7 +99,19 @@ impl Bus {
 
     /// From now on it fails with what a handler said.
     pub fn fail(&self, function_id: &str, why: &str) {
-        self.answer(function_id, json!({ "fails": why }));
+        self.fail_with_code(
+            function_id,
+            "invocation_failed",
+            &format!("handler error: {why}"),
+        );
+    }
+
+    pub fn fail_with_code(&self, function_id: &str, code: &str, message: &str) {
+        let error = json!({ "code": code, "message": message });
+        self.answers
+            .lock()
+            .unwrap()
+            .insert(function_id.to_string(), Err(error));
     }
 
     /// Answers `answer` when it is asked with this field so, else as before.
@@ -231,12 +243,9 @@ impl Bus {
                     return Ok(when["answer"].clone());
                 }
                 let answers = self.answers.lock().unwrap();
-                let answer = answers.get(function_id).cloned();
-                if let Some(why) = answer.as_ref().and_then(|it| it["fails"].as_str()) {
-                    let message = format!("handler error: {why}");
-                    return Err(json!({ "code": "invocation_failed", "message": message }));
-                }
-                answer.ok_or_else(|| json!({ "code": "function_not_found", "message": "nobody" }))
+                answers.get(function_id).cloned().unwrap_or_else(|| {
+                    Err(json!({ "code": "function_not_found", "message": "nobody" }))
+                })
             }
         }
     }
