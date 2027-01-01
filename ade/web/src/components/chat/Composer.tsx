@@ -1024,6 +1024,8 @@ export function Composer({
       if (written) editor?.focus()
       else appendToDraft(text)
     },
+    // Like any other change: a send that waited is theirs to send again.
+    onCaught: () => setPending(null),
   })
   const holdsSendRef = useRef(pastedKeys.holdsSend)
   holdsSendRef.current = pastedKeys.holdsSend

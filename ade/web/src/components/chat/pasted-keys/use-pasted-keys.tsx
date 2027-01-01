@@ -49,6 +49,8 @@ interface Options {
   /** Writes where the caret was last, or at the end. */
   readonly insert: (text: string) => void
   readonly draft: () => string
+  /** A key was caught: what is written is no longer what an earlier Enter meant. */
+  readonly onCaught?: () => void
 }
 
 /** `data` with `text` for its words, and its files. */
@@ -73,6 +75,7 @@ export function usePastedKeysInDraft({
   append,
   insert,
   draft,
+  onCaught,
 }: Options): {
   strip: ReactNode
   /** Opens the dialog for a secret of any kind; absent where no agent could ask for it. */
@@ -134,6 +137,7 @@ export function usePastedKeysInDraft({
     event.preventDefault()
     event.stopPropagation()
     addPastedKeys(sessionId, paste.secrets)
+    onCaught?.()
     if (paste.text !== '' || event.clipboardData.files.length > 0) {
       target.dispatchEvent(pasteOf(event.clipboardData, paste.text))
     }
