@@ -10,6 +10,7 @@ mod e2e;
 mod fixtures;
 mod identity_e2e;
 mod keeper;
+mod name_e2e;
 mod permissions;
 mod random;
 mod schema;
