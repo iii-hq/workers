@@ -1,5 +1,5 @@
 /** The cases of vectors/message.json (gen-vectors.mjs says what each list holds). */
-import { crewOf, descriptorHas, foldMessages, MessageRule, messageHeight } from '../src/messages.mjs'
+import { crewOf, descriptorHas, foldMessages, MessageRule, messageHeight, pipSquares } from '../src/messages.mjs'
 
 const FILE = { id: 'file', of: ['storage::putObject', 'storage::uploadFinish'], when: 'done', catalog: 10 }
 const RUN = { id: 'run', of: ['ci::start'], when: 'started', catalog: 10 }
@@ -52,6 +52,22 @@ const HEIGHTS = [
   ['nothing at all', at({ wants: 0 })],
 ]
 
+/** [name, done, all] */
+const PIPS = [
+  ['nothing done', 0, 5],
+  ['one each', 2, 5],
+  ['as many as there may be', 7, 12],
+  ['past them, in proportion', 13, 22],
+  ['one of many is seen', 1, 400],
+  ['none of many', 0, 400],
+  ['all but one is not all', 399, 400],
+  ['all', 22, 22],
+  ['of nothing', 0, 0],
+  ['more than all', 6, 5],
+  ['less than none', -1, 5],
+  ['a part of one', 1.5, 5],
+]
+
 /** [name, asked] */
 const CREWS = [
   ['five checks with their names, as wide as a message is', { count: 5, width: 620, size: 28, words: true }],
@@ -94,8 +110,12 @@ const READS = [
   { id: 'run', reads: ['storage::getRun'] },
   { id: 'bare' },
 ]
+/** Those of the Context, one with the id of a message. */
+const WIDGETS = [{ id: 'file', reads: ['storage::getUsage'] }, { id: 'bare' }]
+const USAGE = 'storage::getUsage'
 const [READ, STATE, REMOVE] = ['storage::readForMessage', 'storage::getRun', 'storage::deleteObject']
 const mount = (at, message, id = 'file') => ({ at, message, id })
+const inContext = (at, message, id = 'file') => ({ at, message, id, place: 'context' })
 const press = (at, on) => ({ at, press: on })
 const beside = (at, count) => ({ at, beside: count })
 /** The file of a piece, and with no message, of one on a page or a widget. */
@@ -201,6 +221,49 @@ const RULES = [
     [mount(0, 1), stream(10, 1), press(1_000, 1), stream(1_000, 1), stream(1_000, null)],
   ],
   [
+    'a widget of the Context has the files of its own reads, not of the message with its id, and the message not of its',
+    [
+      mount(0, 1),
+      inContext(0, 2),
+      read(10, 2, USAGE),
+      read(10, 2, READ),
+      read(10, 1, USAGE),
+      read(10, 1, READ),
+      call(10, USAGE),
+      call(10, READ),
+      call(10, REMOVE),
+    ],
+  ],
+  [
+    'alone it is held as a message is, and one with no reads has nothing',
+    [
+      inContext(0, 1),
+      inContext(0, 2, 'bare'),
+      call(10, REMOVE),
+      copy(10),
+      read(10, 2, USAGE),
+      stream(10, 1),
+      press(1_000, 1),
+      read(1_000, 1, REMOVE),
+      read(1_000, 2, REMOVE),
+      stream(1_000, 1),
+    ],
+  ],
+  [
+    'a press on a message lets the script call for the widget too, and the other way round: a request says of neither',
+    [
+      mount(0, 1),
+      inContext(0, 2),
+      press(1_000, 1),
+      call(1_500, REMOVE),
+      read(1_500, 2, REMOVE),
+      call(6_001, REMOVE),
+      press(7_000, 2),
+      call(7_500, REMOVE),
+      read(7_500, 1, REMOVE),
+    ],
+  ],
+  [
     'a worker of which no message was drawn has no such rule',
     [beside(0, 1), beside(5_000, 0), call(20_000, REMOVE), copy(20_000)],
   ],
@@ -208,10 +271,10 @@ const RULES = [
 
 /** The steps, each `may` with what comes of it. */
 function followed(steps) {
-  const rule = new MessageRule(READS)
+  const rule = new MessageRule(READS, WIDGETS)
   return steps.map((step) => {
     const { at } = step
-    if ('id' in step) rule.mount(step.message, step.id)
+    if ('id' in step) rule.mount(step.message, step.id, step.place)
     else if ('gone' in step) rule.unmount(step.gone)
     else if ('beside' in step) rule.beside(step.beside, at)
     else if ('press' in step) rule.press(step.press, at)
@@ -239,5 +302,6 @@ export const messageVectors = () => ({
   })),
   crews: CREWS.map(([name, asked]) => ({ name, ...asked, is: crew(crewOf(asked)) })),
   heights: HEIGHTS.map(([name, asked]) => ({ name, ...asked, is: messageHeight(asked) })),
-  rules: RULES.map(([name, steps]) => ({ name, declarations: READS, steps: followed(steps) })),
+  pips: PIPS.map(([name, done, all]) => ({ name, done, all, most: 12, is: pipSquares(done, all, 12) })),
+  rules: RULES.map(([name, steps]) => ({ name, declarations: READS, widgets: WIDGETS, steps: followed(steps) })),
 })

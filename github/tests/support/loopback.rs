@@ -170,11 +170,24 @@ impl Engine {
     }
 }
 
+/// A moment of the day of the fake `gh`. It is always yesterday: what waits goes
+/// back 30 days from now, and one of a fixed date would be past that some day.
+pub fn at(time: &str) -> String {
+    static YESTERDAY: std::sync::LazyLock<chrono::NaiveDate> =
+        std::sync::LazyLock::new(|| (chrono::Utc::now() - chrono::Duration::days(1)).date_naive());
+    format!("{}T{time}Z", *YESTERDAY)
+}
+
+/// When that day is, for its `gh`.
+pub fn now() -> String {
+    at("17:26:00")
+}
+
 /// The real binary against `engine`, with `folder` as its home and the state of
 /// its fake `gh` in `day.json` there.
 pub fn worker(engine: &Engine, folder: &Path, more: Value, env: &[(&str, &str)]) -> Worker {
     let path = |name: &str| folder.join(name);
-    std::fs::write(path("day.json"), r#"{"now":"2026-12-18T17:26:00Z"}"#).unwrap();
+    std::fs::write(path("day.json"), json!({ "now": now() }).to_string()).unwrap();
     let mut config = json!({
         "gh_executable": concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/demo-gh.py"),
         "token": path("day.json"),

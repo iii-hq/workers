@@ -178,7 +178,7 @@ function problems(table, declared) {
   return found
 }
 
-/** Every widget that is declared, by kind. */
+/** Every widget that is declared for Home, by kind: one that stands beside a conversation alone has no row. */
 function declarations() {
   const declared = new Map()
   for (const worker of readdirSync(ROOT)) {
@@ -188,7 +188,10 @@ function declarations() {
     // An app without widgets leaves no list.
     const built = `${dist}/native.widgets.json`
     if (!existsSync(join(ROOT, built))) continue
-    for (const widget of read(built)) declared.set(`${worker}/${widget.id}`, widget)
+    for (const widget of read(built)) {
+      if (widget.places && !widget.places.includes('dashboard')) continue
+      declared.set(`${worker}/${widget.id}`, widget)
+    }
   }
   return declared
 }
