@@ -613,7 +613,10 @@ async fn an_observer_does_not_hear_a_call_whose_arguments_are_unknown() {
             let store = stack.store.lock().unwrap();
             assert_eq!(store.called("sink::record"), usize::from(delivers));
             assert_eq!(store.appended("e_obsskip_sub_source_source"), !delivers);
-            assert!(store.asked_about(source).is_empty());
+            // Asked whether a gate is there, with nothing of the call.
+            let asked = store.asked_about(source);
+            assert_eq!(asked.len(), usize::from(!delivers), "{source} {call:?}");
+            assert!(asked.iter().all(|asked| asked["arguments"] == json!({})));
         }
         // Known, and with it that there is no gate.
         let other = harness::clients::engine::FunctionDescriptor {
@@ -623,6 +626,15 @@ async fn an_observer_does_not_hear_a_call_whose_arguments_are_unknown() {
             parameters: None,
         };
         harness::discovery::apply(&stack.deps.functions, vec![other]).await;
+        let result = hears(&stack, call.as_ref()).await;
+        assert!(result.delivered, "{source} {call:?}: {result:?}");
+
+        // Before the functions are listed, the engine says that there is no gate.
+        let stack = Stack::new().await;
+        stack.insert_binding(&observer_of(source));
+        let no_gate = Err("function_not_found: approval::evaluate".to_string());
+        let gate = [(source.to_string(), no_gate)];
+        stack.store.lock().unwrap().gate = gate.into_iter().collect();
         let result = hears(&stack, call.as_ref()).await;
         assert!(result.delivered, "{source} {call:?}: {result:?}");
     }

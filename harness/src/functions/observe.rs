@@ -2233,14 +2233,19 @@ pub(crate) async fn approval_verdict(
     if !gated && deps.function_known_absent(APPROVAL_EVALUATE_ID).await {
         return Ok(Verdict::Allow);
     }
-    let Some(arguments) = arguments else {
-        return Err("its arguments are not known by name, and a rule can turn on them".into());
-    };
+    const UNKNOWN: &str = "its arguments are not known by name, and a rule can turn on them";
+    if arguments.is_none() && gated {
+        return Err(UNKNOWN.into());
+    }
+    // Where the functions are not listed yet, only this call says whether a gate is
+    // there. Asked with no arguments, its verdict says nothing of a call not known.
+    let nothing = json!({});
+    let asked = arguments.unwrap_or(&nothing);
     let resp = deps
         .iii
         .call(CallRequest {
             function_id: APPROVAL_EVALUATE_ID.to_string(),
-            payload: approval_probe_payload(session_id, target, namespace, arguments, limited),
+            payload: approval_probe_payload(session_id, target, namespace, asked, limited),
             action: None,
             timeout_ms: Some(deps.cfg().await.dispatch_timeout_ms),
         })
@@ -2256,6 +2261,9 @@ pub(crate) async fn approval_verdict(
             return Err(msg);
         }
     };
+    if arguments.is_none() {
+        return Err(UNKNOWN.into());
+    }
     match resp.get("verdict").and_then(Value::as_str) {
         Some("allow") => Ok(Verdict::Allow),
         Some(other) => Ok(Verdict::Withheld {
