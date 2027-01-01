@@ -1068,6 +1068,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
             true,
             None,
             None,
+            None,
         )
     };
 

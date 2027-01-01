@@ -582,9 +582,8 @@ async fn a_plain_stop_leaves_it_there_too() {
     let before = stack.deps.cancels.stopped_at(after_a_stop::FIRST).unwrap() - 1;
     let mut late = request("s", "late", Some("k4"), None);
     late.options.as_mut().unwrap().hold_on_restart = true;
-    let direct = DeliveryChannel::Direct;
-    let late =
-        handle_with_delivery_lock(&stack.deps, late, false, direct, false, Some(before), None);
+    let (direct, at) = (DeliveryChannel::Direct, Some(before));
+    let late = handle_with_delivery_lock(&stack.deps, late, false, direct, None, false, at, None);
     Box::pin(late).await.unwrap();
     after_a_stop::step(&stack, after_a_stop::FIRST).await;
 

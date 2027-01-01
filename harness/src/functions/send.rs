@@ -669,14 +669,7 @@ async fn handle_with_delivery_lock(
             && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
         let response = boxed(|| {
             super::ext_turn::send(
-                deps,
-                req,
-                target,
-                stored,
-                person,
-                written_at,
-                asked_by,
-                sender,
+                deps, req, target, stored, person, written_at, asked_by, sender,
             )
         })
         .await?;
