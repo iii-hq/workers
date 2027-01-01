@@ -32,8 +32,8 @@ export const BROWSER_SCREENCAST_STOP_FUNCTION_ID = 'browser::screencast::stop'
 export const BROWSER_FRAME_FUNCTION_ID = 'browser::frame'
 
 /* The worker's event functions: each returns the event it is called with,
- * and the page observes them. Every one but the frame function takes no args;
- * observers pick a tab with a filter on `input.session_id`. */
+ * and the page observes them. Frame and field observers name a tab in
+ * their args. The others filter on `input.session_id`. */
 export const BROWSER_ON_SESSION_STARTED_FUNCTION_ID = 'browser::on-session-started'
 export const BROWSER_ON_SESSION_STOPPED_FUNCTION_ID = 'browser::on-session-stopped'
 export const BROWSER_ON_SESSION_UPDATED_FUNCTION_ID = 'browser::on-session-updated'
@@ -46,6 +46,7 @@ export const BROWSER_ON_PICKED_FUNCTION_ID = 'browser::on-picked'
  * paint. */
 export const BROWSER_ON_FRAME_EVENT_FUNCTION_ID = 'browser::on-frame-event'
 
+export const BROWSER_ON_FIELD_EVENT_FUNCTION_ID = 'browser::on-field-event'
 export const BROWSER_ON_HANDOFF_REQUESTED_FUNCTION_ID = 'browser::on-handoff-requested'
 export const BROWSER_ON_HANDOFF_RESOLVED_FUNCTION_ID = 'browser::on-handoff-resolved'
 

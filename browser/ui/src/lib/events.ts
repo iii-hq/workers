@@ -1,6 +1,6 @@
 import type { Host, ObserveSource, ObserverOptions } from '@iii-dev/console-ui'
 import { useEffect, useId, useRef } from 'react'
-import { BROWSER_ON_FRAME_EVENT_FUNCTION_ID } from './browser'
+import { BROWSER_ON_FIELD_EVENT_FUNCTION_ID, BROWSER_ON_FRAME_EVENT_FUNCTION_ID } from './browser'
 
 /**
  * Browser-local observers of the browser worker's per-tab event functions
@@ -21,7 +21,10 @@ import { BROWSER_ON_FRAME_EVENT_FUNCTION_ID } from './browser'
 /** The event functions that take `{ session_id }` args (the worker encodes
  * nothing for a tab nobody watches); every other one filters on
  * `input.session_id`. */
-const SESSION_ARGS_FUNCTIONS: ReadonlySet<string> = new Set([BROWSER_ON_FRAME_EVENT_FUNCTION_ID])
+const SESSION_ARGS_FUNCTIONS: ReadonlySet<string> = new Set([
+  BROWSER_ON_FRAME_EVENT_FUNCTION_ID,
+  BROWSER_ON_FIELD_EVENT_FUNCTION_ID,
+])
 
 /** What to observe for `functionId`, narrowed to one tab when `sessionId` is set. */
 export function browserEventSource(functionId: string, sessionId: string | null): ObserveSource {

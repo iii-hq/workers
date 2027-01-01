@@ -515,7 +515,15 @@
   cursor: default;
   outline: none;
 }
-[data-iii-ui="browser"] .br-ui-vp:focus-visible {
+[data-iii-ui="browser"] .br-ui-vp-typing {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+[data-iii-ui="browser"] .br-ui-vp:focus-visible,
+[data-iii-ui="browser"] .br-ui-vp:has(.br-ui-vp-typing:focus-visible) {
   box-shadow: inset 0 0 0 1px var(--color-rule-focus);
 }
 /* annotating is a live mode, so its frame is the accent */
