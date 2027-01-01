@@ -346,7 +346,7 @@
             "description": "Omitting both reasoning fields on an existing session inherits the prior turn's; naming either resolves fresh (`provider_options: {}` resets to the provider default)."
           },
           "time_zone": {
-            "description": "The person's time zone, an IANA name such as `Europe/Paris`, so that the agent knows which day it is for them. The day itself comes from the harness's clock. A person's message sets it for the chat; one from a worker for that turn. An unknown name counts as none.",
+            "description": "The person's time zone, an IANA name such as `Europe/Paris`, so that the agent knows which day it is for them. The day itself comes from the harness's clock. A person's message sets it for the chat; one from a worker for that turn. An unknown name counts as none, and the answer says so (`unknown_time_zone`).",
             "type": [
               "string",
               "null"
@@ -639,6 +639,13 @@
       },
       "turn_id": {
         "type": "string"
+      },
+      "unknown_time_zone": {
+        "description": "The `options.time_zone` of this send, when it is no IANA name this harness knows. The message was taken in without it, so the day is that of the chat's zone, or UTC's. Send a name such as `Europe/Paris`.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

@@ -154,7 +154,8 @@ pub struct SendOptions {
     /// The person's time zone, an IANA name such as `Europe/Paris`, so that
     /// the agent knows which day it is for them. The day itself comes from
     /// the harness's clock. A person's message sets it for the chat; one from
-    /// a worker for that turn. An unknown name counts as none.
+    /// a worker for that turn. An unknown name counts as none, and the answer
+    /// says so (`unknown_time_zone`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<String>,
     /// Only in a side chat of another harness's conversation: the person's
@@ -333,6 +334,11 @@ pub struct SendResponse {
     /// `harness::on-compaction`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionStarted>,
+    /// The `options.time_zone` of this send, when it is no IANA name this
+    /// harness knows. The message was taken in without it, so the day is that
+    /// of the chat's zone, or UTC's. Send a name such as `Europe/Paris`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_time_zone: Option<String>,
 }
 
 /// What a `/compact` send started.
@@ -674,6 +680,8 @@ async fn handle_with_delivery_lock(
     if let Some(command) = command_of(&req) {
         return boxed(|| start_compaction(deps, req, command)).await;
     }
+    let zone = req.options.as_ref().and_then(|o| o.time_zone.as_deref());
+    let unknown_time_zone = crate::today::unknown(zone);
     let out = boxed(|| {
         start_with_delivery_lock(
             deps,
@@ -698,6 +706,7 @@ async fn handle_with_delivery_lock(
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
         compaction: None,
+        unknown_time_zone,
     })
 }
 
@@ -877,6 +886,7 @@ async fn start_compaction(
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
+            unknown_time_zone: None,
         });
     }
     let (model, provider) = resolve_model_route(
@@ -924,6 +934,7 @@ async fn start_compaction(
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
+            unknown_time_zone: None,
         });
     }
     let request = crate::compaction::Request {
@@ -995,6 +1006,7 @@ async fn start_compaction(
             compaction_id,
             entry_id,
         }),
+        unknown_time_zone: None,
     })
 }
 
@@ -1702,7 +1714,7 @@ pub(crate) async fn inject_from(
 
     let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
         .await?
-        .map(|rec| crate::today::carried(rec.options))
+        .map(|rec| crate::today::without_zone(rec.options))
         .ok_or_else(|| {
             HarnessError::InvalidRequest(format!(
                 "cannot deliver notification to session `{session_id}`: it has no prior turn to \

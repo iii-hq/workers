@@ -1317,6 +1317,7 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
         deduplicated: None,
         reasoning: None,
         compaction: None,
+        unknown_time_zone: None,
     }
 }
 

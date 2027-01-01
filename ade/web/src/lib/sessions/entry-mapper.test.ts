@@ -3264,6 +3264,18 @@ describe('thought timing', () => {
     },
   )
 
+  it('adds nothing to a later thought when the host clock is known better', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(HOST)
+    // The first event came half a minute late.
+    noteHostTime(HOST - 30_000)
+    let messages = applyEntryUpsert([], reply([text, thinking]), live)
+    vi.setSystemTime(HOST + 4_500)
+    noteHostTime(HOST + 4_500)
+    messages = applyEntryUpsert(messages, reply([text, thinking, call]), live)
+    expect(thoughtOf(messages)?.durationMs).toBe(4_500)
+  })
+
   it('leaves a thought it never saw stream without a duration', () => {
     const messages = transcriptToMessages([reply([thinking, call])])
     expect(thoughtOf(messages)?.durationMs).toBe(0)

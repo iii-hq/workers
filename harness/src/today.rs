@@ -43,6 +43,12 @@ fn known(zone: Option<&str>) -> Option<String> {
     Some(zone.name().to_string())
 }
 
+/// What a send named as its zone, when it is none: its sender is told.
+pub fn unknown(sent: Option<&str>) -> Option<String> {
+    sent.filter(|zone| known(Some(zone)).is_none())
+        .map(str::to_string)
+}
+
 /// Put a send's zone where it belongs, on the options of its turn.
 pub fn take_in(options: &mut TurnOptions, sent: Option<&str>, by_a_person: bool) {
     let zone = known(sent);
@@ -58,6 +64,15 @@ pub fn take_in(options: &mut TurnOptions, sent: Option<&str>, by_a_person: bool)
 /// message of its own to name a zone.
 pub fn carried(mut options: TurnOptions) -> TurnOptions {
     options.run_time_zone = None;
+    options
+}
+
+/// The options a message that names no zone takes from the chat's last turn.
+/// Not that turn's zone: a person's message may bring another one before this
+/// is delivered, and the chat has it then ([`inherit`]).
+pub fn without_zone(options: TurnOptions) -> TurnOptions {
+    let mut options = carried(options);
+    options.time_zone = None;
     options
 }
 

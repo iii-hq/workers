@@ -1732,13 +1732,14 @@ const THOUGHT_ANCHOR_MAX_MS = 10 * 60_000
  * Providers often hand thinking over in one piece once it is done, so the
  * first frame that shows it is not when it began. A thought that opens its
  * reply (block 0) began with the model call, which is the entry's timestamp;
- * that is the start, unless the two clocks disagree past belief. Any other
- * thought starts when the window first saw it. Both on the host's clock.
+ * that is the start, on the host's clock, unless the two clocks disagree past
+ * belief. Any other thought starts when the window first saw it, on this
+ * device's: what is learned of the host's meanwhile must not add to it.
  */
 export function timeThought(
   next: ThoughtMessage,
   prior: ThoughtMessage | undefined,
-  now = hostNow(),
+  now = Date.now(),
 ): ThoughtMessage {
   const { startedAt: _dropped, ...settled } = next
   if (next.durationMs > 0) return settled
@@ -1749,7 +1750,7 @@ export function timeThought(
     if (prior?.startedAt !== undefined) {
       return { ...next, startedAt: prior.startedAt }
     }
-    const sinceCall = now - next.createdAt
+    const sinceCall = hostNow(now) - next.createdAt
     const opensReply =
       next.id.endsWith(':0') &&
       sinceCall >= 0 &&
@@ -1757,7 +1758,9 @@ export function timeThought(
     return { ...next, startedAt: opensReply ? next.createdAt : now }
   }
   if (prior?.startedAt !== undefined) {
-    return { ...settled, durationMs: Math.max(1, now - prior.startedAt) }
+    const beganWithCall = prior.startedAt === prior.createdAt
+    const end = beganWithCall ? hostNow(now) : now
+    return { ...settled, durationMs: Math.max(1, end - prior.startedAt) }
   }
   return settled
 }

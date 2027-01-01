@@ -487,7 +487,8 @@ sub-agents, and changes nothing in a turn that already runs. One that waited
 until that turn was over has its zone for the next, unless another message that
 waited goes by the conversation's, as a person's does. Without a zone, or with a
 name nobody knows, the conversation keeps the one it has; if it has none, the
-day is UTC's and the notice says so. It is a notice and not part of the system
+day is UTC's and the notice says so; the answer to the send gives back a name
+nobody knows as `unknown_time_zone`. It is a notice and not part of the system
 prompt, and leaves out the time of day, so the prompt cache holds. The ADE sends
 the browser's zone (Settings › Chat › "Tell agents your time zone") and does not
 show the notice.
