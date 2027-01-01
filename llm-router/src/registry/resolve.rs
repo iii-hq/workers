@@ -168,7 +168,9 @@ fn or_default<'a>(
 /// Where `declaration`'s provider runs requests under `config`. After an edit
 /// it is local only once the provider has stopped using an earlier endpoint
 /// that was not: it caches what it resolves. A loopback address listed under
-/// `relay_urls` passes requests on to the vendor, so it is remote.
+/// `relay_urls` passes requests on to the vendor, so it is remote; while an
+/// entry there is no address, any loopback address may be the one meant, so it
+/// is unknown.
 pub fn provider_locality(
     config: &ConfigSnapshot,
     declaration: &ProviderDeclaration,
@@ -184,6 +186,9 @@ pub fn provider_locality(
     let now = of((stored, stored.is_some_and(|url| is_relay(url, &relay_urls))));
     if now != ProviderLocality::Local {
         return now;
+    }
+    if config.relay_problem(&declaration.id).is_some() {
+        return ProviderLocality::Unknown;
     }
     config
         .replaced_api_urls(&declaration.id)
@@ -530,6 +535,7 @@ mod tests {
         for (before, after, want) in [
             (&[relay][..], &[][..], ProviderLocality::Remote),
             (&[][..], &[relay][..], ProviderLocality::Remote),
+            (&["127.0.0.1:8317"][..], &[][..], ProviderLocality::Remote),
             (&[][..], &[][..], ProviderLocality::Local),
         ] {
             let cell = new_config_cell(entry(relay, before));
@@ -551,11 +557,30 @@ mod tests {
             (json!([relay]), vec![relay], ProviderLocality::Remote),
             (json!([]), vec![], ProviderLocality::Local),
             (json!(null), vec![], ProviderLocality::Local),
-            (json!("not a list"), vec![], ProviderLocality::Local),
             (
-                json!([7, "http://127.0.0.1:1"]),
+                json!(["http://127.0.0.1:1"]),
                 vec!["http://127.0.0.1:1"],
                 ProviderLocality::Local,
+            ),
+            (
+                json!(relay),
+                vec![r#""http://127.0.0.1:8317/v1/responses""#],
+                ProviderLocality::Unknown,
+            ),
+            (
+                json!([7, "http://127.0.0.1:1"]),
+                vec!["7", "http://127.0.0.1:1"],
+                ProviderLocality::Unknown,
+            ),
+            (
+                json!(["127.0.0.1:8317/v1/responses"]),
+                vec!["127.0.0.1:8317/v1/responses"],
+                ProviderLocality::Unknown,
+            ),
+            (
+                json!(["127.0.0.1:1", relay]),
+                vec!["127.0.0.1:1", relay],
+                ProviderLocality::Remote,
             ),
         ] {
             let slice = slice(relays.clone());

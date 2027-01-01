@@ -706,8 +706,11 @@ impl ChatPipeline {
         };
 
         if call.local_only
-            && let Err(error) =
-                require_local(&provider, provider_locality(&config, &record.declaration))
+            && let Err(error) = require_local(
+                &provider,
+                provider_locality(&config, &record.declaration),
+                config.relay_problem(&provider),
+            )
         {
             // The code goes beside the message here, not in front of it.
             let message = match error {

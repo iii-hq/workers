@@ -22,8 +22,8 @@ pub fn is_loopback(url: &Url) -> bool {
 }
 
 /// Whether `relay_urls` names `api_url`: the same address as a whole, scheme,
-/// host, port, path and query, slashes at the end aside. An address that does
-/// not parse names nothing.
+/// host, port, path and query, slashes at the end aside. An entry that does not
+/// parse names nothing here; [`relay_problem`] finds it.
 pub fn is_relay(api_url: &str, relay_urls: &[String]) -> bool {
     let read = |url: &str| {
         let mut url = Url::parse(url.trim()).ok()?;
@@ -36,6 +36,19 @@ pub fn is_relay(api_url: &str, relay_urls: &[String]) -> bool {
             .iter()
             .any(|relay| read(relay).as_ref() == Some(&url))
     })
+}
+
+/// What is wrong with the first entry of `relay_urls` that is not an http or
+/// https address. It may have been meant for any address, so with one in the
+/// list no loopback endpoint counts as local. Says the entry's place, not its
+/// text, which could hold a key.
+pub fn relay_problem(relay_urls: &[String]) -> Option<String> {
+    let place = relay_urls.iter().position(|url| {
+        !Url::parse(url.trim()).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+    })? + 1;
+    Some(format!(
+        "entry {place} of relay_urls is not an address; relay_urls is a list of whole addresses, such as [\"http://127.0.0.1:8080/v1/responses\"]"
+    ))
 }
 
 /// Refuses a `local_only` call whose endpoint is not on this machine. Call it
@@ -52,17 +65,27 @@ pub fn require_local(local_only: bool, api_url: &str) -> Result<(), String> {
 }
 
 /// [`require_local`], and refuses a loopback address `relay_urls` lists as
-/// well: it passes the request on to the vendor. The list must come from the
-/// same resolve as `api_url`.
+/// well: it passes the request on to the vendor. So does any while the list
+/// has a [`relay_problem`]. The list must come from the same resolve as
+/// `api_url`.
 pub fn require_local_beyond_relays(
     local_only: bool,
     api_url: &str,
     relay_urls: &[String],
 ) -> Result<(), String> {
-    if local_only && is_relay(api_url, relay_urls) {
+    require_local(local_only, api_url)?;
+    if !local_only {
+        return Ok(());
+    }
+    if is_relay(api_url, relay_urls) {
         return Err("provider/not_local: the call is local_only and this provider's endpoint passes requests on to the vendor".into());
     }
-    require_local(local_only, api_url)
+    match relay_problem(relay_urls) {
+        Some(problem) => Err(format!(
+            "provider/not_local: the call is local_only and {problem}"
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Refuses every `local_only` call: for a provider that always uses an account
@@ -151,6 +174,30 @@ mod tests {
         assert!(require_local_beyond_relays(false, relay, &listed).is_ok());
         assert!(require_local_beyond_relays(true, relay, &[]).is_ok());
         assert!(require_local_beyond_relays(true, "https://api.openai.com", &[]).is_err());
+    }
+
+    #[test]
+    fn a_relay_entry_that_is_no_address_leaves_no_endpoint_local() {
+        let here = "http://127.0.0.1:8317/v1/responses";
+        let other = "https://gateway.example.com/v1/responses";
+        assert_eq!(relay_problem(&[]), None);
+        assert_eq!(relay_problem(&[other.into(), format!(" {here} ")]), None);
+        for wrong in [
+            "127.0.0.1:8317/v1/responses",
+            "localhost:8317/v1/responses",
+            "//127.0.0.1:8317/v1/responses",
+            "ws://127.0.0.1:8317/v1/responses",
+            "http://",
+            "sk-key",
+            "",
+        ] {
+            let listed = [other.to_string(), wrong.into()];
+            let error = require_local_beyond_relays(true, here, &listed).unwrap_err();
+            assert!(error.starts_with("provider/not_local"), "{wrong}: {error}");
+            assert!(error.contains("entry 2 of relay_urls"), "{wrong}: {error}");
+            assert!(!error.contains("sk-key"), "{error}");
+            assert!(require_local_beyond_relays(false, here, &listed).is_ok());
+        }
     }
 
     /// Answers one request with `reply` and returns what it received.

@@ -20,6 +20,11 @@ pub const RELAY_URLS_DESCRIPTION: &str = "Addresses that pass requests on to the
      can be sent what the vendor takes at its own address, such as recordings, and never \
      counts as local. Empty by default.";
 
+/// An entry of `relay_urls`, so `configuration::set` refuses one without
+/// `http://` or `https://`. A value stored past the schema is caught by
+/// [`crate::provider_scaffold::http::relay_problem`].
+const RELAY_URL_PATTERN: &str = r"^\s*https?://[^/?#\s]";
+
 /// Shown beside the `small_models` field.
 pub const SMALL_MODELS_DESCRIPTION: &str = "Small models for titles, drafts and the model `small`, \
      best first. `gpt-6-luna` is that model from any provider, `openai-codex::gpt-6-luna` from \
@@ -51,7 +56,7 @@ pub fn default_provider_schema(defaults: &Value) -> Value {
             "max_tokens": max_tokens,
             "relay_urls": {
                 "type": "array",
-                "items": { "type": "string" },
+                "items": { "type": "string", "pattern": RELAY_URL_PATTERN },
                 "description": RELAY_URLS_DESCRIPTION,
             },
         }
@@ -151,6 +156,20 @@ mod tests {
         assert_eq!(s["properties"]["api_url"]["default"], "https://x");
         assert_eq!(s["properties"]["relay_urls"]["type"], "array");
         assert!(s["properties"]["relay_urls"].get("default").is_none());
+        let pattern = s["properties"]["relay_urls"]["items"]["pattern"]
+            .as_str()
+            .unwrap();
+        let pattern = regex::Regex::new(pattern).unwrap();
+        for (entry, taken) in [
+            ("http://127.0.0.1:8317/v1/responses", true),
+            (" https://gateway.example.com", true),
+            ("127.0.0.1:8317/v1/responses", false),
+            ("localhost:8317", false),
+            ("http://", false),
+            ("", false),
+        ] {
+            assert_eq!(pattern.is_match(entry), taken, "{entry}");
+        }
     }
 
     /// chat-ux W1.8: a declared `max_tokens` is no schema default; empty
