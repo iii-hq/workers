@@ -102,7 +102,8 @@ only after the user's yes. Tell them what comes:
 
 - the workers `canvas`, `browser` and `ui-runtime`, in the compose file of that engine;
 - the pictures of the screens need Chrome or Chromium on the engine's machine. If it has none, their canvas in the iii
-  app has a button that downloads one, about 200 MB. That is their choice: never download a browser yourself.
+  app says that one is on its way, or has the button that downloads it, about 200 MB. Never download a browser yourself,
+  and ask nobody to.
 
 In a conversation, `ENGINE` is its own engine. In a plain terminal it is the user's, the one the iii app uses, not a
 project's: run the block of step 1 again with the lines `NEED=harness::harnesses::list` and `HERE=''`. If none answers,
@@ -287,6 +288,6 @@ paste the HTML.
 | `not_yours` | The user gave the canvas to another agent: draw no more on it. |
 | `notes_wait` | Notes came before your round: `canvas::notes::read` first. |
 | `changed_meanwhile` | Somebody saved the screen since you read it: read it again, then make your change on that. |
-| `offline`, or a screen with no picture | No browser to draw it with. Go on, and tell the user you have not seen the screens: their canvas has the button that brings one. |
+| `offline`, or a screen with no picture | No browser to draw it with yet. Go on without the pictures, and tell the user you have not seen the screens. Their canvas says that one is on its way, or how it gets there. Look once it is. |
 | `"reach_you": false` | `why_not` says why. The notes are kept: `canvas::notes::read` when the user says they sent them. |
 | `unknown field` | `engine::functions::info function_id=<function>` says what it takes. |
