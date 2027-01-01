@@ -1769,6 +1769,8 @@ everywhere.
 cargo test    # unit modules, model-discovery/upstream TCP stubs, schema goldens
 ```
 
+To test the stream with your installed Claude Code and a local API that uses no account, run `CLAUDE_CODE_REAL_BIN="$(command -v claude)" cargo test --locked --lib cli::link::real_tests:: -- --ignored`.
+
 Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 
 ## Troubleshooting

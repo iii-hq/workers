@@ -52,4 +52,6 @@ mod watch;
 pub mod way;
 
 #[cfg(test)]
+mod real_tests;
+#[cfg(test)]
 mod run_tests;
