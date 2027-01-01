@@ -95,6 +95,15 @@ describe("a tab's right-click menu", () => {
     return { does, items, run }
   }
 
+  it('has the close actions first, as in the IDE', () => {
+    expect(open('b').items.map(({ label, separated }) => [label, !!separated])).toEqual([
+      ['Close', false],
+      ['Close others', false],
+      ['Close to the right', false],
+      ['Copy address', true],
+    ])
+  })
+
   it('closes the tab, the others, or those to its right', () => {
     const { does, run } = open('b')
     run('close')
@@ -108,7 +117,7 @@ describe("a tab's right-click menu", () => {
     b.run('copy-address')
     expect(b.does.copy).toHaveBeenCalledWith('https://b.test/page')
     const off = open('c').items.filter((i) => i.disabled)
-    expect(off.map((i) => i.id)).toEqual(['copy-address', 'close-right'])
+    expect(off.map((i) => i.id)).toEqual(['close-right', 'copy-address'])
   })
 
   it('has none for a tab that is gone', () => {

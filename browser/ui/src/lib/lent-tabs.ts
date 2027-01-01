@@ -96,13 +96,7 @@ export function tabMenu(
   const right = idsOf(tabs.slice(at + 1))
   const hasAddress = tab.url !== '' && tab.url !== 'about:blank'
   return [
-    {
-      id: 'copy-address',
-      label: 'Copy address',
-      disabled: !hasAddress,
-      run: () => does.copy(tab.url),
-    },
-    { id: 'close', label: 'Close', separated: true, run: () => does.close([id]) },
+    { id: 'close', label: 'Close', run: () => does.close([id]) },
     {
       id: 'close-others',
       label: 'Close others',
@@ -114,6 +108,13 @@ export function tabMenu(
       label: 'Close to the right',
       disabled: right.length === 0,
       run: () => does.close(right),
+    },
+    {
+      id: 'copy-address',
+      label: 'Copy address',
+      separated: true,
+      disabled: !hasAddress,
+      run: () => does.copy(tab.url),
     },
   ]
 }
