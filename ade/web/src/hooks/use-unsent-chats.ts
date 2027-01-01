@@ -108,6 +108,7 @@ interface UnsentChatsHost {
   conversationsRef: RefObject<Conversation[]>
   setConversations: Dispatch<SetStateAction<Conversation[]>>
   draftTextsRef: RefObject<Map<string, string>>
+  /** Its chips come and go with their places in the words of now. */
   draftAttachmentsRef: RefObject<DraftAttachmentStore>
   /** A blank chat for a record from another tab to fill. */
   blank: () => Conversation
@@ -490,7 +491,14 @@ export function useUnsentChats({
           void keepFiles(c)
         }
         if (before === c) continue
-        const chat = unsentChatOf(c, draftTextsRef.current.get(c.id))
+        // The live files know where they stand in the live words.
+        const draftAttachments =
+          c.draftAttachments &&
+          (draftAttachmentsRef.current.get(c.id) ?? c.draftAttachments)
+        const chat = unsentChatOf(
+          { ...c, draftAttachments },
+          draftTextsRef.current.get(c.id),
+        )
         // One the browser had no room for is tried again with the next change.
         if (!isWritten(c) || keepChoices(chat)) keptFrom.set(c.id, c)
         else kept = false

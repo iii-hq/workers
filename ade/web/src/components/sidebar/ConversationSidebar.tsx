@@ -232,8 +232,6 @@ interface ConversationSidebarProps {
   /** "Move to project…" in a row's menu, and a chat dragged to another. */
   onMoveToProject?: (id: string, projectId: string) => Promise<void>
   workingDirEnabled?: boolean
-  /** Show the details' "Let the agent keep it up to date" switch. */
-  agentSwitch?: boolean
   /** "New project", next to New chat. */
   onNewProject?: () => void
   /** "Edit project" from a project's menu. */
@@ -418,7 +416,6 @@ export function ConversationSidebar({
   onSaveDetails,
   onMoveToProject,
   workingDirEnabled,
-  agentSwitch = false,
   onNewProject,
   onEditProject,
   finishedUnseen,
@@ -1778,7 +1775,6 @@ export function ConversationSidebar({
         kind={tagKinds ? effectiveConversationKind(c, byId) : undefined}
         treeCollapsed={collapsedNodes.has(c.id)}
         projects={projectsMode ? chatProjects : undefined}
-        agentSwitch={agentSwitch}
         finishedUnseen={finishedUnseen?.has(c.id) ?? false}
         failureSeen={seenFailures?.has(c.id) ?? false}
         unsentText={unsentText.get(c.id)}

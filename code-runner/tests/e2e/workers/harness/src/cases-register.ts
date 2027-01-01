@@ -188,6 +188,27 @@ export const REGISTER_CASES: TestCase[] = [
   },
 
   {
+    // Neither worker runs here, so both names are free on this engine.
+    name: "a worker's name is refused in both languages",
+    async run(ctx) {
+      for (const [lang, source] of [
+        ['node', 'export function handler() { return 1 }'],
+        ['python', 'def handler(payload):\n    return 1'],
+      ]) {
+        for (const id of ['approval::gate', 'shell::worktree::create']) {
+          const err = await ctx.expectError(
+            () => ctx.call('code-runner::register_function', { function_id: id, lang, source }),
+            'code-runner::invalid_request',
+          )
+          expectContains(err.message ?? '', 'belongs to a worker', 'the refusal should say whose name it is')
+          const answer = await ctx.call(id, {}).catch(() => 'nobody')
+          expectEqual(answer, 'nobody', `${id} should not answer on the bus`)
+        }
+      }
+    },
+  },
+
+  {
     name: 'teardown by namespace unregisters the functions it reports',
     async run(ctx) {
       for (const id of ['e2e-down::a', 'e2e-down::b']) {
