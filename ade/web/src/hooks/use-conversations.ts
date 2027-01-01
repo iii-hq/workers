@@ -2825,6 +2825,8 @@ export function useConversations(
     },
     [draftSync],
   )
+  /** Set below: what was read before newer news is read again. */
+  const readAgainRef = useRef((_id: string) => {})
   /** Set where newer drafts are looked for, below. */
   const catchUpRef = useRef<ReturnType<typeof useDraftCatchUp>>(null)
   /**
@@ -2859,14 +2861,10 @@ export function useConversations(
       if (meta.draft?.trim() || meta.draft_attachments?.length) return
       const turn = draftSync.revision(id)
       const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
+      if (isOurs()) return
+      if (draftSync.revision(id) !== turn) return readAgainRef.current(id)
       const now = shown()
-      if (
-        isOurs() ||
-        draftSync.revision(id) !== turn ||
-        now.text !== here.text ||
-        !sameIds(now.files, here.files)
-      )
-        return
+      if (now.text !== here.text || !sameIds(now.files, here.files)) return
       if (!wasSent(here, tail.items)) {
         // The message may still be on its way into the chat.
         if (looksAgain)
@@ -2874,8 +2872,9 @@ export function useConversations(
             const turn = draftSync.revision(id)
             getSession(id)
               .then((later) => {
-                // Another window wrote the next words meanwhile.
-                if (!later || draftSync.revision(id) !== turn) return
+                if (!later) return
+                if (draftSync.revision(id) !== turn)
+                  return readAgainRef.current(id)
                 return emptySentBox(id, later, false)
               })
               .catch(() => undefined)
@@ -2956,14 +2955,12 @@ export function useConversations(
               patchConversation(sessionId, (conversation) =>
                 withServerUpdatedAt(conversation, meta),
               )
-              // A read that left before a save landed, or before another window
-              // told of one, knows the older draft.
-              if (
-                saved &&
-                !savesDraft(sessionId) &&
-                draftSync.revision(sessionId) === turn
-              )
-                followServerDraft(sessionId, meta).catch(() => undefined)
+              // A read that left before a save landed knows the older draft.
+              if (!saved || savesDraft(sessionId)) return
+              // So does one from before newer news, which can be older itself.
+              if (draftSync.revision(sessionId) !== turn)
+                return readAgainRef.current(sessionId)
+              followServerDraft(sessionId, meta).catch(() => undefined)
             },
             // The next list read or event brings the time; nothing to show.
             () => undefined,
@@ -2973,6 +2970,9 @@ export function useConversations(
     },
     [patchConversation, savesDraft, followServerDraft, draftSync],
   )
+  useEffect(() => {
+    readAgainRef.current = readUpdatedAt
+  }, [readUpdatedAt])
   useEffect(() => {
     const timers = updatedAtReadTimersRef.current
     return () => {
