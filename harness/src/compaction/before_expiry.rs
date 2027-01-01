@@ -232,8 +232,12 @@ async fn compact(deps: &Deps, session_id: &str, turn_id: &str) -> Result<bool, H
         return Ok(false);
     }
     if let Some(entry_id) = &last.user_entry_id {
-        let asked = deps.session().await.message(session_id, entry_id).await?;
-        if asked.is_some_and(|asked| super::parse_message(&asked).is_some()) {
+        let asked = deps
+            .session()
+            .await
+            .sent_message(session_id, entry_id)
+            .await?;
+        if asked.is_some_and(|(asked, _)| super::parse_message(&asked).is_some()) {
             return Ok(false);
         }
     }
@@ -244,7 +248,10 @@ async fn compact(deps: &Deps, session_id: &str, turn_id: &str) -> Result<bool, H
         AgentMessage::user_text(super::COMMAND),
         format!("{ROW_PREFIX}{turn_id}"),
         last.opts(),
-        Some(&json!({ "notification": true, "idle_compaction": true })),
+        ext_turn::Marks {
+            origin: Some(&json!({ "notification": true, "idle_compaction": true })),
+            sender: None,
+        },
     )
     .await?;
     Ok(true)
