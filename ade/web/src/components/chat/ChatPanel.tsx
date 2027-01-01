@@ -428,15 +428,16 @@ export function ChatPanel({
       if (!discarded) return
       const { replacement } = discarded
       // A blank chat takes the open one's place, and gives it back on undo: a
-      // phone stays on the list through both.
-      stayOnListRef.current = replacement !== null
+      // phone stays on the list through both. Only ever set here: several are
+      // undone at once, and not each of them was the open one.
+      if (replacement !== null) stayOnListRef.current = true
       offerUndo({
         kind: 'discard-draft',
         summary: (count) =>
           count === 1 ? 'Draft discarded' : `${count} drafts discarded`,
         undo: () => {
-          stayOnListRef.current =
-            replacement !== null && displayedIdRef.current === replacement
+          if (replacement !== null && displayedIdRef.current === replacement)
+            stayOnListRef.current = true
           discarded.undo()
         },
         commit: discarded.commit,
