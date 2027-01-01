@@ -73,7 +73,9 @@ it('is off until the person switches it on, and says what both mean', async () =
   expect(host.textContent).toContain(
     'Off, an agent sends to, stops and archives only its own chat and the sub-agents it started.',
   )
-  expect(host.textContent).toContain('Agents can read other chats either way.')
+  expect(host.textContent).toContain(
+    'Agents can read other chats either way, and messages between agents have rules of their own.',
+  )
   await click()
   expect(engine.patches).toEqual([{ agents_manage_chats: true }])
   expect(on()).toBe('true')

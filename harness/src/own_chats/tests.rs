@@ -54,6 +54,8 @@ const NOTHING_TO_ANOTHER: &[&str] = &[
     "harness::observe",
     "harness::observers::dispose",
     "harness::observers::list",
+    // It lists the chats the calling one can write to.
+    "harness::peers",
     "harness::session-tree",
     "harness::side-chat::source::read",
     "harness::side-chat::source::search",
@@ -64,12 +66,16 @@ const NOTHING_TO_ANOTHER: &[&str] = &[
     "harness::unobserve",
 ];
 
+/// What the message rule judges ([`crate::tell`]): it only writes to the agent of
+/// another chat.
+const MESSAGES: &[&str] = &[crate::tell::TELL_ID];
+
 #[test]
 fn every_function_that_names_a_chat_is_held_or_known_to_do_nothing_to_it() {
     let some = json!({ "session_id": "s_1", "session_ids": ["s_1"] });
     let mut open = Vec::new();
     for (id, schema) in requests("harness") {
-        let known = NOTHING_TO_ANOTHER.contains(&id.as_str());
+        let known = NOTHING_TO_ANOTHER.contains(&id.as_str()) || MESSAGES.contains(&id.as_str());
         let held = change(&id, &some) != Change::Nothing || persons_only(&id, &some).is_some();
         assert!(!(known && held), "{id} is on the list and held");
         if names_a_chat(&schema) && !agents_never_call(&id) && !known && !held {
@@ -79,7 +85,7 @@ fn every_function_that_names_a_chat_is_held_or_known_to_do_nothing_to_it() {
     assert_eq!(
         open,
         Vec::<String>::new(),
-        "hold each, or put it on the list"
+        "hold each, or put it on the list it belongs to"
     );
 }
 
@@ -216,6 +222,22 @@ async fn on_an_agent_reaches_any_chat() {
         .await
         .unwrap();
     assert!(refused.contains("harness::spawn"), "{refused}");
+}
+
+/// Messages between agents have a rule of their own, which the refusal of a send
+/// names and no other one does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_to_another_agent_is_not_covered() {
+    use crate::tell::TELL_ID;
+    let fake = Fake::with_conversation().await;
+    let tell = json!({ "to": "s_other", "message": "hi" });
+    assert_eq!(refusal(&fake.deps, TELL_ID, None, &tell, MAIN).await, None);
+    let other = json!({ "session_id": "s_other", "message": "hi" });
+    for (id, named) in [(SEND_ID, true), (STOP_ID, false)] {
+        let why = refusal(&fake.deps, id, None, &other, MAIN).await.unwrap();
+        assert!(why.contains("s_other is another chat"), "{why}");
+        assert_eq!(why.contains(TELL_ID), named, "{why}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -35,7 +35,7 @@ export function ManageChatsRow() {
     <SettingsRow
       id={GENERAL_ANCHOR.manageChats}
       label={TITLE}
-      description="Off, an agent sends to, stops and archives only its own chat and the sub-agents it started. On, it may also do that with other chats and start new ones, as far as the permission mode lets it. Agents can read other chats either way."
+      description="Off, an agent sends to, stops and archives only its own chat and the sub-agents it started. On, it may also do that with other chats and start new ones, as far as the permission mode lets it. Agents can read other chats either way, and messages between agents have rules of their own."
       meta={
         error ? (
           <span role="alert" className="text-destructive">

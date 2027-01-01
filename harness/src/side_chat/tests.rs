@@ -660,6 +660,21 @@ pub(crate) fn code(error: &HarnessError) -> Option<String> {
     error.rejected_code()
 }
 
+// Prevents: a side chat forked at a card that shows another chat's message, an
+// entry its own reads leave out: it took the whole conversation for its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_does_not_fork_at_what_only_the_person_sees() {
+    let fake = Fake::with_conversation().await;
+    let card = json!({ "entry_id": "e_am_1_card", "message": assistant("a card"),
+        "origin": { "person_only": true } });
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.entries.get_mut(MAIN).unwrap().push(card);
+    }
+    fake.open().await;
+    assert_eq!(fake.calls_to("session::fork")[0]["entry_id"], "e_a2");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_forks_at_the_last_reply_and_locks_the_conversations_turn() {
     let fake = Fake::with_conversation().await;
@@ -1818,6 +1833,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             message: &message,
             entry_id: Some("e_idem_c_1-2"),
             origin: None,
+            sender: None,
             lineage: &send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -2458,4 +2474,17 @@ async fn context_items_reads_the_turn_log_and_ledger_once_while_nothing_changes(
         (3, 3),
         "working: read once, then served for a moment"
     );
+}
+
+/// Prevents: a side chat that says another chat stopped it before its first
+/// message, because its conversation was.
+#[test]
+fn a_side_chat_was_not_stopped_by_who_stopped_its_conversation() {
+    let mut parent = crate::types::turn::tests::record();
+    parent.status = TurnStatus::Cancelled;
+    parent.abort = true;
+    parent.stopped_by = Some(crate::calling_chat::Sender::session("s_2", None));
+    let seeded = seeded_record(&parent, "side");
+    assert_eq!(seeded.status, TurnStatus::Completed);
+    assert_eq!(seeded.stopped_by, None);
 }

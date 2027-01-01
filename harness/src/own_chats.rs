@@ -9,7 +9,7 @@
 //!
 //! What a chat holds is the person's either way
 //! ([`crate::limits::persons_only`], asked first). Reading a chat is not
-//! covered.
+//! covered, and neither are messages between agents: [`crate::tell`] judges them.
 
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
@@ -208,6 +208,11 @@ pub(crate) async fn refusal(
         };
         match is_own(&deps.iii, caller, &chat, cfg.session_timeout_ms).await {
             Ok(true) => {}
+            Ok(false) if function_id == crate::functions::SEND_ID => {
+                let tell = crate::tell::TELL_ID;
+                let instead = format!("To write to that chat's agent, use {tell}");
+                return Some(refused_but(&format!("{chat} is another chat"), &instead));
+            }
             Ok(false) => return Some(refused(&format!("{chat} is another chat"))),
             Err(error) => {
                 tracing::warn!(%chat, %error, "could not read who started a chat");
@@ -221,10 +226,14 @@ pub(crate) async fn refusal(
 }
 
 fn refused(why: &str) -> String {
+    refused_but(why, "Don't look for another way")
+}
+
+fn refused_but(why: &str, instead: &str) -> String {
     format!(
         "Not done: {why}. An agent sends to, stops, retries and archives only its own chat and the \
          sub-agents it started, unless the person switches on \"Let agents manage chats\" in \
-         Settings, General. Don't look for another way. If it is needed, tell the person."
+         Settings, General. {instead}. If it is needed, tell the person."
     )
 }
 
