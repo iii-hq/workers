@@ -1,12 +1,11 @@
 /* what somebody wrote */
 
-[data-iii-ui="chat-client"] .tc-text > :not(.tc-code-block) {
-  max-width: 76ch;
-}
 [data-iii-ui="chat-client"] .tc-text {
-  font-size: var(--text-sm);
-  line-height: 1.5;
+  color: var(--color-ink);
+  font-size: 15px;
+  line-height: 23px;
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 [data-iii-ui="chat-client"] .tc-text[data-emoji] {
   font-size: 28px;
@@ -20,7 +19,7 @@
   margin: 0;
 }
 [data-iii-ui="chat-client"] .tc-text > * + * {
-  margin-top: 6px;
+  margin-top: 7px;
 }
 [data-iii-ui="chat-client"] .tc-text__heading {
   font-weight: var(--font-weight-semibold);
@@ -49,21 +48,27 @@
   margin-left: 54px;
 }
 [data-iii-ui="chat-client"] .tc-text blockquote {
-  padding-left: 10px;
-  border-left: 2px solid var(--color-surface-selected);
+  width: fit-content;
+  max-width: 100%;
+  padding: 7px 11px;
+  border-radius: var(--radius-tc-row);
+  background: var(--color-surface-selected);
   color: var(--color-ink-faint);
+  font-size: 13px;
+  line-height: 18px;
 }
 [data-iii-ui="chat-client"] .tc-text code {
-  padding: 1px 4px;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  font-family: var(--font-code);
-  font-size: 0.9em;
+  padding: 2px 5px;
+  border-radius: var(--radius-tc-code);
+  background: var(--color-surface-selected);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
 }
 [data-iii-ui="chat-client"] .tc-text pre {
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  padding: 10px 14px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
   overflow-x: auto;
 }
 [data-iii-ui="chat-client"] .tc-text pre code {
@@ -74,24 +79,40 @@
   white-space: pre;
 }
 [data-iii-ui="chat-client"] .tc-text a {
-  color: var(--color-accent-ink);
+  color: inherit;
   text-decoration: underline;
-  text-decoration-color: var(--color-accent-border);
-  text-underline-offset: 2px;
+  text-decoration-color: var(--color-ink-ghost);
+  text-underline-offset: 3px;
 }
 [data-iii-ui="chat-client"] .tc-mention {
-  padding: 0 3px;
+  padding: 0;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-tc-code);
   background: var(--color-surface-selected);
+  box-shadow: 0 0 0 2px var(--color-surface-selected);
   color: var(--color-ink);
   font-size: inherit;
   font-weight: var(--font-weight-medium);
+  /* As high as its letters, as words are that are no button. */
+  line-height: 1.25;
 }
 [data-iii-ui="chat-client"] button.tc-mention {
   cursor: pointer;
 }
+[data-iii-ui="chat-client"] button.tc-mention:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+[data-iii-ui="chat-client"] .tc-text a:hover {
+  text-decoration-color: currentColor;
+}
+[data-iii-ui="chat-client"] .tc-quote .tc-text {
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
 [data-iii-ui="chat-client"] .tc-mention[data-me] {
-  background: var(--color-accent-muted);
-  color: var(--color-accent-ink);
+  background: var(--color-tc-teal-wash);
+  box-shadow: 0 0 0 2px var(--color-tc-teal-wash);
+  color: var(--color-tc-teal-words);
 }

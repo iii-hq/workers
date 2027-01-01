@@ -40,6 +40,7 @@ pub const MUTE: &str = "chat-server::mute::set";
 pub const TYPING: &str = "chat-server::typing";
 pub const FILE_PUT: &str = "chat-server::file::put";
 pub const FILE_GET: &str = "chat-server::file::get";
+pub const FILE_DROP: &str = "chat-server::file::drop";
 /// These a server has that says [`PEOPLE`].
 pub const PRESENCE_SET: &str = "chat-server::presence::set";
 pub const PRESENCE_GET: &str = "chat-server::presence::get";
@@ -204,6 +205,9 @@ pub struct Member {
     pub active: bool,
     #[serde(default)]
     pub admin: bool,
+    /// When they joined the team. None for its host, who was there before anybody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -429,6 +433,13 @@ pub struct FileGet {
     pub conversation: String,
     pub id: String,
     pub index: u32,
+}
+
+/// A file that this person put and sent in no message. In a private conversation the server has their word for that.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FileDrop {
+    pub conversation: String,
+    pub id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
