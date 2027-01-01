@@ -1,8 +1,17 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { currentUndo } from '@/lib/undo-offers'
-import { archive, chat, host, render, row } from './archive-list-kit'
+import {
+  archive,
+  button,
+  chat,
+  click,
+  host,
+  onArchiving,
+  render,
+  row,
+} from './archive-list-kit'
 
 /* A finger on the real list: what row-swipe/ does to a chat of it. */
 
@@ -14,6 +23,10 @@ beforeEach(() => {
     addEventListener: () => {},
     removeEventListener: () => {},
   }))
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 async function swipe(title: string, px: number) {
@@ -47,7 +60,6 @@ it('archives a chat, with Undo as from its menu', async () => {
     expect(archive.set).toHaveBeenCalledExactlyOnceWith('Alpha', true),
   )
   expect(currentUndo()?.text).toBe('Chat archived')
-  vi.restoreAllMocks()
 })
 
 it('brings a chat back that the engine keeps, and says so', async () => {
@@ -67,7 +79,6 @@ it('brings a chat back that the engine keeps, and says so', async () => {
     { timeout: 2000 },
   )
   expect(row('Alpha')).not.toBeNull()
-  vi.restoreAllMocks()
 })
 
 it('leaves a chat archived that another device archived meanwhile', async () => {
@@ -80,7 +91,6 @@ it('leaves a chat archived that another device archived meanwhile', async () => 
   expect(row('Alpha')).toBeNull()
   await act(async () => new Promise((done) => setTimeout(done, 400)))
   expect(archive.set).not.toHaveBeenCalled()
-  vi.restoreAllMocks()
 })
 
 it('has no button to archive a chat that works', async () => {
@@ -94,7 +104,53 @@ it('has no button to archive a chat that works', async () => {
   expect(buttons()).toEqual([])
   await swipe('Beta', 80)
   expect(buttons()).toEqual(['archive Beta'])
-  vi.restoreAllMocks()
+})
+
+const order = () =>
+  [...host.querySelectorAll('[data-conversation-id]')].map((el) =>
+    el.getAttribute('data-conversation-id'),
+  )
+
+async function backInPlace(before: ReturnType<typeof order>) {
+  await vi.waitFor(
+    () => {
+      expect(row('Alpha')).not.toBeNull()
+      expect(host.querySelector('[data-swiped], [data-row-actions]')).toBeNull()
+      expect(order()).toEqual(before)
+    },
+    { timeout: 2500 },
+  )
+  expect(archive.set).not.toHaveBeenCalled()
+  expect(onArchiving).not.toHaveBeenCalled()
+}
+
+it('returns a waiting chat to its place when the person cancels a long swipe', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(300)
+  render([chat('Alpha', { needsYou: 'question' }), chat('Beta')])
+  const before = order()
+  await swipe('Alpha', 200)
+  expect(row('Alpha')?.closest('.row-swipe')?.getAttribute('data-armed')).toBe(
+    'first',
+  )
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull(),
+  )
+  const cancel = button('Cancel')
+  expect(cancel).toBeDefined()
+  await click(cancel)
+  await backInPlace(before)
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+})
+
+it('explains why a long swipe cannot archive a working chat and closes it', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(300)
+  render([chat('Alpha', { status: 'working' }), chat('Beta')])
+  const before = order()
+  await swipe('Alpha', 200)
+  await vi.waitFor(() =>
+    expect(host.textContent).toContain('Not archived: “Alpha” still works'),
+  )
+  await backInPlace(before)
 })
 
 it('changes nothing where a mouse is', () => {
