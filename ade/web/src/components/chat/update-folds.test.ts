@@ -687,6 +687,23 @@ describe('the folds of the updates', () => {
     expect(lines).toEqual([turn.key])
   })
 
+  it.each([
+    ['turn-failure', 'e_t1_failed', 'Generation failed.'],
+    ['notice', 'e_t1_stopped', 'Stopped by user.'],
+  ] as const)('keeps an update followed by %s (%s)', (kind, id, content) => {
+    const notice: SystemMessage = {
+      role: 'system',
+      kind,
+      id,
+      content,
+      createdAt: 1,
+    }
+    const keys = keysOf([...waiting.slice(0, 3), notice, ...waiting.slice(3)])
+    expect(keys).toContain('u1')
+    expect(keys).toContain(id)
+    expect(keys).not.toContain('u2')
+  })
+
   it('keeps its key when it grows at either end', () => {
     const updateFolds = createUpdateFolds()
     const [{ key }] = ask(updateFolds, [answer, ...waiting.slice(3)])

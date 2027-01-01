@@ -208,6 +208,13 @@ describe('earlier updates in the list', () => {
     await gone()
     expect(row('u1')).not.toBeNull()
     expect(read).toHaveBeenCalled()
+
+    // The call succeeded, but the command it ran did not.
+    const loaded = { ...command, unloaded: false, output: { exit_code: 1 } }
+    await render([...chat.slice(0, 3), loaded, ...chat.slice(3)])
+    await gone()
+    expect(row('u1')).not.toBeNull()
+    expect(line()?.textContent).toBe('1 earlier update')
   })
 
   it('keeps an update whose call failed', async () => {
