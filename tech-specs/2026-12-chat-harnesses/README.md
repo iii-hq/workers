@@ -165,6 +165,8 @@ keeps its harness whatever a later `ensure` names.
     detail?: string;       // what to do about the state, at most 200
     mark?: string;         // the provider mark that stands for it, by provider id (H20)
     icon_svg?: string;     // its own mark: one monochrome <svg>, at most 32 KiB (H20)
+    notice?: { text: string; url?: string };  // to know before the first message, at most 400; https
+    full_only?: true;      // it can't ask before a step: no message on manual or auto
     capabilities: {
       model: boolean;      // the model picker, from harness::harnesses::models
       effort: boolean; profiles: boolean; attachments: boolean;
@@ -204,6 +206,8 @@ function:
   detail?: string;         // "Run claude login on this computer"
   mark?: string;           // "claude-code": the provider whose agent it runs (H20)
   icon_svg?: string;       // its own monochrome <svg>, when the apps carry no mark for it (H20)
+  notice?: { text: string; url?: string };  // "Runs on your … account, which pays for it."
+  full_only?: boolean;     // its worker refuses a turn on manual or auto; the apps say so before
   capabilities?: { … };    // as in §2; missing controls are unsupported
 }
 ```
@@ -346,20 +350,29 @@ the code as the design read it, before Part 2.
 
 An ACP agent's permission request becomes that question card, unless
 `acp-client` allows it by itself. By default the chat's permission mode decides
-(`approval::get-settings`, read per request): on Full the request is allowed,
+(`approval::get-settings`, read per request): on Full an approval is allowed,
 on Manual and Auto, or with no answer from approval-gate, it is a card. The
 `acp-client` entry's `auto_allow` overrides that for every chat: `true` allows
-each request, `"edits"` reads and file changes in the chat's folder, `false`
-none, and a value it does not know reads as `false`. Where every request is
-allowed, the worker answers each one made during a turn at once with its first `allow_once`
-option, else its first `allow_always` option, and opens no card: the agent
-then acts with no approval from iii, as in its own `auto` mode. The setting
+each approval, `"edits"` reads and file changes in the chat's folder, `false`
+none, and a value it does not know reads as `false`. Where every approval is
+allowed, the worker answers each one made during a turn at once with its first
+`allow_once` option and opens no card: the agent then acts with no approval
+from iii, as in its own `auto` mode. A request with no `allow_once` option, a
+question sent as a permission request, and an MCP server's yes or no or link
+that Codex hands on still get a card. The setting
 is read per request, and a re-read of the entry that fails turns it off. A
 request with no allow option takes the usual path: a card, or declined when
 it cannot be one. A request that comes while a card is open waits for its
 own. A request made while the worker
 probes the agent or replays a loaded session is answered `cancelled`, as it
 is with the setting off.
+
+Where the chat's permission mode decides, it sets the mode of an agent with
+Codex's modes too, before each turn: `workspace-write` on Manual, `agent` on
+Auto, and on Full the one the session started in. A mode picked in the chat's
+options, the entry's `mode` and an `auto_allow` written out leave it alone,
+and so does a stricter start mode or a permission profile of the person's.
+When approval-gate goes away, a chat whose mode it had set counts as Manual.
 
 An agent's form question (ACP `elicitation/create`, form mode) becomes the
 same question card, and `auto_allow` never answers it. A question the person

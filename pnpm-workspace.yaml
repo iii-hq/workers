@@ -74,6 +74,7 @@ packages:
   - mesh/ui
   - mcp-client/ui
   - acp-client/ui
+  - acp-client/cursor
   - workflow/ui
 
 # One pin per shared toolchain package; every worker UI and the shared

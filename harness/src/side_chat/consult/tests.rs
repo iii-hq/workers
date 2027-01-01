@@ -10,6 +10,7 @@ use crate::ask_store::{self, AskState};
 use crate::hooks::runner::PreCallOutcome;
 use crate::side_chat::tests::{Fake, MAIN, assistant, code, main_record, user};
 use crate::side_chat::{SIDE_CHAT_FROM, SideChatRequest, open as open_side_chat};
+use crate::types::model::ThinkingLevel;
 use crate::types::turn::{CallCheckpoint, CallState, TurnRecord, TurnStatus};
 
 const FOLDER: &str = "/w/web";
@@ -250,6 +251,29 @@ async fn any_model_of_the_router_consults_and_a_missing_one_is_never_replaced() 
         .unwrap_err();
     assert_eq!(code(&error).as_deref(), Some("side_chat_no_model"));
     assert!(error.to_string().contains("claude-code/claude-haiku-5-5"));
+}
+
+// Prevents: an effort picked in the model picker refused beside the lowest one
+// a side chat takes by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picked_effort_counts_instead_of_the_lowest() {
+    for (picks, level) in [
+        (
+            json!([{ "id": "effort", "value": "high" }]),
+            Some(ThinkingLevel::High),
+        ),
+        // Nothing picked is the model's default, not its lowest.
+        (json!([]), None),
+    ] {
+        let fake = claude_code(true).await;
+        let sid = consulting(&fake).await;
+        let mut req = agreed("Why?");
+        req["options"]["model_options"] = picks;
+        let sent = fake.send(&sid, req).await.unwrap();
+        assert!(sent.reasoning.is_none());
+        let turn = fake.turn(&sid).await.unwrap();
+        assert_eq!(turn.options.thinking_level, level);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

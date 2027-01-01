@@ -108,27 +108,39 @@ pub enum Requested {
 /// The caller's choice: the model's own effort name from
 /// `provider_options.anthropic.reasoning_effort`, which can name levels the
 /// router's shared `thinking_level` has no word for (`max`), else that level.
-pub fn requested(level: Option<ThinkingLevel>, options: Option<&Value>) -> Option<Requested> {
-    let native = options
-        .and_then(|options| options.get("reasoning_effort"))
-        .and_then(Value::as_str)
-        .map(|effort| effort.trim().to_ascii_lowercase())
-        .filter(|effort| !effort.is_empty() && effort != "default");
-    if let Some(effort) = native {
-        return Some(match effort.as_str() {
+/// `Err` when the option is there and no text: it must not run at another level.
+pub fn requested(
+    level: Option<ThinkingLevel>,
+    options: Option<&Value>,
+) -> Result<Option<Requested>, String> {
+    let native = match options.and_then(|options| options.get("reasoning_effort")) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(effort)) => Some(effort.trim().to_ascii_lowercase()),
+        Some(other) => {
+            return Err(format!(
+                "reasoning_effort must be the name of a level, not {other}; choose one of: {}",
+                EFFORT_ORDER.join(", ")
+            ));
+        }
+    };
+    if let Some(effort) = native.filter(|effort| !effort.is_empty() && effort != "default") {
+        return Ok(Some(match effort.as_str() {
             "off" | "none" => Requested::Off,
             _ => Requested::Effort(effort),
-        });
+        }));
     }
-    let effort = match level? {
-        ThinkingLevel::Off => return Some(Requested::Off),
+    let Some(level) = level else {
+        return Ok(None);
+    };
+    let effort = match level {
+        ThinkingLevel::Off => return Ok(Some(Requested::Off)),
         ThinkingLevel::Minimal => "minimal",
         ThinkingLevel::Low => "low",
         ThinkingLevel::Medium => "medium",
         ThinkingLevel::High => "high",
         ThinkingLevel::Xhigh => "xhigh",
     };
-    Some(Requested::Effort(effort.to_string()))
+    Ok(Some(Requested::Effort(effort.to_string())))
 }
 
 /// `want` when the model takes it, else the nearest level it does take: below
@@ -140,8 +152,12 @@ fn effort_for(
     model: Option<&Model>,
     warnings: &mut Vec<String>,
 ) -> Result<Option<String>, String> {
-    // Anthropic has no `minimal`; low is the closest depth.
-    let want = if want == "minimal" {
+    let lists = |name: &str| {
+        let listed = model.and_then(|m| m.reasoning_efforts.as_ref());
+        listed.into_iter().flatten().any(|e| e.effort == name)
+    };
+    // No Claude model has `minimal` so far; low is the closest depth.
+    let want = if want == "minimal" && !lists("minimal") {
         "low".to_string()
     } else {
         want
@@ -252,6 +268,10 @@ mod tests {
         super::build_thinking_config(asked, model).expect("a known effort")
     }
 
+    fn requested(level: Option<ThinkingLevel>, options: Option<&Value>) -> Option<Requested> {
+        super::requested(level, options).expect("a level's name")
+    }
+
     fn level(level: ThinkingLevel) -> Option<Requested> {
         requested(Some(level), None)
     }
@@ -265,6 +285,7 @@ mod tests {
                 .map(|e| ReasoningEffort {
                     effort: e.to_string(),
                     description: None,
+                    default: false,
                 })
                 .collect(),
         );
@@ -370,6 +391,19 @@ mod tests {
     }
 
     #[test]
+    fn minimal_is_low_unless_the_model_has_it() {
+        for (efforts, sent) in [
+            (&["low", "high"][..], "low"),
+            (&["minimal", "low"], "minimal"),
+        ] {
+            let m = with_efforts("claude-next", efforts);
+            let built = build_thinking_config(level(ThinkingLevel::Minimal), Some(&m));
+            assert_eq!(built.effort.as_deref(), Some(sent));
+            assert!(built.warnings.is_empty());
+        }
+    }
+
+    #[test]
     fn a_thinking_model_that_reports_no_efforts_is_sent_none() {
         let m = with_efforts("claude-fixed", &[]);
         let built = build_thinking_config(level(ThinkingLevel::High), Some(&m));
@@ -424,6 +458,25 @@ mod tests {
         let built = build_thinking_config(level(ThinkingLevel::Low), Some(&m));
         assert_eq!(built.effort, None);
         assert_eq!(built.warnings.len(), 1);
+    }
+
+    #[test]
+    fn an_effort_that_is_no_text_is_refused() {
+        for effort in [
+            serde_json::json!(3),
+            serde_json::json!(true),
+            serde_json::json!({ "level": "low" }),
+        ] {
+            let options = serde_json::json!({ "reasoning_effort": effort });
+            let refused = super::requested(Some(ThinkingLevel::High), Some(&options)).unwrap_err();
+            assert!(refused.contains(&effort.to_string()), "{refused}");
+            assert!(
+                refused.ends_with("low, medium, high, xhigh, max"),
+                "{refused}"
+            );
+        }
+        let null = serde_json::json!({ "reasoning_effort": null });
+        assert_eq!(requested(None, Some(&null)), None);
     }
 
     #[test]

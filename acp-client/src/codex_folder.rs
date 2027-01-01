@@ -629,6 +629,7 @@ mod tests {
             let args: Vec<String> = arg.map(str::to_string).into_iter().collect();
             let cwd = lab.at("repo");
             let spec = SpawnSpec {
+                short: false,
                 command,
                 args: &args,
                 env: &BTreeMap::new(),
@@ -638,6 +639,7 @@ mod tests {
                 path: None,
                 cwd: &cwd,
                 also: &[],
+                checked: &crate::checked::Checked::unlooked(),
             };
             let folder = Folder::tell(&spec, &mut lab.env.clone());
             assert_eq!((folder.told, folder.named), (true, named), "{command}");

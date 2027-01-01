@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
+use acp_client::checked::Checked;
 use acp_client::process::{AgentProcess, SpawnError, SpawnSpec, spawn};
 use acp_client::rpc::{Inbound, RpcError};
 use acp_client::wire::Wire;
@@ -31,6 +32,7 @@ fn start_with(
     env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     let path = std::env::var("PATH").ok();
     let spec = SpawnSpec {
+        short: false,
         command: BIN,
         args: &[],
         env: &env,
@@ -40,6 +42,7 @@ fn start_with(
         path: path.as_deref(),
         cwd: agent.dir.path(),
         also: &[],
+        checked: &Checked::unlooked(),
     };
     spawn(&spec).unwrap()
 }
@@ -397,6 +400,7 @@ async fn a_missing_command_is_not_found() {
     let cwd = std::env::temp_dir();
     let path = std::env::var("PATH").ok();
     let spec = SpawnSpec {
+        short: false,
         command: "/nonexistent/acp-agent",
         args: &[],
         env: &env,
@@ -406,6 +410,7 @@ async fn a_missing_command_is_not_found() {
         path: path.as_deref(),
         cwd: &cwd,
         also: &[],
+        checked: &Checked::unlooked(),
     };
     let Err(error) = spawn(&spec) else {
         panic!("spawned a missing command");

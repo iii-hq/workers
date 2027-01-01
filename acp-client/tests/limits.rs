@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use acp_client::agent_path::PathSources;
+use acp_client::before::Before;
 use acp_client::builtin::Builtin;
 use acp_client::config::RawConfig;
 use acp_client::manager::ManagerOptions;
@@ -29,7 +30,11 @@ const fn codex(protocol: u8) -> Builtin {
         protocol,
         moves_sessions: false,
         account_family: None,
+        before: Before::NONE,
+        env: &[],
+        shared_name: false,
         asks_in: &["workspace-write", "read-only"],
+        asks: acp_client::builtin::Asks::Seen,
     }
 }
 const V1: &[Builtin] = &[codex(1)];
@@ -258,7 +263,8 @@ async fn a_command_that_calls_iii_gets_what_the_limits_say() {
         assert_eq!(lab.got(3).await, "allow_once");
         assert_eq!(lab.ends("t1").await, "completed");
         assert!(lab.calls(ALWAYS).is_empty());
-        let refused = "Held may not run “iii call shop::wipe” here. Agents never call shop::wipe.";
+        // The chat is in another folder than the one the command would run in.
+        let refused = "Held may not run “iii call shop::wipe (folder: /work)” here. Agents never call shop::wipe.";
         assert!(lab.transcript().contains(refused), "{}", lab.transcript());
         assert_eq!(lab.modes(), ["workspace-write"]);
     }
@@ -505,7 +511,7 @@ async fn access_for_a_whole_turn_is_not_offered() {
             assert_eq!(lab.got(1).await, outcome, "{limited}");
             assert_eq!(lab.ends("t1").await, "completed");
             assert!(lab.calls("harness::ask::open").is_empty());
-            let told = "Held may not have “Additional sandbox permissions” here. In this conversation a yes holds for one command.";
+            let told = "Held may not have “Additional sandbox permissions (folder: /work)” here. In this conversation a yes holds for one command.";
             assert_eq!(lab.transcript().contains(told), limited);
         }
     }

@@ -13,7 +13,9 @@ use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use acp_client::wire::{self, Wire};
 use serde_json::{Value, json};
 use support::fake_agent::Scripted;
-use support::{SLOW, Started, ask_open_echo, boot, boot_with, eventually, fast_run, wants_v2};
+use support::{
+    FakeHost, SLOW, Started, ask_open_echo, boot, boot_with, eventually, fast_run, wants_v2,
+};
 
 fn says_ok() -> Value {
     let ok =
@@ -246,7 +248,15 @@ async fn probe_v2(script: Value) -> (acp_client::cache::AgentCache, Scripted, Du
     };
     let path = std::env::var("PATH").ok();
     let started = Instant::now();
-    let cache = probe(&entry, None, &[], path.as_deref(), &timings).await;
+    let cache = probe(
+        &*FakeHost::new(),
+        &entry,
+        None,
+        &[],
+        path.as_deref(),
+        &timings,
+    )
+    .await;
     (cache, agent, started.elapsed())
 }
 

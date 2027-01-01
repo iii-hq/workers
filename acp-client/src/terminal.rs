@@ -286,6 +286,7 @@ mod tests {
             while [ ! -e "$0" ]; do sleep 0.01; done"#;
         let args = ["-c".to_string(), script.into(), away.display().to_string()];
         let spec = crate::process::SpawnSpec {
+            short: false,
             command: "/bin/sh",
             args: &args,
             env: &Default::default(),
@@ -295,6 +296,7 @@ mod tests {
             path: Some("/usr/bin:/bin"),
             cwd: dir.path(),
             also: &[],
+            checked: &crate::checked::Checked::unlooked(),
         };
         let (mut terminal, output) = Terminal::open(&spec, 80, 24).unwrap();
         terminal.wait().await;

@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use support::fake_agent::as_program;
 use support::{Started, ask_open_echo, boot, boot_with, eventually, fast_run};
 
 fn msg(text: &str) -> Value {
@@ -348,4 +350,165 @@ async fn ask_after_cancel(top: Value) {
         .into_iter()
         .any(|(id, _)| id == "harness::ask::open");
     assert!(!opened, "a card was opened after the cancel");
+}
+
+/// Kiro drops a cancel that comes before it began: it gets it once it did.
+#[cfg(unix)]
+#[tokio::test]
+async fn kiro_gets_the_cancel_once_it_began() {
+    let step = json!({"delay_ms": 1500, "updates": [msg("begun")], "then": "stall"});
+    let (_dir, entry) = as_program("kiro-cli");
+    let run = RunTimings {
+        cancel_hold: Duration::from_secs(60),
+        cancel_grace: Duration::from_secs(20),
+        ..fast_run()
+    };
+    let s = boot(json!({"prompts": [step]}), entry, run).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    prompted(&s).await;
+    // The stop itself is answered at once.
+    assert_eq!(cancel(&s, "s1", "t1").await, json!({"cancelling": true}));
+    // Long enough for one sent at once to be in the agent's log.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(logged(&s, "session/cancel").is_empty());
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(logged(&s, "session/cancel").len(), 1);
+}
+
+/// It answered while the cancel was held: nothing is left to cancel.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_kiro_that_ended_by_itself_gets_no_cancel() {
+    let gate = tempfile::tempdir().unwrap();
+    let gate = gate.path().join("go");
+    let (_dir, entry) = as_program("kiro-cli");
+    let run = RunTimings {
+        cancel_hold: Duration::from_secs(60),
+        cancel_grace: Duration::from_secs(20),
+        ..fast_run()
+    };
+    let script = json!({
+        "answers": {"session/prompt": {"result": {"stopReason": "end_turn"}}},
+        "wait_for": {"session/prompt": gate},
+    });
+    let s = boot(script, entry, run).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    prompted(&s).await;
+    cancel(&s, "s1", "t1").await;
+    std::fs::write(&gate, "").unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(logged(&s, "session/cancel").is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_kiro_that_says_nothing_gets_the_cancel_after_the_hold() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let run = RunTimings {
+        cancel_hold: Duration::from_millis(1500),
+        cancel_grace: Duration::from_secs(20),
+        ..fast_run()
+    };
+    let s = boot(json!({"prompts": [{"then": "stall"}]}), entry, run).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    prompted(&s).await;
+    cancel(&s, "s1", "t1").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(logged(&s, "session/cancel").is_empty());
+    // The stalled prompt answers the cancel only.
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(logged(&s, "session/cancel").len(), 1);
+    assert_eq!(live_sessions(&s).await, 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_time_to_the_kill_runs_from_the_stop_not_from_the_held_cancel() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let run = RunTimings {
+        cancel_hold: Duration::from_secs(60),
+        ..fast_run()
+    };
+    let s = boot(json!({"prompts": [{"then": "stall"}]}), entry, run).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    prompted(&s).await;
+    cancel(&s, "s1", "t1").await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(live_sessions(&s).await, 0);
+}
+
+/// With no close or resume, fx and Antigravity still need a fresh process.
+/// Keep the session when load is offered and warn only when it isn't.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_reopens_the_session_with_load_when_there_is_no_resume() {
+    let stops = json!({"updates": [msg("partial")], "then": "stall"});
+    for (name, loads, left) in [
+        ("agy", true, 0),
+        ("agy", false, 0),
+        ("fx", true, 0),
+        ("fx", false, 0),
+        ("other", true, 1),
+    ] {
+        let script = json!({
+            "answers": {"initialize": {"result": {"protocolVersion": 1,
+                "agentCapabilities": {"loadSession": loads}}}},
+            "prompts": [stops],
+        });
+        let (_dir, agent) = as_program(name);
+        let s = boot(script, agent, fast_run()).await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        streamed_partial(&s, "t1").await;
+        cancel(&s, "s1", "t1").await;
+        assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+        assert_eq!(live_sessions(&s).await, left, "{name}");
+        assert!(logged(&s, "session/close").is_empty());
+
+        s.turn("s1", "t2", json!({})).await.unwrap();
+        streamed_partial(&s, "t2").await;
+        let loaded = logged(&s, "session/load");
+        assert_eq!(loaded.len(), usize::from(left == 0 && loads), "{name}");
+        let same = |load: &Value| load["sessionId"] == "fake-1";
+        assert!(loaded.iter().all(same), "{loaded:?}");
+        // An agent that can't open it again starts anew, and the chat says so.
+        let told = entry(&s, "e_t2_no_resume").is_some();
+        assert_eq!(told, left == 0 && !loads, "{name}");
+    }
+}
+
+/// Cancel alone leaves fx's sub-agents working. Even a refused close must
+/// end the process without losing the conversation or turning Stop into an error.
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_closes_fx_and_the_next_message_resumes_without_a_warning() {
+    for refuses in [false, true] {
+        let (_dir, agent) = as_program("fx");
+        let mut script = json!({"prompts": [{"then": "stall"}]});
+        if refuses {
+            script["answers"] =
+                json!({"session/close": {"error": {"code": -32603, "message": "busy"}}});
+        }
+        let s = boot(script, agent, fast_run()).await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        prompted(&s).await;
+        cancel(&s, "s1", "t1").await;
+        assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+        assert_eq!(live_sessions(&s).await, 0);
+        assert_eq!(
+            logged(&s, "session/close"),
+            [json!({"sessionId": "fake-1"})]
+        );
+        let methods = s.methods();
+        assert!(methods.ends_with(&["session/cancel".into(), "session/close".into()]));
+
+        s.agent
+            .rewrite(json!({"prompts": [{"updates": [msg("ok")]}]}));
+        s.turn("s1", "t2", json!({})).await.unwrap();
+        assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+        assert_eq!(logged(&s, "session/new").len(), 1);
+        assert_eq!(logged(&s, "session/resume")[0]["sessionId"], "fake-1");
+        assert_eq!(logged(&s, "session/prompt")[1]["sessionId"], "fake-1");
+        assert!(entry(&s, "e_t2_no_resume").is_none());
+    }
 }

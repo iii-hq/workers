@@ -17,6 +17,8 @@ use acp_client::runtime::RunTimings;
 use acp_client::subagents::{LOST, Subagents, child_session_id};
 use acp_client::transcript::{Mapper, Write};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use support::fake_agent::as_program;
 use support::{
     FakeHost, HANG, SLOW, Started, ask_open_echo, boot, boot_with, eventually, fast_run,
     messages_echo, sessions_echo,
@@ -517,6 +519,169 @@ async fn a_call_of_one_of_two_invoked_sub_agents_stays_in_the_conversation() {
     }
 }
 
+/// What Kiro CLI 2.33.1 sends for its sub-agent `id`: the call that runs it,
+/// from its start to its reply `found`.
+#[cfg(unix)]
+fn kiros_call(id: &str, status: &str, found: Option<&str>) -> Value {
+    let kind = match status {
+        "pending" => "tool_call",
+        _ => "tool_call_update",
+    };
+    let mut call = json!({"sessionUpdate": kind, "toolCallId": format!("invoke_{id}"),
+        "title": "Sub-agent: general-task-execution", "kind": "other", "status": status,
+        "rawInput": {"name": "general-task-execution", "prompt": format!("Read {id}.txt."),
+                     "explanation": format!("Read file {id}"), "contextFiles": []},
+        "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": id}}});
+    if let Some(found) = found {
+        call["rawOutput"] = json!(found);
+    }
+    call
+}
+
+/// `update`, of Kiro's sub-agent `id`.
+#[cfg(unix)]
+fn kiros(id: &str, mut update: Value) -> Value {
+    update["_meta"] = json!({"kiro": {"agentSubtaskId": id}});
+    update
+}
+
+/// Kiro's sub-agent `id` reads its file.
+#[cfg(unix)]
+fn kiros_read(id: &str) -> [Value; 2] {
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": format!("read_{id}"), "status": "pending",
+        "title": "Read File", "kind": "read", "rawInput": {"path": format!("{id}.txt")}});
+    let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": format!("read_{id}"),
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": format!("The text of {id}")}}]});
+    [kiros(id, call), kiros(id, done)]
+}
+
+/// Two at once, their updates mixed, all on the conversation's session.
+#[cfg(unix)]
+#[tokio::test]
+async fn kiros_sub_agents_each_have_their_own_text_and_calls() {
+    let [read_a, done_a] = kiros_read("a");
+    let [read_b, done_b] = kiros_read("b");
+    let updates = [
+        msg("Asking two."),
+        kiros_call("a", "pending", None),
+        kiros_call("a", "in_progress", None),
+        kiros_call("b", "pending", None),
+        kiros("a", msg("Reading")),
+        kiros("b", msg("I look at")),
+        kiros("a", msg(" a.")),
+        kiros("b", msg(" b.")),
+        read_a,
+        read_b,
+        done_b,
+        done_a,
+        kiros_call("b", "completed", Some("Found b.")),
+        kiros("a", msg("Nearly.")),
+        kiros_call("a", "completed", Some("Found a.")),
+        msg("Both are done."),
+    ];
+    let (_dir, entry) = as_program("kiro-cli");
+    let s = boot(
+        json!({"prompts": [{"updates": updates}]}),
+        entry,
+        fast_run(),
+    )
+    .await;
+    sessions_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+
+    assert_eq!(said(&s, "s1"), "Asking two.Both are done.");
+    assert_eq!(cards(&s, "s1").len(), 2);
+    for (id, text) in [
+        ("a", "Reading a.Nearly.Found a."),
+        ("b", "I look at b.Found b."),
+    ] {
+        let acp = format!("call:t1:invoke_{id}");
+        let session = child(&acp);
+        assert_eq!(said(&s, &session), text);
+        assert_eq!(statuses(&s, &session), [working(), done()]);
+        let entries = s.host.transcript(&session);
+        assert_eq!(
+            entries[0]["message"]["content"],
+            json!([{"type": "text", "text": format!("Read {id}.txt.")}])
+        );
+        let read = format!("read_{id}");
+        let found = result_text(&s, &session, &read);
+        assert_eq!(found, Some(format!("The text of {id}")));
+        assert!(result(&s, "s1", &read).is_none());
+        let card = cards(&s, "s1")
+            .into_iter()
+            .find(|c| c["id"] == card_id(&acp));
+        assert_eq!(
+            card.expect("the card")["arguments"],
+            json!({"title": "general-task-execution", "description": format!("Read file {id}"),
+                   "session_id": session})
+        );
+        let reply = result_text(&s, "s1", &card_id(&acp));
+        assert_eq!(reply, Some(format!("Found {id}.")));
+    }
+}
+
+/// Text of a sub-agent nobody saw start, or of one with no session to write
+/// it in, is still read in the conversation.
+#[cfg(unix)]
+#[tokio::test]
+async fn text_of_a_kiro_sub_agent_without_a_place_stays_in_the_conversation() {
+    let updates = [
+        msg("Asking."),
+        kiros("unknown", msg(" Who?")),
+        kiros_call("a", "pending", None),
+        kiros("a", msg(" Reading a.")),
+        kiros_call("a", "completed", Some("Found a.")),
+        msg(" Done."),
+    ];
+    let script = json!({"prompts": [{"updates": updates}]});
+    for (taken, text) in [
+        (false, "Asking. Who? Done."),
+        (true, "Asking. Who? Reading a. Done."),
+    ] {
+        let (_dir, entry) = as_program("kiro-cli");
+        let s = boot(script.clone(), entry, fast_run()).await;
+        sessions_echo(&s.host);
+        if taken {
+            s.host.answer_with("session::ensure", |payload| {
+                let meta =
+                    json!({"session_id": payload["session_id"], "metadata": {"agent": "other"}});
+                Ok(json!({"meta": meta, "created": false}))
+            });
+        }
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+        assert_eq!(said(&s, "s1"), text);
+        assert_eq!(cards(&s, "s1").len(), usize::from(!taken));
+    }
+}
+
+/// Another agent's updates are read as they were, whatever is in their `_meta`.
+#[cfg(unix)]
+#[tokio::test]
+async fn kiros_tags_mean_nothing_from_another_agent() {
+    let updates = [
+        kiros_call("a", "pending", None),
+        kiros("a", msg("Reading a.")),
+        kiros_call("a", "completed", Some("Found a.")),
+    ];
+    let (_dir, entry) = as_program("other");
+    let s = boot(
+        json!({"prompts": [{"updates": updates}]}),
+        entry,
+        fast_run(),
+    )
+    .await;
+    sessions_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(said(&s, "s1"), "Reading a.");
+    assert!(cards(&s, "s1").is_empty());
+    assert!(result(&s, "s1", "invoke_a").is_some());
+}
+
 /// Nothing tells how the call a stop cut off ended, and the agent runs on.
 #[tokio::test]
 async fn a_stopped_turn_stops_the_child_of_its_call() {
@@ -541,6 +706,37 @@ async fn a_stopped_turn_stops_the_child_of_its_call() {
     let card = result(&s, "s1", &card_id("call:t1:c1")).unwrap();
     assert_eq!(card["content"][0]["text"], "The sub-agent was stopped.");
     assert_eq!(card["is_error"], false);
+}
+
+/// The same when the agent ends its turn at the person's no: the call it left
+/// open would keep the child working for good.
+#[tokio::test]
+async fn a_turn_that_ends_at_a_no_stops_the_child_of_its_call() {
+    let options = json!([{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]);
+    let permission =
+        json!({"toolCall": {"toolCallId": "p1", "title": "Run ls"}, "options": options});
+    // Begun before the no, and after it: then the no isn't what ends the turn.
+    for (when, status) in [("updates", "completed"), ("answered", "cancelled")] {
+        let mut step = json!({"permission": permission, "stop_reason": "cancelled"});
+        step[when] = json!(launch("c1"));
+        let s = start(json!({"prompts": [step]}), fast_run()).await;
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let no = json!({"session_id": "s1", "turn_id": "t1", "question_id": "q_t1_1",
+            "answers": [{"header": "Permission", "choice": "Reject"}]});
+        eventually("the no is taken", || async {
+            let answer = s.host.invoke("acp-fake::harness::answer", no.clone()).await;
+            answer.is_ok_and(|answer| answer["delivered"] == true)
+        })
+        .await;
+        assert_eq!(s.completed("s1", "t1").await["status"], status, "{when}");
+        assert_eq!(
+            statuses(&s, &child("call:t1:c1")),
+            [working(), ("done".into(), Some("stopped".into()))],
+            "{when}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -731,6 +927,62 @@ async fn with_auto_allow_on_a_childs_permission_request_is_allowed() {
     assert_eq!(answer_to(&s, "perm-1").await, allowed);
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     assert!(calls_to(&s, "harness::ask::open").is_empty());
+}
+
+/// Kiro asks on the conversation's session, with the tool's name alone.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_card_of_a_kiro_sub_agent_says_whose_it_is_and_for_which_file() {
+    let write = json!({"sessionUpdate": "tool_call", "toolCallId": "w1", "status": "pending",
+        "title": "Write File", "kind": "edit", "rawInput": {"path": "notes.txt"}});
+    let mut permission = child_permission();
+    permission["params"]["sessionId"] = json!("fake-1");
+    permission["params"]["toolCall"] = json!({"toolCallId": "w1", "title": "Write File"});
+    let updates = [kiros_call("a", "pending", None), kiros("a", write)];
+    let (_dir, entry) = as_program("kiro-cli");
+    let script = json!({"prompts": [{"updates": updates, "permission": permission}]});
+    let s = boot(script, entry, fast_run()).await;
+    sessions_echo(&s.host);
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the card opens", || async {
+        !calls_to(&s, "harness::ask::open").is_empty()
+    })
+    .await;
+    let opened = &calls_to(&s, "harness::ask::open")[0];
+    let question = &opened["request"]["questions"][0]["question"];
+    assert_eq!(question, "general-task-execution: Write File: notes.txt");
+}
+
+/// What it says after its own end is written whole, not left open.
+#[cfg(unix)]
+#[tokio::test]
+async fn late_text_of_a_kiro_sub_agent_does_not_stay_streaming() {
+    let [read_a, done_a] = kiros_read("a");
+    let updates = [
+        kiros_call("a", "pending", None),
+        kiros_call("a", "completed", Some("Found a.")),
+        kiros("a", msg("One more ")),
+        kiros("a", msg("thing.")),
+        read_a,
+        done_a,
+        msg("Done."),
+    ];
+    let (_dir, entry) = as_program("kiro-cli");
+    let script = json!({"prompts": [{"updates": updates}]});
+    let s = boot(script, entry, fast_run()).await;
+    sessions_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let session = child("call:t1:invoke_a");
+    assert_eq!(said(&s, &session), "Found a.One more thing.");
+    // Its call keeps its own result.
+    let found = result_text(&s, &session, "read_a");
+    assert_eq!(found, Some("The text of a".to_string()));
+    let entries = s.host.transcript(&session);
+    let open =
+        |e: &&Value| e["message"]["role"] == "assistant" && e["message"]["stop_reason"].is_null();
+    assert_eq!(entries.iter().find(open), None);
 }
 
 #[tokio::test]

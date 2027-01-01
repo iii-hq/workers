@@ -11,9 +11,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acp_client::agent_path::{END_MARKER, PathSources, START_MARKER};
+use acp_client::before::{Before, Notice};
 use acp_client::builtin::{
     BUILTINS, Builtin, CODEX_ACP, CODEX_ACP_MISSING, PI_ACP, PI_ACP_MISSING,
 };
+use acp_client::cache::SCOPE;
 use acp_client::config::RawConfig;
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::process::BASE_ENV;
@@ -32,7 +34,11 @@ const TABLE: &[Builtin] = &[Builtin {
     protocol: 1,
     moves_sessions: false,
     account_family: None,
+    before: Before::NONE,
+    env: &[],
+    shared_name: false,
     asks_in: &[],
+    asks: acp_client::builtin::Asks::Seen,
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -236,6 +242,109 @@ async fn a_builtin_not_on_the_path_registers_nothing() {
     assert!(agent.log().is_empty());
 }
 
+/// The test row, with something to know before the first message.
+const TELLS: &[Builtin] = &[Builtin {
+    before: Before {
+        notice: Some(Notice {
+            text: "Found CLI runs on your Found account, which pays for it.",
+            url: Some("https://example.com/plans"),
+        }),
+        full_only: true,
+    },
+    ..TABLE[0]
+}];
+
+#[tokio::test]
+async fn a_builtin_says_what_to_know_first_and_an_entry_in_its_place_does_not() {
+    let (agent, dir) = installed(says_ok());
+    let options = ManagerOptions {
+        builtins: TELLS,
+        ..options(path_of(&[dir.path()]))
+    };
+    let lab = Lab::new(options, json!({"agents": {}})).await;
+    // Before its first probe too: nobody should have to wait to hear it.
+    let described = lab.host.invoke(DESCRIBE, json!({})).await.unwrap();
+    let notice = json!({
+        "text": "Found CLI runs on your Found account, which pays for it.",
+        "url": "https://example.com/plans",
+    });
+    assert_eq!(described["notice"], notice);
+    assert_eq!(described["full_only"], true);
+
+    let mine = agent.entry();
+    lab.apply(json!({"agents": {"found": mine}})).await;
+    let described = lab.host.invoke(DESCRIBE, json!({})).await.unwrap();
+    assert!(described.get("notice").is_none(), "{described}");
+    assert!(described.get("full_only").is_none(), "{described}");
+}
+
+/// The row of a command whose name other programs have too.
+const SHARED_NAME: &[Builtin] = &[Builtin {
+    shared_name: true,
+    ..TABLE[0]
+}];
+
+fn shared_name(worker: String) -> ManagerOptions {
+    ManagerOptions {
+        builtins: SHARED_NAME,
+        ..options(worker)
+    }
+}
+
+#[tokio::test]
+async fn another_program_under_a_shared_name_is_no_agent() {
+    let (agent, dir) = installed(
+        json!({"answers": {"initialize": {"error": {"code": -32603, "message": "no such file"}}}}),
+    );
+    let lab = Lab::new(shared_name(path_of(&[dir.path()])), json!({"agents": {}})).await;
+    lab.probed().await;
+    assert!(lab.found_ids().is_empty(), "{:?}", lab.found_ids());
+    let list = serde_json::to_value(lab.manager.list().await).unwrap();
+    assert_eq!(list["agents"], json!([]));
+    // Not started again while its file is the same.
+    let started = methods(&agent).len();
+    assert!(lab.manager.recheck().await);
+    assert_eq!(methods(&agent).len(), started);
+    assert!(lab.found_ids().is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_under_a_shared_name_shows_once_it_answered_and_stays() {
+    let (agent, dir) = installed(says_ok());
+    let lab = Lab::new(shared_name(path_of(&[dir.path()])), json!({"agents": {}})).await;
+    eventually("the agent shows", || async { !lab.found_ids().is_empty() }).await;
+    assert_eq!(lab.row("found").await["state"], "ready");
+    lab.turn("s1", "t1").await;
+    prompted(&agent).await;
+    // A probe that fails later hides nothing: its chats stay reachable.
+    executable(&dir.path().join("fake-cli"), "exit 1");
+    let _ = lab.manager.probe("found").await;
+    assert_eq!(lab.row("found").await["state"], "soon");
+    assert!(!lab.found_ids().is_empty());
+    // Not after a restart of the worker either.
+    let kept = lab.host.state_value(SCOPE, "found").unwrap();
+    let host = FakeHost::new();
+    host.set_state_value(SCOPE, "found", kept);
+    let again = Manager::new(host, shared_name(path_of(&[dir.path()])));
+    let none = RawConfig::from_value(&json!({"agents": {}}));
+    again.apply_config(none).await;
+    let list = serde_json::to_value(again.list().await).unwrap();
+    assert_eq!(list["agents"][0]["agent"], "found", "{list}");
+}
+
+/// Its file is there and its interpreter is not: nothing answered.
+#[tokio::test]
+async fn a_program_that_cannot_start_is_no_agent_under_a_shared_name() {
+    let (_agent, dir) = installed(says_ok());
+    let file = dir.path().join("fake-cli");
+    std::fs::write(&file, "#!/nowhere/python2\n").unwrap();
+    let lab = Lab::new(shared_name(path_of(&[dir.path()])), json!({"agents": {}})).await;
+    lab.probed().await;
+    assert!(lab.found_ids().is_empty(), "{:?}", lab.found_ids());
+    let list = serde_json::to_value(lab.manager.list().await).unwrap();
+    assert_eq!(list["agents"], json!([]));
+}
+
 #[tokio::test]
 async fn auto_detect_false_registers_no_builtin_and_starts_nothing() {
     let (agent, dir) = installed(says_ok());
@@ -343,7 +452,7 @@ async fn declaring_its_command_under_another_key_fails_a_running_turn_with_the_r
     let (lab, _agent, _dir) = running().await;
     let mine = json!({"command": "fake-cli", "disabled": true});
     lab.apply(json!({"agents": {"mine": mine}})).await;
-    let reason = "Found CLI was removed: the acp-client settings run its command under another agent id, or it is no longer installed.";
+    let reason = "Found CLI was removed: the acp-client settings turn it off or run its command under another agent id, or it is no longer installed.";
     fails_with(&lab, reason).await;
 }
 
@@ -1217,4 +1326,97 @@ async fn an_agent_of_no_family_runs_as_before_whatever_the_turn_says() {
             .iter()
             .any(|(id, _)| id == HOME_FN || id == "session::patch-meta")
     );
+}
+
+/// A row nobody has checked, which stays off.
+const OFF: &[Builtin] = &[Builtin {
+    key: "amp",
+    name: "Amp",
+    asks: acp_client::builtin::Asks::Off,
+    ..TABLE[0]
+}];
+
+// Prevents: an agent nobody has seen ask that shows up by itself, beside a
+// permission mode that promises it does.
+#[tokio::test]
+async fn an_unchecked_new_agent_is_off_until_the_person_turns_it_on() {
+    let agent = Scripted::new(says_ok());
+    let dir = tempfile::tempdir().unwrap();
+    agent.wrapper(dir.path(), "fake-cli");
+    let options = ManagerOptions {
+        builtins: OFF,
+        ..options(path_of(&[dir.path()]))
+    };
+    let lab = Lab::new(options, json!({"agents": {}})).await;
+    let list = json!(lab.manager.list().await);
+    assert_eq!(list["agents"], json!([]));
+    assert_eq!(
+        list["off"],
+        json!([{"agent": "amp", "name": "Amp", "command": "fake-cli"}])
+    );
+    // It was looked for, never started.
+    assert!(agent.log().is_empty());
+
+    let on = json!({"agents": {"amp": {"disabled": false}}});
+    lab.apply(on).await;
+    eventually("Amp's probe ended", || async {
+        lab.manager.cache("amp").await.is_some()
+    })
+    .await;
+    let list = json!(lab.manager.list().await);
+    assert_eq!(list["agents"][0]["agent"], "amp");
+    assert_eq!((&list["off"], &list["issues"]), (&json!([]), &json!([])));
+
+    // Its file goes and it is turned off in one: it doesn't stay for that.
+    std::fs::remove_file(dir.path().join("fake-cli")).unwrap();
+    lab.apply(json!({"agents": {}})).await;
+    assert_eq!(json!(lab.manager.list().await)["agents"], json!([]));
+    // Turned on with nothing to run: that is said.
+    lab.apply(json!({"agents": {"amp": {"disabled": false}}}))
+        .await;
+    let list = json!(lab.manager.list().await);
+    assert_eq!((&list["agents"], &list["off"]), (&json!([]), &json!([])));
+    let issue = &list["issues"][0];
+    assert_eq!(issue["path"], "agents.amp");
+    assert!(issue["message"].as_str().unwrap().contains("isn't there"));
+}
+
+/// A row nobody has checked, which was there before.
+const UNCHECKED: &[Builtin] = &[Builtin {
+    asks: acp_client::builtin::Asks::Unchecked,
+    ..TABLE[0]
+}];
+
+// Prevents: a chat on Manual with an agent nobody has seen ask, and no word
+// about it.
+#[tokio::test]
+async fn a_chat_says_once_that_its_agent_was_not_checked_for_asking() {
+    let agent = Scripted::new(says_ok());
+    let dir = tempfile::tempdir().unwrap();
+    agent.wrapper(dir.path(), "fake-cli");
+    let options = ManagerOptions {
+        builtins: UNCHECKED,
+        ..options(path_of(&[dir.path()]))
+    };
+    let lab = Lab::new(options, json!({"agents": {}})).await;
+    lab.probed().await;
+    let told = |session: &str| {
+        let entries = lab.host.transcript(session).into_iter();
+        let said = entries.filter(|e| e["custom"]["data"]["reason"] == "asking_unchecked");
+        said.map(|e| e["custom"]["data"]["message"].to_string())
+            .collect::<Vec<_>>()
+    };
+    for (chat, times) in [("manual", 1), ("auto", 1), ("full", 0)] {
+        let mode = json!({"settings": {"mode": chat}, "source": "stored"});
+        lab.host
+            .answer_with("approval::get-settings", move |_| Ok(mode.clone()));
+        for turn in ["t1", "t2"] {
+            let turn = format!("{chat}-{turn}");
+            lab.turn(chat, &turn).await;
+            lab.completed(chat, &turn).await;
+        }
+        let told = told(chat);
+        assert_eq!(told.len(), times, "{chat}: {told:?}");
+        assert!(told.iter().all(|said| said.contains("hasn't been checked")));
+    }
 }

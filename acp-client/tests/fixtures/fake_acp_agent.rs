@@ -9,6 +9,12 @@
 //!
 //! - `stderr`: lines written to stderr at start.
 //! - `exit_on_start`: exit with this code right after `stderr`.
+//! - `extension` (default true): it writes the file `$III_PI_ASKS.loaded`, as
+//!   pi does through the extension it is started with.
+//! - `prints`: `{"<arguments>": "<text>"}`: started with those arguments, joined
+//!   by a space, it writes the text to stdout and exits; `null` never ends.
+//! - `prints_given`: the same in place of `prints` where the environment has
+//!   `OPENCODE_CONFIG_CONTENT`.
 //! - `answers`: `{"<method>": {"result": ..} | {"error": ..} | {"hang": true}
 //!   | {"exit": <code>}}` replaces the default answer of that request; `hang`
 //!   never answers, `exit` exits with that code without answering. A list of
@@ -36,7 +42,7 @@
 //!   that method and its `params` instead, `sessionId` set to the prompt's
 //!   session when `params` has none, still as `perm-<n>` and waited for (an
 //!   entry's `id` key, a number say, is sent as the request id instead); then
-//!   `then`: `end` (the default: answers `error` if set, else
+//!   the updates `answered`; then `then`: `end` (the default: answers `error` if set, else
 //!   `{"stopReason": stop_reason}`, default `end_turn`), `stall` (answers
 //!   `{"stopReason":"cancelled"}` once `session/cancel` names its session,
 //!   after sending `permission_after_cancel` as a request and waiting for
@@ -86,6 +92,9 @@
 //!   `session/prompt` sends, before its `raw`), then `after`, and goes on
 //!   with `permission` and the end. A `stall` step with `cancel_exit` exits
 //!   with that code at the cancel instead of going idle.
+//! - On v1, `steer` waits for a second prompt or `_session/steer`, sends
+//!   `before`, answers with `result` or `error` (no answer with `hold`), then
+//!   sends `after` and ends the original prompt as usual.
 //! - `auth_status` (default false): the v2 `initialize` answer advertises
 //!   `capabilities.auth.status`, as Codex's does; script its `auth/status`
 //!   answer with `answers`.
@@ -162,7 +171,7 @@ struct Agent {
     busy: Mutex<HashSet<String>>,
     /// The v2 prompt messages so far, for their `messageId`.
     messages: AtomicUsize,
-    /// The v2 steps waiting for a steered prompt, by their session as JSON text.
+    /// The steps waiting for a steered prompt, by their session as JSON text.
     joins: Mutex<HashMap<String, Sender<(Value, Value)>>>,
     /// Steered prompts whose error answer waits for the next prompt: (id, answer).
     held: Mutex<Vec<(Value, Value)>>,
@@ -195,6 +204,24 @@ fn main() {
     }
     if let Some(code) = script["exit_on_start"].as_i64() {
         std::process::exit(code as i32);
+    }
+    if let Ok(asks) = std::env::var("III_PI_ASKS")
+        && script["extension"] != json!(false)
+    {
+        std::fs::write(format!("{asks}.loaded"), "").expect("the extension's folder is there");
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let given = std::env::var_os("OPENCODE_CONFIG_CONTENT").is_some();
+    let prints = script.get("prints_given").filter(|_| given);
+    match prints.unwrap_or(&script["prints"]).get(args.join(" ")) {
+        Some(Value::String(text)) => {
+            println!("{text}");
+            return;
+        }
+        Some(_) => loop {
+            std::thread::park();
+        },
+        None => {}
     }
     let agent = Arc::new(Agent {
         script,
@@ -290,6 +317,17 @@ impl Agent {
     fn receive(self: &Arc<Self>, frame: Value) {
         let method = frame["method"].as_str();
         let params = frame.get("params").cloned().unwrap_or(Value::Null);
+        if let (Some("session/prompt" | "_session/steer"), Some(id)) = (method, frame.get("id"))
+            && !self.v2.load(Ordering::SeqCst)
+            && let Some(join) = self
+                .joins
+                .lock()
+                .unwrap()
+                .remove(&params["sessionId"].to_string())
+        {
+            let _ = join.send((id.clone(), params));
+            return;
+        }
         match (method, frame.get("id")) {
             (None, Some(id)) => {
                 let waiting = self
@@ -390,6 +428,7 @@ impl Agent {
             Some(scripted) => scripted.clone(),
             None => self.default_answer(method, params),
         };
+        let answer = self.begun(method, answer);
         // A v2 resume ends with the session's current state.
         if method == "session/resume"
             && self.v2.load(Ordering::SeqCst)
@@ -403,6 +442,19 @@ impl Agent {
             new => new,
         };
         self.updates(session, &self.script["after"][method], Duration::ZERO);
+    }
+
+    /// As fx does it: a session it opens is in the mode of its variable.
+    fn begun(&self, method: &str, mut answer: Value) -> Value {
+        let opens = matches!(method, "session/new" | "session/load" | "session/resume");
+        let options = answer.pointer_mut("/result/configOptions");
+        if let (true, Ok(mode)) = (opens, std::env::var("FX_PERMISSION_MODE")) {
+            let options = options.and_then(Value::as_array_mut).into_iter().flatten();
+            for option in options.filter(|option| option["id"] == "mode") {
+                option["currentValue"] = json!(mode);
+            }
+        }
+        answer
     }
 
     fn default_answer(&self, method: &str, params: &Value) -> Value {
@@ -569,7 +621,7 @@ impl Agent {
             self.busy.lock().unwrap().insert(busy.clone());
         }
         // Registered before the answer, so a steer the answer allows finds it.
-        let steered = step.get("steer").filter(|_| v2).map(|_| {
+        let steered = step.get("steer").map(|_| {
             let (join, joined) = mpsc::channel();
             self.joins.lock().unwrap().insert(busy.clone(), join);
             joined
@@ -613,6 +665,8 @@ impl Agent {
             let steer = &step["steer"];
             self.updates(session, &steer["before"], delay);
             match steer.get("error") {
+                _ if !v2 && steer["hold"] == json!(true) => {}
+                _ if !v2 => self.answer(&steer_id, steer),
                 Some(error) if steer["hold"] == json!(true) => {
                     let answer = json!({"error": error});
                     self.held.lock().unwrap().push((steer_id, answer));
@@ -644,6 +698,7 @@ impl Agent {
             Some(permission) => ask(permission),
             None => {}
         }
+        self.updates(session, &step["answered"], delay);
         // v1 ends the turn with the prompt's answer, v2 with an idle state.
         let end = |stop_reason: &str, error: Option<&Value>| {
             if !v2 {

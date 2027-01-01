@@ -6,12 +6,12 @@ use serde_json::{Map, Value, json};
 use crate::builtin::{self, BUILTINS};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
+use crate::descriptors::descriptors;
+use crate::habits::Habits;
+use crate::model_options::NO_EFFORT;
+use crate::options::{Choice, Kind};
 
 pub const WORKER: &str = "acp-client";
-
-/// The efforts `harness::send` parses (`ThinkingLevel` in
-/// `harness/src/types/model.rs`); a send naming any other is refused.
-pub(crate) const EFFORTS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
 
 pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     let info = cache.and_then(|c| c.agent_info.as_ref());
@@ -55,14 +55,17 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             // `@attachment(id="…")` in the words is read as the file's name (`uploads.rs`).
             "attachment_mentions": true,
             // The command goes to the agent as typed, like any slash command.
-            "compact": cache
-                .and_then(|c| c.available_commands.as_ref())
-                .is_some_and(|commands| commands.iter().any(|c| c["name"] == "compact")),
+            // Kiro has a method for it instead, and lists no such command.
+            "compact": cache.is_some_and(|c| {
+                let mut commands = c.available_commands.iter().flatten();
+                Habits::of(entry).compact(&c.caps).is_some()
+                    || commands.any(|command| command["name"] == "compact")
+            }),
             "stop": true,
             "switch_from": true,
             "switch_to": true,
-            // The turn refuses a steer on a v1 connection, so an early yes is safe.
-            "steer": entry.protocol == 2 && !cache.is_some_and(|c| c.v2_refused),
+            "steer": (entry.protocol == 2 && !cache.is_some_and(|c| c.v2_refused))
+                || cache.is_some_and(|c| c.status == ProbeStatus::Ready && crate::habits::Habits::of(entry).steering(c).is_some()),
             "said": true,
         },
     });
@@ -120,18 +123,20 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     let current_effort = cache
         .and_then(AgentCache::effort)
         .and_then(|e| e.current)
-        .filter(|v| EFFORTS.contains(&v.as_str()));
+        .filter(|current| efforts.iter().any(|level| level.value == *current));
     if let Some(effort) = current_effort {
         group.insert("default_thinking_level".into(), json!(effort));
     }
 
     let reasoning_efforts: Vec<Value> = efforts
         .iter()
-        .map(|(value, name)| json!({"effort": value, "description": name}))
+        .map(|level| {
+            let text = level.description.as_ref().unwrap_or(&level.name);
+            json!({"effort": level.value, "description": text})
+        })
         .collect();
-    let thinking_off = efforts.iter().any(|(value, _)| value == "off");
+    let thinking_off = efforts.iter().any(|level| level.value == "off");
     let vision = cache.is_some_and(|c| c.caps.prompt_image);
-    let window = cache.and_then(|c| c.context_size);
     let rows: Vec<Value> = model
         .iter()
         .flat_map(|m| &m.values)
@@ -146,8 +151,10 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
                 "reasoning_efforts": reasoning_efforts,
                 "supports_vision": vision,
             });
-            // The probe measured the window of the current model only.
-            if let Some(size) = window.filter(|_| current_model == Some(value)) {
+            if let Some(cache) = cache {
+                row["option_descriptors"] = json!(descriptors(entry, cache, value));
+            }
+            if let Some(size) = cache.and_then(|c| c.window_of(value)) {
                 row["context_window"] = json!(size);
             }
             row
@@ -179,15 +186,15 @@ pub fn commands(cache: Option<&AgentCache>) -> Value {
     json!({"commands": rows})
 }
 
-/// The agent's effort values the harness can parse, in the agent's order.
-fn efforts(cache: Option<&AgentCache>) -> Vec<(String, String)> {
-    cache
-        .and_then(AgentCache::effort)
-        .map(|e| e.values)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(value, _)| EFFORTS.contains(&value.as_str()))
-        .collect()
+/// Every effort level the agent lists, in its order: which ones there are is
+/// the agent's to say. One called as a client's word for none is left out.
+fn efforts(cache: Option<&AgentCache>) -> Vec<Choice> {
+    let option = cache.and_then(AgentCache::effort_option);
+    let Some(Kind::Select(mut levels)) = option.map(|option| option.kind) else {
+        return Vec::new();
+    };
+    levels.retain(|level| !level.value.is_empty() && level.value != NO_EFFORT);
+    levels
 }
 
 #[cfg(test)]
@@ -205,6 +212,7 @@ mod tests {
             cwd: None,
             disabled: false,
             builtin: false,
+            installed: None,
             protocol: 1,
         }
     }
@@ -415,11 +423,11 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_come_from_the_options() {
+    fn antigravity_offers_steering_after_the_probe_finds_a_supported_version() {
         let all = describe(&entry(), Some(&probed()));
         assert_eq!(
             all["capabilities"],
-            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
+            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": true, "said": true})
         );
 
         let none = describe(&entry(), None);
@@ -459,25 +467,32 @@ mod tests {
     }
 
     #[test]
+    fn compact_is_declared_when_kiro_has_a_method_for_it() {
+        let kiro = AgentEntry {
+            command: "kiro-cli".into(),
+            ..entry()
+        };
+        let mut cache = probed();
+        let compact = |entry: &AgentEntry, cache: &AgentCache| {
+            describe(entry, Some(cache))["capabilities"]["compact"].clone()
+        };
+        assert_eq!(compact(&kiro, &cache), false);
+        cache.caps.kiro_compact = true;
+        assert_eq!(compact(&kiro, &cache), true);
+        assert_eq!(compact(&entry(), &cache), false);
+    }
+
+    #[test]
     fn steer_is_declared_for_a_v2_entry_until_its_agent_refuses_v2() {
         let v2 = AgentEntry {
             protocol: 2,
-            ..entry()
+            ..codex_through_npx()
         };
+        let mut cache = AgentCache::new(&v2.fingerprint());
         assert_eq!(describe(&v2, None)["capabilities"]["steer"], true);
-        assert_eq!(
-            describe(&v2, Some(&probed()))["capabilities"]["steer"],
-            true
-        );
-        let refused = AgentCache {
-            v2_refused: true,
-            ..probed()
-        };
-        assert_eq!(
-            describe(&v2, Some(&refused))["capabilities"]["steer"],
-            false
-        );
-        assert_eq!(describe(&entry(), None)["capabilities"]["steer"], false);
+        assert_eq!(describe(&v2, Some(&cache))["capabilities"]["steer"], true);
+        cache.v2_refused = true;
+        assert_eq!(describe(&v2, Some(&cache))["capabilities"]["steer"], false);
     }
 
     #[test]
@@ -506,6 +521,32 @@ mod tests {
         }
         assert!(m["models"][0].get("context_window").is_none());
         assert_eq!(m["models"][1]["context_window"], 200_000);
+    }
+
+    // Prevents: one model's window shown for another, or forgotten with the next probe.
+    #[test]
+    fn a_model_a_turn_ran_on_keeps_its_window() {
+        let mut old = probed();
+        old.learn_windows([("m1".into(), 950_000), ("m2".into(), 1)]);
+        // The new probe's own word counts before the old one.
+        let mut cache = probed();
+        cache.learn_windows([("m2".into(), 258_400)]);
+        cache.keep_model_lists(&old);
+        let m = models(&entry(), Some(&cache));
+        assert_eq!(m["models"][0]["context_window"], 950_000);
+        assert_eq!(m["models"][1]["context_window"], 258_400);
+        // So does what it measured: an update gave the current model another.
+        let mut cache = probed();
+        cache.keep_model_lists(&old);
+        let m = models(&entry(), Some(&cache));
+        assert_eq!(m["models"][0]["context_window"], 950_000);
+        assert_eq!(m["models"][1]["context_window"], 200_000);
+        // One that measured nothing keeps what is known.
+        let mut cache = probed();
+        cache.context_size = None;
+        cache.keep_model_lists(&old);
+        let m = models(&entry(), Some(&cache));
+        assert_eq!(m["models"][1]["context_window"], 1);
     }
 
     #[test]
@@ -551,34 +592,32 @@ mod tests {
         );
     }
 
+    // `warp` is a level nobody knows. Prevents: a list of levels here, which
+    // hides each new one until a release.
     #[test]
-    fn efforts_the_harness_cannot_parse_are_left_out() {
+    fn every_level_the_agent_lists_is_there_in_its_order_and_words() {
         let mut cache = probed();
-        cache.absorb_session(&json!({"configOptions": [
-            select("model", "m1", &["m1"]),
-            select("thought_level", "max", &["low", "medium", "high", "max", "xhigh"]),
-        ]}));
+        let mut effort = select("thought_level", "warp", &["low", "warp", "max", "default"]);
+        effort["options"][1]["description"] = json!("Goes on by itself");
+        cache.absorb_session(&json!({"configOptions": [select("model", "m1", &["m1"]), effort]}));
         let m = models(&entry(), Some(&cache));
-        let efforts: Vec<&Value> = m["models"][0]["reasoning_efforts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| &e["effort"])
-            .collect();
-        assert_eq!(efforts, ["low", "medium", "high", "xhigh"]);
-        assert!(m["providers"][0].get("default_thinking_level").is_none());
-
-        cache.absorb_session(&json!({"configOptions": [
-            select("model", "m1", &["m1"]),
-            select("thought_level", "max", &["max", "ultra"]),
-        ]}));
         assert_eq!(
-            describe(&entry(), Some(&cache))["capabilities"]["effort"],
-            false
+            m["models"][0]["reasoning_efforts"],
+            json!([
+                {"effort": "low", "description": "LOW"},
+                {"effort": "warp", "description": "Goes on by itself"},
+                {"effort": "max", "description": "MAX"},
+            ])
         );
-        let row = &models(&entry(), Some(&cache))["models"][0];
-        assert_eq!(row["supports_thinking"], false);
-        assert_eq!(row["reasoning_efforts"], json!([]));
+        assert_eq!(m["models"][0]["supports_thinking"], true);
+        assert_eq!(m["providers"][0]["default_thinking_level"], "warp");
+        let described = describe(&entry(), Some(&cache));
+        assert_eq!(described["capabilities"]["effort"], true);
+        let listed = &m["models"][0]["option_descriptors"][0]["options"][1];
+        assert_eq!(
+            *listed,
+            json!({"id": "warp", "label": "WARP", "description": "Goes on by itself", "isDefault": true})
+        );
     }
 
     #[test]

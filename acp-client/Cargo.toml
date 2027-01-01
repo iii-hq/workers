@@ -37,12 +37,20 @@ iii-attachment-names = { path = "../crates/attachment-names" }
 iii-caller-session = { path = "../crates/caller-session" }
 # Pictures and attached files travel as base64.
 base64 = "0.22"
+# Installed agents go under the project folder.
+iii-worker-paths = { path = "../crates/worker-paths" }
+# The public list of agents, and what a person installs from it.
+flate2 = "1"
+bzip2 = "0.6"
+tar = { version = "0.4", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 process-wrap = { version = "10", features = ["tokio1"] }
 async-trait = "0.1"
 sha2 = "0.10"
 # A normal dependency: the probe opens its session in an empty temporary folder.
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "io-util", "net"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Codex's `config.toml`: the folders the person trusts. As Codex, it takes TOML 1.1.
@@ -53,6 +61,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
 uuid = { version = "1", features = ["v4"] }
+# Antigravity's own record of a conversation, only read.
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

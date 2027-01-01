@@ -1041,6 +1041,7 @@
   font-size: 12px;
   line-height: 1.5;
   color: var(--color-ink-faint);
+  overflow-wrap: anywhere;
 }
 /* The "Choose one." line with the Skip toggle at its end. */
 [data-iii-ui="harness"] .harness-ui-ask-row {

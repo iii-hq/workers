@@ -16,9 +16,10 @@
 //!   shows the turn as working and its Stop button reaches the session.
 //! - Claude Code's dialogs come to the Chat: AskUserQuestion and permission
 //!   prompts become question cards (hooks), sub-agents become child
-//!   conversations, the Chat's model and effort pickers restart the session
-//!   with `--model` and `--effort`, attachments are saved and named in the
-//!   prompt, and output that starts without a prompt opens a turn of its own.
+//!   conversations, the Chat's pickers of the model and its options restart
+//!   the session with `--model`, `--effort` and the conversation's settings,
+//!   attachments are saved and named in the prompt, and output that starts
+//!   without a prompt opens a turn of its own.
 //!
 //! Contract: tech-specs/2026-12-chat-harnesses (sections 6 to 9, H24).
 
@@ -197,6 +198,8 @@ impl Worker {
             s.offset = saved.offset;
             s.started = saved.started;
             s.launch = saved.launch;
+            s.went = saved.went;
+            s.picks = saved.picks;
             s.last_ts = saved.last_ts;
             s.account = saved.account;
             s.config_dir = saved.config_dir;
@@ -421,6 +424,8 @@ impl Worker {
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect(),
                 launch: s.launch.clone(),
+                went: s.went.clone(),
+                picks: s.picks.clone(),
                 last_ts: s.last_ts.clone(),
                 account: s.account.clone(),
                 config_dir: s.config_dir.clone(),
@@ -693,6 +698,8 @@ pub fn start(iii: IIIClient, config: Config) -> Result<Arc<Worker>> {
     if let Ok(binary) = std::fs::canonicalize(&worker.config.claude_bin) {
         worker.spawn_check(binary.to_string_lossy().into_owned());
     }
+    // Asked now, so the first picker finds the answer.
+    crate::cli::models::refresh(&worker.config);
     let w = worker.clone();
     tokio::spawn(async move {
         if let Err(error) = w.boot().await {
@@ -934,6 +941,10 @@ fn register(worker: &Arc<Worker>) {
                 let w = w.clone();
                 async move {
                     w.wait_resumed().await;
+                    // The harness shows an error's words, not a refusal's.
+                    if let Some(why) = w.picks_refusal(&payload) {
+                        return Err(Error::Handler(why));
+                    }
                     Ok::<Value, Error>(w.on_turn(payload).await)
                 }
             }),
@@ -1017,9 +1028,7 @@ fn register(worker: &Arc<Worker>) {
         typed(
             RegisterFunction::new_async(move |_: Value| {
                 let w = w.clone();
-                async move {
-                    Ok::<Value, Error>(crate::cli::catalog::model_list(&w.config.config_dir))
-                }
+                async move { Ok::<Value, Error>(crate::cli::models::model_list(&w.config).await) }
             }),
             surface::MODELS_ID,
         )
@@ -1448,6 +1457,7 @@ pub(crate) mod tests_support {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }
@@ -1963,9 +1973,15 @@ mod tests {
         let work = dir.path().join("accounts/work");
         add(&w, "pinned", Some(("work", "project")));
         add(&w, "global", None);
+        // Claude Code goes on with that model while the worker restarts.
+        let went = crate::cli::moved_model::Went {
+            from: "a".into(),
+            to: "b".into(),
+        };
         w.with("pinned", |s| {
             s.config_dir = Some(work.clone());
             s.bg = Some("ab12cd34".into());
+            s.went = Some(went.clone());
             s.launch = Some(Launch {
                 version: LAUNCH_VERSION,
                 hooks: true,
@@ -1978,6 +1994,7 @@ mod tests {
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                options: Default::default(),
                 limited: false,
                 auto_compact: None,
                 engine_url: None,
@@ -1997,6 +2014,10 @@ mod tests {
         // A restart finds each session in its folder's daemon again.
         let again = worker(dir.path());
         again.load_state().await;
+        assert_eq!(
+            again.with("pinned", |s| s.went.clone()).flatten(),
+            Some(went)
+        );
         assert_eq!(
             again.with("pinned", |s| s.config_dir.clone()).flatten(),
             Some(work.clone())

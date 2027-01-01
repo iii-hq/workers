@@ -115,6 +115,66 @@ async fn stub_upstream_at(messages_response: &'static str, endpoint: &str) -> St
     }
 }
 
+/// A gateway that lists `models` by id only, as OpenAI does, and keeps every
+/// generation body it receives.
+async fn recording_upstream(
+    endpoint: &str,
+    reply: &'static str,
+    models: &'static [&'static str],
+) -> (StubUpstream, Arc<std::sync::Mutex<Vec<Value>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = bodies.clone();
+    let handle = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 8192];
+                // The whole request: headers, then `content-length` bytes.
+                let (head, body) = loop {
+                    let n = sock.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&raw);
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let want = head
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                        .and_then(|(_, len)| len.trim().parse().ok())
+                        .unwrap_or(0);
+                    if body.len() >= want {
+                        break (head.to_string(), body.to_string());
+                    }
+                };
+                let response = if head.starts_with("GET /v1/models") {
+                    let rows: Vec<Value> = models.iter().map(|id| json!({ "id": id })).collect();
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{}",
+                        json!({ "data": rows })
+                    )
+                } else {
+                    seen.lock()
+                        .unwrap()
+                        .push(serde_json::from_str(&body).expect("a JSON body"));
+                    reply.to_string()
+                };
+                let _ = sock.write_all(response.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    let url = format!("http://{addr}{endpoint}");
+    (StubUpstream { url, handle }, bodies)
+}
+
 // ── boot + config ───────────────────────────────────────────────────────────
 
 /// Boot router + provider on one engine; wait until the provider is listed.
@@ -326,6 +386,146 @@ async fn responses_streams_end_to_end() {
     consumer.shutdown();
     router_iii.shutdown();
     provider_iii.shutdown();
+}
+
+/// What the picker reads and what the upstream receives, on one API.
+/// `effort_at` is where that API's body carries the effort.
+async fn a_model_offers_its_efforts_and_the_chosen_one_is_sent(
+    engine_url: &str,
+    endpoint: &str,
+    reply: &'static str,
+    effort_at: &str,
+) {
+    let (stub, bodies) = recording_upstream(
+        endpoint,
+        reply,
+        &["gpt-6.3-astra", "gpt-6.1-terra", "gpt-oss-20b"],
+    )
+    .await;
+    let (router_iii, provider_iii) = boot_stack(engine_url).await;
+    configure_stub_key(&router_iii, &stub.url).await;
+    refresh_and_wait(&router_iii, &provider_iii, "gpt-6.3-astra").await;
+
+    // What the picker reads: the model's own levels, from the router's file.
+    let list = call(
+        &router_iii,
+        "router::models::list",
+        json!({ "provider": "openai" }),
+    )
+    .await
+    .unwrap();
+    let row = |id: &str| {
+        let rows = list["models"].as_array().unwrap();
+        rows.iter().find(|m| m["id"] == id).unwrap().clone()
+    };
+    for (id, off) in [("gpt-6.3-astra", false), ("gpt-6.1-terra", true)] {
+        let efforts: Vec<Value> = row(id)["reasoning_efforts"]
+            .as_array()
+            .expect("efforts listed")
+            .iter()
+            .map(|e| e["effort"].clone())
+            .collect();
+        // Off is a switch of its own, not a level called `none`.
+        assert_eq!(efforts, ["low", "medium", "high", "xhigh", "max"], "{id}");
+        assert_eq!(row(id)["supports_thinking_off"], off, "{id}");
+    }
+    // A local model with a similar name gets no invented levels.
+    let local = row("gpt-oss-20b");
+    assert!(local.get("reasoning_efforts").is_none(), "{local}");
+    assert!(local.get("supports_thinking_off").is_none(), "{local}");
+
+    let consumer = register_worker(engine_url, test_init_options());
+    let max = json!({ "reasoning_effort": "max" });
+    for (model, options, thinking_level, effort) in [
+        ("gpt-6.3-astra", max.clone(), None, json!("max")),
+        ("gpt-6.3-astra", json!({}), Some("high"), json!("high")),
+        // Astra always thinks: off is its lowest effort, `none` would be a 400.
+        ("gpt-6.3-astra", json!({}), Some("off"), json!("low")),
+        ("gpt-6.1-terra", json!({}), Some("off"), json!("none")),
+        // No level named, or none the model is known to take: nothing is sent.
+        ("gpt-6.1-terra", json!({}), None, Value::Null),
+        ("gpt-oss-20b", max, None, Value::Null),
+    ] {
+        let (writer_ref, _frames, pump) = consumer_channel(&consumer).await;
+        let mut payload = json!({
+            "writer_ref": writer_ref,
+            "model": model,
+            "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }], "timestamp": 1 }],
+            "provider_options": { "openai": options },
+        });
+        if let Some(level) = thinking_level {
+            payload["thinking_level"] = json!(level);
+        }
+        let res = consumer
+            .call(CallRequest {
+                function_id: "router::chat".into(),
+                payload,
+                action: None,
+                timeout_ms: Some(30_000),
+            })
+            .await
+            .expect("chat succeeds");
+        assert_eq!(res["ok"], true, "chat response: {res}");
+        let _ = tokio::time::timeout(Duration::from_secs(5), pump).await;
+        let body = bodies.lock().unwrap().pop().expect("a request upstream");
+        let sent = body.pointer(effort_at).cloned().unwrap_or_default();
+        assert_eq!(sent, effort, "{model}: {body}");
+    }
+
+    // A misspelt level is refused with the ones to choose from, before the upstream.
+    let (writer_ref, frames, pump) = consumer_channel(&consumer).await;
+    let res = consumer
+        .call(CallRequest {
+            function_id: "router::chat".into(),
+            payload: json!({
+                "writer_ref": writer_ref,
+                "model": "gpt-6.3-astra",
+                "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }], "timestamp": 1 }],
+                "provider_options": { "openai": { "reasoning_effort": "hihg" } },
+            }),
+            action: None,
+            timeout_ms: Some(30_000),
+        })
+        .await
+        .expect("the chat answers");
+    assert_eq!(res["ok"], false, "chat response: {res}");
+    let _ = tokio::time::timeout(Duration::from_secs(5), pump).await;
+    let last = frames
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("an error frame");
+    assert!(last.contains("low, medium, high, xhigh, max"), "{last}");
+    assert!(bodies.lock().unwrap().is_empty(), "nothing went upstream");
+
+    consumer.shutdown();
+    router_iii.shutdown();
+    provider_iii.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chosen_effort_reaches_the_responses_api() {
+    let engine = engine_or_skip!();
+    a_model_offers_its_efforts_and_the_chosen_one_is_sent(
+        &engine.url,
+        "/v1/responses",
+        STUB_RESPONSES_SSE,
+        "/reasoning/effort",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chosen_effort_reaches_chat_completions() {
+    let engine = engine_or_skip!();
+    a_model_offers_its_efforts_and_the_chosen_one_is_sent(
+        &engine.url,
+        "/v1/chat/completions",
+        STUB_SSE,
+        "/reasoning_effort",
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -14,10 +14,14 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::cache::{AgentCache, ProbeStatus};
+use crate::checked::Checked;
 use crate::config::AgentEntry;
 use crate::elicitation;
+use crate::habits::Habits;
+use crate::host::Host;
+use crate::model_lists::open_models;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
-use crate::rpc::Inbound;
+use crate::rpc::{Inbound, RpcError};
 use crate::wire::{self, Wire};
 
 pub(crate) const MAX_DETAIL_CHARS: usize = 200;
@@ -69,13 +73,16 @@ pub fn initialize_params() -> Value {
 }
 
 pub(crate) enum Failure {
-    SignIn,
+    /// With the agent's own sentence, when it said one.
+    SignIn(Option<String>),
     Other(String),
 }
 
 /// `engine_url` is set as the agent's `III_URL` with `iii_env`, and
-/// `agent_path` as its `PATH` (under the entry's own `env`), as for a turn.
+/// `agent_path` as its `PATH` (under the entry's own `env`), as for a turn;
+/// `host` has the key of an agent that needs one.
 pub async fn probe(
+    host: &dyn Host,
     entry: &AgentEntry,
     engine_url: Option<&str>,
     iii_env: &[(&str, &str)],
@@ -86,6 +93,7 @@ pub async fn probe(
     let (status, detail) = match temp_folder() {
         Ok(tmp) => {
             run(
+                host,
                 entry,
                 engine_url,
                 iii_env,
@@ -112,7 +120,9 @@ pub async fn probe(
     cache
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
+    host: &dyn Host,
     entry: &AgentEntry,
     engine_url: Option<&str>,
     iii_env: &[(&str, &str)],
@@ -121,7 +131,12 @@ async fn run(
     cwd: &Path,
     cache: &mut AgentCache,
 ) -> (ProbeStatus, Option<String>) {
+    let checked = match Checked::of(entry, host).await {
+        Ok(checked) => checked,
+        Err(unstarted) => return (unstarted.status, Some(unstarted.why)),
+    };
     let spec = SpawnSpec {
+        short: true,
         command: &entry.command,
         args: &entry.args,
         env: &entry.env,
@@ -131,6 +146,7 @@ async fn run(
         path: agent_path,
         cwd,
         also: &[],
+        checked: &checked,
     };
     // The probe always offers what the entry wants: it is how a refusal clears.
     let mut offer = wire::offer(entry.protocol, false);
@@ -143,7 +159,7 @@ async fn run(
             }
             Err(SpawnError::Failed(e)) => return (ProbeStatus::Failed, Some(e)),
         };
-        let outcome = talk(&entry.key, &agent, &mut inbound, timings, cwd, cache, offer).await;
+        let outcome = talk(entry, &agent, &mut inbound, timings, cwd, cache, offer).await;
         if outcome.is_err() && agent.rpc.refused_v2() {
             cache.v2_refused = true;
             agent.stop(timings.stop_grace).await;
@@ -152,9 +168,9 @@ async fn run(
         }
         let result = match outcome {
             Ok(()) => (ProbeStatus::Ready, None),
-            Err(Failure::SignIn) => (
+            Err(Failure::SignIn(said)) => (
                 ProbeStatus::SignIn,
-                Some(cache.sign_in_detail(&entry.command, &entry.args)),
+                Some(crate::sign_in::needed(entry, cache, said.as_deref())),
             ),
             Err(Failure::Other(error)) => (
                 ProbeStatus::Failed,
@@ -191,7 +207,7 @@ pub(crate) async fn with_stderr(
 
 /// The ACP exchange; the caller owns starting and stopping the process.
 async fn talk(
-    key: &str,
+    entry: &AgentEntry,
     agent: &AgentProcess,
     inbound: &mut UnboundedReceiver<Inbound>,
     timings: &ProbeTimings,
@@ -211,16 +227,19 @@ async fn talk(
             agent.rpc.request("auth/status", json!({})),
         );
         let reason = match asked.await {
-            Ok(Ok(answer)) if answer["state"] == "unauthenticated" => return Err(Failure::SignIn),
+            Ok(Ok(answer)) if answer["state"] == "unauthenticated" => {
+                return Err(Failure::SignIn(None));
+            }
             Ok(Ok(answer)) => format!("it answered state {}", answer["state"]),
             Ok(Err(e)) => format!("it failed: {e}"),
             Err(_) => format!("it got no answer in {}s", timings.auth_status.as_secs_f32()),
         };
-        tracing::debug!(agent = %key, %reason, "the probe goes on after auth/status");
+        tracing::debug!(agent = %entry.key, %reason, "the probe goes on after auth/status");
     }
     let folder = agent.check_folder(cache.agent_info.as_ref());
     folder.map_err(Failure::Other)?;
-    let params = json!({"cwd": cwd, "mcpServers": []});
+    let mut params = json!({"cwd": cwd, "mcpServers": []});
+    Habits::looks(entry, &mut params);
     let session = match call(agent, "session/new", params, timings.session_new).await {
         Ok(session) => session,
         Err(failure) => {
@@ -229,7 +248,11 @@ async fn talk(
             while let Ok(message) = inbound.try_recv() {
                 sign_in = signed_out(agent, message, asked).unwrap_or(sign_in);
             }
-            return Err(if sign_in { Failure::SignIn } else { failure });
+            return Err(if sign_in {
+                Failure::SignIn(None)
+            } else {
+                failure
+            });
         }
     };
     cache.absorb_session(&session);
@@ -257,6 +280,9 @@ async fn talk(
         }
     }
 
+    // What it says of these changes is not read: the answers have it all.
+    open_models(agent, cache, session_id, timings.close).await;
+
     // The cache is complete by now: a failed close or delete does not unmake that.
     let close = async {
         let params = json!({"sessionId": session_id});
@@ -269,10 +295,10 @@ async fn talk(
             && let Err(failure) = call(agent, "session/delete", params, timings.close).await
         {
             let error = match failure {
-                Failure::SignIn => "session/delete asked for sign-in".to_string(),
+                Failure::SignIn(_) => "session/delete asked for sign-in".to_string(),
                 Failure::Other(error) => error,
             };
-            tracing::debug!(agent = %key, %error, "the probe could not delete its session");
+            tracing::debug!(agent = %entry.key, %error, "the probe could not delete its session");
         }
         closed
     };
@@ -291,13 +317,13 @@ async fn talk(
     }
     if let Some(Err(failure)) = closed {
         let error = match failure {
-            Failure::SignIn => "session/close asked for sign-in".to_string(),
+            Failure::SignIn(_) => "session/close asked for sign-in".to_string(),
             Failure::Other(error) => error,
         };
-        tracing::warn!(agent = %key, %error, "the probe could not close its session");
+        tracing::warn!(agent = %entry.key, %error, "the probe could not close its session");
     }
     match sign_in {
-        true => Err(Failure::SignIn),
+        true => Err(Failure::SignIn(None)),
         false => Ok(()),
     }
 }
@@ -335,7 +361,9 @@ pub(crate) async fn call(
 ) -> Result<Value, Failure> {
     match timeout(limit, agent.rpc.request(method, params)).await {
         Ok(Ok(result)) => Ok(result),
-        Ok(Err(e)) if e.is_auth_required() => Err(Failure::SignIn),
+        Ok(Err(RpcError::Remote { code, message, .. })) if code == RpcError::AUTH_REQUIRED => {
+            Err(Failure::SignIn(Some(message)))
+        }
         Ok(Err(e)) => Err(Failure::Other(format!("{method} failed: {e}"))),
         Err(_) => Err(no_answer(
             agent,
@@ -355,6 +383,24 @@ pub(crate) fn no_answer(agent: &AgentProcess, mut error: String) -> Failure {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// Nobody asks for the key of an agent that needs none.
+    struct NoHost;
+
+    #[async_trait::async_trait]
+    impl Host for NoHost {
+        fn register(
+            &self,
+            _: &crate::host::FunctionDef,
+            _: crate::host::Handler,
+        ) -> Box<dyn crate::host::Registration> {
+            unreachable!()
+        }
+
+        async fn call(&self, id: &str, _: Value, _: u64) -> Result<Value, String> {
+            Err(format!("no {id} here"))
+        }
+    }
 
     /// The probe's folder is empty, but the temporary folder may lie in a project.
     #[tokio::test]
@@ -380,12 +426,14 @@ mod tests {
             cwd: None,
             disabled: false,
             builtin: false,
+            installed: None,
             protocol: 1,
         };
         let path = std::env::var("PATH").ok();
         let (timings, mut cache) = (ProbeTimings::default(), AgentCache::new(""));
         let (path, cwd) = (path.as_deref(), at("tmp"));
-        let (status, detail) = run(&entry, None, &[], path, &timings, &cwd, &mut cache).await;
+        let (status, detail) =
+            run(&NoHost, &entry, None, &[], path, &timings, &cwd, &mut cache).await;
         assert_eq!(status, ProbeStatus::Failed);
         let detail = detail.unwrap();
         assert!(detail.contains("2.18.0"), "{detail}");

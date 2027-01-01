@@ -12,9 +12,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use acp_client::agent_path::PathSources;
+use acp_client::before::Before;
 use acp_client::builtin::{Builtin, Fallback};
 use acp_client::cache::ProbeStatus;
-use acp_client::config::RawConfig;
+use acp_client::config::{Origin, RawConfig};
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::runtime::RunTimings;
 use serde_json::{Value, json};
@@ -32,7 +33,11 @@ const TABLE: &[Builtin] = &[Builtin {
     protocol: 1,
     moves_sessions: false,
     account_family: None,
+    before: Before::NONE,
+    env: &[],
+    shared_name: false,
     asks_in: &[],
+    asks: acp_client::builtin::Asks::Seen,
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -478,6 +483,12 @@ async fn a_recheck_probes_again_a_command_that_was_missing() {
     assert_eq!(status(&s.manager, "fake").await, Some(ProbeStatus::Ready));
 }
 
+/// A process of the agent as it is set up now.
+async fn now(s: &Started) -> Origin {
+    let entry = s.manager.entry("fake").await.unwrap();
+    Origin::of(&entry, s.manager.sign_in_count("fake"))
+}
+
 #[tokio::test]
 async fn a_recheck_leaves_a_ready_agent_alone() {
     let s = boot(json!({}), json!({}), fast_run()).await;
@@ -493,9 +504,7 @@ async fn a_recheck_does_not_probe_an_agent_with_a_live_process() {
     let s: Started = boot(says_ok(), json!({}), fast_run()).await;
     run_turn(&s.host, "fake", s.folder.path(), "s1", "t1").await;
     s.manager
-        .update_cache("fake", s.manager.sign_in_count("fake"), |c| {
-            c.status = ProbeStatus::SignIn
-        })
+        .update_cache(&now(&s).await, |c| c.status = ProbeStatus::SignIn)
         .await;
     let before = initializes(&s.agent);
 
@@ -599,9 +608,7 @@ async fn a_recheck_probe_keeps_its_result_beside_a_live_chats_option_update() {
 
     let update = option_update();
     s.manager
-        .update_cache("fake", s.manager.sign_in_count("fake"), |c| {
-            c.absorb_update(&update)
-        })
+        .update_cache(&now(&s).await, |c| c.absorb_update(&update))
         .await;
     assert!(recheck.await.unwrap());
     let cache = s.manager.cache("fake").await.unwrap();
@@ -630,9 +637,7 @@ async fn an_asked_probe_keeps_its_result_beside_a_turn() {
     // the asked probe's process hangs.
     let update = option_update();
     s.manager
-        .update_cache("fake", s.manager.sign_in_count("fake"), |c| {
-            c.absorb_update(&update)
-        })
+        .update_cache(&now(&s).await, |c| c.absorb_update(&update))
         .await;
     s.agent.rewrite(json!({}));
     run_turn(&s.host, "fake", s.folder.path(), "s1", "t1").await;

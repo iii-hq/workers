@@ -57,7 +57,7 @@ def test_rust_frontends_are_explicit_workspace_locked_builds():
         for frontend in worker["artifact"].get("frontends", [])
     ]
     assert sum(bool(worker["artifact"].get("frontends")) for worker in document["workers"].values()) == 50
-    assert len(frontends) == 64
+    assert len(frontends) == 65
     for frontend in frontends:
         assert set(frontend) == {
             "workspace_root", "source_path", "runtime", "package_manager", "lockfile",
@@ -121,7 +121,7 @@ def test_rust_release_declares_every_frontend_its_build_compiles():
             (crate / bundle).relative_to(ROOT).as_posix()
             for crate, active in build_crates((ROOT / worker["source"]["path"]).resolve(), root_features, {}).items()
             if compiles_bundles(crate, active)
-            for bundle in ("ui", "web", "native-ui")
+            for bundle in ("ui", "web", "native-ui", "cursor")
             if (crate / bundle / "package.json").is_file()
         }
         declared = {frontend["source_path"] for frontend in artifact.get("frontends", [])}

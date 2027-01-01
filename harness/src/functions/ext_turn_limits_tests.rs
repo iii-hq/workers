@@ -606,9 +606,17 @@ async fn the_worker_knows_which_messages_a_person_wrote() {
         handle(&stack.deps, request(sent)).await.unwrap()
     };
     let person = |payload: Value| payload.get("person").cloned();
-    // Without limits the worker gets what it always got.
+    // Without limits too.
     send("hello", Some("k1"), chats()).await;
-    assert_eq!(person(last_turn(&stack)), None);
+    assert_eq!(person(last_turn(&stack)), Some(json!(true)));
+    send("and this", None, chats()).await;
+    assert_eq!(
+        person(stack.calls(STEER).pop().unwrap()),
+        Some(json!(false))
+    );
+    end(&stack).await;
+    send("hello", None, chats()).await;
+    assert_eq!(person(last_turn(&stack)), Some(json!(false)));
     end(&stack).await;
     let bound = json!({ "functions": limits() });
     send("!ls", Some("k2"), bound.clone()).await;
@@ -618,26 +626,32 @@ async fn the_worker_knows_which_messages_a_person_wrote() {
     // Said aloud: "Allow once" would answer the card that just opened.
     let aloud = json!({ "voice": {} });
     send("Allow once", Some("k3b"), aloud).await;
-    assert_eq!(person(stack.calls(STEER).pop().unwrap()), None);
+    assert_eq!(
+        person(stack.calls(STEER).pop().unwrap()),
+        Some(json!(false))
+    );
     // Neither the command line, nor what an agent's own call brings.
     send("!ls", None, chats()).await;
-    assert_eq!(person(stack.calls(STEER).pop().unwrap()), None);
+    assert_eq!(
+        person(stack.calls(STEER).pop().unwrap()),
+        Some(json!(false))
+    );
     end(&stack).await;
     send("!ls", None, chats()).await;
-    assert_eq!(person(last_turn(&stack)), None);
+    assert_eq!(person(last_turn(&stack)), Some(json!(false)));
     end(&stack).await;
     let agent: SendRequest = request(json!({ "session_id": "s1", "message": "!ls",
         "idempotency_key": "k4", "options": chats() }));
     crate::functions::send::handle_from_invoke(&stack.deps, agent, "s_other", false, None)
         .await
         .unwrap();
-    assert_eq!(person(last_turn(&stack)), None);
+    assert_eq!(person(last_turn(&stack)), Some(json!(false)));
     end(&stack).await;
     let fired = AgentMessage::user_text("!ls");
     inject(&stack.deps, "s1", fired, Some("e_1"), Marks::default())
         .await
         .unwrap();
-    assert_eq!(person(last_turn(&stack)), None);
+    assert_eq!(person(last_turn(&stack)), Some(json!(false)));
 }
 
 // Prevents: a person's command refused when their message runs again.

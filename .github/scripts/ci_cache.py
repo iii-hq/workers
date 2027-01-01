@@ -71,7 +71,7 @@ from discover_changed_workers import CRATE_FIXTURE_PREFIXES, SHARED_TEST_SUPPORT
 SCHEMA = "v1"
 # A binary whose crate is not a worker's folder: (worker folder, crate folder).
 CRATE_OF = {"harness-integration": ("harness", "harness/tests/integration")}
-FRONTENDS = ("web", "ui", "native-ui")
+FRONTENDS = ("web", "ui", "native-ui", "cursor")
 # Inputs of every build, whatever the worker: the compiler and the recipe.
 COMMON = ("rust-toolchain.toml", ".cargo/config.toml",
           ".github/scripts/harness_stack.mk", ".github/scripts/harness_stack_build.sh")

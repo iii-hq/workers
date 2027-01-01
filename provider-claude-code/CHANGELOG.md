@@ -24,6 +24,36 @@
   finds the sessions open in a terminal that no conversation continues, and keeps
   what the person answered about each. Claude Code's records are looked at only
   while an ADE is open.
+- **The model picker has Claude Code's own models, with `max`.** The harness
+  asks Claude Code for its models and their efforts instead of listing six
+  fixed ones with four efforts each; a gateway's models are listed when Claude
+  Code finds them (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`). Those of the
+  six it does not report, such as Opus 5.5, stay listed after them, unless
+  `availableModels` is set. The six are also the list when Claude Code does not
+  answer.
+- **`harness.models`** in `config.yaml`: models of your own (`id`,
+  `display_name?`, `efforts?`). One with the id of a reported model wins.
+- **Each model has its options in the picker**: `option_descriptors` on a row
+  of `claude-code::harness::models`, with the effort, Ultracode, fast mode,
+  thinking and the context window, where the model has them. Claude Code itself
+  says which it has and what each is at for you, with your `settings.json`.
+- **What you pick reaches Claude Code.** A turn may carry `model_options`
+  (`[{ id, value }]`), read before `thinking_level`, which has no word for
+  `max`; it needs a harness that sends them. From an older client the exact
+  effort comes as `reasoning_effort`. The effort goes to
+  `claude --effort`, the window into the model's name, and the switches into the
+  conversation's own settings file, never into yours. A pick stays until it
+  changes, also through a restart of the worker and a move to another account.
+  Another switch restarts the session once, under the same Claude session id. An
+  option the model does not have is ignored and an effort it does not have is
+  lowered, and the conversation says so; any other wrong value fails the turn.
+  An agent's sub-agent cannot turn on Ultracode or fast mode this way.
+- **The conversation says when fast mode does not run, and why.** Claude Code
+  answers at normal speed without a word when there are no usage credits, the
+  organization does not allow it, or it pauses after a rate limit. The worker
+  asks it for the reason, without a request to a model.
+- **A picked effort wins over `CLAUDE_CODE_EFFORT_LEVEL`** in the `env` of your
+  settings, for that conversation. Before, Claude Code ran at the variable's.
 - **An `iii call` from Claude Code says whose conversation it is for.** Some functions take
   the caller's own conversation and say so in their metadata (`caller_session_field`), such
   as `kanban`'s writes: Claude Code no longer has to remember to give it. The worker puts it
@@ -249,6 +279,18 @@
 - **A `/command` sent with a file runs.** The list of its files made the message
   one that Claude Code reads as text, so the command did not run. The files are
   now the command's last arguments, as paths (`/review src /tmp/…/a.png`).
+- **The conversation follows when Claude Code moves to another model by
+  itself:** a model's safeguards refuse a message and another one takes over,
+  or the organization doesn't allow the one picked. The picker kept the old
+  model while another one answered. A line now says what happened, and the
+  picker shows the model that runs, unless you picked another one meanwhile.
+  Claude Code goes on as it runs, with its background commands, unless the
+  model it moved to lacks an effort or an option you had picked.
+- **Thinking off no longer fails on Opus 5.6 and Sonnet 5.6.** They always
+  think and refuse `{type: "disabled"}`, but were taken for Opus 5 and
+  Sonnet 5, which accept it. The provider now runs them at the lowest effort
+  with a warning, as it does Opus 5.5, and their model rows say
+  `supports_thinking_off: false`.
 - **An answer on a card given right after a restart is no longer lost without a
   word.** In the first seconds the card is still open and its hook not back yet:
   the answer waits for it, up to 5 s. When none comes (Claude Code went away with
@@ -420,6 +462,13 @@
   refused, so the harness knows the message was not delivered.
 
 ### Changed
+
+- **No 1M context window for a model nobody described.** Models Claude Code
+  has a smaller window for (Opus 4.6, Sonnet 4.6, the 4.5 ones) get 200k, and
+  a gateway's model none, unless Claude Code's settings size it; the context
+  meter then shows no limit in a conversation that starts on one, and the last
+  model's in one that moves there. `[1m]` stays on a model that needs it to
+  have that window.
 
 - **Attachments of up to 200 MiB.** An attachment comes from session-manager in
   pieces of 8 MiB, straight to its file, and is checked against its size and

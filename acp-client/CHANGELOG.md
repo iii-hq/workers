@@ -12,6 +12,25 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Changed
 
+- **A question waits for the person, and an "always" is never chosen for them.**
+  With `"auto_allow": true`, and in a chat on Full, three kinds
+  of request now show a card: one whose only way to allow is `allow_always`,
+  a question an agent sends as a permission request, and what an MCP server
+  asks through Codex, a form with no fields (a yes or no) or a link. Every
+  other approval is still allowed at once, with the first `allow_once` option.
+  - **A chat nobody watches can now wait at a card where it went on before.**
+    If you set `"auto_allow": true` for such chats, look in on them, or stop
+    the turn. Between turns, when no card can open, these requests are
+    cancelled with a notice.
+  - **In every chat, a question with 5 to 12 choices gets a card with all of
+    them.** Before, only the first of each kind was kept, and with one kind the
+    question was declined. With more than 12 it is declined with a notice.
+  - The card of such a form or link shows the server's whole message and the
+    whole address. **In every chat, one that can't be shown whole is now declined
+    with a notice:** a message or an address longer than 2,048 characters, an
+    address with a space or characters outside plain ASCII, or a link with none.
+  - The cards of these questions, forms and links have no "Something else" row:
+    what was typed there never reached the agent.
 - **Agents ask by default: a permission request follows the chat's permission
   mode.** With no `auto_allow` in the entry, an agent's permission request
   was allowed with no card in every chat. It is now allowed only in a chat on
@@ -21,22 +40,160 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
     ACP agents, Permission requests: "Allow every request"), or put the chat
     on Full. Without that, a chat nobody watches, such as a delegated one,
     waits at its first permission request until someone answers the card.
-  - This covers the requests an agent sends, not whether it asks. Codex in
-    its default mode, Auto review, lets a second model decide and sends
-    none, so no card shows for it on Manual either.
-  - `true`, `"edits"` and `false` mean what they did, and win over the chat's
-    mode. A mode picked in the agent's own list still makes that chat ask.
+  - `true`, `"edits"` and `false` count as before, except for the requests in
+    the entry above, and win over the chat's mode. A mode picked in the agent's
+    own list still makes that chat ask.
   - The new value `"chat"` is the default written out. An acp-client from
     before it doesn't take it: remove it before you go back.
   - The options view's `auto_allow_level` can be `"chat"`.
   - An ADE from before this change shows a missing `auto_allow` as "Allow
     every request" in the form, though it no longer does that.
+- **The chat's permission mode sets Codex's own mode.** Codex starts in Auto
+  review, where a second model decides and no card shows. With no
+  `auto_allow` in the entry, a chat on Manual now runs it in Workspace access,
+  where it asks before it writes outside the chat's folder or uses the
+  network, a chat on Auto in Auto review, and a chat on Full in the mode it
+  started in. So a Codex chat nobody watches, such as a delegated one, waits
+  for a card at its first use of the network, `iii call` included. A mode
+  picked in Codex's Mode list, a `mode` in its entry and an `auto_allow`
+  written out leave its mode alone, and so does an engine without
+  approval-gate. If approval-gate goes away, a chat whose mode it had set
+  counts as Manual. Other agents
+  keep their own mode. The options view has a new `mode_follows`, and
+  `harness::describe` a capability of that name for new chats.
+- **OpenCode asks in a chat on Manual or Auto.** It allowed nearly everything
+  unless its own settings said otherwise. With no `auto_allow` in the entry,
+  such a chat now starts it with rules that ask before a file change, a
+  command, a web address and a tool of an MCP server. What your settings
+  refuse stays refused, and nothing is written to them. The worker checks that
+  OpenCode goes by these rules: if it doesn't, the message fails and says why.
+  A chat nobody watches, such as a delegated one, waits at the first card. In
+  such a chat the sub-agents of OpenCode 1, and commands like `/review`,
+  change no file and run no command, since their questions reach nobody.
+  OpenCode before 1.15 needs an update, or a chat on Full. A chat on Full, an `auto_allow` written out and an
+  `OPENCODE_CONFIG_CONTENT` in the entry's `env` leave its rules alone. The
+  options view has a new `rules_follow`.
+- **pi asks before its tools run, with nothing to set up.** pi has no approval
+  mode, and the README had an extension to save by hand. The worker now starts
+  pi with one of its own wherever a permission request would show as a card:
+  by default in a chat on Manual or Auto, and with `"auto_allow"` `false` or
+  `"edits"` in every chat. A chat nobody watches, such as a delegated one,
+  waits at the first card. If you saved `iii-approval.ts`, delete it, or each
+  call asks twice.
+- **The chat's permission mode sets Kiro's Autopilot and fx's mode too,** by the same rules. Where Kiro has Autopilot, on its version 3
+  engine, it is off on Manual and Auto, where Kiro should
+  ask more often; on Full it is as it started. Not checked with the real Kiro:
+  its documentation says so, and the tests use a scripted agent. fx asks on Manual, and on Auto keeps
+  `ask` or `code` (its automatic review), whichever it started in. **If nobody
+  watches such a Kiro chat, it can wait at a card.** An agent of any other
+  name with a switch like Autopilot follows the chat with it as well. fx from
+  0.0.14 on starts in the mode the chat needs, `ask` on Manual, and keeps its own
+  on Auto unless that is `full-access`. Nothing of it is saved in fx.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
 
 ### Added
 
+- **Kiro's sub-agents have their own sessions and cards.** On its version 3
+  engine, what a sub-agent says and does goes to a session of its own under
+  the conversation, and the conversation shows a card with its reply, as for
+  Codex, OpenCode and Antigravity. Text that names no sub-agent the worker
+  knows stays in the conversation.
+- **`/compact` compacts a Kiro session.** On its version 3 engine the message
+  runs Kiro's own call, and a line in the chat says it was done or why it
+  failed. `/compact` with more text goes to Kiro as a message, as before.
+- **A permission card says what the agent wants to do.** Some agents ask with
+  the bare name of a tool, such as Kiro's "Write File" and "bash" from an
+  OpenCode before 1.17. The card now adds the command, the files or the
+  address from the agent's own tool call, and a folder that isn't the chat's:
+  "bash: npm test (folder: /tmp)". Line breaks and hidden characters show.
+- **Each model says which options it has.** A row of
+  `acp-<agent>::harness::models` has `option_descriptors`: the effort with
+  every level the agent lists, `max` included, the agent's other options, and
+  its modes. A fast mode is `fastMode` there, as in the other harnesses, and
+  its row in the chat's options says so (`model_option`); `options::get`, `set`
+  and `reset` take the `model` whose options are meant. They are the options of that model, as far as a session was in it;
+  Codex's probe looks at each of its models once.
+- **The list of models shows the context window of each model a chat ran on.**
+  It was known only for the model the agent starts with. A model nobody used
+  yet still shows none.
+- **A turn takes `model_options`** (`[{id, value}]`), which win over
+  `thinking_level` and go to the same record as `options::set`: the newer pick
+  wins, a queued message counting when it starts. A value the model does not have fails the turn with the choices, and an
+  option it does not have is ignored with a notice. A mode is not taken this
+  way and fails the turn: `options::set` alone sets it. An older client's exact
+  effort comes as `reasoning_effort`; other turns without `model_options` run as
+  before.
+- **Every effort level an agent lists.** `reasoning_efforts` and the default
+  level of `acp-<agent>::harness::models` have each level with the agent's own
+  words and in its order, such as Codex's `max`, `ultra` and `persistent`; only
+  those `thinking_level` has a word for were there. A chat that moves to a
+  model without its level runs at that model's default, with a notice, and no
+  longer fails. The levels `thinking_level` has no word for need a harness that
+  hands on `model_options` or `reasoning_effort`. At `persistent` Codex goes on
+  by itself for hours and may sleep up to 12 of them without a word, so a turn
+  there is not stopped for its silence before that.
+- **The agents of the public ACP registry can be looked through.**
+  `acp-client::registry::list` searches the list, and
+  `acp-client::registry::show` tells what installing one agent would bring
+  onto this computer: address, size, checksum, folder, command and variables,
+  with a fingerprint of all of it. Neither installs anything.
+- **An agent of the registry can be installed, updated, taken back and
+  removed.** `acp-client::registry::install` brings exactly what the person
+  said yes to: another checksum or address ends it. It is started once, on a
+  Mac only after a second yes when nobody signed it, and chats can use it
+  once the person has seen it. Updates are off by default. Before each start
+  its files are compared with what was installed.
+  How an install goes on is told through `acp-client::registry::on-changed`,
+  and each version keeps from which connection the yes to it came.
+- **Update by itself** lets one installed agent take a newer release while
+  idle, after three days with the same checksum. Going back or a failed
+  first start turns it off. This works for downloads and npm packages.
+- **Agents of the registry that come from npm can be installed too.** The
+  page is made of npm's own list of all packages and their checksums, and
+  that list is what gets installed, but for optional packages for other
+  systems. npm runs none of their scripts, sees none
+  of the person's settings, and reaches only its public registry.
+- **iii keeps the key of an agent of its own that needs one.** Sign in shows
+  the maker's link, and the key it gives goes to the `secrets` worker, for
+  acp-client alone. Without that worker the sign-in says to add it. Sign out
+  deletes the key, and its answer has a `note` for the person.
+- **Values and headers stay out of the logs.** With `RUST_LOG` at `debug` or
+  `trace` the libraries for the engine's and the registry's connections print
+  whole messages. They stay at `info` now, whatever it says.
+- **iii can have agents of its own whose maker has a library instead of a
+  program.** The library comes from npm once the person said yes to its page,
+  like any agent from npm, and is no part of iii. A program that comes with
+  the worker loads it. With no Node or an older one than it needs, the page
+  says so and nothing is downloaded. The first is
+  Grok Build (Cursor), through Cursor's `@cursor/sdk`: it runs on the person's
+  own Cursor account, which it says before the first message, only in chats on
+  Full, offers the models and options of that account, takes pictures, and says
+  when a used-up limit resets. The program for it is in `cursor/`.
+- **What to know before the first message.** An agent the worker knows can
+  describe a `notice`, such as whose account pays for it, and `full_only`,
+  for one that can't ask before a step. The console shows both before
+  anything is sent. Grok Build (Cursor) has both.
+- **fx takes no message where it would ask less than the chat shows,** should it
+  be in such a mode in spite of the one it was started in.
+- **fx is found when it is installed,** as `fx acp`. Its chats show its models,
+  and the service they come from as an option of its own.
+- **Ten more agents can be turned on when they are installed:** Amp, Bob, Cortex
+  Code, fast-agent, GitLab Duo, Minion Code, Muse Code, Poolside, siGit Code and
+  VT Code, each with the command its entry in the ACP registry names (siGit with
+  the `--acp` its documentation asks for). They stay off by themselves, because
+  nobody has seen yet that they ask before they act. `acp-client::agents::list`
+  names the ones it found under `off`, and
+  `"agents": {"<key>": {"disabled": false}}` turns one on.
+- **A chat says when its agent wasn't checked for asking first.** On Manual and
+  Auto it gets one line, once, for each known agent whose real program we haven't
+  seen ask, for each one installed from the public list that isn't known by its
+  program, and for omp, which asks before only some of what it does. The
+  README's table of agents says it for each.
+- **pi installed from the public list asks like the pi found on the computer.** Its
+  adapter comes from npm and starts through a script, so the worker goes by the
+  package the installer wrote down.
 - **An `iii call` from an agent's shell says whose conversation it is for.** Some
   functions take the caller's own conversation and say so in their metadata
   (`caller_session_field`), such as `kanban`'s writes: the agent no longer has
@@ -145,6 +302,19 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   update a computer that has `omp` there gets the new harness, and omp is
   started once for its probe. See the README's omp section for sign-in,
   approvals and what its questions can show.
+- **A message sent while Kiro, fx or Antigravity works can join the running
+  turn.** This takes Kiro's engine 3, fx with steering or
+  Antigravity 1.5.0 or newer. A message with files or a slash command still
+  waits for the next turn. A message that reaches fx too late starts the
+  next prompt once.
+- **Antigravity's used-up usage limit shows as one.** The turn fails with
+  "Antigravity's usage limit is reached." and the time it resets, when
+  Antigravity recorded that, and the harness gets both as `llm.usage_limit` with
+  `resets_at_ms`. For the time the worker reads Antigravity's own database of the
+  conversation, read-only; without it the sentence names no time. An error there
+  that is another one fails the turn with the server's sentence instead.
+- **Antigravity's steps show as one checklist.** Each `update_steps` call
+  updates the plan in the chat. An unfamiliar input stays a tool card.
 - **A name for a delegated task.** `acp-<agent>::task` takes `display`
   (`name`, `icon`, `color`), as `harness::spawn` does. Without a name, the
   child session is named by the start of its task; it had no title before.
@@ -221,11 +391,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   the pi coding agent, on the agent PATH, the worker adds the agent `pi`
   (harness `acp-pi`) with no entry. It needs `pi` on the agent PATH too, and
   it signs in from Settings ›
-  Harnesses through pi's own `/login`. pi runs its tools without asking; the
-  README's "pi" section shows a pi extension that asks first, with the
-  top-level `auto_allow` off. An entry with the key `pi` replaces it. An entry
-  under another key whose command is `pi-acp` hides it. A run through `npx`
-  is not recognized.
+  Harnesses through pi's own `/login`. pi has no approvals of its own; the
+  worker makes it ask (see "pi asks before its tools run" above). An entry
+  with the key `pi` replaces it. An entry under another key whose command is
+  `pi-acp` hides it. A run through `npx` is not recognized.
 
 ### Removed
 
@@ -250,6 +419,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   name is. With more than one picture, each comes behind its name, for agents
   that take pictures. The prompt of a message without such a file is the same as
   before.
+- **Antigravity no longer updates itself when the worker starts it.** Kiro's
+  updater stays off for probes and session lists, which can interrupt an
+  install. An entry's `env` can override both defaults.
 - **Attached files of up to 200 MiB.** A file comes from session-manager in
   pieces of 8 MiB, straight to the disk, and is checked against its size and
   SHA-256; it was asked for whole, which one message carries up to 47 MiB. A
@@ -290,6 +462,35 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **A turn the agent ends at your no isn't shown as stopped.** OpenCode 2 ends
+  its turn when a request is declined. The chat said "The agent stopped the turn
+  itself." as a warning; it now says that the request was declined, and the turn
+  counts as completed.
+- **fx 0.0.13 runs in the mode its chat shows, and Antigravity on the model its
+  chat shows, from the first message.** Each is written once for every session
+  the worker opens.
+- **An agent with several providers runs the picked model.** Goose and others list
+  other models with each provider. The provider picked in the chat is now set
+  before the model, so the new provider's own default no longer answers.
+- **A Kiro chat runs on the model picked for it.** The worker sets it also
+  before Kiro lists its models, and after one of Kiro's agents, which brings its
+  own. It waits up to 2 s for Kiro to confirm it; if Kiro names another, or
+  has listed no model at all, the turn fails and says so. When Kiro refuses
+  a message because of its model, the chat shows Kiro's own sentence.
+- **Stop pressed right after sending reaches Kiro.** Kiro gets the cancel once it
+  began the message, after 2 s at the latest, since it takes none before.
+- **An Antigravity turn ends when its answer is whole, and fails when its request
+  did.** The worker looks into Antigravity's own database of the conversation,
+  read-only. When Antigravity leaves a message open after its answer, the turn
+  ends about 10 s later, but only if the last step there is that finished answer
+  and nothing of the conversation is still at work; else it goes on. When
+  Antigravity ends a message whose last step is an error, the turn fails with the
+  server's sentence. When the database can't be read, the log says why.
+- **After a stop, Antigravity answers the next message, not the one before.**
+  It goes on in a new process, in the same session where it can open that again.
+- **Stop reaches the sub-agents of fx.** After fx answers the cancelled
+  prompt, the worker closes the session where supported and stops the
+  process. The next message reopens the same session when fx can.
 - **A command of Codex that does several things shows without its shell.** Its row and card read
   `cat a.txt && rg todo`, not `/bin/zsh -lc 'cat a.txt && rg todo'`. A command that is more than a
   shell and its script stays whole.
@@ -344,12 +545,24 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   agent's JSON-RPC error whose `data` is a text, or `{"details": "..."}` as ACP's SDK sends
   it, as raw JSON with `\n` for its line breaks (a signed-out omp's "No model selected").
   It now reads `<message>: <text>`, with the lines the agent wrote. Other data stays as JSON.
+- **A Kilo turn no longer hangs when its model wants to ask something.** Kilo
+  offered the model a tool whose question reached no client, so the turn waited
+  until `turn_idle_timeout_s`. It is now started with `KILO_CLIENT=acp`, unless
+  its entry sets that itself, and asks in its reply.
 - **A whole number is checked and sent as typed.** In a question card's number field, digits
   past 2^53 were compared with the field's bounds, and could be sent, as a rounded float. A
   whole-number field now takes only what can be sent as an integer, and a bound is the
   number the agent's schema wrote, not its nearest float. A number written with a point or
   an exponent (`3.0`, `1e3`) is read from its digits too, so a fraction a float rounds away
   no longer passes for a whole number.
+- **Commands quoted in the earlier conversation don't start anything in
+  Antigravity.** Antigravity runs a command it knows wherever it stands in a
+  prompt, so a `/goal` or `/plan` from the earlier messages could start when a
+  chat went on there. It is only a word now, and longer paths and addresses stay
+  as they are.
+- **Nor does one quoted in a message no person wrote, or said aloud.** What another
+  chat, a notification or a schedule sends to Antigravity starts a command only
+  when it begins with one.
 - **A choice's own free text is held to its length.** The text typed in a choice's "Other"
   row went to the agent whatever `minLength` and `maxLength` the agent's schema gave that
   text. It now opens the card again with the reason, as a text field of its own does.

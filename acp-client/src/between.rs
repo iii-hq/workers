@@ -186,6 +186,15 @@ impl Between {
 }
 
 impl Live {
+    /// The process stops even if the agent refuses or never answers.
+    pub(crate) async fn close_session(&mut self) {
+        if self.values.caps.close && !self.process.rpc.is_closed() {
+            let params = json!({"sessionId": self.acp_session_id});
+            let close = self.process.rpc.request("session/close", params);
+            let _ = timeout(CLOSE_TIMEOUT, close).await;
+        }
+    }
+
     /// The process in `slot` stops: what the agent said between turns
     /// closes, and every sub-agent still working ends as lost. It stays in
     /// `slot` until only the kill is left, so a caller aborted meanwhile
@@ -323,10 +332,8 @@ async fn read(
     }
     // A turn that wakes the task from here on starts its own process at once.
     drop(ending);
-    if idled && live.values.caps.close && !live.process.rpc.is_closed() {
-        let params = json!({"sessionId": live.acp_session_id});
-        let close = live.process.rpc.request("session/close", params);
-        let _ = timeout(CLOSE_TIMEOUT, close).await;
+    if idled {
+        live.close_session().await;
     }
     Live::stop(&mut Some(live), timings.stop_grace).await;
 }
@@ -342,7 +349,14 @@ pub(crate) async fn handle(
     agents_own: bool,
 ) {
     let (session, update) = match message {
-        Inbound::Request { id, method, params } => {
+        Inbound::Request {
+            id,
+            method,
+            mut params,
+        } => {
+            if method != elicitation::METHOD {
+                live.asked.complete(&mut params, &live.home());
+            }
             return answer(manager, live, id, &method, &params).await;
         }
         Inbound::Notification { method, mut params } if method == "session/update" => (
@@ -362,12 +376,16 @@ pub(crate) async fn handle(
         | Inbound::ReplayComplete { .. } => return,
     };
     live.named.note(session.as_deref(), &update);
+    live.asked.note(session.as_deref(), &update);
     if session.as_deref() != Some(live.acp_session_id.as_str()) {
         live.subagents
             .child(session.as_deref(), &update, None)
             .await;
         return;
     }
+    let Some(update) = live.checklist.read(update) else {
+        return;
+    };
     let written = live.between.has_call(&update);
     let mut writes = Vec::new();
     let mapper = &mut live.between.mapper;
@@ -388,7 +406,7 @@ pub(crate) async fn handle(
             let after = live.values.chat_options();
             // First, so the windows are told the list the new value is in.
             manager
-                .update_cache(key, live.sign_ins, |c| {
+                .update_cache(&live.origin(), |c| {
                     c.keeping_currents(|c| c.absorb_update(&update));
                 })
                 .await;
@@ -445,7 +463,7 @@ async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, par
     let name = manager.snapshot(&live.key).map(|(entry, _)| entry.name);
     let name = name.unwrap_or_else(|_| live.key.clone());
     let what = permission::title(params)
-        .map(|title| format!(" to “{title}”"))
+        .map(|title| format!(" to “{}”", permission::brief(title)))
         .unwrap_or_default();
     let message =
         format!("{name} asked for permission{what} while no turn ran, so it was cancelled.");

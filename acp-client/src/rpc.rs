@@ -14,6 +14,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, WeakUnboundedS
 use tokio::sync::{oneshot, watch};
 
 use crate::elicitation;
+use crate::key::Key;
 use crate::wire::{Frame, Normalizer, Wire};
 
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -42,6 +43,11 @@ impl RpcError {
 
     pub fn is_auth_required(&self) -> bool {
         matches!(self, Self::Remote { code, .. } if *code == Self::AUTH_REQUIRED)
+    }
+
+    /// The agent has no such method at all.
+    pub fn is_unknown_method(&self) -> bool {
+        matches!(self, Self::Remote { code, .. } if *code == METHOD_NOT_FOUND)
     }
 
     /// The agent's sentence when another client has the session open, or
@@ -171,6 +177,8 @@ struct Shared {
     fenced: Mutex<HashSet<u64>>,
     /// `None` after `close_input`.
     outbox: Mutex<Option<UnboundedSender<String>>>,
+    /// Given to the agent right after its `initialize`, and gone from here then.
+    key: Mutex<Option<Key>>,
     eof: watch::Sender<bool>,
     dropped: AtomicU64,
     /// The reader's queue, weak so its end still closes the receiver.
@@ -347,6 +355,7 @@ impl RpcClient {
             links: AtomicBool::new(false),
             fenced: Mutex::new(HashSet::new()),
             outbox: Mutex::new(Some(outbox)),
+            key: Mutex::new(None),
             eof: watch::Sender::new(false),
             dropped: AtomicU64::new(0),
             inbound: inbound.downgrade(),
@@ -363,14 +372,18 @@ impl RpcClient {
 
     /// No timeout inside: callers wrap `tokio::time::timeout`.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.send_request(method, params, false).await
+        let answer = self.send_now(method, params).await?;
+        self.answered(method).await?;
+        Ok(answer)
     }
 
     /// `request`, whose answer also puts an `Inbound::Fence` in the
     /// receiver, so a caller can tell what the agent sent before the answer
     /// from what it sent after.
     pub async fn request_fenced(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.send_request(method, params, true).await
+        let answer = self.send_fenced(method, params).1.await?;
+        self.answered(method).await?;
+        Ok(answer)
     }
 
     /// `request_fenced`, sent before this returns, so the answer can be
@@ -383,23 +396,50 @@ impl RpcClient {
         u64,
         impl Future<Output = Result<Value, RpcError>> + Send + 'static,
     ) {
-        let (id, waiting) = self.start_request(method, params, true);
-        (id, async move {
-            waiting?.await.unwrap_or(Err(RpcError::Closed))
-        })
+        self.start_request(method, params, true)
     }
 
-    async fn send_request(
+    /// Sends before returning, so another request cannot overtake this one
+    /// while the caller selects between the answer and other work.
+    pub(crate) fn send_now(
         &self,
         method: &str,
         params: Value,
-        fenced: bool,
-    ) -> Result<Value, RpcError> {
-        let (_, waiting) = self.start_request(method, params, fenced);
-        waiting?.await.unwrap_or(Err(RpcError::Closed))
+    ) -> impl Future<Output = Result<Value, RpcError>> + Send + 'static {
+        self.start_request(method, params, false).1
     }
 
-    /// Sends a request with the id it returns; the receiver gets its answer.
+    /// After `initialize`, before anybody gets its answer: the agent's key.
+    async fn answered(&self, method: &str) -> Result<(), RpcError> {
+        match method {
+            "initialize" => self.hand_over_key().await,
+            _ => Ok(()),
+        }
+    }
+
+    /// From now on the agent's `initialize` is answered once it has `key` too,
+    /// so that no caller can ask it for anything before.
+    pub(crate) fn hands_over(&self, key: Key) {
+        *self.shared.key.lock().unwrap() = Some(key);
+    }
+
+    /// A refusal is told without the agent's words, which could repeat what
+    /// they are about.
+    async fn hand_over_key(&self) -> Result<(), RpcError> {
+        let Some(key) = self.shared.key.lock().unwrap().take() else {
+            return Ok(());
+        };
+        match self.send_now("authenticate", key.handed_over()).await {
+            Ok(_) => Ok(()),
+            Err(RpcError::Remote { code, .. }) => Err(RpcError::Remote {
+                code,
+                message: "The agent didn't take its key.".into(),
+                data: None,
+            }),
+            Err(RpcError::Closed) => Err(RpcError::Closed),
+        }
+    }
+
     fn start_request(
         &self,
         method: &str,
@@ -407,10 +447,13 @@ impl RpcClient {
         fenced: bool,
     ) -> (
         u64,
-        Result<oneshot::Receiver<Result<Value, RpcError>>, RpcError>,
+        impl Future<Output = Result<Value, RpcError>> + Send + 'static,
     ) {
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
-        (id, self.send_with_id(id, method, params, fenced))
+        let waiting = self.send_with_id(id, method, params, fenced);
+        (id, async move {
+            waiting?.await.unwrap_or(Err(RpcError::Closed))
+        })
     }
 
     fn send_with_id(
@@ -667,6 +710,41 @@ mod tests {
         );
         assert_eq!(error("busy", None).in_use(), None);
         assert_eq!(RpcError::Closed.in_use(), None);
+    }
+
+    // Prevents: an agent asked for anything before it has its key, and a key
+    // in the words of a failure.
+    #[tokio::test]
+    async fn a_key_is_handed_over_before_initialize_is_answered() {
+        let given = || Key::made_up("crsr_made_up");
+        for refuses in [false, true] {
+            let (client, _inbound, mut agent) = connect(MAX_FRAME_BYTES);
+            client.hands_over(given());
+            let script = async {
+                let init = agent.next().await;
+                assert_eq!(init["method"], "initialize");
+                agent
+                    .send(json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}))
+                    .await;
+                let key = agent.next().await;
+                assert_eq!(key["method"], "authenticate");
+                assert_eq!(key["params"], given().handed_over());
+                let error = json!({"code": -32602, "message": "crsr_made_up is no key"});
+                let answer = match refuses {
+                    false => json!({"jsonrpc": "2.0", "id": key["id"], "result": {}}),
+                    true => json!({"jsonrpc": "2.0", "id": key["id"], "error": error}),
+                };
+                agent.send(answer).await;
+            };
+            let (answer, ()) = tokio::join!(client.request("initialize", json!({})), script);
+            match refuses {
+                false => assert_eq!(answer.unwrap(), json!({"protocolVersion": 1})),
+                true => assert_eq!(
+                    answer.unwrap_err().to_string(),
+                    "The agent didn't take its key."
+                ),
+            }
+        }
     }
 
     #[tokio::test]

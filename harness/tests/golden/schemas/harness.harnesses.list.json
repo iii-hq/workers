@@ -134,6 +134,10 @@
               "null"
             ]
           },
+          "full_only": {
+            "description": "It can't ask before a step, so it takes no message in a conversation on `manual` or `auto`. Its worker is what refuses one; a client says so before that. Written only when it is so.",
+            "type": "boolean"
+          },
           "icon_svg": {
             "description": "The harness's own mark: one monochrome `<svg>` document, for a client that carries none for it.",
             "type": [
@@ -163,6 +167,17 @@
             "description": "The name on screen (\"iii\", \"Claude Code\").",
             "type": "string"
           },
+          "notice": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/HarnessNotice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a client shows before the first message to it."
+          },
           "state": {
             "$ref": "#/definitions/HarnessState"
           },
@@ -178,6 +193,26 @@
           "name",
           "state",
           "worker"
+        ],
+        "type": "object"
+      },
+      "HarnessNotice": {
+        "description": "What a person should know of a harness before the first message to it, such as whose account pays for it.",
+        "properties": {
+          "text": {
+            "description": "One or two plain sentences that name the harness, at most 400 characters.",
+            "type": "string"
+          },
+          "url": {
+            "description": "An `https` page to read more on.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "text"
         ],
         "type": "object"
       },
