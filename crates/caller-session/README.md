@@ -31,6 +31,8 @@ anybody's worker. Declare it only where that is what the field is, and not where
 it names whichever conversation the function is about. `harness::…`,
 `session::…` and `engine::…` never get it, whatever they declare: given the
 caller's own, a call that forgot which one it meant would stop or delete that.
+The two exceptions are `harness::tell` and `harness::peers`, where it is the chat
+that writes.
 
 - **What the call says wins.** Of the defaults the person has in
   `III_CALL_DEFAULTS` all stay but this field: they serve every conversation, and
