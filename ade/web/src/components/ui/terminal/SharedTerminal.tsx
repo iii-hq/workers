@@ -24,7 +24,8 @@ import {
 } from './finder'
 import { isTerminalUrl } from './src/links'
 import type { GhosttyAssetLoader } from './src/runtime'
-import { GhosttyTerminalSurface } from './src/surface'
+import { GhosttyTerminalSurface, type TouchMark } from './src/surface'
+import { TouchCopy } from './TouchCopy'
 import { TouchKeys } from './TouchKeys'
 import { readTerminalTheme } from './theme'
 import { type TouchKey, type TouchModifier, withModifier } from './touch-keys'
@@ -111,6 +112,7 @@ function ghosttyBackend(surface: GhosttyTerminalSurface): TerminalBackend {
     scrollToBottom: () => surface.scrollToBottom(),
     isAtBottom: () => surface.isAtBottom(),
     getSelection: () => surface.getSelection(),
+    clearSelection: () => surface.clearSelection(),
     dispose: () => surface.dispose(),
   }
 }
@@ -242,6 +244,14 @@ export function SharedTerminal({
   const giveUpRef = useRef<((error: unknown) => void) | null>(null)
   // A character can be split over two writes.
   const decoderRef = useRef<TextDecoder | null>(null)
+  // What a finger has marked, until the mark changes or is gone.
+  const markRef = useRef<TouchMark | null>(null)
+  const [mark, setMark] = useState<TouchMark | null>(null)
+  const showMark = useCallback((next: TouchMark | null) => {
+    if (markRef.current === next) return
+    markRef.current = next
+    setMark(next)
+  }, [])
 
   const latestRef = useRef({
     onResize,
@@ -271,6 +281,11 @@ export function SharedTerminal({
         }
         try {
           backend.write(text)
+          // Output can take the marked lines away, and the engine tells nobody.
+          if (markRef.current && !backend.getSelection()) {
+            backend.clearSelection?.()
+            showMark(null)
+          }
         } catch (error) {
           giveUpRef.current?.(error)
         }
@@ -292,6 +307,7 @@ export function SharedTerminal({
         }
         try {
           backend.reset()
+          showMark(null)
         } catch (error) {
           giveUpRef.current?.(error)
         }
@@ -331,6 +347,7 @@ export function SharedTerminal({
       dispose() {
         disposedRef.current = true
         pendingRef.current.output = []
+        showMark(null)
         listenersRef.current.clear()
         teardownRef.current?.()
       },
@@ -347,7 +364,7 @@ export function SharedTerminal({
         return () => selectionListenersRef.current.delete(listener)
       },
     }),
-    [],
+    [showMark],
   )
 
   useEffect(() => {
@@ -371,6 +388,7 @@ export function SharedTerminal({
     }
     const fireSelection = () => {
       if (ended) return
+      showMark(null)
       for (const listener of selectionListenersRef.current) listener()
     }
 
@@ -482,6 +500,9 @@ export function SharedTerminal({
       },
       onScroll: fireScroll,
       onSelectionChange: fireSelection,
+      onTouchMark: (next) => {
+        if (!ended) showMark(next)
+      },
       beforeKey: (event) => {
         if (isPageShortcut(event)) {
           arm(null)
@@ -570,7 +591,7 @@ export function SharedTerminal({
         }, giveUp)
       })
     return teardown
-  }, [arm])
+  }, [arm, showMark])
 
   const pressTouchKey = (key: TouchKey) => {
     const backend = backendRef.current
@@ -621,10 +642,16 @@ export function SharedTerminal({
         // The page's own background and text, so the terminal follows the app
         // theme (`readTerminalTheme` reads these off the element); a caller
         // that wants another terminal colour overrides with `className`.
-        'flex size-full min-h-0 flex-col overflow-hidden bg-bg font-mono text-ink',
+        'relative flex size-full min-h-0 flex-col overflow-hidden bg-bg font-mono text-ink',
         className,
       )}
     >
+      {mark ? (
+        <TouchCopy
+          mark={mark}
+          onCopied={() => backendRef.current?.clearSelection?.()}
+        />
+      ) : null}
       <TouchKeys
         terminal={mountRef}
         modifier={modifier}

@@ -386,13 +386,14 @@ activity as it happens instead of polling the read functions. Each returns
 the event it is called with: `browser::on-session-started`,
 `browser::on-session-stopped`, `browser::on-session-updated`,
 `browser::on-navigated`, `browser::on-console-event` (one captured entry per
-call; high volume), `browser::on-network-event`, `browser::on-picked` (a
-human picked an element in the console UI; the event carries a ref that
-`browser::act` accepts directly), `browser::on-handoff-requested` (an agent
+call; high volume), `browser::on-network-event`,
+`browser::on-handoff-requested` (an agent
 asked a human for a step; the console surfaces it beside the live viewport),
 `browser::on-handoff-resolved`, `browser::on-download-changed` and
 `browser::on-recording-changed`. These take no args: narrow to one tab with a
 filter on `input.session_id`, or leave filters out to hear every tab.
+What a person picks in the page (`browser::on-picked`) is not among them: it
+reaches you when they send it, with a ref that `browser::act` accepts directly.
 Two functions are not tied to a tab. `browser::on-crawl-item` is called once
 per crawled page of a `browser::crawl` and once when it ends, with args
 `{ crawl_id? }`: with a `crawl_id` the observer receives that crawl, without

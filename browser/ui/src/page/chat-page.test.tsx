@@ -133,8 +133,8 @@ describe('opening a tab', () => {
     await startBrowserSession(iii as never, { preview: false, conversationId: 'A' })
     await startBrowserSession(iii as never, { preview: false, conversationId: null })
     expect(iii.call.mock.calls.map((call: unknown[]) => call[1])).toEqual([
-      { preview: false, conversation_id: 'A' },
-      { preview: false },
+      { preview: false, conversation_id: 'A', by: 'person' },
+      { preview: false, by: 'person' },
     ])
   })
 })

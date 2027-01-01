@@ -89,6 +89,10 @@
 - **The keys a phone's keyboard doesn't have:** while the shared terminal has the focus on a touch
   screen, a row under it has Esc, Ctrl, Alt, Tab, ^C, the arrows and a few characters. Ctrl and Alt
   are for the next key. On an iPhone the terminal stays above the keyboard.
+- **Copy from a terminal on a phone.** Rest a finger on a word or an address to mark it, move the
+  finger for more, and tap Copy. An address that the terminal wrapped is copied in one piece
+  while all of it is in sight. Until now a finger could mark nothing there. The simpler terminal, for
+  a browser that can't start the engine, doesn't have this.
 - **The shared terminal can open files:** with `files`, a path in the output is a link once the page
   has said that the file is there.
 - **A button for a page in the chat's header.** A worker page that belongs to a chat can ask for
@@ -180,6 +184,10 @@
   "unparseable url". The ADE's log no longer has the SDK's "iii connected" line, the debug lines of
   its telemetry connection or the trace lines of the WebSocket handshake, which repeat the address;
   the ADE's lines at the start name the engine.
+- **What a page of the console observes goes to that page alone.** The functions a page registers
+  for its own updates, such as the output of a terminal, a file watch or a chat, can no longer be
+  observed by another worker, a script or an agent (`NOT_OBSERVABLE`). The page receives them as
+  before. The ADE sees to it for every page, on this computer's engine and on a saved one.
 - **The auto-mode allowlist in Settings lists only functions allowed whatever their arguments.** An
   approval rule with argument limits stays a rule: it isn't ticked there or added to new chats as
   trust, and saving the default mode or the allowlist leaves it as it was written.

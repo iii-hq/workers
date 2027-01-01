@@ -5,7 +5,8 @@
 //! browser beside all of them. Called from a chat, a page now goes into that
 //! chat's own panels, the `chatPanels` key of the layout document the console
 //! keeps for pages a person opens (`web/src/lib/chat-panels.ts` has the model
-//! and draws them).
+//! and draws them). The shared fixture `web/src/lib/chat-panels.fixtures.json`
+//! keeps both sides honest.
 //!
 //! Which chat is calling decides where a page is shown, nothing else.
 
@@ -17,14 +18,16 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::workspace::{BelongsTo, Direction};
+use super::workspace::{BelongsTo, Direction, is_chat_screen, is_valid_screen};
 
 /// Whose a page is, by screen, as the page itself says (`belongsTo`). This
 /// worker can't see that; a browser that has loaded the page writes it into the
 /// layout document (`web/src/hooks/use-page-owners.ts`).
 const OWNERS_KEY: &str = "pageOwners";
-/// The pages that are a chat's own when the document says nothing; the first two
-/// are named in `web/src/lib/chat-panels.ts` too, for workers from before it.
+/// The pages that are a chat's own when the document says nothing: they may come
+/// from a worker released before a page could say so itself. The first two are
+/// named in `web/src/lib/chat-panels.ts` too; both lists can go once the ADE no
+/// longer runs beside a `browser` or an `ide` without `belongsTo`.
 const CHAT_PAGES: [&str; 3] = ["ext:browser", "ext:ide", "ext:ide-terminal"];
 
 const KEY: &str = "chatPanels";
@@ -62,22 +65,66 @@ pub fn is_chat_page(screen: &str, asked: Option<BelongsTo>, layout: &Value) -> b
     }
 }
 
-fn panels_of<'a>(layout: &'a Value, chat: &str) -> &'a [Value] {
+fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn has_id_and_screen(value: &Value) -> bool {
+    str_of(value, "id").is_some_and(|id| !id.is_empty())
+        && str_of(value, "screen").is_some_and(is_valid_screen)
+}
+
+/// A stored panel as the console reads it (`parsePanel`), or `None` where the
+/// console drops it. What a newer console added stays.
+fn parse_panel(value: &Value) -> Option<Value> {
+    if !has_id_and_screen(value) || str_of(value, "screen").is_some_and(is_chat_screen) {
+        return None;
+    }
+    let mut panel = value.clone();
+    let fields = panel.as_object_mut()?;
+    let size = fields.get("size").and_then(Value::as_f64);
+    if !size.is_some_and(|size| size > 0.0 && size < 1.0) {
+        fields.insert("size".to_string(), json!(DEFAULT_SIZE));
+    }
+    let side = json!(side_of(value));
+    fields.insert("side".to_string(), side);
+    if !fields.get("after").is_some_and(Value::is_string) {
+        fields.remove("after");
+    }
+    let tabs: Vec<Value> = tabs_of(value)
+        .iter()
+        .filter(|tab| has_id_and_screen(tab))
+        .cloned()
+        .collect();
+    if tabs.is_empty() {
+        fields.remove("tabs");
+    } else {
+        fields.insert("tabs".to_string(), Value::Array(tabs));
+    }
+    Some(panel)
+}
+
+fn panels_of(layout: &Value, chat: &str) -> Vec<Value> {
     layout
         .get(KEY)
         .and_then(|chats| chats.get(chat))
         .and_then(|set| set.get("panels"))
         .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(parse_panel)
+        .collect()
+}
+
+fn tabs_of(panel: &Value) -> &[Value] {
+    panel
+        .get("tabs")
+        .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
 }
 
-/// Whether the console draws this panel (`parsePanel`), or drops it.
-fn is_drawn(panel: &Value) -> bool {
-    panel["id"].as_str().is_some_and(|id| !id.is_empty()) && panel["screen"].is_string()
-}
-
 fn side_of(panel: &Value) -> &str {
-    match panel["side"].as_str() {
+    match str_of(panel, "side") {
         Some("left") => "left",
         _ => "right",
     }
@@ -85,30 +132,24 @@ fn side_of(panel: &Value) -> &str {
 
 /// Every screen a panel holds: the one in front and its other tabs.
 fn holds(panel: &Value, screen: &str) -> bool {
-    panel["screen"] == screen
-        || panel["tabs"]
-            .as_array()
-            .is_some_and(|tabs| tabs.iter().any(|tab| tab["screen"] == screen))
+    panel["screen"] == screen || tabs_of(panel).iter().any(|tab| tab["screen"] == screen)
 }
 
 pub fn has(layout: &Value, chat: &str, screen: &str) -> bool {
     panels_of(layout, chat)
         .iter()
-        .any(|panel| is_drawn(panel) && holds(panel, screen))
+        .any(|panel| holds(panel, screen))
 }
 
 pub fn list(layout: &Value, chat: &str) -> Vec<ChatPanelSummary> {
     panels_of(layout, chat)
         .iter()
-        .filter(|panel| is_drawn(panel))
         .filter_map(|panel| {
             let screen = panel["screen"].as_str()?;
             Some(ChatPanelSummary {
                 screen: screen.to_string(),
-                tabs: panel["tabs"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
+                tabs: tabs_of(panel)
+                    .iter()
                     .filter_map(|tab| tab["screen"].as_str())
                     .filter(|other| *other != screen)
                     .map(str::to_string)
@@ -159,11 +200,7 @@ pub fn open(
     new_id: impl Fn() -> String,
     now: i64,
 ) -> bool {
-    let mut list: Vec<Value> = panels_of(layout, chat)
-        .iter()
-        .filter(|panel| is_drawn(panel))
-        .cloned()
-        .collect();
+    let mut list = panels_of(layout, chat);
     let side = match direction {
         Direction::Right => "right",
         Direction::Left => "left",
@@ -177,7 +214,7 @@ pub fn open(
         Some(at) => {
             let panel = &mut list[at];
             if held.is_none() {
-                let mut tabs = panel["tabs"].as_array().cloned().unwrap_or_default();
+                let mut tabs = tabs_of(panel).to_vec();
                 if tabs.is_empty() {
                     tabs.push(json!({ "id": panel["id"], "screen": panel["screen"] }));
                 }
@@ -209,32 +246,48 @@ pub fn open(
 
 /// Close `screen` in `chat`'s panels. Whether it was there.
 pub fn close(layout: &mut Value, chat: &str, screen: &str, now: i64) -> bool {
-    let before = panels_of(layout, chat).to_vec();
+    let before = panels_of(layout, chat);
     if !before.iter().any(|panel| holds(panel, screen)) {
         return false;
     }
     let kept = before
         .into_iter()
-        .filter_map(|mut panel| {
-            if !holds(&panel, screen) {
-                return Some(panel);
+        .filter_map(|panel| {
+            if holds(&panel, screen) {
+                without_page(panel, screen)
+            } else {
+                Some(panel)
             }
-            let tabs: Vec<Value> = panel["tabs"]
-                .as_array()?
-                .iter()
-                .filter(|tab| tab["screen"] != screen)
-                .cloned()
-                .collect();
-            let next = tabs.last()?.clone();
-            if panel["screen"] == screen {
-                panel["screen"] = next["screen"].clone();
-            }
-            panel["tabs"] = Value::Array(tabs);
-            Some(panel)
         })
         .collect();
     store(layout, chat, kept, now);
     true
+}
+
+/// `panel` without the page `screen`, or `None` when that was its only one. In
+/// front comes the page after it, else the one before, as in the console
+/// (`withPaneTabClosed`).
+fn without_page(mut panel: Value, screen: &str) -> Option<Value> {
+    let mut tabs = tabs_of(&panel).to_vec();
+    // A list without the page in front is none, there as here.
+    if !tabs.iter().any(|tab| tab["screen"] == panel["screen"]) {
+        tabs = vec![json!({ "id": panel["id"], "screen": panel["screen"] })];
+    }
+    let Some(at) = tabs.iter().position(|tab| tab["screen"] == screen) else {
+        return Some(panel);
+    };
+    tabs.remove(at);
+    let next = tabs.get(at).or(tabs.last())?["screen"].clone();
+    if panel["screen"] == screen {
+        panel["screen"] = next;
+    }
+    // One page alone is the panel itself, unless it has another id.
+    if tabs.len() == 1 && tabs[0]["id"] == panel["id"] {
+        panel.as_object_mut()?.remove("tabs");
+    } else {
+        panel["tabs"] = Value::Array(tabs);
+    }
+    Some(panel)
 }
 
 /// `close` for every chat, for a caller that is none.
@@ -317,6 +370,51 @@ mod tests {
         // An entry without the key is the default again.
         assert!(follows(entry(json!({})), &mut last));
         assert!(follows(lost(), &mut last));
+    }
+
+    /// The console runs the same cases (`web/src/lib/chat-panels.contract.test.ts`).
+    #[test]
+    fn it_reads_and_changes_panels_as_the_console_does() {
+        let fixtures: Value =
+            serde_json::from_str(include_str!("../../web/src/lib/chat-panels.fixtures.json"))
+                .unwrap();
+        let cases = |part: &str| fixtures[part].as_array().unwrap().clone();
+        let stored =
+            |case: &Value| json!({ "chatPanels": { "c": { "at": 1, "panels": case["panels"] } } });
+        // A chat without panels is forgotten: nothing is what an empty list says.
+        let written = |layout: &Value, case: &Value| {
+            let panels = layout.pointer("/chatPanels/c/panels").cloned();
+            assert_eq!(panels.unwrap_or(json!([])), case["expect"], "{case}");
+        };
+        for case in cases("read") {
+            let read = panels_of(&stored(&case), "c");
+            assert_eq!(json!(read), case["expect"], "{case}");
+        }
+        for case in cases("open") {
+            let mut layout = stored(&case);
+            let side = match case["side"].as_str() {
+                Some("left") => Direction::Left,
+                _ => Direction::Right,
+            };
+            let screen = case["screen"].as_str().unwrap();
+            open(&mut layout, "c", screen, side, None, || "new".into(), 7);
+            written(&layout, &case);
+        }
+        for case in cases("close") {
+            let mut layout = stored(&case);
+            assert!(close(&mut layout, "c", case["screen"].as_str().unwrap(), 7));
+            written(&layout, &case);
+        }
+        for case in cases("owners") {
+            let screen = case["screen"].as_str().unwrap();
+            let layout = json!({ "pageOwners": { screen: case["says"] } });
+            assert_eq!(
+                json!(is_chat_page(screen, None, &layout)),
+                case["chats"],
+                "{case}"
+            );
+        }
+        assert_eq!(fixtures["maxChats"], MAX_CHATS);
     }
 
     #[test]

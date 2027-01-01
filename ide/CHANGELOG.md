@@ -267,6 +267,8 @@
   card and tells the agent what to ask the person.
   Other settings files, reads and what a person does in the IDE page stay as
   they were.
+- The IDE page says itself that it belongs to its chat (`belongsTo`). Before, the
+  ADE knew it by name.
 - **Generate writes commit messages in your style.** With no
   `commit_messages.model` set, `router::draft` writes them with the router's
   small model instead of the chat's, and the style and the settings for the
@@ -372,6 +374,12 @@
   to, on the web or beside it, are left out, and the note above the preview says
   so. Inline styles and `data:` pictures and fonts still show; video, audio,
   frames and a stylesheet linked as `data:` in the file itself do not.
+- **What is typed in a terminal goes to the page that opened it.** `shell::pty::open`, `write`,
+  `attach` and `adopt` can no longer be observed (`NOT_OBSERVABLE`), and their input, answer and error
+  text are not kept in the traces. An error no longer repeats what was typed, or the arguments and the
+  environment given to `open`, and the log never holds the websocket library's own lines, which are
+  whole messages, whatever `RUST_LOG` asks for. The page's output function takes no other observer once
+  the ADE is updated too.
 - **`shell::kill` reaches what a job's command left running** (`npm run dev &`).
   The job stayed `running` for up to 10 s after its command ended, while the kill
   answered `killed: true` and signalled nothing. The process group is signalled

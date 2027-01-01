@@ -19,7 +19,6 @@ import {
 } from '@/hooks/use-approval-gate-status'
 import {
   type ConversationsApi,
-  parentSessionIdOf,
   startingModel,
   useConversationOpener,
   useConversations,
@@ -64,6 +63,7 @@ import {
   retryXaiModels,
 } from '@/lib/models-catalog'
 import { publishSessionParents } from '@/lib/session-parents'
+import { parentSessionIdOf } from '@/lib/sessions/parent'
 import { loadLastModel } from '@/lib/storage'
 import { type ConversationAdapter, startUiLoader } from '@/lib/ui-loader'
 import type { ModelOption } from '@/types/chat'

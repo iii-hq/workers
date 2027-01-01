@@ -15,7 +15,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use iii_sdk::errors::Error;
-use iii_sdk::{Call, CallAction, CallRequest, IIIClient, Keys, Match, RegisterFunction};
+use iii_sdk::{
+    Call, CallAction, CallRequest, IIIClient, Keys, Match, ObserveRejection, Observer,
+    RegisterFunction,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -147,8 +150,8 @@ impl EventKind {
             }
             EventKind::Picked => {
                 "The human picked an element in inspect mode. Returns the PickedEvent it is \
-                 called with. No args; filter on input.session_id. Private: only the browser \
-                 worker calls it."
+                 called with. No args; filter on input.session_id. Not for agents: a pick is \
+                 theirs once the person sends it. Private: only the browser worker calls it."
             }
             EventKind::HandoffRequested => {
                 "An agent asked a human for a step on a tab's page (CAPTCHA, 2FA, payment). \
@@ -303,11 +306,31 @@ fn session_match() -> Match {
     )
 }
 
-/// Register the event functions. The match hooks of those matched by session
-/// are set by id first, so they file every observer.
+/// Where every observer an agent sets up delivers (the harness's
+/// `observer_deliver.rs`), whatever it does with the event.
+const AGENTS_TARGET: &str = "harness::observer::deliver";
+const NOT_FOR_AGENTS: &str = "the live picture, what a person picks and the field they are in are \
+     for people who watch: an agent looks with browser::snapshot or browser::screenshot, and gets \
+     a pick when the person sends it";
+
+/// Register the event functions. The match hooks of those matched by session,
+/// and the refusals of an agent's observer, are set by id first, so they see
+/// every observer.
 pub fn register_event_functions(iii: &IIIClient) {
     for kind in EventKind::all().iter().filter(|k| k.matched_by_session()) {
         iii.on_observation_match_for(kind.function_id(), session_match());
+    }
+    for kind in [
+        EventKind::FrameEvent,
+        EventKind::Picked,
+        EventKind::FieldEvent,
+    ] {
+        iii.on_observer_added_for(kind.function_id(), |observer: Observer| async move {
+            if observer.target() == AGENTS_TARGET {
+                return Err(ObserveRejection::new("NOT_FOR_AGENTS", NOT_FOR_AGENTS));
+            }
+            Ok(())
+        });
     }
     for kind in EventKind::all() {
         iii.register_function(kind.function_id(), kind.registration());
@@ -716,6 +739,18 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    /// The harness may rename it: the refusal has to follow.
+    #[test]
+    fn an_agents_observer_is_known_by_the_harness_own_target() {
+        let source = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../harness/src/functions/observer_deliver.rs"
+        );
+        let harness = std::fs::read_to_string(source).expect("the harness, beside this worker");
+        let target = format!("pub const DELIVER_ID: &str = \"{AGENTS_TARGET}\";");
+        assert!(harness.contains(&target), "no `{target}` in {source}");
     }
 
     #[test]

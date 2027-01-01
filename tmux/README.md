@@ -399,9 +399,9 @@ moves (`failed`, try again in a moment).
   that computer opens a browser.
 
 `tmux::accounts::login_code` (`login_id`, and the code as `secret_code` or
-`code`) types the code into that terminal. iii masks `secret_code` in its
-traces; `code`, what older apps send, is in the clear there. Both at once,
-or neither, is `invalid_code`. Whitespace anywhere in it is dropped (a code copied over two
+`code`) types the code into that terminal. This worker keeps both out of its
+traces; prefer `secret_code`, the one iii masks wherever it records a call
+(`code` is what older apps send). Both at once, or neither, is `invalid_code`. Whitespace anywhere in it is dropped (a code copied over two
 lines); one without its two halves around `#` is refused as `invalid_code`
 before it reaches Claude Code, and the sign-in keeps waiting. It waits up to
 60 seconds for Claude Code and answers `{"state": "done", "account"}`, the
@@ -1156,7 +1156,11 @@ The Console page's terminal functions, `tmux::terminal::open`, `write`,
 `resize`, `switch`, `replay`, `redraw`, `close` and `upload`, cannot be
 observed (`NOT_OBSERVABLE`): `open` returns the terminal's access key, every
 other call carries it, `write` carries what is typed into the terminal and
-`upload` the file being pasted.
+`upload` the file being pasted. Nor can `tmux::accounts::login_start`,
+`login_code` and `credential`, whose calls hold a sign-in's link, its code or
+an account's token. No call of this worker leaves its input or its answer in
+the traces: a span says which function ran, how long it took and how it failed,
+without the error text for `write`, `upload` and those three.
 
 `tmux::terminal::upload` is how a file is pasted into a terminal. It only
 writes a file: `data` (base64, any type, at most 12 MiB decoded) goes to a new
