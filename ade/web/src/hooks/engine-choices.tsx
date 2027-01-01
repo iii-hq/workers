@@ -30,8 +30,9 @@ function Follow({ choice }: { choice: EngineChoice }) {
     if (data === undefined) return
     const save = async (value: ChoiceValue | null) => {
       await storeChoice(entry, value)
-      await qc.cancelQueries({ queryKey: [entry] })
-      qc.setQueryData([entry], value)
+      // Another device may have chosen since: what the engine has now counts,
+      // not what was sent. This also ends a read that began before.
+      void qc.invalidateQueries({ queryKey: [entry] })
     }
     choice.storeWith(save)
     choice.receive(data)

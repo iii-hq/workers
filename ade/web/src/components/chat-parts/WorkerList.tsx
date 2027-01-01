@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { useUnsentTexts } from '@/hooks/use-unsent-rows'
 import { useChatListArrangement } from '@/lib/chat-list-arrangement'
 import {
   keepMarkFresh,
@@ -18,6 +19,8 @@ import { projectGroupKeyOf } from '@/lib/conversation-groups'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import type { ChatListProps } from '@/types/injectable-ui'
+import { LoadMore } from '../sidebar/ConversationSidebar'
+import { useUndoableList } from '../sidebar/use-undoable-list'
 import type { ListProps } from './ChatListPart'
 import { createListItems } from './list-items'
 import { Row, RowsContext, useRows } from './Row'
@@ -28,6 +31,7 @@ import { PATIENCE_MS, useAfter } from './use-loaded-list'
 export function WorkerList({
   part,
   Body,
+  revision,
   place,
   waiting,
   onDrawn,
@@ -37,6 +41,8 @@ export function WorkerList({
   part: RegisteredChatList
   /** Memoized: it draws again only when something it gets changed. */
   Body: ComponentType<ChatListProps>
+  /** Which code `Body` is. */
+  revision: string
   /** Names this place in the mark of its draw. */
   place: string
   waiting: ReadonlySet<string>
@@ -46,8 +52,9 @@ export function WorkerList({
   onStuck: () => void
 }) {
   const pins = usePinnedConversations()
-  const { archivedChats, archivedGroups, toggleArchiveChat } =
-    useChatListArrangement()
+  const filing = useChatListArrangement()
+  const { archivedChats, archivedGroups } = filing
+  const undoable = useUndoableList(pins, filing)
   const { conversations, finishedUnseen, activeId, chatProjects } = props
   /* As the ADE's own list files them: a chat by itself, or with its project.
      A sub-agent goes with its main chat. */
@@ -96,12 +103,14 @@ export function WorkerList({
       })),
     [chatProjects],
   )
+  const unsent = useUnsentTexts(conversations, activeId)
   const rows = useRows(props, {
     pinned: pins.pinned,
     archived,
     archivedChats,
-    togglePin: pins.togglePin,
-    toggleArchiveChat,
+    unsent,
+    togglePin: undoable.pin,
+    toggleArchive: undoable.archive,
   })
   const narrow = props.narrow ?? false
   const sections = useMemo(
@@ -120,43 +129,42 @@ export function WorkerList({
         ? latest.current.onCreateInProject?.(folder)
         : latest.current.onCreate?.(),
   }))
-  const [mark] = useState(() =>
-    markPartStarting(part.key, part.revision, place),
-  )
+  const [mark] = useState(() => markPartStarting(part.key, revision, place))
   // Gone before it was drawn: nothing hangs.
   useEffect(() => {
     mark.renew()
     return mark.rest
   }, [mark])
   return (
-    <ExtensionScopeProvider scope={part.scope}>
-      <div
-        data-iii-ui={part.scope}
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
-      >
-        <RowsContext.Provider value={rows}>
-          <SectionsContext.Provider value={sections}>
-            <Suspense fallback={<Waits mark={mark} onStuck={onStuck} />}>
-              <Body
-                chats={chats}
-                activeId={activeId}
-                projects={projects}
-                narrow={narrow}
-                actions={actions}
-                Row={Row}
-                Section={Section}
-              />
-              <Drawn
-                onDrawn={() => {
-                  mark.end()
-                  onDrawn()
-                }}
-              />
-            </Suspense>
-          </SectionsContext.Provider>
-        </RowsContext.Provider>
-      </div>
-    </ExtensionScopeProvider>
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+      <ExtensionScopeProvider scope={part.scope}>
+        <div data-iii-ui={part.scope} className="flex flex-1 flex-col">
+          <RowsContext.Provider value={rows}>
+            <SectionsContext.Provider value={sections}>
+              <Suspense fallback={<Waits mark={mark} onStuck={onStuck} />}>
+                <Body
+                  chats={chats}
+                  activeId={activeId}
+                  projects={projects}
+                  narrow={narrow}
+                  actions={actions}
+                  Row={Row}
+                  Section={Section}
+                />
+                <Drawn
+                  onDrawn={() => {
+                    mark.end()
+                    onDrawn()
+                  }}
+                />
+              </Suspense>
+            </SectionsContext.Provider>
+          </RowsContext.Provider>
+        </div>
+      </ExtensionScopeProvider>
+      {/* Older chats: a list gets those that were loaded. */}
+      {props.onLoadMore ? <LoadMore onLoadMore={props.onLoadMore} /> : null}
+    </div>
   )
 }
 

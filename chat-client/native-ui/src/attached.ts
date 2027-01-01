@@ -3,7 +3,8 @@
  * it by the id that it has there. The app sends them: nothing of what is in them comes here.
  */
 import { createSignal, iii, type PickedFile } from '@iii-dev/native-ui'
-import { act, isError, say } from './api'
+import type { Message, ThingItem } from './api'
+import { act, call, isError, say } from './api'
 import { size } from './rows'
 import { status } from './state'
 import { newId } from './uuid'
@@ -21,7 +22,8 @@ export interface Attached extends Pick<PickedFile, 'id' | 'name' | 'mime' | 'siz
 
 const [all, setAll] = createSignal<ReadonlyMap<string, readonly Attached[]>>(new Map())
 const picked = new Map<number, PickedFile>()
-const going = new Map<number, Promise<void>>()
+/** Each ends with what the worker has it by, and with nothing when it could not go. */
+const going = new Map<number, Promise<string | undefined>>()
 
 /** By the field: the thread or the conversation. */
 export const filesIn = (key: string) => all().get(key) ?? []
@@ -90,6 +92,7 @@ function send(key: string, conversation: string, file: PickedFile) {
       const added = await file.sendTo<{ file: { id: string } }>(to, { onProgress: (part) => change(key, id, { part }) })
       picked.delete(id)
       change(key, id, { file: added.file.id })
+      return added.file.id
     } catch (error) {
       if (!isError(error, 'cancelled')) change(key, id, { error: say(error) })
     }
@@ -97,8 +100,40 @@ function send(key: string, conversation: string, file: PickedFile) {
   going.set(id, go())
 }
 
-/** Takes one out of the message. */
+let stored = 0
+/** An object of Storage: the worker makes it a file of this conversation by itself. */
+export function attachStored(key: string, conversation: string, item: ThingItem) {
+  if (filesIn(key).length >= MOST) {
+    iii.ui.toast(WHY.too_many, 'error')
+    return
+  }
+  // The app counts its own from 1 up.
+  stored -= 1
+  const id = stored
+  put(key, [...filesIn(key), { id, name: item.title, mime: '', size: 0, part: 0, file: null, error: null }])
+  const go = async () => {
+    try {
+      const {
+        id: file,
+        name,
+        mime,
+        size,
+      } = await call<Message['files'][number]>('thing::file', { conversation, id: item.id }, 120_000)
+      change(key, id, { file, name, mime, size })
+      return file
+    } catch (error) {
+      change(key, id, { error: say(error) })
+    }
+  }
+  going.set(id, go())
+}
+
+/** Takes one out of the message, and from the worker, which has it already or soon. */
 export function takeOut(key: string, id: number) {
+  void going
+    .get(id)
+    ?.then((file) => file && call('file::drop', { id: file }))
+    .catch(() => {})
   put(
     key,
     filesIn(key).filter((f) => f.id !== id),
@@ -127,7 +162,11 @@ export function takeFiles(key: string): { files: string[]; back: () => void } {
   put(key, [])
   return {
     files: files.flatMap((f) => f.file ?? []),
-    back: () => put(key, [...files, ...filesIn(key)]),
+    back: () => {
+      // The message may have gone all the same: its files stay with the worker, whatever becomes of them here.
+      for (const f of files) going.delete(f.id)
+      put(key, [...files, ...filesIn(key)])
+    },
   }
 }
 

@@ -26,7 +26,13 @@ export type LoadedList =
   | { is: 'failed' }
   /** This very code never came back from its first draw on an earlier visit. */
   | { is: 'hung' }
-  | { is: 'ready'; Body: ComponentType<ChatListProps>; version: number }
+  | {
+      is: 'ready'
+      Body: ComponentType<ChatListProps>
+      version: number
+      /** Of this very code: the offer may have moved on already. */
+      revision: string
+    }
 
 let versions = 0
 
@@ -68,7 +74,12 @@ export function useLoadedList(
           const Body = module?.default
           settle(
             Body
-              ? { is: 'ready', Body: memo(Body), version: ++versions }
+              ? {
+                  is: 'ready',
+                  Body: memo(Body),
+                  version: ++versions,
+                  revision: part.revision,
+                }
               : { is: 'failed' },
           )
         },

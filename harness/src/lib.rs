@@ -32,6 +32,7 @@ pub mod configuration;
 pub mod context_items;
 pub(crate) mod context_path;
 pub mod context_snapshot;
+pub mod context_widgets;
 pub mod contract;
 pub mod deferred;
 pub mod delegation;

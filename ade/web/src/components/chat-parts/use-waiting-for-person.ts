@@ -1,61 +1,28 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
+import { useConversationsWithNeeds } from '@/hooks/use-needs-you'
 import { isAwaitingAnswer } from '@/lib/chat-activity'
 import { sideChatOf } from '@/lib/chat-aside'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import type { Conversation } from '@/types/chat'
 
-/** The chat of every held call, open or not. A call's id is only its own
- *  within its chat, so both make the key. */
-function useHeldCalls(): ReadonlyMap<string, string> {
-  const ctx = useConversationsCtxOptional()
-  const watch = ctx?.backend.watchApprovals
-  const enabled = ctx?.approvalGateAvailable ?? false
-  const connection = ctx?.connectionState
-  const [held, setHeld] = useState<ReadonlyMap<string, string>>(new Map())
-  // A new connection reads the held calls afresh: one may have been answered
-  // while there was none.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: see above.
-  useEffect(() => {
-    setHeld(new Map())
-    if (!watch || !enabled) return
-    return watch(
-      {
-        sessionId: '',
-        approvalGateAvailable: true,
-        approvalSessionMatcher: () => true,
-      },
-      (event) => {
-        const { sessionId, functionCallId } = event
-        if (!sessionId || !functionCallId) return
-        const key = `${sessionId}\n${functionCallId}`
-        setHeld((current) => {
-          const next = new Map(current)
-          if (event.kind === 'fcall-start') next.set(key, sessionId)
-          else next.delete(key)
-          return next
-        })
-      },
-    )
-  }, [watch, enabled, connection])
-  return held
-}
-
 export interface WaitingChats {
-  /** The chats that stand still themselves, and every chat above them. */
+  /** The chats that need the person themselves, and every chat above them. */
   all: ReadonlySet<string>
   /** The main chats alone: where the person answers. */
   mains: ReadonlySet<string>
 }
 
-/** The chats that stand still until the person answers: a question or a held
- *  call. A sub-agent's and a side chat's count as their main chat's too. */
+/** The chats that need the person, by the harness's own list for every agent
+ *  (`needsYou`) and the word it leaves on a turn that ended on a question. A
+ *  sub-agent's and a side chat's count as their main chat's too: the list
+ *  knows a side chat's own session alone. */
 export function waitingChats(
   conversations: readonly Conversation[],
-  held: Iterable<string>,
 ): WaitingChats {
   const byId = new Map(conversations.map((c) => [c.id, c]))
-  const waits = new Set([...held].filter((id) => byId.has(id)))
-  for (const c of conversations) if (isAwaitingAnswer(c)) waits.add(c.id)
+  const waits = conversations
+    .filter((c) => c.needsYou !== undefined || isAwaitingAnswer(c))
+    .map((c) => c.id)
   const all = new Set(waits)
   const mains = new Set<string>()
   for (const id of waits) {
@@ -73,10 +40,13 @@ export function waitingChats(
   return { all, mains }
 }
 
+const NO_BACKEND = {}
+
 export function useWaitingForPerson(
-  conversations: readonly Conversation[],
+  conversations: Conversation[],
 ): WaitingChats {
-  const held = useHeldCalls()
+  const backend = useConversationsCtxOptional()?.backend ?? NO_BACKEND
+  const listed = useConversationsWithNeeds(conversations, backend, true)
   const [keep] = useState(() => {
     const none: ReadonlySet<string> = new Set()
     let last: WaitingChats = { all: none, mains: none }
@@ -88,10 +58,7 @@ export function useWaitingForPerson(
       return last
     }
   })
-  return useMemo(
-    () => keep(waitingChats(conversations, held.values())),
-    [keep, conversations, held],
-  )
+  return useMemo(() => keep(waitingChats(listed)), [keep, listed])
 }
 
 function equal(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {

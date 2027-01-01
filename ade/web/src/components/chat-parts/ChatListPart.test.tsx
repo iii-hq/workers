@@ -3,6 +3,7 @@ import { act, StrictMode, use, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { SIDE_CHAT_KEY } from '@/lib/chat-aside'
 import {
   BUILT_IN_PART,
   chatListCommands,
@@ -19,7 +20,8 @@ import {
   swapChatList,
   useChatListSwitch,
 } from '@/lib/chat-parts'
-import type { Conversation } from '@/types/chat'
+import { useExtensionScope } from '@/lib/ui-scope'
+import type { ChatNeed, Conversation } from '@/types/chat'
 import type { ChatListProps } from '@/types/injectable-ui'
 import { ChatListPart } from './ChatListPart'
 import { createListItems } from './list-items'
@@ -36,24 +38,19 @@ const chat = (id: string, more: Partial<Conversation> = {}): Conversation => ({
 })
 const chats = [chat('a'), chat('b', { status: 'working' })]
 
-type Held = {
-  kind: string
-  sessionId?: string
-  functionCallId?: string
-}
-/** What the page's own watch of held calls says. */
-let tellHeld: ((event: Held) => void) | undefined
+/** What the harness's own list says, and its doorbell. */
+let needs = new Map<string, ChatNeed>()
+let ring: (() => void) | undefined
 const ctx = {
   backend: {
-    watchApprovals: (_: unknown, tell: (event: Held) => void) => {
-      tellHeld = tell
+    listNeedsYou: async () => needs,
+    onNeedsYouChanged: (changed: () => void) => {
+      ring = changed
       return () => {
-        tellHeld = undefined
+        ring = undefined
       }
     },
   },
-  approvalGateAvailable: true,
-  connectionState: 'connected',
 }
 const rowDraws = vi.hoisted(() => vi.fn())
 vi.mock('@/components/sidebar/ConversationRow', async (original) => {
@@ -61,7 +58,7 @@ vi.mock('@/components/sidebar/ConversationRow', async (original) => {
     await original<typeof import('@/components/sidebar/ConversationRow')>()
   return {
     ConversationRow: (props: Parameters<typeof ConversationRow>[0]) => {
-      rowDraws(props.conversation.id, props)
+      rowDraws(props.conversation.id, props, useExtensionScope())
       return <ConversationRow {...props} />
     },
   }
@@ -83,7 +80,10 @@ const offers: (() => void)[] = []
 const onSelect = vi.fn()
 const onCreate = vi.fn()
 
-async function draw(conversations = chats) {
+async function draw(
+  conversations = chats,
+  more: Partial<React.ComponentProps<typeof ChatListPart>> = {},
+) {
   await act(async () => {
     root.render(
       <TooltipProvider>
@@ -94,6 +94,7 @@ async function draw(conversations = chats) {
           onCreate={onCreate}
           onRename={() => undefined}
           onRemove={() => undefined}
+          {...more}
         />
       </TooltipProvider>,
     )
@@ -113,6 +114,7 @@ beforeEach(() => {
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   // The choice first: it remembers the list of the test before.
+  needs = new Map()
   chooseChatList(BUILT_IN_PART)
   localStorage.clear()
   chooseChatList(BUILT_IN_PART)
@@ -184,6 +186,18 @@ describe('the place of the chat list', () => {
     )
     await draw([chats[0], { ...chats[1], title: 'Another name' }, kid])
     expect(host.textContent).toContain('Another name')
+  })
+
+  it("keeps a row's pop-ups in the console's styles", async () => {
+    const around = vi.fn()
+    offer(({ Row }) => {
+      around(useExtensionScope())
+      return <Row chatId="b" />
+    })
+    chooseChatList('worker/mine')
+    await draw()
+    expect(around).toHaveBeenLastCalledWith('worker')
+    expect(rowDraws.mock.lastCall?.[2]).toBeUndefined()
   })
 
   it('takes away the row of a chat that is gone', async () => {
@@ -267,6 +281,39 @@ describe('the place of the chat list', () => {
     await act(async () => offers.shift()?.())
     await act(async () => void offer(() => <p>After a restart</p>))
     expect(host.textContent).toContain('After a restart')
+  })
+
+  it("doesn't hold an error of old code against the new one", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    let revision = '1'
+    let bad = false
+    let arrive = () => {}
+    let load = async () => ({
+      default: ({ chats }: ChatListProps) => {
+        if (bad) throw new Error('old')
+        return <p>{chats.length} old</p>
+      },
+    })
+    offers.push(
+      registerChatList(
+        { id: 'mine', title: 'Mine', load: () => load() },
+        () => revision,
+      ),
+    )
+    chooseChatList('worker/mine')
+    await draw()
+    // New code is on its way, and the old one throws meanwhile.
+    revision = '2'
+    load = () =>
+      new Promise((done) => {
+        arrive = () => done({ default: () => <p>New code</p> })
+      })
+    await act(async () => refreshChatLists('worker'))
+    bad = true
+    await draw([chats[0]])
+    expect(builtIn()).toBe(true)
+    await act(async () => arrive())
+    expect(host.textContent).toContain('New code')
   })
 
   it('keeps the list when a reload of its script fails', async () => {
@@ -657,6 +704,22 @@ describe('the place of the chat list', () => {
     expect(rowDraws.mock.calls.map(([id]) => id)).toEqual(['b'])
   })
 
+  it('draws a new row with the list it came with', async () => {
+    offer(({ chats: all, Row }) =>
+      all.map((item) => <Row key={item.id} chatId={item.id} />),
+    )
+    chooseChatList('worker/mine')
+    await draw()
+    rowDraws.mockClear()
+    await draw([...chats, chat('child', { parentId: 'a' })])
+    const first = rowDraws.mock.calls.find(([id]) => id === 'child')?.[1]
+    expect(first.conversations.map(({ id }: Conversation) => id)).toEqual([
+      'a',
+      'b',
+      'child',
+    ])
+  })
+
   it('loads again when a module of its worker has new code', async () => {
     let code = 'Old'
     offers.push(
@@ -732,41 +795,93 @@ describe('what stands outside the part', () => {
     expect(onSelect).toHaveBeenCalledWith('q')
   })
 
-  it("counts a sub-agent's held call and question as its main chat's", () => {
+  it('keeps what was written and never sent, and the older chats, in reach', async () => {
+    offer(() => <p>I show nothing</p>)
+    chooseChatList('worker/mine')
+    const onDiscardDraft = vi.fn()
+    const onLoadMore = vi.fn(async () => undefined)
+    await draw(
+      [...chats, chat('new', { draft: true, draftText: 'Buy some tea' })],
+      { onDiscardDraft, onLoadMore, notice: <p>A notice</p> },
+    )
+    expect(host.textContent).toContain('Buy some tea')
+    expect(host.textContent).toContain('A notice')
+    const press = (find: (button: Element) => boolean | undefined) =>
+      act(async () =>
+        [...host.querySelectorAll<HTMLElement>('button, [role="button"]')]
+          .find(find)
+          ?.click(),
+      )
+    await press(
+      (b) => b.getAttribute('aria-label') === 'discard draft Buy some tea',
+    )
+    expect(onDiscardDraft).toHaveBeenCalledWith('new', expect.any(Boolean))
+    await press((b) => b.textContent === 'Load more')
+    expect(onLoadMore).toHaveBeenCalledOnce()
+  })
+
+  it('offers to take back what was done to a row', async () => {
+    offer(({ chats: all, Row }) => <Row chatId={all[0].id} />)
+    chooseChatList('worker/mine')
+    await draw()
+    const pinned = () => rowDraws.mock.lastCall?.[1].pinned
+    await act(async () => rowDraws.mock.lastCall?.[1].onTogglePin())
+    expect(pinned()).toBe(true)
+    expect(host.textContent).toContain('Chat pinned')
+    await act(async () =>
+      host.querySelector<HTMLElement>('[data-undo-notice] button')?.click(),
+    )
+    expect(pinned()).toBe(false)
+  })
+
+  it("counts a sub-agent's and a side chat's need as their main chat's", () => {
     const family = [
       chat('main'),
       chat('child', { parentId: 'main' }),
-      chat('deep', {
-        parentId: 'child',
-        status: 'done',
-        statusReason: 'awaiting answer',
+      chat('deep', { parentId: 'child', needsYou: 'approval' }),
+      chat('beside', {
+        sessionMetadata: { [SIDE_CHAT_KEY]: 'other' },
+        needsYou: 'input',
       }),
       chat('other'),
     ]
-    const waits = waitingChats(family, ['child', 'gone'])
-    expect([...waits.mains]).toEqual(['main'])
-    expect([...waits.all].sort()).toEqual(['child', 'deep', 'main'])
+    const waits = waitingChats(family)
     // Only the deepest asks: every chat above it needs the person too.
-    expect([...waitingChats(family, []).all].sort()).toEqual([
+    expect([...waits.all].sort()).toEqual([
+      'beside',
       'child',
       'deep',
       'main',
+      'other',
     ])
-    expect(waitingChats(family.slice(0, 2), []).all.size).toBe(0)
+    expect([...waits.mains].sort()).toEqual(['main', 'other'])
+    expect(waitingChats(family.slice(0, 2)).all.size).toBe(0)
   })
 
-  it('counts held calls of every chat, two with the same call id too', async () => {
-    offer(() => null)
+  it("names a chat of any agent the harness lists, though it says it's at work", async () => {
+    let states: string[] = []
+    offer(({ chats }) => {
+      states = chats.map(({ id, state }) => `${id} ${state}`)
+      return null
+    })
     chooseChatList('worker/mine')
+    // Another agent's question, and one of a chat that isn't in this list.
+    needs = new Map([
+      ['b', 'input'],
+      ['gone', 'approval'],
+    ])
     await draw()
-    const hold = (sessionId: string, kind = 'fcall-start') =>
-      act(async () => tellHeld?.({ kind, sessionId, functionCallId: 'call_0' }))
-    await hold('a')
-    await hold('b')
-    expect(host.textContent).toContain('2 chats need you')
-    await hold('a', 'fcall-approval-cleared')
+    expect(states).toEqual(['a idle', 'b needs-you'])
     expect(host.textContent).toContain('1 chat needs you')
-    await hold('b', 'fcall-approval-cleared')
+    needs = new Map([
+      ['a', 'approval'],
+      ['b', 'input'],
+    ])
+    await act(async () => ring?.())
+    expect(host.textContent).toContain('2 chats need you')
+    needs = new Map()
+    await act(async () => ring?.())
+    expect(states).toEqual(['a idle', 'b working'])
     expect(host.textContent).not.toContain('needs you')
   })
 

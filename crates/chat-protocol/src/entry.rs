@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::conversation::{Conversation, Kind, Op};
 use crate::keys::{DataKey, MachineKeys};
+use crate::parts::{Ask, Thing, Voice, part};
 use crate::{ChatError, PROTOCOL, Res, Signed, b64, check_id, is_moment, unb64};
 
 pub const ENTRY_DOMAIN: &str = "chat/entry/v1";
@@ -89,6 +90,28 @@ pub struct Text {
     /// The program that posted it for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<App>,
+    // What these three say stands at the end of `text` as well: [`crate::parts`].
+    /// A question that is answered by pressing.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "part"
+    )]
+    pub ask: Option<Ask>,
+    /// At most 5 cards of other workers, as they were when it was sent.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "part"
+    )]
+    pub things: Vec<Thing>,
+    /// One of `files` is what the person said.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "part"
+    )]
+    pub voice: Option<Voice>,
 }
 
 /// What a page behind a link says of itself.
@@ -131,6 +154,8 @@ pub struct Bookmark {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// Most of what is read is a message, and it is read one at a time: a box would save nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum Content {
     Text(Text),
     Edit {
@@ -180,7 +205,7 @@ pub(crate) fn is_line(text: &str, most: usize) -> bool {
     text.chars().count() <= most && !text.chars().any(hides)
 }
 
-fn hides(c: char) -> bool {
+pub(crate) fn hides(c: char) -> bool {
     c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
@@ -215,7 +240,7 @@ pub(crate) fn is_named_emoji(text: &str) -> bool {
     name.is_some_and(is_emoji_name)
 }
 
-fn is_link(url: &str, schemes: &[&str]) -> bool {
+pub(crate) fn is_link(url: &str, schemes: &[&str]) -> bool {
     let scheme = url.split_once("://").map(|(scheme, _)| scheme);
     scheme.is_some_and(|s| schemes.iter().any(|known| s.eq_ignore_ascii_case(known)))
         && is_line(url, MAX_URL)
@@ -349,13 +374,21 @@ impl Text {
         }
         check_previews(&self.previews)?;
         self.forward.iter().try_for_each(Forward::check)?;
-        self.app.iter().try_for_each(App::check)
+        self.app.iter().try_for_each(App::check)?;
+        self.check_parts()
     }
 }
 
 impl Content {
     pub fn read(plain: &str) -> Res<Self> {
         serde_json::from_str(plain).map_err(|e| ChatError::invalid(e.to_string()))
+    }
+
+    /// What a reader does before [`Content::check`]: [`Text::tidy`].
+    pub fn tidy(&mut self) {
+        if let Content::Text(text) = self {
+            text.tidy();
+        }
     }
 
     /// What everybody checks, who writes as who reads: a peer can send anything. What is not known here has nothing to
@@ -436,6 +469,8 @@ impl Content {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "is", rename_all = "snake_case")]
+// As in [`Content`].
+#[allow(clippy::large_enum_variant)]
 pub enum Body {
     /// Changes the conversation. In a private one `after` is the hash of the change before it, so that no change can be
     /// repeated, left out or put elsewhere without everybody noticing.

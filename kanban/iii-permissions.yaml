@@ -99,6 +99,7 @@ rules:
   - kanban::question::record
   - kanban::activity::list
   - kanban::sessions::links
+  - kanban::sessions::project
   - kanban::agent::list
   - kanban::member::list
   - kanban::inbox::list

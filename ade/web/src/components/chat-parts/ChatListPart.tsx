@@ -10,6 +10,7 @@ import { UsageFooter } from '@/components/chat/UsageFooter'
 import { PartQuestion } from '@/components/parts/PartQuestion'
 import { Button } from '@/components/shadcn/button'
 import type { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
+import { UndoNotice } from '@/components/sidebar/UndoNotice'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { usePart } from '@/hooks/use-part'
 import {
@@ -23,6 +24,7 @@ import {
 import { partKinds } from '@/lib/parts/kinds'
 import { ListTop } from './ListTop'
 import { NeedsYouLine } from './NeedsYouLine'
+import { UnsentChats } from './UnsentChats'
 import { useLoadedList } from './use-loaded-list'
 import { useWaitingForPerson } from './use-waiting-for-person'
 import { WorkerList } from './WorkerList'
@@ -74,8 +76,7 @@ function ChosenList({
   const name = part?.title ?? 'The chat list you chose'
   const isBroken =
     state.is === 'ready' &&
-    (state.version === broken ||
-      (threw !== undefined && threw === part?.revision))
+    (state.version === broken || threw === state.revision)
   const why =
     state.is === 'hung'
       ? `${name} didn't finish drawing last time.`
@@ -117,6 +118,7 @@ function ChosenList({
         <>
           <ListTop {...props} />
           <NeedsYouLine waiting={waiting.mains} {...props} />
+          <UnsentChats {...props} />
         </>
       )}
       {part && state.is === 'ready' && !isBroken ? (
@@ -128,7 +130,7 @@ function ChosenList({
                 onBroke={() => {
                   // It came back from drawing: it didn't hang.
                   markPartDrawn(chosen, place)
-                  markPartThrew(chosen, part.revision)
+                  markPartThrew(chosen, state.revision)
                   setBroken(state.version)
                 }}
               />
@@ -137,6 +139,7 @@ function ChosenList({
             <WorkerList
               part={part}
               Body={state.Body}
+              revision={state.revision}
               place={place}
               waiting={waiting.all}
               onDrawn={() => setStuck(undefined)}
@@ -148,7 +151,12 @@ function ChosenList({
       ) : why ? null : (
         <div className="min-h-0 flex-1" aria-busy="true" />
       )}
-      {why ? null : <UsageFooter />}
+      {why ? null : (
+        <>
+          <UndoNotice />
+          <UsageFooter notice={props.notice} />
+        </>
+      )}
     </>
   )
 }
