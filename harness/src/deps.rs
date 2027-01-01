@@ -85,6 +85,9 @@ pub struct Deps {
     /// What the person is told when they aren't looking; see
     /// [`crate::notices`].
     pub notices: crate::notices::Notices,
+    /// The private forms agents asked a person to fill in; see
+    /// [`crate::private_form`].
+    pub private_forms: crate::private_form::Forms,
     /// The jobs `shell::exec_bg` left running, by conversation; see
     /// [`crate::background`].
     pub background: crate::background::Background,
@@ -146,6 +149,7 @@ impl Deps {
             own_connection: crate::calling_chat::OwnConnection::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
             notices: crate::notices::Notices::default(),
+            private_forms: crate::private_form::Forms::default(),
             background: crate::background::Background::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
             consults: crate::side_chat::consult::Consults::default(),
@@ -199,7 +203,7 @@ impl Deps {
 
     pub async fn session(&self) -> SessionClient {
         let cfg = self.cfg().await;
-        SessionClient::new(self.iii.clone(), cfg.session_timeout_ms)
+        SessionClient::of(self, cfg.session_timeout_ms)
     }
 
     pub async fn context(&self) -> ContextClient {

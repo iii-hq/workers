@@ -149,6 +149,13 @@ beforeEach(() => {
   windows.own = null
   commits = 0
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  // Somebody has clicked in this tab: one without a click never rings.
+  vi.stubGlobal(
+    'AudioContext',
+    class {
+      state = 'running'
+    },
+  )
   setChatCapabilitiesForTests({ notices: true })
   host = document.createElement('div')
   document.body.append(host)
@@ -161,6 +168,7 @@ afterEach(async () => {
   updateNoticeSettings({ mode: 'sound', onlyNeedsYou: false, showNames: false })
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 const bell = () =>
