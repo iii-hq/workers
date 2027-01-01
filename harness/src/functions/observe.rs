@@ -480,6 +480,21 @@ impl<'a> CallerModel<'a> {
     }
 }
 
+/// The refusal of a function no agent calls. An event that agents observe says
+/// so: read as a ban, it ends the work it is the way to.
+fn never_called(function_id: &str) -> ResultData {
+    let mut refused = call::denied_result(function_id);
+    if is_harness_event(function_id) && !subscriptions::is_forbidden_source(function_id) {
+        let message = format!(
+            "{function_id} is an event, not a function to call. Observe it: {OBSERVE_ID} \
+             {{ \"function_id\": \"{function_id}\", \"args\": {{ … }} }}."
+        );
+        refused.details["message"] = json!(message);
+        refused.content = vec![ContentBlock::text(message)];
+    }
+    refused
+}
+
 /// The single per-call invocation chokepoint. Observe controls and a locked
 /// caller's exact self-targeted `harness::send` are handled inline with
 /// trusted caller context; the model cannot forge session-lock ownership.
@@ -500,7 +515,7 @@ pub async fn invoke(
     caller: Option<CallerModel<'_>>,
 ) -> ResultData {
     if agents_never_call(function_id) {
-        return call::denied_result(function_id);
+        return never_called(function_id);
     }
     if let Some(reason) = crate::limits::persons_only(function_id, arguments) {
         return ResultData {
@@ -3572,6 +3587,30 @@ pub(crate) mod tests {
             "function_id": STATE_ON_CHANGED_FN,
             "lifecycle": { "once": false },
         }))));
+    }
+
+    /// Prevents: an agent that calls the event it should observe, and gives up
+    /// because it reads that it may not.
+    #[test]
+    fn an_event_that_is_called_says_how_it_is_observed() {
+        for id in ["harness::on-session-finished", "harness::on-timer"] {
+            assert!(agents_never_call(id), "{id}");
+            let refused = never_called(id);
+            assert!(refused.is_error);
+            let message = refused.details["message"].as_str().unwrap();
+            assert!(
+                message.contains("harness::observe { \"function_id\""),
+                "{message}"
+            );
+            assert!(!message.contains("not permitted"), "{message}");
+        }
+        let other = never_called("harness::on-turn-completed");
+        assert!(
+            other.details["message"]
+                .as_str()
+                .unwrap()
+                .contains("not permitted")
+        );
     }
 
     /// Prevents: an agent that worked an end out wrong and tells the user it is exact.

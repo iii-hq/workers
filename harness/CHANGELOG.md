@@ -95,6 +95,8 @@
   recipe with `session::on-status-changed`, whose `done` also means "waits for
   your answer" and "waits for its own timer". `harness::status` says what a
   session still waits for, as `waits_for`.
+  An agent that calls one of the harness's two events it may observe, instead of
+  observing it, reads how it is observed.
 - **An observer says how far it is.** A row of `harness::observers::list` has
   `progress: { have, of }` when its condition says so, as `state::barrier` does
   (7 of 10 arrived), and `made_by`: `agent` or `client`.
