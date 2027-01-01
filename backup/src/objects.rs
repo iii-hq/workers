@@ -1,5 +1,5 @@
-//! Where `storage` keeps its objects. It says itself which entry holds its
-//! settings, so none has to be guessed.
+//! Where `storage` keeps its objects. It says itself, so nothing has to be
+//! guessed.
 use crate::{
     Host,
     fault::{Fault, fault},
@@ -13,15 +13,14 @@ fn unreadable(why: &str) -> Error {
     Fault {
         code: "STORAGE_UNREADABLE",
         message: format!(
-            "cannot learn where `storage` keeps its objects ({why}); check that `storage` and `configuration` answer, and update `storage` if it is older than this worker"
+            "cannot learn where `storage` keeps its objects ({why}); check that `storage` answers, and update `storage` if it is older than this worker"
         ),
     }
     .into()
 }
 
 /// Refuse a copy that would lack the objects of `storage`, or hold those of a
-/// folder it no longer uses. What counts is the stored setting, which `storage`
-/// follows unless it cannot. Only the host can say that a project has no
+/// folder it no longer uses. Only the host can say that a project has no
 /// `storage`: one that is down looks the same from here.
 pub async fn check(iii: &IIIClient, host: &Host) -> Result<()> {
     if host.omits("storage") {
@@ -57,14 +56,10 @@ pub async fn check(iii: &IIIClient, host: &Host) -> Result<()> {
     let entry = list["config_id"]
         .as_str()
         .ok_or_else(|| unreadable("no settings entry"))?;
-    // They can hold credentials, so nothing of them is ever told.
-    let settings = iii_config_client::fetch(iii, entry)
-        .await
-        .map_err(|_| unreadable("no settings"))?
-        .unwrap_or_default();
-    let folder = settings["providers"]["local"]["data_dir"]
+    // Its settings could name one that it was not able to change to.
+    let folder = list["local_data_dir"]
         .as_str()
-        .unwrap_or("data/storage");
+        .ok_or_else(|| unreadable("no folder"))?;
     let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
     ensure!(
         real(iii_worker_paths::resolve_path(folder)) == real(host.project.join("data/storage")),

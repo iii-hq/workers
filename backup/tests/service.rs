@@ -28,8 +28,10 @@ set -eu
 base=$(dirname "$0")
 read -r password
 while [ "$1" != --password-file ]; do echo "$1" >> "$base/options"; shift; done
+if [ -n "${AWS_ACCESS_KEY_ID-}" ]; then echo "$AWS_ACCESS_KEY_ID $AWS_SECRET_ACCESS_KEY" > "$base/environment"; fi
 if [ -n "${AWS_SHARED_CREDENTIALS_FILE-}" ]; then cat "$AWS_SHARED_CREDENTIALS_FILE" >> "$base/profile"; fi
 shift 2
+test "$1" = init || test -z "${AWS_ACCESS_KEY_ID-}"
 echo "$*" >> "$base/log"
 if [ -e "$base/hang-$1" ]; then
     echo $$ > "$base/pid"
@@ -39,7 +41,7 @@ case "$1" in
 cat) test -e "$base/created" || exit 10 ;;
 init)
     echo $$ > "$base/creating"
-    if [ -e "$base/slow" ]; then sleep 2; fi
+    while [ -e "$base/slow" ]; do sleep 0.1; done
     touch "$base/created"
     ;;
 backup)
@@ -78,8 +80,8 @@ struct Fixture {
     prepare: Option<PathBuf>,
     /// Where the secrets worker keeps its vault, in the project.
     vault: &'static str,
-    /// What the storage worker lists, if it runs, and its settings.
-    storage: Option<(Value, Value)>,
+    /// What the storage worker lists, if it runs.
+    storage: Option<Value>,
     /// More of the worker's environment.
     env: Vec<(&'static str, String)>,
     /// The settings entry as the worker last registered it.
@@ -111,7 +113,7 @@ impl Fixture {
             destination: "local",
             prepare: None,
             vault: "data/secrets/vault.json",
-            storage: Some((json!({"buckets":[]}), Value::Null)),
+            storage: Some(json!({"buckets":[]})),
             env: vec![],
             entry: None,
         };
@@ -239,13 +241,7 @@ impl Fixture {
                 self.entry = Some(data.clone());
                 json!({"action":"preserved"})
             }
-            "storage::listBuckets" => match &self.storage {
-                Some((list, _)) => list.clone(),
-                None => MISSING.into(),
-            },
-            "configuration::get" if data["id"] == "its-entry" => {
-                json!({"value":self.storage.as_ref().unwrap().1})
-            }
+            "storage::listBuckets" => self.storage.clone().unwrap_or(MISSING.into()),
             "configuration::get" if self.lost > 0 => {
                 self.lost -= 1;
                 json!({})
@@ -377,9 +373,23 @@ async fn hanging(path: &Path) -> i32 {
     }
 }
 
+/// A process whose parent ended first stays until the system reaps it.
+async fn gone(pid: i32) {
+    let begin = Instant::now();
+    while alive(pid) {
+        assert!(begin.elapsed() < Duration::from_secs(30));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 fn alive(pid: i32) -> bool {
+    // One that ended can wait for its parent, which not every container has.
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let ended = stat
+        .rsplit_once(')')
+        .is_some_and(|(_, rest)| rest.starts_with(" Z"));
     // SAFETY: signal 0 only checks whether the process exists.
-    unsafe { libc::kill(pid, 0) == 0 }
+    !ended && unsafe { libc::kill(pid, 0) == 0 }
 }
 
 #[tokio::test]
@@ -510,8 +520,9 @@ async fn the_environment_adds_an_export_and_leaves_out_a_bucket() {
     script(
         &program,
         &format!(
-            "#!/bin/sh\nmkdir -p '{0}'\necho dump > '{0}/dump'\n",
-            export.display()
+            "#!/bin/sh\nmkdir -p '{0}'\necho dump > '{0}/dump'\nsleep 60 &\necho $! > '{1}'\n",
+            export.display(),
+            fixture.restic("pid").display()
         ),
     );
     fixture.prepare = Some(program.clone());
@@ -533,6 +544,8 @@ async fn the_environment_adds_an_export_and_leaves_out_a_bucket() {
         fs::read_to_string(copy.join("extra/database/dump")).unwrap(),
         "dump\n"
     );
+    // What the program leaves behind could still write to its export.
+    gone(hanging(&fixture.restic("pid")).await).await;
     let buckets = copy.join("project/data/storage/buckets");
     assert!(buckets.join("files/object").exists());
     assert!(!buckets.join("media").exists());
@@ -564,10 +577,8 @@ async fn the_environment_adds_an_export_and_leaves_out_a_bucket() {
 async fn objects_kept_outside_the_copied_folder_are_refused_or_left_out() {
     let cloud = json!({"name":"cloud","provider":"s3","bucket":"far"});
     let docs = json!({"name":"docs","provider":"local","bucket":"files"});
-    let list = json!({"config_id":"its-entry","buckets":[cloud, docs]});
     let kept_in = |folder: &str| {
-        let settings = json!({"providers":{"local":{"data_dir":folder}}});
-        Some((list.clone(), settings))
+        Some(json!({"config_id":"its-entry","buckets":[cloud, docs],"local_data_dir":folder}))
     };
     let mut fixture = Fixture::new().await;
     // The folder it used before is still there.
@@ -593,12 +604,18 @@ async fn objects_kept_outside_the_copied_folder_are_refused_or_left_out() {
             Err("STORAGE_NOT_RUNNING".into())
         );
     }
-    // An older one does not say where its settings are.
-    fixture.storage = Some((json!({"buckets":[docs]}), Value::Null));
-    assert_eq!(
-        fixture.call(&mut worker, "backup::run").await,
-        Err("STORAGE_UNREADABLE".into())
-    );
+    // An older one does not say which folder it uses, or not even where its
+    // settings are.
+    for older in [
+        json!({"config_id":"its-entry","buckets":[docs]}),
+        json!({"buckets":[docs]}),
+    ] {
+        fixture.storage = Some(older);
+        assert_eq!(
+            fixture.call(&mut worker, "backup::run").await,
+            Err("STORAGE_UNREADABLE".into())
+        );
+    }
     // Nothing was made for a backup that does not happen.
     assert_eq!(fixture.log(), "");
     assert!(fixture.secrets.is_empty());
@@ -608,9 +625,8 @@ async fn objects_kept_outside_the_copied_folder_are_refused_or_left_out() {
         kept_in("./data/../data/storage"),
         // Its home lies beside the project.
         kept_in("~/../project/data/storage"),
-        // Without the setting it is the default, and a cloud bucket has none.
-        Some((list.clone(), json!({}))),
-        Some((json!({"buckets":[cloud]}), Value::Null)),
+        // A cloud bucket has none.
+        Some(json!({"config_id":"its-entry","buckets":[cloud]})),
     ] {
         fixture.storage = good;
         fixture.call(&mut worker, "backup::run").await.unwrap();
@@ -882,7 +898,11 @@ async fn stopping_ends_the_preparation_or_restic_and_leaves_no_copy() {
     let pid = fixture.restic("pid");
     script(
         &program,
-        &format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n", pid.display()),
+        // What it starts has to end as well.
+        &format!(
+            "#!/bin/sh\nsleep 60 &\necho $! > '{}'\nwait\n",
+            pid.display()
+        ),
     );
     fixture.prepare = Some(program.clone());
     let staged = fixture.project(".backup/staged");
@@ -902,15 +922,46 @@ async fn stopping_ends_the_preparation_or_restic_and_leaves_no_copy() {
         let status = fixture.call(&mut worker, "backup::status").await.unwrap();
         assert_eq!(status["running"], true);
         worker.terminate();
-        assert!(!alive(process));
+        gone(process).await;
         assert!(!staged.exists());
     }
     assert!(!fixture.log().contains("forget"));
 }
 
 #[tokio::test]
+async fn a_preparation_ends_with_a_worker_that_is_killed() {
+    let mut fixture = Fixture::new().await;
+    let program = fixture.dir.path().join("prepare");
+    let pid = fixture.restic("pid");
+    script(
+        &program,
+        &format!(
+            "#!/bin/sh\nsleep 60 &\necho $! > '{}'\nwait\n",
+            pid.display()
+        ),
+    );
+    fixture.prepare = Some(program);
+    let mut worker = fixture.start().await;
+    fixture.send(&mut worker, "backup::run", json!({})).await;
+    let process = tokio::select! {
+        process = hanging(&pid) => process,
+        _ = fixture.serve(&mut worker, |_| false) => unreachable!(),
+    };
+    worker.worker.0.kill().unwrap();
+    gone(process).await;
+}
+
+#[tokio::test]
 async fn stopping_while_the_repository_is_created_does_not_break_it() {
     let mut fixture = Fixture::new().await;
+    for (name, value) in [
+        ("BACKUP_ACCESS_KEY_ID", "example"),
+        ("BACKUP_SECRET_ACCESS_KEY", "fixture+/="),
+    ] {
+        let secret = (json!(["backup"]), Some("keeper"), value.into());
+        fixture.secrets.insert(name.into(), secret);
+    }
+    fixture.destination = S3;
     fs::write(fixture.restic("slow"), "").unwrap();
     let creating = fixture.restic("creating");
     let mut worker = fixture.start().await;
@@ -923,8 +974,22 @@ async fn stopping_while_the_repository_is_created_does_not_break_it() {
     let group = -(worker.worker.0.id() as i32);
     // SAFETY: the worker is not reaped yet, so its group still exists.
     assert_eq!(unsafe { libc::kill(group, libc::SIGTERM) }, 0);
-    worker.worker.0.wait().unwrap();
-    assert!(fixture.restic("created").exists());
+    let begin = Instant::now();
+    while worker.worker.0.try_wait().unwrap().is_none() {
+        assert!(begin.elapsed() < Duration::from_secs(30));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The worker does not wait that long. Restic has its sign-in and goes on.
+    let created = fixture.restic("created");
+    assert!(!created.exists());
+    fs::remove_file(fixture.restic("slow")).unwrap();
+    let begin = Instant::now();
+    while !created.exists() {
+        assert!(begin.elapsed() < Duration::from_secs(30));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let environment = fs::read_to_string(fixture.restic("environment")).unwrap();
+    assert_eq!(environment, "example fixture+/=\n");
     assert!(!fixture.log().contains("backup"));
     let mut worker = fixture.start().await;
     fixture.call(&mut worker, "backup::run").await.unwrap();

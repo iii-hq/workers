@@ -345,6 +345,20 @@ async fn recovery(world: Arc<World>) {
     until(&iii, "backup::status", |_| true).await;
     let refused = call(&iii, "backup::run", json!({})).await.unwrap_err();
     assert_eq!(refused.code(), Some("STORAGE_MOVED"), "{refused}");
+    // `storage` cannot apply these and stays in the other folder.
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut settings = objects_in("data/storage");
+    settings["value"]["providers"]["local"]["http"] =
+        json!({"bind_address":taken.local_addr().unwrap().to_string()});
+    call(&iii, "configuration::set", settings).await.unwrap();
+    let tried = || fs::read_to_string(world.path("storage.log")).unwrap();
+    let begin = Instant::now();
+    while !tried().contains("configuration reload failed") {
+        assert!(begin.elapsed() < Duration::from_secs(60), "{}", tried());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let refused = call(&iii, "backup::run", json!({})).await.unwrap_err();
+    assert_eq!(refused.code(), Some("STORAGE_MOVED"), "{refused}");
     let settings = objects_in("data/storage");
     call(&iii, "configuration::set", settings).await.unwrap();
     // It follows a moment later, so write until an object arrives here.

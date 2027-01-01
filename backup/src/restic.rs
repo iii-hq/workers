@@ -30,17 +30,50 @@ pub fn repository_id(location: &str) -> String {
     format!("{:x}", Sha256::digest(location.as_bytes()))
 }
 
-/// Ask first, so restic can remove its repository lock, then insist.
+/// Runs the program `$0` in a process group of its own. Standard input is a
+/// pipe that only this worker holds: once the worker is gone, however it ended,
+/// the group ends too. So does what the program leaves behind. No export goes on
+/// while it is copied, or beside the next one.
+const SUPERVISED: &str = "
+exec 3<&0 </dev/null
+{ read -r _ <&3; trap '' TERM; kill -s TERM 0; sleep 1; kill -s KILL 0; } &
+exec 3<&-
+\"$0\"
+code=$?
+trap '' TERM
+kill -s TERM 0
+exit $code
+";
+
+/// Whether `child` has ended. It is not reaped, so its number stays taken, as
+/// that of its process group does.
+fn ended(child: &Child) -> bool {
+    // SAFETY: all zeros is a valid value, which waitid leaves if it finds nothing.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: info is writable, and the child is not reaped yet.
+    let asked = unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, options) };
+    asked != 0 || info.si_signo != 0
+}
+
+/// Ask first, so restic can remove its repository lock, then insist. A child
+/// that leads a process group ends with everything in it, which gets a second.
 fn end(child: &mut Child) {
-    // SAFETY: the child is not reaped yet, so its PID cannot have been reused.
-    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-    for _ in 0..30 {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
+    let pid = child.id() as i32;
+    // SAFETY: the child is not reaped before the end of this function, so its
+    // number, and that of a group it leads, cannot be somebody else's.
+    let leads = unsafe { libc::getpgid(pid) } == pid;
+    let target = if leads { -pid } else { pid };
+    // SAFETY: as above.
+    unsafe { libc::kill(target, libc::SIGTERM) };
+    for tenths in 0..30 {
+        if ended(child) && (!leads || tenths >= 10) {
+            break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = child.kill();
+    // SAFETY: as above.
+    unsafe { libc::kill(target, libc::SIGKILL) };
     let _ = child.wait();
 }
 
@@ -154,12 +187,29 @@ impl Repository<'_> {
         }
         // The output goes to a file. Sixty progress lines a second would fill it.
         cmd.env("RESTIC_PROGRESS_FPS", "0.1");
-        let credentials = self
-            .auth
-            .aws
-            .as_ref()
-            .map(|(id, secret)| profile::Profile::attach(&mut cmd, &self.host.home, id, secret))
-            .transpose()?;
+        // A repository whose creation was cut short has a key and no config, and
+        // restic then refuses to create or open it. So a stop, which Compose
+        // sends to the whole process group, must not reach this one command, and
+        // it must get by without this worker.
+        let creates = args == ["init"];
+        let credentials = match &self.auth.aws {
+            // It asks for them again after seconds, when this worker may be gone
+            // and its pipe would block. Like the pipe, its environment is open
+            // only to this user.
+            Some((id, secret)) if creates => {
+                cmd.env("AWS_ACCESS_KEY_ID", id)
+                    .env("AWS_SECRET_ACCESS_KEY", secret)
+                    .env("AWS_EC2_METADATA_DISABLED", "true");
+                None
+            }
+            Some((id, secret)) => Some(profile::Profile::attach(
+                &mut cmd,
+                &self.host.home,
+                id,
+                secret,
+            )?),
+            None => None,
+        };
         if self.location.starts_with("sftp:") {
             cmd.args([
                 "-o",
@@ -183,10 +233,6 @@ impl Repository<'_> {
         .stderr(Stdio::null());
         let output = tempfile::tempfile_in(&self.host.home)?;
         cmd.stdout(output.try_clone()?);
-        // A repository whose creation was cut short has a key and no config, and
-        // restic then refuses to create or open it. So a stop, which Compose
-        // sends to the whole process group, must not reach this one command.
-        let creates = args == ["init"];
         if creates {
             cmd.process_group(0);
         }
@@ -356,10 +402,13 @@ impl Repository<'_> {
                     program.is_absolute(),
                     fault("PREPARE_FAILED", "BACKUP_PREPARE must be an absolute path")
                 );
-                let mut child = Command::new(program)
-                    .stdin(Stdio::null())
+                let mut child = Command::new("/bin/sh")
+                    .args(["-c", SUPERVISED])
+                    .arg(program)
+                    .stdin(Stdio::piped())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
+                    .process_group(0)
                     .spawn()
                     .explain("PREPARE_FAILED", || {
                         "cannot start the BACKUP_PREPARE program".into()
