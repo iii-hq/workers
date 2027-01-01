@@ -140,6 +140,11 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import {
+  hasFindRequest,
+  onFindRequest,
+  takeFindRequest,
+} from '@/lib/chat-requests'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
@@ -171,6 +176,7 @@ import {
   useHarnessCatalog,
 } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
+import { isShown } from '@/lib/is-shown'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
 import {
   dismissLimit,
@@ -4632,10 +4638,40 @@ export function ChatView({
     inView: () => entriesInView(viewRef.current),
   })
   const showFind = find.show
+  const showFindAt = find.showAt
   const showFindRef = useRef(showFind)
+  const showFindAtRef = useRef(showFindAt)
   useEffect(() => {
     showFindRef.current = showFind
+    showFindAtRef.current = showFindAt
   })
+  // A hit of the palette's search opens this chat at its message.
+  useEffect(() => {
+    let timer: number | undefined
+    const take = () => {
+      if (!hasFindRequest(conversation.id)) return
+      const view = viewRef.current
+      // The same chat in a pane behind another tab leaves it to the one shown,
+      // or to itself once it is.
+      if (!view || view.closest('[inert]') || !isShown(view)) {
+        timer = window.setTimeout(take, 100)
+        return
+      }
+      const hit = takeFindRequest(conversation.id)
+      if (hit) showFindAtRef.current(hit)
+    }
+    const soon = () => {
+      window.clearTimeout(timer)
+      // Behind the palette's closing, which gives the focus back.
+      timer = window.setTimeout(take)
+    }
+    soon()
+    const stop = onFindRequest(soon)
+    return () => {
+      stop()
+      window.clearTimeout(timer)
+    }
+  }, [conversation.id])
   // The pane's commands are the main chat's: a side chat listens by itself.
   const inSideChat = side !== undefined
   useEffect(() => {

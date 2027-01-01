@@ -51,7 +51,7 @@ export function ChatFindBar({
   const typed = find.query.trim() !== ''
   const count = !typed
     ? ''
-    : total === 0
+    : index < 0
       ? counting
         ? 'Searching…'
         : 'No results'

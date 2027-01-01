@@ -160,6 +160,8 @@
   the search bar, ⌘G and ⇧⌘G (Ctrl+G), and Escape goes back to where you were. Pressed again, ⌘F is
   the browser's own search. Older messages need a session-manager with `session::find`; without it
   the bar says that they aren't searched.
+- **A search hit opens the chat at its message.** A chat found in the palette by what was said in it
+  opens with the chat's own search at that message, the words marked, wherever in the chat it is.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.

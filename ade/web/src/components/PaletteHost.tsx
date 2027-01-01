@@ -37,7 +37,11 @@ import {
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { hideSideChats } from '@/lib/chat-aside'
-import { requestChatShown } from '@/lib/chat-requests'
+import {
+  type ChatHit,
+  requestChatShown,
+  requestFindInChat,
+} from '@/lib/chat-requests'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -243,8 +247,10 @@ export function PaletteHost({
   // Chats are searched by what was said in them, on the server; the local
   // rows below only know titles (and only the most recent forty).
   const openChat = useCallback(
-    (id: string) => {
+    (id: string, at: ChatHit | null = null) => {
       select(id)
+      // Found by a message: the chat opens there, with its search set to it.
+      requestFindInChat(id, at)
       // The chat screen may mount for this, in another workspace: its pane
       // then opens on this chat, not on the one it showed last.
       requestChatShown(id)
