@@ -163,6 +163,10 @@ SHARED_TEST_SUPPORT = {
     "identity/src/": ("chat-client",),
     "chat-server/Cargo.toml": ("chat-client",),
     "chat-server/src/": ("chat-client",),
+    # reader's end-to-end test reads through the web, pdf and document workers.
+    "web/": ("reader",),
+    "pdf/": ("reader",),
+    "document/": ("reader",),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),

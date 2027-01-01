@@ -206,6 +206,9 @@ envelope with `response_format: "base64"`.
 
 ## Page readers
 
+[`reader`](https://github.com/iii-hq/workers/tree/main/reader) is one: it reads
+PDFs and office files.
+
 A plain fetch reads an HTML page. A link to a PDF, an office file, a page
 that renders in script, or a video whose words are in its transcript comes
 back as bytes or as an empty shell. A configured `page_reader` can return

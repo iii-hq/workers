@@ -717,6 +717,9 @@ rules:
   # sandbox-code-runner): internal hot-reload hooks, same pattern
   # as the other on-config-change denies.
   - '!web::on-config-change'
+  # reader: web asks it; an agent uses web::fetch, which checks the address.
+  - '!reader::web::fetch'
+  - '!reader::on-config-change'
   - '!workflow::on-config-change'
   - '!fp::on-config-change'
   - '!sandbox-code-runner::on-config-change'

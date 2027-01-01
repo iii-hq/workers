@@ -1,0 +1,49 @@
+[workspace]
+
+[package]
+name = "reader"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+description = "The page reader behind web::fetch: hands PDFs and office files to the workers that can read them, and keeps the text."
+
+[lib]
+name = "reader"
+path = "src/lib.rs"
+
+[[bin]]
+name = "reader"
+path = "src/main.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+# The SDK's own baggage: a read that goes on after its call was answered keeps the entry that stops a loop.
+iii-helpers = "=0.27.0"
+iii-config-client = { path = "../crates/config-client" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "0.8"
+base64 = "0.22"
+sha2 = "0.10"
+# Plain text out of the Markdown the other workers answer with.
+pulldown-cmark = { version = "0.13", default-features = false }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+clap = { version = "4", features = ["derive", "env"] }
+
+[dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
+jsonschema = { version = "0.18", default-features = false, features = ["draft202012"] }
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+wiremock = "0.6"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

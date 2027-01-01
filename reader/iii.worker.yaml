@@ -1,0 +1,29 @@
+iii: v1
+name: reader
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: reader
+tags: [web, pdf, documents, page-reader, markdown]
+description: The page reader behind web::fetch. It hands links to PDFs and office files to the pdf and document workers, and answers with their text, window by window.
+
+runtime:
+  kind: rust
+
+# How a supervisor starts this worker from a source checkout.
+scripts:
+  install: cargo build
+  start: cargo run --bin reader
+
+config:
+  # The largest file to read, in bytes. web's max_response_bytes counts too.
+  max_download_bytes: 20971520
+  # How long a text is kept in memory for its next windows.
+  keep_minutes: 10
+
+dependencies:
+  configuration: "latest"
+  # Fetches every link, with its address checks.
+  web: "latest"

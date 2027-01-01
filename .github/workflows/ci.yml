@@ -263,6 +263,8 @@ jobs:
           )
           # Its end-to-end tests run State, whose build embeds its frontends.
           if [[ "$WORKER" == home ]]; then roots+=(../state); fi
+          # Likewise reader's, which run web and pdf.
+          if [[ "$WORKER" == reader ]]; then roots+=(../web ../pdf); fi
 
           bundles=()
           for root in "${roots[@]}"; do
@@ -575,6 +577,27 @@ jobs:
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
+
+      # reader: web::fetch through the real web, pdf and document of this checkout.
+      # Without them the suite above skips it.
+      - name: End to end (reader)
+        if: matrix.worker == 'reader'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          III_E2E_REQUIRE: '1'
+          III_WORKERS_BIN: ${{ runner.temp }}/workers/debug
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          III_ENGINE_BIN=$(command -v iii)
+          export III_ENGINE_BIN
+          iii --version
+          for worker in web pdf document; do
+            cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker" --target-dir "$RUNNER_TEMP/workers"
+          done
+          cargo test --locked --test end_to_end
 
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.
