@@ -427,6 +427,20 @@ describe('on a phone, in the Dock', () => {
     expect(callsOf(host, 'browser::navigate')).toEqual([{ session_id: 'n1', url: fake.link }])
   })
 
+  it('keeps a held link in its profile and keeps closed pages out of the chat', async () => {
+    const profile = { id: 'work', name: 'Work', agents: false }
+    const { host, fake } = await opened({}, { profile })
+    fake.profiles = [profile]
+    await press(host)
+    await host.type('held-wish', 'Make it bigger')
+    await host.press('held-send')
+    expect([host.chats, host.clipboard]).toEqual([[], []])
+    expect(host.toasts.at(-1)?.text).toContain("Can't ask")
+    fake.link = 'https://shop.acme.example/checkout'
+    await host.press('held-tab')
+    expect(callsOf(host, 'browser::sessions::start')).toEqual([{ profile: 'work', preview: false }])
+  })
+
   it('goes to the conversation with what the person wants, and is let go', async () => {
     const { host } = await opened()
     await press(host)

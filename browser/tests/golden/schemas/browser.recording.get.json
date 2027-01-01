@@ -257,6 +257,13 @@
             "description": "Where the video is, absolute. While it records: where it will be.",
             "type": "string"
           },
+          "profile": {
+            "description": "The browser profile of the tab, by its id. Absent for an incognito tab, and in a recording from before there were several: that is of the default one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "recording_id": {
             "type": "string"
           },

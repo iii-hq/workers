@@ -1099,6 +1099,12 @@ eachApp('handoff and closed tabs', () => {
     expect(subsOf(host, 'browser::on-handoff-requested')).toEqual([tabObserver('t1')])
   })
 
+  it('an incognito tab that closed to make room says so', async () => {
+    const { host } = await opened('t1')
+    await host.emitObserved('browser::on-session-stopped', { session_id: 't1', reason: 'make_room', timestamp: 1 })
+    expect(host.find('tab-closed').props?.title).toBe('This tab was closed (it made room for another profile)')
+  })
+
   it('a tab that stopped while open says so, with Back to tabs', async () => {
     const { host } = await opened('t1')
     await host.emitObserved('browser::on-session-stopped', { session_id: 't1', reason: 'crashed', timestamp: 1 })

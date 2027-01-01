@@ -90,6 +90,7 @@ import { WrongSheet } from './wrong'
 const CLOSED = new Map<string, string>([
   ['crashed', 'it crashed'],
   ['expired', 'it expired'],
+  ['make_room', 'it made room for another profile'],
   ['idle', 'it was idle'],
   ['stopped', 'elsewhere'],
   ['closed', 'by its page'],
@@ -130,8 +131,6 @@ export function TabPage(props: TabPageProps) {
   const kind = !own ? 'classic' : desk() ? 'desk' : 'dock'
   const [live, setLive] = createSignal(true)
   const [viewError, setViewError] = createSignal<string | null>(null)
-  // It leaves the list before its page says that it was closed.
-  const wasIncognito = sessionOf(tab.id)?.incognito === true
   let menuButton: NodeRef | undefined
 
   // A handoff is for the person looking at the tab: observed while it is on
@@ -610,7 +609,7 @@ export function TabPage(props: TabPageProps) {
     const url = await browser.textOf(tab.id, linkOf(h))
     if (!url) iii.ui.toast('There is no link there')
     else if (!isWebUrl(url)) iii.ui.toast(NOT_WEB, 'error')
-    else await openAt(url, sessionOf(tab.id)?.incognito === true, tab)
+    else await openAt(url, tab)
   }
 
   const change = async (h: Held, wish: string) => {
@@ -874,7 +873,7 @@ export function TabPage(props: TabPageProps) {
               testTag="open-again"
               kind="primary"
               enabled={online() && !starting()}
-              onPress={() => void openAt(tab.url(), wasIncognito, tab)}
+              onPress={() => void openAt(tab.url(), tab)}
             >
               Open it again
             </Button>

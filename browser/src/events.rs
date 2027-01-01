@@ -5,7 +5,7 @@
 //! delivers the call to every observer whose filters match, and the emitter
 //! never waits for them.
 //!
-//! `browser::on-frame-event` takes `{ session_id? }` args: an observer with a
+//! The frame, field and question events take `{ session_id? }` args: an observer with a
 //! `session_id` receives that tab's frames only, and the frame pump encodes
 //! nothing for a tab nobody watches. Every other function takes no args;
 //! observers select a tab with a filter on `input.session_id`.
@@ -22,6 +22,10 @@ use iii_sdk::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::profiles::TabProfile;
+use crate::screen;
+use crate::session::{AsleepBecause, Sessions};
 
 pub const ON_SESSION_STARTED_FN: &str = "browser::on-session-started";
 pub const ON_SESSION_STOPPED_FN: &str = "browser::on-session-stopped";
@@ -44,6 +48,8 @@ pub const ON_CHROMIUM_INSTALL_PROGRESS_FN: &str = "browser::on-chromium-install-
 /// or `browser::on-ask-event` without a `session_id` is filed under: every call
 /// of them lists it.
 const ALL_SESSIONS: &str = "*";
+/// The same for one that is no screen's, whose keys are apart from theirs.
+const ALL_OPEN_SESSIONS: &str = "others|*";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {
@@ -127,7 +133,7 @@ impl EventKind {
                  calls it."
             }
             EventKind::SessionStopped => {
-                "A browser tab closed for good (stopped, idle, expired, crashed, or closed by its \
+                "A browser tab closed for good (stopped, idle, expired, crashed, to make room, or closed by its \
                  own page). Returns the \
                  SessionStoppedEvent it is called with. No args; filter on input.session_id. \
                  Private: only the browser worker calls it."
@@ -306,20 +312,70 @@ fn event_source<E: JsonSchema>() -> RegisterFunction {
         .private()
 }
 
-/// The functions of `matched_by_session`: an observer with a
-/// `session_id` is filed under it, one without under [`ALL_SESSIONS`]; an event
-/// matches both its tab's key and [`ALL_SESSIONS`].
-fn session_match() -> Match {
+/// Whether only the person's screens may be told of a call of this function with
+/// this input.
+type Hidden = dyn Fn(&str, &Value) -> bool + Send + Sync;
+
+/// Frames, fields and questions: an observer with a `session_id` is filed under
+/// it, one without under [`ALL_SESSIONS`]; a frame matches both its tab's
+/// key and [`ALL_SESSIONS`]. Observers whose target is no screen's are filed
+/// apart, and an event that is `hidden` matches none of theirs.
+fn session_match(id: &'static str, hidden: Arc<Hidden>) -> Match {
+    let others = |session_id: &str| format!("others|{session_id}");
     Match::keys(
-        |obs| match obs.args_value().get("session_id").and_then(Value::as_str) {
-            Some(session_id) => Keys::from(session_id),
-            None => Keys::from(ALL_SESSIONS),
+        move |obs| {
+            let session = obs.args_value().get("session_id").and_then(Value::as_str);
+            match (session, screen::is_a_screens(obs.target())) {
+                (Some(session_id), true) => Keys::from(session_id),
+                (None, true) => Keys::from(ALL_SESSIONS),
+                (Some(session_id), false) => Keys::from(others(session_id)),
+                (None, false) => Keys::from(ALL_OPEN_SESSIONS),
+            }
         },
-        |call| match call.input.get("session_id").and_then(Value::as_str) {
-            Some(session_id) => Keys::from(vec![session_id, ALL_SESSIONS]),
-            None => Keys::from(ALL_SESSIONS),
+        move |call| {
+            let mut keys = vec![ALL_SESSIONS.to_string()];
+            let session = call.input.get("session_id").and_then(Value::as_str);
+            keys.extend(session.map(str::to_string));
+            if !hidden(id, &call.input) {
+                keys.push(ALL_OPEN_SESSIONS.to_string());
+                keys.extend(session.map(others));
+            }
+            Keys::from(keys)
         },
     )
+}
+
+/// What happens in a profile that is closed to agents is told to the person's
+/// own screens and to nobody else, whoever set the observer up. Asked anew for
+/// every call, so a profile that is closed or opened counts from the next one on.
+pub fn keep_to_screens(iii: &IIIClient, sessions: &Arc<Sessions>) {
+    let sessions = Arc::downgrade(sessions);
+    let hidden: Arc<Hidden> = Arc::new(move |function_id: &str, input: &Value| {
+        sessions
+            .upgrade()
+            .is_none_or(|sessions| sessions.hidden_from_agents(function_id, input))
+    });
+    let events = EventKind::all().into_iter().filter_map(|kind| {
+        let id = kind.function_id();
+        if kind.matched_by_session() {
+            iii.on_observation_match_for(id, session_match(id, hidden.clone()));
+            None
+        } else {
+            Some(id)
+        }
+    });
+    let functions = crate::functions::catalog()
+        .into_iter()
+        .map(|spec| spec.function_id);
+    for id in events.chain(functions) {
+        let hidden = hidden.clone();
+        iii.on_observation_match_for(
+            id,
+            Match::predicate(move |obs, call| {
+                screen::is_a_screens(obs.target()) || !hidden(id, &call.input)
+            }),
+        );
+    }
 }
 
 /// Where every observer an agent sets up delivers (the harness's
@@ -334,7 +390,8 @@ const NOT_FOR_AGENTS: &str = "the live picture, what a person picks and the fiel
 /// every observer.
 pub fn register_event_functions(iii: &IIIClient) {
     for kind in EventKind::all().iter().filter(|k| k.matched_by_session()) {
-        iii.on_observation_match_for(kind.function_id(), session_match());
+        let id = kind.function_id();
+        iii.on_observation_match_for(id, session_match(id, Arc::new(|_, _| false)));
     }
     for kind in [
         EventKind::FrameEvent,
@@ -388,8 +445,9 @@ pub struct SessionStartedEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionStoppedEvent {
     pub session_id: String,
-    /// One of `stopped`, `idle`, `expired`, `crashed`, or `closed` for a window
-    /// of a site's that closed by itself.
+    /// One of `stopped`, `idle`, `expired`, `crashed`, `closed` by its page, or `make_room`: an
+    /// incognito tab closed because another profile's browser needed the room
+    /// (`max_browsers`).
     pub reason: String,
     pub timestamp: i64,
 }
@@ -407,6 +465,14 @@ pub struct SessionUpdatedEvent {
     pub active: bool,
     pub url: String,
     pub title: String,
+    /// The browser profile the tab is in; absent for the default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<TabProfile>,
+    /// Why the tab sleeps, when it was not left alone: `make_room` (another
+    /// profile's browser needed the room, `max_browsers`) or `crashed` (the
+    /// browser of its profile died). Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asleep_because: Option<AsleepBecause>,
     /// Who has the page now, as in `browser::sessions::list`. Null: nobody.
     #[serde(default)]
     pub holder: Option<crate::holder::Holder>,
@@ -467,6 +533,10 @@ pub enum RecordingChange {
 pub struct RecordingChangedEvent {
     pub recording_id: String,
     pub session_id: String,
+    /// The browser profile the tab was in, by its id; absent for an incognito
+    /// tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     pub change: RecordingChange,
     /// Who began it. Absent for one of an older worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]

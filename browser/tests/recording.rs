@@ -196,6 +196,7 @@ fn plan(format: Format, path: Option<PathBuf>) -> Plan {
         title: "Orders".to_string(),
         url: "http://localhost:3000/orders".to_string(),
         incognito: false,
+        profile: None,
         requested_by: None,
         by: Starter::Person,
         started_by: StartedBy {
@@ -1593,6 +1594,11 @@ async fn an_incognito_tab_leaves_the_video_and_nothing_about_the_page() {
     let record = std::fs::read_to_string(library.dir().join(&names[0])).unwrap();
     assert!(!record.contains("Orders") && !record.contains("localhost"));
     assert_eq!(library.moments(id)[0].text, "Pressed on the page");
+    let saved: Value = serde_json::from_str(&record).unwrap();
+    assert!(saved.get("moments").is_none() && saved.get("started_by").is_none());
+    let (again, _) = library_with(&dir, WorkerConfig::default());
+    assert!(again.moments(id).is_empty());
+    assert!(again.get(id).unwrap().started_by.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1872,6 +1878,29 @@ async fn a_caller_who_leaves_does_not_break_an_upload_off() {
     shelf.gate.as_ref().unwrap().add_permits(10);
     assert_eq!(changes.first(1).await, ["kept"]);
     assert_eq!(*shelf.bytes.lock().unwrap(), bytes);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_that_closes_during_an_upload_stops_the_copy() {
+    let dir = Dir::new();
+    let (library, _, _) = library_to_keep(&dir, &["rec-1"]);
+    let shelf = Arc::new(Shelf::default());
+    let sent = shelf.clone();
+    let result = browser::recorder::keep::keep_if(
+        shelf.clone(),
+        library.clone(),
+        "rec-1".into(),
+        None,
+        None,
+        move |_| sent.bytes.lock().unwrap().is_empty(),
+    )
+    .await;
+    assert!(result.unwrap_err().contains("no recording"));
+    assert_eq!(shelf.bytes.lock().unwrap().len(), 64 * 1024);
+    let calls = shelf.calls.lock().unwrap();
+    assert_eq!(calls.last().unwrap(), "storage::uploadAbort");
+    assert!(!calls.iter().any(|call| call == "storage::uploadFinish"));
+    assert!(library.get("rec-1").unwrap().kept.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

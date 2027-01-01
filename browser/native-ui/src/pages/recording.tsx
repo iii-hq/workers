@@ -303,7 +303,7 @@ export function RecordingPage(props: { params: JsonObject }) {
                         icon="at-sign"
                         width={-1}
                         loading={asking()}
-                        onPress={() => void tell(talk(r()), toShow(r(), moments()))}
+                        onPress={() => void tell(r(), talk(r()), toShow(r(), moments()))}
                       >
                         {wordsFor(talk(r()), (name) => `Show it to ${name}`)}
                       </Button>

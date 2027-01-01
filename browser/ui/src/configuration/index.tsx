@@ -53,6 +53,7 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'data_dir',
   'headless',
   'max_sessions',
+  'max_browsers',
   'console_buffer',
   'network_buffer',
   'viewport_width',
@@ -90,6 +91,7 @@ const DEFAULTS = {
   data_dir: './data/browser',
   headless: true,
   max_sessions: 4,
+  max_browsers: 3,
   console_buffer: 500,
   network_buffer: 500,
   viewport_width: 1280,
@@ -149,6 +151,7 @@ const FIELD_SECTION: Record<string, SectionId> = {
   data_dir: 'launch',
   headless: 'launch',
   max_sessions: 'launch',
+  max_browsers: 'launch',
   allow_attach: 'launch',
   viewport_width: 'viewport',
   viewport_height: 'viewport',
@@ -912,8 +915,8 @@ function configSections(value: JsonObject): Array<{ id: SectionId; label: string
   ]
 }
 
-/** The browser's "Clear browsing data" for everything, from Settings: wipes
- * the profile (every site's cookies, logins, storage, cache) and downloads.
+/** The browser's "Clear browsing data" for the default profile, from Settings:
+ * wipes it (every site's cookies, logins, storage, cache) and downloads.
  * Tabs stay and reopen signed out. Rendered only with a bus client. */
 function ClearBrowserData({ iii }: { iii: ExtensionIii }) {
   const [confirming, setConfirming] = useState(false)
@@ -936,7 +939,8 @@ function ClearBrowserData({ iii }: { iii: ExtensionIii }) {
         headline="Clear browser data"
         detail={
           <>
-            Signs you out of every site and deletes downloads. This can't be undone.
+            Signs you out of every site in the default profile and deletes its downloads. This can't be
+            undone. Other profiles are cleared under "Manage profiles" in the browser.
             <div className="br-cfg-danger-action">
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => setConfirming(true)}>
                 {busy ? 'Clearing' : 'Clear browser data'}
@@ -953,9 +957,9 @@ function ClearBrowserData({ iii }: { iii: ExtensionIii }) {
       <ConfirmDialog
         open={confirming}
         onOpenChange={setConfirming}
-        title="Clear all browser data?"
-        description="You'll be signed out of every site and downloads will be deleted. Tabs stay open."
-        confirmLabel="Clear everything"
+        title="Clear the default profile?"
+        description="You'll be signed out of every site in it and its downloads will be deleted. Its tabs stay open; incognito tabs close."
+        confirmLabel="Clear data"
         onConfirm={clear}
       />
     </ConfigSection>
@@ -1098,13 +1102,23 @@ export function BrowserConfigEditor({
               <SettingsList className="br-cfg-section-list">
                 <NumberField
                   field="max_sessions"
-                  label="Maximum live tabs"
+                  label="Live tab target"
                   value={value.max_sessions}
                   placeholder={DEFAULTS.max_sessions}
                   min={1}
-                  hint="Beyond this, the oldest unwatched tab sleeps."
+                  hint="The least recently used tab that can sleep goes first. If all are busy, up to four more can open."
                   error={fieldError(errors, 'max_sessions')}
                   onChange={(next) => setNumber('max_sessions', next)}
+                />
+                <NumberField
+                  field="max_browsers"
+                  label="Maximum profiles in use"
+                  value={value.max_browsers}
+                  placeholder={DEFAULTS.max_browsers}
+                  min={1}
+                  hint="Each runs its own Chromium. A profile can sleep only when all its tabs can."
+                  error={fieldError(errors, 'max_browsers')}
+                  onChange={(next) => setNumber('max_browsers', next)}
                 />
                 <CheckField
                   field="headless"
@@ -1365,7 +1379,7 @@ export function BrowserConfigEditor({
                   label="Sleep idle tabs after (milliseconds)"
                   value={value.inactive_after_ms}
                   placeholder={DEFAULTS.inactive_after_ms}
-                  hint={`Currently ${durationLabel(numberValue(value.inactive_after_ms, DEFAULTS.inactive_after_ms))}. A tab nobody watches or calls for this long closes its page and keeps its place; selecting it loads the page again. Incognito tabs close instead. Set 0 to keep every page open.`}
+                  hint={`Currently ${durationLabel(numberValue(value.inactive_after_ms, DEFAULTS.inactive_after_ms))}. Busy tabs stay open. When an idle tab sleeps, selecting it loads the page again. Incognito tabs close instead. Set 0 to disable the idle timer.`}
                   error={fieldError(errors, 'inactive_after_ms')}
                   onChange={(next) => setNumber('inactive_after_ms', next)}
                 />

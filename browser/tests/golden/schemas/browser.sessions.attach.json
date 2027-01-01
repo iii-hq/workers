@@ -29,6 +29,14 @@
           "null"
         ]
       },
+      "profile": {
+        "description": "Refused: an attached browser runs on its own profile, not on one of this worker's.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "read_only": {
         "description": "Inspection-only session; see browser::sessions::start.",
         "default": null,

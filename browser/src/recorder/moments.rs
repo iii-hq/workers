@@ -86,6 +86,7 @@ struct State {
     tapped: Option<Instant>,
     /// Not on disk yet.
     is_new: bool,
+    forgotten: bool,
 }
 
 /// The moments of a film while it is made.
@@ -104,6 +105,7 @@ impl Moments {
                 moments: Vec::new(),
                 tapped: None,
                 is_new: false,
+                forgotten: false,
             }),
         }
     }
@@ -166,6 +168,14 @@ impl Moments {
         state.insert(Some(step.id), Moment { at_ms, kind, text });
     }
 
+    /// A late step or save after clearing the profile must not put the moments back.
+    pub(super) fn forget(&self) {
+        let mut state = self.state();
+        state.forgotten = true;
+        state.moments.clear();
+        state.tapped = None;
+    }
+
     pub fn all(&self) -> Vec<Moment> {
         let state = self.state();
         state
@@ -197,6 +207,9 @@ impl State {
     }
 
     fn insert(&mut self, id: Option<u64>, moment: Moment) {
+        if self.forgotten {
+            return;
+        }
         let at = self
             .moments
             .partition_point(|(_, other)| other.at_ms <= moment.at_ms);

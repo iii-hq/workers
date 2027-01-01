@@ -1,6 +1,6 @@
 {
   "function_id": "browser::sessions::start",
-  "description": "Open a browser tab (a session) and return its session_id. Tabs share one browser profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing it does is saved, and inactivity closes it for good; with `proxy` (one the operator allowed) that tab's traffic leaves through that proxy while other tabs are unaffected. From a shell, pass conversation_id=$III_SESSION_ID: the person who watches then sees whose page it is, and that conversation hears once they are done with a page you wait for.",
+  "description": "Open a browser tab (a session) and return its session_id. Tabs share one browser profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an unused tab sleeps and wakes on the next call. `profile` opens it in another profile, with sign-ins of its own (browser::profiles::list); the tab stays in it. incognito=true opens a PRIVATE tab: nothing it does is saved, and inactivity closes it for good; with `proxy` (one the operator allowed) that tab's traffic leaves through that proxy while other tabs are unaffected. From a shell, pass conversation_id=$III_SESSION_ID: the person who watches then sees whose page it is, and that conversation hears once they are done with a page you wait for.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "StartInput",
@@ -35,6 +35,14 @@
         "default": null,
         "type": [
           "boolean",
+          "null"
+        ]
+      },
+      "profile": {
+        "description": "The browser profile to open the tab in, by id or name (browser::profiles::list): a set of sign-ins of its own. Omit for the default one. The tab stays in it until it closes, also when it slept or the worker restarted. Not with `incognito`, and only on Chromium.",
+        "default": null,
+        "type": [
+          "string",
           "null"
         ]
       },
@@ -109,6 +117,17 @@
         "description": "True for a private tab; see `incognito` on the request.",
         "type": "boolean"
       },
+      "profile": {
+        "description": "The browser profile the tab is in; absent for the default one.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/TabProfile"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "read_only": {
         "type": "boolean"
       },
@@ -122,6 +141,27 @@
       },
       "url": {
         "type": "string"
+      }
+    },
+    "definitions": {
+      "TabProfile": {
+        "description": "The profile a tab is in, as viewers and callers are told.",
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "description": "Absent when the profile is gone: the tab then opens no more.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       }
     }
   }

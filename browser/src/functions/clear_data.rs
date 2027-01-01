@@ -1,7 +1,7 @@
 //! `browser::clear-data` — clear the browsing data of the site a tab is on
 //! (its cookies, its storage, plus the shared cache), the way a browser's
 //! per-site "Clear cookies and site data" does. `browser::clear-browser-data`
-//! is the whole-profile version: every tab, every site.
+//! is the whole-profile version: every tab of the profile, every site.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ pub struct ClearDataInput {
     /// Default true.
     #[serde(default)]
     pub cookies: Option<bool>,
-    /// Clear the HTTP cache (shared by every tab). Default true.
+    /// Clear the HTTP cache (shared by every tab of its profile). Default true.
     #[serde(default)]
     pub cache: Option<bool>,
     /// Clear localStorage / sessionStorage / IndexedDB for the current
@@ -30,7 +30,12 @@ pub struct ClearDataOutput {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct ClearBrowserDataInput {}
+pub struct ClearBrowserDataInput {
+    /// The browser profile to clear, by id or name (browser::profiles::list).
+    /// Omit for the default one. The other profiles are not touched.
+    #[serde(default)]
+    pub profile: Option<String>,
+}
 
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct ClearBrowserDataOutput {

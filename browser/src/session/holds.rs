@@ -67,8 +67,8 @@ pub struct Act {
 #[derive(Clone)]
 pub struct Leave {
     sessions: Arc<Sessions>,
-    /// None: for all tabs.
     tab: Option<String>,
+    profile: Option<String>,
     times: u64,
 }
 
@@ -76,6 +76,13 @@ impl Leave {
     /// Not once a person took the page, or was asked for something there, even
     /// when that is over: they must not find it done then.
     pub fn is_good(&self) -> bool {
+        if let Some(profile) = &self.profile {
+            let tabs = self.sessions.list_tabs();
+            let holds = self.sessions.holds();
+            return !tabs.iter().any(|tab| {
+                tab.profile_id() == profile.as_str() && holds.held_since(&tab.id, self.times)
+            });
+        }
         let (tab, times) = (self.tab.as_deref(), self.times);
         !self.sessions.holds().came_since(tab, times)
     }
@@ -141,6 +148,9 @@ impl Sessions {
         tab: &str,
         who: &Who,
     ) -> Result<Option<(Act, Leave)>, Held> {
+        if self.unseen_tab(tab) {
+            return Ok(None);
+        }
         let Some(begun) = self.of_tab(tab, |holds, now| holds.acts(tab, who, now)) else {
             // Whatever calls for a tab that is not there fails by itself.
             return Ok(None);
@@ -157,24 +167,27 @@ impl Sessions {
         let leave = Leave {
             sessions: self.clone(),
             tab: Some(tab.to_string()),
+            profile: None,
             times: begun.times,
         };
         Ok(Some((act, leave)))
     }
 
-    /// An agent acts in all pages from now on. None: a person has one, a private
-    /// one too.
-    pub fn agent_acts_in_all(self: &Arc<Self>) -> Option<Leave> {
+    /// An agent clears one profile. A private page counts in the default one.
+    pub fn agent_acts_in_profile(self: &Arc<Self>, profile: &str) -> Option<Leave> {
         let leave = Leave {
             sessions: self.clone(),
             tab: None,
+            profile: Some(profile.to_string()),
             times: self.holds().times(),
         };
-        (!self.any_held()).then_some(leave)
+        leave.is_good().then_some(leave)
     }
 
     pub fn agent_looks(&self, tab: &str, who: &Who) {
-        self.holds().looks(tab, who, Now::read());
+        if !self.unseen_tab(tab) {
+            self.holds().looks(tab, who, Now::read());
+        }
     }
 
     pub fn held(&self, tab: &str) -> Option<Held> {
@@ -186,10 +199,11 @@ impl Sessions {
     }
 
     /// Whether a person has a page of any tab, a private one too.
-    pub fn any_held(&self) -> bool {
+    pub fn any_held_in(&self, profile: Option<&str>) -> bool {
         let tabs = self.list_tabs();
         let holds = self.holds();
-        tabs.iter().any(|tab| holds.is_held(&tab.id))
+        tabs.iter()
+            .any(|tab| profile.is_none_or(|id| id == tab.profile_id()) && holds.is_held(&tab.id))
     }
 
     /// What an agent has to know of a person who used the page since its last
@@ -237,7 +251,9 @@ impl Sessions {
 
     /// See `Holds::stops`.
     pub fn stops(&self, tab: &str, who: &Who, held: &str) {
-        self.change_of_tab(tab, |holds, now| holds.stops(tab, who, held, now));
+        if !self.unseen_tab(tab) {
+            self.change_of_tab(tab, |holds, now| holds.stops(tab, who, held, now));
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -259,6 +275,9 @@ impl Sessions {
         }
         // Before their screen says that they have it: a worker that starts again
         // right now must know.
+        if let Some(page) = self.get(&tab.id) {
+            page.painting.changed.notify_one();
+        }
         if tab.persists() {
             self.persist();
         }
@@ -405,11 +424,13 @@ impl Sessions {
     // Tabs that come and go
 
     pub(super) fn tab_opened_by(&self, tab: &str, agent: &Who) {
-        self.change_of_tab(tab, |holds, now| holds.opened(tab, agent, now));
+        if !self.unseen_tab(tab) {
+            self.change_of_tab(tab, |holds, now| holds.opened(tab, agent, now));
+        }
     }
 
     pub(super) fn window_opened(&self, tab: &str, opener: &str, by: By) {
-        let for_agent = by == By::Agent;
+        let for_agent = by == By::Agent && self.tab(tab).is_some_and(|t| self.open_to_agents(&t));
         self.change_of_tab(tab, |holds, now| holds.window(tab, opener, for_agent, now));
     }
 
@@ -430,6 +451,22 @@ impl Sessions {
                 None => changed.changed().await.ok()?,
             }
         }
+    }
+
+    /// A handoff may be waiting for the person who still has the page.
+    pub(crate) async fn until_hidden(&self, tab: &str, also: Option<&str>) {
+        let mut changed = self.holding.changed.subscribe();
+        loop {
+            changed.borrow_and_update();
+            if self.unseen_tab(tab) || also.is_some_and(|id| self.unseen_tab(id)) {
+                return;
+            }
+            let _ = changed.changed().await;
+        }
+    }
+
+    pub(super) fn close_to_agents(&self, tab: &str) {
+        self.change(|holds, now| holds.screens_only(tab, now));
     }
 
     pub(super) fn tab_gone(&self, tab: &str) {
@@ -557,6 +594,7 @@ impl Sessions {
             // Told in the conversation (`session::message`), or by what it calls.
             Untold::Free(_) => {}
             Untold::Ended(ended) => {
+                self.remember_unseen_handoff(&ended.id, &ended.tab);
                 let resolved = HandoffResolvedEvent {
                     session_id: ended.tab.clone(),
                     handoff_id: ended.id,
@@ -746,6 +784,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn clearing_a_profile_forgets_its_steps_even_if_an_act_ends_later() {
+        let dir = Dir::new();
+        let sessions = registry(&dir);
+        let work = sessions.profiles.create("Work", true, 0).unwrap();
+        let tab = open(
+            &sessions,
+            OpenRequest {
+                profile: Some(work.id.clone()),
+                ..Default::default()
+            },
+        );
+        let other = open(&sessions, OpenRequest::default());
+        let who = Some("chat".to_string());
+        sessions.agent_does(&other, Doing::Look, &who).is_over(true);
+        let acting = sessions.agent_does(&tab, Doing::Script, &who);
+        assert_eq!(tab.all_steps().len(), 1);
+        sessions.clear_browser_data(&work.id).await.unwrap();
+        acting.is_over(true);
+        assert!(tab.all_steps().is_empty());
+        assert_eq!(other.all_steps().len(), 1);
+
+        sessions.agent_does(&tab, Doing::Look, &who).is_over(true);
+        assert_eq!(tab.all_steps().len(), 1);
+        sessions.remove_profile(&work.id).await.unwrap();
+        assert!(tab.all_steps().is_empty());
+        assert_eq!(other.all_steps().len(), 1);
+        assert!(sessions.stop(&other.id, "stopped").await);
+        assert!(other.all_steps().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_pages_of_the_profile_being_cleared_or_removed_count() {
+        let dir = Dir::new();
+        let sessions = registry(&dir);
+        let work = sessions.profiles.create("Work", true, 0).unwrap();
+        let tab = open(
+            &sessions,
+            OpenRequest {
+                profile: Some(work.id.clone()),
+                ..Default::default()
+            },
+        );
+        let other = sessions.agent_acts_in_profile(DEFAULT_ID).unwrap();
+        let here = sessions.agent_acts_in_profile(&work.id).unwrap();
+        assert!(sessions.take(&tab, "phone"));
+        assert!(other.is_good() && !here.is_good());
+        assert!(sessions.agent_acts_in_profile(&work.id).is_none());
+        assert!(sessions.remove_profile(&work.id).await.is_err());
+        assert!(sessions.give_back(&tab.id));
+        assert!(other.is_good() && !here.is_good());
+        assert!(sessions.agent_acts_in_profile(&work.id).is_some());
+        assert_eq!(sessions.remove_profile(&work.id).await, Ok(1));
+    }
+
+    #[tokio::test]
+    async fn closing_a_profile_ends_agents_requests_and_notices_but_keeps_the_person() {
+        let dir = Dir::new();
+        let sessions = registry(&dir);
+        let work = sessions.profiles.create("Work", true, 0).unwrap();
+        let new = || {
+            open(
+                &sessions,
+                OpenRequest {
+                    profile: Some(work.id.clone()),
+                    ..Default::default()
+                },
+            )
+        };
+        let (acting, asked, taken, free) = (new(), new(), new(), new());
+        let who = Some("chat".to_string());
+        sessions.tab_opened_by(&acting.id, &who);
+        assert!(sessions.holder(&acting.id).is_some());
+        sessions
+            .ask_person(&asked, &who, "Sign in", "Done")
+            .unwrap();
+        assert!(sessions.is_held(&asked.id));
+        for tab in [&taken, &free] {
+            assert!(sessions.take(tab, "phone"));
+            let held = sessions.held(&tab.id).unwrap();
+            sessions.stops(&tab.id, &who, &held.id);
+        }
+        assert!(sessions.give_back(&free.id));
+        let (hold, notice) = sessions.read_holds(|holds| {
+            holds
+                .untold()
+                .into_iter()
+                .find_map(|item| match item {
+                    Untold::Free(key) => Some((key, holds.owed(key)?.pop()?)),
+                    _ => None,
+                })
+                .unwrap()
+        });
+        sessions.set_agents(&work.id, false).await.unwrap();
+        assert!(sessions.holder(&acting.id).is_none());
+        assert!(!sessions.is_held(&asked.id));
+        assert!(sessions.waiting_handoffs(&asked.id).is_empty());
+        assert!(sessions.is_held(&taken.id));
+        assert!(sessions.give_back(&taken.id));
+        sessions.set_agents(&work.id, true).await.unwrap();
+        assert!(!sessions.read_holds(|holds| holds.tells(hold, &notice, "chat")));
+        assert!(sessions.read_holds(|holds| holds.is_idle()));
+    }
+
+    #[tokio::test]
     async fn nothing_begins_for_a_tab_that_is_gone() {
         let dir = Dir::new();
         let sessions = registry(&dir);
@@ -753,10 +895,10 @@ mod tests {
         let who = Some("s_1".to_string());
         let asks = |tab: &Tab| sessions.ask_person(tab, &who, "Sign in", "Done");
         assert!(sessions.take(&tab, "phone") && asks(&tab).is_some());
-        assert!(sessions.any_held());
+        assert!(sessions.any_held_in(None));
 
         sessions.remove_tab(&tab.id, "stopped");
-        assert!(!sessions.any_held() && !sessions.is_held(&tab.id));
+        assert!(!sessions.any_held_in(None) && !sessions.is_held(&tab.id));
         // Each had the tab in its hands before it closed.
         assert!(!sessions.take(&tab, "phone") && asks(&tab).is_none());
         sessions.tab_opened_by(&tab.id, &who);
@@ -775,17 +917,19 @@ mod tests {
         let sessions = registry(&dir);
         let tab = open(&sessions, OpenRequest::default());
         for is_over in [false, true] {
-            let leave = sessions.agent_acts_in_all().expect("nobody has a page");
+            let leave = sessions
+                .agent_acts_in_profile(DEFAULT_ID)
+                .expect("nobody has a page");
             let starting = sessions.activate_lock.lock().await;
             let clearing = sessions.clone();
             let clears = tokio::spawn(async move {
                 let may = async { leave.is_good().then_some(()).ok_or("held".to_string()) };
-                clearing.clear_browser_data(may).await
+                clearing.clear_if(DEFAULT_ID, may).await
             });
             tokio::task::yield_now().await;
             assert!(!clears.is_finished());
             sessions.take(&tab, "phone");
-            assert!(sessions.agent_acts_in_all().is_none());
+            assert!(sessions.agent_acts_in_profile(DEFAULT_ID).is_none());
             if is_over {
                 sessions.give_back(&tab.id);
             }
@@ -794,7 +938,7 @@ mod tests {
             sessions.give_back(&tab.id);
         }
         let may = std::future::ready(Ok(()));
-        assert_eq!(sessions.clear_browser_data(may).await, Ok(0));
+        assert_eq!(sessions.clear_if(DEFAULT_ID, may).await, Ok(0));
     }
 
     // Prevents: a page that stays awake for good, as its idle timer waits to hear

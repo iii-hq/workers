@@ -1072,6 +1072,17 @@ describe('the recordings', () => {
     expect(all[1].still).toEqual({ fn: 'browser::recording::read', payload: { recording_id: 'r3', poster: true } })
   })
 
+  it('shows a closed profile beside its tab without asking for profiles', async () => {
+    const profile = { id: 'work', name: 'Work', agents: false }
+    const fake = new FakeBrowser([{ ...LAMP, profile }])
+    fake.profiles = [profile]
+    fake.recordings = [film({ recording_id: 'r1', session_id: 's1', profile: profile.id })]
+    const { host } = await start({ fake })
+    await host.press('recordings')
+    expect(list(host)).toEqual([['r1', 'Desk lamp, brass · Work', '0:12 · 1.4 MB']])
+    expect(callsOf(host, 'browser::profiles::list')).toEqual([])
+  })
+
   it('one that this app can’t read is left out, the others stay', async () => {
     const bad = [{ recording_id: 'r2', session_id: 's1', state: 'melted' }, { recording_id: 7 }]
     const { host } = await opened({ recordings: [...bad, { recording_id: 'r1' }] })
@@ -1293,6 +1304,45 @@ describe('a recording', () => {
     expect(words(host, 'recording-show')).toBe('Show it to Checkout redesign')
     const other = await seen()
     expect(words(other.host, 'recording-show')).toBe('Show it to an agent')
+  })
+
+  it('keeps a closed profile’s recording out of chat and the clipboard, but lets the person watch, save and share', async () => {
+    const { host, fake } = await seen({ of: { session_id: 'gone', profile: 'work', size_bytes: 3 } })
+    fake.profiles = [{ id: 'work', name: 'Work', agents: false }]
+    expect(exists(host, 'recording-video')).toBe(true)
+    await host.press('recording-show')
+    expect([host.chats, host.clipboard]).toEqual([[], []])
+    expect(host.toasts.at(-1)?.text).toContain("Can't ask")
+    await host.press('recording-save')
+    expect(calls(host, 'keep')).toEqual([{ recording_id: 'r1' }])
+    fake.video = 'AAAA'
+    await host.press('recording-share')
+    expect(host.shared).toHaveLength(1)
+  })
+
+  it('checks the recording’s profile again before copying when its chat fails to open', async () => {
+    let answer: (opened: boolean) => void = () => {}
+    const ui = { chat: () => new Promise<boolean>((resolve) => (answer = resolve)) }
+    const of = { session_id: 'gone', profile: 'work', started_by: { kind: 'agent', conversation: TALK } }
+    const { host, fake } = await seen({ of, ui })
+    const profile = { id: 'work', name: 'Work', agents: true }
+    fake.profiles = [profile]
+    await host.press('recording-show')
+    expect(host.chats).toHaveLength(1)
+    profile.agents = false
+    answer(false)
+    await host.settle()
+    expect(host.clipboard).toEqual([])
+    expect(host.toasts.at(-1)?.text).toContain("Can't ask")
+  })
+
+  it('checks the recording’s profile for Copy for the chat on an older app', async () => {
+    const { host, fake } = await seen({ of: { profile: 'work' }, catalog: 5 })
+    fake.profiles = [{ id: 'work', name: 'Work', agents: false }]
+    expect(words(host, 'recording-show')).toBe('Copy for the chat')
+    await host.press('recording-show')
+    expect([host.chats, host.clipboard]).toEqual([[], []])
+    expect(host.toasts.at(-1)?.text).toContain("Can't ask")
   })
 
   it('says until when it is kept, and what Save does', async () => {

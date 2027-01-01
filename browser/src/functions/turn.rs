@@ -53,6 +53,7 @@ pub(super) const READS: Does = Does::Reads;
 /// worker's own screens: the schemas, which agents read, are silent about it.
 pub(super) struct Call<T> {
     tab: String,
+    profile: Option<String>,
     person: bool,
     input: T,
 }
@@ -76,6 +77,10 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Call<T> {
         let tab = input.get("session_id").and_then(Value::as_str);
         Ok(Self {
             tab: tab.unwrap_or_default().to_string(),
+            profile: input
+                .get("profile")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             person: by.is_some_and(|by| by == "person"),
             input: serde_json::from_value(input).map_err(D::Error::custom)?,
         })
@@ -213,6 +218,7 @@ tokio::task_local! {
 struct Turn {
     sessions: Arc<Sessions>,
     tab: String,
+    profile: Option<String>,
     who: Who,
     does: Does,
     person: bool,
@@ -231,7 +237,9 @@ impl Turn {
             return false;
         }
         let words = match (self.does, self.sessions.held(&self.tab)) {
-            (Does::ActsInAll, _) if self.sessions.any_held() => words::HELD_FOR_ALL.to_string(),
+            (Does::ActsInAll, _) if self.sessions.any_held_in(self.profile.as_deref()) => {
+                words::HELD_FOR_ALL.to_string()
+            }
             (Does::ActsInAll, _) => words::CAME_FOR_ALL.to_string(),
             (_, Some(held)) => self.refusal(&held).await,
             (_, None) => words::CAME.to_string(),
@@ -310,6 +318,10 @@ pub(super) fn stop<T>(words: String) -> Result<T, Error> {
     Err(handler_err(words))
 }
 
+pub(super) fn profile_to_clear() -> String {
+    TURN.with(|turn| turn.profile.clone().expect("profile to clear"))
+}
+
 /// Whether a person makes the call that is under way.
 pub(super) fn is_by_person() -> bool {
     TURN.try_with(|turn| turn.person).unwrap_or_default()
@@ -350,10 +362,20 @@ where
         let (sessions, run) = (sessions.clone(), run.clone());
         async move {
             let caller = Caller::of_call(call.person, None);
+            let by = crate::person::Asking::now();
+            let (tab, profile) = if does == ALL {
+                let wanted = call.profile.as_deref();
+                let profile = super::profiles::to_clear(&sessions, &by, wanted).await?;
+                (String::new(), Some(profile.id))
+            } else {
+                super::guard_closed(&sessions, &by, &call.tab).await?;
+                (call.tab, None)
+            };
             let turn = Arc::new(Turn {
-                who: sessions.agent_of(&caller, &call.tab),
+                profile,
+                who: sessions.agent_of(&caller, &tab),
                 sessions,
-                tab: call.tab,
+                tab,
                 does,
                 person: caller.person,
                 leave: OnceLock::new(),
@@ -361,13 +383,20 @@ where
                 step: Mutex::default(),
             });
             let run = |input| TURN.scope(turn.clone(), run(input));
-            if turn.person {
+            let answer = if turn.person {
                 if let Does::Acts(deed) = does {
                     turn.sessions.person_did(&turn.tab, deed);
                 }
-                return run(call.input).await.map(Told::plain);
+                run(call.input).await.map(Told::plain)
+            } else {
+                for_agent(&turn, run(call.input)).await
+            };
+            if let Some(profile) = &turn.profile {
+                super::profiles::to_clear(&turn.sessions, &by, Some(profile)).await?;
+            } else {
+                super::guard_closed(&turn.sessions, &by, &turn.tab).await?;
             }
-            for_agent(&turn, run(call.input)).await
+            answer
         }
     })
 }
@@ -387,7 +416,8 @@ async fn for_agent<O: Answer>(
             Err(held) => return turn.refuse(&turn.refusal(&held).await),
         },
         Does::ActsInAll => {
-            let Some(leave) = sessions.agent_acts_in_all() else {
+            let profile = turn.profile.as_deref().expect("profile to clear");
+            let Some(leave) = sessions.agent_acts_in_profile(profile) else {
                 return turn.refuse(words::HELD_FOR_ALL);
             };
             let _ = turn.leave.set(leave);

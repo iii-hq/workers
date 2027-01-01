@@ -72,6 +72,9 @@ export const handoffSchema = z.object({
 })
 export type BrowserHandoff = z.infer<typeof handoffSchema>
 
+/** The browser profile a tab is in. Without a name, the profile is gone. */
+export const tabProfileSchema = z.object({ id: z.string(), name: z.string().optional() })
+
 export const sessionInfoSchema = z.object({
   session_id: z.string(),
   url: z.string(),
@@ -85,6 +88,10 @@ export const sessionInfoSchema = z.object({
   read_only: z.boolean().optional(),
   /** Private tab: nothing saved, closes instead of sleeping. */
   incognito: z.boolean().optional(),
+  /** Absent for a tab in the default profile, and from older workers. */
+  profile: tabProfileSchema.optional().catch(undefined),
+  /** Why it sleeps when nobody left it alone: `make_room` or `crashed`. */
+  asleep_because: z.string().optional().catch(undefined),
   /** False while the tab sleeps (page closed, tab kept); selecting it wakes it. */
   active: z.boolean().optional(),
   ttl_ms: z.number().optional(),
@@ -484,11 +491,12 @@ export async function listBrowserSessions(
 
 export async function startBrowserSession(
   iii: ExtensionIii,
-  options: { url?: string; incognito?: boolean; preview?: boolean } = {},
+  options: { url?: string; incognito?: boolean; profile?: string; preview?: boolean } = {},
 ): Promise<BrowserSessionStart | null> {
   const res = await asPerson<unknown>(iii, BROWSER_SESSIONS_START_FUNCTION_ID, {
     ...(options.url ? { url: options.url } : {}),
     ...(options.incognito ? { incognito: true } : {}),
+    ...(options.profile ? { profile: options.profile } : {}),
     // A tab a surface opens on purpose (the page's new-tab button, "Open
     // in browser") is shown by that surface: no console pops a preview.
     ...(options.preview === false ? { preview: false } : {}),
@@ -954,12 +962,18 @@ const clearBrowserDataSchema = z.object({
   profile_dir: z.string(),
 })
 
-/** Wipe the whole profile: every site's cookies, logins, storage, cache and
- * downloads. Tabs stay and reopen signed out. */
+/** Wipe a whole profile, the default one unless another is named: every site's
+ * cookies, logins, storage, cache and downloads. Its tabs stay and reopen
+ * signed out. */
 export async function clearAllBrowserData(
   iii: ExtensionIii,
+  profile?: string,
 ): Promise<{ closedPages: number; profileDir: string }> {
-  const res = await asPerson<unknown>(iii, BROWSER_CLEAR_BROWSER_DATA_FUNCTION_ID, {})
+  const res = await asPerson<unknown>(
+    iii,
+    BROWSER_CLEAR_BROWSER_DATA_FUNCTION_ID,
+    profile ? { profile } : {},
+  )
   const parsed = clearBrowserDataSchema.safeParse(res)
   if (!parsed.success) throw new Error('clear browser data returned an unexpected shape')
   return { closedPages: parsed.data.closed_pages, profileDir: parsed.data.profile_dir }

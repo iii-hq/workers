@@ -209,6 +209,8 @@ struct Inner {
 /// The last picture of a tab, on the disk.
 #[derive(Serialize, Deserialize)]
 struct Stored {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
     url: String,
     /// The page's size in CSS pixels.
     width: f64,
@@ -396,6 +398,17 @@ impl Previews {
         }
     }
 
+    /// A profile closed to agents. Each viewer starts again under the new rule.
+    pub(crate) fn leave_all(&self, id: &str) {
+        if let Some(thumb) = self.known(id) {
+            let mut inner = thumb.lock();
+            for (id, _) in inner.lookers.drain() {
+                thumb.pulls.leave(&id);
+            }
+            thumb.changed.notify_one();
+        }
+    }
+
     /// A viewer stopped looking, if it did look.
     pub fn leave(&self, id: &str, viewer_id: &str) {
         let Some(thumb) = self.known(id) else {
@@ -500,7 +513,7 @@ impl Previews {
     pub async fn keep(&self, sessions: &Sessions, session: &Session, cleared: u64) {
         // What does not sleep closes, and its picture with it. A page that is
         // still loading is not what the tab showed.
-        if !session.tab.persists() || session.restoring.load(Ordering::Relaxed) {
+        if !session.tab.persists() || *session.restoring.borrow() {
             return;
         }
         let thumb = self.thumb(&session.id);
@@ -586,6 +599,7 @@ impl Previews {
         };
         let frame = &last.frame;
         let stored = Stored {
+            profile: tab.profile.clone(),
             width: frame.metadata.device_width,
             height: frame.metadata.device_height,
             timestamp: last.timestamp,
@@ -608,6 +622,21 @@ impl Previews {
             thumb.pulls.close();
         }
         let _ = std::fs::remove_file(self.path(id));
+    }
+
+    pub(crate) fn clear_tabs(&self, tabs: &[Arc<Tab>]) -> std::io::Result<()> {
+        let mut files = self.files();
+        *files += 1;
+        for tab in tabs {
+            if let Some(thumb) = self.known(&tab.id) {
+                Self::drop_shown(&thumb);
+            }
+            match std::fs::remove_file(self.path(&tab.id)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// The person cleared what the browser knows: no tab has a picture, and
@@ -673,7 +702,8 @@ impl Previews {
             },
             _ => {
                 let stored = read(&self.path(&tab.id));
-                let Some(stored) = stored.filter(|stored| stored.url == tab.url()) else {
+                let here = |s: &Stored| s.profile == tab.profile && s.url == tab.url();
+                let Some(stored) = stored.filter(here) else {
                     return;
                 };
                 let taken = Taken {
@@ -702,7 +732,7 @@ impl Previews {
         dir.recursive(true).create(&self.dir)?;
         let path = self.path(id);
         let part = path.with_extension("part");
-        std::fs::write(&part, serde_json::to_vec(stored)?)?;
+        crate::profile::write_private(&part, &serde_json::to_vec(stored)?)?;
         std::fs::rename(&part, &path)
     }
 }
@@ -913,7 +943,10 @@ impl Painter {
                 self.thumb.changed.notified().await;
                 continue;
             };
-            if self.session.restoring.load(Ordering::Relaxed) && opened.elapsed() < LOAD_LIMIT {
+            if self.session.resting().await {
+                self.stop().await;
+                self.thumb.changed.notified().await;
+            } else if *self.session.restoring.borrow() && opened.elapsed() < LOAD_LIMIT {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             } else if self.session.screencast_on() {
                 self.follow_the_big_one(wish).await;
@@ -1395,6 +1428,22 @@ mod tests {
             let data_dir = self.0.dir.parent().unwrap();
             let _ = std::fs::remove_dir_all(data_dir);
         }
+    }
+
+    #[tokio::test]
+    async fn a_saved_thumbnail_belongs_to_its_profile_even_at_the_same_address() {
+        let kept = Kept::new();
+        assert_eq!(kept.sleeps(|| ()).await, (true, true));
+        let request = crate::session::OpenRequest {
+            profile: Some("work".to_string()),
+            ..Default::default()
+        };
+        let other = Tab::new("b1", &request, None);
+        let thumb = Thumb::default();
+        kept.0.show_last(&kept.2.load(), &other, &thumb);
+        assert!(thumb.lock().last.is_none());
+        kept.0.show_last(&kept.2.load(), &kept.1, &thumb);
+        assert!(thumb.lock().last.is_some());
     }
 
     #[tokio::test]

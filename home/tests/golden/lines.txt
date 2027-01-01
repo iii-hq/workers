@@ -90,6 +90,11 @@ browser::pick::hint  each time
 browser::pick::resolve  each time
 browser::pick::start  each time
 browser::pick::stop  each time
+browser::profiles::create  each time
+browser::profiles::list  each time
+browser::profiles::remove  each time
+browser::profiles::rename  each time
+browser::profiles::set-agents  each time
 browser::recording::delete  each time
 browser::recording::get  each time
 browser::recording::keep  each time

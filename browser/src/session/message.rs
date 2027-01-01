@@ -202,10 +202,24 @@ impl Sessions {
 
     async fn write_to(&self, hold: u64, free: &Free, rests: &mut Rests<'_>) {
         let (agent, tab) = (free.conversation.as_str(), free.tab.as_str());
-        let ask = |function, payload| self.ask(function, payload, ASK_MS);
+        if self.unseen_tab(tab) {
+            return;
+        }
+        let ask = |function, payload| async move {
+            if self.unseen_tab(tab) {
+                return Ok(Value::Null);
+            }
+            let answer = self.ask(function, payload, ASK_MS).await;
+            if self.unseen_tab(tab) {
+                return Ok(Value::Null);
+            }
+            answer
+        };
         let mut turn = turn_of(agent, ask).await;
         while let Ok(Turn::Runs(id)) = &turn
+            && !self.unseen_tab(tab)
             && rests.listen(id).await
+            && !self.unseen_tab(tab)
         {
             turn = turn_of(agent, ask).await;
         }
@@ -229,7 +243,7 @@ impl Sessions {
 
     async fn send(&self, hold: u64, free: &Free, to: &str) -> Result<(), Error> {
         // Once at most, so it counts as told before it is.
-        if !self.read_holds(|holds| holds.tells(hold, free, to)) {
+        if self.unseen_tab(&free.tab) || !self.read_holds(|holds| holds.tells(hold, free, to)) {
             return Ok(());
         }
         // Without a key: the harness takes a send that has one for the person's

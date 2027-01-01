@@ -307,17 +307,24 @@ pub struct WorkerConfig {
     pub chromium_provider: Option<crate::chromium::provider::ChromiumProvider>,
     /// Where the browser keeps its state, like a browser's profile folder:
     /// `profile/` (cookies, localStorage, logins — shared by every regular
-    /// tab), `downloads/`, `recordings/`, and `tabs.json` (open tabs and
-    /// their history, so they come back after a restart). Incognito tabs
+    /// tab of the default profile), `own-profiles/` and `profiles.json` (the
+    /// other profiles), `downloads/`, `recordings/`, and `tabs.json` (open tabs
+    /// and their history, so they come back after a restart). Incognito tabs
     /// never write here, except a recording somebody asked for.
     /// Relative to the compose project; read at startup.
     pub data_dir: String,
     /// Launch sessions headless. Set false to watch a real window locally.
     pub headless: bool,
-    /// Maximum tabs kept live (with a page open) at once. Opening or waking
-    /// a tab past this puts the least recently used unwatched tab to sleep;
-    /// it fails only when every live tab is being watched.
+    /// Target number of live tabs. Opening or waking one puts the oldest
+    /// unused pages to sleep first. Up to four more can stay open when
+    /// every tab is busy. Zero disables opening tabs.
     pub max_sessions: u64,
+    /// Maximum browser profiles in use at once, 1 or more. Each one runs a
+    /// Chromium of its own, with its memory. Opening a tab in one more puts the
+    /// tabs of the profile used longest ago to sleep. A single busy tab
+    /// keeps its whole profile open.
+    #[schemars(range(min = 1))]
+    pub max_browsers: u64,
     /// Per-session console ring-buffer capacity (entries).
     pub console_buffer: u64,
     /// Per-session network ring-buffer capacity (entries).
@@ -385,6 +392,7 @@ pub struct WorkerConfig {
     /// permits: unlike the workers that read files directly, navigation is
     /// not checked against a session's filesystem scope, so any caller that
     /// reaches `browser::navigate` can open any file this process can read.
+    /// One exception: no tab opens the worker's own `data_dir`.
     /// Narrow the list on a shared or multi-tenant machine. Rendering a PDF
     /// does not need it: `browser::render-pdf-page` takes the bytes.
     pub allowed_schemes: Vec<String>,
@@ -450,6 +458,7 @@ impl Default for WorkerConfig {
             data_dir: "./data/browser".to_string(),
             headless: true,
             max_sessions: 4,
+            max_browsers: 3,
             console_buffer: 500,
             network_buffer: 500,
             viewport_width: 1280,
@@ -529,6 +538,9 @@ impl WorkerConfig {
         }
         if self.render_pdf_max_bytes == 0 {
             return Err("render_pdf_max_bytes must be at least 1".to_string());
+        }
+        if self.max_browsers == 0 {
+            return Err("max_browsers must be at least 1".to_string());
         }
         if let Some(provider) = &self.chromium_provider {
             provider.validate()?;
@@ -654,6 +666,7 @@ mod tests {
         assert_eq!(c.data_dir, "./data/browser");
         assert!(c.headless);
         assert_eq!(c.max_sessions, 4);
+        assert_eq!(c.max_browsers, 3);
         assert_eq!(c.console_buffer, 500);
         assert_eq!(c.network_buffer, 500);
         assert_eq!(c.viewport_width, 1280);
@@ -1062,6 +1075,9 @@ mod tests {
         let error = WorkerConfig::from_json(&serde_json::json!({ "render_pdf_max_bytes": 0 }))
             .expect_err("0 refuses every PDF");
         assert!(error.contains("render_pdf_max_bytes"), "{error}");
+        let error = WorkerConfig::from_json(&serde_json::json!({ "max_browsers": 0 }))
+            .expect_err("no browser at all");
+        assert!(error.contains("max_browsers"), "{error}");
         let config = WorkerConfig::from_json(&serde_json::json!({ "render_pdf_max_bytes": 1024 }))
             .expect("a positive limit");
         assert_eq!(config.render_pdf_max_bytes, 1024);

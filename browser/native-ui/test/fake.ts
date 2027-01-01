@@ -17,6 +17,7 @@ export interface FakeTab {
   active?: boolean
   incognito?: boolean
   read_only?: boolean
+  profile?: { id: string; name?: string }
   opener?: string
   handoffs?: Payload[]
   holder?: Payload | null
@@ -82,6 +83,8 @@ export class FakeBrowser {
   /** The host it answers to, once it runs. */
   host?: TestHost
   zoom = 100
+  /** The browser profiles beside the default one; null for a worker from before there were any. */
+  profiles: { id: string; name: string; agents?: boolean }[] | null = []
   /** Answers by function id that win over the fake's own. */
   overrides: Record<string, (payload: Payload) => unknown> = {}
   private held = new Map<string, Held[]>()
@@ -113,6 +116,7 @@ export class FakeBrowser {
       'sessions::list',
       'sessions::start',
       'sessions::stop',
+      'profiles::list',
       'navigate',
       'history',
       'history::list',
@@ -178,8 +182,11 @@ export class FakeBrowser {
         }
       case 'browser::sessions::start': {
         const t: FakeTab = { session_id: `n${this.next++}`, url: 'about:blank', active: true, incognito: !!p.incognito }
+        const profile = this.profiles?.find((known) => known.id === p.profile)
+        if (profile) t.profile = profile
         this.tabs.push(t)
         return {
+          ...(profile ? { profile } : {}),
           session_id: t.session_id,
           url: t.url,
           headless: true,
@@ -188,6 +195,12 @@ export class FakeBrowser {
           timed_out: false,
         }
       }
+      case 'browser::profiles::list':
+        if (!this.profiles) throw new Error('function browser::profiles::list not found')
+        return {
+          profiles: [{ id: 'default', name: 'Default', default: true, agents: true }, ...this.profiles],
+          limit: 24,
+        }
       case 'browser::sessions::stop':
         this.tabs = this.tabs.filter((t) => t.session_id !== p.session_id)
         return { ok: true, was_running: true }

@@ -75,6 +75,10 @@ the Browser app, on a phone, a tablet or the desktop:
   All of it is one step further: the **console and network** cards, which follow
   the page live.
 
+Before taking a page error or a held part to the Chat, the app checks that
+agents may use the profile. If the profile is closed or the check fails, the
+app leaves the text on the page and puts nothing on the clipboard for Chat.
+
 An iii app that draws no grid (its catalogue is older than 8) has the tabs as a
 list, and one from before 9 has the bar under the page. How a worker ships such
 an app is in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
@@ -96,30 +100,75 @@ a native viewer (details in
 
 A session is a tab in the worker's browser. Tabs share one Chromium process
 and one profile, so a login in one tab is a login in all of them, exactly as
-in a browser. Regular tabs are saved to `<data_dir>/tabs.json` (url, title,
+in a browser; to keep logins apart, use [profiles](#profiles). Regular tabs are saved to `<data_dir>/tabs.json` (url, title,
 visited pages, back/forward stack) and come back after a worker restart.
 
 - **Lifetime.** A tab stays open until `browser::sessions::stop`, or until
   the optional `ttl_ms` it was opened with elapses: not while a person has it
   or was asked for something there, nor in the two minutes after. The console
   opens tabs with no lifetime.
-- **Sleep.** A tab nobody watches (no console viewer, no recording) or calls
-  for `inactive_after_ms` (30 minutes by default) goes to sleep: its page is
-  closed, the tab is kept and still listed (`active: false`). Any call on it,
-  or selecting it in the console, opens the page again at the url it
-  remembered; back/forward keep working from the tab's own stack. When the
-  last live tab sleeps, Chromium quits and its profile is flushed to disk;
-  the next tab launches it again. `max_sessions` caps *live* tabs: opening
-  one more puts the least recently used unwatched tab to sleep first.
+- **Sleep.** After `inactive_after_ms` without use (30 minutes by default),
+  the worker checks whether it can close the page. A sleeping tab stays listed
+  (`active: false`). Selecting it or calling it opens the remembered URL again.
+  Back and forward still work. When the last live tab sleeps, Chromium quits
+  and the next tab starts it again.
+- **Work stays open.** A tab stays live while it is watched or recorded, while
+  it downloads, while somebody chooses files for it or its page waits for an
+  answer, and while a person holds it or it waits for a person through `browser::handoff`. So does a
+  page with text someone typed, a selected file, unmuted media playing or an
+  objection to leaving (`beforeunload`). A page or frame the worker cannot check within
+  half a second stays open too. You can still close any tab yourself.
+- **Room for one more.** At `max_sessions` live tabs (4 by default), opening
+  another one puts the least recently used eligible tab to sleep first. If
+  all are busy, up to four extra tabs can stay open. At that limit, close a
+  tab or finish work in one before opening another.
+- **Returning to a page.** The worker keeps the top page's scroll position and
+  session storage in memory for a sleeping HTTP or HTTPS tab. Only that tab
+  in its original profile gets them back, and only on the same origin
+  (scheme, host and port). Storage is available to the page's first script.
+  Clearing the site's storage or the profile clears the saved storage too.
+  This copy is lost on worker restart. If the storage takes more than 1 MiB
+  as UTF-8 JSON, the tab stays open and sends none of it to the worker.
+- **Cookie logins stay.** A regular tab keeps its cookies after every tab
+  slept, after a worker restart, and after a Chromium update.
+  That includes logins a site keeps in a cookie without an expiry, which
+  Chromium by itself drops whenever it quits (the worker passes
+  `--restore-last-session`; the pages Chromium had open do not come back,
+  `tabs.json` alone says which tabs there are). A Chromium or a machine that
+  dies without a clean stop can lose the last minute or so, since Chromium
+  writes its cookies only now and then. Chromium runs in a process group of
+  its own, so a supervisor that signals the worker's group does not end it
+  before the worker has closed it. When that cannot be arranged, as when an
+  update removed the running worker's program file, `browser::doctor` says so.
+  A worker that is killed takes its Chromium along on Linux (not one installed
+  as a snap, nor one started by a wrapper script that does not `exec` it);
+  otherwise the next worker ends it when it starts.
+- **Who can read them.** Whoever can read `data_dir` is signed in wherever
+  its tabs are; Chromium's encryption of the cookies in it uses a fixed key.
+  At every start the worker makes `data_dir`, and the profiles, downloads,
+  recordings and tab list in it, readable by its own user only, so give it a
+  folder of its own: one that is or holds the project or the home folder, or
+  has the sticky bit like `/tmp`, keeps its mode, and the worker logs a
+  warning. In a folder with that bit it doesn't change who can read what
+  belongs to another user. If the worker cannot take the access away, it logs a
+  warning too and runs anyway, and `browser::doctor` lists the issue while
+  other users can get at any of it.
+  On Windows the worker does neither: restrict the folder yourself.
+  This is so on purpose, also for a folder others could read before: access
+  given back by hand is taken again at the next start, `downloads/` included,
+  since what a signed-in tab downloads is as private as its login. For another
+  user or service, copy the files it needs to a folder of its own, or let it
+  ask the worker: `browser::downloads::list`, then `browser::download`.
 - **Windows of a site.** What a page opens with `window.open` or
   `target="_blank"` is a tab too, below the one that opened it; see
   [Windows that a site opens](#windows-that-a-site-opens).
 - **Incognito.** `browser::sessions::start` with `incognito: true` opens a
   PRIVATE tab in its own throwaway browser context: no shared cookies or
   logins, nothing written under `data_dir` but a
-  [recording](#recording-a-tab) somebody asked for, no history kept, not restored
-  after a restart, and inactivity closes it for good instead of putting it
-  to sleep. The console shows it in Chrome's dark private-window palette.
+  [recording](#recording-a-tab) somebody asked for, no history kept, not
+  restored after a restart. The same checks protect a busy private tab. Once it
+  can sleep, it closes for good. The console shows it in Chrome's dark
+  private-window palette, with the word Incognito on the tab.
 - **A private tab through a proxy.** An incognito tab can send its traffic
   through its own proxy while every other tab keeps the browser's network
   path: `browser::sessions::start` with `incognito: true` and
@@ -134,8 +183,8 @@ visited pages, back/forward stack) and come back after a worker restart.
   that way); with `socks4` Chromium also resolves hostnames itself, so use
   `socks5` or `http(s)` when DNS must leave through the proxy too. Chromium
   also sends loopback and link-local addresses direct, past the proxy, unless
-  `proxy_bypass` has `<-loopback>`. A regular tab refuses `proxy` (regular
-  tabs share one profile and one network path).
+  `proxy_bypass` has `<-loopback>`. A regular tab refuses `proxy` (the
+  regular tabs of a profile share one network path).
   Where a tab's traffic leaves from is the operator's call: only proxies
   listed in `allowed_proxies` are accepted, and the list is empty by
   default. Proxies that need a login are not supported (the worker does not
@@ -147,8 +196,11 @@ visited pages, back/forward stack) and come back after a worker restart.
   (its cookies, its storage, the shared cache) — the ⋮ menu's "Clear cookies
   and site data". On Obscura it deletes the whole profile's cookies.
   `browser::clear-browser-data` (Settings → Clear browser
-  data) closes every page, quits Chromium, and deletes the whole profile and
-  downloads; tabs stay and reopen signed out.
+  data) clears one whole [profile](#profiles): it closes the pages of its
+  tabs, quits its Chromium, and deletes its logins and downloads; the tabs stay
+  and reopen signed out. Without a `profile` that is the default one, as before
+  there were others, and incognito and attached tabs close with it. The other
+  profiles are not touched. An agent may clear only a profile it may use.
 - **Loading like a browser.** A page that fails to load (a network error, an
   empty HTTP error response such as x.com's 400 to unknown clients) leaves
   Chromium's error page in the tab and is *reported* in `navigate`'s
@@ -167,6 +219,76 @@ visited pages, back/forward stack) and come back after a worker restart.
   latency. Native viewers (the iii app) hold the view through a lease and
   can ask for sharper frames and a real phone page; see
   [Live view for native viewers](#live-view-for-native-viewers).
+
+## Profiles
+
+A profile is a set of sign-ins of its own, such as "Work" and "Private": what a
+tab signs in to in one is in no other. "Default" always exists, and is the
+folder the browser had before there were others, so nobody is signed out.
+Beside it there may be 24, with names of up to 48 characters, no two the same.
+
+- **A tab stays in its profile** until it closes, also when it slept or the
+  worker restarted. `browser::sessions::start` takes the `profile` (its id or
+  name) and `browser::sessions::list` shows it when it isn't the default one. A
+  tab whose profile is gone or unreadable says so when it is called on; it opens
+  in no other.
+- **In the console** the small arrow beside "New tab" opens a tab in another
+  profile, a tab that isn't in the default one carries its name, and "Manage
+  profiles" adds, renames, clears and removes them. The iii app opens tabs in
+  them and shows them too.
+- **Removing one** (`browser::profiles::remove`) names its open tabs first, and
+  with `confirm: true` closes them, deletes its logins and downloads, and then
+  its name. When the data can't be deleted, the profile stays and the call says
+  why.
+- **Each profile in use runs a Chromium of its own**, since Chromium locks the
+  profile it runs on. `max_browsers` (3) caps them. One more puts the profile
+  used longest ago to sleep, provided all its tabs can sleep.
+  Its tabs show `asleep_because: "make_room"`. Incognito tabs run in the
+  default profile's Chromium and close with it (`make_room` as the reason
+  on `browser::on-session-stopped`), so that profile is the last choice
+  while it has any. `max_sessions` counts
+  tabs across all profiles together. When a Chromium dies, only the tabs of its
+  profile go to sleep (`asleep_because: "crashed"`), and incognito tabs in it
+  are gone.
+- **Only Chromium has them.** Lightpanda and Obscura keep one set of cookies
+  each, an attached browser runs on its own, and an incognito tab is in none;
+  naming a profile there is refused.
+
+Names and settings are in `<data_dir>/profiles.json`, and each profile is a
+folder in `<data_dir>/own-profiles` named by its id. Their tabs are saved in
+`<data_dir>/profile-tabs.json`, apart from the default profile's in `tabs.json`:
+an older worker started on the same folder shows only the latter, and leaves
+the others for the next newer one. All of it is private to the worker's user,
+as the rest of `data_dir` is.
+
+### Which profiles agents may use
+
+An agent that names no profile gets the default one. Each profile says whether
+agents may use it at all: "Agents may use it" in the console, or
+`browser::profiles::set-agents`. When not, an agent can neither open a tab in it
+nor act in or read its tabs, `browser::profiles::list` and
+`browser::sessions::list` leave it out. When that is switched off, recordings of
+its tabs, live video connections and thumbnail subscriptions stop. Viewers can
+reconnect. An agent's claim on a page and its requests end. A person who took
+the page keeps it. No conversation hears when it is free.
+`browser::run` ends before its next step. A
+call already under way can finish, but no pictures, fields or questions are
+returned to an agent after the profile closes. Agents can't make,
+rename or remove a profile, nor change who may use it, and clear only one they may
+use.
+
+What is for people, and a profile that is closed to agents, is refused to workers
+that call for others too, as `iii-cloud` does: `code-runner`, `queue`,
+`mcp-server` and the like, calls through an observer, and calls without a name.
+Any other call without a conversation is taken for a person's, whoever makes it:
+a name is no proof of a person. So whatever can run `iii call` here, an agent with
+a shell too, can use every profile.
+
+Of what happens in a profile that is closed to agents, only the handlers of the
+person's own screens hear, the console's page and the iii app: every other
+observer's target is told nothing of its tabs. A handler's name is no proof
+either: whoever has a connection of their own can register one, the same limit as
+`iii call`.
 
 ## Install
 
@@ -519,7 +641,9 @@ highlight matches, step next/previous), `browser::zoom` (page zoom
 [Drawing an HTML document](#drawing-an-html-document)), `browser::downloads::list`
 / `browser::download` / `browser::download::remove` (files the tab
 downloaded), `browser::clear-data` (this site's cookies, storage, and the
-cache), `browser::clear-browser-data` (the whole profile), `browser::resize`
+cache), `browser::clear-browser-data` (a whole profile),
+`browser::profiles::list` / `create` / `rename` / `set-agents` / `remove`
+([Profiles](#profiles)), `browser::resize`
 (live viewport size / device presets; `mobile: true` emulates a phone),
 `browser::cookies::list` / `set` /
 `clear` (read, import or delete cookies), `browser::network::read`
@@ -697,11 +821,17 @@ answers `{ data, size, mime }`, the shape a worker's native app plays as it is:
 <Video label="Checkout" src={{ fn: 'browser::recording::read', payload: { recording_id }, key: recording_id }} />
 ```
 
+A recording belongs to the browser profile of its tab. While agents may not use
+that profile they find none of its recordings, those from before included, also
+when the tab is long gone.
+
 `recordings_max_days` (7) and `recordings_max_mb` (2048) limit that folder:
 what is too old goes first, then the oldest until the rest fits. The newest
 recording is never deleted for its size, and one being recorded never at all.
 An unfinished film counts like a video.
-`browser::clear-browser-data` leaves recordings alone.
+Clearing or removing a profile erases the moments saved with its recordings.
+The videos, including marks already drawn into them, and who began each
+recording stay until these limits take them or you delete them.
 
 With a `path` (absolute, in a folder that exists), the video goes there when
 the recording stops. A file that was there is replaced only then, and only by
@@ -716,12 +846,13 @@ so does the agent's own `stop`, once: it ends no recording that somebody else
 began meanwhile. With several to return, an agent gets its own first, and a
 person the one that ended last. Of those that one conversation began on a tab,
 its sub-agents included, only the last is returned. A recording cut by a crash
-of the worker is finished at the next start from what was on disk (all but the
-last seconds), or removed when there is nothing to play; it is not listed before
-that.
+of the worker, or not finished in the time a stop allows, is finished at the
+next start from what was on disk (all but the last seconds). The worker removes
+it if there is nothing to play and lists it only once it is ready.
 
 A recording of an incognito tab is the one thing of it that reaches the disk,
 because it was asked for. Its record has no title, no address and no still.
+The starter and anonymous moments stay in memory only until that tab closes.
 
 **Changed after 0.3.22.** `path` was required and is optional now. A relative
 one used to land in the folder the worker ran in, and one whose ending did not
@@ -1214,8 +1345,8 @@ updated by hand, deliberately, with the change explained.
 
 Stored in the `configuration` worker under the `browser` key. `data_dir` is
 read at startup; `engine`, `executable`, `headless`, and the viewport apply
-the next time the browser process launches (the first live tab after boot,
-or after every tab went to sleep). Scrapling settings live in an isolated nested
+the next time a browser process launches (a profile's first live tab after
+boot, or after all of its tabs went to sleep). Scrapling settings live in an isolated nested
 block: bulk/default policy can be read per call, while the session cap, idle
 timeout, and adaptive database path are snapshotted at worker startup.
 Restart after changing a startup-snapshotted value.
@@ -1225,9 +1356,10 @@ browser:
   engine: chromium          # chromium | lightpanda | obscura (see Engines above)
   executable: ''            # empty = auto-detect Chrome/Chromium/Edge (then the browser::chromium::install copy), or `lightpanda` / `obscura` on PATH
   # chromium_provider: { worker: vendor-chromium, timeout_ms: 10000 }   # a worker that supplies the interactive Chromium (above)
-  data_dir: ./data/browser  # profile/ (cookies, logins), downloads/, recordings/, previews/, tabs.json; startup setting
+  data_dir: ./data/browser  # profile/ (cookies, logins), own-profiles/, downloads/, recordings/, previews/, tabs.json; startup setting
   headless: true            # false shows a real window locally
-  max_sessions: 4           # tabs with a page open at once; the LRU unwatched tab sleeps past it
+  max_sessions: 4           # live tab target across profiles, plus up to four if all are busy
+  max_browsers: 3           # profiles in use at once, a Chromium each; busy profiles stay open
   console_buffer: 500       # per-session console ring buffer (entries)
   network_buffer: 500       # per-session network ring buffer (entries)
   viewport_width: 1280
@@ -1312,8 +1444,14 @@ dense screens. At `frame_density: 1` it reads 1.
 file. It is worth knowing what that permits: navigation is not checked against
 a session's filesystem scope the way the workers that read files directly are,
 so anything that can reach `browser::navigate` can open any file this process
-can read. Narrow the list on a shared machine. Rendering a PDF does not need
-it: `document::ocr` hands the PDF's bytes to `browser::render-pdf-page` (see
+can read. One exception: no tab opens the worker's own folder (`data_dir`), and
+none attaches to the worker's own browser. A file that a tab of the same profile
+downloaded opens. A file of that folder that a page's window downloads is deleted
+at once, and can lie among the downloads for a moment. No tab opens the control
+page of the worker's own browser. In a browser the worker is only
+connected to, this holds for the tab's own page, not for a frame of another site
+inside it.
+Narrow the list on a shared machine. Rendering a PDF does not need it: `document::ocr` hands the PDF's bytes to `browser::render-pdf-page` (see
 [Rendering a PDF from bytes](#rendering-a-pdf-from-bytes)), so `file` can come
 off the list without losing OCR of scanned PDFs.
 
@@ -1349,8 +1487,8 @@ with `iii.observe`:
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
 | `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do), `conversation_id` when it was opened for a conversation. One that a site opened has `opener` and `by` too (see [Windows that a site opens](#windows-that-a-site-opens)) |
-| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
-| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), its `holder` did ([Who has a page](#who-has-a-page)), its `asks` ([What a page asks](#what-a-page-asks)), or how many things are wrong on it ([What went wrong on a page](#what-went-wrong-on-a-page); at most once a second for that) | `{ session_id, active, url, title, holder, asks, wrong, timestamp }` |
+| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "make_room" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
+| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), its profile was renamed, its `holder` did ([Who has a page](#who-has-a-page)), its `asks` ([What a page asks](#what-a-page-asks)), or how many things are wrong on it ([What went wrong on a page](#what-went-wrong-on-a-page); at most once a second for that) | `{ session_id, active, url, title, holder, asks, wrong, profile?, asleep_because?, timestamp }` |
 | `browser::on-step` | none; filter on `input.session_id` | An agent began something in a tab, ended it, or its words changed ([What agents do](#what-agents-do)) | `{ session_id, step }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
@@ -1922,7 +2060,11 @@ three functions can be observed. A date or a colour that counts as a password
   again. In a folder the `name` is a path (`photos/2026/a.jpg`), and one that
   leaves it is refused. A name that another file of the folder has already
   (`a?.txt` and `a*.txt` are both `a_.txt` on disk) becomes `a_ (1).txt`. The
-  worker keeps them in a folder of the tab's, which goes with it, or once
+  worker keeps each choice in a private folder under the profile's `uploads`
+  (a private temporary folder for incognito and attached tabs). No tab opens
+  them by address. In a browser the worker is only connected to, this holds for
+  the tab's own page, not for a frame of another site inside it. The folder goes
+  with the tab, or once
   sixteen newer ones came after the page got its files, as those of
   `browser::upload` do. Whoever chooses files may be away from the page for it:
   after `{ holding: true }`, and after each piece, the question stays for ten
@@ -1947,7 +2089,8 @@ three functions can be observed. A date or a colour that counts as a password
 tab of its own, listed right below the one that opened it. It is the very page
 that the site opened: `window.opener`, `postMessage`, `window.close` and a
 sign-in that reports back work between the two. It has the size, the phone
-emulation, the incognito context and the lifetime of the tab that opened it.
+emulation, profile or incognito context and lifetime of the tab that opened it.
+A window in a profile closed to agents is closed to them as well.
 Both draw on, and neither covers the other.
 
 - **Who watches goes there.** `browser::on-session-started` has `opener` (the
@@ -1975,7 +2118,8 @@ Both draw on, and neither covers the other.
 
 Limits:
 
-- The first request of a window leaves before the worker reaches it, so a phone
+- Chromium asks about local files and control pages from a window's first
+  request on. That one still precedes phone emulation and the site's origin check, so a phone
   gets what the site gives a computer, at the size of a phone. A reload asks
   again as a phone. With a Chromium of a provider, and on Windows, that request
   may say `HeadlessChrome`, which some sites refuse. One to a site that the
@@ -2020,7 +2164,8 @@ in `browser::on-session-updated`, says who has a page now:
 - **What is not done.** `act`, `navigate`, `history`, `evaluate`, `execute`,
   `run`, `upload`, `download::remove`, `resize`, `zoom`, `find-in-page`,
   `styles::write`, `ask::answer`, `cookies::set` and `clear`, `clear-data`,
-  `sessions::stop`, and `clear-browser-data` while any page is a person's. They
+  `sessions::stop`, and `clear-browser-data` while any page of that profile is a
+  person's. A profile with such a page cannot be removed either. They
   answer at once:
   `ok: false`, `held: true`, and in `detail` (`reason` in `browser::run`) why,
   and how to go on. One that has no `ok` fails with these words. An act that
@@ -2054,6 +2199,8 @@ in `browser::on-session-updated`, says who has a page now:
   starts again keeps a page a person's (in `tabs.json`, but for an incognito
   tab, which is gone then) and counts its times anew.
 - **A window** that a page opens while a person has it is theirs with it.
+- **Thumbnails** never reopen a sleeping page or restore a minimized headless
+  window. The small screencast resumes when the window does.
 
 **Who calls.** A call that carries a conversation (`__harness_session` in its
 metadata, or `iii.session.id` in its baggage, as every call from a turn of the
@@ -2065,8 +2212,8 @@ conversation, which `browser::sessions::start` and `attach` take in
 `conversation_id` (an agent in a shell passes `$III_SESSION_ID`). A row has it,
 with the name of that conversation in `conversation`. All of this decides who
 goes first, what the screen says, and which conversation hears that a page is
-free. It is no permission: any caller can use any tab, and one in a shell could
-call itself a person.
+free. It grants no permission. A profile closed to agents stays closed to them
+even when a caller says it is a person.
 
 ## What agents do
 
@@ -2121,6 +2268,8 @@ in a tab. Nobody passes them: they are made from the act itself.
   late, and a higher one goes on with it (`ended` is null again) or has a better
   name for it. An `id` that isn't there yet is a step of its own, and it goes
   where its `id` puts it: they rise from step to step.
+- A profile closed to agents keeps its steps for the person's screens alone.
+  Clearing the profile or closing the tab removes its steps. Sleep keeps them.
 - A person's own acts are no steps, nor is an act that was not done because a
   person has the page. A worker that starts again begins with none: only a
   recording keeps its own ([Recording a tab](#recording-a-tab), `moments`).

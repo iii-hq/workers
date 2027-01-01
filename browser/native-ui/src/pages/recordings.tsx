@@ -28,7 +28,7 @@ import {
 import type { Recording } from '../api'
 import { clock, long, size } from '../format'
 import { nameOf, readRecordings, recordings, recordingsError, show, whoOf } from '../recordings'
-import { since } from '../state'
+import { sessionOf, since } from '../state'
 
 interface FilmRow {
   key: string
@@ -49,6 +49,8 @@ const stillOf = (r: Recording): HostFile & JsonObject => ({
 })
 
 const rowOf = (r: Recording, still: boolean): FilmRow => {
+  const profile = r.profile && sessionOf(r.tab)?.profile
+  const title = nameOf(r)
   const who = whoOf(r)
   const made = who && `by ${who}`
   const says =
@@ -62,7 +64,7 @@ const rowOf = (r: Recording, still: boolean): FilmRow => {
   return {
     key: r.id,
     kind: r.state === 'recording' ? 2 : r.poster && still ? 0 : 1,
-    title: nameOf(r),
+    title: profile && profile.id === r.profile && profile.name ? `${title} · ${profile.name}` : title,
     subtitle: says.filter(Boolean).join(' · '),
     at: r.started,
     time: clock(r.started),

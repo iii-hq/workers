@@ -21,6 +21,7 @@ use crate::scrapling::cdp::{CdpClient, CdpEvent, CdpSession, EventReceiver};
 use crate::scrapling::egress_gate::EgressGate;
 use crate::scrapling::fetch::{REDIRECT_REFUSED, RedirectCheck};
 use crate::scrapling::page::PageData;
+use crate::session::OwnBrowsers;
 use crate::ssrf::SsrfPolicy;
 
 /// The frozen Tier-1 Chromium builds compat mode certifies against: the
@@ -284,6 +285,9 @@ pub struct RawBrowserOptions {
     pub allow_webgl: bool,
     pub solve_cloudflare: bool,
     pub redirect_check: Option<RedirectCheck>,
+    /// What `cdp_url` and `extra_flags` must not lead to. Without it both are
+    /// refused.
+    pub own_browsers: Option<OwnBrowsers>,
 }
 
 /// Upper clamp for `retry_delay` (seconds). `Duration::from_secs_f64` PANICS
@@ -347,6 +351,7 @@ impl RawBrowserOptions {
             allow_webgl: bool_field(payload, "allow_webgl", true)?,
             solve_cloudflare,
             redirect_check: None,
+            own_browsers: None,
         })
     }
 
@@ -635,6 +640,31 @@ fn proxy_field(payload: &Value) -> Result<ProxyConfig, String> {
     Err(type_error("str | object | array | null", value, ".proxy"))
 }
 
+/// Connect to the browser at `url`, unless it is one this worker runs for its
+/// tabs.
+async fn connect_remote(url: &str, own: Option<&OwnBrowsers>) -> Result<CdpClient, String> {
+    let own = own.ok_or("cdp_url is not supported by this function")?;
+    own.refuse_address(url).await?;
+    let client = CdpClient::connect_websocket_url(url)
+        .await
+        .map_err(|e| e.to_string())?;
+    let targets = async {
+        let answer = client
+            .send("Target.getTargets", json!({}))
+            .map_err(|e| e.to_string())?
+            .await
+            .map_err(|e| format!("the browser does not say which pages it has: {e}"))?;
+        let targets = answer.get("targetInfos").and_then(Value::as_array);
+        let ids = targets
+            .into_iter()
+            .flatten()
+            .filter_map(|target| target.get("targetId")?.as_str().map(str::to_string));
+        Ok::<Vec<String>, String>(ids.collect())
+    };
+    own.refuse_targets(targets).await?;
+    Ok(client)
+}
+
 pub struct RawBrowser {
     client: CdpClient,
     context_id: Option<String>,
@@ -655,6 +685,11 @@ impl RawBrowser {
     ) -> Result<Self, String> {
         crate::scrapling::browserforge::initialize_browser_defaults()?;
         options.validate_policy(config.scrapling.security_mode)?;
+        if !options.extra_flags.is_empty() {
+            let own = options.own_browsers.as_ref();
+            own.ok_or("extra_flags is not supported by this function")?
+                .refuse_flags(&options.extra_flags)?;
+        }
         let gate = if config.scrapling.security_mode == SecurityMode::Safe {
             Some(
                 EgressGate::start(SsrfPolicy {
@@ -670,9 +705,7 @@ impl RawBrowser {
         let (profile, client, remote) = if let Some(url) = &options.cdp_url {
             (
                 None,
-                CdpClient::connect_websocket_url(url)
-                    .await
-                    .map_err(|e| e.to_string())?,
+                connect_remote(url, options.own_browsers.as_ref()).await?,
                 true,
             )
         } else {

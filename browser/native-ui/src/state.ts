@@ -26,11 +26,14 @@ import {
   type Navigated,
   PICK_LATE_MS,
   type Picked,
+  type Profile,
   type SessionInfo,
   type SessionStarted,
   type SessionStopped,
   type SessionUpdated,
   type Step,
+  type TabProfile,
+  tabProfileOf,
   type WaitingHandoff,
   waitsFor,
 } from './api'
@@ -51,12 +54,17 @@ export type Setter<T> = Signal<T>[1]
 /** A row of the tab list (an iii app from before the grid). */
 export interface TabRow {
   key: string
-  /** The List's template: 0 an awake tab, 1 a group header, 2 a sleeping tab. */
-  kind: 0 | 1 | 2
+  /**
+   * The List's template: 0 an awake tab, 1 a group header, 2 a sleeping tab,
+   * 3 a tab that is not in the default profile, awake or asleep.
+   */
+  kind: 0 | 1 | 2 | 3
   title: string
   /** The address without its scheme (a tab row), or absent. */
   subtitle?: string
   icon?: string
+  /** The name of the tab's profile (template 3), and whether the tab sleeps. */
+  badge?: string
   selected?: boolean
 }
 
@@ -72,8 +80,8 @@ const [selected, setSelectedId] = createSignal<string | null>(null)
 const [loaded, setLoaded] = createSignal(false)
 const [listError, setListError] = createSignal<string | null>(null)
 const [starting, setStarting] = createSignal(false)
-/** The screen of a new tab, where nothing is open yet: whether it will be incognito. Null: it isn't up. */
-const [draft, setDraft] = createSignal<{ incognito: boolean } | null>(null)
+/** The screen of a new tab, where nothing is open yet: its profile and incognito choice. */
+const [draft, setDraft] = createSignal<{ incognito: boolean; profile?: Profile } | null>(null)
 
 export { draft, listError, loaded, order, selected, setDraft, starting }
 
@@ -137,6 +145,10 @@ export function rowsOf(
       }
       const sub = [recorded(s.session_id) ? 'Recording' : '', displayUrl(s.url)].filter(Boolean).join(' · ')
       if (sub) row.subtitle = sub
+      if (s.profile) {
+        row.kind = 3
+        row.badge = `${s.profile.name ?? 'Removed profile'}${asleep ? ' · asleep' : ''}`
+      }
       rows.push(row)
     }
   }
@@ -399,9 +411,9 @@ export function stay(): () => boolean {
 let drafts = 0
 
 /** The screen of a new tab: nothing opens in the worker before the person says where to go. */
-export function openNew(incognito = false): void {
+export function openNew(incognito = false, profile?: Profile): void {
   drafts++
-  setDraft({ incognito })
+  setDraft({ incognito, profile })
 }
 
 /** How long a new tab waits for its size before it goes where it was sent. */
@@ -412,12 +424,15 @@ const SIZED_MS = 1500
  * there is none. `from`: the tab that it is opened from, or in place of;
  * without one it takes the new tab's screen, where the person still is.
  */
-export async function openAt(url: string, incognito: boolean, from?: OpenTab): Promise<boolean> {
-  if (starting()) return false
+export async function openAt(url: string, from?: OpenTab): Promise<boolean> {
+  const source = from ?? draft()
+  if (!source || starting()) return false
+  const { incognito } = source
+  const profile = incognito ? undefined : source.profile?.id
   setStarting(true)
   const asked = drafts
   try {
-    const started = await browser.start(incognito)
+    const started = await browser.start(incognito, profile)
     if (typeof started?.session_id !== 'string' || !started.session_id) {
       throw new Error("The browser worker didn't open a tab")
     }
@@ -428,6 +443,8 @@ export async function openAt(url: string, incognito: boolean, from?: OpenTab): P
       read_only: started.read_only === true,
       active: true,
     }
+    const inProfile = tabProfileOf(started.profile)
+    if (inProfile) info.profile = inProfile
     held.set(info.session_id, info)
     if (!sessionOf(info.session_id)) setSessions([...plain(), info])
     // A blank tab has nothing loaded with the old user agent.
@@ -593,6 +610,7 @@ function started(p: SessionStarted): void {
     read_only: from.read_only,
     active: true,
     opener: from.session_id,
+    ...(from.profile && { profile: from.profile }),
   }
   held.set(info.session_id, info)
   if (!sessionOf(info.session_id)) {
@@ -686,6 +704,9 @@ export function inOrder(): Order {
 /** What the page of an open tab shows besides the live view. */
 export interface OpenTab {
   readonly id: string
+  /** A closed tab can be opened again after it has left the list. */
+  readonly incognito: boolean
+  readonly profile?: TabProfile
   url: Accessor<string>
   setUrl: Setter<string>
   title: Accessor<string>
@@ -779,8 +800,11 @@ export function openTab(id: string): OpenTab {
   const [phone, setPhone] = createSignal(true)
   const [arrivals, setArrivals] = createSignal(0)
   const [room, setRoom] = createSignal<Room | null>(null)
+  const info = sessionOf(id)
   tab = {
     id,
+    incognito: info?.incognito === true,
+    profile: info?.profile,
     url,
     // The page that didn't load keeps the address it was asked for.
     setUrl: ((next: string) => (isFault(next) ? url() : setUrl(next))) as Setter<string>,

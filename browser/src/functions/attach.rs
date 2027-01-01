@@ -23,6 +23,10 @@ pub struct AttachInput {
     /// Inspection-only session; see browser::sessions::start.
     #[serde(default)]
     pub read_only: Option<bool>,
+    /// Refused: an attached browser runs on its own profile, not on one of
+    /// this worker's.
+    #[serde(default)]
+    pub profile: Option<String>,
     /// The conversation this tab belongs to; see browser::sessions::start.
     #[serde(default)]
     pub conversation_id: Option<String>,

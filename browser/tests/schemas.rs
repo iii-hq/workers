@@ -1,4 +1,4 @@
-//! Wire-schema snapshots for the `browser::*` functions.
+//! Wire-schema snapshots for the `browser::*` functions of `functions::catalog()`.
 //!
 //! `browser::functions::catalog()` is the single source of truth for each
 //! function's id, registration description, and schemars-derived
@@ -110,6 +110,11 @@ fn catalog_lists_all_functions_in_registration_order() {
             "browser::cookies::list",
             "browser::cookies::set",
             "browser::cookies::clear",
+            "browser::profiles::list",
+            "browser::profiles::create",
+            "browser::profiles::rename",
+            "browser::profiles::set-agents",
+            "browser::profiles::remove",
         ]
     );
 }

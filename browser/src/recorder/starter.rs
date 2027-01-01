@@ -89,6 +89,13 @@ impl Sessions {
     /// The conversations of these recordings by their names of now, or by the
     /// last ones that were known.
     pub async fn name_starters(&self, infos: &mut [RecordingInfo]) {
+        // A late stop may still have a copy of the result from before the tab closed.
+        let forget_private = |info: &mut RecordingInfo| {
+            if info.incognito && self.tab(&info.session_id).is_none() {
+                info.started_by = None;
+            }
+        };
+        infos.iter_mut().for_each(forget_private);
         let mut named: Vec<&mut Conversation> = infos
             .iter_mut()
             .filter_map(|info| info.started_by.as_mut()?.conversation.as_mut())
@@ -105,6 +112,7 @@ impl Sessions {
                 **one = now;
             }
         }
+        infos.iter_mut().for_each(forget_private);
     }
 }
 

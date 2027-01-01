@@ -82,6 +82,8 @@ pub struct Plan {
     pub title: String,
     pub url: String,
     pub incognito: bool,
+    /// The profile of the tab, by its id; None for an incognito one.
+    pub profile: Option<String>,
     pub requested_by: Option<String>,
     pub by: Starter,
     /// The same for whoever reads the recording.
@@ -144,6 +146,7 @@ impl Recording {
             title: label(&plan.title).filter(|_| !plan.incognito),
             url: (!plan.incognito).then_some(plan.url),
             incognito: plan.incognito,
+            profile: plan.profile,
             requested_by: plan.requested_by.as_deref().and_then(label),
             started_by: Some(plan.started_by),
             taps_drawn: true,
@@ -427,6 +430,14 @@ impl Sessions {
             let (sessions, session) = (self.clone(), session.clone());
             Box::pin(async move { sessions.let_frames_go(&session).await })
         };
+        // A profile can close while we wait for ffmpeg, the slot or the first frame.
+        if !session.incognito
+            && !self.profiles.open_to_agents(session.tab.profile_id())
+            && crate::person::Asking::now().is_for_others(&self.iii).await
+        {
+            released.await;
+            return Err("agents may not use this browser profile".to_string());
+        }
         // The tab may have closed while its first picture was awaited; its
         // own end of recordings came and went.
         if !self
@@ -443,6 +454,7 @@ impl Sessions {
             title: session.tab.title(),
             url: session.tab.url(),
             incognito: session.incognito,
+            profile: (!session.incognito).then(|| session.tab.profile_id().to_string()),
             requested_by,
             by: by.clone(),
             started_by: self.shown_starter(by),
@@ -464,6 +476,19 @@ impl Sessions {
         Ok(info)
     }
 
+    /// Revocation ends just the running film, never an earlier result owed
+    /// to its starter, or a later recording that took its place.
+    pub(crate) async fn end_recording(&self, session: &Session, id: Option<&str>) -> bool {
+        let mut slot = session.recording.lock().await;
+        let Some(recording) = slot.take_if(|r| id.is_none_or(|id| r.info.recording_id == id))
+        else {
+            return false;
+        };
+        drop(slot);
+        let _ = recording.stop(true).await;
+        true
+    }
+
     /// Stop a tab's recording and wait for its video. One that ended because
     /// the tab closed is told once too, and to who began it also when somebody
     /// else stopped it. None when there was none.
@@ -478,6 +503,13 @@ impl Sessions {
             Some(session) => Some(session.recording.lock().await),
             None => None,
         };
+        // Do not consume an earlier result or take a person's new film
+        // if the profile closed while we waited for the slot.
+        if self.recordings_closed(session_id)
+            && crate::person::Asking::now().is_for_others(&self.iii).await
+        {
+            return None;
+        }
         let now = running.as_deref().and_then(Option::as_ref);
         let of_another = now.filter(|recording| !is_theirs(&recording.by));
         // An agent asks for the one it began, which somebody stopped meanwhile.

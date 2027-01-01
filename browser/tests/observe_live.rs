@@ -35,7 +35,7 @@ mod required;
 
 /// What carries credentials, what is typed in a page or read from it, or
 /// somebody's documents.
-const CLOSED: [&str; 24] = [
+const CLOSED: [&str; 29] = [
     "browser::act",
     "browser::ask::answer",
     "browser::ask::file",
@@ -53,6 +53,11 @@ const CLOSED: [&str; 24] = [
     "browser::field::step",
     "browser::find-in-page",
     "browser::frame",
+    "browser::profiles::create",
+    "browser::profiles::list",
+    "browser::profiles::remove",
+    "browser::profiles::rename",
+    "browser::profiles::set-agents",
     "browser::render-html",
     "browser::run",
     "browser::screenshot-url",

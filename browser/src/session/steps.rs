@@ -9,15 +9,26 @@ use crate::steps::{ActId, Doing, Element, Step, Steps, is_a_field};
 
 use super::*;
 
-pub(super) type ToTell = mpsc::UnboundedSender<StepEvent>;
+/// A tab's steps and the lifetime of the events waiting to be told.
+#[derive(Default)]
+pub(super) struct History {
+    entries: Steps,
+    current: Arc<()>,
+}
+
+type Pending = (std::sync::Weak<()>, StepEvent);
+pub(super) type ToTell = mpsc::UnboundedSender<Pending>;
 
 /// Tell of the steps as they change, in order: nobody who acts waits for it.
 pub(super) fn teller(emitter: Arc<Emitter>) -> ToTell {
-    let (to_tell, mut told) = mpsc::unbounded_channel::<StepEvent>();
+    let (to_tell, mut told) = mpsc::unbounded_channel::<Pending>();
     // Nothing to do outside a runtime (unit tests that only build the registry).
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         runtime.spawn(async move {
-            while let Some(event) = told.recv().await {
+            while let Some((current, event)) = told.recv().await {
+                if current.upgrade().is_none() {
+                    continue;
+                }
                 let tab = event.session_id.as_str();
                 emitter.emit(EventKind::Step, tab, &event).await;
             }
@@ -38,8 +49,8 @@ impl Act {
     fn change<S: IntoIterator<Item = Step>>(&self, change: impl FnOnce(&mut Steps) -> S) {
         // Told in the order in which they changed.
         let mut steps = self.tab.steps();
-        for step in change(&mut steps) {
-            tell(&self.to_tell, &self.tab, step);
+        for step in change(&mut steps.entries) {
+            steps.tell(&self.to_tell, &self.tab, step);
         }
     }
 
@@ -49,12 +60,15 @@ impl Act {
     }
 }
 
-fn tell(to_tell: &ToTell, tab: &Tab, step: Step) {
-    if let Some(film) = tab.film() {
-        film.moments.step(&step, tokio::time::Instant::now());
+impl History {
+    fn tell(&self, to_tell: &ToTell, tab: &Tab, step: Step) {
+        if let Some(film) = tab.film() {
+            film.moments.step(&step, tokio::time::Instant::now());
+        }
+        let session_id = tab.id.clone();
+        let event = StepEvent { session_id, step };
+        let _ = to_tell.send((Arc::downgrade(&self.current), event));
     }
-    let session_id = tab.id.clone();
-    let _ = to_tell.send(StepEvent { session_id, step });
 }
 
 /// An act that is under way. One that is let go of did not come to its end.
@@ -82,17 +96,21 @@ impl Drop for UnderWay {
 }
 
 impl Tab {
-    fn steps(&self) -> std::sync::MutexGuard<'_, Steps> {
+    fn steps(&self) -> std::sync::MutexGuard<'_, History> {
         self.steps.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn forget_steps(&self) {
+        *self.steps() = History::default();
     }
 
     /// The newest first.
     pub fn all_steps(&self) -> Vec<Step> {
-        self.steps().all()
+        self.steps().entries.all()
     }
 
     pub(super) fn newest_step_of(&self, who: &Who) -> Option<Step> {
-        self.steps().newest_of(who)
+        self.steps().entries.newest_of(who)
     }
 }
 
@@ -100,8 +118,8 @@ impl Sessions {
     /// An agent does this in a tab from now on.
     pub fn agent_does(&self, tab: &Arc<Tab>, doing: Doing, who: &Who) -> UnderWay {
         let mut steps = tab.steps();
-        let (id, step) = steps.begins(doing, who, now_ms());
-        tell(&self.steps_to_tell, tab, step);
+        let (id, step) = steps.entries.begins(doing, who, now_ms());
+        steps.tell(&self.steps_to_tell, tab, step);
         UnderWay(Act {
             tab: tab.clone(),
             to_tell: self.steps_to_tell.clone(),

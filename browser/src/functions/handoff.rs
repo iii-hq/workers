@@ -317,7 +317,7 @@ pub(super) async fn wait_for_person(
         let over = Some(Over::Ended(ended));
         return Ok(told(sessions, &req.session_id, &None, handoff_id, over).await);
     }
-    let tab = get_tab(sessions, &req.session_id)?;
+    let tab = get_tab(sessions, &req.session_id).await?;
     let who = sessions.agent_of(&Caller::of_call(false, None), &tab.id);
     let is_known = |id: &String| {
         sessions.read_holds(|holds| {
@@ -335,7 +335,7 @@ pub(super) async fn wait_for_person(
         // It closed while its page came.
         let (id, is_new) = asked.ok_or_else(|| no_tab(&tab.id))?;
         if is_new && !session.headless {
-            show_in_page(sessions, session, &id);
+            show_in_page(sessions, session.clone(), &id);
         }
         waits_for = Some(id);
     } else if waits_for.is_none() && handoff_id.is_some() {

@@ -43,6 +43,25 @@
           }
         }
       },
+      "AsleepBecause": {
+        "description": "Why a tab sleeps that nobody left alone long enough.",
+        "oneOf": [
+          {
+            "description": "Another profile's browser needed the room (`max_browsers`).",
+            "type": "string",
+            "enum": [
+              "make_room"
+            ]
+          },
+          {
+            "description": "The browser of its profile died.",
+            "type": "string",
+            "enum": [
+              "crashed"
+            ]
+          }
+        ]
+      },
       "Conversation": {
         "description": "A conversation as a person knows it.",
         "type": "object",
@@ -173,6 +192,17 @@
             "format": "uint32",
             "minimum": 0.0
           },
+          "asleep_because": {
+            "description": "Why the tab sleeps, when it was not left alone: `make_room` (another profile's browser needed the room, `max_browsers`) or `crashed` (the browser of its profile died). Absent otherwise.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AsleepBecause"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "console_entries": {
             "description": "Console entries captured since the page opened; 0 while asleep.",
             "type": "integer",
@@ -242,6 +272,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "profile": {
+            "description": "The browser profile the tab is in; absent for the default one. Without a `name` the profile is gone, and the tab opens no more.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TabProfile"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "read_only": {
@@ -392,6 +433,25 @@
             ]
           }
         ]
+      },
+      "TabProfile": {
+        "description": "The profile a tab is in, as viewers and callers are told.",
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "description": "Absent when the profile is gone: the tab then opens no more.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "WaitingHandoff": {
         "description": "A handoff still waiting for its human, as `browser::sessions::list` shows it: a viewer that opens after the request reads it here.",

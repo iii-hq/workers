@@ -46,7 +46,7 @@ pub struct Window {
     pub opener: String,
     /// The first of the tabs that opened one another. It stays when that one
     /// closes, so that windows that open windows are counted together.
-    first: String,
+    pub(super) first: String,
     /// Whose act it was opened for.
     pub by: By,
 }
@@ -189,7 +189,7 @@ impl Session {
         opened.push((Instant::now(), window));
     }
 
-    fn has_target(&self, target: &str) -> bool {
+    pub(super) fn has_target(&self, target: &str) -> bool {
         self.kind == SessionKind::Launched && self.page.target_id().inner() == target
     }
 }
@@ -351,6 +351,9 @@ impl Sessions {
         self.windows.0.send_modify(|coming| {
             coming.insert(target.clone(), come);
         });
+        if let Some(session) = self.session_of(&window.opener) {
+            session.painting.changed.notify_one();
+        }
         let (sessions, shared) = (self.clone(), shared.clone());
         tokio::spawn(async move {
             let taken = match own {
@@ -416,9 +419,23 @@ impl Sessions {
     }
 
     /// The tab whose page has this id, while it is awake.
-    fn session_of(&self, target: &str) -> Option<Arc<Session>> {
+    pub(super) fn session_of(&self, target: &str) -> Option<Arc<Session>> {
         let mut live = self.live_sessions().into_iter();
         live.find(|session| session.has_target(target))
+    }
+
+    /// The tab whose page `frame` is; of a window that is no tab yet, the one that
+    /// opened it. None for a frame in a page.
+    pub(super) async fn tab_going(&self, frame: &str) -> Option<Arc<Session>> {
+        // Chromium tells of the window on another way.
+        let known = |coming: &HashMap<String, Coming>| {
+            coming.contains_key(frame) || self.session_of(frame).is_some()
+        };
+        self.windows.until(LATE, known).await;
+        self.session_of(frame).or_else(|| {
+            let window = self.windows.0.borrow().get(frame).cloned();
+            self.session_of(&window?.opener)
+        })
     }
 
     /// A tab in the same browser as a window that is none yet: the one that
@@ -517,13 +534,29 @@ impl Sessions {
         }
         answered.map_err(|error| format!("its site did not answer: {error}"))?;
         let going = self.windows.0.borrow().get(target).map(|w| w.url.clone());
-        if let Some(why) = going.and_then(|url| self.denied(&url)) {
+        if let Some(why) = going.and_then(|url| self.denied(&opener.tab, &url)) {
             return Err(why);
         }
 
         // As `wake` does, for a page that is there already.
         let awake = self.activate_lock.lock().await;
+        let slot = self.browsers.slot(&shared.profile);
+        let runs = || async {
+            slot.lock()
+                .await
+                .as_ref()
+                .is_some_and(|now| Arc::ptr_eq(now, shared))
+        };
+        let current = self.get(&opener.id);
+        let browser = opener.shared_browser();
+        if !runs().await
+            || current.is_none_or(|live| !Arc::ptr_eq(&live, &opener))
+            || browser.is_none_or(|its| !Arc::ptr_eq(&its, shared))
+        {
+            return Err("its browser or tab is closed".to_string());
+        }
         let request = OpenRequest {
+            profile: opener.tab.profile.clone(),
             url: None,
             headful: None,
             read_only: opener.read_only,
@@ -537,18 +570,20 @@ impl Sessions {
             by_agent: false,
         };
         let id = self.next_id();
-        if let Err(full) = self.make_room(&id).await
+        let mut tab = Tab::new(&id, &request, opener.tab.downloads_dir.clone());
+        if let Err(full) = self.make_room(&tab).await
             && self.awake_windows(&window.first) >= MAX_OVER
         {
             return Err(full);
         }
-        let mut tab = Tab::new(&id, &request, opener.tab.downloads_dir.clone());
         tab.window = Some(Window {
             opener: opener.id.clone(),
             first: window.first.clone(),
             by: window.by,
         });
         let tab = Arc::new(tab);
+        // Event pumps can speak before the new tab enters the list.
+        self.remember_unseen(&tab);
         let asked = answers
             .as_ref()
             .map(|answers| answers.asked.borrow().clone());
@@ -578,10 +613,7 @@ impl Sessions {
             }
         };
         // A browser that went takes with it the tabs that were awake by then.
-        let runs = {
-            let running = self.browser.lock().await;
-            running.as_ref().is_some_and(|now| Arc::ptr_eq(now, shared))
-        };
+        let runs = runs().await;
         drop(awake);
         let session = match live {
             Ok(session) => session,
@@ -605,7 +637,7 @@ impl Sessions {
         }
         // Nobody knows of the tab before it is listed here, with its page there,
         // and whoever closes it from then on waits until its start is told.
-        let denied = self.denied(&url);
+        let denied = self.denied(&opener.tab, &url);
         let over = denied.is_some() || !runs || is_gone();
         let start = tab.start.lock().await;
         let is_listed = {
@@ -663,7 +695,7 @@ impl Sessions {
         if was_live {
             session.shutdown().await;
             self.window_left(&session.tab);
-            self.shutdown_browser_soon().await;
+            self.shutdown_browser_soon(session.tab.profile_id()).await;
         }
     }
 
@@ -735,7 +767,7 @@ impl Sessions {
         let Some(window) = &session.tab.window else {
             return;
         };
-        let Some(why) = self.denied(url) else {
+        let Some(why) = self.denied(&session.tab, url) else {
             return;
         };
         tracing::warn!(session_id = %session.id, reason = %why, "a site's window was closed");
@@ -746,7 +778,13 @@ impl Sessions {
         tokio::spawn(async move { sessions.stop(&id, "closed").await });
     }
 
-    fn denied(&self, url: &str) -> Option<Refusal> {
+    fn denied(&self, tab: &Tab, url: &str) -> Option<Refusal> {
+        if let Err(why) = self
+            .refuse_own_file_in(tab, url)
+            .and_then(|()| self.refuse_control_page(url))
+        {
+            return Some(why);
+        }
         let config = self.config.load();
         let of_a_site = url.starts_with("http");
         of_a_site.then(|| origin_access_denial(&config, url))?
@@ -770,6 +808,16 @@ impl Sessions {
                 .live_sessions()
                 .iter()
                 .any(|other| other.tab.window.as_ref().is_some_and(is_from))
+    }
+
+    /// Minimizing one Chromium window can hide several pages. A child
+    /// may share it with its opener or another child even after the opener
+    /// closed. It can still sleep on its own.
+    pub(super) fn may_share_window(&self, session: &Session) -> bool {
+        let first = session.tab.first();
+        self.live_sessions()
+            .iter()
+            .any(|other| other.id != session.id && other.tab.first() == first)
     }
 
     fn awake_windows(&self, first: &str) -> usize {

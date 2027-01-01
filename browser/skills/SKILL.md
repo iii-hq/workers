@@ -45,6 +45,11 @@ on navigation; re-snapshot before acting after any page change.
 
 ## Boundaries
 
+- Tabs open in the default browser profile. Pass `profile` to
+  `browser::sessions::start` only when you were asked for one, by a name from
+  `browser::profiles::list`: it is another set of sign-ins. Profiles a person
+  keeps from agents are not listed, and their tabs refuse you; don't look for a
+  way around that, ask.
 - Do not start a browser session just to read a page once. One-shot fetching
   is `browser::fetch` (no browser) or `browser::dynamic-fetch`
   (Chromium, when the page needs JS); `browser::auto-fetch` chooses between
@@ -182,8 +187,10 @@ on navigation; re-snapshot before acting after any page change.
   it sleeping and the worker restarting.
 - `browser::clear-data` — clear the cookies, storage and cache of the site the
   tab is on; other sites stay signed in, except on Obscura, where every
-  site's cookies go. `browser::clear-browser-data` wipes the whole profile
-  (every tab signed out).
+  site's cookies go. `browser::clear-browser-data` wipes a whole profile, the
+  default one unless `profile` names another (its tabs signed out). Making,
+  renaming or removing a profile is for a person.
+- `browser::profiles::list` — the browser profiles you may open a tab in.
 - `browser::dom::read` — DOM tag outline with refs, for structure the
   accessibility tree hides.
 - `browser::styles::read` / `browser::styles::write` — computed styles and

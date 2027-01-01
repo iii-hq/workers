@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::caller::Conversation;
 use crate::config::{WorkerConfig, normalize_proxy};
 use crate::holder::Holder;
-use crate::session::{TabProxy, proxy_engine_check};
+use crate::profiles::TabProfile;
+use crate::session::{AsleepBecause, TabProxy, proxy_engine_check};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StartInput {
@@ -34,6 +35,12 @@ pub struct StartInput {
     /// signed out.
     #[serde(default)]
     pub incognito: Option<bool>,
+    /// The browser profile to open the tab in, by id or name
+    /// (browser::profiles::list): a set of sign-ins of its own. Omit for the
+    /// default one. The tab stays in it until it closes, also when it slept or
+    /// the worker restarted. Not with `incognito`, and only on Chromium.
+    #[serde(default)]
+    pub profile: Option<String>,
     /// Incognito only: send this tab's traffic through a proxy,
     /// `scheme://host:port` with scheme http, https, socks4 or socks5 (no
     /// credentials: a proxy login is refused, and call inputs are traced).
@@ -81,6 +88,9 @@ pub struct StartOutput {
     pub read_only: bool,
     /// True for a private tab; see `incognito` on the request.
     pub incognito: bool,
+    /// The browser profile the tab is in; absent for the default one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<TabProfile>,
     /// True when the requested url's load event did not fire inside the
     /// default navigation timeout; the tab is open and the page may still be
     /// usable; snapshot to check.
@@ -111,6 +121,15 @@ pub struct SessionInfo {
     pub read_only: bool,
     /// Private tab: nothing persisted, closes instead of sleeping.
     pub incognito: bool,
+    /// The browser profile the tab is in; absent for the default one. Without
+    /// a `name` the profile is gone, and the tab opens no more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<TabProfile>,
+    /// Why the tab sleeps, when it was not left alone: `make_room` (another
+    /// profile's browser needed the room, `max_browsers`) or `crashed` (the
+    /// browser of its profile died). Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asleep_because: Option<AsleepBecause>,
     /// True while the tab has its page open. A sleeping tab (false) is
     /// listed and usable; the next call on it reopens the page at `url`.
     pub active: bool,
@@ -183,8 +202,8 @@ pub struct StopOutput {
 }
 
 /// The proxy a `sessions::start` call asked for, checked: only an incognito
-/// tab takes one (a regular tab shares the profile and network path of every
-/// other regular tab), only on Chromium, and only one the operator listed in
+/// tab takes one (a regular tab shares the profile and network path of the
+/// others in its profile), only on Chromium, and only one the operator listed in
 /// `allowed_proxies`. A `proxy` that is present but blank (an empty
 /// configuration variable) is refused, never read as no proxy: the tab would
 /// otherwise open on the host's own network. Errors never repeat a refused

@@ -251,6 +251,8 @@ export interface SessionInfo {
   headless?: boolean
   read_only?: boolean
   incognito?: boolean
+  /** Absent for a tab in the default profile, and from older workers. */
+  profile?: TabProfile
   /** False while the tab sleeps; opening it wakes it. */
   active?: boolean
   ttl_ms?: number
@@ -319,6 +321,21 @@ export interface Picked {
   bounds?: readonly [number, number, number, number]
 }
 
+/** The browser profile a tab is in: a set of sign-ins of its own. */
+export interface TabProfile {
+  id: string
+  /** Absent when the profile is gone; the tab then opens no more. */
+  name?: string
+}
+
+/** `ProfileInfo` (browser/src/functions/profiles.rs). */
+export interface Profile {
+  id: string
+  name: string
+  default?: boolean
+  agents?: boolean
+}
+
 export interface WaitingHandoff {
   handoff_id: string
   instructions?: string
@@ -338,6 +355,7 @@ export interface StartResult {
   headless?: boolean
   read_only?: boolean
   incognito?: boolean
+  profile?: unknown
   timed_out?: boolean
   error?: string
 }
@@ -445,7 +463,7 @@ export interface SessionStarted {
 
 export interface SessionStopped {
   session_id: string
-  /** `stopped`, `idle`, `expired`, `crashed`, or `closed` by its own page. */
+  /** `stopped`, `idle`, `expired`, `crashed`, `make_room`, or `closed` by its own page. */
   reason: string
 }
 
@@ -507,6 +525,8 @@ export const PICK_LATE_MS = 1_000
 export const PAGE_TIMEOUT_MS = 3_000
 /** navigate and history block until the page loads (the worker caps it at 30 s by default). */
 const LOAD_TIMEOUT = 45_000
+/** A menu waits for this one: without an answer it opens without profiles. */
+const PROFILES_TIMEOUT = 3_000
 /** As long as an answer is waited for at all (limits.callTimeoutMsMax). */
 const LONGEST = 120_000
 /** Who records from these screens, for a worker that keeps no more than words of it. */
@@ -543,8 +563,13 @@ const VIEWER = `native-ui-${Math.random().toString(36).slice(2, 10)}`
 export const browser = {
   list: () => call<{ sessions?: unknown }>('sessions::list', {}).then((r) => sessionsOf(r?.sessions)),
   /** `preview: false`: this app shows the tab itself, consoles need not pop a preview of it. */
-  start: (incognito: boolean) =>
-    call<StartResult>('sessions::start', incognito ? { incognito: true, preview: false } : { preview: false }),
+  start: (incognito: boolean, profile?: string) =>
+    call<StartResult>('sessions::start', compact({ incognito: incognito || undefined, profile, preview: false })),
+  profiles: () =>
+    call<{ profiles?: unknown }>('profiles::list', {}, PROFILES_TIMEOUT).then(
+      (r) => profilesOf(r?.profiles),
+      () => [],
+    ),
   stop: (session: string) => call<{ ok: boolean }>('sessions::stop', { session_id: session }),
   navigate: (session: string, url: string) =>
     call<NavigateResult>('navigate', { session_id: session, url }, LOAD_TIMEOUT),
@@ -654,6 +679,8 @@ export function sessionsOf(raw: unknown): SessionInfo[] {
     if (typeof e.title === 'string') s.title = e.title
     if (typeof e.read_only === 'boolean') s.read_only = e.read_only
     if (typeof e.incognito === 'boolean') s.incognito = e.incognito
+    const profile = tabProfileOf(e.profile)
+    if (profile) s.profile = profile
     if (typeof e.active === 'boolean') s.active = e.active
     if (typeof e.opener === 'string') s.opener = e.opener
     if (Array.isArray(e.handoffs)) s.handoffs = e.handoffs.filter(isWaitingHandoff)
@@ -667,6 +694,18 @@ export function sessionsOf(raw: unknown): SessionInfo[] {
     byId.set(id, s)
   }
   return [...byId.values()]
+}
+
+/** The profile a tab says it is in; undefined for anything that is none. */
+export function tabProfileOf(raw: unknown): TabProfile | undefined {
+  const { id, name } = (raw ?? {}) as Record<string, unknown>
+  if (typeof id !== 'string' || !id) return undefined
+  return typeof name === 'string' ? { id, name } : { id }
+}
+
+function profilesOf(raw: unknown): Profile[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter((p): p is Profile => typeof p?.id === 'string' && typeof p?.name === 'string')
 }
 
 const isWaitingHandoff = (h: unknown): h is WaitingHandoff =>
@@ -812,6 +851,8 @@ export function pickedOf(raw: unknown): Picked | null {
 export interface Recording {
   id: string
   tab: string
+  /** Older recordings belong to Default. Incognito recordings have no profile. */
+  profile?: string
   /** `recovered`: made whole after a fault. `unfinished`: its film is there, no video yet. */
   state: 'recording' | 'ready' | 'recovered' | 'unfinished'
   format: string
@@ -866,6 +907,7 @@ export function recordingOf(raw: unknown, moments?: unknown): Recording | null {
   return {
     id: r.recording_id,
     tab: r.session_id,
+    profile: text(r.profile),
     state: r.state as Recording['state'],
     format: text(r.format) ?? 'mp4',
     path: text(r.path) ?? '',

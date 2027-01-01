@@ -365,6 +365,24 @@ it('the page’s words are marked in what goes to the Chat, one line each', () =
 })
 
 describe('to have it fixed', () => {
+  it('checks the default profile again before copying a failed chat request', async () => {
+    let answer: (opened: boolean) => void = () => {}
+    const ui = { ...choose('What went wrong'), chat: () => new Promise<boolean>((resolve) => (answer = resolve)) }
+    const { host, fake } = await opened({ ui })
+    await menu(host, 'What went wrong')
+    await host.press('wrong-ask')
+    expect(host.chats).toHaveLength(1)
+    fake.overrides['browser::profiles::list'] = () => ({
+      profiles: [{ id: 'default', name: 'Default', default: true, agents: false }],
+    })
+    answer(false)
+    await host.settle()
+    expect(host.clipboard).toEqual([])
+    await host.press('wrong-ask')
+    expect(host.chats).toHaveLength(1)
+    expect(host.clipboard).toEqual([])
+  })
+
   it('asks the conversation of the tab, with the text in its field', async () => {
     const { host } = await opened()
     await menu(host, 'What went wrong')

@@ -13,10 +13,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::turn::Call;
-use super::{get_session, handler_err};
+use super::{get_session, guard_closed, handler_err};
+use crate::person::Asking;
 use crate::recorder::encoder::Format;
 use crate::recorder::keep;
-use crate::recorder::library::{MAX_READ_BYTES, RecordingInfo};
+use crate::recorder::library::{MAX_READ_BYTES, RecordingInfo, not_found};
 use crate::recorder::moments::Moment;
 use crate::recorder::starter::StartedBy;
 use crate::session::Sessions;
@@ -212,6 +213,16 @@ async fn on_disk<T: Send + 'static>(
         .map_err(handler_err)
 }
 
+/// Agents, and whoever calls for others, are told of no recording from a
+/// profile that is closed to them: it is as if it weren't there.
+fn guard_recording(sessions: &Sessions, for_others: bool, id: &str) -> Result<(), Error> {
+    let visible = |r: &RecordingInfo| r.recording_id == id && !sessions.recording_closed(r);
+    if for_others && !sessions.recordings.any(visible) {
+        return Err(handler_err(not_found(id)));
+    }
+    Ok(())
+}
+
 pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
@@ -219,10 +230,13 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |call: Call<RecordingStartInput>| {
             let sx = sx.clone();
             async move {
-                let caller = call.caller(|_| None);
+                let by = Asking::now();
+                let mut caller = call.caller(|_| None);
                 let (_, req) = call.open();
+                let for_others = by.is_for_others(&sx.iii).await;
+                caller.person &= !for_others;
                 let session = get_session(&sx, &req.session_id).await?;
-                let info = sx
+                let started = sx
                     .start_recording(
                         &session,
                         req.format.as_deref(),
@@ -230,8 +244,18 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         req.requested_by,
                         &sx.starter(&caller, &req.session_id),
                     )
-                    .await
-                    .map_err(handler_err)?;
+                    .await;
+                if let Err(refused) = guard_closed(&sx, &by, &session.id).await {
+                    if let Ok(info) = &started {
+                        sx.end_recording(&session, Some(&info.recording_id)).await;
+                    }
+                    return Err(refused);
+                }
+                let info = started.map_err(handler_err)?;
+                if for_others && sx.recording_closed(&info) {
+                    sx.end_recording(&session, Some(&info.recording_id)).await;
+                    return Err(handler_err("agents may not use this browser profile"));
+                }
                 Ok::<_, Error>(RecordingStartOutput {
                     ok: true,
                     recording_id: info.recording_id,
@@ -253,12 +277,28 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |call: Call<RecordingStopInput>| {
             let sx = sx.clone();
             async move {
-                let caller = call.caller(|_| None);
+                let asking = Asking::now();
+                let mut caller = call.caller(|_| None);
                 let (_, req) = call.open();
+                let for_others = asking.is_for_others(&sx.iii).await;
+                caller.person &= !for_others;
+                guard_closed(&sx, &asking, &req.session_id).await?;
                 let by = sx.starter(&caller, &req.session_id);
-                let stopped = sx.stop_recording(&req.session_id, &by).await;
-                let mut info = stopped.transpose().map_err(handler_err)?;
+                let hidden = || for_others && sx.recordings_closed(&req.session_id);
+                let stopped = if hidden() {
+                    None
+                } else {
+                    sx.stop_recording(&req.session_id, &by).await
+                };
+                let mut info = if hidden() {
+                    None
+                } else {
+                    stopped.transpose().map_err(handler_err)?
+                };
+                let visible = |r: &RecordingInfo| !for_others || !sx.recording_closed(r);
+                info = info.filter(visible);
                 sx.name_starters(info.as_mut_slice()).await;
+                let info = info.filter(visible);
                 Ok::<_, Error>(RecordingStopOutput {
                     ok: info.is_some(),
                     path: info.as_ref().map(|info| info.path.clone()),
@@ -277,10 +317,20 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: RecordingListInput| {
             let sx = sx.clone();
             async move {
-                let library = sx.recordings.clone();
-                let mut recordings =
-                    on_disk(move || Ok(library.list(req.session_id.as_deref()))).await?;
+                let for_others = Asking::now().is_for_others(&sx.iii).await;
+                let sessions = sx.clone();
+                let mut recordings = on_disk(move || {
+                    Ok(sessions
+                        .recordings
+                        .list_where(req.session_id.as_deref(), |r| {
+                            !for_others || !sessions.recording_closed(r)
+                        }))
+                })
+                .await?;
+                let visible = |r: &RecordingInfo| !for_others || !sx.recording_closed(r);
+                recordings.retain(visible);
                 sx.name_starters(&mut recordings).await;
+                recordings.retain(visible);
                 let total_bytes = recordings
                     .iter()
                     .filter(|info| info.in_worker && !info.missing)
@@ -301,23 +351,33 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: RecordingGetInput| {
             let sx = sx.clone();
             async move {
+                let for_others = Asking::now().is_for_others(&sx.iii).await;
+                let id = req.recording_id;
+                let guard = || guard_recording(&sx, for_others, &id);
+                guard()?;
                 let library = sx.recordings.clone();
-                let mut found = on_disk(move || {
-                    let recording = library.get(&req.recording_id)?;
+                let read = id.clone();
+                let found = on_disk(move || {
+                    let recording = library.get(&read)?;
                     let poster = library
-                        .poster(&req.recording_id)
+                        .poster(&read)
                         .ok()
                         .map(|jpeg| format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)));
-                    Ok(RecordingGetOutput {
-                        moments: library.moments(&req.recording_id),
-                        recording,
-                        poster,
-                    })
+                    Ok((recording, poster))
                 })
-                .await?;
-                sx.name_starters(std::slice::from_mut(&mut found.recording))
-                    .await;
-                Ok::<_, Error>(found)
+                .await;
+                guard()?;
+                let (mut recording, poster) = found?;
+                sx.name_starters(std::slice::from_mut(&mut recording)).await;
+                guard()?;
+                // A clear while looking up the starter removes the moments too.
+                let moments = sx.recordings.moments(&id);
+                guard()?;
+                Ok::<_, Error>(RecordingGetOutput {
+                    recording,
+                    poster,
+                    moments,
+                })
             }
         })
         .description(RECORDING_GET_DESC),
@@ -329,17 +389,21 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: RecordingReadInput| {
             let sx = sx.clone();
             async move {
-                on_disk(move || {
+                let for_others = Asking::now().is_for_others(&sx.iii).await;
+                let id = req.recording_id.clone();
+                guard_recording(&sx, for_others, &id)?;
+                let library = sx.recordings.clone();
+                let read = on_disk(move || {
                     let length = req.length.unwrap_or(MAX_READ_BYTES).min(MAX_READ_BYTES);
                     let (bytes, size, mime) = if req.poster {
-                        let still = sx.recordings.poster(&req.recording_id)?;
+                        let still = library.poster(&req.recording_id)?;
                         let size = still.len() as u64;
                         let from = req.offset.min(size) as usize;
                         let to = req.offset.saturating_add(length).min(size) as usize;
                         (still[from..to].to_vec(), size, "image/jpeg")
                     } else {
-                        let info = sx.recordings.finished(&req.recording_id)?;
-                        let bytes = sx.recordings.read(&req.recording_id, req.offset, length)?;
+                        let info = library.finished(&req.recording_id)?;
+                        let bytes = library.read(&req.recording_id, req.offset, length)?;
                         (bytes, info.size_bytes, info.format.mime())
                     };
                     Ok(RecordingReadOutput {
@@ -348,7 +412,9 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         mime: mime.to_string(),
                     })
                 })
-                .await
+                .await;
+                guard_recording(&sx, for_others, &id)?;
+                read
             }
         })
         .description(RECORDING_READ_DESC),
@@ -360,8 +426,18 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: RecordingDeleteInput| {
             let sx = sx.clone();
             async move {
-                let video_deleted =
-                    on_disk(move || sx.recordings.delete(&req.recording_id)).await?;
+                let for_others = Asking::now().is_for_others(&sx.iii).await;
+                let video_deleted = on_disk(move || {
+                    if for_others
+                        && sx
+                            .recordings
+                            .any(|r| r.recording_id == req.recording_id && sx.recording_closed(r))
+                    {
+                        return Err(not_found(&req.recording_id));
+                    }
+                    sx.recordings.delete(&req.recording_id)
+                })
+                .await?;
                 Ok::<_, Error>(RecordingDeleteOutput {
                     ok: true,
                     video_deleted,
@@ -377,15 +453,21 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: RecordingKeepInput| {
             let sx = sx.clone();
             async move {
-                let kept = keep::keep(
+                let for_others = Asking::now().is_for_others(&sx.iii).await;
+                let id = req.recording_id.clone();
+                guard_recording(&sx, for_others, &id)?;
+                let sessions = sx.clone();
+                let kept = keep::keep_if(
                     sx.iii.clone(),
                     sx.recordings.clone(),
                     req.recording_id,
                     req.bucket,
                     req.folder,
+                    move |info| !for_others || !sessions.recording_closed(info),
                 )
-                .await
-                .map_err(handler_err)?;
+                .await;
+                guard_recording(&sx, for_others, &id)?;
+                let kept = kept.map_err(handler_err)?;
                 Ok::<_, Error>(RecordingKeepOutput {
                     ok: true,
                     bucket: kept.copy.bucket,

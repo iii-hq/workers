@@ -6,6 +6,7 @@
 
 import {
   Badge,
+  type Bound,
   Box,
   Button,
   Card,
@@ -36,7 +37,7 @@ import {
   Tiles,
 } from '@iii-dev/native-ui'
 import { displayUrl, hostOf, isBlank, isFault, tabTitle } from '../address'
-import { PREVIEW_WIRE } from '../api'
+import { browser, PREVIEW_WIRE } from '../api'
 import { readable } from '../format'
 import {
   closeTab,
@@ -231,9 +232,24 @@ function Cell(props: { id: string; height: number; still: boolean }) {
           tone={s()?.active === false ? 'secondary' : 'default'}
           onPress={open}
         />
+        <ProfileName id={props.id} />
         <Who id={props.id} />
       </Column>
     </Column>
+  )
+}
+
+function ProfileName(props: { id: string }) {
+  return (
+    <Show when={sessionOf(props.id)?.profile}>
+      <Text
+        testTag={`profile:${props.id}`}
+        role="small"
+        tone="muted"
+        maxLines={1}
+        text={sessionOf(props.id)?.profile?.name ?? 'Removed profile'}
+      />
+    </Show>
   )
 }
 
@@ -253,7 +269,7 @@ function Who(props: { id: string }) {
     <Row gap={6}>
       <Recorded id={props.id} />
       <Show when={asleep()}>
-        <Icon name="moon" size={13} tone="muted" />
+        <Icon name="moon" size={16} tone="muted" />
       </Show>
       <Show when={holder()}>
         <StatusDot tone="ok" />
@@ -292,6 +308,7 @@ export function Waits(props: { id: string; picture: boolean }) {
         <Column weight={1} gap={10}>
           <Column gap={2}>
             <Text role="strong" maxLines={2} text={titleOf(props.id)} />
+            <ProfileName id={props.id} />
             <Text testTag={`why:${props.id}`} role="small" tone="attention" maxLines={2} text={why()} />
             <Show when={at()}>{(ms: () => number) => <When testTag={`since:${props.id}`} at={ms()} ago />}</Show>
             <Recorded id={props.id} />
@@ -395,13 +412,16 @@ export function RecordingsButton() {
 }
 
 export async function newTabMenu(anchor?: NodeRef): Promise<void> {
+  // Profiles can be made and renamed in the console between visits.
+  const profiles = (await browser.profiles()).filter((p) => !p.default)
   const choice = await iii.ui.actionMenu(anchor ?? null, {
     actions: [
       { label: 'New tab', icon: 'plus' },
       { label: 'New incognito tab', icon: 'eye-off' },
+      ...profiles.map((p) => ({ label: `New tab in "${p.name}"`, icon: 'plus' })),
     ],
   })
-  if (choice >= 0) openNew(choice === 1)
+  if (choice >= 0) openNew(choice === 1, profiles[choice - 2])
 }
 
 /** The tabs of an iii app that doesn't draw the grid: a list, with who waits over it. */
@@ -409,6 +429,29 @@ export function TabList() {
   const { pulling, pull } = usePull()
   const close = (item: TabRow) => void closeTab(item.key)
   const menu = (item: TabRow) => void tabMenu(item.key)
+  const cross = () => <IconButton testTag="tab-close" icon="x" label="Close tab" enabled={online()} onPress={close} />
+  const tabRow = (row: Bound<TabRow>, badge?: 'asleep' | 'profile') => (
+    <ListRow
+      title={row.title}
+      subtitle={row.subtitle}
+      subtitleMono
+      icon={row.icon}
+      tone={badge === 'asleep' ? 'faint' : undefined}
+      selected={row.selected}
+      onPress={(item: TabRow) => select(item.key)}
+      onLongPress={menu}
+      trailing={
+        badge ? (
+          <Row gap={4}>
+            <Badge text={badge === 'asleep' ? 'Asleep' : row.badge} />
+            {cross()}
+          </Row>
+        ) : (
+          cross()
+        )
+      }
+    />
+  )
   return (
     <Column weight={1}>
       <Show when={waiting().length > 0}>
@@ -423,39 +466,10 @@ export function TabList() {
         refreshing={pulling()}
         onRefresh={() => void pull()}
         templates={[
-          (row) => (
-            <ListRow
-              title={row.title}
-              subtitle={row.subtitle}
-              subtitleMono
-              icon={row.icon}
-              selected={row.selected}
-              onPress={(item: TabRow) => select(item.key)}
-              onLongPress={menu}
-              trailing={
-                <IconButton testTag="tab-close" icon="x" label="Close tab" enabled={online()} onPress={close} />
-              }
-            />
-          ),
+          (row) => tabRow(row),
           (row) => <Text role="micro" tone="muted" padding={[16, 16, 4, 16]} text={row.title} />,
-          (row) => (
-            <ListRow
-              title={row.title}
-              subtitle={row.subtitle}
-              subtitleMono
-              icon={row.icon}
-              tone="faint"
-              selected={row.selected}
-              onPress={(item: TabRow) => select(item.key)}
-              onLongPress={menu}
-              trailing={
-                <Row gap={4}>
-                  <Badge text="Asleep" />
-                  <IconButton testTag="tab-close" icon="x" label="Close tab" enabled={online()} onPress={close} />
-                </Row>
-              }
-            />
-          ),
+          (row) => tabRow(row, 'asleep'),
+          (row) => tabRow(row, 'profile'),
         ]}
         empty={<NoTabs />}
       />

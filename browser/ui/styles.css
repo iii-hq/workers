@@ -183,6 +183,25 @@
   white-space: nowrap;
   mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
 }
+/* the word that tells a private tab from the signed-in ones beside it */
+[data-iii-ui="browser"] .br-ui-tab.is-incognito {
+  min-width: 132px;
+}
+[data-iii-ui="browser"] .br-ui-tab-private {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--color-ink-faint);
+}
+/* the profile a tab is in, when it isn't the default one */
+[data-iii-ui="browser"] .br-ui-tab.is-in-profile {
+  min-width: 132px;
+}
+[data-iii-ui="browser"] .br-ui-tab-profile {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* the close ✕ shows on hover and on the active tab */
 [data-iii-ui="browser"] .br-ui-tab-close {
   width: 22px;
@@ -226,6 +245,12 @@
 [data-iii-ui="browser"] .br-ui-tab-new:hover {
   background: var(--color-surface-hover);
   color: var(--color-ink);
+}
+
+[data-iii-ui="browser"] .br-ui-tab-new-in {
+  width: 20px;
+  min-width: 20px;
+  margin-left: 0;
 }
 
 /* ── incognito: the strip, the tab and the toolbar go dark ──────────────
@@ -1272,6 +1297,66 @@
   [data-iii-ui="browser"] .br-ui-sets-list {
     width: 100%;
     max-height: 160px;
+  }
+}
+
+/* ── browser profiles ──────────────────────────────────────────────── */
+[data-iii-ui="browser"] .br-ui-profiles {
+  max-width: 560px;
+  width: 92vw;
+  container-type: inline-size;
+}
+[data-iii-ui="browser"] .br-ui-profiles-list {
+  max-height: 50vh;
+  margin: 10px 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+[data-iii-ui="browser"] .br-ui-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+}
+[data-iii-ui="browser"] .br-ui-profile + .br-ui-profile {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui="browser"] .br-ui-profile-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="browser"] .br-ui-profile-agents {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="browser"] .br-ui-profiles-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+[data-iii-ui="browser"] .br-ui-profiles-note,
+[data-iii-ui="browser"] .br-ui-profiles-problem {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="browser"] .br-ui-profiles-problem {
+  color: var(--color-alert);
+}
+@container (max-width: 420px) {
+  [data-iii-ui="browser"] .br-ui-profile {
+    flex-wrap: wrap;
+  }
+  [data-iii-ui="browser"] .br-ui-profile > .br-ui-profile-name {
+    flex-basis: 100%;
   }
 }
 

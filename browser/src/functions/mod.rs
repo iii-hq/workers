@@ -27,6 +27,7 @@ pub mod network;
 pub mod obscura;
 pub mod pdf;
 pub mod pick;
+pub mod profiles;
 pub mod recording;
 pub mod render_html;
 pub mod render_pdf_page;
@@ -70,15 +71,17 @@ use crate::config::{WorkerConfig, origin_label, origin_policy_config_key_for, or
 use crate::events::{EventKind, SessionStartedEvent};
 use crate::field::By;
 use crate::holder::{Deed, How, words};
+use crate::person::Asking;
 use crate::session::steps::Act;
-use crate::session::{OpenRequest, Session, Sessions, Tab, now_ms};
+use crate::session::{ActiveSession, OpenRequest, Session, Sessions, Tab, now_ms};
 use crate::steps::{Doing, Element};
 use turn::{ACTS, ALL, GOES, LOOKS, READS, RESIZES, TYPES, Told, on_page};
 
 pub const SESSIONS_START_ID: &str = "browser::sessions::start";
 pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return its session_id. Tabs share one browser \
      profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an \
-     unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing \
+     unused tab sleeps and wakes on the next call. `profile` opens it in another profile, with \
+     sign-ins of its own (browser::profiles::list); the tab stays in it. incognito=true opens a PRIVATE tab: nothing \
      it does is saved, and inactivity closes it for good; with `proxy` (one the operator \
      allowed) that tab's traffic leaves through that proxy while other tabs are unaffected. \
      From a shell, pass conversation_id=$III_SESSION_ID: the person who watches then sees whose \
@@ -424,7 +427,8 @@ pub const CLEAR_DATA_DESC: &str = "Clear the browsing data of the site the tab i
      their logins, except on Obscura, where the whole profile's cookies go. \
      browser::clear-browser-data wipes everything.";
 pub const CLEAR_BROWSER_DATA_ID: &str = "browser::clear-browser-data";
-pub const CLEAR_BROWSER_DATA_DESC: &str = "Clear ALL browser data: closes every tab's page, quits Chromium, and deletes the profile \
+pub const CLEAR_BROWSER_DATA_DESC: &str = "Clear ALL data of one browser profile, the default one unless `profile` names another: \
+     closes its tabs' pages, quits its Chromium, and deletes the profile \
      (every site's cookies, logins, storage, cache) and the downloads on disk. Tabs stay and \
      reopen signed out. Incognito tabs are closed.";
 pub const DOWNLOADS_LIST_ID: &str = "browser::downloads::list";
@@ -667,6 +671,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
             COOKIES_CLEAR_DESC,
         ),
     ]
+    .into_iter()
+    .chain(profiles::catalog())
+    .collect()
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
@@ -726,6 +733,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_cookies_list(iii, sessions);
     register_cookies_set(iii, sessions);
     register_cookies_clear(iii, sessions);
+    profiles::register(iii, sessions);
     tracing::info!("all functions registered");
 }
 
@@ -765,24 +773,43 @@ fn origin_of(url: &str) -> Option<String> {
     }
 }
 
+/// Refuse a tab whose profile is closed to agents to them, and to whoever calls
+/// for others. A person's call, and one for a tab nobody knows, goes on.
+async fn guard_closed(sessions: &Sessions, by: &Asking, id: &str) -> Result<(), Error> {
+    let closed = sessions.unseen_tab(id);
+    if closed && by.is_for_others(&sessions.iii).await {
+        return Err(handler_err(format!(
+            "session '{id}' is in a browser profile that agents may not use; open a tab with \
+             browser::sessions::start"
+        )));
+    }
+    Ok(())
+}
+
 /// The tab's live session, waking it if it sleeps: any call is a selection.
-/// That takes its time, and an agent's act may not be due any more.
-async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
-    let session = sessions.activate(id).await.map_err(handler_err)?;
+async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<ActiveSession, Error> {
+    let by = Asking::now();
+    guard_closed(sessions, &by, id).await?;
+    let session = sessions.begin_call(id).await.map_err(handler_err)?;
+    guard_closed(sessions, &by, id).await?;
     turn::may_still_act().await?;
     Ok(session)
 }
 
 /// The same for a viewer, who does not wait for the page to load, and for what
 /// brings another page.
-async fn get_session_to_watch(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
+async fn get_session_to_watch(sessions: &Arc<Sessions>, id: &str) -> Result<ActiveSession, Error> {
+    let by = Asking::now();
+    guard_closed(sessions, &by, id).await?;
     let session = sessions.activate_to_watch(id).await.map_err(handler_err)?;
+    guard_closed(sessions, &by, id).await?;
     turn::may_still_act().await?;
     Ok(session)
 }
 
 /// The tab record, live or asleep.
-fn get_tab(sessions: &Sessions, id: &str) -> Result<Arc<Tab>, Error> {
+async fn get_tab(sessions: &Sessions, id: &str) -> Result<Arc<Tab>, Error> {
+    guard_closed(sessions, &Asking::now(), id).await?;
     sessions.tab(id).ok_or_else(|| no_tab(id))
 }
 
@@ -794,8 +821,8 @@ fn no_tab(id: &str) -> Error {
 
 /// The live session for a read that must not wake a sleeping tab: `None`
 /// while the tab sleeps, an error for an unknown id.
-fn live_session(sessions: &Sessions, id: &str) -> Result<Option<Arc<Session>>, Error> {
-    get_tab(sessions, id)?;
+async fn live_session(sessions: &Sessions, id: &str) -> Result<Option<Arc<Session>>, Error> {
+    get_tab(sessions, id).await?;
     Ok(sessions.get(id))
 }
 
@@ -874,7 +901,9 @@ fn register_steps_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: steps::StepsReadInput| {
             let sx = sx.clone();
             async move {
-                let steps = get_tab(&sx, &req.session_id)?.all_steps();
+                let tab = get_tab(&sx, &req.session_id).await?;
+                let steps = tab.all_steps();
+                guard_closed(&sx, &Asking::now(), &tab.id).await?;
                 Ok::<_, Error>(steps::StepsReadOutput { steps })
             }
         })
@@ -889,6 +918,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |call: turn::Call<sessions::StartInput>| {
             let sx = sx.clone();
             async move {
+                let by = Asking::now();
                 let caller = call.caller(|req| req.conversation_id.as_deref());
                 let (_, req) = call.open();
                 sx.names().said(&caller);
@@ -907,12 +937,21 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     )
                     .map_err(handler_err)?
                 };
+                let profile =
+                    profiles::to_open(&sx, &by, req.profile.as_deref(), incognito).await?;
+                if let Some(url) = &req.url {
+                    let opens_in = profile.as_deref().unwrap_or(crate::profiles::DEFAULT_ID);
+                    sx.refuse_own_file(url, (!incognito).then_some(opens_in))
+                        .and_then(|()| sx.refuse_control_page(url))
+                        .map_err(handler_err)?;
+                }
                 let (session, error, timed_out) = sx
                     .open(OpenRequest {
                         url: req.url,
                         headful: req.headful,
                         read_only: req.read_only.unwrap_or(false),
                         incognito,
+                        profile,
                         ttl_ms: req.ttl_ms,
                         proxy,
                         conversation_id: caller.conversation,
@@ -920,6 +959,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     })
                     .await
                     .map_err(handler_err)?;
+                guard_closed(&sx, &by, &session.id).await?;
                 let url = session
                     .page
                     .url()
@@ -927,6 +967,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .ok()
                     .flatten()
                     .unwrap_or_else(|| "about:blank".to_string());
+                guard_closed(&sx, &by, &session.id).await?;
                 sx.emitter
                     .emit(
                         EventKind::SessionStarted,
@@ -943,12 +984,14 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         },
                     )
                     .await;
+                guard_closed(&sx, &by, &session.id).await?;
                 Ok::<_, Error>(sessions::StartOutput {
                     session_id: session.id.clone(),
                     url,
                     headless: session.headless,
                     read_only: session.read_only,
                     incognito: session.incognito,
+                    profile: sx.profile_of(&session.tab),
                     timed_out,
                     error,
                 })
@@ -971,9 +1014,15 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // instead of 2N. A sleeping tab answers from its record. The
                 // fresh title is written back so the record (and the tab
                 // strip after the tab sleeps) keeps what the page last said.
+                let by = Asking::now();
                 let headless_default = sx.config.load().headless;
                 let sx = &sx;
-                let mut out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
+                let mut tabs = sx.list_tabs();
+                let for_others = by.is_for_others(&sx.iii).await;
+                if for_others {
+                    tabs.retain(|tab| sx.open_to_agents(tab));
+                }
+                let mut out = futures::future::join_all(tabs.into_iter().map(|tab| {
                     let live = sx.get(&tab.id);
                     async move {
                         let (headless, console_entries, wrong) = match &live {
@@ -1010,6 +1059,8 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             headless,
                             read_only: tab.read_only,
                             incognito: tab.incognito,
+                            profile: sx.profile_of(&tab),
+                            asleep_because: tab.asleep_because(),
                             active: live.is_some(),
                             opener: tab
                                 .window
@@ -1030,7 +1081,16 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                 }))
                 .await;
-                sx.name_conversations(&sx.list_tabs()).await;
+                let visible = |id: &str| !for_others || !sx.unseen_tab(id);
+                let tabs = sx
+                    .list_tabs()
+                    .into_iter()
+                    .filter(|tab| visible(&tab.id))
+                    .collect::<Vec<_>>();
+                sx.name_conversations(&tabs).await;
+                if for_others {
+                    out.retain(|row| !sx.unseen_tab(&row.session_id));
+                }
                 // Read last: a slow tab holds the answer up, and what waits
                 // for a human must be as of the answer.
                 for tab in &mut out {
@@ -1054,6 +1114,7 @@ fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         on_page(sessions, ACTS, move |req: sessions::StopInput| {
             let sx = sx.clone();
             async move {
+                guard_closed(&sx, &Asking::now(), &req.session_id).await?;
                 let was_running = sx.stop(&req.session_id, "stopped").await;
                 Ok::<_, Error>(sessions::StopOutput {
                     ok: true,
@@ -1078,9 +1139,9 @@ fn register_sessions_take(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let (by_person, req) = call.open();
+                let tab = get_tab(&sx, &req.session_id).await?;
                 only_persons(by_person)?;
                 let viewer_id = stream::viewer_id(&req.viewer_id).map_err(handler_err)?;
-                let tab = get_tab(&sx, &req.session_id)?;
                 if !sx.take(&tab, &viewer_id) {
                     return Err(no_tab(&tab.id));
                 }
@@ -1098,8 +1159,8 @@ fn register_sessions_take(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let (by_person, req) = call.open();
+                let tab = get_tab(&sx, &req.session_id).await?;
                 only_persons(by_person)?;
-                let tab = get_tab(&sx, &req.session_id)?;
                 sx.give_back(&tab.id);
                 let holder = sx.holder(&tab.id);
                 Ok::<_, Error>(sessions::TakeOutput { ok: true, holder })
@@ -1125,8 +1186,17 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                          its logins, so it is opt-in.",
                     ));
                 }
+                if req.profile.is_some() {
+                    return Err(handler_err(
+                        "an attached browser has its own sign-ins and no browser profile of this \
+                         worker; leave out `profile`, or open a tab with browser::sessions::start",
+                    ));
+                }
                 if let Some(url) = &req.url {
                     sessions::check_scheme(&cfg, url).map_err(handler_err)?;
+                    sx.refuse_own_file(url, None)
+                        .and_then(|()| sx.refuse_control_page(url))
+                        .map_err(handler_err)?;
                 }
                 let caller = Caller::of_call(false, req.conversation_id.as_deref());
                 sx.names().said(&caller);
@@ -1219,6 +1289,10 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load_full();
                 sessions::check_scheme(&cfg, &req.url).map_err(handler_err)?;
                 ensure_origin_permission(&cfg, &req.url, OriginPermission::Access)?;
+                let tab = get_tab(&sx, &req.session_id).await?;
+                sx.refuse_own_file_in(&tab, &req.url)
+                    .and_then(|()| sx.refuse_control_page(&req.url))
+                    .map_err(handler_err)?;
                 let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
@@ -1234,6 +1308,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     // Asked whether to leave the page of now, or by the next
                     // one: it goes on once a person answered.
                     () = session.asks().until_page_waits(from) => {
+                        guard_closed(&sx, &Asking::now(), &session.id).await?;
                         return Ok(navigate::NavigateOutput {
                             ok: true,
                             url: session.tab.url(),
@@ -1272,6 +1347,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                 }
                 session.touch();
+                guard_closed(&sx, &Asking::now(), &session.id).await?;
                 Ok::<_, Error>(navigate::NavigateOutput {
                     ok: error.is_none(),
                     url,
@@ -1890,6 +1966,7 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // It would come to the page once somebody answered, long after.
                 let from = tokio::time::Instant::now();
                 if session.asks().page_waits(None) {
+                    guard_closed(&sx, &Asking::now(), &session.id).await?;
                     return Ok(act::ActOutput {
                         ok: false,
                         detail: "nothing was done: the page asks something (see `asked`) and \
@@ -1919,6 +1996,7 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if by_agent {
                     came = sx.until_windows_came(&session).await;
                     session.asks().until_files_are_asked().await;
+                    guard_closed(&sx, &Asking::now(), &session.id).await?;
                     (asked, opened) = (session.asks().asked(), sx.take_opened(&session));
                 }
                 Ok::<_, Error>(act::ActOutput {
@@ -2161,6 +2239,7 @@ fn register_run(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             let bus = bus.clone();
             async move {
+                let by = Asking::now();
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::run")?;
                 if req.goal.trim().is_empty() {
@@ -2174,7 +2253,7 @@ fn register_run(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // The caller session's judge provider, read here in the
                 // handler's context and sent on every judge call of the run.
                 let provider = crate::judge::session_provider();
-                let out = drive(&bus, &session, &req, budget, provider.as_deref()).await;
+                let out = drive(&bus, &sx, &by, &session, &req, budget, provider.as_deref()).await;
                 session.touch();
                 out
             }
@@ -2256,6 +2335,8 @@ async fn observe_settled(session: &Session) -> Result<elements::ElementsOutput, 
 /// is still what the judge saw, act once (never retried), observe again.
 async fn drive(
     iii: &IIIClient,
+    sessions: &Sessions,
+    by: &Asking,
     session: &Session,
     req: &run::RunInput,
     budget_ms: u64,
@@ -2292,6 +2373,9 @@ async fn drive(
         if remaining < 100 {
             break (RunStatus::Deadline, None, None);
         }
+        // Before each step, not once: a person may close the tab's profile to
+        // agents while a run is under way.
+        guard_closed(sessions, by, &session.id).await?;
         judge_requests += 1;
         let evaluation = run::evaluation(&req.goal, &page, &steps, &req.inputs);
         let judged = crate::judge::evaluate(
@@ -2381,6 +2465,8 @@ async fn drive(
             }
             Action::Wait | Action::Done | Action::Blocked => {}
         }
+        // Again: the judge took its time.
+        guard_closed(sessions, by, &session.id).await?;
         let acted_ms = now_ms();
         let outcome = if act.action.is_empty() {
             turn::begins(Doing::Wait);
@@ -2421,6 +2507,8 @@ async fn drive(
             break (RunStatus::Stalled, None, None);
         }
     };
+    // The answer has the page in it.
+    guard_closed(sessions, by, &session.id).await?;
     Ok(run::RunOutput {
         status,
         reason,
@@ -2641,7 +2729,29 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         HANDOFF_ID,
         RegisterFunction::new_async(move |req: handoff::HandoffInput| {
             let sx = sx.clone();
-            async move { handoff::wait_for_person(&sx, req).await }
+            async move {
+                let by = Asking::now();
+                let id = req.session_id.clone();
+                let asked = req
+                    .handoff_id
+                    .as_deref()
+                    .and_then(|id| sx.handoff_session(id));
+                for tab in std::iter::once(&id).chain(&asked) {
+                    guard_closed(&sx, &by, tab).await?;
+                }
+                let for_others = by.is_for_others(&sx.iii).await;
+                let answer = tokio::select! {
+                    biased;
+                    () = sx.until_hidden(&id, asked.as_deref()), if for_others => {
+                        return Err(handler_err("agents may not use this browser profile"));
+                    }
+                    answer = handoff::wait_for_person(&sx, req) => answer,
+                };
+                for tab in std::iter::once(&id).chain(&asked) {
+                    guard_closed(&sx, &by, tab).await?;
+                }
+                answer
+            }
         })
         .description(HANDOFF_DESC),
     );
@@ -2657,6 +2767,14 @@ fn register_handoff_confirm(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let (by_person, req) = call.open();
                 if req.handoff_id.is_none() && req.session_id.is_none() {
                     return Err(handler_err("pass handoff_id or session_id"));
+                }
+                let by = Asking::now();
+                let of_handoff = req
+                    .handoff_id
+                    .as_deref()
+                    .and_then(|id| sx.handoff_session(id));
+                for id in of_handoff.iter().chain(&req.session_id) {
+                    guard_closed(&sx, &by, id).await?;
                 }
                 // It knows that it is done, as it says so itself.
                 let agent = (!by_person).then(|| {
@@ -2828,15 +2946,42 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     });
                 }
 
-                let active_sessions = sx.live_count() as u64;
-                if active_sessions >= cfg.max_sessions {
+                let unprotected = chromium_path
+                    .as_deref()
+                    .filter(|_| cfg.engine == crate::config::BrowserEngine::Chromium)
+                    .and_then(crate::own_group::unprotected);
+                if let Some(why) = unprotected {
                     issues.push(doctor::DoctorIssue {
-                        what: format!(
-                            "session capacity reached ({active_sessions}/{})",
-                            cfg.max_sessions
-                        ),
+                        what: "a login made shortly before the worker is stopped may be lost: the \
+                               next Chromium starts in the worker's own process group"
+                            .to_string(),
+                        enable_how: why.to_string(),
+                    });
+                }
+
+                let active_sessions = sx.live_count() as u64;
+                let limit = crate::session::hard_limit(cfg.max_sessions);
+                if active_sessions >= limit {
+                    issues.push(doctor::DoctorIssue {
+                        what: format!("session capacity reached ({active_sessions}/{limit})"),
                         enable_how: "stop a session with browser::sessions::stop, or raise \
                                      `max_sessions` in the worker config"
+                            .to_string(),
+                    });
+                }
+
+                if let Some(path) =
+                    crate::profile::first_exposed(&sx.data_dir, &sx.login_dirs(), &sx.other_files())
+                {
+                    issues.push(doctor::DoctorIssue {
+                        what: format!(
+                            "other users of this machine can get at '{}', where the browser keeps \
+                             logins, downloads, recordings or open tabs",
+                            path.display()
+                        ),
+                        enable_how: "the worker takes that access away when it starts and could \
+                                     not; point `data_dir` at a folder of its own, or give the \
+                                     path to the user the worker runs as, then restart it"
                             .to_string(),
                     });
                 }
@@ -2847,9 +2992,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 issues.extend(doctor::scraping_sandbox_issue(&cfg));
 
                 Ok::<_, Error>(doctor::DoctorOutput {
-                    ok: chromium_path.is_some()
-                        && !chromium_silent
-                        && active_sessions < cfg.max_sessions,
+                    ok: chromium_path.is_some() && !chromium_silent && active_sessions < limit,
                     engine: cfg.engine.as_str().to_string(),
                     chromium_path: chromium_path.map(|p| p.display().to_string()),
                     chromium_version,
@@ -2889,7 +3032,7 @@ fn register_console_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 // Reading logs never wakes a sleeping tab: its buffers went
                 // with the page, so the answer is simply empty.
-                let Some(session) = live_session(&sx, &req.session_id)? else {
+                let Some(session) = live_session(&sx, &req.session_id).await? else {
                     return Ok::<_, Error>(console::ConsoleReadOutput {
                         entries: Vec::new(),
                         last_seq: req.since_seq.unwrap_or(0),
@@ -2941,7 +3084,7 @@ fn register_network_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         on_page(sessions, LOOKS, move |req: network::NetworkReadInput| {
             let sx = sx.clone();
             async move {
-                let Some(session) = live_session(&sx, &req.session_id)? else {
+                let Some(session) = live_session(&sx, &req.session_id).await? else {
                     return Ok::<_, Error>(network::NetworkReadOutput {
                         entries: Vec::new(),
                         last_seq: req.since_seq.unwrap_or(0),
@@ -3031,6 +3174,7 @@ fn register_pick_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: pick::PickStopInput| {
             let sx = sx.clone();
             async move {
+                guard_closed(&sx, &Asking::now(), &req.session_id).await?;
                 if let Some(session) = sx.get(&req.session_id) {
                     session.touch();
                     let _ = session
@@ -3560,7 +3704,7 @@ fn register_history_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         "browser::history::list is denied by allow_history_access=false",
                     ));
                 }
-                let tab = get_tab(&sx, &req.session_id)?;
+                let tab = get_tab(&sx, &req.session_id).await?;
                 let visits = tab.history.lock().unwrap_or_else(|p| p.into_inner());
                 let out =
                     history_list::select(&visits, req.query.as_deref(), req.limit.unwrap_or(100));
@@ -3603,6 +3747,7 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             .build()
                         && session.page.execute(params).await.is_ok()
                     {
+                        sx.clear_sleeping_storage(&session.tab, &url).await;
                         cleared.push("storage".to_string());
                     }
                 }
@@ -3620,12 +3765,18 @@ fn register_clear_browser_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         on_page::<clear_data::ClearBrowserDataInput, _, _, _>(sessions, ALL, move |_req| {
             let sx = sx.clone();
             async move {
-                let may = async { turn::may_still_act().await.map_err(words_of) };
-                let closed_pages = sx.clear_browser_data(may).await.map_err(handler_err)?;
+                let profile = turn::profile_to_clear();
+                let may = async {
+                    profiles::to_clear(&sx, &Asking::now(), Some(&profile))
+                        .await
+                        .map_err(words_of)?;
+                    turn::may_still_act().await.map_err(words_of)
+                };
+                let closed_pages = sx.clear_if(&profile, may).await.map_err(handler_err)?;
                 Ok::<_, Error>(clear_data::ClearBrowserDataOutput {
                     ok: true,
                     closed_pages: closed_pages as u64,
-                    profile_dir: sx.profile_dir().display().to_string(),
+                    profile_dir: sx.chromium_dir(&profile).display().to_string(),
                 })
             }
         })
@@ -3640,7 +3791,7 @@ fn register_downloads_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: downloads::DownloadsListInput| {
             let sx = sx.clone();
             async move {
-                let tab = get_tab(&sx, &req.session_id)?;
+                let tab = get_tab(&sx, &req.session_id).await?;
                 let mut list = tab
                     .downloads
                     .lock()
@@ -3661,7 +3812,7 @@ fn register_download(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: downloads::DownloadInput| {
             let sx = sx.clone();
             async move {
-                let tab = get_tab(&sx, &req.session_id)?;
+                let tab = get_tab(&sx, &req.session_id).await?;
                 let (file_name, url, dir) = {
                     let downloads = tab.downloads.lock().unwrap_or_else(|p| p.into_inner());
                     let record = downloads
@@ -3716,7 +3867,7 @@ fn register_download_remove(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             move |req: downloads::DownloadRemoveInput| {
                 let sx = sx.clone();
                 async move {
-                    let tab = get_tab(&sx, &req.session_id)?;
+                    let tab = get_tab(&sx, &req.session_id).await?;
                     // Only a guid the tab actually recorded names a file the
                     // worker wrote; anything else must not reach the filesystem.
                     let known = {
@@ -4059,6 +4210,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
                 drop(sent);
                 if stayed {
+                    guard_closed(&sx, &Asking::now(), &session.id).await?;
                     return Ok(history::HistoryOutput {
                         ok: true,
                         url: session.tab.url(),
@@ -4080,6 +4232,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                 }
                 session.touch();
+                guard_closed(&sx, &Asking::now(), &session.id).await?;
                 Ok::<_, Error>(history::HistoryOutput {
                     ok: true,
                     url,
@@ -4370,7 +4523,7 @@ fn register_pick_hint(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     bounds: None,
                 };
                 // Hover sampling runs at cursor cadence; it never wakes a tab.
-                let Some(session) = live_session(&sx, &req.session_id)? else {
+                let Some(session) = live_session(&sx, &req.session_id).await? else {
                     return Ok::<_, Error>(miss);
                 };
                 let backend_id = match crate::session::node_at(&session.page, req.x, req.y).await {
@@ -4427,12 +4580,12 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if let Some(wish) = req.thumbnail().map_err(handler_err)?
                     && let Some(lease) = &lease
                 {
-                    let tab = get_tab(&sx, &req.session_id)?;
+                    let tab = get_tab(&sx, &req.session_id).await?;
                     let live = sx.get(&tab.id);
                     let engine = match &live {
                         Some(live) => Some(live.engine()),
                         // Not known now: the renewal tells.
-                        None => sx.next_engine(),
+                        None => sx.next_engine(tab.profile_id()),
                     };
                     if engine == Some(crate::config::BrowserEngine::Lightpanda) {
                         return Err(handler_err(
@@ -4443,6 +4596,7 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     if let Some(live) = &live {
                         sx.leave_viewer(live, &lease.viewer_id).await;
                     }
+                    guard_closed(&sx, &Asking::now(), &tab.id).await?;
                     sx.previews
                         .join(&sx.config.load(), &tab, live.is_some(), lease, wish);
                     return Ok::<_, Error>(pick::AckOutput { ok: true });
@@ -4471,6 +4625,7 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         true
                     }
                 };
+                guard_closed(&sx, &Asking::now(), &session.id).await?;
                 if !joined {
                     return Ok::<_, Error>(pick::AckOutput { ok: true });
                 }
@@ -4489,6 +4644,7 @@ fn register_screencast_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: frame::ScreencastStopInput| {
             let sx = sx.clone();
             async move {
+                guard_closed(&sx, &Asking::now(), &req.session_id).await?;
                 let viewer_id = req.viewer_id.as_deref().map(str::trim);
                 if let Some(viewer_id) = viewer_id {
                     sx.previews.leave(&req.session_id, viewer_id);
@@ -4503,6 +4659,7 @@ fn register_screencast_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                 .await
                         }
                     };
+                    guard_closed(&sx, &Asking::now(), &session.id).await?;
                     if !released {
                         return Ok::<_, Error>(pick::AckOutput { ok: true });
                     }
@@ -4524,9 +4681,15 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 let request = req.request().map_err(handler_err)?;
                 let session = get_session_to_watch(&sx, &req.session_id).await?;
-                sx.stream_start(&session, &request)
+                let offered = sx
+                    .stream_start(&session, &request)
                     .await
-                    .map_err(handler_err)
+                    .map_err(handler_err)?;
+                if let Err(error) = guard_closed(&sx, &Asking::now(), &session.id).await {
+                    sx.stream_stop(&session, &request.viewer_id).await;
+                    return Err(error);
+                }
+                Ok(offered)
             }
         })
         .description(STREAM_START_DESC)
@@ -4539,7 +4702,7 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let viewer_id = stream::viewer_id(&req.viewer_id).map_err(handler_err)?;
-                let Some(session) = live_session(&sx, &req.session_id)? else {
+                let Some(session) = live_session(&sx, &req.session_id).await? else {
                     return Err(handler_err("the tab went to sleep; start the stream again"));
                 };
                 sx.stream_answer(&session, &viewer_id, &req.sdp)
@@ -4559,7 +4722,7 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 let viewer_id = stream::viewer_id(&req.viewer_id).map_err(handler_err)?;
                 // A renew never wakes a sleeping tab: its stream is gone.
-                let alive = match live_session(&sx, &req.session_id)? {
+                let alive = match live_session(&sx, &req.session_id).await? {
                     Some(session) => {
                         sx.stream_renew(
                             &session,
@@ -4583,6 +4746,7 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: stream::StreamStopInput| {
             let sx = sx.clone();
             async move {
+                guard_closed(&sx, &Asking::now(), &req.session_id).await?;
                 if let (Some(session), Ok(viewer_id)) =
                     (sx.get(&req.session_id), stream::viewer_id(&req.viewer_id))
                 {
@@ -4604,13 +4768,14 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: field::FieldGetInput| {
             let sx = sx.clone();
             async move {
-                let tab = get_tab(&sx, &req.session_id)?;
+                let tab = get_tab(&sx, &req.session_id).await?;
                 let viewer = viewer_name(req.viewer_id.as_deref())?;
                 match sx.get(&req.session_id) {
-                    Some(session) => session
-                        .field(&sx.emitter, viewer.as_deref())
-                        .await
-                        .map_err(handler_err),
+                    Some(session) => {
+                        let result = session.field(&sx.emitter, viewer.as_deref()).await;
+                        guard_closed(&sx, &Asking::now(), &session.id).await?;
+                        result.map_err(handler_err)
+                    }
                     None => Ok(tab.asleep(None, &[])),
                 }
             }
@@ -4626,7 +4791,7 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         on_page(sessions, TYPES, move |req: field::FieldEditInput| {
             let sx = sx.clone();
             async move {
-                let tab = get_tab(&sx, &req.session_id)?;
+                let tab = get_tab(&sx, &req.session_id).await?;
                 let viewer = stream::viewer_id(&req.viewer_id).map_err(handler_err)?;
                 let Some(session) = sx.get(&req.session_id) else {
                     return Ok(tab.asleep(Some(&viewer), &req.secret_edits));
@@ -4637,6 +4802,7 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let edited = session
                     .edit_field(&sx.emitter, viewer, field, edits, leave)
                     .await;
+                guard_closed(&sx, &Asking::now(), &session.id).await?;
                 turn::in_its_turn(edited).await
             }
         })
@@ -4654,7 +4820,7 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if !field::is_step(req.step) {
                     return Err(handler_err(field::STEPS));
                 }
-                let tab = get_tab(&sx, &req.session_id)?;
+                let tab = get_tab(&sx, &req.session_id).await?;
                 let viewer = viewer_name(req.viewer_id.as_deref())?;
                 let Some(session) = sx.get(&req.session_id) else {
                     return Ok(tab.asleep(None, &[]));
@@ -4665,6 +4831,7 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let stepped = session
                     .step_field(&sx.emitter, viewer.as_deref(), field, step, leave)
                     .await;
+                guard_closed(&sx, &Asking::now(), &session.id).await?;
                 turn::in_its_turn(stepped).await
             }
         })
@@ -4688,8 +4855,10 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     Some(id) => sx.get(id).into_iter().collect(),
                     None => sx.live_sessions(),
                 };
+                let screen = crate::screen::is_a_screens(observer.target());
                 let observed = live
                     .iter()
+                    .filter(|session| screen || sx.open_to_agents(&session.tab))
                     .map(|session| session.asks_observed(&sx.emitter));
                 futures::future::join_all(observed).await;
                 Ok::<_, iii_sdk::ObserveRejection>(())
@@ -4703,12 +4872,18 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         on_page(sessions, READS, move |req: ask::AskGetInput| {
             let sx = sx.clone();
             async move {
-                get_tab(&sx, &req.session_id)?;
+                get_tab(&sx, &req.session_id).await?;
                 match sx.get(&req.session_id) {
-                    Some(session) => session
-                        .read_asks(&sx.emitter, turn::is_by_person())
-                        .await
-                        .map_err(handler_err),
+                    Some(session) => {
+                        let by = Asking::now();
+                        let for_others = by.is_for_others(&sx.iii).await;
+                        guard_closed(&sx, &by, &session.id).await?;
+                        let answer = session
+                            .read_asks(&sx.emitter, for_others, turn::is_by_person())
+                            .await;
+                        guard_closed(&sx, &by, &session.id).await?;
+                        answer.map_err(handler_err)
+                    }
                     None => Ok(crate::field::ask::AskEvent {
                         session_id: req.session_id,
                         asks: Vec::new(),
@@ -4726,7 +4901,7 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         on_page(sessions, ACTS, move |req: ask::AskAnswerInput| {
             let sx = sx.clone();
             async move {
-                get_tab(&sx, &req.session_id)?;
+                get_tab(&sx, &req.session_id).await?;
                 let Some(session) = sx.get(&req.session_id) else {
                     return Ok(ask::AskAnswerOutput { ok: false });
                 };
@@ -4741,9 +4916,14 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     return turn::stop(words);
                 }
                 session.touch();
+                let by = Asking::now();
+                let for_others = by.is_for_others(&sx.iii).await;
+                guard_closed(&sx, &by, &session.id).await?;
+                let allowed = || !for_others || sx.open_to_agents(&session.tab);
                 let ok = session
-                    .answer_ask(&req.ask_id, req.secret_answer, turn::by())
+                    .answer_ask(&req.ask_id, req.secret_answer, &allowed, turn::by())
                     .await;
+                guard_closed(&sx, &by, &session.id).await?;
                 ok.map(|ok| ask::AskAnswerOutput { ok })
                     .map_err(handler_err)
             }
@@ -4757,12 +4937,19 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         on_page(sessions, ACTS, move |req: ask::AskFileInput| {
             let sx = sx.clone();
             async move {
-                get_tab(&sx, &req.session_id)?;
+                get_tab(&sx, &req.session_id).await?;
                 let Some(session) = sx.get(&req.session_id) else {
                     return Ok(ask::AskAnswerOutput { ok: false });
                 };
                 ensure_writable(&session, "browser::ask::file")?;
-                let ok = session.ask_file(&req.ask_id, req.secret_file).await;
+                let by = Asking::now();
+                let for_others = by.is_for_others(&sx.iii).await;
+                guard_closed(&sx, &by, &session.id).await?;
+                let allowed = || !for_others || sx.open_to_agents(&session.tab);
+                let ok = session
+                    .ask_file(&req.ask_id, req.secret_file, &allowed)
+                    .await;
+                guard_closed(&sx, &by, &session.id).await?;
                 ok.map(|ok| ask::AskAnswerOutput { ok })
                     .map_err(handler_err)
             }
@@ -4816,11 +5003,12 @@ async fn thumbnail(
     req: &frame::FrameInput,
     pull: &frame::PullRequest,
 ) -> Result<frame::FrameOutput, Error> {
-    let tab = get_tab(sessions, &req.session_id)?;
+    let tab = get_tab(sessions, &req.session_id).await?;
     let answer = sessions
         .previews
         .pull(&tab, &pull.viewer_id, req.since_frame, pull.wait)
         .await;
+    guard_closed(sessions, &Asking::now(), &tab.id).await?;
     let size = match sessions.get(&tab.id) {
         Some(session) => Some(session.viewport()),
         None => sessions.previews.size(&tab.id),
@@ -4839,6 +5027,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: frame::FrameInput| {
             let sx = sx.clone();
             async move {
+                guard_closed(&sx, &Asking::now(), &req.session_id).await?;
                 let pull = req.pull().map_err(handler_err)?;
                 if let Some(pull) = &pull
                     && req
@@ -4847,7 +5036,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 {
                     return thumbnail(&sx, &req, pull).await;
                 }
-                let Some(session) = live_session(&sx, &req.session_id)? else {
+                let Some(session) = live_session(&sx, &req.session_id).await? else {
                     return Ok::<_, Error>(frame::FrameOutput {
                         frame: None,
                         width: 0,
@@ -4864,6 +5053,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         .pulls
                         .pull(&pull.viewer_id, req.since_frame, issued, pull.wait)
                         .await;
+                    guard_closed(&sx, &Asking::now(), &session.id).await?;
                     return Ok(pulled_output(session.viewport(), answer, req.since_frame));
                 }
                 let active = session.screencast_on();
@@ -4895,6 +5085,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         asleep: false,
                     },
                 };
+                guard_closed(&sx, &Asking::now(), &session.id).await?;
                 Ok::<_, Error>(output)
             }
         })

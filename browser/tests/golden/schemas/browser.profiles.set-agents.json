@@ -1,0 +1,79 @@
+{
+  "function_id": "browser::profiles::set-agents",
+  "description": "Say whether agents may use a browser profile. When not, an agent can neither open a tab in it nor act in or read its tabs, and recordings of its tabs end. Workers that call for others count as agents there. For people, not agents.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "SetAgentsInput",
+    "type": "object",
+    "required": [
+      "agents",
+      "profile"
+    ],
+    "properties": {
+      "agents": {
+        "description": "Whether agents may use it.",
+        "type": "boolean"
+      },
+      "profile": {
+        "description": "The profile's id, or its name.",
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "SetAgentsOutput",
+    "type": "object",
+    "required": [
+      "profile",
+      "recordings_stopped"
+    ],
+    "properties": {
+      "profile": {
+        "$ref": "#/definitions/ProfileInfo"
+      },
+      "recordings_stopped": {
+        "description": "The tabs whose recording was stopped, since agents may no longer use the profile: any of them may have been started by one.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "definitions": {
+      "ProfileInfo": {
+        "type": "object",
+        "required": [
+          "agents",
+          "default",
+          "id",
+          "name",
+          "tabs"
+        ],
+        "properties": {
+          "agents": {
+            "description": "Whether agents may use it.",
+            "type": "boolean"
+          },
+          "default": {
+            "description": "The one a tab opens in when nobody names another.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Stays the same when the profile is renamed.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tabs": {
+            "description": "Its open tabs, live or asleep.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        }
+      }
+    }
+  }
+}

@@ -28,6 +28,7 @@ use super::moments::{self, Moment, Moments};
 use super::starter::{StartedBy, Starter};
 use crate::config::{SharedConfig, WorkerConfig};
 use crate::events::{Emitter, EventKind, RecordingChange, RecordingChangedEvent};
+use crate::profiles::DEFAULT_ID;
 use crate::session::now_ms;
 
 /// The ending of a film.
@@ -104,6 +105,11 @@ pub struct RecordingInfo {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub incognito: bool,
+    /// The browser profile of the tab, by its id. Absent for an incognito tab,
+    /// and in a recording from before there were several: that is of the
+    /// default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// Who asked for it, when the caller said so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_by: Option<String>,
@@ -142,6 +148,12 @@ pub struct RecordingInfo {
 }
 
 impl RecordingInfo {
+    /// The profile it belongs to; None for an incognito tab's.
+    pub fn of_profile(&self) -> Option<&str> {
+        let profile = self.profile.as_deref().unwrap_or(DEFAULT_ID);
+        (!self.incognito).then_some(profile)
+    }
+
     /// The words a caller reads instead of `ok: true`.
     pub fn cut_short(&self) -> String {
         let why = self.note.as_deref().unwrap_or("the recording was cut");
@@ -348,17 +360,70 @@ impl Library {
         let id = &entry.info.recording_id;
         let path = self.record_path(id);
         let partial = self.dir.join(partial_name(&format!("{id}.json")));
+        // An incognito film may be saved, but its activity and starter stay in memory.
+        let mut info = entry.info.clone();
+        let moments = if info.incognito {
+            info.started_by = None;
+            Vec::new()
+        } else {
+            entry.moments.clone()
+        };
         let record = Record {
-            info: &entry.info,
+            info,
             video_modified_ms: entry.modified_ms,
             asked_path: entry.asked_path.clone(),
             cut: entry.cut.clone(),
-            moments: entry.moments.clone(),
+            moments,
         };
         let json = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
         std::fs::write(&partial, json)
             .and_then(|()| std::fs::rename(&partial, &path))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
+
+    /// An incognito tab ended. Its explicitly requested videos stay, but
+    /// their activity and the names of their starters go with the tab.
+    pub(crate) fn forget_private(&self, session_id: &str) {
+        for entry in self
+            .entries()
+            .values_mut()
+            .filter(|e| e.info.incognito && e.info.session_id == session_id)
+        {
+            if let Some(running) = &entry.running {
+                running.moments.forget();
+            }
+            entry.moments.clear();
+            entry.info.started_by = None;
+        }
+    }
+
+    /// Clearing a profile keeps its videos but removes the steps and presses
+    /// from their records, including those of tabs that are long gone.
+    pub(crate) async fn forget_moments(self: &Arc<Self>, profile: &str) -> Result<(), String> {
+        let (library, profile) = (self.clone(), profile.to_string());
+        tokio::task::spawn_blocking(move || library.erase_moments(&profile))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    fn erase_moments(&self, profile: &str) -> Result<(), String> {
+        let mut entries = self.entries();
+        for entry in entries
+            .values_mut()
+            .filter(|e| e.info.of_profile() == Some(profile))
+        {
+            if let Some(running) = &entry.running {
+                running.moments.forget();
+            }
+            if entry.moments.is_empty() && entry.saved {
+                continue;
+            }
+            entry.moments.clear();
+            entry.saved = false;
+            self.save(entry)?;
+            entry.saved = true;
+        }
+        Ok(())
     }
 
     /// A film begins. Refused when another one is going to the same place.
@@ -673,6 +738,7 @@ impl Library {
     /// Drop the record, the poster and the film, and what a copy of them
     /// left half done; not the video.
     pub fn forget(&self, id: &str) {
+        self.outcomes().retain(|owed| owed.recording_id != id);
         let entry = self.entries().remove(id);
         for path in [
             self.record_path(id),
@@ -695,6 +761,7 @@ impl Library {
         let event = RecordingChangedEvent {
             recording_id: info.recording_id.clone(),
             session_id: info.session_id.clone(),
+            profile: info.of_profile().map(str::to_string),
             change,
             started_by: info.started_by.clone(),
             timestamp: now_ms(),
@@ -735,13 +802,27 @@ impl Library {
         info
     }
 
+    /// Whether `test` holds for one of the recordings.
+    pub fn any(&self, test: impl Fn(&RecordingInfo) -> bool) -> bool {
+        self.entries().values().any(|entry| test(&entry.info))
+    }
+
     /// Every recording, newest first, the running ones included.
     pub fn list(&self, session_id: Option<&str>) -> Vec<RecordingInfo> {
+        self.list_where(session_id, |_| true)
+    }
+
+    pub(crate) fn list_where(
+        &self,
+        session_id: Option<&str>,
+        visible: impl Fn(&RecordingInfo) -> bool,
+    ) -> Vec<RecordingInfo> {
         let mut list: Vec<RecordingInfo> = self
             .entries()
             .values()
             .filter(|entry| entry.presentable())
             .filter(|entry| session_id.is_none_or(|id| entry.info.session_id == id))
+            .filter(|entry| visible(&entry.info))
             .map(|entry| self.shown(entry))
             .collect();
         list.sort_by_key(|info| std::cmp::Reverse(info.started_ms));
@@ -849,7 +930,10 @@ impl Library {
         let known = self.unshown(&info.recording_id);
         if known.is_some_and(|(known, _)| known.started_by != info.started_by) {
             let _ = self.update(&info.recording_id, |entry| {
-                entry.info.started_by.clone_from(&info.started_by);
+                // A name that arrived late must not undo forget_private.
+                if !entry.info.incognito || entry.info.started_by.is_some() {
+                    entry.info.started_by.clone_from(&info.started_by);
+                }
             });
         }
     }
@@ -1047,7 +1131,7 @@ fn partial_name(name: &str) -> String {
     format!(".{name}.partial")
 }
 
-fn not_found(id: &str) -> String {
+pub(crate) fn not_found(id: &str) -> String {
     format!("no recording '{id}'; browser::recording::list names them")
 }
 
@@ -1116,6 +1200,12 @@ fn read_records(dir: &Path) -> BTreeMap<String, Entry> {
                 cut,
                 moments,
             }) if path.file_stem().is_some_and(|s| *s == *info.recording_id) => {
+                let moments = if info.incognito {
+                    info.started_by = None;
+                    Vec::new()
+                } else {
+                    moments
+                };
                 if info.in_worker {
                     // Beside its record, also when the whole folder moved.
                     let kind = match info.state {
@@ -1192,6 +1282,7 @@ pub(super) mod tests {
             title: None,
             url: None,
             incognito: false,
+            profile: None,
             requested_by: None,
             started_by: None,
             taps_drawn: false,

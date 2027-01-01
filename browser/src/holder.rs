@@ -238,7 +238,7 @@ pub struct Begun {
 struct Page {
     agent: Option<Agent>,
     hold: Option<u64>,
-    /// Holds that began in it.
+    /// Sequence number of its latest hold.
     times: u64,
     /// When its last hold ended.
     back: Option<Instant>,
@@ -377,6 +377,26 @@ pub struct Kept {
     hold: Hold,
 }
 
+impl Kept {
+    /// Both files can have given out the same numbers while one was away.
+    pub(crate) fn remap(
+        &mut self,
+        key: &mut impl FnMut(u64) -> u64,
+        tab: &mut impl FnMut(&mut String),
+    ) {
+        self.key = key(self.key);
+        if let Some(taken) = &mut self.hold.taken {
+            tab(&mut taken.tab);
+        }
+        for request in &mut self.hold.requests {
+            tab(&mut request.tab);
+        }
+        for stopped in &mut self.hold.stopped {
+            tab(&mut stopped.tab);
+        }
+    }
+}
+
 /// How a person's time with a page ended, or a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -484,7 +504,8 @@ impl Holds {
             None => {
                 self.last += 1;
                 self.times += 1;
-                self.page(tab).times += 1;
+                let times = self.times;
+                self.page(tab).times = times;
                 self.last
             }
         };
@@ -605,6 +626,12 @@ impl Holds {
     /// Holds that began in all pages, for `came_since`.
     pub fn times(&self) -> u64 {
         self.times
+    }
+
+    pub fn held_since(&self, tab: &str, times: u64) -> bool {
+        self.pages
+            .get(tab)
+            .is_some_and(|page| page.times > times || page.hold.is_some())
     }
 
     /// Whether a person took the page, or was asked for something there, since it
@@ -733,9 +760,11 @@ impl Holds {
             return;
         };
         if let Some(key) = from.hold {
+            self.times += 1;
+            let times = self.times;
             let page = self.page(tab);
             page.hold = Some(key);
-            page.times += 1;
+            page.times = times;
             self.rev += 1;
         } else if for_agent && let Some(agent) = &from.agent {
             let who = agent.who.clone();
@@ -1065,7 +1094,16 @@ impl Holds {
     }
 
     pub fn tab_of(&mut self, id: &str) -> Option<String> {
-        self.request(id).map(|request| request.tab.clone())
+        self.request(id)
+            .map(|request| request.tab.clone())
+            .or_else(|| self.ended(id).map(|ended| ended.tab.clone()))
+            .or_else(|| {
+                self.holds
+                    .values()
+                    .filter_map(|hold| hold.taken.as_ref())
+                    .find(|taken| taken.id == id)
+                    .map(|taken| taken.tab.clone())
+            })
     }
 
     pub fn is_open(&mut self, id: &str) -> bool {
@@ -1143,10 +1181,26 @@ impl Holds {
     // -----------------------------------------------------------------------
     // Ends
 
+    /// A profile closed to agents. Keep a page the person took.
+    pub fn screens_only(&mut self, tab: &str, now: Now) {
+        self.times += 1;
+        let times = self.times;
+        let key = self.pages.get_mut(tab).and_then(|page| {
+            page.agent = None;
+            page.times = times;
+            page.hold
+        });
+        self.end_requests(tab, key, now);
+    }
+
     /// The tab is closed.
     pub fn gone(&mut self, tab: &str, now: Now) {
-        self.owed.retain(|owed| owed.free.tab != tab);
         let key = self.pages.remove(tab).and_then(|page| page.hold);
+        self.end_requests(tab, key, now);
+    }
+
+    fn end_requests(&mut self, tab: &str, key: Option<u64>, now: Now) {
+        self.owed.retain(|owed| owed.free.tab != tab);
         let Some((key, hold)) = key.and_then(|key| Some((key, self.holds.get_mut(&key)?))) else {
             return;
         };
@@ -1154,7 +1208,11 @@ impl Holds {
             .requests
             .extract_if(.., |request| request.tab == tab)
             .collect();
+        let before = hold.stopped.len();
         hold.stopped.retain(|stopped| stopped.tab != tab);
+        if before != hold.stopped.len() {
+            self.rev += 1;
+        }
         for request in gone {
             self.end_request(key, request, How::Closed, now);
         }

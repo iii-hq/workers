@@ -77,7 +77,7 @@ export function NewTab() {
 
   const shown = createMemo(() => matching(places(), text().trim()).slice(0, PLACES))
   const typed = createMemo(() => typedAs(text()))
-  const open = (url: string) => void openAt(url, incognito())
+  const open = (url: string) => void openAt(url)
   const go = (value: string) => goes(value, open)
 
   const Places = () => (
@@ -114,6 +114,11 @@ export function NewTab() {
       )}
     </Show>
   )
+  const ProfileName = () => (
+    <Show when={!incognito() && draft()?.profile}>
+      <Text testTag="new-tab-profile" role="small" tone="muted" padding={[0, 16]} text={draft()?.profile?.name} />
+    </Show>
+  )
   const Bar = () => (
     <Row testTag="new-tab-bar" gap={4} padding={[8, 8]}>
       <IconButton
@@ -122,7 +127,7 @@ export function NewTab() {
         size={44}
         active={incognito()}
         label={incognito() ? 'Incognito, on' : 'Incognito, off'}
-        onPress={() => setDraft({ incognito: !incognito() })}
+        onPress={() => setDraft({ ...draft(), incognito: !incognito() })}
       />
       <TextField
         testTag="new-tab-field"
@@ -145,9 +150,9 @@ export function NewTab() {
   // The field is where the bar of a page is: over it on a computer, else near the thumb. What it finds is next to it.
   const body = (
     <Column testTag="new-tab-screen" weight={1}>
-      {desk() ? [<Bar />, <Go />, <Places />] : null}
+      {desk() ? [<Bar />, <ProfileName />, <Go />, <Places />] : null}
       <Spacer weight={1} />
-      {desk() ? null : [<Places />, <Go />, <Bar />]}
+      {desk() ? null : [<Places />, <Go />, <ProfileName />, <Bar />]}
     </Column>
   )
   return since(8) ? (

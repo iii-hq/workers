@@ -49,11 +49,12 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: WrongReadInput| {
             let sx = sx.clone();
             async move {
-                get_tab(&sx, &req.session_id)?;
-                let session = sx.get(&req.session_id);
-                Ok::<_, Error>(WrongReadOutput {
-                    entries: session.map_or_else(Vec::new, |session| session.wrong.read()),
-                })
+                get_tab(&sx, &req.session_id).await?;
+                let entries = sx
+                    .get(&req.session_id)
+                    .map_or_else(Vec::new, |session| session.wrong.read());
+                super::guard_closed(&sx, &crate::person::Asking::now(), &req.session_id).await?;
+                Ok::<_, Error>(WrongReadOutput { entries })
             }
         })
         .description(WRONG_READ_DESC)
@@ -67,9 +68,20 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: WrongDetailInput| {
             let sx = sx.clone();
             async move {
-                get_tab(&sx, &req.session_id)?;
+                get_tab(&sx, &req.session_id).await?;
                 match sx.get(&req.session_id) {
-                    Some(session) => session.wrong_detail(req.id).await.map_err(handler_err),
+                    Some(session) => {
+                        let detail = session.wrong_detail(req.id).await;
+                        super::guard_closed(&sx, &crate::person::Asking::now(), &req.session_id)
+                            .await?;
+                        if !sx
+                            .get(&req.session_id)
+                            .is_some_and(|now| Arc::ptr_eq(&now, &session))
+                        {
+                            return Ok(Detail::default());
+                        }
+                        detail.map_err(handler_err)
+                    }
                     None => Ok(Detail::default()),
                 }
             }

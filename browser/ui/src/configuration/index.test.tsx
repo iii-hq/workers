@@ -189,6 +189,7 @@ describe('BrowserConfigEditor schema parity', () => {
       'data_dir',
       'headless',
       'max_sessions',
+      'max_browsers',
       'console_buffer',
       'network_buffer',
       'viewport_width',
