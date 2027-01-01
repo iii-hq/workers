@@ -812,7 +812,7 @@ async fn generate_step(
             }
             _ => {}
         }
-        if let Err(reason) = boxed(|| deps.hooks.run_pre_turn(&record, payload.step)).await {
+        if let Err(reason) = boxed(|| deps.hooks.run_pre_turn(deps, &record, payload.step)).await {
             return finalize_failed(
                 deps,
                 &session,
@@ -1199,20 +1199,11 @@ async fn generate_step(
         expose,
     );
     record.native_names = native_names;
-    // `harness::set-description` and `harness::todo` are offered in every
-    // exposure mode, with their own descriptions, in place of any registry
-    // copy: set-description while the policy allows it and the Chat setting
-    // `descriptions.agent_writes` is on (chat-projects §1.2.3), the todo tool
-    // to every turn that may call something and does not deny it.
-    let set_description = description_tool(&policy, cfg.descriptions.agent_writes);
+    // `harness::todo` is offered in every exposure mode, with its own
+    // description, in place of any registry copy, to every turn that may call
+    // something and does not deny it.
     let todo = todo_tool(&policy);
-    decision_tools.retain(|tool| {
-        tool.name != crate::description::SET_DESCRIPTION_ID && tool.name != crate::todo::TODO_ID
-    });
-    if let (Some(tool), ExposeMode::Native) = (&set_description, expose) {
-        decision_tools.push(tool.clone());
-        decision_tools.sort_by(|a, b| a.name.cmp(&b.name));
-    }
+    decision_tools.retain(|tool| tool.name != crate::todo::TODO_ID);
     if expose == ExposeMode::Native && decision_tools.is_empty() {
         tracing::warn!(
             session_id = %record.session_id,
@@ -1228,9 +1219,6 @@ async fn generate_step(
         &decision_tools,
         record.options.response_language.as_ref(),
     );
-    if let (Some(tool), ExposeMode::AgentCall) = (set_description, expose) {
-        tools.push(tool);
-    }
     if let (Some(tool), ExposeMode::AgentCall) = (todo, expose) {
         tools.push(tool);
     }
@@ -1321,12 +1309,14 @@ async fn generate_step(
         // or veto. Annotations ride the assistant entry's origin (audit trail).
         // The hook futures are boxed out of line here and below: inline, they
         // grow this frame past a default thread stack in debug builds.
+        let for_hooks = crate::sender_note::without(&assembled.messages, &entries);
         let (gen_system_prompt, appended, append_sources, gen_annotations) = match boxed(|| {
             deps.hooks.run_pre_generate(
+                deps,
                 &record,
                 payload.step,
                 assembled.system_prompt.clone(),
-                &assembled.messages,
+                &for_hooks,
                 current_generation,
                 &decision_tools,
                 &entries,
@@ -2054,6 +2044,7 @@ async fn generate_step(
     // post_generate hooks: observe only (the message already streamed).
     boxed(|| {
         deps.hooks.run_post_generate(
+            deps,
             &record,
             payload.step,
             serde_json::to_value(&outcome.message).unwrap_or(Value::Null),
@@ -2076,6 +2067,7 @@ async fn generate_step(
         .filter(|durable| durable.turn_id == record.turn_id)
     {
         record.stopped_at = record.stopped_at.max(durable.stopped_at);
+        record.stopped_by = durable.stopped_by.clone();
         record.written_at = record.written_at.max(durable.written_at);
         record.sends = durable.sends.clone();
         record.options.functions = durable.options.functions.clone();
@@ -2337,8 +2329,10 @@ fn restore_checkpoints(
             done.child_turn_id = child["child_turn_id"].as_str().map(str::to_string);
             done.child_session_reused = child["reused"].as_bool() == Some(true);
         }
-        if result.function_id == crate::functions::ASK_ID
-            && result.details["status"] == "awaiting_answer"
+        if matches!(
+            result.function_id.as_str(),
+            crate::functions::ASK_ID | crate::private_form::ASK_ID
+        ) && result.details["status"] == "awaiting_answer"
         {
             record.ask_step = Some(record.step);
             record.ask_seen_step = Some(record.step);
@@ -2573,15 +2567,15 @@ async fn finish_step(
         .filter(|c| c.kind == CallKind::Call)
         .collect();
     let submit_call = planned.iter().find(|c| c.kind == CallKind::SubmitResult);
-    // Reply text beside descriptions that all say no work remains and todo
-    // lists with no open item is the final reply: the turn ends on it with no
-    // extra model step, so the answer is never asked for twice. Anything else
-    // goes on as a call step. A kept reply never ends the turn by itself: its
-    // step said work remains, so it may only announce the work.
+    // Reply text beside todo lists with no open item is the final reply: the
+    // turn ends on it with no extra model step, so the answer is never asked
+    // for twice. Anything else goes on as a call step. A kept reply never ends
+    // the turn by itself: its step said work remains, so it may only announce
+    // the work.
     // The predicate reads the model's raw arguments: a list the reconciler
     // repairs costs one more step, never an early end.
-    let has_reply_text = crate::description::has_reply_text(&outcome.message.content);
-    let ends_on_reply = crate::description::ends_on_reply(
+    let has_reply_text = ContentBlock::has_reply_text(&outcome.message.content);
+    let ends_on_reply = crate::todo::ends_on_reply(
         dispatch_calls
             .iter()
             .map(|call| (call.function_id.as_str(), &call.arguments)),
@@ -2589,31 +2583,32 @@ async fn finish_step(
         submit_call.is_some(),
     )
         // Under submit_result the result comes from that call: reply text
-        // beside a description goes on like any call step.
+        // beside a list goes on like any call step.
         && !matches!(
             strategy,
             crate::contract::OutputStrategy::SubmitResultJson { .. }
         );
     let only_bookkeeping = dispatch_calls
         .iter()
-        .all(|call| crate::description::is_bookkeeping(&call.function_id));
+        .all(|call| crate::todo::is_bookkeeping(&call.function_id));
     // A bookkeeping-only step with no text leaves the kept reply as it is.
     if !dispatch_calls.is_empty() && (has_reply_text || !only_bookkeeping) {
-        // A reply beside descriptions or todo lists that goes on stays the
-        // turn's answer if the next step ends with no text.
-        let describes_beside_reply = !ends_on_reply
+        // A reply beside todo lists that goes on stays the turn's answer if the
+        // next step ends with no text.
+        let lists_beside_reply = !ends_on_reply
             && matches!(strategy, crate::contract::OutputStrategy::Text)
             && submit_call.is_none()
             && has_reply_text
             && only_bookkeeping;
         record.kept_reply =
-            describes_beside_reply.then(|| ContentBlock::join_text(&outcome.message.content));
+            lists_beside_reply.then(|| ContentBlock::join_text(&outcome.message.content));
     }
 
     if !dispatch_calls.is_empty() {
         crate::session_status::write_phase(deps, &record, "running tools").await;
         let policy = CompiledPolicy::from(record.options.functions.as_ref());
-        let engine = deps.engine().await;
+        // The calls below are this session's agent's own.
+        let engine = deps.engine().await.for_agent_call();
         let session_grants =
             crate::filesystem_grants::roots(&deps.iii, &record.session_id, cfg.session_timeout_ms)
                 .await?;
@@ -2815,29 +2810,38 @@ async fn finish_step(
             // reconciliation above still apply. Decide it (who can answer,
             // one per step, shape, limits), record the awaiting-answer result
             // or the refusal, and mark it Done. Never parks; refusals leave the
-            // turn running so the model can react.
-            if call.function_id == crate::functions::ASK_ID && namespace == implicit {
+            // turn running so the model can react. secrets::form::ask is one
+            // too: only here is it known which conversation asks.
+            let form = call.function_id == crate::private_form::ASK_ID;
+            if (form || call.function_id == crate::functions::ASK_ID) && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 // One ask per step, persisted on the record so a redelivered
                 // step still refuses a second ask and still ends on the first.
-                let mut data = match gate_ask(&mut record, strategy.is_json(), call_args) {
-                    Ok(req) => {
-                        crate::ask_store::accept(
-                            deps,
-                            &record.session_id,
-                            &record.turn_id,
-                            &call.id,
-                            &req,
-                        )
-                        .await?;
-                        crate::ask::awaiting_result(
-                            &record.session_id,
-                            &record.turn_id,
-                            &call.id,
-                            &req,
-                        )
+                let mut data = if form {
+                    let commands =
+                        crate::private_form::runs_commands(&*deps.functions().await, &policy);
+                    let ends = strategy.is_json();
+                    boxed(|| ask_privately(deps, &mut record, ends, call_args, commands)).await?
+                } else {
+                    match gate_ask(&mut record, strategy.is_json(), call_args) {
+                        Ok(req) => {
+                            crate::ask_store::accept(
+                                deps,
+                                &record.session_id,
+                                &record.turn_id,
+                                &call.id,
+                                &req,
+                            )
+                            .await?;
+                            crate::ask::awaiting_result(
+                                &record.session_id,
+                                &record.turn_id,
+                                &call.id,
+                                &req,
+                            )
+                        }
+                        Err(msg) => crate::ask::refused(&msg),
                     }
-                    Err(msg) => crate::ask::refused(&msg),
                 };
                 let mut ask_annotations = serde_json::Map::new();
                 crate::reconcile::settle_result(
@@ -2859,45 +2863,6 @@ async fn finish_step(
                     &data,
                     &entry_id,
                     &origin_with(&record.turn_id, &ask_annotations),
-                )
-                .await?;
-                call::apply_contract_updates_after_append(
-                    &mut record.function_contract_ledger,
-                    &call.id,
-                    Vec::new(),
-                );
-                mark_done(&mut record, &call.id, &entry_id);
-                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
-                continue;
-            }
-
-            // harness::set-description is answered here too, like the ask:
-            // the turn's own session is the only one it writes (D1, D13),
-            // through one session::patch-meta. Never parks.
-            if call.function_id == crate::description::SET_DESCRIPTION_ID && namespace == implicit {
-                let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
-                let mut data =
-                    boxed(|| set_description_result(&session, &record.session_id, call_args)).await;
-                let mut annotations = serde_json::Map::new();
-                crate::reconcile::settle_result(
-                    deps,
-                    &cfg,
-                    &mut data,
-                    &mut annotations,
-                    reconciled.as_ref().map(|r| r.changes.as_slice()),
-                    &namespace,
-                    &call.function_id,
-                    call_args,
-                    crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
-                )
-                .await;
-                append_function_result(
-                    &session,
-                    &record,
-                    call,
-                    &data,
-                    &entry_id,
-                    &origin_with(&record.turn_id, &annotations),
                 )
                 .await?;
                 call::apply_contract_updates_after_append(
@@ -3314,6 +3279,7 @@ async fn finish_step(
             let post_outcome = deps
                 .hooks
                 .run_post_call(
+                    deps,
                     &record,
                     payload.step,
                     &call.id,
@@ -3516,33 +3482,6 @@ async fn finish_step(
     .await
 }
 
-/// Answer one in-turn `harness::set-description` for the turn's own session:
-/// read the conversation, decide, and write with one `session::patch-meta`.
-async fn set_description_result(
-    session: &SessionClient,
-    session_id: &str,
-    args: &Value,
-) -> call::ResultData {
-    let current = match session.summary(session_id).await {
-        Ok(Some(current)) => current,
-        Ok(None) => {
-            return crate::description::write_failed(&HarnessError::Dependency(format!(
-                "session {session_id} does not exist"
-            )));
-        }
-        Err(error) => return crate::description::write_failed(&error),
-    };
-    match crate::description::decide(args, &current, AgentMessage::now_ms()) {
-        crate::description::Decision::Answer(response) => crate::description::result(&response),
-        crate::description::Decision::Write { patch, response } => {
-            match session.patch_meta(session_id, &patch).await {
-                Ok(_) => crate::description::result(&response),
-                Err(error) => crate::description::write_failed(&error),
-            }
-        }
-    }
-}
-
 /// Answer one in-turn `harness::todo` for the turn's own session: decide,
 /// then store the list with the session's finished lists carried over (the
 /// key is cleared when nothing is left). Every failure is the model's to
@@ -3653,8 +3592,27 @@ fn gate_ask(
     decision
 }
 
-/// Whether this step accepted a `harness::ask`, the only kind that ends the
-/// turn on the question.
+/// [`gate_ask`] for a private form, which `secrets` still has to take: the
+/// marker that ends the turn is set only on one the person sees.
+async fn ask_privately(
+    deps: &Deps,
+    record: &mut TurnRecord,
+    has_output_contract: bool,
+    args: &Value,
+    commands: bool,
+) -> Result<call::ResultData, HarnessError> {
+    if let Err(message) = crate::private_form::gate(record, has_output_contract) {
+        return Ok(crate::ask::refused(message));
+    }
+    let shown = crate::private_form::open(deps, record, args, commands).await?;
+    if crate::private_form::is_shown(&shown) {
+        record.ask_step = Some(record.step);
+    }
+    Ok(shown)
+}
+
+/// Whether this step accepted a `harness::ask`, or a private form: what ends
+/// the turn on the question.
 fn ask_accepted_this_step(record: &TurnRecord) -> bool {
     record.ask_step == Some(record.step)
 }
@@ -3739,12 +3697,13 @@ async fn drain_rows(
             continue;
         };
         session
-            .append(
+            .append_from(
                 session_id,
                 &row.message,
                 Some(&row.entry_id),
                 None,
                 row.origin.as_ref(),
+                row.sender.as_ref(),
             )
             .await?;
         // The retry of a dropped message whose send nobody confirmed is what
@@ -3935,6 +3894,7 @@ async fn settle_unreseeded(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            record.stopped_by.as_ref(),
         )
         .await;
     crate::child_report::on_completed(deps, record, terminal, status);
@@ -4296,6 +4256,7 @@ async fn finalize_completed_unboxed(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            record.stopped_by.as_ref(),
         )
         .await;
     // An exhausted step cap is reported as its own outcome: `completed` alone
@@ -4305,9 +4266,6 @@ async fn finalize_completed_unboxed(
         _ => "completed",
     };
     crate::usage_report::report(deps, record, outcome, None).await;
-    // A conversation's first turn names it (chat-ux W3.3), in the background;
-    // the first terminal turn after its subagents refreshes the description.
-    crate::titles::after_turn(deps, record, terminal);
     // Sub-agent turns resolve the parent's pending call with their result.
     if let Some(parent) = record.parent.clone() {
         if parent_resolution_is_cancelled(
@@ -4600,6 +4558,20 @@ async fn finalize_failed_unboxed(
     public_message: &str,
     failure: FailureInfo<'_>,
 ) -> Result<TurnStepResult, HarnessError> {
+    // What failed it may be a worker's own words: they go into the record, the
+    // event, the telemetry and the conversation.
+    let id = record.session_id.clone();
+    let agent = crate::private_form::Reader::agent(&id);
+    let clean = |text: &str| crate::private_form::clean_text(deps, agent, text.to_owned());
+    let public_message = &*clean(public_message).await;
+    let detail = match failure.detail {
+        Some(detail) => Some(clean(detail).await),
+        None => None,
+    };
+    let failure = FailureInfo {
+        detail: detail.as_deref(),
+        ..failure
+    };
     crate::limits::withdraw_cards(deps, record).await;
     let drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     let cfg = deps.cfg().await;
@@ -4608,6 +4580,8 @@ async fn finalize_failed_unboxed(
     let detail = failure.detail.unwrap_or(public_message);
     let mut terminal = !drained_message && turn_is_terminal(deps, record).await;
     record.status = TurnStatus::Failed;
+    // It failed before the stop reached it.
+    record.stopped_by = None;
     record.exchange_finished = terminal;
     record.continues = drained_message;
     record.result_error = Some(summary.clone());
@@ -4691,6 +4665,7 @@ async fn finalize_failed_unboxed(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            record.stopped_by.as_ref(),
         )
         .await;
     crate::usage_report::report(deps, record, "failed", Some(failure_class(failure))).await;
@@ -5051,6 +5026,12 @@ async fn finalize_cancelled_unboxed(
     // after the stop IS that next send, and gets the turn.
     let stopped_at = deps.cancels.stopped_at(&record.turn_id);
     record.stopped_at = record.stopped_at.max(stopped_at);
+    if record.stopped_by.is_none() {
+        // The stop signals the turn before it can write its record.
+        record.stopped_by = deps.cancels.stopped_by(&record.turn_id);
+    }
+    let by = record.stopped_by.as_ref();
+    let reason: &str = &crate::turn_stopped::reason(&record.session_id, by, reason);
     if record.stopped_at.is_none() {
         // Nothing says when it was asked for, as when the harness died before
         // it noted the stop: then what still waits is answered, and nothing
@@ -5103,6 +5084,7 @@ async fn finalize_cancelled_unboxed(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            record.stopped_by.as_ref(),
         )
         .await;
     crate::child_report::on_completed(deps, record, terminal, "cancelled");
@@ -5158,7 +5140,8 @@ async fn answer_after_stop(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64
     let done = if record.written_after_stop() {
         redeliver_finished(deps, record.clone(), timeout_ms).await
     } else {
-        crate::functions::stop::cancel_continuation(deps, record, timeout_ms).await
+        // Stopped a second time: the first one keeps its name.
+        crate::functions::stop::cancel_continuation(deps, record, None, timeout_ms).await
     };
     if let Err(error) = done {
         tracing::warn!(session_id = %record.session_id, %error, "could not start the turn of a message sent after a stop");
@@ -5169,15 +5152,17 @@ async fn answer_after_stop(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64
 /// reload. Deterministic id so the live `stop-reason` notice (translate.ts) dedupes
 /// against this entry, mirroring `e_{turn}_error`.
 async fn append_stopped_notice(session: &SessionClient, record: &TurnRecord) {
+    let by = record.stopped_by.as_ref();
     let _ = session
         .append_custom(
             &record.session_id,
             "notice",
-            json!({ "reason": "stopped", "message": "stopped by user." }),
+            crate::turn_stopped::notice(&record.session_id, by),
             &format!("e_{}_stopped", record.turn_id),
             Some(&origin(&record.turn_id)),
         )
         .await;
+    crate::turn_stopped::append(session, &record.session_id, &record.turn_id, by).await;
 }
 
 /// End an exchange a stop reached while its session waited on observers, once the
@@ -5264,6 +5249,15 @@ pub(crate) async fn end_stopped_exchange(
         return Ok(false);
     }
     if record.status == TurnStatus::Completed {
+        if !record.abort {
+            // Parked on its sub-agents only: the stop dropped their reports
+            // and had no turn to write on. The last Stop a compaction took
+            // (`compaction_stopped`) was not about this.
+            let spent = record.written_at.filter(|_| record.compaction_stopped);
+            let since = spent.unwrap_or(record.created_at);
+            let session_id = &record.session_id;
+            record.stopped_by = deps.cancels.stopper_since(session_id, Some(since));
+        }
         record.status = TurnStatus::Cancelled;
         record.updated_at = now;
         crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
@@ -5276,6 +5270,8 @@ pub(crate) async fn end_stopped_exchange(
         TurnStatus::Failed => "failed",
         _ => "cancelled",
     };
+    let by = record.stopped_by.as_ref();
+    let reason = crate::turn_stopped::reason(&record.session_id, by, "cancelled by user");
     deps.events
         .emit_completed(
             &record.session_id,
@@ -5283,13 +5279,14 @@ pub(crate) async fn end_stopped_exchange(
             status,
             None,
             record.result_error.as_deref(),
-            Some("cancelled by user"),
+            Some(&reason),
             record.parent.as_ref(),
             record.display_parent_session_id.as_deref(),
             true,
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            record.stopped_by.as_ref(),
         )
         .await;
     crate::child_report::on_completed(deps, record, true, status);
@@ -7146,16 +7143,6 @@ fn concrete_allowed_tools(
     }
     tools.sort_by(|a, b| a.name.cmp(&b.name));
     (tools, names)
-}
-
-/// The `harness::set-description` definition offered to a turn, or `None` when its policy
-/// denies it or the Chat setting `descriptions.agent_writes` is off.
-fn description_tool(
-    policy: &CompiledPolicy,
-    agent_writes: bool,
-) -> Option<crate::types::model::AgentFunction> {
-    (agent_writes && policy.offers(crate::description::SET_DESCRIPTION_ID))
-        .then(crate::description::tool)
 }
 
 /// The `harness::todo` definition offered to a turn, or `None` when the turn may call
@@ -9271,6 +9258,7 @@ mod tests {
             message,
             entry_id: "e".into(),
             origin: None,
+            sender: None,
             channel: None,
             written_at: None,
             turn_opts: None,

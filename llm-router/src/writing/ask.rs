@@ -6,7 +6,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::small::{Candidate, candidates};
-use crate::writing::config::{Rules, Thinking};
+use crate::writing::config::{Rules, Thinking, WritingConfig};
 use crate::writing::error::WritingError;
 use crate::writing::router::{ABORT_ID, COMPLETE_ID, MODELS_ID, PROVIDERS_ID, Router, reason};
 use crate::writing::usage::Usage;
@@ -50,13 +50,10 @@ pub async fn write<T>(
     now_ms: i64,
 ) -> Result<Written<T>, WritingError> {
     let deadline = Instant::now() + TOTAL;
-    let (providers, models) = tokio::join!(
-        list(router, PROVIDERS_ID, "providers"),
-        list(router, MODELS_ID, "models"),
-    );
+    let (providers, models) = lists(router).await;
     let mut failures: Vec<String> = Vec::new();
     // One failed list leaves the other as it is, and a chosen model needs neither.
-    let mut or_none = |answer: Result<Vec<Value>, String>| {
+    let mut or_none = |answer: Listing| {
         answer.unwrap_or_else(|why| {
             tracing::warn!(%why, "going on without this list");
             failures.push(why);
@@ -97,6 +94,56 @@ pub async fn write<T>(
     } else {
         format!("no model could write now ({})", failures.join("; "))
     }))
+}
+
+/// The models `router::kinds` names, each as `provider::model`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Named {
+    /// The one asked first while none is chosen. `None` when no provider can
+    /// write, or when the router's lists didn't come.
+    pub automatic: Option<String>,
+    /// The one chosen for all texts, written out. `None` when none is, or when a
+    /// name without its provider can't be told now: no provider that can write
+    /// has it, or the lists didn't come.
+    pub chosen: Option<String>,
+    /// One is chosen for all texts, also when it can't be told which.
+    pub is_chosen: bool,
+    /// The router's providers and models, when both came.
+    pub lists: Option<(Vec<Value>, Vec<Value>)>,
+}
+
+impl Named {
+    /// Every model that may get a text for which `chosen` holds, in the order
+    /// [`write`] asks them. `None` when the lists didn't come.
+    pub fn asked(&self, chosen: Option<&str>, small_models: &[String]) -> Option<Vec<String>> {
+        let (providers, models) = self.lists.as_ref()?;
+        let asked = candidates(chosen, small_models, providers, models).into_iter();
+        let names = asked.take(MAX_MODELS).map(|model| model.to_string());
+        Some(names.collect())
+    }
+}
+
+pub async fn named_models(
+    router: &impl Router,
+    config: &WritingConfig,
+    small_models: &[String],
+) -> Named {
+    let (providers, models) = lists(router).await;
+    let complete = providers.is_ok() && models.is_ok();
+    let (providers, models) = (providers.unwrap_or_default(), models.unwrap_or_default());
+    let first = |chosen: Option<&str>, order: &[String]| {
+        let found = candidates(chosen, order, &providers, &models);
+        found.first().map(ToString::to_string)
+    };
+    // As `WritingConfig::rules` reads it before a text is written.
+    let saved = config.model.as_deref().map(str::trim);
+    let saved = saved.filter(|model| !model.is_empty());
+    Named {
+        automatic: first(None, small_models),
+        chosen: first(saved, &[]),
+        is_chosen: saved.is_some(),
+        lists: complete.then_some((providers, models)),
+    }
 }
 
 enum Failed {
@@ -206,8 +253,18 @@ fn completion(ask: &Ask, thinking: Thinking, candidate: &Candidate, now_ms: i64)
     payload
 }
 
+type Listing = Result<Vec<Value>, String>;
+
+/// The router's providers and its models.
+async fn lists(router: &impl Router) -> (Listing, Listing) {
+    tokio::join!(
+        list(router, PROVIDERS_ID, "providers"),
+        list(router, MODELS_ID, "models"),
+    )
+}
+
 /// One of the router's lists.
-async fn list(router: &impl Router, id: &str, key: &str) -> Result<Vec<Value>, String> {
+async fn list(router: &impl Router, id: &str, key: &str) -> Listing {
     let mut answer = router
         .call(id, json!({}), LIST_TIMEOUT_MS)
         .await

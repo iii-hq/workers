@@ -68,6 +68,10 @@ gates still apply only to workers the PR author edited).
 6. `screenshots/screenshots.yaml`, when present, passes the Registry's limits
    (see [`../sops/screenshots.md`](../sops/screenshots.md))
 
+[`new_for_home.py`](../../.github/scripts/new_for_home.py) warns, and never
+fails, when the pull request adds a function that nobody has sorted for the chat
+on the iii app's Dashboard (`cockpit/src/dashboard/chat/lines.rs`).
+
 Skill documentation is optional and is not part of this validation gate.
 
 ## Language jobs

@@ -39,18 +39,13 @@ describe('metadata writes through session::patch-meta (D9)', () => {
 })
 
 describe('chat-projects keys on a conversation (§0.4)', () => {
-  it('reads the description, its author and time, the project and title_by', () => {
+  it('reads the project and title_by', () => {
     expect(
-      conversationProjectFields('  Backoff with jitter ', {
-        description_by: 'agent',
-        description_at_ms: 42,
+      conversationProjectFields({
         project_id: 'prj_1',
         title_by: 'agent',
       }),
     ).toEqual({
-      description: 'Backoff with jitter',
-      descriptionBy: 'agent',
-      descriptionAtMs: 42,
       projectId: 'prj_1',
       titleBy: 'agent',
     })
@@ -58,17 +53,14 @@ describe('chat-projects keys on a conversation (§0.4)', () => {
 
   it('leaves absent and malformed values out', () => {
     expect(
-      conversationProjectFields('', { description_by: 'robot', project_id: 3 }),
+      conversationProjectFields({ title_by: 'robot', project_id: 3 }),
     ).toEqual({
-      description: undefined,
-      descriptionBy: undefined,
-      descriptionAtMs: undefined,
       projectId: undefined,
       titleBy: undefined,
     })
-    expect(
-      conversationProjectFields(undefined, { project_id: 'none' }).projectId,
-    ).toBe('none')
+    expect(conversationProjectFields({ project_id: 'none' }).projectId).toBe(
+      'none',
+    )
   })
 })
 

@@ -48,7 +48,7 @@ use crate::writing::goal_check::GoalCheckRequest;
 use crate::writing::kinds::Registry as Kinds;
 use crate::writing::router::InProcess;
 use crate::writing::title::TitleRequest;
-use crate::writing::{make_draft, make_goal_check, make_kinds, make_title};
+use crate::writing::{make_draft, make_goal_check, make_kinds, make_places, make_title};
 
 /// Quiet period before queued provider follow-ups (discovery after a
 /// configuration change, a credential refresh after a secret change) fire.
@@ -179,6 +179,12 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         RegisterFunction::new_async(make_kinds(writer, kinds, config.clone()))
             .description(surface::KINDS_DESC)
             .metadata(json!({ "title": "List the kinds of text" })),
+    );
+    iii.register_function(
+        surface::PLACES_ID,
+        RegisterFunction::new_async(make_places(config.clone()))
+            .description(surface::PLACES_DESC)
+            .metadata(internal_meta()),
     );
     iii.register_function(
         surface::EMBED_ID,

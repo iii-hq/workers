@@ -25,6 +25,9 @@ pub struct DraftRequest {
     /// never refused.
     #[schemars(length(min = 1))]
     pub text: String,
+    /// A text by somebody else that this one answers. It is kept apart from the
+    /// material, which alone is the person speaking.
+    pub answering: Option<String>,
     /// Where the text belongs, from general to specific, such as
     /// `["project:prj_1", "repo:owner/name"]`. The person can have settings
     /// for each.
@@ -63,13 +66,14 @@ pub fn parse(payload: Value) -> Result<DraftRequest, WritingError> {
     // Not serde's message: it quotes the value, which can be the text.
     let mut request: DraftRequest = serde_json::from_value(payload).map_err(|_| {
         WritingError::InvalidRequest(
-            "expected { kind, text, scope?, instructions?, previous?, change? }: strings, with \
-             scope a list of strings and change \"shorter\" or \"again\""
+            "expected { kind, text, answering?, scope?, instructions?, previous?, change? }: strings, \
+             with scope a list of strings and change \"shorter\" or \"again\""
                 .into(),
         )
     })?;
     title::check(&request.kind, &request.text)?;
     request.previous = request.previous.filter(|draft| !draft.trim().is_empty());
+    request.answering = request.answering.filter(|text| !text.trim().is_empty());
     if request.change.is_some() && request.previous.is_none() {
         return Err(WritingError::InvalidRequest(
             "change needs previous, the draft to change".into(),
@@ -88,9 +92,12 @@ pub async fn write(
 ) -> Result<DraftResponse, WritingError> {
     let mut rules = config.rules(&request.kind, request.scope.as_deref().unwrap_or_default());
     let mut listed = registry.running(router, Some(&request.kind)).await;
+    // An everyday kind of the router stands in only when nobody brings a
+    // better one, and that isn't known while the engine is silent.
     let kind = listed
         .kinds
         .remove(&request.kind)
+        .filter(|running| listed.complete || !running.is_everyday())
         .map(|running| running.kind);
     // The person must not take a draft without the kind's rules for one that
     // has them, so a caller says itself what an unknown kind is.
@@ -131,6 +138,7 @@ pub async fn write(
             .unwrap_or(max_input_chars);
     }
     let previous = request.previous.as_deref();
+    let answering = request.answering.as_deref();
     let ask = Ask {
         system_prompt: DraftPrompt {
             label: kind
@@ -143,11 +151,12 @@ pub async fn write(
                 .filter(|_| rules.template.is_none()),
             rules: &rules,
             once: request.instructions.as_deref(),
+            is_answer: answering.is_some(),
             has_previous: previous.is_some(),
             change: request.change,
         }
         .system(),
-        message: draft_message(&request.text, previous, max_input_chars),
+        message: draft_message(&request.text, answering, previous, max_input_chars),
     };
     let read = |answer: &str| read_draft(answer, rules.max_chars);
     let written = ask::write(router, &rules, small_models, &ask, read, now_ms).await?;

@@ -351,7 +351,7 @@ const BOUND_FIELDS: [&str; 6] = [
 /// Where a credential field's value is sent: the SSH server for `ssh.*`, the
 /// database (as reached, through its tunnel if any) for the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Destination {
+pub(crate) enum Destination {
     Database {
         driver: crate::config::DriverKind,
         /// Every endpoint the driver would try, from its own parsed settings.
@@ -465,7 +465,7 @@ fn endpoints(db: &crate::config::DatabaseConfig) -> Vec<String> {
     }
 }
 
-fn destination(db: &crate::config::DatabaseConfig, field: &str) -> (Destination, u8) {
+pub(crate) fn destination(db: &crate::config::DatabaseConfig, field: &str) -> (Destination, u8) {
     let ssh_endpoint = db
         .ssh
         .as_ref()
@@ -486,7 +486,7 @@ fn destination(db: &crate::config::DatabaseConfig, field: &str) -> (Destination,
 
 /// A value bound to `stored` may go to `candidate`: the same server (and
 /// tunnel), over TLS no weaker than the stored connection's.
-fn may_send(candidate: &(Destination, u8), stored: &(Destination, u8)) -> bool {
+pub(crate) fn may_send(candidate: &(Destination, u8), stored: &(Destination, u8)) -> bool {
     candidate.0 == stored.0 && candidate.1 >= stored.1
 }
 
@@ -602,8 +602,23 @@ async fn probe_postgres(
     }
 }
 
+const ONLY_TLS: &str = " (the server takes only TLS connections; any other tls.mode asks for it)";
+
+/// PostgreSQL has one code for everybody it does not let in, and says in the
+/// message that TLS was missing: "no encryption", or "SSL off" before 14.
+fn wants_tls(code: &str, message: &str) -> bool {
+    let plain = ["no encryption", "SSL off"];
+    code == "28000"
+        && message.contains("no pg_hba.conf entry")
+        && plain.iter().any(|plain| message.ends_with(plain))
+}
+
 fn pg_error(e: &tokio_postgres::Error) -> ConnectError {
+    let only_tls = e
+        .as_db_error()
+        .is_some_and(|e| wants_tls(e.code().code(), e.message()));
     let stage = match e.code().map(|c| c.code()) {
+        _ if only_tls => Stage::Tls,
         Some("3D000") => Stage::Database,
         _ => match crate::pool::postgres::classify_pg_error(e) {
             "tls" => Stage::Tls,
@@ -631,6 +646,9 @@ fn pg_error(e: &tokio_postgres::Error) -> ConnectError {
     if message.contains("server does not support TLS") {
         message.push_str(" (tls.mode prefer or disable connects without it)");
     }
+    if only_tls {
+        message.push_str(ONLY_TLS);
+    }
     ConnectError::new(stage, message)
 }
 
@@ -652,6 +670,10 @@ fn mysql_error(e: &mysql_async::Error) -> ConnectError {
     use mysql_async::{DriverError, Error, IoError};
     let (stage, extra) = match e {
         Error::Io(IoError::Tls(_)) => (Stage::Tls, ""),
+        // A refused certificate comes as the error of the read it ended.
+        Error::Io(IoError::Io(io)) if io.get_ref().is_some_and(|e| e.is::<rustls::Error>()) => {
+            (Stage::Tls, "")
+        }
         Error::Io(IoError::Io(_)) => (Stage::Tcp, ""),
         Error::Driver(DriverError::NoClientSslFlagFromServer) => (
             Stage::Tls,
@@ -661,6 +683,8 @@ fn mysql_error(e: &mysql_async::Error) -> ConnectError {
         Error::Server(s) if matches!(s.code, 1045 | 1129 | 1130 | 1156 | 1251 | 1698) => {
             (Stage::Auth, "")
         }
+        // ER_SECURE_TRANSPORT_REQUIRED.
+        Error::Server(s) if s.code == 3159 => (Stage::Tls, ONLY_TLS),
         Error::Server(s) if s.code == 1049 => (Stage::Database, ""),
         _ => (Stage::Database, ""),
     };
@@ -734,6 +758,46 @@ fn scrub_credentials(message: &str, url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_certificate_mysql_refuses_is_no_silent_server() {
+        use std::io::{Error, ErrorKind};
+        let refused = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
+        for (io, stage) in [
+            (Error::new(ErrorKind::InvalidData, refused), Stage::Tls),
+            (Error::from(ErrorKind::ConnectionRefused), Stage::Tcp),
+        ] {
+            let error = mysql_async::Error::Io(mysql_async::IoError::Io(io));
+            assert_eq!(mysql_error(&error).stage, stage, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_server_that_takes_only_tls_is_told_from_a_wrong_password() {
+        for (code, stage) in [(3159, Stage::Tls), (1045, Stage::Auth)] {
+            let error = mysql_async::Error::Server(mysql_async::ServerError {
+                code,
+                message: "refused".into(),
+                state: "HY000".into(),
+            });
+            assert_eq!(mysql_error(&error).stage, stage);
+        }
+        let entry =
+            "no pg_hba.conf entry for host \"127.0.0.1\", user \"leo\", database \"shop\", ";
+        for (code, end, wants) in [
+            ("28000", "no encryption", true),
+            ("28000", "SSL off", true),
+            ("28000", "SSL encryption", false),
+            ("28P01", "no encryption", false),
+        ] {
+            assert_eq!(
+                wants_tls(code, &format!("{entry}{end}")),
+                wants,
+                "{code} {end}"
+            );
+        }
+        assert!(!wants_tls("28000", "role \"leo\" does not exist"));
+    }
 
     fn req(url: &str) -> TestConnectionReq {
         TestConnectionReq {

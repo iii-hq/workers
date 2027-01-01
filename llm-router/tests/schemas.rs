@@ -51,6 +51,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "router::draft",
             "router::goal-check",
             "router::kinds",
+            "router::writing-places",
             "router::embed",
             "router::embed::providers",
             "router::transcribe",

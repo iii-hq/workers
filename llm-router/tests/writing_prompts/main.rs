@@ -13,6 +13,7 @@
 //! The verdicts of `router::goal-check` have cases and a test of their own.
 //! There a wrong yes always fails the run: the agent would stop too early.
 mod cases;
+mod everyday;
 mod verdicts;
 
 use cases::{Case, Write};
@@ -247,6 +248,7 @@ fn leaving_the_rules_out_keeps_the_rest() {
         kind_template: None,
         rules: &rules,
         once: None,
+        is_answer: true,
         has_previous: true,
         change: Some(Change::Shorter),
     };
