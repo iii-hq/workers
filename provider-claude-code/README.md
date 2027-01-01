@@ -513,10 +513,12 @@ tool. The worker gives it three things:
   the worker may have another conversation's; see below.
 - **A short note**, added to the system prompt with `--append-system-prompt`:
   how to call and find iii functions, how to link another chat in a reply
-  (`@session(id="…")`, which the console draws as its title), what not to
-  run, and to link each file a reply names by its absolute path, which the
-  console opens on a click. It is sent only when `iii` is on the PATH the
-  worker gives `claude`. Your own
+  (`@session(id="…")`, which the console draws as its title), when to show
+  screens on a canvas (the [`canvas`](../canvas/) worker), where its guide is
+  and that every `canvas::` call gives the session id, what not to run, and to
+  link each file a reply names by its absolute path, which the console opens
+  on a click. It is sent only when `iii` is on the PATH the worker gives
+  `claude`. Your own
   `--append-system-prompt` in `claude_args` keeps its text and the note
   follows it. With `--append-system-prompt-file` there, no note is sent.
 
@@ -636,6 +638,10 @@ git's force push, hard reset and forced clean, and output sent over a file
 wget, ssh, scp, rsync to a host, nc and git clone get `network`, and code
 piped from the internet to a shell or an interpreter (through `env`, `sudo`
 and the like too) gets `network` "Runs code downloaded from the internet.".
+A Monitor that runs a command is asked about as `Bash` is ("Watch tail -f
+deploy.log in acme-web"), with the same marks and the same Always choices; one
+that opens a WebSocket is asked about by its address, with `network`. What
+else the Monitor was given is in the details' `input`.
 An MCP tool whose name starts with a read verb (`read_comment`,
 `get_release`) does not count words such as comment or release as writes.
 Every text the card shows from the tool's input or the terminal (and every
@@ -715,7 +721,8 @@ else the folder's or the account's `defaultMode` (`default` is passed as
 the PreToolUse gate every tool call passes (`hook --gate`) answers
 `permissionDecision: "ask"` for a call the removed rule would still allow
 (for a removed "accept edits", every edit and every shell command: the mode
-also approves common file commands), so Claude Code asks again; any other
+also approves common file commands; a removed `Bash` rule counts for a
+Monitor's command too), so Claude Code asks again; any other
 call gets an empty answer (about 1.5 ms with the release build). While the
 worker does not answer within 3 s (a restart), or does not know the Claude
 session, the gate asks the same from the removed rules the worker keeps

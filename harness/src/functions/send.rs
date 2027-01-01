@@ -1208,21 +1208,12 @@ async fn start_with_delivery_lock(
     let inherits_prompt = prev.is_some() && prompt_fields_omitted(req.options.as_ref());
     // A profile IS the identity, so the stored/embedded default is only
     // fetched (a directory round trip) when no profile is set.
-    let identity = match agent.as_mut() {
-        Some(agent) => {
-            if agent.iiis_words {
-                agent.prompt = with_lines(deps, functions.as_ref(), None, &agent.prompt).await;
-            }
-            String::new()
-        }
-        None => {
-            let default = crate::prompt::effective_default(deps).await;
-            let prev = prev.as_ref().map(|turn| &turn.options);
-            match default.stored {
-                true => default.identity,
-                false => with_lines(deps, functions.as_ref(), prev, &default.identity).await,
-            }
-        }
+    let json = (req.options.as_ref())
+        .and_then(|options| options.output.as_ref())
+        .is_some_and(OutputContract::is_json);
+    let identity = {
+        let prev = prev.as_ref().map(|turn| &turn.options);
+        identity(deps, functions.as_ref(), prev, json, agent.as_mut()).await
     };
     let mut options = build_options(&cfg, &req, model, provider, agent.as_ref(), &identity);
     // A new session that names neither reasoning field starts on the
@@ -3199,21 +3190,57 @@ fn inherit_prior_reasoning(options: &mut TurnOptions, prev: &TurnOptions) {
     options.provider_options = prev.provider_options.clone();
 }
 
-/// iii's own prompt with what it says of functions that are there. The first
-/// prompt of a conversation decides, by the engine and by `functions`; one that
-/// is resolved again (`prev`) keeps what the conversation has.
+/// Who a conversation that a person can answer is, with what the harness says
+/// of the functions that are there: `agent`, whose words get that, or else the
+/// default, which is the answer. The person's own default is left alone.
+/// `prev`, `json`: as for [`with_lines`].
+pub(crate) async fn identity(
+    deps: &Deps,
+    functions: Option<&FunctionPolicy>,
+    prev: Option<&TurnOptions>,
+    json: bool,
+    agent: Option<&mut crate::agents::ResolvedAgent>,
+) -> String {
+    if let Some(agent) = agent {
+        let iiis = agent.iiis_words;
+        agent.prompt = with_lines(deps, functions, prev, iiis, json, &agent.prompt).await;
+        return String::new();
+    }
+    let default = prompt::effective_default(deps).await;
+    match default.stored {
+        true => default.identity,
+        false => with_lines(deps, functions, prev, true, json, &default.identity).await,
+    }
+}
+
+/// `prompt`, and what the harness says of the functions that the engine has
+/// and `functions` offers. `iiis`: the words are iii's own. Under a profile
+/// that a person or another kit wrote goes only what is for every profile.
+/// `json`: the turn owes a JSON value, so no person answers it. The first
+/// prompt of a conversation decides all that: one that is resolved again
+/// (`prev`) keeps what the conversation has.
 pub(super) async fn with_lines(
     deps: &Deps,
     functions: Option<&FunctionPolicy>,
     prev: Option<&TurnOptions>,
+    iiis: bool,
+    json: bool,
     prompt: &str,
 ) -> String {
     if let Some(prev) = prev {
-        return prompt::with_lines_of(prompt, prev.system_prompt.as_deref());
+        let had = prev.system_prompt.as_deref();
+        return prompt::with_lines(prompt, |line| {
+            (iiis || line.every_profile) && line.is_in(had)
+        });
     }
     let registry = deps.functions().await;
     let policy = crate::policy::CompiledPolicy::from(functions);
-    prompt::with_lines(prompt, |id| registry.lists(id) && policy.offers(id))
+    prompt::with_lines(prompt, |line| {
+        (iiis || line.every_profile)
+            && !(json && line.asks)
+            && registry.lists(line.function)
+            && policy.offers(line.function)
+    })
 }
 
 /// Resolve `options.agent` for this send, or `None` when absent, clamping

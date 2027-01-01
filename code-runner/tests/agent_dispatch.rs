@@ -77,6 +77,20 @@ const FORBIDDEN: &[&str] = &[
     "sandbox-code-runner::register_function",
     "cron::schedules::create",
     "cron::schedules::update",
+    "cron::schedules::list",
+    "cron::schedules::get",
+    "cron::schedules::fires",
+    "cron::schedules::preview",
+    "cron::schedules::pause",
+    "cron::schedules::resume",
+    "cron::schedules::skip",
+    "cron::schedules::run",
+    "cron::schedules::delete",
+    "cron::schedules::options",
+    "cron::schedules::agents",
+    "cron::schedules::future-operation",
+    "cron::runs::list",
+    "cron::runs::future-operation",
     "cron::state::get",
     "cron::state::list",
     "cron::state::compare-and-set",
@@ -401,7 +415,6 @@ async fn ordinary_calls_still_reach_the_transport() {
         "kanban::question::list",
         "telegram-bot::notify",
         "slack::chat::post-message",
-        "cron::schedules::list",
         "database::query",
         "engine::functions::info",
         "harness::chat-settings::get",
@@ -646,9 +659,10 @@ fn card_answers_are_refused_as_calls_and_observer_targets() {
 }
 
 /// A question card is the person's, but a turn's end is an event a guest may
-/// still react to, as it may to the harness's timer and a session's events.
+/// still react to, as it may to the harness's timer, a session's events and
+/// cron's.
 #[tokio::test]
-async fn a_guest_still_observes_a_turns_end_the_timer_and_a_sessions_events() {
+async fn a_guest_still_observes_a_turns_end_the_timer_and_the_events_of_sessions_and_cron() {
     let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:0"));
     let node = IIIEngine::new(iii);
     for source in [
@@ -656,6 +670,9 @@ async fn a_guest_still_observes_a_turns_end_the_timer_and_a_sessions_events() {
         "harness::on-timer",
         "session::on-message-added",
         "session::on-status-changed",
+        "cron::on-tick",
+        "cron::on-run",
+        "cron::on-schedule-changed",
     ] {
         let observed = node.observe(json!({
             "source": { "function_id": source },

@@ -190,8 +190,6 @@ const CALL_FOR_THE_CALLER: &[&str] = &[
     // Its code has an engine connection of its own.
     "sandbox-code-runner::run",
     "sandbox-code-runner::register_function",
-    "cron::schedules::create",
-    "cron::schedules::update",
 ];
 
 /// They pass what they are given on to a function refused here, with their own
@@ -418,6 +416,11 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // An import with `continue_in`, and an attach, make the ADE call
             // `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
+            // The person's schedules and what they did: cron answers an agent
+            // with what its conversation may read, and a guest's call names
+            // none.
+            "cron::schedules::",
+            "cron::runs::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))

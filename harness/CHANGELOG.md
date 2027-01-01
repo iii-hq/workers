@@ -46,6 +46,13 @@
   another conversation was answered isn't passed on. Nor is a private value, in an answer, an
   event or a refusal. No agent calls or observes any of them.
 
+- **Every profile asks for a key with a private form.** What the prompt said of
+  `secrets::form::ask` is no longer in the default prompt, which a profile replaces. The
+  harness adds it after the prompt of a conversation that can ask one: the function is on the
+  engine, the policy offers it and a person answers, also one that `harness::spawn` begins
+  without a parent turn. It goes under the profiles that a person or another kit wrote, too.
+  Their files, and what the directory shows and exports, don't change. A conversation from
+  before this goes on being told. Sub-agents, which can't ask, are no longer told to.
 - **An agent knows when to show a widget.** iii's own prompt, and iii's own profiles as they
   came, end with a few words on it in a conversation that can write one: `widgets::write` is
   on the engine and the policy offers it. The conversation's first prompt decides, for good.
@@ -289,6 +296,9 @@
   the harness's namespace; any other caller gets `function.resolve_not_holder`, and the call
   keeps waiting. What the harness holds itself, for a conversation's card or a side chat's, is
   settled by that card. A pending call that no hook holds takes its result from any worker.
+- **A permission card settles only the call it holds.** The answer to a card of a side chat, or
+  of a conversation with limits, leaves a call that approval-gate or another hook holds by then
+  waiting for that hook's worker.
 - **An answer about a folder settles only a call that waits for a folder.** `execute` with
   `fs_scope` on a call that `approval::gate` holds answers `resolved: false`, and the call keeps
   waiting for the answer to its own card. Other holders send `fs_scope` as before.
