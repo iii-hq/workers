@@ -32,7 +32,7 @@ use crate::config::SharedConfig;
 use crate::control::{Act, Asked, Controls, called_by_a_chat};
 use crate::events::{ActivityEvent, DeviceChangedEvent, Events, MediaChangedEvent};
 use crate::input;
-use crate::room::{self, DeviceStorage, GB, MB, Needs, Storage, gb};
+use crate::room::{self, DeviceStorage, GB, LeftOver, MB, Needs, Storage, gb};
 use crate::simctl::{Device, Runtime, is_udid};
 use crate::tenant::{self, Tenant};
 
@@ -285,7 +285,7 @@ impl Sim {
     /// What a tenant's simulators and their media take. It reads every file's
     /// entry, so it is asked for and never watched.
     pub async fn storage(&self, tenant: &Tenant) -> Result<Storage, String> {
-        let devices = self.devices(tenant).await?;
+        let (left, devices) = self.left_over(tenant).await?;
         // Unreadable, nothing is offered for deletion.
         let made = tenant.made().unwrap_or_default();
         let private = tenant.set.path.is_some();
@@ -295,6 +295,7 @@ impl Sim {
             free_bytes: room::free_disk(&folder),
             media_bytes: room::folder_size(&media),
             media_limit_bytes: limit_bytes,
+            left_over: LeftOver::of(left.iter().map(|m| m.bytes)),
             devices: devices
                 .into_iter()
                 .map(|d| DeviceStorage {
@@ -935,6 +936,28 @@ impl Sim {
             self.media_event(&tenant.name, udid, name, kind, "removed");
         }
         Ok(removed)
+    }
+
+    /// The screenshots and recordings of simulators that are gone, and the
+    /// simulators there are. Looked at in this order: one made meanwhile keeps its
+    /// own.
+    async fn left_over(&self, tenant: &Tenant) -> Result<(Vec<MediaInfo>, Vec<Device>), String> {
+        let mut media = self.media_list(tenant, None).await?;
+        let devices = self.devices(tenant).await?;
+        media.retain(|m| devices.iter().all(|d| d.udid != m.udid));
+        Ok((media, devices))
+    }
+
+    /// Delete them, and tell how much that was.
+    pub async fn delete_left_over(&self, tenant: &Tenant) -> Result<LeftOver, String> {
+        let (left, _) = self.left_over(tenant).await?;
+        let mut deleted = Vec::new();
+        for media in left {
+            if self.media_delete(tenant, &media.name).await? {
+                deleted.push(media.bytes);
+            }
+        }
+        Ok(LeftOver::of(deleted.into_iter()))
     }
 
     /// `act` does something: tell live previews that `function` drives this

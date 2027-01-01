@@ -15,7 +15,7 @@ use crate::bridge::{Bridge, WATCH_LEASE_MS, now_ms};
 use crate::chat::calling_session;
 use crate::control::{Act, ControlTold, Doing, UseTold, called_by_a_chat};
 use crate::input;
-use crate::room::Storage;
+use crate::room::{LeftOver, Storage};
 use crate::sim::{MAX_READ_CHUNK, MediaInfo, Sim, content_blocks};
 use crate::simctl::{Device, Runtime};
 use crate::tenant::{self, Tenant};
@@ -511,6 +511,9 @@ functions! {
     MEDIA_DELETE = "ios-simulator::media::delete",
         "Delete a saved screenshot or recording.",
         MediaInput => MediaDeleteOutput;
+    MEDIA_DELETE_LEFT_OVER = "ios-simulator::media::delete-left-over",
+        "Delete for good every saved screenshot and recording of simulators that are gone. ios-simulator::storage tells first how many there are and how big (left_over). Returns what was deleted.",
+        TenantInput => LeftOver;
     GESTURE = "ios-simulator::gesture",
         "Perform a touch gesture on a booted simulator: tap, double_tap, long_press, swipe or pinch, in screenshot pixels (top-left origin). Swipe up from the bottom edge to go home.",
         GestureInput => Ack;
@@ -846,6 +849,15 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
             removed: sim.media_delete(&t, &req.name).await?,
         })
     });
+    register(
+        iii,
+        sim,
+        MEDIA_DELETE_LEFT_OVER,
+        |sim, req: TenantInput| async move {
+            let t = sim.tenant(req.tenant.as_deref())?;
+            sim.delete_left_over(&t).await
+        },
+    );
     register(iii, sim, GESTURE, |sim, req: GestureInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
         let at = (req.x, req.y);

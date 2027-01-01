@@ -127,7 +127,9 @@ begins. It decides who waits, and is no protection of one chat from another.
   deleted to make room. A person can boot it all the same (`anyway`).
 - **Recordings:** none starts when screenshots and recordings together take
   `max_media_gb`.
-- `ios-simulator::storage` tells what each simulator and its media take.
+- `ios-simulator::storage` tells what each simulator and its media take, and what
+  simulators that are gone left behind. `ios-simulator::media::delete-left-over`
+  deletes the latter for good.
 
 ## Configuration
 

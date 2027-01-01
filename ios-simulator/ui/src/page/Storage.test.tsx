@@ -51,6 +51,7 @@ const tenant = (name: string, remove?: () => Promise<void>) => {
     devices: [{ udid: name, name, bytes: 1, media_bytes: 0, ours: true }],
     media_bytes: 0,
     media_limit_bytes: 0,
+    left_over: { count: 0, bytes: 0 },
   }
   return { storage: async () => storage, remove } as unknown as SimApi
 }

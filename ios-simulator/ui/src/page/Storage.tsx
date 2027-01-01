@@ -24,18 +24,15 @@ interface Found {
 
 /** Stands for all simulators that are gone; no udid is empty. */
 const DELETED = ''
-/** Folders and rounding aren't worth one. */
-const WORTH_A_ROW = 1024 * 1024
 
 /** Largest first: that is what somebody short of room looks for. */
 async function readStorage(api: SimApi): Promise<Found> {
   try {
-    const { devices, media_bytes, free_bytes } = await api.storage()
+    const { devices, left_over, free_bytes } = await api.storage()
     const rows: Row[] = [...devices]
     // Pictures outlive a simulator that was deleted in Xcode.
-    const left = media_bytes - devices.reduce((sum, device) => sum + device.media_bytes, 0)
-    if (left > WORTH_A_ROW) {
-      rows.push({ udid: DELETED, name: 'Deleted simulators', bytes: 0, media_bytes: left, ours: false })
+    if (left_over.count > 0) {
+      rows.push({ udid: DELETED, name: 'Deleted simulators', bytes: 0, media_bytes: left_over.bytes, ours: false })
     }
     rows.sort((a, b) => b.bytes + b.media_bytes - (a.bytes + a.media_bytes))
     return { rows, free: free_bytes }
@@ -100,13 +97,8 @@ export function StorageDialog({
       `Delete the pictures of ${row.name}?`,
       `Its screenshots and recordings, ${formatBytes(row.media_bytes)}, are removed for good.${row.udid === DELETED ? '' : ' The simulator stays.'}`,
       async () => {
-        const all = row.udid === DELETED
-        const items = await api.media(all ? undefined : row.udid)
-        // Read after the pictures: a simulator made meanwhile keeps its own.
-        const there = new Set(all ? (await api.devices()).map((device) => device.udid) : [])
-        for (const item of items) {
-          if (!there.has(item.udid)) await api.deleteMedia(item.name)
-        }
+        if (row.udid === DELETED) return api.deleteLeftOver()
+        for (const item of await api.media(row.udid)) await api.deleteMedia(item.name)
       },
     )
   const removeDevice = (row: Row) =>

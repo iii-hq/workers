@@ -411,6 +411,38 @@ async fn nobody_gets_control_of_a_simulator_that_is_about_to_go() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_simulators_that_are_gone_left_is_told_and_deleted() {
+    LazyLock::force(&FOLDER);
+    let mac = Mac::new(1).await;
+    let tenant = mac.sim.tenant(None).unwrap();
+    let media = tenant.root.join("media");
+    let (there, gone) = (xcodes_own(0), "0DEAD000-0000-4000-8000-000000000001");
+    for (udid, file, size) in [
+        (there.as_str(), "screenshot-1.png", 5),
+        (gone, "screenshot-2.png", 7),
+        (gone, "recording-3.mov", 11),
+        // Nothing this worker made: never told, never deleted.
+        (gone, "notes.txt", 100),
+    ] {
+        fs::create_dir_all(media.join(udid)).unwrap();
+        fs::write(media.join(udid).join(file), vec![0; size]).unwrap();
+    }
+    let left = async || {
+        let storage = mac.sim.storage(&tenant).await.unwrap();
+        (storage.left_over.count, storage.left_over.bytes)
+    };
+    assert_eq!(left().await, (2, 18));
+    let deleted = mac.sim.delete_left_over(&tenant).await.unwrap();
+    assert_eq!((deleted.count, deleted.bytes), (2, 18));
+    assert_eq!(left().await, (0, 0));
+    let kept = mac.sim.media_list(&tenant, None).await.unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].udid, there);
+    assert!(media.join(gone).join("notes.txt").exists());
+    mac.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recording_stopped_while_it_starts_leaves_no_movie() {
     LazyLock::force(&FOLDER);
     let mac = Mac::new(1).await;
