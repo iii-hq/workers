@@ -42,6 +42,21 @@ Feature: session::set-meta — update title, description and metadata
     Then the response field "meta.metadata.owner" is "u_2"
     And the response has no field "meta.metadata.tag"
 
+  # Prevents: a client holding an old copy of the metadata, or older than the
+  # key, emptying what another device keeps in the conversation's Context.
+  Scenario: what is kept in the Context stays as stored
+    Given I call "session::patch-meta" with:
+      """
+      { "session_id": "s_001", "set": { "context_kept": [{ "id": "n_1" }] } }
+      """
+    When I call "session::set-meta" with:
+      """
+      { "session_id": "s_001", "metadata": { "owner": "u_2" } }
+      """
+    Then the response field "meta.metadata.owner" is "u_2"
+    And the response has no field "meta.metadata.tag"
+    And the response field "meta.metadata.context_kept.0.id" is "n_1"
+
   # Prevents: partial updates clobbering fields that were not supplied.
   Scenario: omitted fields keep their current values
     When I call "session::set-meta" with:
