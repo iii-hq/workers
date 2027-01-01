@@ -76,7 +76,7 @@ fn a_failed_start_needs_both_a_reason_and_a_visible_error() {
         .push(json!({"session":"s","turn":"first","accepted":false}));
     let end = json!({"reason":"Cannot start"});
     let notice = [
-        json!({"origin":{"turn_id":"first"},"custom":{"custom_type":"error","data":{"code":"harness_start_failed","message":"Cannot start"}}}),
+        json!({"entry_id":"e_first_error","custom":{"custom_type":"error","data":{"code":"harness_start_failed","message":"Cannot start"}}}),
     ];
     calls.failed_start(&t, &end, &notice).unwrap();
     assert!(

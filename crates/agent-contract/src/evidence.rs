@@ -197,9 +197,10 @@ fn visible_failure(rows: &[Value], turn: &str, accepted: bool) -> Result<()> {
             );
             shown = true;
         }
+        // A notice comes back without the turn it belongs to. This chat has
+        // had only the one.
         let custom = &row["custom"];
-        if own
-            && custom["custom_type"] == "error"
+        if custom["custom_type"] == "error"
             && (accepted || custom["data"]["code"] == "harness_start_failed")
             && readable(&custom["data"]["message"])
         {
