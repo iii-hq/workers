@@ -422,9 +422,9 @@ export function ProjectDialog({
       })
       // Typed here, so seen here: they run without another question.
       if (worktrees) {
-        const { id } = result.project
-        // With the folders as they were here: others that came back with the
-        // answer are nothing the person saw.
+        // For the project and the folders as they were here: what comes back
+        // with the answer is nothing the person saw.
+        const { id } = project
         allowScripts(
           { id, folders },
           typedScripts(

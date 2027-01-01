@@ -996,8 +996,8 @@ describe('Scripts', () => {
     later: { a: 1 },
   }
   const project = { ...billing, scripts: [setup, check] }
-  /** As `save` answers. */
-  const made = { id: 'prj_new', folders: billing.folders }
+  /** The project on screen. `save` answers with another one, which gets no yes. */
+  const made = { id: billing.id, folders: billing.folders }
   const withWorktrees = () =>
     act(() => {
       setChatCapabilitiesForTests({ projects: true, chatSettings: true })
@@ -1098,6 +1098,7 @@ describe('Scripts', () => {
       { scripts: ProjectScript[] },
     ]
     expect(isAllowed(made, sent.scripts[1])).toBe(true)
+    expect(isAllowed({ ...made, id: acme.id }, sent.scripts[1])).toBe(false)
     expect(isAllowed(made, planted)).toBe(false)
     expect(isAllowed(made, { ...planted, command: 'true' })).toBe(false)
   })
