@@ -20,6 +20,7 @@ import {
   listBrowserSessions,
 } from './browser'
 import { useBrowserEvent } from './events'
+import { tabListRead } from './tab-chats'
 
 export interface WaitingHandoff extends BrowserHandoff {
   session_id: string
@@ -116,10 +117,12 @@ export function handoffRead(): (sessions: readonly BrowserSessionInfo[]) => bool
 /** The tab list, its waiting requests noted on the way. */
 export async function readBrowserSessions(iii: ExtensionIii): Promise<BrowserSessionInfo[]> {
   const done = handoffRead()
+  const listed = tabListRead()
   const sessions = await listBrowserSessions(iii)
   // Overtaken, yet the worker may have looked later for this one than for the
   // other: neither answer is sure to be the newest, so ask again.
-  if (!done(sessions)) readBrowserSessions(iii).catch(() => {})
+  if (done(sessions)) listed(sessions)
+  else readBrowserSessions(iii).catch(() => {})
   return sessions
 }
 

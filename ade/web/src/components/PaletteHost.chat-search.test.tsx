@@ -71,6 +71,7 @@ function render(conversations: Conversation[]) {
           close: vi.fn(),
           step: vi.fn(),
           split: vi.fn(),
+          toggleFullPane: vi.fn(),
           focusPane: vi.fn(),
         }}
         onOpenSettings={vi.fn()}
