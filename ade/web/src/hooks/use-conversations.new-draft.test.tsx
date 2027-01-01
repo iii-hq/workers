@@ -1788,6 +1788,16 @@ describe('the new chat across a browser restart', () => {
     expect(newChat().sessionMetadata?.project_id).toBeUndefined()
   })
 
+  it('brings back a first message once that was typed with a blank at its end', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'Fix the build '))
+    holdMessage({ id } as Conversation, 'Fix the build', [])
+    forgetPageForTests()
+    await boot()
+    expect(api.getDraftText(id)).toBe('Fix the build')
+  })
+
   it('brings back a first message a reload stopped, before what was typed since', async () => {
     hold('c-held', 'Go', { workingDir: '/w/acme', harness: 'alpha' })
     await boot()

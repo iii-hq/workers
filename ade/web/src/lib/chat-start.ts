@@ -136,7 +136,10 @@ interface Made {
   start: Promise<ChatStart>
   /** The send that waits for it, by its Stop. */
   begun: (() => void) | undefined
-  /** Made ahead of its message, and no send has taken it yet. */
+  /** Made ahead of its message. */
+  early?: boolean
+  /** So, and no send has it: nobody took it yet, or the one who did was
+      stopped. */
   ahead?: boolean
 }
 const unused = new Map<string, Made>()
@@ -202,28 +205,28 @@ export async function startNewChat(chat: NewChat): Promise<ChatStart | null> {
   }
   const from = keyOf(how)
   const known = unused.get(chat.id)
-  if (known?.ahead) {
-    if (known.from === from) {
-      known.ahead = false
-      known.begun = begun
-      try {
-        const start = await known.start
-        // Stopped meanwhile: it waits for the next message.
-        if (begun !== starting.get(chat.id)) known.ahead = true
-        else if (start.worktree) taken(start.worktree.path)
-        return start
-      } catch {
-        // Nobody saw it fail. Made again, the chat says what is wrong.
-        if (begun !== starting.get(chat.id)) throw new Error('it was stopped')
-        return startNewChat(chat)
-      }
-    }
-    dropAhead(chat.id)
-  } else if (known?.from === from) {
+  if (known?.from === from) {
     // One that was stopped meanwhile takes nothing from the send after it.
-    if (begun === starting.get(chat.id)) known.begun = begun
-    return known.start
+    const sends = begun === starting.get(chat.id)
+    if (sends) known.begun = begun
+    if (!sends || !known.early) return known.start
+    known.ahead = false
+    try {
+      const start = await known.start
+      if (begun === starting.get(chat.id)) {
+        if (start.worktree) taken(start.worktree.path)
+      } else if (known.begun === begun) {
+        // Stopped, and not sent again meanwhile: it waits for the next message.
+        known.ahead = true
+      }
+      return start
+    } catch {
+      // Nobody saw it fail. Made again, the chat says what is wrong.
+      if (begun !== starting.get(chat.id)) throw new Error('it was stopped')
+      return startNewChat(chat)
+    }
   }
+  dropAhead(chat.id)
   // Not when it was stopped or deleted, or sent again from another folder.
   const stillWanted = () => made.begun === starting.get(chat.id)
   const made: Made = {
@@ -333,7 +336,13 @@ export async function startAhead(
   if (starting.has(chat.id) || unused.has(chat.id) || !wantedStill())
     return null
   const start = makeAhead(how)
-  const made: Made = { from, begun: undefined, ahead: true, start }
+  const made: Made = {
+    from,
+    begun: undefined,
+    early: true,
+    ahead: true,
+    start,
+  }
   unused.set(chat.id, made)
   try {
     return (await start).worktree?.path ?? null
