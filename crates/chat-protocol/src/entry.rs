@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::conversation::{Conversation, Kind, Op};
+use crate::conversation::{Conversation, Kind, Op, channel_name, is_unnamed, topic_ok};
 use crate::keys::{DataKey, MachineKeys};
 use crate::parts::{Ask, Thing, Voice, part};
 use crate::{ChatError, PROTOCOL, Res, Signed, b64, check_id, is_moment, unb64};
@@ -31,6 +31,8 @@ pub const MAX_EMOJI: usize = 500;
 pub const MAX_PERSONAL_KEY: usize = 200;
 /// Bytes of the JSON of what a person keeps under one key: a draft of [`MAX_TEXT`] fits, whatever it is written in.
 pub const MAX_PERSONAL: usize = 64 * 1024;
+/// An open one is named where everybody reads it.
+const ONLY_PRIVATE: &str = "Only what a private channel is called is encrypted.";
 /// Bytes of a file in one call.
 pub const FILE_CHUNK: usize = 384 * 1024;
 
@@ -194,6 +196,15 @@ pub enum Content {
     Personal {
         key: String,
         value: Option<Value>,
+    },
+    /// What a private channel is called, or what it is for: the last one by number counts, of each. With both it is
+    /// what the channel begins with, which counts only where nobody said another before. Only there, where the server
+    /// is not to know it.
+    Called {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        topic: Option<String>,
     },
     /// What a newer version wrote and this one can not read. It is never written: who keeps it keeps the signed text.
     #[serde(other)]
@@ -438,6 +449,18 @@ impl Content {
                     .try_for_each(|file| check_picture(file, MAX_EMOJI_IMAGE))
             }
             Content::Personal { key, value } => check_personal(key, value.as_ref()),
+            Content::Called { name, topic } => {
+                if let Some(name) = name
+                    && channel_name(name)? != *name
+                {
+                    return Err(ChatError::invalid("this is not a channel name"));
+                }
+                // It says that the name is not known.
+                if name.as_deref().is_some_and(is_unnamed) {
+                    return Err(ChatError::invalid("Choose another name."));
+                }
+                topic.iter().try_for_each(|topic| topic_ok(topic))
+            }
             Content::Unknown => Ok(()),
         }
     }
@@ -452,6 +475,9 @@ impl Content {
             Content::Personal { .. } if !alone => Err(ChatError::invalid(
                 "What a person keeps for themselves goes to nobody else.",
             )),
+            Content::Called { .. } if conversation.kind != Kind::Private => {
+                Err(ChatError::invalid(ONLY_PRIVATE))
+            }
             _ => Ok(()),
         }
     }
@@ -556,6 +582,9 @@ impl Author<'_> {
                 return Err(ChatError::invalid(
                     "What a person keeps for themselves is encrypted.",
                 ));
+            }
+            Content::Called { .. } if kind != Kind::Private => {
+                return Err(ChatError::invalid(ONLY_PRIVATE));
             }
             _ => {}
         }

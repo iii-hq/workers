@@ -20,7 +20,7 @@
 //! Order is load-bearing:
 //!
 //! ```text
-//! resolve → caller check → stale-target check → declared conditions → claim → project → dispatch → record
+//! resolve → caller check → stale-target check → spent check → source check → private values, filters → declared conditions → claim → project → dispatch → record
 //! ```
 //!
 //! The claim (the persisted fire count) lands BEFORE dispatch: a redelivered
@@ -40,14 +40,15 @@ use schemars::schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::bindings::Binding;
 use crate::bindings::filters::{self, Read};
+use crate::bindings::{Binding, SourceSpec};
 use crate::clients::engine::{CHECK_STAMP, SESSION_STAMP, session_stamp};
 use crate::conditions::{self, Skip};
 use crate::deps::Deps;
+use crate::hooks::gate::GATE_WORKER;
 use crate::policy::CompiledPolicy;
-use crate::private_form::{Held, Reader, clean_call, clean_text, clean_value};
-use crate::subscriptions::fired;
+use crate::private_form::{Held, Reader, clean_call, clean_text, clean_value, for_the_log};
+use crate::subscriptions::{fired, hears_others_calls};
 use crate::types::message::AgentMessage;
 use crate::types::turn::{FunctionPolicy, TurnOptions};
 
@@ -120,8 +121,8 @@ impl JsonSchema for DeliverInput {
 /// observer id too, the same id; it names the binding only when the call has
 /// no sidecar. The value is an envelope when it decodes as one that names
 /// this binding's observer, and its event is then the envelope's
-/// [`observed_event`], and its [`Origin`] is who made the call; any other
-/// value is a payload sent through the observer, and is the event as the
+/// [`observed_event`], and its [`Origin`] is who made the call and with what; any
+/// other value is a payload sent through the observer, and is the event as the
 /// source sent it: the top-level `_caller_worker_id` the engine stamps on
 /// every call through an observer (the host's connection id) is removed.
 /// Neither has the text of a message that waits for the person.
@@ -150,6 +151,10 @@ fn as_delivered(input: Value, metadata: Option<&Value>) -> (Option<String>, Valu
                     .caller
                     .as_ref()
                     .and_then(|caller| caller.worker_name.clone()),
+                handler: envelope
+                    .caller
+                    .as_ref()
+                    .and_then(|caller| caller.function_id.clone()),
                 session: envelope
                     .metadata
                     .as_ref()
@@ -171,23 +176,31 @@ fn as_delivered(input: Value, metadata: Option<&Value>) -> (Option<String>, Valu
     }
 }
 
-/// Who made an observed call: what [`admits`] decides delivery on.
+/// Who made an observed call, and with what: what [`admits`] and [`may_hear`]
+/// decide delivery on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
     /// The observed function.
     pub function_id: String,
     /// The calling worker's name, as the engine stamped it.
     pub worker_name: Option<String>,
+    /// The handler the call was made from, as the calling worker says it. None for
+    /// a call made from no handler.
+    pub handler: Option<String>,
     /// The harness session the call was made for, from its call metadata. None
     /// for one that only decides something ([`CHECK_STAMP`]), which is nobody's
     /// to hear of.
     pub session: Option<String>,
-    /// The call itself, as a filter reads it.
+    /// The call itself, as a filter and the gate read it, with its arguments whole:
+    /// iii drops a delivery that is too large, and cuts none.
     pub call: Value,
 }
 
 /// pub/sub's function: a topic crosses sessions by design.
-const PUBLISH_FN: &str = "publish";
+pub(crate) const PUBLISH_FN: &str = "publish";
+
+/// In front of every function of the approval gate.
+const GATE_FUNCTIONS: &str = "approval::";
 
 /// How many parents [`admits`] walks up from a calling session.
 const MAX_LINEAGE: usize = 64;
@@ -242,12 +255,24 @@ where
 
 /// [`admits`], of a call this harness may have made. The one place that says whose
 /// calls a conversation hears: its bindings ask here, and so does what is observed
-/// for it outside a turn ([`super::outside::feed`]).
+/// for it outside a turn ([`super::outside::feed`]). Nobody hears what the approval
+/// gate asks of a function: it reads the session's settings to answer [`may_hear`],
+/// which, told of that read, would ask again. The gate is known by its worker's name,
+/// and by the handler it calls from: a compose file may name its container otherwise.
 pub(crate) async fn heard_by(
     deps: &Deps,
     origin: &Origin,
     owner: &str,
 ) -> Result<(), DeliverResult> {
+    let from_gate = |handler: &str| handler.starts_with(GATE_FUNCTIONS);
+    let gates = origin.worker_name.as_deref() == Some(GATE_WORKER)
+        || origin.handler.as_deref().is_some_and(from_gate);
+    if gates && hears_others_calls(&origin.function_id) {
+        return Err(DeliverResult::stopped(
+            "caller",
+            "the approval gate's own calls are not delivered",
+        ));
+    }
     let own = crate::engine_worker_name();
     admits(origin, owner, &own, |session| parent_session(deps, session)).await
 }
@@ -306,6 +331,113 @@ async fn is_its_own_echo(
             parent_session(deps, session)
         })
         .await
+}
+
+/// The gate of the record [`hears_source`] leaves.
+const SOURCE_GATE: &str = "source";
+
+/// Whether the owner may hear this call of the function it observes ([`may_hear`]).
+/// The binding stays: the next call may be allowed, and a state worker that is away
+/// for a moment takes nothing from the agent. An owner with filters of its own
+/// (`filtered`) is not told of a call that is held back: the source sent it because
+/// they matched, so that would say what the call had in it.
+async fn hears_source(
+    deps: &Deps,
+    binding: &Binding,
+    agent: Reader<'_>,
+    filtered: bool,
+    origin: Option<&Origin>,
+) -> Result<(), DeliverResult> {
+    let Some(source) = &binding.source else {
+        return Ok(());
+    };
+    let hears = may_hear(deps, source, &binding.owner.session_id, agent, origin);
+    let Err(reason) = hears.await else {
+        return Ok(());
+    };
+    if filtered {
+        tracing::info!(binding = %binding.id, "a call was held back, and an observer with filters is not told");
+        return Err(DeliverResult::stopped(SOURCE_GATE, "not a call it hears"));
+    }
+    // The reason has none of a worker's words: nothing to cut.
+    let skip = Skip {
+        gate: SOURCE_GATE,
+        reason,
+        retire: false,
+    };
+    // Nothing of the call goes on the record.
+    Err(record_stop(deps, binding, &Value::Null, skip, None).await)
+}
+
+/// Whether the conversation `session_id`, which observes `source`, may hear this call
+/// of it: one the approval gate allows with the same arguments. Asked before each
+/// delivery, for a rule of the gate can allow only some arguments, what the agent may
+/// do can have changed, and nobody asked about a binding an earlier harness stored.
+/// Where there is a gate, a call whose arguments are not known is not heard, as that
+/// of a source that delivers itself. An event is there to be heard. The one place that
+/// says so: the bindings ask here, and so does what is observed for a conversation
+/// outside a turn ([`super::outside::feed`]). The gate gets the arguments as `reader`
+/// would read them: it is a worker, and a private value goes to none but the one that
+/// needs it. What the gate says when it fails may quote them, so it goes to the log
+/// and not into the reason.
+pub(crate) async fn may_hear(
+    deps: &Deps,
+    source: &SourceSpec,
+    session_id: &str,
+    reader: Reader<'_>,
+    origin: Option<&Origin>,
+) -> Result<(), String> {
+    use crate::functions::observe::{SOURCE_ADVICE, Verdict, approval_verdict, authorize_source};
+    if !hears_others_calls(&source.function_id) {
+        return Ok(());
+    }
+    let (function_id, namespace) = (&source.function_id, source.namespace.as_deref());
+    let now = crate::limits::read_now(deps, session_id).await?;
+    let limits = now.filter(FunctionPolicy::asks);
+    if let Some(limits) = &limits {
+        authorize_source(&CompiledPolicy::from(Some(limits)), namespace, function_id)
+            .map_err(|e| e.to_string())?;
+    }
+    let limited = limits.is_some();
+    // The gate's rules read arguments by name, and `null` as none given. Not the
+    // envelope's own, which reads `null` as not captured.
+    let input = origin.and_then(|origin| origin.call.get("input"));
+    let arguments = input.filter(|input| input.is_object() || input.is_null());
+    // Not counted as read: the gate may say no. Where nobody can cut them, they are
+    // not known, and the entry about the call says so.
+    let arguments = match arguments {
+        Some(arguments) => clean_call(deps, reader.counting(false), arguments.clone())
+            .await
+            .ok(),
+        None => None,
+    };
+    let arguments = arguments.as_ref();
+    let verdict = approval_verdict(deps, function_id, namespace, session_id, arguments, limited);
+    match verdict.await {
+        Ok(Verdict::Allow) => Ok(()),
+        // Without the gate's reason: a policy words it, and may quote the call.
+        Ok(Verdict::Withheld { verdict, .. }) => Err(format!(
+            "a call of `{function_id}` is `{verdict}` for this session. {SOURCE_ADVICE}"
+        )),
+        // What to do goes with it: the entry is all the agent and the person see.
+        Err(problem) => {
+            // Asked about a call, the gate may quote it in its error. Asked about none,
+            // it has nothing of one, and what is wrong is that it is not known.
+            let why = match arguments {
+                None => format!(" ({problem})"),
+                Some(_) => {
+                    let problem = for_the_log(&problem);
+                    tracing::warn!(%function_id, session = %session_id, "the approval gate did not answer about an observed call: {problem}");
+                    String::new()
+                }
+            };
+            Err(format!(
+                "could not check whether a call of `{function_id}` needs approval{why}. The \
+                 next call is asked about again. To hear this worker without that, observe \
+                 its event (`<worker>::on-<event>`)."
+            ))
+        }
+    }
 }
 
 /// The parent session of `session_id`, from its turn record; an error when
@@ -505,8 +637,8 @@ async fn fire(
         return Ok(stop_spent(deps, &binding, "binding already spent").await);
     }
 
-    // From here on nothing reads a private value: not a filter, not a
-    // condition, not the target, not the record.
+    // From here on nothing reads a private value: not the gate, not a filter,
+    // not a condition, not the target, not the record.
     let owner = &binding.owner.session_id;
     let agent = Reader::agent(owner);
     let filters = binding
@@ -515,14 +647,22 @@ async fn fire(
         .and_then(|source| source.filters.as_ref())
         // The harness's own, on the ids of two sessions.
         .filter(|_| crate::child_report::mode(&binding).is_none());
+    // Nobody is told, or the agent would read a value from which of its
+    // filters matched.
+    let unmatched = || DeliverResult::stopped("filter", "not a call it observes");
+    // The gate before the event is read: what the agent does not hear uses up
+    // nothing of what it may still read. Boxed: its future is deep.
+    let filtered = filters
+        .and_then(Value::as_object)
+        .is_some_and(|paths| !paths.is_empty());
+    let hears = hears_source(deps, &binding, agent, filtered, origin);
+    if let Err(stopped) = Box::pin(hears).await {
+        return Ok(stopped);
+    }
     let event = match readable(deps, agent, filters, origin, event).await {
         Readable::Event(event) => event,
         Readable::Held(held) => held.event(),
-        // Nobody is told, or the agent would read a value from which of its
-        // filters matched.
-        Readable::Unmatched => {
-            return Ok(DeliverResult::stopped("filter", "not a call it observes"));
-        }
+        Readable::Unmatched => return Ok(unmatched()),
     };
 
     // A child report's event only points at an ending: the gate rebuilds the report.
@@ -742,6 +882,7 @@ pub(crate) async fn readable(
     let matches = match filters::reads(filters, &call, &clean, origin.is_none()) {
         Read::Matches => true,
         Read::Differs => false,
+        // The agent's own words, which count whoever reads the event.
         Read::Unseen(asked) => clean_value(deps, reader, asked.clone())
             .await
             .is_ok_and(|clean| clean == asked),
@@ -943,10 +1084,10 @@ pub(crate) async fn as_agents_call(
     crate::limits::inner_calls(deps, session_id, policy.as_ref(), target, None, payload).await?;
     // Argument-constrained approval rules must see the payload that will
     // actually run, after event projection and trusted filesystem stamping.
-    approval_allows(deps, target, session_id, payload, limited, advice).await?;
+    approval_allows(deps, target, None, session_id, payload, limited, advice).await?;
     if let Some(adds) = adds {
         let nothing = json!({});
-        approval_allows(deps, adds, session_id, &nothing, limited, advice).await?;
+        approval_allows(deps, adds, None, session_id, &nothing, limited, advice).await?;
     }
     Ok(())
 }
@@ -1453,6 +1594,11 @@ fn condition_failure_entry_id(binding_id: &str) -> String {
 }
 
 fn skip_record_entry_id(binding_id: &str, gate: &str) -> String {
+    // One for the binding, however many calls it does not hear: session-manager is
+    // idempotent on entry ids.
+    if gate == SOURCE_GATE {
+        return format!("e_obsskip_{binding_id}_{gate}");
+    }
     format!(
         "e_obsskip_{binding_id}_{gate}_{}",
         uuid::Uuid::new_v4().simple()
@@ -1649,6 +1795,7 @@ mod tests {
     async fn a_standing_observer_is_not_told_of_what_its_conversation_did() {
         use crate::side_chat::tests::{Fake, MAIN, main_record};
         let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().open = ["shop::restock".to_string()].into();
         let mut child = main_record();
         child.session_id = "s_child".into();
         child.parent = serde_json::from_value(json!({
@@ -1667,6 +1814,7 @@ mod tests {
         let call = |session: Option<&str>| Origin {
             function_id: "shop::restock".into(),
             worker_name: Some("shop".into()),
+            handler: None,
             session: session.map(str::to_string),
             call: Value::Null,
         };
@@ -2568,6 +2716,124 @@ mod tests {
         assert!(kept.contains("700") && !kept.contains(KEY), "{kept}");
     }
 
+    /// The gate is a worker too: it is asked with the value cut out, and of no call
+    /// where nobody could cut it. The entry about a call that is held back has nothing
+    /// of the call in it, not in the gate's own words either. An observer with filters
+    /// gets none: the source sent the call because they matched it. What the agent does
+    /// not hear uses up nothing of what it may still read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_call_the_gate_holds_back_tells_no_value() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let (guess, total) = (
+            json!({ "input.key": { "$eq": KEY } }),
+            json!({ "input.total": { "$gte": 500 } }),
+        );
+        // The filters, a gate that fails, and a `secrets` that fails.
+        for (filters, fails, uncut) in [
+            (guess, false, false),
+            (total.clone(), false, false),
+            (total.clone(), true, false),
+            (total, false, true),
+            (json!({}), false, false),
+            (Value::Null, false, false),
+            (Value::Null, true, false),
+            (Value::Null, false, true),
+        ] {
+            let case = format!("{filters}, fails: {fails}, uncut: {uncut}");
+            let told = filters.as_object().is_none_or(|paths| paths.is_empty());
+            let fake = Fake::with_conversation().await;
+            {
+                let mut data = fake.data.lock().unwrap();
+                (data.private, data.verdicts_fail) = (Some(KEY), fails);
+            }
+            let binding: Binding = serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "owner": { "session_id": MAIN },
+                "source": { "function_id": "shop::sell", "filters": filters },
+                "target": { "function_id": crate::functions::SEND_ID },
+            }))
+            .unwrap();
+            fake.deps.bindings().await.reserve(&binding).await.unwrap();
+            // From here on the harness knows that a value is stored.
+            let own = || clean_value(&fake.deps, Reader::agent(MAIN), json!({ "own": KEY }));
+            assert_eq!(own().await, Ok(json!({ "own": "[private]" })), "{case}");
+            {
+                let mut data = fake.data.lock().unwrap();
+                // The guess is the agent's own, and is kept with its observer.
+                data.calls.clear();
+                data.scrub_fails = uncut.then_some("VAULT_ERROR");
+            }
+            let mut observed = envelope_of(&binding.id, json!({ "sold": true }));
+            observed["function_id"] = json!("shop::sell");
+            let sidecar = Some(json!({ "__binding": binding.id }));
+            // Each call another: the same words read twice count once.
+            for n in 0..10_usize {
+                observed["input"] = json!({ "key": KEY, "total": 700 + n, "to": "Quay Road" });
+                observed["output"] = json!({ "sold": n, "key": KEY });
+                let result = deliver(&fake.deps, DeliverInput(observed.clone()), sidecar.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(result.gate.as_deref(), Some(SOURCE_GATE), "{case}");
+                let kept = kept(&fake);
+                assert_eq!(kept.contains("observer_fired"), told, "{case}: {kept}");
+                let said = format!("{result:?} {kept}");
+                for of_the_call in [KEY, "Quay Road", "cannot judge"] {
+                    assert!(!said.contains(of_the_call), "{case}: {said}");
+                }
+                // Why, for who is told: the gate failed, or the arguments are not known.
+                let why = |words: &str| said.contains(words);
+                assert_eq!(why("could not check"), told && (fails || uncut), "{case}");
+                assert_eq!(why("not known by name"), told && uncut, "{case}: {said}");
+                let asked = fake.calls_to("approval::evaluate");
+                assert_eq!(asked.len(), n + 1, "{case}");
+                // Asked of no call where nobody cut it: that says only that a gate is there.
+                let cut = match uncut {
+                    true => json!({}),
+                    false => json!({ "key": "[private]", "total": 700 + n, "to": "Quay Road" }),
+                };
+                assert_eq!(asked[n]["arguments"], cut, "{case}");
+            }
+            // A `secrets` that failed is left alone for a while, and counted nothing.
+            if !uncut {
+                assert_eq!(own().await, Ok(json!({ "own": "[private]" })), "{case}");
+            }
+        }
+    }
+
+    /// The filters are compared after the gate's yes, on what the owner may read: it
+    /// hears the calls they match, and of the others nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_filters_of_a_function_are_compared_after_the_gate() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        for (least, heard) in [(500, true), (5000, false)] {
+            let fake = Fake::with_conversation().await;
+            fake.data.lock().unwrap().open = ["shop::sell".to_string()].into();
+            let binding: Binding = serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "owner": { "session_id": MAIN },
+                "source": { "function_id": "shop::sell",
+                    "filters": { "input.total": { "$gte": least } } },
+                "target": { "function_id": crate::functions::SEND_ID },
+            }))
+            .unwrap();
+            fake.deps.bindings().await.reserve(&binding).await.unwrap();
+            fake.data.lock().unwrap().calls.clear();
+            let mut observed = envelope_of(&binding.id, json!({ "sold": true }));
+            observed["function_id"] = json!("shop::sell");
+            observed["input"] = json!({ "total": 700 });
+            let sidecar = Some(json!({ "__binding": binding.id }));
+            let result = deliver(&fake.deps, DeliverInput(observed), sidecar)
+                .await
+                .unwrap();
+            assert_eq!(result.delivered, heard, "{least}: {result:?}");
+            assert_eq!(
+                result.gate.as_deref(),
+                (!heard).then_some("filter"),
+                "{least}"
+            );
+            assert_eq!(kept(&fake).contains("observer_fired"), heard, "{least}");
+            assert_eq!(fake.calls_to("approval::evaluate").len(), 1, "{least}");
+        }
+    }
+
     /// What observes for a conversation without a binding, a widget's events,
     /// reads by the same rule, and can tell why there is no event.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2754,7 +3020,8 @@ mod tests {
     fn an_envelope_names_its_origin() {
         let mut envelope = envelope_of("sub_6", json!({ "n": 6 }));
         envelope["function_id"] = json!("coder::read-file");
-        envelope["caller"] = json!({ "worker_id": "w-1", "worker_name": "harness" });
+        envelope["caller"] = json!({ "worker_id": "w-1", "worker_name": "harness",
+            "function_id": "harness::send" });
         envelope["metadata"] = json!({ SESSION_STAMP: "s_a" });
         let (_, _, origin) = delivered(envelope.clone(), Some(&json!({ "__binding": "sub_6" })));
         assert_eq!(
@@ -2762,6 +3029,7 @@ mod tests {
             Some(Origin {
                 function_id: "coder::read-file".into(),
                 worker_name: Some("harness".into()),
+                handler: Some("harness::send".into()),
                 session: Some("s_a".into()),
                 call: envelope.clone(),
             })
@@ -2774,16 +3042,23 @@ mod tests {
         assert!(!admitted(&origin, "s_a"));
         envelope.as_object_mut().unwrap().remove("caller");
         envelope.as_object_mut().unwrap().remove("metadata");
+        // Called with nothing, which is not the same as not known.
+        envelope["input"] = Value::Null;
         let (_, _, origin) = delivered(envelope.clone(), None);
         assert_eq!(
             origin,
             Some(Origin {
                 function_id: "coder::read-file".into(),
                 worker_name: None,
+                handler: None,
                 session: None,
-                call: envelope,
+                call: envelope.clone(),
             })
         );
+        assert_eq!(origin.unwrap().call.get("input"), Some(&Value::Null));
+        envelope.as_object_mut().unwrap().remove("input");
+        let (_, _, origin) = delivered(envelope, None);
+        assert_eq!(origin.unwrap().call.get("input"), None);
     }
 
     /// Session lineage for [`admits`]: `s_root` → `s_child` → `s_grand`, a
@@ -2803,6 +3078,7 @@ mod tests {
         Origin {
             function_id: function_id.into(),
             worker_name: worker_name.map(str::to_string),
+            handler: None,
             session: session.map(str::to_string),
             call: Value::Null,
         }

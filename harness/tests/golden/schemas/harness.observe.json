@@ -108,7 +108,7 @@
         ]
       },
       "function_id": {
-        "description": "The function to observe: `state::on-changed`, `cron::on-tick`, `harness::on-timer`, `database::on-row-changed`, or any other function. What it returns is the event.",
+        "description": "The function to observe: `state::on-changed`, `cron::on-tick`, `harness::on-timer`, `database::on-row-changed`, or any other function you may call without asking. What it returns is the event.",
         "type": "string"
       },
       "label": {

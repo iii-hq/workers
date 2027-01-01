@@ -910,3 +910,69 @@ async fn nobody_puts_words_into_anothers_mouth() {
         assert!(forged(at).check().is_err());
     }
 }
+
+/// What a private channel is called comes from who is in it, and from there only.
+#[tokio::test]
+async fn nobody_else_names_a_private_channel() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let (caio, _) = hub.person("caio").await;
+    ana.hear().await;
+    let to = people(&["caio"]);
+    let id = ana.session.create_channel("fin", "", true, &to).await;
+    let id = id.unwrap();
+    caio.hear().await;
+    let name = |device: &Device| device.session.conversation(&id).unwrap().name;
+    let content = Content::Called {
+        name: Some("general".into()),
+        topic: None,
+    };
+
+    // In words that the server could have read, from who is in it.
+    let open = || Body::Open {
+        content: content.clone(),
+    };
+    let keys = MachineKeys::from_text(&caio.seed).unwrap();
+    give(&ana, &id, signed(&keys, "caio", &id, open()).1);
+    assert_eq!(name(&ana), "fin");
+
+    // From somebody who is not in it, with a key of their own, or with the real one.
+    let real = {
+        let conversation = ana.session.conversation(&id).unwrap();
+        let (_, key) = ana
+            .session
+            .core()
+            .current_key(&conversation)
+            .unwrap()
+            .ok()
+            .unwrap();
+        key
+    };
+    let strangers = MachineKeys::from_text(&bia.seed).unwrap();
+    for key in [&DataKey::generate(), &real] {
+        let entry = uuid::Uuid::new_v4().to_string();
+        let author = Author {
+            keys: &strangers,
+            person: "bia",
+            conversation: &id,
+            id: &entry,
+            at: now_ms(),
+        };
+        let sealed = author.content(Kind::Private, Some((1, key)), &content);
+        give(&ana, &id, sealed.unwrap());
+        assert_eq!(name(&ana), "fin");
+    }
+
+    // And no channel that everybody reads is called something else in this way, not by the server's leave either.
+    let general = ana.general();
+    let (_, entry) = signed(&keys, "caio", &general, open());
+    let append = json!({ "entry": entry, "keys": [] });
+    assert_eq!(
+        call(&hub, &caio, api::APPEND, append).unwrap_err(),
+        "INVALID"
+    );
+    let before = ana.session.conversation(&general).unwrap().name;
+    give(&ana, &general, entry);
+    assert_eq!(ana.session.conversation(&general).unwrap().name, before);
+}
