@@ -250,7 +250,7 @@
     }
   }
 }, {
-  "name": "event: after a gap, the base waits for home::get",
+  "name": "event: after a gap, the base waits for cockpit::dashboard::get",
   "now": 5000,
   "by": {"device":{"id":"d-phone","name":"Ana's phone"},"kind":"person"},
   "base": {
@@ -727,7 +727,7 @@
       "change": {"id":"c1","ops":[],"rev":7},
       "order": ["today001","work0001"],
       "prev_rev": 7,
-      "skipped": [{"code":"HOME_UNKNOWN_WIDGET","index":0,"message":"there is no widget"}],
+      "skipped": [{"code":"COCKPIT_UNKNOWN_WIDGET","index":0,"message":"there is no widget"}],
       "views": []
     }
   },
@@ -768,7 +768,7 @@
       "change": {"id":"c1","ops":[],"rev":8},
       "order": ["today001","work0001"],
       "prev_rev": 8,
-      "skipped": [{"code":"HOME_UNKNOWN_WIDGET","index":0,"message":"there is no widget"}],
+      "skipped": [{"code":"COCKPIT_UNKNOWN_WIDGET","index":0,"message":"there is no widget"}],
       "views": []
     }
   },
@@ -1114,7 +1114,7 @@
     {"change_id":"c1","ops":[{"before":"chat","id":"engine","op":"move","view":"today001"}]},
     {"change_id":"c2","ops":[{"id":"folders","op":"resize","size":"L","view":"work0001"}]}],
   "input": {
-    "refused": {"change_id":"c1","code":"HOME_LIMIT","message":"too many ops"}
+    "refused": {"change_id":"c1","code":"COCKPIT_LIMIT","message":"too many ops"}
   },
   "result": {
     "base": {
@@ -1149,7 +1149,7 @@
   "pending": [
     {"change_id":"c1","ops":[{"before":"chat","id":"engine","op":"move","view":"today001"}]}],
   "input": {
-    "refused": {"change_id":"c1","code":"HOME_STATE_UNAVAILABLE","message":"State is not there"}
+    "refused": {"change_id":"c1","code":"COCKPIT_STATE_UNAVAILABLE","message":"State is not there"}
   },
   "result": {
     "base": {

@@ -59,7 +59,7 @@ impl Engine {
         let told = std::mem::take(&mut *self.state.told.lock().unwrap());
         let own = told
             .iter()
-            .filter(|event| event.function_id == "home::chat::on-changed");
+            .filter(|event| event.function_id == "cockpit::dashboard::chat::on-changed");
         own.map(|event| {
             let reason = event.event["reason"].as_str().unwrap();
             (event.event["rev"].as_u64().unwrap(), reason.to_string())
@@ -319,7 +319,7 @@ async fn what_the_app_sends_is_whole() {
             "metadata": { "home": { "v": 1 }, "title_manual": true, "surface": "home" } })
     );
     let told = send["options"]["system_prompt"].as_str().unwrap();
-    assert!(told.contains("iii call home::look"), "{told}");
+    assert!(told.contains("iii call cockpit::dashboard::look"), "{told}");
     assert!(told.contains(&claude.session_id), "{told}");
     // Without an effort the one of the message before would stay.
     assert_eq!(send["options"]["provider_options"], json!({}));
@@ -469,7 +469,7 @@ async fn what_it_may_do_is_in_the_policy_and_not_in_the_text() {
     assert_eq!(before["system_prompt"], after["system_prompt"]);
     assert_ne!(before["functions"], after["functions"]);
     let denied = after["functions"]["deny"].as_array().unwrap();
-    assert!(denied.contains(&json!("home::apply")));
+    assert!(denied.contains(&json!("cockpit::dashboard::apply")));
 }
 
 #[tokio::test]
@@ -502,13 +502,17 @@ async fn a_choice_that_cannot_be_is_refused_and_nothing_changes() {
     }
     for request in refused {
         let said = format!("{request:?}");
-        assert_eq!(code(chats.set(request).await), "HOME_BAD_CHOICE", "{said}");
+        assert_eq!(
+            code(chats.set(request).await),
+            "COCKPIT_BAD_CHOICE",
+            "{said}"
+        );
     }
     let stale = SetRequest {
         if_rev: Some(7),
         ..run_by("claude-code")
     };
-    assert_eq!(code(chats.set(stale).await), "HOME_STALE");
+    assert_eq!(code(chats.set(stale).await), "COCKPIT_STALE");
     assert_eq!((store.writes(), engine.told()), (1, vec![]));
 }
 
@@ -787,14 +791,14 @@ async fn a_call_that_would_come_to_nothing_is_refused_with_what_to_do() {
     engine.says("harness::side-chat::said", takes("own"));
     assert_eq!(
         told(&refused().await),
-        ("HOME_TALK_MISSING", json!("voice"))
+        ("COCKPIT_TALK_MISSING", json!("voice"))
     );
     // One from before there were calls is there, and says so.
     engine.says("voice::transcribe", json!({}));
-    assert_eq!(told(&refused().await), ("HOME_TALK_OLD", json!("voice")));
+    assert_eq!(told(&refused().await), ("COCKPIT_TALK_OLD", json!("voice")));
     engine.says("voice::talk::start", takes("language"));
     let old = refused().await;
-    assert_eq!(told(&old), ("HOME_TALK_OLD", json!("voice")));
+    assert_eq!(told(&old), ("COCKPIT_TALK_OLD", json!("voice")));
     assert!(
         old.message.contains("Update the voice worker"),
         "{}",
@@ -802,12 +806,18 @@ async fn a_call_that_would_come_to_nothing_is_refused_with_what_to_do() {
     );
     engine.says("voice::talk::start", takes("conversation"));
     engine.says("harness::side-chat::said", takes("session_id"));
-    assert_eq!(told(&refused().await), ("HOME_TALK_OLD", json!("harness")));
+    assert_eq!(
+        told(&refused().await),
+        ("COCKPIT_TALK_OLD", json!("harness"))
+    );
     engine.answers("harness::side-chat::said", Err(remote("NOT_FOUND", "")));
     engine.says("harness::send", json!({}));
-    assert_eq!(told(&refused().await), ("HOME_TALK_OLD", json!("harness")));
+    assert_eq!(
+        told(&refused().await),
+        ("COCKPIT_TALK_OLD", json!("harness"))
+    );
     engine.answers("harness::send", Err(remote("NOT_FOUND", "")));
-    let missing = ("HOME_TALK_MISSING", json!("harness"));
+    let missing = ("COCKPIT_TALK_MISSING", json!("harness"));
     assert_eq!(told(&refused().await), missing);
     engine.says("harness::side-chat::said", takes("own"));
 
@@ -815,7 +825,7 @@ async fn a_call_that_would_come_to_nothing_is_refused_with_what_to_do() {
     chats.set(run_by("claude-code")).await.unwrap();
     engine.says("harness::harnesses::list", harnesses("sign_in"));
     let refusal = refused().await;
-    assert_eq!(refusal.code, "HOME_HARNESS_UNAVAILABLE");
+    assert_eq!(refusal.code, "COCKPIT_HARNESS_UNAVAILABLE");
     assert_eq!(refusal.data.unwrap()["problem"]["way_out"], "sign_in");
 
     // The same with a model that nobody chose.
@@ -848,15 +858,18 @@ async fn what_is_always_allowed_is_counted_and_can_be_forgotten() {
         if_rev: Some(7),
         ..forget()
     };
-    assert_eq!(code(chats.set(stale).await), "HOME_STALE");
+    assert_eq!(code(chats.set(stale).await), "COCKPIT_STALE");
     store.goes_away();
     let away = chats.set(forget()).await;
-    assert_eq!(code(away), "HOME_STATE_UNAVAILABLE");
+    assert_eq!(code(away), "COCKPIT_STATE_UNAVAILABLE");
     store.comes_back(false);
     assert_eq!(engine.asked("harness::limits::forget"), [] as [Value; 0]);
     // The harness did not do it: nobody is told that it is done.
     engine.answers("harness::limits::forget", Err(Error::Timeout));
-    assert_eq!(code(chats.set(forget()).await), "HOME_HARNESS_UNAVAILABLE");
+    assert_eq!(
+        code(chats.set(forget()).await),
+        "COCKPIT_HARNESS_UNAVAILABLE"
+    );
     assert_eq!(engine.told(), []);
     engine.says("harness::limits::forget", json!({ "forgotten": 2 }));
     engine.says(
@@ -902,7 +915,7 @@ async fn without_state_it_is_read_from_memory_and_not_changed() {
     store.goes_away();
     assert_eq!(
         code(chats.get(GetRequest::default()).await),
-        "HOME_STATE_UNAVAILABLE",
+        "COCKPIT_STATE_UNAVAILABLE",
         "nothing is made up"
     );
     store.comes_back(false);
@@ -910,10 +923,10 @@ async fn without_state_it_is_read_from_memory_and_not_changed() {
     store.goes_away();
     assert_eq!(get(&chats).await.session_id, first.session_id);
     for request in [run_by("claude-code"), may(json!({ "act": "never" }))] {
-        assert_eq!(code(chats.set(request).await), "HOME_STATE_UNAVAILABLE");
+        assert_eq!(code(chats.set(request).await), "COCKPIT_STATE_UNAVAILABLE");
     }
     let fresh = chats.fresh(FreshRequest::default()).await;
-    assert_eq!(code(fresh), "HOME_STATE_UNAVAILABLE");
+    assert_eq!(code(fresh), "COCKPIT_STATE_UNAVAILABLE");
     assert_eq!(engine.told(), []);
 
     // An answer that is lost on the way: it is done once, and told.
@@ -946,11 +959,11 @@ async fn a_record_that_cannot_be_read_starts_again_and_a_newer_one_is_left_alone
     newer["v"] = json!(2);
     store.put(at, newer.clone());
     let refused = chats.set(may(json!({ "act": "self" }))).await;
-    assert_eq!(code(refused), "HOME_STATE_UNAVAILABLE");
+    assert_eq!(code(refused), "COCKPIT_STATE_UNAVAILABLE");
     assert_eq!(store.records()[at], newer);
 }
 
-/// `home::look`'s end.
+/// `cockpit::dashboard::look`'s end.
 #[tokio::test]
 async fn now_is_told_when_both_answer_and_asks_for_no_more_than_it_shows() {
     let (_, engine, _) = world();

@@ -356,7 +356,7 @@ async fn what_spends_a_quota_is_read_once_as_it_opens_and_once_a_minute_from_the
 async fn a_widget_can_not_say_that_it_was_opened_again() {
     let screen = screen(&[SPENDS]).await;
     assert_eq!(screen.call(SPENDS, None).await.outcome, Outcome::Done);
-    let opened = "widgets::open";
+    let opened = "cockpit::widgets::open";
     let never = screen.call(opened, None).await;
     refused(&never, "not_listed");
     waits(&screen.call(SPENDS, None).await, 60);

@@ -5,7 +5,7 @@
 //! what is here; and the harness, which asks the rules of the conversation.
 //! What the compiler says of a source is help for its author and holds nobody.
 //!
-//! **The pass.** The app opens a widget (`widgets::open`) and gets one, good for
+//! **The pass.** The app opens a widget (`cockpit::widgets::open`) and gets one, good for
 //! that widget at that version. It goes with every call and never into the
 //! script. The host has other ways to call for a script (a file to upload, the
 //! microphone), which send what the script wrote: without a pass that is

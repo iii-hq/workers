@@ -8,7 +8,7 @@ use crate::widgets::others::Function;
 
 /// Whole families that no widget calls or observes, whatever its conversation
 /// may: what is said in conversations and what they are allowed, secrets and
-/// settings, which workers there are, and the widgets themselves.
+/// settings, which workers there are, and what the person's app shows and how.
 const FAMILIES: [&str; 8] = [
     "session",
     "harness",
@@ -16,7 +16,7 @@ const FAMILIES: [&str; 8] = [
     "secrets",
     "configuration",
     "compose",
-    "widgets",
+    "cockpit",
     "widget",
 ];
 
@@ -114,7 +114,9 @@ mod tests {
             "secrets::form::ask",
             "configuration::set",
             "compose::add",
-            "widgets::write",
+            "cockpit::widgets::write",
+            "cockpit::dashboard::get",
+            "cockpit::dashboard::apply",
             "widget::call",
             "laptop::compose::add",
             "fp::pipe",
@@ -132,7 +134,6 @@ mod tests {
             "kanban::sessions::project",
             "engine::functions::list",
             "storage::putObject",
-            "home::widgets",
             "state::set",
             "shell::exec",
         ] {

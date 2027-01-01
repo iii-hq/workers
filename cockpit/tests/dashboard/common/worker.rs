@@ -1,4 +1,4 @@
-//! A home worker over a store in memory, and who asks it for what.
+//! The Dashboard over a store in memory, and who asks it for what.
 
 use std::sync::Arc;
 

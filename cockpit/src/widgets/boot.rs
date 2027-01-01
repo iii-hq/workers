@@ -21,7 +21,7 @@ use iii_widget_compiler::child::Compiler;
 /// Called by session-manager when a conversation and what is in it are gone.
 const ON_DELETED: &str = "session::on-deleted";
 /// What hears it here.
-const ON_CONVERSATION_DELETED: &str = "widgets::on-conversation-deleted";
+const ON_CONVERSATION_DELETED: &str = "cockpit::widgets::on-conversation-deleted";
 /// How long after a session-manager that didn't answer it is asked again which
 /// conversations are gone.
 const AGAIN: Duration = Duration::from_secs(60);

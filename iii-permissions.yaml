@@ -899,19 +899,33 @@ rules:
   - cron::schedules::fires
   - cron::schedules::preview
   - cron::runs::list
-  # home: agents look at the Home of the iii app and arrange it: every change
-  # can be undone, and says who made it. The board as the state worker keeps it
-  # is home's own, and what a device says of itself is the device's.
+  # cockpit: agents look at the Dashboard of the iii app and arrange it: every
+  # change can be undone, and says who made it. The board as the state worker
+  # keeps it is cockpit's own, and what a device says of itself is the device's.
   - '!cockpit::state::*'
+  - '!cockpit::dashboard::import'
+  - '!cockpit::dashboard::here'
+  - '!cockpit::dashboard::on-engine-change'
+  - '!cockpit::dashboard::on-session-deleted'
+  # The Dashboard's own chat: which it is, who runs it and what it may do is the
+  # person's, and what it tells its apps is theirs.
+  - '!cockpit::dashboard::chat::*'
+  # What shows beside a conversation is the person's to choose, there.
+  - '!cockpit::context::*'
+  - cockpit::dashboard::get
+  - cockpit::dashboard::look
+  - cockpit::dashboard::widgets
+  - cockpit::dashboard::apply
+  - cockpit::dashboard::undo
+  - cockpit::dashboard::show
+  # home: the same under its ids of before, for the apps and the workers that
+  # don't know the new ones. A rule here that refuses holds for both.
   - '!home::state::*'
   - '!home::import'
   - '!home::here'
   - '!home::on-engine-change'
   - '!home::on-session-deleted'
-  # Home's own chat: which it is, who runs it and what it may do is the
-  # person's, and what it tells its apps is theirs.
   - '!home::chat::*'
-  # What shows beside a conversation is the person's to choose, there.
   - '!home::context::*'
   - home::get
   - home::look
@@ -922,29 +936,29 @@ rules:
   # palette: what the person chose in a palette is theirs to say. Its search
   # shows titles and lines of chats, and asks as session::search does.
   - '!palette::picked'
-  # widgets: agents write widgets in their own conversation; what one does
+  # cockpit's widgets: agents write them in their own conversation; what one does
   # later is its conversation's to allow.
   # The iii app's: it opens a widget to draw it, asks what the person keeps on
   # the Dashboard, and says what went wrong on their screen. A pass of
-  # widgets::open is what the calls of a widget go with.
-  - '!widgets::open'
-  - '!widgets::kept'
-  - '!widgets::report'
+  # cockpit::widgets::open is what the calls of a widget go with.
+  - '!cockpit::widgets::open'
+  - '!cockpit::widgets::kept'
+  - '!cockpit::widgets::report'
   # What this worker observes with.
-  - '!widgets::on-event'
-  - '!widgets::on-conversation-deleted'
+  - '!cockpit::widgets::on-event'
+  - '!cockpit::widgets::on-conversation-deleted'
   # What a widget's own script reaches, by the app and with its pass.
   - '!widget::*'
-  # widgets::on-change has no rule: a deny would keep agents from observing it
+  # cockpit::widgets::on-change has no rule: a deny would keep agents from observing it
   # too, and it carries nothing to hide. A call, which would make an event up,
   # asks.
   # A widget does nothing by being written: each call it makes later goes by the
   # rules of its conversation, and one that changes something waits for a touch.
-  - widgets::guide
-  - widgets::write
-  - widgets::read
-  - widgets::list
-  - widgets::remove
+  - cockpit::widgets::guide
+  - cockpit::widgets::write
+  - cockpit::widgets::read
+  - cockpit::widgets::list
+  - cockpit::widgets::remove
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,

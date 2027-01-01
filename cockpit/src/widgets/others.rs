@@ -126,7 +126,7 @@ pub struct Function {
 /// The harness of this engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Harness {
-    /// It lets no agent have a queue, or another worker, call `widgets::*` for it.
+    /// It lets no agent have a queue, or another worker, call `cockpit::widgets::*` for it.
     /// `harness::outside::judge` came with that.
     KeepsAgentsOut,
     Older,
@@ -390,9 +390,11 @@ impl Others for Engine {
     }
 
     async fn kept(&self) -> Res<Vec<Kept>> {
-        let home = self.ask("home::get", json!({}), ASK_MS).await?;
+        let home = self
+            .ask("cockpit::dashboard::get", json!({}), ASK_MS)
+            .await?;
         let views = home["views"].as_array().ok_or_else(|| {
-            let why = "home: what home::get answered can't be read";
+            let why = "home: what cockpit::dashboard::get answered can't be read";
             refuse(codes::OFFLINE, why)
         })?;
         let kept = |view: &Value| {
@@ -411,6 +413,8 @@ impl Others for Engine {
             "ops": [{ "op": "remove_view", "view": view }],
             "note": "Its conversation was deleted",
         });
-        self.ask("home::apply", ask, ASK_MS).await.map(|_| ())
+        self.ask("cockpit::dashboard::apply", ask, ASK_MS)
+            .await
+            .map(|_| ())
     }
 }

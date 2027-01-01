@@ -22,12 +22,12 @@ use crate::dashboard::functions::{self, Home};
 /// (`engine::on-workers-changed` is called for each `iii call` too.)
 const ON_FUNCTIONS_CHANGED_FN: &str = "engine::on-functions-changed";
 /// What hears it here.
-const ON_ENGINE_CHANGE_FN: &str = "home::on-engine-change";
+const ON_ENGINE_CHANGE_FN: &str = "cockpit::dashboard::on-engine-change";
 
 /// Called by session-manager when a session and what is in it are gone.
 const ON_DELETED_FN: &str = "session::on-deleted";
 /// What hears it here.
-const ON_SESSION_DELETED_FN: &str = "home::on-session-deleted";
+const ON_SESSION_DELETED_FN: &str = "cockpit::dashboard::on-session-deleted";
 
 /// Workers come many at a time when an engine starts.
 const SETTLE: Duration = Duration::from_secs(1);

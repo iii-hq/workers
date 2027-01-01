@@ -104,7 +104,7 @@ fn photos(iii: &IIIClient) -> Arc<Mutex<Vec<(String, Value, Value)>>> {
 impl Stack {
     async fn write(&self, mut asked: Value) -> Value {
         asked["session_id"] = json!(self.session_id);
-        let written = call(&self.iii, "widgets::write", asked).await;
+        let written = call(&self.iii, "cockpit::widgets::write", asked).await;
         written.unwrap_or_else(|error| panic!("{error}"))
     }
 
@@ -119,7 +119,7 @@ impl Stack {
 
     /// How many widgets there are.
     async fn list(&self) -> usize {
-        let list = call(&self.iii, "widgets::list", json!({})).await;
+        let list = call(&self.iii, "cockpit::widgets::list", json!({})).await;
         list.unwrap()["widgets"].as_array().unwrap().len()
     }
 
@@ -218,8 +218,11 @@ async fn a_widget_from_its_agent_to_the_persons_finger() {
 
     // Another conversation's agent gets nothing of it.
     let stranger = json!({ "widget_id": id, "session_id": "somebody-else" });
-    assert_eq!(stack.refused("widgets::read", stranger).await, "not_yours");
-    let agent = CallRequest::new("widgets::open", json!({ "widget_id": id }))
+    assert_eq!(
+        stack.refused("cockpit::widgets::read", stranger).await,
+        "not_yours"
+    );
+    let agent = CallRequest::new("cockpit::widgets::open", json!({ "widget_id": id }))
         .metadata(json!({ "__harness_session": stack.session_id }));
     let refused = stack.iii.call(agent).await;
     assert!(matches!(refused, Err(Error::Remote { code, .. }) if code == "forbidden"));
@@ -311,7 +314,9 @@ async fn a_feed_is_of_who_may_observe_and_ends_with_the_widget() {
     };
     let written = stack.write(photos_widget()).await;
     let id = json!({ "widget_id": written["widget_id"] });
-    let opened = call(&stack.iii, "widgets::open", id.clone()).await.unwrap();
+    let opened = call(&stack.iii, "cockpit::widgets::open", id.clone())
+        .await
+        .unwrap();
     let got: Arc<Mutex<Vec<Value>>> = Arc::default();
     let (kept, iii) = (got.clone(), &stack.iii);
     let on_feed = move |observed: iii_sdk::Observed| {
@@ -364,12 +369,14 @@ async fn a_feed_is_of_who_may_observe_and_ends_with_the_widget() {
         "photos::on-progress",
         json!({ "moved": 2 }),
     );
-    let taken = call(iii, "widgets::on-event", made_up).await.unwrap();
+    let taken = call(iii, "cockpit::widgets::on-event", made_up)
+        .await
+        .unwrap();
     assert_eq!(taken["taken"], false);
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(got.lock().unwrap().len(), 1);
 
-    call(iii, "widgets::remove", id).await.unwrap();
+    call(iii, "cockpit::widgets::remove", id).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     stack.tell(json!({ "moved": 3 })).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -394,7 +401,7 @@ async fn an_observer_of_before_the_worker_started_again_is_told_that_its_pass_is
     let iii = stack.iii.clone();
     iii.register_function("test-app::on-feed", RegisterFunction::new(on_feed));
     let observe = async |id: &str, widget: Value| {
-        let opened = call(&iii, "widgets::open", widget).await.unwrap();
+        let opened = call(&iii, "cockpit::widgets::open", widget).await.unwrap();
         let source = iii_sdk::Source::function("widget::feed")
             .args(json!({ "pass": opened["pass"], "fn": "photos::on-progress" }))
             .capture([iii_sdk::protocol::Capture::Output]);
@@ -444,7 +451,9 @@ async fn what_another_conversation_was_answered_is_no_event() {
     });
     let written = stack.write(widget).await;
     let open = json!({ "widget_id": written["widget_id"] });
-    let opened = call(&stack.iii, "widgets::open", open).await.unwrap();
+    let opened = call(&stack.iii, "cockpit::widgets::open", open)
+        .await
+        .unwrap();
     let got: Arc<Mutex<Vec<Value>>> = Arc::default();
     let kept = got.clone();
     let on_feed = move |observed: iii_sdk::Observed| {
@@ -484,7 +493,7 @@ async fn an_agent_hears_that_the_app_that_is_here_is_too_old() {
         let written = stack.write(photos_widget()).await;
         call(
             &stack.iii,
-            "widgets::remove",
+            "cockpit::widgets::remove",
             json!({ "widget_id": written["widget_id"] }),
         )
         .await
@@ -501,7 +510,8 @@ async fn an_agent_hears_that_the_app_that_is_here_is_too_old() {
         Ok::<_, Error>(json!({}))
     });
     app.register_function("some-app::on-change", changes_of_widgets);
-    let source = iii_sdk::Source::function("widgets::on-change").args(json!({ "draws": 9 }));
+    let source =
+        iii_sdk::Source::function("cockpit::widgets::on-change").args(json!({ "draws": 9 }));
     let options = iii_sdk::ObserverOptions::default();
     let watching = app.observe_with(source, "some-app::on-change", options);
     watching.ready().await.unwrap();
@@ -523,7 +533,7 @@ async fn beside_an_older_harness_nobody_is_taken_for_the_person() {
     let folder = tempfile::tempdir().unwrap();
     let _widgets = widgets(&engine.url, &folder).await;
     let app = connect(&engine.url, "app");
-    let list = async || match call(&app, "widgets::list", json!({})).await {
+    let list = async || match call(&app, "cockpit::widgets::list", json!({})).await {
         Ok(_) => "served".to_string(),
         Err(Error::Remote { code, message, .. }) => {
             assert_eq!(
@@ -544,7 +554,7 @@ async fn beside_an_older_harness_nobody_is_taken_for_the_person() {
     .await;
     // An agent's own call says whose it is.
     let own = json!({ "session_id": TALK });
-    assert!(call(&app, "widgets::list", own).await.is_ok());
+    assert!(call(&app, "cockpit::widgets::list", own).await.is_ok());
     harness.register_function("harness::outside::judge", answers());
     until("the update", async || list().await == "served").await;
     harness.shutdown_async().await;
@@ -557,7 +567,9 @@ async fn beside_an_older_harness_nobody_is_taken_for_the_person() {
 
 /// The views of the Dashboard that have a page.
 async fn pages(app: &IIIClient) -> Vec<Value> {
-    let home = call(app, "home::get", json!({})).await.unwrap();
+    let home = call(app, "cockpit::dashboard::get", json!({}))
+        .await
+        .unwrap();
     let mut views = home["views"].as_array().unwrap().clone();
     views.retain(|view| !view["page"].is_null());
     views
@@ -586,19 +598,25 @@ async fn a_deleted_conversation_takes_its_widgets_also_off_the_dashboard() {
     let mac = json!({ "id": "mac-1", "name": "Ana's Mac", "form": "computer" });
     until("the Dashboard", async || {
         let brought = json!({ "device": mac, "items": [], "saved": true });
-        call(&app, "home::import", brought).await.is_ok()
+        call(&app, "cockpit::dashboard::import", brought)
+            .await
+            .is_ok()
     })
     .await;
     let change = async |op: Value| {
         let change = json!({ "device": mac, "ops": [op], "strict": false });
-        call(&app, "home::apply", change).await.unwrap()
+        call(&app, "cockpit::dashboard::apply", change)
+            .await
+            .unwrap()
     };
     let keep = json!({ "op": "add_view", "id": "sale", "name": "Hello", "items": [],
         "page": format!("widgets/{id}"), "saw": { "calls": [], "observes": [] } });
     change(keep).await;
     // It hears by itself of each change of the Dashboard.
     let is_kept = async || {
-        let list = call(&stack.iii, "widgets::list", json!({})).await.unwrap();
+        let list = call(&stack.iii, "cockpit::widgets::list", json!({}))
+            .await
+            .unwrap();
         let list = list["widgets"].as_array().unwrap().clone();
         let its = list
             .iter()
@@ -609,9 +627,13 @@ async fn a_deleted_conversation_takes_its_widgets_also_off_the_dashboard() {
     let off = change(json!({ "op": "remove_view", "view": "sale" })).await;
     until("the page off the Dashboard", async || !is_kept().await).await;
     let back = json!({ "change_id": off["change"]["id"] });
-    call(&app, "home::undo", back).await.unwrap();
+    call(&app, "cockpit::dashboard::undo", back).await.unwrap();
     until("the page on the Dashboard again", is_kept).await;
-    let named = async |asks| call(&stack.iii, "widgets::kept", asks).await.unwrap();
+    let named = async |asks| {
+        call(&stack.iii, "cockpit::widgets::kept", asks)
+            .await
+            .unwrap()
+    };
     let hello = json!({ "widget_id": id, "session_id": TALK, "title": "Hello" });
     // It goes with the one that its own was started from, however far above.
     for session_id in [TALK, harness::ABOVE, harness::ABOVE_ALL] {
@@ -624,11 +646,16 @@ async fn a_deleted_conversation_takes_its_widgets_also_off_the_dashboard() {
 
     // Only iii says that a conversation is gone.
     let made_up = made_up(
-        "widgets::on-conversation-deleted",
+        "cockpit::widgets::on-conversation-deleted",
         "session::on-deleted",
         json!({ "session_id": TALK }),
     );
-    let heard = call(&stack.iii, "widgets::on-conversation-deleted", made_up).await;
+    let heard = call(
+        &stack.iii,
+        "cockpit::widgets::on-conversation-deleted",
+        made_up,
+    )
+    .await;
     assert_eq!(heard.unwrap(), json!({ "heard": false }));
     assert_eq!(stack.list().await, 2);
 
@@ -645,7 +672,7 @@ async fn a_deleted_conversation_takes_its_widgets_also_off_the_dashboard() {
     let open = |widget: &Value| json!({ "widget_id": widget["widget_id"] });
     for widget in [&kept, &gone] {
         assert_eq!(
-            stack.refused("widgets::open", open(widget)).await,
+            stack.refused("cockpit::widgets::open", open(widget)).await,
             "not_found"
         );
     }

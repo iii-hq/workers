@@ -1,6 +1,6 @@
 {
   "description": "Internal: takes the events of the functions that widgets observe. Only iii's own deliveries are taken.",
-  "function_id": "widgets::on-event",
+  "function_id": "cockpit::widgets::on-event",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {

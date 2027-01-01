@@ -8,32 +8,34 @@ const RULES: [&str; 2] = [
 ];
 
 const FREE: [&str; 6] = [
-    "home::get",
-    "home::look",
-    "home::widgets",
-    "home::apply",
-    "home::undo",
-    "home::show",
+    "cockpit::dashboard::get",
+    "cockpit::dashboard::look",
+    "cockpit::dashboard::widgets",
+    "cockpit::dashboard::apply",
+    "cockpit::dashboard::undo",
+    "cockpit::dashboard::show",
 ];
-const REFUSED: [&str; 15] = [
-    "home::import",
-    "home::here",
-    "home::on-engine-change",
-    "home::on-session-deleted",
-    "home::chat::get",
-    "home::chat::set",
-    "home::chat::fresh",
-    "home::chat::harnesses",
-    "home::chat::talk",
-    "home::chat::on-changed",
-    "home::context::get",
-    "home::context::set",
-    "home::context::on-changed",
+const REFUSED: [&str; 14] = [
+    "cockpit::dashboard::import",
+    "cockpit::dashboard::here",
+    "cockpit::dashboard::on-engine-change",
+    "cockpit::dashboard::on-session-deleted",
+    "cockpit::dashboard::chat::get",
+    "cockpit::dashboard::chat::set",
+    "cockpit::dashboard::chat::fresh",
+    "cockpit::dashboard::chat::harnesses",
+    "cockpit::dashboard::chat::talk",
+    "cockpit::dashboard::chat::on-changed",
+    "cockpit::context::get",
+    "cockpit::context::set",
+    "cockpit::context::on-changed",
     "cockpit::state::compare-and-set",
-    "home::state::compare-and-set",
 ];
 /// A deny would keep agents from observing them.
-const NO_RULE: [&str; 2] = ["home::on-changed", "home::on-show"];
+const NO_RULE: [&str; 2] = [
+    "cockpit::dashboard::on-changed",
+    "cockpit::dashboard::on-show",
+];
 
 fn rules(file: &str) -> Vec<&str> {
     let (_, rules) = file.split_once("\nrules:\n").expect("a list of rules");
@@ -55,7 +57,7 @@ fn verdict(rules: &[&str], id: &str) -> Option<bool> {
 }
 
 #[test]
-fn both_files_let_agents_arrange_home_and_speak_for_no_device() {
+fn both_files_let_agents_arrange_the_dashboard_and_speak_for_no_device() {
     for file in RULES {
         let rules = rules(file);
         for id in FREE {
@@ -66,6 +68,20 @@ fn both_files_let_agents_arrange_home_and_speak_for_no_device() {
         }
         for id in NO_RULE {
             assert_eq!(verdict(&rules, id), None, "{id}");
+        }
+    }
+}
+
+/// What holds for a function holds under its id of before, when the worker was
+/// `home`.
+#[test]
+fn the_ids_of_before_have_the_same_rules() {
+    for file in RULES {
+        let rules = rules(file);
+        for id in FREE.iter().chain(&REFUSED).chain(&NO_RULE) {
+            let before = id.replacen("cockpit::", "home::", 1);
+            let before = before.replacen("home::dashboard::", "home::", 1);
+            assert_eq!(verdict(&rules, &before), verdict(&rules, id), "{before}");
         }
     }
 }

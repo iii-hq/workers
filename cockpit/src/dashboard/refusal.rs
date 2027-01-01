@@ -6,25 +6,25 @@ use serde_json::Value;
 
 use crate::dashboard::words;
 
-pub const UNKNOWN_VIEW: &str = "HOME_UNKNOWN_VIEW";
-pub const UNKNOWN_WIDGET: &str = "HOME_UNKNOWN_WIDGET";
-pub const UNKNOWN_KIND: &str = "HOME_UNKNOWN_KIND";
-pub const BAD_SIZE: &str = "HOME_BAD_SIZE";
-pub const BAD_PARAMS: &str = "HOME_BAD_PARAMS";
-pub const BAD_OP: &str = "HOME_BAD_OP";
-pub const LIMIT: &str = "HOME_LIMIT";
-pub const LAST_VIEW: &str = "HOME_LAST_VIEW";
-pub const STALE: &str = "HOME_STALE";
-pub const NOTHING_TO_UNDO: &str = "HOME_NOTHING_TO_UNDO";
+pub const UNKNOWN_VIEW: &str = "COCKPIT_UNKNOWN_VIEW";
+pub const UNKNOWN_WIDGET: &str = "COCKPIT_UNKNOWN_WIDGET";
+pub const UNKNOWN_KIND: &str = "COCKPIT_UNKNOWN_KIND";
+pub const BAD_SIZE: &str = "COCKPIT_BAD_SIZE";
+pub const BAD_PARAMS: &str = "COCKPIT_BAD_PARAMS";
+pub const BAD_OP: &str = "COCKPIT_BAD_OP";
+pub const LIMIT: &str = "COCKPIT_LIMIT";
+pub const LAST_VIEW: &str = "COCKPIT_LAST_VIEW";
+pub const STALE: &str = "COCKPIT_STALE";
+pub const NOTHING_TO_UNDO: &str = "COCKPIT_NOTHING_TO_UNDO";
 /// Only a device, or whoever holds one, does it.
-pub const PERSON_ONLY: &str = "HOME_PERSON_ONLY";
-pub const STATE_UNAVAILABLE: &str = "HOME_STATE_UNAVAILABLE";
+pub const PERSON_ONLY: &str = "COCKPIT_PERSON_ONLY";
+pub const STATE_UNAVAILABLE: &str = "COCKPIT_STATE_UNAVAILABLE";
 /// Home's chat cannot be that.
-pub const BAD_CHOICE: &str = "HOME_BAD_CHOICE";
-pub const HARNESS_UNAVAILABLE: &str = "HOME_HARNESS_UNAVAILABLE";
+pub const BAD_CHOICE: &str = "COCKPIT_BAD_CHOICE";
+pub const HARNESS_UNAVAILABLE: &str = "COCKPIT_HARNESS_UNAVAILABLE";
 /// Nobody can talk here: without the voice worker, and with an older one.
-pub const TALK_MISSING: &str = "HOME_TALK_MISSING";
-pub const TALK_OLD: &str = "HOME_TALK_OLD";
+pub const TALK_MISSING: &str = "COCKPIT_TALK_MISSING";
+pub const TALK_OLD: &str = "COCKPIT_TALK_OLD";
 
 /// Characters in a message: the names of 24 views fit in it.
 const MAX_MESSAGE: usize = 2_000;

@@ -1,6 +1,6 @@
 {
-  "description": "Shows the person a widget in this conversation: one TSX file of @iii-dev/native-ui, checked and compiled here. A mistake comes back with its line and what to do. `calls` and `observes` are all the functions it reaches. With `widget_id` and the `version` you read, writes it again in place. widgets::guide says how.",
-  "function_id": "widgets::write",
+  "description": "Shows the person a widget in this conversation: one TSX file of @iii-dev/native-ui, checked and compiled here. A mistake comes back with its line and what to do. `calls` and `observes` are all the functions it reaches. With `widget_id` and the `version` you read, writes it again in place. cockpit::widgets::guide says how.",
+  "function_id": "cockpit::widgets::write",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
@@ -64,7 +64,7 @@
       },
       "places": {
         "default": null,
-        "description": "Where it was made to be drawn. Leave it out for the conversation. `[\"page\"]`: a page beside it, for which `widgets::guide` has `{ of: [\"page\"] }`. Another only when the person asked for it.",
+        "description": "Where it was made to be drawn. Leave it out for the conversation. `[\"page\"]`: a page beside it, for which `cockpit::widgets::guide` has `{ of: [\"page\"] }`. Another only when the person asked for it.",
         "items": {
           "$ref": "#/definitions/Place"
         },

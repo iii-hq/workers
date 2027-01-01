@@ -31,7 +31,7 @@ fn refused(answer: Result<Value, Error>) -> (String, Option<Value>) {
     else {
         panic!("not refused: {answer:?}");
     };
-    assert_eq!(code, "HOME_NOTHING_TO_UNDO");
+    assert_eq!(code, "COCKPIT_NOTHING_TO_UNDO");
     let data = stacktrace.map(|data| serde_json::from_str(&data).expect("data"));
     (message, data)
 }
@@ -70,7 +70,11 @@ fn board(answer: Value) -> Board {
 }
 
 async fn get(iii: &IIIClient) -> Board {
-    board(call(iii, "home::get", json!({})).await.unwrap())
+    board(
+        call(iii, "cockpit::dashboard::get", json!({}))
+            .await
+            .unwrap(),
+    )
 }
 
 fn mac() -> Value {
@@ -107,12 +111,16 @@ async fn an_agents_undo_leaves_what_a_device_changed_after_it() {
     ]);
     let ana = async |ops: Value| {
         let ops = json!({ "ops": ops, "device": mac(), "strict": false });
-        let done = call(&phone, "home::apply", ops).await.unwrap();
+        let done = call(&phone, "cockpit::dashboard::apply", ops)
+            .await
+            .unwrap();
         assert_eq!(done["skipped"], json!([]));
     };
     let agent = async |ops: Value| {
         let ops = json!({ "ops": ops, "strict": false });
-        call_as_agent(&phone, "home::apply", ops).await.unwrap();
+        call_as_agent(&phone, "cockpit::dashboard::apply", ops)
+            .await
+            .unwrap();
     };
     ana(views).await;
     for (op, mine, hers, what) in [
@@ -162,7 +170,7 @@ async fn an_agents_undo_leaves_what_a_device_changed_after_it() {
         agent(with(mine)).await;
         ana(with(hers)).await;
         let left = get(&phone).await;
-        let undone = call_as_agent(&phone, "home::undo", json!({})).await;
+        let undone = call_as_agent(&phone, "cockpit::dashboard::undo", json!({})).await;
         let (message, data) = refused(undone);
         assert!(message.starts_with("Ana's Mac "), "{message}");
         assert!(message.contains(what), "{message}");
@@ -176,20 +184,23 @@ async fn an_agents_undo_leaves_what_a_device_changed_after_it() {
         |size: &str| json!([{ "op": "resize", "view": "today", "id": "tmux", "size": size }]);
     let add = json!({ "op": "add", "view": "today", "id": "files", "kind": "folders" });
     let ops = json!({ "ops": [add], "note": "Folders at hand" });
-    let added = call_as_agent(&phone, "home::apply", ops).await.unwrap();
+    let added = call_as_agent(&phone, "cockpit::dashboard::apply", ops)
+        .await
+        .unwrap();
     agent(resize("L")).await;
     ana(resize("M")).await;
     let earlier =
         json!({ "earlier": { "change_id": added["change"]["id"], "note": "Folders at hand" } });
     let said = "Ana's Mac changed the size of tmux in \"Today\" since, so it stays. Your change before that, Recent folders added to \"Today\", can still be taken back.";
-    let (message, data) = refused(call_as_agent(&phone, "home::undo", json!({})).await);
+    let (message, data) =
+        refused(call_as_agent(&phone, "cockpit::dashboard::undo", json!({})).await);
     let (sentence, last) = message.split_once('\n').unwrap();
     assert_eq!(sentence, said);
     assert_eq!(serde_json::from_str::<Value>(last).unwrap(), earlier);
     assert_eq!(data, Some(earlier));
     // A person's app shows the message as it is.
     let ask = json!({ "device": { "id": "tab", "name": "Ana's tablet", "form": "tablet" } });
-    let (message, data) = refused(call(&phone, "home::undo", ask).await);
+    let (message, data) = refused(call(&phone, "cockpit::dashboard::undo", ask).await);
     assert_eq!(message.lines().count(), 1, "{message}");
     assert!(data.unwrap()["last"]["change_id"].is_string());
 }
@@ -201,11 +212,16 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
         return;
     };
     let phone = live.connect_to_home("ide-android-1").await;
-    let changes = observe(&phone, "home::on-changed").await;
-    let shown = observe(&phone, "home::on-show").await;
+    let changes = observe(&phone, "cockpit::dashboard::on-changed").await;
+    let shown = observe(&phone, "cockpit::dashboard::on-show").await;
     assert_eq!(get(&phone).await.views, []);
 
-    let brought = call(&phone, "home::import", today(&["chat", "tmux"])).await;
+    let brought = call(
+        &phone,
+        "cockpit::dashboard::import",
+        today(&["chat", "tmux"]),
+    )
+    .await;
     let brought = brought.unwrap();
     let view = brought["view"].as_str().unwrap().to_string();
     assert_eq!(brought["board"]["views"][0]["name"], "Today");
@@ -216,17 +232,24 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
     );
 
     // Nobody shows Home yet.
-    let nobody = call(&phone, "home::show", json!({ "view": "Today" })).await;
+    let nobody = call(
+        &phone,
+        "cockpit::dashboard::show",
+        json!({ "view": "Today" }),
+    )
+    .await;
     let nowhere = json!({ "device": null, "did": "No device shows Home now" });
     assert_eq!(nobody.unwrap(), nowhere);
     let temp = json!({ "ops": [{ "op": "add_view", "name": "Sync", "temp": true }] });
-    let refused = call_as_agent(&phone, "home::apply", temp.clone()).await;
-    assert_eq!(code(refused), "HOME_BAD_OP");
+    let refused = call_as_agent(&phone, "cockpit::dashboard::apply", temp.clone()).await;
+    assert_eq!(code(refused), "COCKPIT_BAD_OP");
 
     let here = json!({ "device": mac(), "view": view, "visible": true });
-    let here = call(&phone, "home::here", here).await.unwrap();
+    let here = call(&phone, "cockpit::dashboard::here", here)
+        .await
+        .unwrap();
     assert_eq!(here, json!({ "ok": true }));
-    let look = call_as_agent(&phone, "home::look", json!({}))
+    let look = call_as_agent(&phone, "cockpit::dashboard::look", json!({}))
         .await
         .unwrap();
     assert_eq!(look["view"], *view);
@@ -248,7 +271,9 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
         ],
         "note": "The engine beside the terminals",
     });
-    let done = call_as_agent(&phone, "home::apply", ops).await.unwrap();
+    let done = call_as_agent(&phone, "cockpit::dashboard::apply", ops)
+        .await
+        .unwrap();
     let rev = brought["rev"].as_u64().unwrap();
     assert_eq!(
         (&done["prev_rev"], &done["rev"]),
@@ -276,10 +301,14 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
     assert_eq!(told["order"], json!([view]));
 
     // Its view for an answer is the device's that looks at Home.
-    let done = call_as_agent(&phone, "home::apply", temp).await.unwrap();
+    let done = call_as_agent(&phone, "cockpit::dashboard::apply", temp)
+        .await
+        .unwrap();
     assert_eq!(done["views"][0]["temp"]["device"], "mac");
     let point = json!({ "view": "Today", "widgets": ["engine"], "for_ms": 3000 });
-    let pointed = call_as_agent(&phone, "home::show", point).await.unwrap();
+    let pointed = call_as_agent(&phone, "cockpit::dashboard::show", point)
+        .await
+        .unwrap();
     assert_eq!(pointed["device"]["id"], "mac");
     assert_eq!(pointed["did"], "Pointed at Engine");
     for (what, did) in [
@@ -290,7 +319,9 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
         ),
         (json!({ "clear": true }), "Stopped pointing"),
     ] {
-        let done = call_as_agent(&phone, "home::show", what).await.unwrap();
+        let done = call_as_agent(&phone, "cockpit::dashboard::show", what)
+            .await
+            .unwrap();
         assert_eq!(done["did"], did);
     }
     live.until("it is told", async || !shown.lock().unwrap().is_empty())
@@ -304,23 +335,25 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
     );
     let wrong = json!({ "widgets": ["storage"] });
     assert_eq!(
-        code(call(&phone, "home::show", wrong).await),
-        "HOME_UNKNOWN_WIDGET"
+        code(call(&phone, "cockpit::dashboard::show", wrong).await),
+        "COCKPIT_UNKNOWN_WIDGET"
     );
     assert_eq!(
-        code(call(&phone, "home::show", json!({})).await),
-        "HOME_BAD_OP"
+        code(call(&phone, "cockpit::dashboard::show", json!({})).await),
+        "COCKPIT_BAD_OP"
     );
 
     // The agent takes back its last. The person's device made neither, so it
     // says which it takes back.
-    let undone = call_as_agent(&phone, "home::undo", json!({})).await;
+    let undone = call_as_agent(&phone, "cockpit::dashboard::undo", json!({})).await;
     assert_eq!(undone.unwrap()["order"], json!([view]));
     let mut undo = json!({ "device": mac() });
-    let refused = call(&phone, "home::undo", undo.clone()).await;
-    assert_eq!(code(refused), "HOME_NOTHING_TO_UNDO");
+    let refused = call(&phone, "cockpit::dashboard::undo", undo.clone()).await;
+    assert_eq!(code(refused), "COCKPIT_NOTHING_TO_UNDO");
     undo["change_id"] = arranged.clone();
-    call(&phone, "home::undo", undo).await.unwrap();
+    call(&phone, "cockpit::dashboard::undo", undo)
+        .await
+        .unwrap();
     let now = get(&phone).await;
     let kinds: Vec<_> = now.views[0].items.iter().map(|item| &item.kind).collect();
     assert_eq!(kinds, ["chat", "tmux"]);
@@ -343,52 +376,60 @@ async fn a_device_is_known_by_its_name() {
         return;
     };
     let iii = live.connect_to_home("ide-android-1").await;
-    let shown = observe(&iii, "home::on-show").await;
-    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    let shown = observe(&iii, "cockpit::dashboard::on-show").await;
+    call(&iii, "cockpit::dashboard::import", today(&["chat"]))
+        .await
+        .unwrap();
     let phone = json!({ "id": "phone-1", "name": "Ana's phone", "form": "phone" });
     let here = |device: Value, visible: bool| json!({ "device": device, "visible": visible });
-    call(&iii, "home::here", here(mac(), true)).await.unwrap();
-    call(&iii, "home::here", here(phone.clone(), true))
+    call(&iii, "cockpit::dashboard::here", here(mac(), true))
+        .await
+        .unwrap();
+    call(&iii, "cockpit::dashboard::here", here(phone.clone(), true))
         .await
         .unwrap();
 
     let show = |device: &str| json!({ "view": "Today", "device": device });
     for (named, id) in [("ana's mac", "mac"), ("phone-1", "phone-1")] {
-        let shown = call_as_agent(&iii, "home::show", show(named))
+        let shown = call_as_agent(&iii, "cockpit::dashboard::show", show(named))
             .await
             .unwrap();
         assert_eq!(shown["device"]["id"], id);
     }
     // Without a name: who came to Home last.
     let last = json!({ "clear": true });
-    let last = call_as_agent(&iii, "home::show", last).await.unwrap();
+    let last = call_as_agent(&iii, "cockpit::dashboard::show", last)
+        .await
+        .unwrap();
     assert_eq!(last["device"]["name"], "Ana's phone");
     live.until("each is told", async || shown.lock().unwrap().len() == 3)
         .await;
-    let nobodys = call_as_agent(&iii, "home::show", show("Leo's Mac")).await;
-    assert_eq!(code(nobodys), "HOME_BAD_OP");
+    let nobodys = call_as_agent(&iii, "cockpit::dashboard::show", show("Leo's Mac")).await;
+    assert_eq!(code(nobodys), "COCKPIT_BAD_OP");
 
     let temp = |device: &str| json!({ "ops": [{ "op": "add_view", "name": "Sync", "temp": { "device": device } }] });
-    let done = call_as_agent(&iii, "home::apply", temp("Ana's Mac")).await;
+    let done = call_as_agent(&iii, "cockpit::dashboard::apply", temp("Ana's Mac")).await;
     assert_eq!(done.unwrap()["views"][0]["temp"]["device"], "mac");
-    let nobodys = call_as_agent(&iii, "home::apply", temp("Leo's Mac")).await;
-    assert_eq!(code(nobodys), "HOME_BAD_OP");
+    let nobodys = call_as_agent(&iii, "cockpit::dashboard::apply", temp("Leo's Mac")).await;
+    assert_eq!(code(nobodys), "COCKPIT_BAD_OP");
 
     // A call sent again after the name in it left is the same call.
     let mut again = temp("Ana's phone");
     again["change_id"] = json!("sync-phone");
-    let first = call_as_agent(&iii, "home::apply", again.clone())
+    let first = call_as_agent(&iii, "cockpit::dashboard::apply", again.clone())
         .await
         .unwrap();
     let renamed = json!({ "id": "phone-1", "name": "Ana's new phone", "form": "phone" });
-    call(&iii, "home::here", here(renamed, true)).await.unwrap();
-    let nobodys = call_as_agent(&iii, "home::apply", temp("Ana's phone")).await;
-    assert_eq!(code(nobodys), "HOME_BAD_OP");
-    let same = call_as_agent(&iii, "home::apply", again.clone()).await;
+    call(&iii, "cockpit::dashboard::here", here(renamed, true))
+        .await
+        .unwrap();
+    let nobodys = call_as_agent(&iii, "cockpit::dashboard::apply", temp("Ana's phone")).await;
+    assert_eq!(code(nobodys), "COCKPIT_BAD_OP");
+    let same = call_as_agent(&iii, "cockpit::dashboard::apply", again.clone()).await;
     assert_eq!(same.unwrap(), first);
     again["ops"] = json!([{ "op": "add_view", "name": "Another" }]);
-    let other = call_as_agent(&iii, "home::apply", again).await;
-    assert_eq!(code(other), "HOME_BAD_OP");
+    let other = call_as_agent(&iii, "cockpit::dashboard::apply", again).await;
+    assert_eq!(code(other), "COCKPIT_BAD_OP");
 
     // Without a name it has its form's.
     for (form, name) in [
@@ -398,18 +439,24 @@ async fn a_device_is_known_by_its_name() {
     ] {
         let mut layout = today(&["folders", form]);
         layout["device"] = json!({ "id": form, "name": " ", "form": form });
-        let brought = call(&iii, "home::import", layout).await.unwrap();
+        let brought = call(&iii, "cockpit::dashboard::import", layout)
+            .await
+            .unwrap();
         let views = brought["board"]["views"].as_array().unwrap();
         assert_eq!(views.last().unwrap()["name"], name);
         assert_eq!(views.last().unwrap()["made_by"]["device"]["name"], name);
     }
 
     // One that went away shows nothing.
-    call(&iii, "home::here", here(phone, false)).await.unwrap();
-    let away = call_as_agent(&iii, "home::show", show("phone-1")).await;
-    assert_eq!(code(away), "HOME_BAD_OP", "nothing is kept of it");
-    call(&iii, "home::here", here(mac(), false)).await.unwrap();
-    let away = call_as_agent(&iii, "home::show", show("mac")).await;
+    call(&iii, "cockpit::dashboard::here", here(phone, false))
+        .await
+        .unwrap();
+    let away = call_as_agent(&iii, "cockpit::dashboard::show", show("phone-1")).await;
+    assert_eq!(code(away), "COCKPIT_BAD_OP", "nothing is kept of it");
+    call(&iii, "cockpit::dashboard::here", here(mac(), false))
+        .await
+        .unwrap();
+    let away = call_as_agent(&iii, "cockpit::dashboard::show", show("mac")).await;
     assert_eq!(away.unwrap()["device"], Value::Null);
 }
 
@@ -420,19 +467,23 @@ async fn agents_speak_for_no_device() {
         return;
     };
     let iii = live.connect_to_home("ide-android-1").await;
-    let refused = call_as_agent(&iii, "home::import", today(&["chat"])).await;
-    assert_eq!(code(refused), "HOME_PERSON_ONLY");
+    let refused = call_as_agent(&iii, "cockpit::dashboard::import", today(&["chat"])).await;
+    assert_eq!(code(refused), "COCKPIT_PERSON_ONLY");
     let here = json!({ "device": mac(), "visible": true });
-    let refused = call_as_agent(&iii, "home::here", here).await;
-    assert_eq!(code(refused), "HOME_PERSON_ONLY");
+    let refused = call_as_agent(&iii, "cockpit::dashboard::here", here).await;
+    assert_eq!(code(refused), "COCKPIT_PERSON_ONLY");
     assert_eq!(get(&iii).await.views, []);
 
     // One that runs outside iii says its chat, and is an agent by it.
-    call(&iii, "home::import", today(&["chat"])).await.unwrap();
-    let changes = observe(&iii, "home::on-changed").await;
+    call(&iii, "cockpit::dashboard::import", today(&["chat"]))
+        .await
+        .unwrap();
+    let changes = observe(&iii, "cockpit::dashboard::on-changed").await;
     let mut ops = add("tmux", "a");
     ops["session_id"] = json!("s-9");
-    call(&iii, "home::apply", ops.clone()).await.unwrap();
+    call(&iii, "cockpit::dashboard::apply", ops.clone())
+        .await
+        .unwrap();
     live.until("it is told", async || !changes.lock().unwrap().is_empty())
         .await;
     let by = changes.lock().unwrap()[0]["by"].clone();
@@ -440,13 +491,13 @@ async fn agents_speak_for_no_device() {
     // Nobody speaks for another chat.
     ops["change_id"] = json!("b");
     assert_eq!(
-        code(call_as_agent(&iii, "home::apply", ops).await),
-        "HOME_BAD_OP"
+        code(call_as_agent(&iii, "cockpit::dashboard::apply", ops).await),
+        "COCKPIT_BAD_OP"
     );
     // What is no request says what is wrong with it.
-    match call(&iii, "home::apply", json!({ "op": "add" })).await {
+    match call(&iii, "cockpit::dashboard::apply", json!({ "op": "add" })).await {
         Err(Error::Remote { code, message, .. }) => {
-            assert_eq!(code, "HOME_BAD_OP");
+            assert_eq!(code, "COCKPIT_BAD_OP");
             assert!(message.contains("ops"), "{message}");
         }
         other => panic!("{other:?}"),
@@ -460,18 +511,22 @@ async fn an_agent_names_no_device_that_is_not_there() {
         return;
     };
     let iii = live.connect_to_home("ide-android-1").await;
-    call(&iii, "home::import", today(&["chat"])).await.unwrap();
-    let changes = observe(&iii, "home::on-changed").await;
+    call(&iii, "cockpit::dashboard::import", today(&["chat"]))
+        .await
+        .unwrap();
+    let changes = observe(&iii, "cockpit::dashboard::on-changed").await;
     let leos = json!({ "id": "leo", "name": "Leo's Mac" });
     let renamed = json!({ "id": "mac", "name": "Leo's Mac" });
     for (kind, device) in [("tmux", &leos), ("engine", &renamed)] {
         let mut ops = add(kind, kind);
         ops["device"] = device.clone();
-        call_as_agent(&iii, "home::apply", ops).await.unwrap();
+        call_as_agent(&iii, "cockpit::dashboard::apply", ops)
+            .await
+            .unwrap();
     }
     let mut own = add("folders", "folders");
     own["device"] = leos;
-    call(&iii, "home::apply", own).await.unwrap();
+    call(&iii, "cockpit::dashboard::apply", own).await.unwrap();
     live.until("each is told", async || changes.lock().unwrap().len() == 3)
         .await;
     let on = |at: usize| changes.lock().unwrap()[at]["by"]["device"]["name"].clone();
@@ -484,12 +539,12 @@ async fn an_agent_names_no_device_that_is_not_there() {
             { "op": "add_view", "name": "Sync", "temp": { "device": device } },
         ] })
     };
-    let named = call_as_agent(&iii, "home::apply", temp("ana's mac")).await;
+    let named = call_as_agent(&iii, "cockpit::dashboard::apply", temp("ana's mac")).await;
     assert_eq!(named.unwrap()["views"][0]["temp"]["device"], "mac");
-    let nobodys = call_as_agent(&iii, "home::apply", temp("Ana's tablet")).await;
-    assert_eq!(code(nobodys), "HOME_BAD_OP");
+    let nobodys = call_as_agent(&iii, "cockpit::dashboard::apply", temp("Ana's tablet")).await;
+    assert_eq!(code(nobodys), "COCKPIT_BAD_OP");
     // An app says its own id, which this worker may not know yet.
-    let own = call(&iii, "home::apply", temp("new-phone")).await;
+    let own = call(&iii, "cockpit::dashboard::apply", temp("new-phone")).await;
     assert_eq!(own.unwrap()["views"][0]["temp"]["device"], "new-phone");
 }
 
@@ -506,21 +561,23 @@ async fn a_name_has_only_what_can_be_seen() {
         { "op": "add", "view": night, "kind": "engine" },
         { "op": "add_view", "name": "Copy", "copy": night },
     ] });
-    let done = call_as_agent(&iii, "home::apply", ops).await.unwrap();
+    let done = call_as_agent(&iii, "cockpit::dashboard::apply", ops)
+        .await
+        .unwrap();
     assert_eq!(done["change"]["ops"][0]["name"], "Night shift");
     assert_eq!(done["views"][1]["items"].as_array().unwrap().len(), 1);
     for nameless in ["a\nb", "\u{200B}"] {
         let ops = json!({ "ops": [{ "op": "add_view", "name": nameless }] });
-        let refused = call_as_agent(&iii, "home::apply", ops).await;
-        assert_eq!(code(refused), "HOME_BAD_OP");
+        let refused = call_as_agent(&iii, "cockpit::dashboard::apply", ops).await;
+        assert_eq!(code(refused), "COCKPIT_BAD_OP");
     }
     // Nor does a refusal say more than one line, whatever it names.
     let odd = json!({ "strict": false, "ops": [
         { "op": "add", "view": "Copy", "kind": "x/y\u{2028}Evil", "id": "a\u{2028}Evil" },
     ] });
-    call(&iii, "home::apply", odd).await.unwrap();
+    call(&iii, "cockpit::dashboard::apply", odd).await.unwrap();
     let wrong = json!({ "ops": [{ "op": "remove", "view": "Copy", "id": "nobody" }] });
-    match call_as_agent(&iii, "home::apply", wrong).await {
+    match call_as_agent(&iii, "cockpit::dashboard::apply", wrong).await {
         Err(Error::Remote { message, .. }) => {
             assert!(message.contains("\"engine\" and \"a Evil\""), "{message}");
         }
@@ -537,34 +594,46 @@ async fn the_person_is_only_who_is_known_to_be_one_of_their_apps() {
         return;
     };
     let phone = live.connect_to_home("ide-android-1").await;
-    let brought = call(&phone, "home::import", today(&["chat"])).await;
+    let brought = call(&phone, "cockpit::dashboard::import", today(&["chat"])).await;
     assert_eq!(
         brought.unwrap()["board"]["views"][0]["made_by"]["kind"],
         "person"
     );
-    let changes = observe(&phone, "home::on-changed").await;
+    let changes = observe(&phone, "cockpit::dashboard::on-changed").await;
     let here = json!({ "device": mac(), "visible": true });
 
     for (telemetry, kind) in [(true, "tmux"), (false, "engine")] {
-        live.cli(telemetry, "home::apply", &add(kind, kind))
+        live.cli(telemetry, "cockpit::dashboard::apply", &add(kind, kind))
             .unwrap();
-        for (only, payload) in [("home::import", &today(&["chat"])), ("home::here", &here)] {
+        for (only, payload) in [
+            ("cockpit::dashboard::import", &today(&["chat"])),
+            ("cockpit::dashboard::here", &here),
+        ] {
             let refused = live.cli(telemetry, only, payload).unwrap_err();
-            assert_eq!(refused["code"], "HOME_PERSON_ONLY", "{only}: {refused}");
+            assert_eq!(refused["code"], "COCKPIT_PERSON_ONLY", "{only}: {refused}");
         }
     }
     let worker = live.connect("billing").await;
-    call(&worker, "home::apply", add("folders", "folders"))
-        .await
-        .unwrap();
-    for (only, payload) in [("home::import", today(&["chat"])), ("home::here", here)] {
+    call(
+        &worker,
+        "cockpit::dashboard::apply",
+        add("folders", "folders"),
+    )
+    .await
+    .unwrap();
+    for (only, payload) in [
+        ("cockpit::dashboard::import", today(&["chat"])),
+        ("cockpit::dashboard::here", here),
+    ] {
         let refused = call(&worker, only, payload).await;
-        assert_eq!(code(refused), "HOME_PERSON_ONLY", "{only}");
+        assert_eq!(code(refused), "COCKPIT_PERSON_ONLY", "{only}");
     }
     // The first call of a program goes before its name.
     for (name, kind) in [("iii-desktop-1a2b3c4d", "storage"), ("reports", "database")] {
         let client = live.client(name);
-        call(&client, "home::apply", add(kind, kind)).await.unwrap();
+        call(&client, "cockpit::dashboard::apply", add(kind, kind))
+            .await
+            .unwrap();
     }
 
     live.until("each is told", async || changes.lock().unwrap().len() == 5)
@@ -584,14 +653,16 @@ async fn the_person_is_only_who_is_known_to_be_one_of_their_apps() {
     assert_eq!(who, expected);
 
     // `iii call` that says no chat takes back only what it names.
-    let refused = live.cli(false, "home::undo", &json!({})).unwrap_err();
-    assert_eq!(refused["code"], "HOME_NOTHING_TO_UNDO");
+    let refused = live
+        .cli(false, "cockpit::dashboard::undo", &json!({}))
+        .unwrap_err();
+    assert_eq!(refused["code"], "COCKPIT_NOTHING_TO_UNDO");
     let said = refused["message"].as_str().unwrap();
     assert!(said.contains("by a worker, just now"), "{said}");
     let which = r#"{"last":{"change_id":"database"}}"#;
     assert!(said.ends_with(which), "{said}");
     let named = json!({ "change_id": "tmux" });
-    let undone = live.cli(false, "home::undo", &named).unwrap();
+    let undone = live.cli(false, "cockpit::dashboard::undo", &named).unwrap();
     assert_eq!(undone["change"]["ops"][0]["id"], "tmux");
 }
 
@@ -604,9 +675,11 @@ async fn a_page_is_kept_by_the_person_and_taken_off_by_a_worker() {
         return;
     };
     let desktop = live.connect_to_home("iii-desktop-1a2b3c4d").await;
-    let brought = call(&desktop, "home::import", today(&["chat"])).await;
+    let brought = call(&desktop, "cockpit::dashboard::import", today(&["chat"])).await;
     brought.unwrap();
-    let there = call(&desktop, "home::get", json!({})).await.unwrap();
+    let there = call(&desktop, "cockpit::dashboard::get", json!({}))
+        .await
+        .unwrap();
     assert_eq!(there["takes"], json!(["page"]));
 
     let keep = |id: &str| {
@@ -619,23 +692,32 @@ async fn a_page_is_kept_by_the_person_and_taken_off_by_a_worker() {
     for (who, kept) in [
         (
             "an agent",
-            call_as_agent(&desktop, "home::apply", keep("a")).await,
+            call_as_agent(&desktop, "cockpit::dashboard::apply", keep("a")).await,
         ),
-        ("a worker", call(&billing, "home::apply", keep("b")).await),
+        (
+            "a worker",
+            call(&billing, "cockpit::dashboard::apply", keep("b")).await,
+        ),
     ] {
         let skipped = &kept.unwrap()["skipped"][0]["code"];
-        assert_eq!(skipped, "HOME_PERSON_ONLY", "{who}");
+        assert_eq!(skipped, "COCKPIT_PERSON_ONLY", "{who}");
     }
-    let refused = live.cli(false, "home::apply", &keep("c")).unwrap();
-    assert_eq!(refused["skipped"][0]["code"], "HOME_PERSON_ONLY");
+    let refused = live
+        .cli(false, "cockpit::dashboard::apply", &keep("c"))
+        .unwrap();
+    assert_eq!(refused["skipped"][0]["code"], "COCKPIT_PERSON_ONLY");
     assert_eq!(get(&desktop).await.views.len(), 1);
 
-    let kept = call(&desktop, "home::apply", keep("sale")).await.unwrap();
+    let kept = call(&desktop, "cockpit::dashboard::apply", keep("sale"))
+        .await
+        .unwrap();
     assert_eq!(kept["change"]["did"], "Kept the page The winter sale");
     let view = &get(&desktop).await.views[1];
     assert_eq!(view.page(), Some("widgets/w_1"));
     let look = json!({ "view": "sale" });
-    let said = call_as_agent(&desktop, "home::look", look).await.unwrap();
+    let said = call_as_agent(&desktop, "cockpit::dashboard::look", look)
+        .await
+        .unwrap();
     let said = said["text"].as_str().unwrap();
     assert!(
         said.contains("(id sale): a page, only on computer"),
@@ -643,15 +725,21 @@ async fn a_page_is_kept_by_the_person_and_taken_off_by_a_worker() {
     );
     assert!(said.contains("It takes no widgets."), "{said}");
     let fits = json!({ "view": "sale" });
-    let fits = call(&desktop, "home::widgets", fits).await.unwrap();
+    let fits = call(&desktop, "cockpit::dashboard::widgets", fits)
+        .await
+        .unwrap();
     assert_eq!(fits["fits"], json!([]));
 
-    let gone = call(&billing, "home::apply", off("sale")).await.unwrap();
+    let gone = call(&billing, "cockpit::dashboard::apply", off("sale"))
+        .await
+        .unwrap();
     assert_eq!(get(&desktop).await.views.len(), 1);
 
     // Whoever takes the change back brings back all of it.
     let undo = json!({ "change_id": gone["change"]["id"] });
-    call_as_agent(&desktop, "home::undo", undo).await.unwrap();
+    call_as_agent(&desktop, "cockpit::dashboard::undo", undo)
+        .await
+        .unwrap();
     let view = &get(&desktop).await.views[1];
     assert_eq!(view.page(), Some("widgets/w_1"));
     assert_eq!(view.extra["saw"]["calls"], json!(["shop::sales"]));
@@ -670,8 +758,10 @@ async fn only_the_person_says_who_runs_the_chat_and_what_it_may_do() {
         return;
     };
     let phone = live.connect_to_home("ide-android-1").await;
-    let changes = observe(&phone, "home::chat::on-changed").await;
-    let first = call(&phone, "home::chat::get", json!({})).await.unwrap();
+    let changes = observe(&phone, "cockpit::dashboard::chat::on-changed").await;
+    let first = call(&phone, "cockpit::dashboard::chat::get", json!({}))
+        .await
+        .unwrap();
     assert_eq!(first["may"]["act"], "ask");
     // With nothing on Home yet.
     let ideas = json!([
@@ -686,25 +776,29 @@ async fn only_the_person_says_who_runs_the_chat_and_what_it_may_do() {
     let worker = live.connect("billing").await;
     let nothing = json!({});
     for (only, payload) in [
-        ("home::chat::set", &all),
-        ("home::chat::fresh", &nothing),
-        ("home::chat::talk", &nothing),
+        ("cockpit::dashboard::chat::set", &all),
+        ("cockpit::dashboard::chat::fresh", &nothing),
+        ("cockpit::dashboard::chat::talk", &nothing),
     ] {
         let refused = call(&worker, only, payload.clone()).await;
-        assert_eq!(code(refused), "HOME_PERSON_ONLY", "a worker, {only}");
+        assert_eq!(code(refused), "COCKPIT_PERSON_ONLY", "a worker, {only}");
         let refused = call_as_agent(&phone, only, payload.clone()).await;
-        assert_eq!(code(refused), "HOME_PERSON_ONLY", "an agent, {only}");
+        assert_eq!(code(refused), "COCKPIT_PERSON_ONLY", "an agent, {only}");
         for telemetry in [true, false] {
             let refused = live.cli(telemetry, only, payload).unwrap_err();
-            assert_eq!(refused["code"], "HOME_PERSON_ONLY", "a shell: {refused}");
+            assert_eq!(refused["code"], "COCKPIT_PERSON_ONLY", "a shell: {refused}");
         }
     }
-    let same = call(&phone, "home::chat::get", json!({})).await.unwrap();
+    let same = call(&phone, "cockpit::dashboard::chat::get", json!({}))
+        .await
+        .unwrap();
     assert_eq!((&same["rev"], &same["may"]), (&first["rev"], &first["may"]));
 
     let desktop = live.connect("iii-desktop-1a2b3c4d").await;
     let who = json!({ "who": { "harness": "claude-code" }, "may": { "act": "never" } });
-    let set = call(&desktop, "home::chat::set", who).await.unwrap();
+    let set = call(&desktop, "cockpit::dashboard::chat::set", who)
+        .await
+        .unwrap();
     assert_ne!(set["session_id"], first["session_id"]);
     assert_eq!(set["ideas"], ideas);
     live.until("the phone is told", async || {
@@ -717,7 +811,9 @@ async fn only_the_person_says_who_runs_the_chat_and_what_it_may_do() {
     live.kill_home();
     live.start_home();
     live.home_is_there(&phone).await;
-    let kept = call(&phone, "home::chat::get", json!({})).await.unwrap();
+    let kept = call(&phone, "cockpit::dashboard::chat::get", json!({}))
+        .await
+        .unwrap();
     for key in ["rev", "session_id", "who", "may", "talk", "began_at"] {
         assert_eq!(kept[key], set[key], "{key}");
     }
@@ -732,13 +828,15 @@ async fn a_call_with_the_chat_knows_what_the_device_shows() {
         return;
     };
     let phone = live.connect_to_home("ide-android-1").await;
-    call(&phone, "home::import", today(&["engine"]))
+    call(&phone, "cockpit::dashboard::import", today(&["engine"]))
         .await
         .unwrap();
     let shop = json!({ "ops": [{ "op": "add_view", "name": "Shop" }] });
-    call(&phone, "home::apply", shop).await.unwrap();
-    let missing = call(&phone, "home::chat::talk", json!({})).await;
-    assert_eq!(code(missing), "HOME_TALK_MISSING");
+    call(&phone, "cockpit::dashboard::apply", shop)
+        .await
+        .unwrap();
+    let missing = call(&phone, "cockpit::dashboard::chat::talk", json!({})).await;
+    assert_eq!(code(missing), "COCKPIT_TALK_MISSING");
 
     let others = live.connect("others").await;
     let says = |function_id: &str, takes: &str, answer: Value| {
@@ -754,10 +852,10 @@ async fn a_call_with_the_chat_knows_what_the_device_shows() {
     says("harness::chat-settings::get", "none", settings);
     says("harness::send", "message", json!({}));
     let is_old = async |worker: &str| {
-        let answer = call(&phone, "home::chat::talk", json!({})).await;
+        let answer = call(&phone, "cockpit::dashboard::chat::talk", json!({})).await;
         let named = json!({ "worker": worker }).to_string();
         matches!(answer, Err(Error::Remote { code, stacktrace, .. })
-            if code == "HOME_TALK_OLD" && stacktrace == Some(named))
+            if code == "COCKPIT_TALK_OLD" && stacktrace == Some(named))
     };
     let old = says("voice::talk::start", "language", json!({}));
     live.until("voice is there, an old one", async || is_old("voice").await)
@@ -770,18 +868,28 @@ async fn a_call_with_the_chat_knows_what_the_device_shows() {
     .await;
     says("harness::side-chat::said", "own", json!({}));
     live.until("both are updated", async || {
-        call(&phone, "home::chat::talk", json!({})).await.is_ok()
+        call(&phone, "cockpit::dashboard::chat::talk", json!({}))
+            .await
+            .is_ok()
     })
     .await;
 
     let views = get(&phone).await.views;
     for (id, view) in [("mac", &views[0].id), ("phone-1", &views[1].id)] {
         let here = json!({ "device": json!({ "id": id, "name": id, "form": "phone" }), "view": view, "visible": true });
-        call(&phone, "home::here", here).await.unwrap();
+        call(&phone, "cockpit::dashboard::here", here)
+            .await
+            .unwrap();
     }
-    let chat = call(&phone, "home::chat::get", json!({})).await.unwrap();
+    let chat = call(&phone, "cockpit::dashboard::chat::get", json!({}))
+        .await
+        .unwrap();
     for (device, opens) in [("phone-1", "Shop"), ("mac", "Today")] {
-        let talk = call(&phone, "home::chat::talk", json!({ "device": device }));
+        let talk = call(
+            &phone,
+            "cockpit::dashboard::chat::talk",
+            json!({ "device": device }),
+        );
         let talk = talk.await.unwrap();
         assert_eq!(talk["session_id"], chat["session_id"]);
         assert_eq!(talk["pause_after_secs"], 60);
@@ -792,7 +900,11 @@ async fn a_call_with_the_chat_knows_what_the_device_shows() {
         let described = brief.lines().find(|line| line.ends_with("described below"));
         assert!(described.unwrap().contains(opens), "{device}: {brief}");
         // So does what the empty chat proposes.
-        let get = call(&phone, "home::chat::get", json!({ "device": device }));
+        let get = call(
+            &phone,
+            "cockpit::dashboard::chat::get",
+            json!({ "device": device }),
+        );
         let ideas = get.await.unwrap()["ideas"].clone();
         let first = match opens {
             "Today" => "Is this engine healthy?",
@@ -813,7 +925,9 @@ async fn bring(
     let mut layout = today(kinds);
     layout["device"] = device;
     layout["saved"] = json!(saved);
-    let brought = call(iii, "home::import", layout).await.unwrap();
+    let brought = call(iii, "cockpit::dashboard::import", layout)
+        .await
+        .unwrap();
     let board = board(brought["board"].clone());
     let opens = board.view(brought["view"].as_str().unwrap()).unwrap();
     let names = board.views.iter().map(|view| view.name.clone());
@@ -832,7 +946,9 @@ async fn a_device_opens_a_view_that_it_shows() {
         "op": "add_view", "name": "Machine", "on": ["computer"], "at": 0,
         "items": [{ "kind": "engine", "size": "M" }],
     }] });
-    call(&iii, "home::apply", machine).await.unwrap();
+    call(&iii, "cockpit::dashboard::apply", machine)
+        .await
+        .unwrap();
     // Nothing of its own: the first there is for a phone.
     let (opens, _) = bring(&iii, phone("phone"), &["tmux"], false).await;
     assert_eq!(opens, "Today");
@@ -842,9 +958,13 @@ async fn a_device_opens_a_view_that_it_shows() {
     assert_eq!(names, ["Machine", "Today", "Ana's old phone"]);
     // The one it had is for computers now.
     let computers = json!({ "op": "set_view", "view": "Today", "on": ["computer"] });
-    call(&iii, "home::apply", json!({ "ops": [computers] }))
-        .await
-        .unwrap();
+    call(
+        &iii,
+        "cockpit::dashboard::apply",
+        json!({ "ops": [computers] }),
+    )
+    .await
+    .unwrap();
     let (opens, _) = bring(&iii, phone("phone"), &["tmux"], false).await;
     assert_eq!(opens, "Ana's old phone");
     let (opens, _) = bring(&iii, mac(), &["chat"], true).await;
@@ -873,9 +993,11 @@ async fn two_devices_at_once_lose_nothing_and_end_the_same() {
     };
     let one = live.connect_to_home("ide-android-1").await;
     let two = live.connect("ide-apple-2").await;
-    call(&one, "home::import", today(&["chat"])).await.unwrap();
+    call(&one, "cockpit::dashboard::import", today(&["chat"]))
+        .await
+        .unwrap();
     let start = get(&two).await;
-    let changes = observe(&two, "home::on-changed").await;
+    let changes = observe(&two, "cockpit::dashboard::on-changed").await;
 
     let device = |iii: Arc<IIIClient>, name: &'static str| async move {
         for at in 0..20 {
@@ -885,8 +1007,8 @@ async fn two_devices_at_once_lose_nothing_and_end_the_same() {
             });
             // Each is sent twice, as after an answer that was lost.
             let (first, again) = tokio::join!(
-                call(&iii, "home::apply", ops.clone()),
-                call(&iii, "home::apply", ops)
+                call(&iii, "cockpit::dashboard::apply", ops.clone()),
+                call(&iii, "cockpit::dashboard::apply", ops)
             );
             assert_eq!(first.unwrap(), again.unwrap());
         }
@@ -927,16 +1049,20 @@ async fn home_outlives_the_worker_the_engine_and_state() {
         return;
     };
     let iii = live.connect_to_home("ide-android-1").await;
-    call(&iii, "home::import", today(&["chat"])).await.unwrap();
-    let first = call(&iii, "home::apply", add("tmux", "a")).await.unwrap();
+    call(&iii, "cockpit::dashboard::import", today(&["chat"]))
+        .await
+        .unwrap();
+    let first = call(&iii, "cockpit::dashboard::apply", add("tmux", "a"))
+        .await
+        .unwrap();
     let kept = get(&iii).await;
 
-    let changes = observe(&iii, "home::on-changed").await;
+    let changes = observe(&iii, "cockpit::dashboard::on-changed").await;
     live.kill_home();
     live.start_home();
     live.home_is_there(&iii).await;
     assert_eq!(get(&iii).await, kept);
-    let again = call(&iii, "home::apply", add("tmux", "a")).await;
+    let again = call(&iii, "cockpit::dashboard::apply", add("tmux", "a")).await;
     assert_eq!(again.unwrap(), first);
     // It may have died before it said the last change, so it says it again.
     live.until("the last change is told", async || {
@@ -954,11 +1080,13 @@ async fn home_outlives_the_worker_the_engine_and_state() {
     .await;
     assert_eq!(get(&iii).await, kept);
     let before = kept.rev;
-    let refused = call(&iii, "home::apply", add("engine", "b")).await;
-    assert_eq!(code(refused), "HOME_STATE_UNAVAILABLE");
+    let refused = call(&iii, "cockpit::dashboard::apply", add("engine", "b")).await;
+    assert_eq!(code(refused), "COCKPIT_STATE_UNAVAILABLE");
     live.start_state("file_based");
     live.until("the change is made once State is back", async || {
-        call(&iii, "home::apply", add("engine", "b")).await.is_ok()
+        call(&iii, "cockpit::dashboard::apply", add("engine", "b"))
+            .await
+            .is_ok()
     })
     .await;
     let kept = get(&iii).await;
@@ -975,7 +1103,7 @@ async fn home_outlives_the_worker_the_engine_and_state() {
     live.home_is_there(&iii).await;
     assert_eq!(get(&iii).await, kept);
     let last = json!({ "change_id": "b" });
-    call(&iii, "home::undo", last).await.unwrap();
+    call(&iii, "cockpit::dashboard::undo", last).await.unwrap();
     assert_eq!(get(&iii).await.views[0].items.len(), 2);
 }
 
@@ -987,7 +1115,9 @@ async fn a_state_that_keeps_nothing_gets_home_again() {
     live.start_state("in_memory");
     live.start_home();
     let iii = live.connect_to_home("ide-android-1").await;
-    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    call(&iii, "cockpit::dashboard::import", today(&["chat"]))
+        .await
+        .unwrap();
     live.kill_state();
     live.start_state("in_memory");
     let kept = get(&iii).await;
@@ -1011,7 +1141,9 @@ async fn a_state_that_keeps_nothing_gets_home_again() {
     let empty = get(&iii).await;
     assert_eq!(empty.views, []);
     assert!(empty.rev > kept.rev);
-    let first = call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    let first = call(&iii, "cockpit::dashboard::import", today(&["chat"]))
+        .await
+        .unwrap();
     assert_eq!(first["rev"], json!(empty.rev + 1));
     // Once for each of the three times it started, whatever it wrote.
     assert_eq!(live.log("home").matches("everything in memory").count(), 3);
@@ -1121,12 +1253,16 @@ async fn a_stored_board_that_cannot_be_read_is_made_again() {
         return;
     };
     let iii = live.connect_to_home("ide-android-1").await;
-    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    call(&iii, "cockpit::dashboard::import", today(&["chat"]))
+        .await
+        .unwrap();
     let night = json!([{ "op": "add_view", "id": "night", "name": "Night",
         "items": [{ "id": "a1", "kind": "acme/orders", "params": { "share": 0.9556595384052861 } }] }]);
     let ops = json!({ "ops": night, "strict": false });
-    call(&iii, "home::apply", ops).await.unwrap();
-    call(&iii, "home::apply", add("tmux", "a")).await.unwrap();
+    call(&iii, "cockpit::dashboard::apply", ops).await.unwrap();
+    call(&iii, "cockpit::dashboard::apply", add("tmux", "a"))
+        .await
+        .unwrap();
     let kept = get(&iii).await;
 
     let at = |key: &str| json!({ "scope": "cockpit_board", "key": key });
@@ -1149,7 +1285,12 @@ async fn a_stored_board_that_cannot_be_read_is_made_again() {
     assert!(mended.rev > kept.rev);
     let aside = call(&iii, "cockpit::state::get", at("unreadable")).await;
     assert_eq!(aside.unwrap(), broken);
-    let undone = call(&iii, "home::undo", json!({ "change_id": "a" })).await;
+    let undone = call(
+        &iii,
+        "cockpit::dashboard::undo",
+        json!({ "change_id": "a" }),
+    )
+    .await;
     assert_eq!(undone.unwrap()["rev"], json!(mended.rev + 1));
 }
 
@@ -1206,11 +1347,16 @@ async fn killed_between_the_record_and_the_board_it_did_nothing() {
 
     live.start_home();
     let iii = live.connect_to_home("ide-android-1").await;
-    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    call(&iii, "cockpit::dashboard::import", today(&["chat"]))
+        .await
+        .unwrap();
     let before = get(&iii).await;
     *stops.lock().unwrap() = true;
     let sender = iii.clone();
-    let lost = tokio::spawn(async move { call(&sender, "home::apply", add("tmux", "a")).await });
+    let lost =
+        tokio::spawn(
+            async move { call(&sender, "cockpit::dashboard::apply", add("tmux", "a")).await },
+        );
     let reached = tokio::time::timeout(Duration::from_secs(20), stopped.notified()).await;
     reached.expect("the board is being written");
     let kept = has.lock().unwrap().len();
@@ -1223,11 +1369,19 @@ async fn killed_between_the_record_and_the_board_it_did_nothing() {
     live.home_is_there(&iii).await;
     assert_eq!(get(&iii).await, before);
     // Another change takes the place of the lost one, which is then sent again.
-    call(&iii, "home::apply", add("engine", "b")).await.unwrap();
-    call(&iii, "home::apply", add("tmux", "a")).await.unwrap();
-    call(&iii, "home::undo", json!({ "change_id": "b" }))
+    call(&iii, "cockpit::dashboard::apply", add("engine", "b"))
         .await
         .unwrap();
+    call(&iii, "cockpit::dashboard::apply", add("tmux", "a"))
+        .await
+        .unwrap();
+    call(
+        &iii,
+        "cockpit::dashboard::undo",
+        json!({ "change_id": "b" }),
+    )
+    .await
+    .unwrap();
     let now = get(&iii).await;
     let kinds: Vec<_> = now.views[0].items.iter().map(|item| &item.kind).collect();
     assert_eq!(kinds, ["chat", "tmux"]);
@@ -1241,12 +1395,14 @@ async fn the_widgets_of_a_worker_are_there_as_soon_as_it_is() {
         return;
     };
     let iii = live.connect_to_home("ide-android-1").await;
-    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    call(&iii, "cockpit::dashboard::import", today(&["chat"]))
+        .await
+        .unwrap();
     let add = json!({ "ops": [{
         "op": "add", "view": "Today", "kind": "acme/orders", "params": { "shop": "north" },
     }] });
-    let refused = call(&iii, "home::apply", add.clone()).await;
-    assert_eq!(code(refused), "HOME_UNKNOWN_KIND");
+    let refused = call(&iii, "cockpit::dashboard::apply", add.clone()).await;
+    assert_eq!(code(refused), "COCKPIT_UNKNOWN_KIND");
 
     let acme = live.connect("acme").await;
     let shop = json!({ "key": "shop", "kind": "from", "label": "Shop", "default": "any", "fn": "acme::shops" });
@@ -1291,11 +1447,15 @@ async fn the_widgets_of_a_worker_are_there_as_soon_as_it_is() {
         .is_ok()
     })
     .await;
-    call(&iii, "home::apply", add).await.unwrap();
+    call(&iii, "cockpit::dashboard::apply", add).await.unwrap();
 
-    let found = call(&iii, "home::widgets", json!({ "search": "orders" }))
-        .await
-        .unwrap();
+    let found = call(
+        &iii,
+        "cockpit::dashboard::widgets",
+        json!({ "search": "orders" }),
+    )
+    .await
+    .unwrap();
     let found = &found["widgets"][0];
     assert_eq!(
         (&found["kind"], &found["worker"]),
@@ -1307,23 +1467,31 @@ async fn the_widgets_of_a_worker_are_there_as_soon_as_it_is() {
 
     // The best ten, for a model to read; more when it asks.
     let stock = json!({ "search": "what is in stock" });
-    let found = call(&iii, "home::widgets", stock).await.unwrap();
+    let found = call(&iii, "cockpit::dashboard::widgets", stock)
+        .await
+        .unwrap();
     assert_eq!(found["widgets"].as_array().unwrap().len(), 10);
     assert_eq!(found["more"], 2);
 
     let slip = json!({ "search": "ordres" });
-    let near = call(&iii, "home::widgets", slip).await.unwrap();
+    let near = call(&iii, "cockpit::dashboard::widgets", slip)
+        .await
+        .unwrap();
     assert_eq!(near["widgets"], json!([]));
     assert_eq!(near["nearest"][0]["kind"], "acme/orders");
 
     let one = json!({ "kind": "acme/orders" });
-    let person = call(&iii, "home::widgets", one.clone()).await.unwrap();
+    let person = call(&iii, "cockpit::dashboard::widgets", one.clone())
+        .await
+        .unwrap();
     let options = |answer: &Value| {
         let options = answer["widgets"][0]["params"][0]["options"].as_array();
         options.unwrap().len()
     };
     assert_eq!(options(&person), 2);
-    let agent = call_as_agent(&iii, "home::widgets", one).await.unwrap();
+    let agent = call_as_agent(&iii, "cockpit::dashboard::widgets", one)
+        .await
+        .unwrap();
     assert_eq!(
         options(&agent),
         1,
@@ -1333,7 +1501,7 @@ async fn the_widgets_of_a_worker_are_there_as_soon_as_it_is() {
     // The worker goes, and its widget stays on Home.
     acme.shutdown_async().await;
     live.until("it is offered no more", async || {
-        let all = call(&iii, "home::widgets", json!({ "limit": 500 })).await;
+        let all = call(&iii, "cockpit::dashboard::widgets", json!({ "limit": 500 })).await;
         let all = all.unwrap()["widgets"].as_array().unwrap().clone();
         all.iter().all(|widget| widget["kind"] != "acme/orders")
     })

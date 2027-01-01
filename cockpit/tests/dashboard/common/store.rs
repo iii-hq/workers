@@ -179,7 +179,7 @@ impl Wire {
     pub fn changes(&self) -> Vec<Changed> {
         let told = std::mem::take(&mut *self.told.lock().unwrap());
         let changes = told.into_iter();
-        let changes = changes.filter(|told| told.function_id == "home::on-changed");
+        let changes = changes.filter(|told| told.function_id == "cockpit::dashboard::on-changed");
         let changes = changes.map(|told| serde_json::from_value(told.event).unwrap());
         changes.collect()
     }

@@ -19,7 +19,7 @@ const HARNESS: &str = "harness::outside::feed";
 /// The app's observer, and the worker's for it.
 const THEIRS: &str = "app-1";
 const OURS: &str = "widget-feed-app-1";
-const ON_EVENT: &str = "widgets::on-event";
+const ON_EVENT: &str = "cockpit::widgets::on-event";
 
 fn observing(ids_: &[&str]) -> Writing {
     Writing {
@@ -349,7 +349,7 @@ async fn a_start_listens_for_archived_and_deleted_conversations() {
     let (mini, _iii, _worker) = booted(&bench).await;
     for id in [
         "widgets-conversation-archived",
-        "widgets::on-conversation-deleted",
+        "cockpit::widgets::on-conversation-deleted",
     ] {
         let observes = |frame: &Value| frame["type"] == "observe" && frame["id"] == id;
         mini.wait(id, observes).await;
@@ -404,7 +404,7 @@ async fn a_start_forgets_the_widgets_of_a_deleted_conversation() {
 /// the others from hearing that nobody sees what they write.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_is_told_of_no_widget_and_is_no_app() {
-    const CHANGES: &str = "widgets::on-change";
+    const CHANGES: &str = "cockpit::widgets::on-change";
     let bench = bench();
     let (mini, _iii, worker) = booted(&bench).await;
     let is_it = |frame: &Value| frame["type"] == "registerfunction" && frame["id"] == CHANGES;
@@ -429,7 +429,7 @@ async fn an_agent_is_told_of_no_widget_and_is_no_app() {
 /// Anybody may observe a function of their own with this one as the target.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_session_manager_says_that_a_conversation_is_gone() {
-    const HEARS: &str = "widgets::on-conversation-deleted";
+    const HEARS: &str = "cockpit::widgets::on-conversation-deleted";
     let bench = bench();
     let written = bench.worker.write(writing(&[])).await;
     let id = written

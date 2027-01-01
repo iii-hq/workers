@@ -22,7 +22,7 @@ const MAX_NAME: usize = 64;
 /// Characters of a widget's kind.
 const MAX_KIND: usize = 128;
 
-/// What `home::look` says of `view`, or that Home is empty, and `now` at the
+/// What `cockpit::dashboard::look` says of `view`, or that Home is empty, and `now` at the
 /// end: a board of any size leaves room for it.
 pub fn text(
     board: &Board,
@@ -100,8 +100,9 @@ impl Text {
             if self.said.len() + line.len() + LEFT > self.most {
                 let left = lines.len() - at;
                 self.full = true;
-                self.said +=
-                    &format!("… and {left} more that do not fit here; home::get has all.\n");
+                self.said += &format!(
+                    "… and {left} more that do not fit here; cockpit::dashboard::get has all.\n"
+                );
                 return;
             }
             self.said += line;

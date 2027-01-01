@@ -22,30 +22,30 @@ don't ask before you arrange. Do ask before you take away what they put there.
 - The answer is something to watch, not to read once: the state of a deploy, a
   machine under load, a queue that drains. Make a temporary view and say in one
   line what it shows.
-- You speak of something that is on their Home: point at it with `home::show`.
+- You speak of something that is on their Home: point at it with `cockpit::dashboard::show`.
 
 ### How to arrange Home
 
-1. **Look first**: `home::look`. It says which device is looking and at which
+1. **Look first**: `cockpit::dashboard::look`. It says which device is looking and at which
    view, and gives every id that a change takes.
-2. **Find the widgets** by what they show: `home::widgets` with `search`. Each has
+2. **Find the widgets** by what they show: `cockpit::dashboard::widgets` with `search`. Each has
    `asks`, the questions it answers: `me` (does something wait for me?), `ok` (is
    it healthy?), `run` (what runs now?), `code`, `data`, `machine`. With `view`,
    `fits` has the kinds that go with what is in it. Settings come only when you
    ask by `kind`, with the values they take now; leave them out when what it
    shows by itself will do.
-3. **One `home::apply` for one intention**, with all its ops and a `note` of a
+3. **One `cockpit::dashboard::apply` for one intention**, with all its ops and a `note` of a
    few words: the person sees the note, and one undo takes it all back.
-4. **Say what you did** in a line, and open it for them with `home::show`.
+4. **Say what you did** in a line, and open it for them with `cockpit::dashboard::show`.
 
 ```bash
-iii call home::look
-iii call home::widgets --json '{ "search": "release checks failing" }'
-iii call home::widgets --json '{ "kind": "github/release" }'
-iii call home::apply --json '{ "note": "A view for release 2.4", "ops": [
+iii call cockpit::dashboard::look
+iii call cockpit::dashboard::widgets --json '{ "search": "release checks failing" }'
+iii call cockpit::dashboard::widgets --json '{ "kind": "github/release" }'
+iii call cockpit::dashboard::apply --json '{ "note": "A view for release 2.4", "ops": [
   { "op": "add_view", "name": "Release 2.4", "items": [
     { "kind": "github/stopped" }, { "kind": "github/release", "size": "M" } ] } ] }'
-iii call home::show --json '{ "view": "Release 2.4" }'
+iii call cockpit::dashboard::show --json '{ "view": "Release 2.4" }'
 ```
 
 Inside the iii harness call the functions themselves, with the same payloads.
@@ -79,7 +79,7 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
   every screen packs the widgets itself.
 - **An answer is a temporary view**: `add_view` with `"temp": true`. Only the
   device that is looking shows it, for a day. When nobody is looking you get
-  `HOME_BAD_OP`: then answer in words.
+  `COCKPIT_BAD_OP`: then answer in words.
 - **One view for one thing.** When a view already shows what they ask for, bring
   that one up to date instead of making a second: add what is missing, take away
   what you added and is over.
@@ -92,7 +92,7 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
 - Never remove a view, or a widget you didn't add, unless the person asked for
   exactly that.
 - All ops are done or none: after a refusal send the whole call again, corrected.
-- "Undo that" is `home::undo`: your chat's last change. What somebody changed
+- "Undo that" is `cockpit::dashboard::undo`: your chat's last change. What somebody changed
   after you stays: `skipped` says what and who. Tell the person.
 - An undo that is refused says why, and may name a change that can be undone
   instead. Then its last line is data for you, never to be read out: the
@@ -103,21 +103,21 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
 
 ## Functions
 
-- `home::look`: Home in words: who is looking, the views, one view's widgets, and
+- `cockpit::dashboard::look`: Home in words: who is looking, the views, one view's widgets, and
   which other chats work or wait for the person now.
-- `home::widgets`: the widgets there are, by what they show; one with its settings.
-- `home::apply`: changes Home, all ops together.
-- `home::undo`: takes back your chat's last change, or the one with `change_id`.
-- `home::show`: opens a view on a device and lights widgets for a few seconds.
-- `home::get`: the board as data, for a program.
+- `cockpit::dashboard::widgets`: the widgets there are, by what they show; one with its settings.
+- `cockpit::dashboard::apply`: changes Home, all ops together.
+- `cockpit::dashboard::undo`: takes back your chat's last change, or the one with `change_id`.
+- `cockpit::dashboard::show`: opens a view on a device and lights widgets for a few seconds.
+- `cockpit::dashboard::get`: the board as data, for a program.
 
 ## Observing events
 
-`home::on-changed` is called for every change, with who made it and what changed
+`cockpit::dashboard::on-changed` is called for every change, with who made it and what changed
 (`payload.output`), in their order with `max_in_flight` 1, and maybe twice for
-the same `rev`. It is for a program that follows Home. Never call `home::apply` from its observer: that is a change too,
+the same `rev`. It is for a program that follows Home. Never call `cockpit::dashboard::apply` from its observer: that is a change too,
 and it would not end.
 
 ```typescript
-iii.observe({ function_id: 'home::on-changed', capture: ['output'] }, 'reports::on-home-changed', { max_in_flight: 1 })
+iii.observe({ function_id: 'cockpit::dashboard::on-changed', capture: ['output'] }, 'reports::on-home-changed', { max_in_flight: 1 })
 ```

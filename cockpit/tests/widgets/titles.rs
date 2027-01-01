@@ -12,7 +12,7 @@ async fn every_function_has_a_title() {
         assert!(started.is_ok());
     })
     .await;
-    for id in ["widgets::write", "widget::call", "widget::feed"] {
+    for id in ["cockpit::widgets::write", "widget::call", "widget::feed"] {
         assert!(functions.contains_key(id), "{functions:?}");
     }
     assert_eq!(iii_function_titles::problems(&functions), [""; 0]);

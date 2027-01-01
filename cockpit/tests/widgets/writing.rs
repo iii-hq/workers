@@ -1,4 +1,4 @@
-//! `widgets::write` and what follows it.
+//! `cockpit::widgets::write` and what follows it.
 
 use std::collections::HashMap;
 use std::fs;
@@ -436,15 +436,16 @@ async fn the_app_is_told_the_catalogue_that_the_version_needs() {
     let mini = Mini::start().await;
     let iii = Arc::new(register_worker(&mini.url, InitOptions::default()));
     functions::register(&iii, &bench.again());
-    let is_open =
-        |frame: &Value| frame["type"] == "registerfunction" && frame["id"] == "widgets::open";
-    mini.wait("widgets::open", is_open).await;
+    let is_open = |frame: &Value| {
+        frame["type"] == "registerfunction" && frame["id"] == "cockpit::widgets::open"
+    };
+    mini.wait("cockpit::widgets::open", is_open).await;
     mini.say(
-        json!({ "type": "invokefunction", "function_id": "widgets::open",
+        json!({ "type": "invokefunction", "function_id": "cockpit::widgets::open",
         "invocation_id": "00000000-0000-4000-8000-000000000001", "data": { "widget_id": id } }),
     );
     let is_answer = |frame: &Value| {
-        frame["type"] == "invocationresult" && frame["function_id"] == "widgets::open"
+        frame["type"] == "invocationresult" && frame["function_id"] == "cockpit::widgets::open"
     };
     let answer = mini.wait("the answer", is_answer).await;
     assert_eq!(answer["result"]["catalog"], 12, "{answer:#}");

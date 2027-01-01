@@ -312,7 +312,7 @@ impl Check<'_> {
         };
         if !listed.contains(&written) {
             let near = closest(&written, listed.iter().map(String::as_str)).map(did_you_mean);
-            let add = format!("Add it to `{}` of widgets::write.", does.list());
+            let add = format!("Add it to `{}` of cockpit::widgets::write.", does.list());
             let what = format!("'{written}' isn't in the widget's `{}`.", does.list());
             self.wrong(span, what, Some(near.unwrap_or(add)));
         }
@@ -512,7 +512,8 @@ impl Check<'_> {
         if of.icon && !TABLE.icons.contains(word) {
             // The apps draw a square in its place: nothing to refuse it for.
             let near = closest(word, TABLE.icons.iter().map(String::as_str)).map(did_you_mean);
-            let all = "widgets::guide { of: ['icons'] } lists the ones there are.".to_string();
+            let all =
+                "cockpit::widgets::guide { of: ['icons'] } lists the ones there are.".to_string();
             let what = format!("there is no icon \"{word}\".");
             let diag = Diag::at(span, what).help(near.unwrap_or(all));
             return self.warnings.push(diag);

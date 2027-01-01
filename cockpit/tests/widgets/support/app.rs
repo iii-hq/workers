@@ -52,7 +52,12 @@ impl App {
     /// Opens the widget and draws it. `None` on a machine without Node, which
     /// CI has.
     pub async fn open(iii: &Arc<IIIClient>, widget_id: &str) -> Option<Arc<Self>> {
-        let opened = call(iii, "widgets::open", json!({ "widget_id": widget_id })).await;
+        let opened = call(
+            iii,
+            "cockpit::widgets::open",
+            json!({ "widget_id": widget_id }),
+        )
+        .await;
         let opened = opened.unwrap();
         let bundle = json!({ "path": opened["bundle"]["path"] });
         let bundle = call(iii, "widget::native-ui", bundle).await.unwrap();
@@ -166,7 +171,9 @@ impl App {
         let mut answer = self.ask(&request).await;
         if answer["code"] == "pass_gone" {
             let open = json!({ "widget_id": self.widget_id });
-            let opened = call(&self.iii, "widgets::open", open).await.unwrap();
+            let opened = call(&self.iii, "cockpit::widgets::open", open)
+                .await
+                .unwrap();
             request["pass"] = opened["pass"].clone();
             *self.pass.lock().unwrap() = opened["pass"].as_str().unwrap().to_string();
             answer = self.ask(&request).await;
@@ -175,7 +182,7 @@ impl App {
             return answer;
         }
         // The question is read from the harness and drawn by the app, and the
-        // answer goes from the app to the harness. The widgets worker has no
+        // answer goes from the app to the harness. This worker has no
         // part in it.
         let ask = json!({ "ask_id": answer["ask_id"] });
         let asked = call(&self.iii, "harness::outside::asked", ask)

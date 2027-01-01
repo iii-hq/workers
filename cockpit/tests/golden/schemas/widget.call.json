@@ -10,7 +10,7 @@
         "type": "string"
       },
       "pass": {
-        "description": "From widgets::open. The app's word, as `tap` and `yes` are.",
+        "description": "From cockpit::widgets::open. The app's word, as `tap` and `yes` are.",
         "type": "string"
       },
       "payload": {

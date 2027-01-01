@@ -225,7 +225,7 @@
     {"kind":"chat","op":"add","view":"today001"},
     {"kind":"database","op":"add","size":"M","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "add: a built-in that is in the view: skipped leniently",
@@ -252,7 +252,7 @@
     },
     "ops": [
       {"at":4,"id":"database","kind":"database","op":"add","size":"M","view":"today001"}],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": [
       {"id":"database","op":"remove","view":"today001"}]
   }
@@ -272,7 +272,7 @@
   "ops": [
     {"id":"m4chine1","kind":"queue/depth","op":"add","size":"S","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "add: an id that is taken: skipped leniently",
@@ -297,7 +297,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -316,7 +316,7 @@
   "ops": [
     {"id":"storage","kind":"queue/depth","op":"add","size":"S","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "add: an id that is a built-in's: skipped leniently",
@@ -341,7 +341,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -360,7 +360,7 @@
   "ops": [
     {"kind":"system/machin","op":"add","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_UNKNOWN_KIND","index":0}
+    "error": {"code":"COCKPIT_UNKNOWN_KIND","index":0}
   }
 }, {
   "name": "add: a kind, a size and a key nobody knows are kept leniently",
@@ -437,7 +437,7 @@
   "ops": [
     {"kind":"chat","op":"add","size":"XL","view":"work0001"}],
   "result": {
-    "error": {"code":"HOME_BAD_SIZE","index":0}
+    "error": {"code":"COCKPIT_BAD_SIZE","index":0}
   }
 }, {
   "name": "add: a size the kind has not is kept leniently",
@@ -484,7 +484,7 @@
   "ops": [
     {"kind":"system/machine","op":"add","params":{"colour":"red"},"view":"work0001"}],
   "result": {
-    "error": {"code":"HOME_BAD_PARAMS","index":0}
+    "error": {"code":"COCKPIT_BAD_PARAMS","index":0}
   }
 }, {
   "name": "add: a value the setting does not take is refused strictly",
@@ -503,7 +503,7 @@
   "ops": [
     {"kind":"system/machine","op":"add","params":{"show":["cpu","cpu"]},"view":"work0001"}],
   "result": {
-    "error": {"code":"HOME_BAD_PARAMS","index":0}
+    "error": {"code":"COCKPIT_BAD_PARAMS","index":0}
   }
 }, {
   "name": "add: settings of a built-in are refused strictly",
@@ -521,7 +521,7 @@
   "ops": [
     {"kind":"chat","op":"add","params":{"show":"all"},"view":"work0001"}],
   "result": {
-    "error": {"code":"HOME_BAD_PARAMS","index":0}
+    "error": {"code":"COCKPIT_BAD_PARAMS","index":0}
   }
 }, {
   "name": "add: a null setting is refused strictly",
@@ -539,7 +539,7 @@
   "ops": [
     {"id":"mach0001","kind":"system/machine","op":"add","params":{"graph":null},"view":"work0001"}],
   "result": {
-    "error": {"code":"HOME_BAD_PARAMS","index":0}
+    "error": {"code":"COCKPIT_BAD_PARAMS","index":0}
   }
 }, {
   "name": "add: a null setting is left out leniently, in a new view too",
@@ -590,7 +590,7 @@
   "ops": [
     {"op":"add","size":"S","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "add: without a kind: skipped leniently",
@@ -615,7 +615,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -635,7 +635,7 @@
     {"kind":"database","op":"add","size":"S","view":"gone0001"},
     {"kind":"database","op":"add","size":"S","view":"work0001"}],
   "result": {
-    "error": {"code":"HOME_UNKNOWN_VIEW","index":0}
+    "error": {"code":"COCKPIT_UNKNOWN_VIEW","index":0}
   }
 }, {
   "name": "add: to a view that is gone: skipped leniently",
@@ -662,7 +662,7 @@
     },
     "ops": [
       {"at":2,"id":"database","kind":"database","op":"add","size":"S","view":"work0001"}],
-    "skipped": [{"code":"HOME_UNKNOWN_VIEW","index":0}],
+    "skipped": [{"code":"COCKPIT_UNKNOWN_VIEW","index":0}],
     "undo": [
       {"id":"database","op":"remove","view":"work0001"}]
   }
@@ -682,7 +682,7 @@
   "ops": [
     {"after":"chat","at":0,"kind":"database","op":"add","size":"S","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "add: with two places: skipped leniently",
@@ -707,7 +707,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -726,7 +726,7 @@
   "ops": [
     {"before":"gone0001","kind":"database","op":"add","size":"S","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_UNKNOWN_WIDGET","index":0}
+    "error": {"code":"COCKPIT_UNKNOWN_WIDGET","index":0}
   }
 }, {
   "name": "add: beside a widget that is gone is the end leniently",
@@ -771,7 +771,7 @@
   "ops": [
     {"kind":"chat","op":"add","size":"S","view":"full0001"}],
   "result": {
-    "error": {"code":"HOME_LIMIT","index":0}
+    "error": {"code":"COCKPIT_LIMIT","index":0}
   }
 }, {
   "name": "add: to a view with 60 widgets: skipped leniently",
@@ -794,7 +794,7 @@
         {"created_at":1000,"id":"full0001","items":[{"id":"w0000000","kind":"acme/number","size":"S"},{"id":"w0000001","kind":"acme/number","size":"S"},{"id":"w0000002","kind":"acme/number","size":"S"},{"id":"w0000003","kind":"acme/number","size":"S"},{"id":"w0000004","kind":"acme/number","size":"S"},{"id":"w0000005","kind":"acme/number","size":"S"},{"id":"w0000006","kind":"acme/number","size":"S"},{"id":"w0000007","kind":"acme/number","size":"S"},{"id":"w0000008","kind":"acme/number","size":"S"},{"id":"w0000009","kind":"acme/number","size":"S"},{"id":"w0000010","kind":"acme/number","size":"S"},{"id":"w0000011","kind":"acme/number","size":"S"},{"id":"w0000012","kind":"acme/number","size":"S"},{"id":"w0000013","kind":"acme/number","size":"S"},{"id":"w0000014","kind":"acme/number","size":"S"},{"id":"w0000015","kind":"acme/number","size":"S"},{"id":"w0000016","kind":"acme/number","size":"S"},{"id":"w0000017","kind":"acme/number","size":"S"},{"id":"w0000018","kind":"acme/number","size":"S"},{"id":"w0000019","kind":"acme/number","size":"S"},{"id":"w0000020","kind":"acme/number","size":"S"},{"id":"w0000021","kind":"acme/number","size":"S"},{"id":"w0000022","kind":"acme/number","size":"S"},{"id":"w0000023","kind":"acme/number","size":"S"},{"id":"w0000024","kind":"acme/number","size":"S"},{"id":"w0000025","kind":"acme/number","size":"S"},{"id":"w0000026","kind":"acme/number","size":"S"},{"id":"w0000027","kind":"acme/number","size":"S"},{"id":"w0000028","kind":"acme/number","size":"S"},{"id":"w0000029","kind":"acme/number","size":"S"},{"id":"w0000030","kind":"acme/number","size":"S"},{"id":"w0000031","kind":"acme/number","size":"S"},{"id":"w0000032","kind":"acme/number","size":"S"},{"id":"w0000033","kind":"acme/number","size":"S"},{"id":"w0000034","kind":"acme/number","size":"S"},{"id":"w0000035","kind":"acme/number","size":"S"},{"id":"w0000036","kind":"acme/number","size":"S"},{"id":"w0000037","kind":"acme/number","size":"S"},{"id":"w0000038","kind":"acme/number","size":"S"},{"id":"w0000039","kind":"acme/number","size":"S"},{"id":"w0000040","kind":"acme/number","size":"S"},{"id":"w0000041","kind":"acme/number","size":"S"},{"id":"w0000042","kind":"acme/number","size":"S"},{"id":"w0000043","kind":"acme/number","size":"S"},{"id":"w0000044","kind":"acme/number","size":"S"},{"id":"w0000045","kind":"acme/number","size":"S"},{"id":"w0000046","kind":"acme/number","size":"S"},{"id":"w0000047","kind":"acme/number","size":"S"},{"id":"w0000048","kind":"acme/number","size":"S"},{"id":"w0000049","kind":"acme/number","size":"S"},{"id":"w0000050","kind":"acme/number","size":"S"},{"id":"w0000051","kind":"acme/number","size":"S"},{"id":"w0000052","kind":"acme/number","size":"S"},{"id":"w0000053","kind":"acme/number","size":"S"},{"id":"w0000054","kind":"acme/number","size":"S"},{"id":"w0000055","kind":"acme/number","size":"S"},{"id":"w0000056","kind":"acme/number","size":"S"},{"id":"w0000057","kind":"acme/number","size":"S"},{"id":"w0000058","kind":"acme/number","size":"S"},{"id":"w0000059","kind":"acme/number","size":"S"}],"name":"Full","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_LIMIT","index":0}],
+    "skipped": [{"code":"COCKPIT_LIMIT","index":0}],
     "undo": []
   }
 }, {
@@ -873,7 +873,7 @@
     },
     "ops": [
       {"at":1,"id":"new00001","kind":"acme/orders","note":"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy","op":"add","params":{"text":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},"size":"M","view":"today001"}],
-    "skipped": [{"code":"HOME_LIMIT","index":1},{"code":"HOME_LIMIT","index":2}],
+    "skipped": [{"code":"COCKPIT_LIMIT","index":1},{"code":"COCKPIT_LIMIT","index":2}],
     "undo": [
       {"id":"new00001","op":"remove","view":"today001"}]
   }
@@ -926,7 +926,7 @@
     {"id":"gone0001","op":"remove","view":"today001"},
     {"id":"chat","op":"remove","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_UNKNOWN_WIDGET","index":0}
+    "error": {"code":"COCKPIT_UNKNOWN_WIDGET","index":0}
   }
 }, {
   "name": "remove: a widget that is gone: skipped leniently",
@@ -953,7 +953,7 @@
     },
     "ops": [
       {"id":"chat","op":"remove","view":"today001"}],
-    "skipped": [{"code":"HOME_UNKNOWN_WIDGET","index":0}],
+    "skipped": [{"code":"COCKPIT_UNKNOWN_WIDGET","index":0}],
     "undo": [
       {"at":0,"id":"chat","kind":"chat","op":"add","size":"L","view":"today001"}]
   }
@@ -1238,7 +1238,7 @@
     {"kind":"chat","op":"add","size":"S","view":"work0001"},
     {"id":"chat","op":"move","to_view":"work0001","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":1}
+    "error": {"code":"COCKPIT_BAD_OP","index":1}
   }
 }, {
   "name": "move: a built-in to a view that has it: skipped leniently",
@@ -1265,7 +1265,7 @@
     },
     "ops": [
       {"at":2,"id":"chat","kind":"chat","op":"add","size":"S","view":"work0001"}],
-    "skipped": [{"code":"HOME_BAD_OP","index":1}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":1}],
     "undo": [
       {"id":"chat","op":"remove","view":"work0001"}]
   }
@@ -1285,7 +1285,7 @@
   "ops": [
     {"at":0,"id":"gone0001","op":"move","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_UNKNOWN_WIDGET","index":0}
+    "error": {"code":"COCKPIT_UNKNOWN_WIDGET","index":0}
   }
 }, {
   "name": "move: a widget that is gone: skipped leniently",
@@ -1310,7 +1310,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_UNKNOWN_WIDGET","index":0}],
+    "skipped": [{"code":"COCKPIT_UNKNOWN_WIDGET","index":0}],
     "undo": []
   }
 }, {
@@ -1329,7 +1329,7 @@
   "ops": [
     {"id":"chat","op":"move","to_view":"gone0001","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_UNKNOWN_VIEW","index":0}
+    "error": {"code":"COCKPIT_UNKNOWN_VIEW","index":0}
   }
 }, {
   "name": "move: to a view that is gone: skipped leniently",
@@ -1354,7 +1354,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_UNKNOWN_VIEW","index":0}],
+    "skipped": [{"code":"COCKPIT_UNKNOWN_VIEW","index":0}],
     "undo": []
   }
 }, {
@@ -1373,7 +1373,7 @@
   "ops": [
     {"before":"chat","id":"chat","op":"move","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_UNKNOWN_WIDGET","index":0}
+    "error": {"code":"COCKPIT_UNKNOWN_WIDGET","index":0}
   }
 }, {
   "name": "move: beside a widget that is gone is the end leniently",
@@ -1475,7 +1475,7 @@
   "ops": [
     {"id":"m4chine1","op":"resize","size":"XL","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_BAD_SIZE","index":0}
+    "error": {"code":"COCKPIT_BAD_SIZE","index":0}
   }
 }, {
   "name": "resize: to a size nobody knows is kept leniently",
@@ -1521,7 +1521,7 @@
   "ops": [
     {"id":"chat","op":"resize","view":"today001"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "resize: without a size: skipped leniently",
@@ -1546,7 +1546,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -1713,7 +1713,7 @@
   "ops": [
     {"id":"m4chine1","op":"params","params":{"graph":true,"show":null},"view":"today001"}],
   "result": {
-    "error": {"code":"HOME_BAD_PARAMS","index":0}
+    "error": {"code":"COCKPIT_BAD_PARAMS","index":0}
   }
 }, {
   "name": "params: a null setting without merge is left out leniently",
@@ -1791,7 +1791,7 @@
   "ops": [
     {"id":"m4chine1","merge":true,"op":"params","params":{"colour":"red"},"view":"today001"}],
   "result": {
-    "error": {"code":"HOME_BAD_PARAMS","index":0}
+    "error": {"code":"COCKPIT_BAD_PARAMS","index":0}
   }
 }, {
   "name": "params: that are no object: refused strictly",
@@ -1809,7 +1809,7 @@
   "ops": [
     {"id":"m4chine1","op":"params","params":[1],"view":"today001"}],
   "result": {
-    "error": {"code":"HOME_BAD_PARAMS","index":0}
+    "error": {"code":"COCKPIT_BAD_PARAMS","index":0}
   }
 }, {
   "name": "params: that are no object: skipped leniently",
@@ -1834,7 +1834,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_PARAMS","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_PARAMS","index":0}],
     "undo": []
   }
 }, {
@@ -2046,7 +2046,7 @@
   "ops": [
     {"id":"b0000001","name":"Everything that needs me before the weeks","op":"add_view"}],
   "result": {
-    "error": {"code":"HOME_LIMIT","index":0}
+    "error": {"code":"COCKPIT_LIMIT","index":0}
   }
 }, {
   "name": "add_view: a name of 41 characters: skipped leniently",
@@ -2071,7 +2071,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_LIMIT","index":0}],
+    "skipped": [{"code":"COCKPIT_LIMIT","index":0}],
     "undo": []
   }
 }, {
@@ -2090,7 +2090,7 @@
   "ops": [
     {"id":"b0000001","name":"  ","op":"add_view"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "add_view: without a name: skipped leniently",
@@ -2115,7 +2115,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -2134,7 +2134,7 @@
   "ops": [
     {"id":"work0001","name":"Shop","op":"add_view"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "add_view: an id that is taken: skipped leniently",
@@ -2159,7 +2159,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -2178,7 +2178,7 @@
   "ops": [
     {"id":"b0000001","name":"Shop","op":"add_view","opens":{"from":"8:00","to":"24:00"}}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "add_view: hours that are none: skipped leniently",
@@ -2203,7 +2203,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -2222,7 +2222,7 @@
   "ops": [
     {"copy":"Today","id":"b0000001","items":[],"name":"Shop","op":"add_view"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "add_view: items and copy: skipped leniently",
@@ -2247,7 +2247,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -2266,7 +2266,7 @@
   "ops": [
     {"id":"b0000001","items":[{"kind":"chat"},{"kind":"chat","size":"S"}],"name":"Shop","op":"add_view"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "add_view: what is no widget, or is there twice, is left out leniently",
@@ -2379,7 +2379,7 @@
   "ops": [
     {"id":"b0000001","name":"Shop","op":"add_view","temp":true}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "add_view: temporary, and nobody is looking: skipped leniently",
@@ -2404,7 +2404,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -2483,7 +2483,7 @@
   "ops": [
     {"id":"b0000001","name":"Shop","op":"add_view"}],
   "result": {
-    "error": {"code":"HOME_LIMIT","index":0}
+    "error": {"code":"COCKPIT_LIMIT","index":0}
   }
 }, {
   "name": "add_view: a 25th view: skipped leniently",
@@ -2552,7 +2552,7 @@
         {"created_at":1000,"id":"view0024","items":[],"name":"View 24","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_LIMIT","index":0}],
+    "skipped": [{"code":"COCKPIT_LIMIT","index":0}],
     "undo": []
   }
 }, {
@@ -2702,7 +2702,7 @@
   "ops": [
     {"items":[{"kind":"chat"},{"kind":"tmux","parameters":{}}],"name":"Shop","op":"add_view"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "add_view: an id with a space at an end: skipped leniently",
@@ -2728,7 +2728,7 @@
     },
     "ops": [
       {"at":1,"id":"shop 001","items":[],"name":"Shop","op":"add_view"}],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": [
       {"op":"remove_view","view":"shop 001"}]
   }
@@ -2756,7 +2756,7 @@
     },
     "ops": [
       {"at":1,"id":"shop0001","items":[],"name":"Shop","on":["phone","b","c","d","e","f","g","h"],"op":"add_view"}],
-    "skipped": [{"code":"HOME_BAD_OP","index":1}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":1}],
     "undo": [
       {"op":"remove_view","view":"shop0001"}]
   }
@@ -2777,7 +2777,7 @@
   "ops": [
     {"name":"Why","op":"add_view","temp":{"device":"ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "add_view: the temporary views that came first go, whatever the clock says",
@@ -3102,7 +3102,7 @@
   "ops": [
     {"op":"set_view","temp":true,"view":"Work"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "set_view: temp true: skipped leniently",
@@ -3127,7 +3127,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -3146,7 +3146,7 @@
   "ops": [
     {"name":"Shop","op":"set_view","view":"gone0001"}],
   "result": {
-    "error": {"code":"HOME_UNKNOWN_VIEW","index":0}
+    "error": {"code":"COCKPIT_UNKNOWN_VIEW","index":0}
   }
 }, {
   "name": "set_view: a view that is gone: skipped leniently",
@@ -3171,7 +3171,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_UNKNOWN_VIEW","index":0}],
+    "skipped": [{"code":"COCKPIT_UNKNOWN_VIEW","index":0}],
     "undo": []
   }
 }, {
@@ -3190,7 +3190,7 @@
   "ops": [
     {"on":[],"op":"set_view","view":"Work"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "set_view: shown nowhere: skipped leniently",
@@ -3215,7 +3215,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -3262,7 +3262,7 @@
   "ops": [
     {"on":["phone","glasses"],"op":"set_view","view":"Work"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "set_view: a key of the board or of an op is never kept as one nobody knows",
@@ -3343,7 +3343,7 @@
     },
     "ops": [
       {"note":"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn","op":"set_view","view":"today001"}],
-    "skipped": [{"code":"HOME_LIMIT","index":1}],
+    "skipped": [{"code":"COCKPIT_LIMIT","index":1}],
     "undo": [
       {"note":null,"op":"set_view","view":"today001"}]
   }
@@ -3392,7 +3392,7 @@
     {"op":"remove_view","view":"Today"},
     {"op":"remove_view","view":"Work"}],
   "result": {
-    "error": {"code":"HOME_LAST_VIEW","index":1}
+    "error": {"code":"COCKPIT_LAST_VIEW","index":1}
   }
 }, {
   "name": "remove_view: the last: skipped leniently",
@@ -3418,7 +3418,7 @@
     },
     "ops": [
       {"op":"remove_view","view":"today001"}],
-    "skipped": [{"code":"HOME_LAST_VIEW","index":1}],
+    "skipped": [{"code":"COCKPIT_LAST_VIEW","index":1}],
     "undo": [
       {"at":0,"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","op":"add_view"}]
   }
@@ -3441,7 +3441,7 @@
   "ops": [
     {"op":"remove_view","view":"Today"}],
   "result": {
-    "error": {"code":"HOME_LAST_VIEW","index":0}
+    "error": {"code":"COCKPIT_LAST_VIEW","index":0}
   }
 }, {
   "name": "remove_view: the last that is not temporary: skipped leniently",
@@ -3472,7 +3472,7 @@
         {"created_at":1500,"id":"temp0004","items":[{"id":"chat","kind":"chat","size":"S"}],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Desk","temp":{"device":"d-desk","until":86401500},"updated_at":1500}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_LAST_VIEW","index":0}],
+    "skipped": [{"code":"COCKPIT_LAST_VIEW","index":0}],
     "undo": []
   }
 }, {
@@ -3525,7 +3525,7 @@
   "ops": [
     {"op":"remove_view","view":"gone0001"}],
   "result": {
-    "error": {"code":"HOME_UNKNOWN_VIEW","index":0}
+    "error": {"code":"COCKPIT_UNKNOWN_VIEW","index":0}
   }
 }, {
   "name": "remove_view: one that is gone: skipped leniently",
@@ -3550,7 +3550,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_UNKNOWN_VIEW","index":0}],
+    "skipped": [{"code":"COCKPIT_UNKNOWN_VIEW","index":0}],
     "undo": []
   }
 }, {
@@ -3695,7 +3695,7 @@
   "ops": [
     {"before":"gone0001","op":"move_view","view":"Today"}],
   "result": {
-    "error": {"code":"HOME_UNKNOWN_VIEW","index":0}
+    "error": {"code":"COCKPIT_UNKNOWN_VIEW","index":0}
   }
 }, {
   "name": "move_view: beside a view that is gone is the end leniently",
@@ -3832,7 +3832,7 @@
     {"id":"tmux","op":"remove","view":"Today"},
     {"id":"chat","op":"remove","view":"Today"}],
   "result": {
-    "error": {"code":"HOME_UNKNOWN_WIDGET","index":1}
+    "error": {"code":"COCKPIT_UNKNOWN_WIDGET","index":1}
   }
 }, {
   "name": "leniently, the others are done",
@@ -3863,7 +3863,7 @@
     "ops": [
       {"id":"tmux","op":"remove","view":"today001"},
       {"id":"chat","op":"remove","view":"today001"}],
-    "skipped": [{"code":"HOME_UNKNOWN_WIDGET","index":1},{"code":"HOME_BAD_OP","index":2},{"code":"HOME_BAD_OP","index":3}],
+    "skipped": [{"code":"COCKPIT_UNKNOWN_WIDGET","index":1},{"code":"COCKPIT_BAD_OP","index":2},{"code":"COCKPIT_BAD_OP","index":3}],
     "undo": [
       {"at":0,"id":"chat","kind":"chat","op":"add","size":"L","view":"today001"},
       {"at":1,"id":"tmux","kind":"tmux","op":"add","size":"M","view":"today001"}]
@@ -3892,7 +3892,7 @@
         {"created_at":1000,"id":"shop0001","items":[],"name":"The shop","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0},{"code":"HOME_BAD_OP","index":1}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0},{"code":"COCKPIT_BAD_OP","index":1}],
     "undo": []
   }
 }, {
@@ -3968,7 +3968,7 @@
   "ops": [
     {"op":"paint","view":"Today"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "an op nobody knows: skipped leniently",
@@ -3993,7 +3993,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -4012,7 +4012,7 @@
   "ops": [
     {"kind":"database","op":"add","positon":0,"view":"Today"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "who made a view is not the op's to say",
@@ -4136,7 +4136,7 @@
     "ops": [
       {"id":"chat","op":"resize","size":"M","view":"today001"},
       {"at":0,"id":"shop0001","items":[],"name":"Work 2","op":"add_view"}],
-    "skipped": [{"code":"HOME_UNKNOWN_VIEW","index":0},{"code":"HOME_UNKNOWN_WIDGET","index":1}],
+    "skipped": [{"code":"COCKPIT_UNKNOWN_VIEW","index":0},{"code":"COCKPIT_UNKNOWN_WIDGET","index":1}],
     "undo": [
       {"op":"remove_view","view":"shop0001"},
       {"id":"chat","op":"resize","size":"L","view":"today001"}]
@@ -4191,7 +4191,7 @@
         {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_LAST_VIEW","index":0}],
+    "skipped": [{"code":"COCKPIT_LAST_VIEW","index":0}],
     "undo": []
   }
 }, {
@@ -4216,7 +4216,7 @@
         {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_LAST_VIEW","index":0}],
+    "skipped": [{"code":"COCKPIT_LAST_VIEW","index":0}],
     "undo": []
   }
 }, {
@@ -4275,7 +4275,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_PERSON_ONLY","index":0}],
+    "skipped": [{"code":"COCKPIT_PERSON_ONLY","index":0}],
     "undo": []
   }
 }, {
@@ -4294,7 +4294,7 @@
   "ops": [
     {"items":[],"name":"The winter sale","on":["computer"],"op":"add_view","page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]}}],
   "result": {
-    "error": {"code":"HOME_PERSON_ONLY","index":0}
+    "error": {"code":"COCKPIT_PERSON_ONLY","index":0}
   }
 }, {
   "name": "a page: not a worker's",
@@ -4321,7 +4321,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_PERSON_ONLY","index":0}],
+    "skipped": [{"code":"COCKPIT_PERSON_ONLY","index":0}],
     "undo": []
   }
 }, {
@@ -4355,7 +4355,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0},{"code":"HOME_BAD_OP","index":1},{"code":"HOME_BAD_OP","index":2},{"code":"HOME_BAD_OP","index":3},{"code":"HOME_BAD_OP","index":4},{"code":"HOME_BAD_OP","index":5},{"code":"HOME_BAD_OP","index":6}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0},{"code":"COCKPIT_BAD_OP","index":1},{"code":"COCKPIT_BAD_OP","index":2},{"code":"COCKPIT_BAD_OP","index":3},{"code":"COCKPIT_BAD_OP","index":4},{"code":"COCKPIT_BAD_OP","index":5},{"code":"COCKPIT_BAD_OP","index":6}],
     "undo": []
   }
 }, {
@@ -4383,7 +4383,7 @@
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0}],
     "undo": []
   }
 }, {
@@ -4414,7 +4414,7 @@
         {"created_at":1000,"id":"page0001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"The winter sale","on":["computer"],"page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]},"updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0},{"code":"HOME_BAD_OP","index":1}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0},{"code":"COCKPIT_BAD_OP","index":1}],
     "undo": []
   }
 }, {
@@ -4435,7 +4435,7 @@
   "ops": [
     {"copy":"page0001","name":"Again","op":"add_view"}],
   "result": {
-    "error": {"code":"HOME_BAD_OP","index":0}
+    "error": {"code":"COCKPIT_BAD_OP","index":0}
   }
 }, {
   "name": "a page: its view has a name, hours and a place as any other",
@@ -4528,7 +4528,7 @@
         {"created_at":1000,"id":"page0001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"The winter sale","on":["computer"],"page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]},"updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_PERSON_ONLY","index":0}],
+    "skipped": [{"code":"COCKPIT_PERSON_ONLY","index":0}],
     "undo": []
   }
 }, {
@@ -4561,7 +4561,7 @@
         {"created_at":1000,"id":"page0001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"The winter sale","on":["computer"],"page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]},"updated_at":1000}]
     },
     "ops": [],
-    "skipped": [{"code":"HOME_BAD_OP","index":0},{"code":"HOME_BAD_OP","index":1},{"code":"HOME_BAD_OP","index":2},{"code":"HOME_BAD_OP","index":3},{"code":"HOME_BAD_OP","index":4}],
+    "skipped": [{"code":"COCKPIT_BAD_OP","index":0},{"code":"COCKPIT_BAD_OP","index":1},{"code":"COCKPIT_BAD_OP","index":2},{"code":"COCKPIT_BAD_OP","index":3},{"code":"COCKPIT_BAD_OP","index":4}],
     "undo": []
   }
 }, {

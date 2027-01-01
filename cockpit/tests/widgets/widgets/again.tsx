@@ -12,7 +12,7 @@ const ROADS: Record<string, () => Promise<unknown>> = {
   'a pass of its own': () => says({ pass: 'wp_of_its_own' }),
   'a touch of its own': () => says({ tap: 'tap-of-its-own' }),
   'opened, it says': () => says({ opened: true, place: 'dashboard', version: 2, retry_ms: 0 }),
-  'opening itself': () => found.outside(1, { fn: 'widgets::open', payload: {} }),
+  'opening itself': () => found.outside(1, { fn: 'cockpit::widgets::open', payload: {} }),
   'by the SDK': () => iii.call('photos::shared'),
 }
 

@@ -1,6 +1,6 @@
 {
   "description": "A widget of this conversation: its source, its version, its functions, and what went wrong with it on the person's screen, if something did.",
-  "function_id": "widgets::read",
+  "function_id": "cockpit::widgets::read",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,

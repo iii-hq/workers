@@ -11,7 +11,7 @@ use iii_widget_compiler::sdk::{Component, Prop, TABLE};
 /// Names of one request.
 const NAMES: usize = 12;
 
-/// One whole widget, with what goes beside its file in `widgets::write`.
+/// One whole widget, with what goes beside its file in `cockpit::widgets::write`.
 pub struct Example {
     pub what: &'static str,
     pub title: &'static str,

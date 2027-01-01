@@ -1,5 +1,5 @@
 {
-  "description": "Internal: the script of a widget that an agent wrote, by the path widgets::open gives.",
+  "description": "Internal: the script of a widget that an agent wrote, by the path cockpit::widgets::open gives.",
   "function_id": "widget::native-ui",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

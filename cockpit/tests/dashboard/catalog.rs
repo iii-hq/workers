@@ -380,7 +380,7 @@ async fn home_in_words_says_what_there_is_and_ends_in_time() {
     assert!(text.len() < 6 * 1024, "{}", text.len());
     let shown = text.lines().filter(|line| line.contains("| acme")).count();
     let left = format!(
-        "… and {} more that do not fit here; home::get has all.\n",
+        "… and {} more that do not fit here; cockpit::dashboard::get has all.\n",
         60 - shown
     );
     assert!(shown > 0 && text.ends_with(&left), "{text}");
@@ -407,7 +407,10 @@ async fn home_in_words_ends_in_time_with_many_devices_too() {
         let text = look::text(&board, board.views.first(), &looking[..devices], &there, "");
         assert!(text.len() <= 6 * 1024, "{devices} devices: {}", text.len());
         assert_eq!(text.matches("do not fit here").count(), 1);
-        assert!(text.ends_with("home::get has all.\n"), "{text}");
+        assert!(
+            text.ends_with("cockpit::dashboard::get has all.\n"),
+            "{text}"
+        );
     }
 }
 

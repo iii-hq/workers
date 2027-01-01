@@ -1,4 +1,4 @@
-//! `home::*`, as they are called.
+//! `cockpit::dashboard::*`, as they are called.
 
 use std::future::Future;
 use std::marker::PhantomData;
@@ -32,23 +32,23 @@ use crate::dashboard::titles;
 use crate::dashboard::words::line;
 use crate::dashboard::{deeds, ideas};
 
-pub const GET_FN: &str = "home::get";
-pub const LOOK_FN: &str = "home::look";
-pub const WIDGETS_FN: &str = "home::widgets";
-pub const APPLY_FN: &str = "home::apply";
-pub const UNDO_FN: &str = "home::undo";
-pub const SHOW_FN: &str = "home::show";
-pub const IMPORT_FN: &str = "home::import";
-pub const HERE_FN: &str = "home::here";
-pub const ON_CHANGED_FN: &str = "home::on-changed";
-pub const ON_SHOW_FN: &str = "home::on-show";
+pub const GET_FN: &str = "cockpit::dashboard::get";
+pub const LOOK_FN: &str = "cockpit::dashboard::look";
+pub const WIDGETS_FN: &str = "cockpit::dashboard::widgets";
+pub const APPLY_FN: &str = "cockpit::dashboard::apply";
+pub const UNDO_FN: &str = "cockpit::dashboard::undo";
+pub const SHOW_FN: &str = "cockpit::dashboard::show";
+pub const IMPORT_FN: &str = "cockpit::dashboard::import";
+pub const HERE_FN: &str = "cockpit::dashboard::here";
+pub const ON_CHANGED_FN: &str = "cockpit::dashboard::on-changed";
+pub const ON_SHOW_FN: &str = "cockpit::dashboard::on-show";
 
 const GET_DESCRIPTION: &str = "Home as its devices keep it: { v, rev, views: [{ id, name, items: [{ id, kind, size, \
      params? }], … }] }, the views in the order of the tabs, the widgets of each in reading order. To read it \
-     yourself, home::look says the same in words.";
+     yourself, cockpit::dashboard::look says the same in words.";
 const LOOK_DESCRIPTION: &str = "What the person's Home shows, in words: who is looking and at which view, the views in \
      order, and the widgets of one view with their ids, sizes and settings; and at the end which other chats work or wait \
-     for the person now. Without `view`, the view the person is looking at. Call it before home::apply: it has every id \
+     for the person now. Without `view`, the view the person is looking at. Call it before cockpit::dashboard::apply: it has every id \
      that takes.";
 const WIDGETS_DESCRIPTION: &str = "What can go on Home, from the iii app and from every worker of this engine. `search` \
      finds widgets by what they show (\"queue stuck\") or the question they answer (\"is the shop ok\"); when none does, \
@@ -56,10 +56,10 @@ const WIDGETS_DESCRIPTION: &str = "What can go on Home, from the iii app and fro
      they take now: ask before setting any. `view` adds `fits`: the kinds that go with what is in that view.";
 const APPLY_DESCRIPTION: &str = "Changes Home on every device at once: { ops: [{ op: \"add\", view: \"Today\", kind: \
      \"system/machine\", size: \"M\" }] }. One call for one intention, with all its ops: they are done together or \
-     not at all, and home::undo takes the call back whole. The ops are add, remove, move, resize, params, add_view, \
+     not at all, and cockpit::dashboard::undo takes the call back whole. The ops are add, remove, move, resize, params, add_view, \
      set_view, remove_view and move_view. An answer that needs a view of its own is an add_view with temp: true. \
      Remove a view only when the person asks for it.";
-const UNDO_DESCRIPTION: &str = "Takes back a change of Home: the one with `change_id` (the `change.id` that home::apply \
+const UNDO_DESCRIPTION: &str = "Takes back a change of Home: the one with `change_id` (the `change.id` that cockpit::dashboard::apply \
      answered), or the last one that your chat made. What somebody changed after it stays as they left it: `skipped` \
      says what and who, and with nothing left to take back it is refused. It never guesses at another change: \
      when the refusal names one, its last line is data, with the `change_id` of `earlier` (yours) or `last` (the last \
@@ -73,9 +73,9 @@ const HERE_DESCRIPTION: &str = "For the iii app: says which device shows Home, a
      when the view changes, every 60 seconds while it shows, and with visible: false when it goes.";
 const ON_CHANGED_DESCRIPTION: &str = "One call for each change of Home, with what changed: observe it. A board at \
      `prev_rev` takes `views` and keeps the ones in `order`, in that order; one at an older revision asks \
-     home::get. The same change may be told twice: its `rev` says so. Only the home worker calls it.";
+     cockpit::dashboard::get. The same change may be told twice: its `rev` says so. Only the cockpit worker calls it.";
 const ON_SHOW_DESCRIPTION: &str = "Something is pointed at on Home: observe it. Only the device with the id `device` \
-     follows it. Only the home worker calls it.";
+     follows it. Only the cockpit worker calls it.";
 
 /// Widgets in an answer when nobody says how many, and in one to a search.
 const LIMIT: usize = 40;
@@ -215,7 +215,7 @@ pub struct ShowRequest {
     widgets: Option<Vec<String>>,
     /// How long they are lit. 8000 when left out.
     for_ms: Option<u64>,
-    /// A device's id or name, from home::look. Left out: the one looking last.
+    /// A device's id or name, from cockpit::dashboard::look. Left out: the one looking last.
     device: Option<Which>,
     /// Puts out what is lit.
     clear: Option<bool>,
@@ -246,7 +246,7 @@ pub struct ImportAnswer {
     rev: u64,
     /// The id of the view this device opens.
     view: String,
-    /// As `home::get` answers.
+    /// As `cockpit::dashboard::get` answers.
     board: GetAnswer,
 }
 
@@ -266,7 +266,7 @@ pub struct HereAnswer {
     ok: bool,
 }
 
-/// `home::on-show`.
+/// `cockpit::dashboard::on-show`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Shown {
     /// The id of the device it is for.
@@ -329,7 +329,7 @@ impl Home {
         })
     }
 
-    /// What `home::look` says to somebody at `device`, else at the one looking
+    /// What `cockpit::dashboard::look` says to somebody at `device`, else at the one looking
     /// last.
     pub(crate) async fn brief(&self, device: Option<&str>) -> Result<String, Refusal> {
         let stored = self.keeper.stored().await?;
@@ -530,7 +530,10 @@ impl Home {
 
     async fn import(&self, request: ImportRequest) -> Result<ImportAnswer, Refusal> {
         let caller = self
-            .person(IMPORT_FN, "To put widgets on Home, call home::apply")
+            .person(
+                IMPORT_FN,
+                "To put widgets on Home, call cockpit::dashboard::apply",
+            )
             .await?;
         let device = itself(request.device)?;
         let by = self.callers.by(&caller, Some(device.clone().into())).await;
@@ -546,8 +549,7 @@ impl Home {
     }
 
     async fn here(&self, request: HereRequest) -> Result<HereAnswer, Refusal> {
-        let instead =
-            "To see who is looking at Home call home::look, and to open a view there home::show";
+        let instead = "To see who is looking at Home call cockpit::dashboard::look, and to open a view there cockpit::dashboard::show";
         self.person(HERE_FN, instead).await?;
         let said = Said {
             device: itself(request.device)?,

@@ -23,7 +23,7 @@ const LONGEST_NAME: usize = 200;
 pub fn write_down(book: &mut impl Book) {
     book.function(
         About {
-            id: "widgets::open",
+            id: "cockpit::widgets::open",
             title: "Open a widget",
             says: "Internal: the iii app opens a widget to draw it. Answers with the script to run, what the person \
 is told that it can do, and a `pass` that goes with each widget::call and widget::feed, and never into the script.",
@@ -33,7 +33,7 @@ is told that it can do, and a `pass` that goes with each widget::call and widget
     );
     book.function(
         About {
-            id: "widgets::kept",
+            id: "cockpit::widgets::kept",
             title: "List what is on the Dashboard",
             says: "Internal: the widgets on the person's Dashboard that go when some conversations are deleted, or when \
 the archive is emptied. The iii app names them before it asks for that.",
@@ -43,7 +43,7 @@ the archive is emptied. The iii app names them before it asks for that.",
     );
     book.function(
         About {
-            id: "widgets::report",
+            id: "cockpit::widgets::report",
             title: "Report a widget that failed",
             says: "Internal: the iii app says that a widget failed on the person's screen. Its agent is told once \
 for a version: while it works by itself, else when the person asks for it (`tell`).",
@@ -170,7 +170,7 @@ async fn report(worker: Arc<Worker>, _: Caller, req: ReportRequest) -> Res<Repor
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CallRequest {
-    /// From widgets::open. The app's word, as `tap` and `yes` are.
+    /// From cockpit::widgets::open. The app's word, as `tap` and `yes` are.
     pub pass: String,
     /// The function the script calls, as it says it.
     pub r#fn: String,

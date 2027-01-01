@@ -269,7 +269,7 @@ fn what_it_calls_is_in_its_list() {
         "",
         &[
             "'shell::exec' isn't",
-            "Add it to `calls` of widgets::write.",
+            "Add it to `calls` of cockpit::widgets::write.",
         ],
     );
     let on = "iii.on('orders::on-change', () => {})";

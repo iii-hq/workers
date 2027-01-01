@@ -1,4 +1,4 @@
-//! `widgets::on-change`: that a widget was written again, or removed. It says
+//! `cockpit::widgets::on-change`: that a widget was written again, or removed. It says
 //! which, and nothing of what is in it: the app opens it again.
 
 use std::sync::Arc;
@@ -16,14 +16,14 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::widgets::functions::{About, Spec};
 use crate::widgets::worker::{App, Worker};
 
-pub const ON_CHANGE: &str = "widgets::on-change";
+pub const ON_CHANGE: &str = "cockpit::widgets::on-change";
 
 const ABOUT: About = About {
     id: ON_CHANGE,
     title: "A widget changed",
     says: "One call each time a widget is written or removed. Observe it and filter on input.widget_id or \
 input.session_id, then open the widget again. An app that draws widgets observes it for as long as it is connected, \
-with args { draws, pages }. Private: only the widgets worker calls it.",
+with args { draws, pages }. Private: only the cockpit worker calls it.",
     agents: false,
 };
 
@@ -58,8 +58,7 @@ struct Apps(Arc<Worker>);
 impl AddedHook for Apps {
     async fn on_added(&self, observer: Observer) -> Result<(), ObserveRejection> {
         if observer.target().starts_with(FOR_AN_AGENT) {
-            let why =
-                "This tells an app of the widgets of every conversation. widgets::list has yours.";
+            let why = "This tells an app of the widgets of every conversation. cockpit::widgets::list has yours.";
             return Err(ObserveRejection::new("not_allowed", why));
         }
         let watching = observer.args::<Option<Watching>>()?.unwrap_or_default();

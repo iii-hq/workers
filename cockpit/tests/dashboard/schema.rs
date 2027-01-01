@@ -1,4 +1,4 @@
-//! `home::apply` says of its ops what the reducer takes.
+//! `cockpit::dashboard::apply` says of its ops what the reducer takes.
 
 use cockpit::dashboard::kinds::Kinds;
 use cockpit::dashboard::model::{Board, By, Who};

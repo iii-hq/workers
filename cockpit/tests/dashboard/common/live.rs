@@ -239,7 +239,9 @@ impl Live {
 
     pub async fn home_is_there(&self, iii: &IIIClient) {
         self.until("Home can be read", async || {
-            call(iii, "home::get", json!({})).await.is_ok()
+            call(iii, "cockpit::dashboard::get", json!({}))
+                .await
+                .is_ok()
         })
         .await;
     }

@@ -991,7 +991,7 @@ impl From<Refusal> for Wrong {
 fn item(wanted: &Op, taken: &HashSet<String>, how: &mut Putting) -> Result<Item, Wrong> {
     let kind = wanted.get("kind").and_then(|kind| text(kind, MAX_KIND));
     let kind = kind.ok_or_else(|| {
-        bad_op("a widget needs its kind, like \"chat\" or \"system/machine\"; home::widgets lists them")
+        bad_op("a widget needs its kind, like \"chat\" or \"system/machine\"; cockpit::dashboard::widgets lists them")
     })?;
     if how.strict {
         how.kinds.known(&kind)?;

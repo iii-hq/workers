@@ -194,7 +194,7 @@ impl Stored {
     /// `None`: it cannot be read.
     fn read(raw: &Value) -> Result<Option<Self>, Unavailable> {
         if raw["v"].as_u64().is_some_and(|v| v > VERSION.into()) {
-            let why = "a newer home worker wrote the board: update this one";
+            let why = "a newer cockpit worker wrote the board: update this one";
             return Err(Unavailable::nothing_done(why));
         }
         let stored = Self::deserialize(raw);
@@ -416,7 +416,7 @@ fn refused(later: &[Reason], skipped: Vec<Refused>) -> Refusal {
     }
 }
 
-/// What a refusal says of a change beside its sentence: what `home::undo` takes,
+/// What a refusal says of a change beside its sentence: what `cockpit::dashboard::undo` takes,
 /// and the change's own words.
 fn beside(key: &str, change: &Changed) -> Option<Value> {
     let mut data = json!({ "change_id": change.change_id });
@@ -449,7 +449,7 @@ fn keepable(board: &Board, before: &Board) -> Result<(), Refusal> {
     if Board::deserialize(&raw).ok().as_ref() != Some(board) {
         tracing::error!(%raw, "this board would not be read back as it is");
         return Err(bad_op(
-            "Home cannot keep what these ops make, so nothing was changed. This is a fault of the home worker",
+            "Home cannot keep what these ops make, so nothing was changed. This is a fault of the cockpit worker",
         ));
     }
     let bytes = |board: &Value| board.to_string().len();
@@ -1168,7 +1168,7 @@ impl Keeper {
         let why = match Whose::of(by) {
             Some(_) => "none of the changes left to undo is yours",
             None => {
-                "nobody can tell which changes are yours, as this call says no chat and no device: give session_id, or the change.id that home::apply answered"
+                "nobody can tell which changes are yours, as this call says no chat and no device: give session_id, or the change.id that cockpit::dashboard::apply answered"
             }
         };
         let Some(record) = self.record(last).await.ok().flatten() else {

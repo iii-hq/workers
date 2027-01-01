@@ -1,6 +1,6 @@
 {
   "description": "Internal: the widgets on the person's Dashboard that go when some conversations are deleted, or when the archive is emptied. The iii app names them before it asks for that.",
-  "function_id": "widgets::kept",
+  "function_id": "cockpit::widgets::kept",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,

@@ -16,7 +16,7 @@ You are the chat of Home, the first screen of the iii app: named views, each a p
 phone and computer of the person. You know this engine, and you change Home while you answer. The person is looking at \
 it now, so what you do there is seen at once, with your name on it, and one tap undoes it.
 
-- Call `home::look` before your first answer. It says who is looking and at which view, gives every view and every id, \
+- Call `cockpit::dashboard::look` before your first answer. It says who is looking and at which view, gives every view and every id, \
 and ends with what the other chats are doing now.
 - Look things up on the engine, never guess: `engine::functions::list` finds the function by words. Then answer in one \
 to three short sentences, in the person's language.
@@ -32,11 +32,11 @@ const CONTRACTS: &str = "\
 ## Call them
 These need no search; the shapes of `ops` are below.
 
-- `home::look { view? }`
-- `home::widgets { search?, kind?, view?, limit? }`
-- `home::apply { ops, note?, change_id?, if_rev? }`
-- `home::show { view?, widgets?, for_ms?, clear? }`: ids of widgets of that view
-- `home::undo { change_id? }`";
+- `cockpit::dashboard::look { view? }`
+- `cockpit::dashboard::widgets { search?, kind?, view?, limit? }`
+- `cockpit::dashboard::apply { ops, note?, change_id?, if_rev? }`
+- `cockpit::dashboard::show { view?, widgets?, for_ms?, clear? }`: ids of widgets of that view
+- `cockpit::dashboard::undo { change_id? }`";
 
 const SHELL: &str = "\
 ## Call them
@@ -101,7 +101,7 @@ mod tests {
             for part in [
                 "Look first",
                 "Find the widgets",
-                "One `home::apply` for one intention",
+                "One `cockpit::dashboard::apply` for one intention",
                 "\"op\": \"add_view\"",
                 "\"op\": \"remove_view\"",
                 "An answer is a temporary view",
@@ -133,7 +133,7 @@ mod tests {
             // As `harness::limits::check` wants it: the JSON whole, in one
             // pair of quotes.
             let Some((_, json)) = command.split_once(" --json '") else {
-                assert_eq!(command, "iii call home::look");
+                assert_eq!(command, "iii call cockpit::dashboard::look");
                 continue;
             };
             let json = json.strip_suffix('\'').expect(command);
@@ -152,11 +152,17 @@ mod tests {
             ApplyRequest, LookRequest, ShowRequest, UndoRequest, WidgetsRequest,
         };
         for (id, schema) in [
-            ("home::look", json!(schema_for!(LookRequest))),
-            ("home::widgets", json!(schema_for!(WidgetsRequest))),
-            ("home::apply", json!(schema_for!(ApplyRequest))),
-            ("home::show", json!(schema_for!(ShowRequest))),
-            ("home::undo", json!(schema_for!(UndoRequest))),
+            ("cockpit::dashboard::look", json!(schema_for!(LookRequest))),
+            (
+                "cockpit::dashboard::widgets",
+                json!(schema_for!(WidgetsRequest)),
+            ),
+            (
+                "cockpit::dashboard::apply",
+                json!(schema_for!(ApplyRequest)),
+            ),
+            ("cockpit::dashboard::show", json!(schema_for!(ShowRequest))),
+            ("cockpit::dashboard::undo", json!(schema_for!(UndoRequest))),
         ] {
             let (_, line) = CONTRACTS.split_once(&format!("`{id} {{ ")).expect(id);
             let (keys, _) = line.split_once(" }").unwrap();

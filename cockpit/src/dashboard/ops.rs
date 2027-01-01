@@ -1,4 +1,4 @@
-//! The ops as whoever calls `home::apply` reads them: the schema of what
+//! The ops as whoever calls `cockpit::dashboard::apply` reads them: the schema of what
 //! [`crate::dashboard::reduce`] does.
 
 use schemars::JsonSchema;
@@ -16,11 +16,11 @@ pub enum Op {
     /// Puts a widget in a view.
     Add {
         view: String,
-        /// From home::widgets, like `chat` or `system/machine`.
+        /// From cockpit::dashboard::widgets, like `chat` or `system/machine`.
         kind: String,
         /// `S`, `M`, `L` or `XL`, of those it comes in. Left out: its own.
         size: Option<String>,
-        /// Its settings, as home::widgets with `kind` lists them.
+        /// Its settings, as cockpit::dashboard::widgets with `kind` lists them.
         params: Option<Map<String, Value>>,
         /// Leave it out: the answer has the one it got.
         id: Option<String>,
@@ -100,10 +100,10 @@ pub enum Op {
 /// A widget of a new view.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct NewItem {
-    /// From home::widgets, like `chat` or `system/machine`.
+    /// From cockpit::dashboard::widgets, like `chat` or `system/machine`.
     pub kind: String,
     /// `S`, `M`, `L` or `XL`, of those it comes in. Left out: its own.
     pub size: Option<String>,
-    /// Its settings, as home::widgets with `kind` lists them.
+    /// Its settings, as cockpit::dashboard::widgets with `kind` lists them.
     pub params: Option<Map<String, Value>>,
 }

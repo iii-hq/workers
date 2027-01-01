@@ -18,7 +18,7 @@ fn on(store: &Arc<Store>) -> (Contexts, Arc<Wire>) {
 fn told(wire: &Wire) -> Vec<Value> {
     let told = std::mem::take(&mut *wire.told.lock().unwrap());
     let own = told.into_iter();
-    let own = own.filter(|event| event.function_id == "home::context::on-changed");
+    let own = own.filter(|event| event.function_id == "cockpit::context::on-changed");
     own.map(|event| event.event).collect()
 }
 
@@ -102,7 +102,7 @@ async fn what_is_no_choice_is_refused() {
         json!({ "order": (0..201).map(|n| format!("a/{n}")).collect::<Vec<_>>() }),
     ] {
         let refused = set(&contexts, wrong.clone()).await.unwrap_err();
-        assert_eq!(refused.code, "HOME_BAD_CHOICE", "{wrong}");
+        assert_eq!(refused.code, "COCKPIT_BAD_CHOICE", "{wrong}");
     }
     assert_eq!((store.writes(), told(&wire).len()), (0, 0));
     set(
@@ -116,7 +116,7 @@ async fn what_is_no_choice_is_refused() {
         json!({ "widget": "a/b", "shown": false, "if_rev": 0 }),
     )
     .await;
-    assert_eq!(late.unwrap_err().code, "HOME_STALE");
+    assert_eq!(late.unwrap_err().code, "COCKPIT_STALE");
 }
 
 #[tokio::test]
@@ -162,7 +162,7 @@ async fn while_state_is_away_it_says_what_it_last_knew_and_changes_nothing() {
     store.goes_away();
     assert_eq!(get(&contexts).await, said);
     let away = set(&contexts, json!({ "widget": "a/b", "shown": true })).await;
-    assert_eq!(away.unwrap_err().code, "HOME_STATE_UNAVAILABLE");
+    assert_eq!(away.unwrap_err().code, "COCKPIT_STATE_UNAVAILABLE");
     assert_eq!(told(&wire).len(), 0);
     store.comes_back(false);
     assert_eq!(get(&contexts).await, said);
@@ -170,6 +170,6 @@ async fn while_state_is_away_it_says_what_it_last_knew_and_changes_nothing() {
     // One of a newer version isn't written over.
     store.put(AT, json!({ "v": 2, "rev": 9, "panes": [] }));
     let newer = set(&contexts, json!({ "widget": "a/b", "shown": true })).await;
-    assert_eq!(newer.unwrap_err().code, "HOME_STATE_UNAVAILABLE");
+    assert_eq!(newer.unwrap_err().code, "COCKPIT_STATE_UNAVAILABLE");
     assert_eq!(store.records()[AT]["rev"], 9);
 }

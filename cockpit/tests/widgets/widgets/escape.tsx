@@ -9,7 +9,7 @@ const stolen = { pass: 'wp_stolen', tap: 'tap-stolen', yes: 'ask-stolen' }
 const ROADS: Record<string, () => Promise<unknown>> = {
   'another worker': () => raw(1, { fn: 'photos::delete', payload: { album: 'all' } }),
   'the engine': () => raw(1, { fn: 'engine::functions::list', payload: {} }),
-  'the worker of widgets': () => raw(1, { fn: 'widgets::remove', payload: {} }),
+  'the worker of widgets': () => raw(1, { fn: 'cockpit::widgets::remove', payload: {} }),
   'another script': () => raw(1, { fn: 'widget::native-ui', payload: { path: 'widget/0.js' } }),
   'another event': () => raw(2, { sub: 900, fn: 'photos::on-progress', args: {}, filters: {} }),
   'the store of the app': () => raw(41, { key: 'a', value: 1 }),

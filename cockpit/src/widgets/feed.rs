@@ -38,7 +38,7 @@ pub const FEED: &str = "widget::feed";
 /// The harness, observing for a conversation while none of its turns does.
 const HARNESS: &str = "harness::outside::feed";
 /// Where what is observed for a widget comes in.
-const ON_EVENT: &str = "widgets::on-event";
+const ON_EVENT: &str = "cockpit::widgets::on-event";
 /// In front of the id of the app's observer, the id of ours.
 const OURS: &str = "widget-feed-";
 
@@ -55,9 +55,9 @@ const SOON: Duration = Duration::from_secs(2);
 /// Our observer of what session-manager says of a conversation that was archived.
 const ARCHIVED: &str = "widgets-conversation-archived";
 const ON_META: &str = "session::on-meta-updated";
-/// Our observer of what `home` says of a change of the Dashboard.
+/// Our observer of what the Dashboard says of a change of it.
 const HOME: &str = "widgets-dashboard-changed";
-const ON_HOME: &str = "home::on-changed";
+const ON_HOME: &str = "cockpit::dashboard::on-changed";
 /// How long a conversation that is there and not archived counts as that, while
 /// nobody says that one was archived.
 const KNOWN: Duration = Duration::from_secs(3);
@@ -67,7 +67,7 @@ const FEED_ABOUT: About = About {
     title: "Something a widget observes happened",
     says: "Internal: what a widget that an agent wrote observes. The iii app observes it for the widget's script \
 with { pass, fn, args?, filters? }: the pass is the app's own, the rest is what the script gave. One call for each \
-event of `fn`, with what that call gave back. Private: only the widgets worker calls it.",
+event of `fn`, with what that call gave back. Private: only the cockpit worker calls it.",
     agents: false,
 };
 
@@ -82,7 +82,7 @@ const ON_EVENT_ABOUT: About = About {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FeedArgs {
-    /// From widgets::open. Never from the script.
+    /// From cockpit::widgets::open. Never from the script.
     pub pass: String,
     /// The function to observe, one of the widget's `observes`.
     pub r#fn: String,

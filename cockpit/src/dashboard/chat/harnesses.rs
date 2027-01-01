@@ -135,7 +135,9 @@ fn one(entry: &Value, asks: bool) -> Harness {
         ),
     };
     let knows_words = match knows {
-        Knows::Told => "The home worker tells it how Home works when the chat starts.".to_string(),
+        Knows::Told => {
+            "The cockpit worker tells it how Home works when the chat starts.".to_string()
+        }
         Knows::Note if asks => {
             let worker = text("worker", 64);
             format!("It isn't told about Home here. An update of {worker} may change that.")

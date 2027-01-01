@@ -1,4 +1,4 @@
-//! What the other chats of the person are doing, for the end of `home::look`:
+//! What the other chats of the person are doing, for the end of `cockpit::dashboard::look`:
 //! which ones wait for the person, and which ones work.
 
 use std::collections::HashSet;

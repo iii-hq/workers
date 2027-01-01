@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use iii_widget_compiler::child::{Broken, Compiler};
 use iii_widget_compiler::{Built, Options};
 
-/// What `widgets::write` takes at most.
+/// What `cockpit::widgets::write` takes at most.
 const LARGEST: usize = 64 << 10;
 
 fn compiler() -> Compiler {

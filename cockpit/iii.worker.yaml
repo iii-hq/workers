@@ -7,7 +7,7 @@ manifest: Cargo.toml
 license: Apache-2.0
 bin: cockpit
 tags: [cockpit, home, dashboard, widgets, views, iii-app]
-description: Keeps what people and agents arrange in the iii app on the engine, the same on every device. Agents look at the Dashboard with `home::look`, change it with `home::apply`, and every change can be undone.
+description: Keeps what people and agents arrange in the iii app on the engine, the same on every device. Agents look at the Dashboard with `cockpit::dashboard::look`, change it with `cockpit::dashboard::apply`, and every change can be undone.
 dependencies:
   state: "latest"
   # Not the harness: who has the Dashboard alone would get all that it brings.

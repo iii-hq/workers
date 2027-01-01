@@ -71,7 +71,7 @@ impl Kinds {
         self.get(kind).ok_or_else(|| {
             let near = quoted(self.nearest(kind, 3));
             let message = format!(
-                "there is no widget \"{kind}\" on this engine. The nearest are {near}; home::widgets lists them all"
+                "there is no widget \"{kind}\" on this engine. The nearest are {near}; cockpit::dashboard::widgets lists them all"
             );
             Refusal::new(UNKNOWN_KIND, message)
         })

@@ -1,6 +1,6 @@
 {
   "description": "Removes a widget of this conversation, with all its versions. One that the person keeps somewhere stays.",
-  "function_id": "widgets::remove",
+  "function_id": "cockpit::widgets::remove",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,

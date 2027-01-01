@@ -47,7 +47,15 @@ impl Default for Lines {
     }
 }
 
-const ARRANGE: [&str; 3] = ["home::apply", "home::undo", "home::show"];
+const ARRANGE: [&str; 6] = [
+    "cockpit::dashboard::apply",
+    "cockpit::dashboard::undo",
+    "cockpit::dashboard::show",
+    // The ids of before: a chat that began with them was told of no others.
+    "home::apply",
+    "home::undo",
+    "home::show",
+];
 
 /// Changes something on this engine that a person would not mind finding done
 /// while they made coffee: it stops or puts off what goes on, or keeps what is
@@ -354,13 +362,19 @@ const EACH_TIME: &[&str] = &[
 /// is asked, what the iii app itself keeps from a chat, and what a worker
 /// refuses to every agent, so that a yes would do nothing.
 const DENIED: &[&str] = &[
-    "home::chat::*",
-    "home::context::*",
+    "cockpit::dashboard::chat::*",
+    "cockpit::dashboard::import",
+    "cockpit::dashboard::here",
+    "cockpit::dashboard::on-*",
+    "cockpit::context::*",
     "cockpit::state::*",
-    "home::state::*",
+    // The same under the ids of before.
+    "home::chat::*",
     "home::import",
     "home::here",
     "home::on-*",
+    "home::context::*",
+    "home::state::*",
     "approval::*",
     "configuration::set",
     "configuration::register",
@@ -558,6 +572,8 @@ mod tests {
     fn each_line_holds_what_it_says() {
         let as_it_comes = Lines::default();
         for (id, is) in [
+            ("cockpit::dashboard::apply", "self"),
+            ("cockpit::dashboard::look", "self"),
             ("home::apply", "self"),
             ("home::look", "self"),
             ("session::mention::search", "self"),
@@ -636,12 +652,17 @@ mod tests {
         assert_eq!(verdict(&acts, "shell::exec"), "ask each time");
         // Not to act: neither does what cannot be told from it.
         let reads = lines(May::Ask, May::Itself, May::Never, May::Ask);
-        assert_eq!(verdict(&reads, "home::apply"), "ask");
+        assert_eq!(verdict(&reads, "cockpit::dashboard::apply"), "ask");
         assert_eq!(verdict(&reads, "github::run::cancel"), "never");
         assert_eq!(verdict(&reads, "shop::refund"), "never");
         assert_eq!(verdict(&reads, "email::send"), "ask each time");
         let nothing = lines(May::Never, May::Never, May::Never, May::Never);
-        for id in ["home::look", "home::apply", "shop::refund", "email::send"] {
+        for id in [
+            "cockpit::dashboard::look",
+            "cockpit::dashboard::apply",
+            "shop::refund",
+            "email::send",
+        ] {
             assert_eq!(verdict(&nothing, id), "never", "{id}");
         }
     }
@@ -711,13 +732,16 @@ mod tests {
     fn no_choice_lets_the_chat_out_of_its_lines() {
         for may in every_choice() {
             for id in [
-                "home::chat::set",
-                "home::chat::fresh",
-                "home::chat::talk",
+                "cockpit::dashboard::chat::set",
+                "cockpit::dashboard::chat::fresh",
+                "cockpit::dashboard::chat::talk",
+                "cockpit::state::compare-and-set",
                 "home::state::compare-and-set",
-                "home::import",
-                "home::here",
-                "home::on-session-deleted",
+                "home::chat::set",
+                "home::context::set",
+                "cockpit::dashboard::import",
+                "cockpit::dashboard::here",
+                "cockpit::dashboard::on-session-deleted",
                 "approval::let-through",
                 "approval::set-mode",
                 "configuration::set",

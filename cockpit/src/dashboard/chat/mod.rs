@@ -35,12 +35,12 @@ pub mod told;
 use harnesses::Harness;
 use lines::{Lines, May};
 
-pub const GET_FN: &str = "home::chat::get";
-pub const SET_FN: &str = "home::chat::set";
-pub const FRESH_FN: &str = "home::chat::fresh";
-pub const HARNESSES_FN: &str = "home::chat::harnesses";
-pub const TALK_FN: &str = "home::chat::talk";
-pub const ON_CHANGED_FN: &str = "home::chat::on-changed";
+pub const GET_FN: &str = "cockpit::dashboard::chat::get";
+pub const SET_FN: &str = "cockpit::dashboard::chat::set";
+pub const FRESH_FN: &str = "cockpit::dashboard::chat::fresh";
+pub const HARNESSES_FN: &str = "cockpit::dashboard::chat::harnesses";
+pub const TALK_FN: &str = "cockpit::dashboard::chat::talk";
+pub const ON_CHANGED_FN: &str = "cockpit::dashboard::chat::on-changed";
 
 const GET_DESCRIPTION: &str = "For the iii app: Home's own chat, one on every device. Answers which conversation it is, \
      who runs it, what it may do, and `send`: all that a harness::send of it takes besides the message, its key and \
@@ -56,7 +56,7 @@ const TALK_DESCRIPTION: &str = "For the iii app: what a call with Home's chat ne
      voice::talk::start, and its `session_id` and `conversation` into voice::talk::options, which has the price and \
      the question to the person. This starts no call.";
 const ON_CHANGED_DESCRIPTION: &str = "Home's chat is another conversation, or who runs it, what it may do or its call \
-     changed: observe it, then ask home::chat::get. Only the home worker calls it.";
+     changed: observe it, then ask cockpit::dashboard::chat::get. Only the cockpit worker calls it.";
 /// What whoever is no app of the person is told to do instead.
 const PERSONS: &str =
     "Who runs Home's chat and what it may do is the person's to choose, in the chat itself";
@@ -87,7 +87,7 @@ const CALLS: [(&str, &str, &str, &str); 2] = [
     ),
 ];
 /// What the voice is told before the first word, as the person is asked about
-/// it: the text of `home::look`.
+/// it: the text of `cockpit::dashboard::look`.
 const TOLD: &str = "what Home shows and the titles of the chats that work or wait for you";
 
 /// Of the stored record.
@@ -118,7 +118,7 @@ const MAX_EFFORT: usize = 4 * 1024;
 /// Who runs the chat.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Who {
-    /// An `id` of `home::chat::harnesses`.
+    /// An `id` of `cockpit::dashboard::chat::harnesses`.
     pub harness: String,
     /// The `id` of one of the harness's models. Left out: the harness's own
     /// choice, or for `iii` the model new chats start with.
@@ -211,7 +211,7 @@ impl Choice {
             return Ok(None);
         }
         if raw["v"].as_u64().is_some_and(|v| v > VERSION.into()) {
-            let why = "a newer home worker wrote it: update this one";
+            let why = "a newer cockpit worker wrote it: update this one";
             return Err(Unavailable::nothing_done(why));
         }
         let read = Self::deserialize(raw);
@@ -233,7 +233,7 @@ pub struct GetRequest {
     /// Looks also at whether the harness and the model are there, for
     /// `problem`: when the chat opens.
     pub check: Option<bool>,
-    /// The `id` that this device says in `home::here`: `ideas` are about the
+    /// The `id` that this device says in `cockpit::dashboard::here`: `ideas` are about the
     /// view it shows. Left out: the one looking last.
     pub device: Option<String>,
 }
@@ -276,7 +276,7 @@ pub struct HarnessesRequest {}
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct TalkRequest {
-    /// The `id` that this device says in `home::here`: the voice is told what
+    /// The `id` that this device says in `cockpit::dashboard::here`: the voice is told what
     /// it shows. Left out: the one looking last.
     pub device: Option<String>,
 }
@@ -394,7 +394,7 @@ pub enum Reason {
     Fresh,
 }
 
-/// `home::chat::on-changed`.
+/// `cockpit::dashboard::chat::on-changed`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Changed {
     pub rev: u64,
@@ -1053,7 +1053,9 @@ fn checked(mut who: Who) -> Result<Who, Refusal> {
     let letters = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
     id("a harness", &who.harness, MAX_ID)?;
     if !who.harness.chars().all(letters) {
-        return Err(bad_choice("a harness is an id of home::chat::harnesses"));
+        return Err(bad_choice(
+            "a harness is an id of cockpit::dashboard::chat::harnesses",
+        ));
     }
     if let Some(model) = &who.model {
         id("a model", model, MAX_MODEL)?;

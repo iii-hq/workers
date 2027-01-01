@@ -1,6 +1,6 @@
 {
   "description": "Internal: the iii app opens a widget to draw it. Answers with the script to run, what the person is told that it can do, and a `pass` that goes with each widget::call and widget::feed, and never into the script.",
-  "function_id": "widgets::open",
+  "function_id": "cockpit::widgets::open",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,

@@ -286,7 +286,7 @@ impl Shelf {
                     return Err(refuse(
                         codes::CHANGED,
                         format!(
-                            "this widget is at version {}: read it with widgets::read, then send that `version`",
+                            "this widget is at version {}: read it with cockpit::widgets::read, then send that `version`",
                             widget.version()
                         ),
                     ));
@@ -399,7 +399,7 @@ impl Shelf {
                 codes::TOO_BIG,
                 format!(
                     "the widgets of this conversation have all the {} MB they may: write smaller files, or remove \
-                     the ones that nobody needs, with widgets::remove",
+                     the ones that nobody needs, with cockpit::widgets::remove",
                     self.share >> 20
                 ),
             ));
@@ -422,7 +422,7 @@ impl Shelf {
                 codes::TOO_BIG,
                 format!(
                     "the widgets of this engine have all the {} MB they may, and somebody looked at each of them \
-                     this week: remove the ones of this conversation that nobody needs, with widgets::remove, or tell \
+                     this week: remove the ones of this conversation that nobody needs, with cockpit::widgets::remove, or tell \
                      the person",
                     self.whole >> 20
                 ),

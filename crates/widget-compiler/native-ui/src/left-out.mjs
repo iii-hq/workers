@@ -66,7 +66,7 @@ const ALSO = [
  * stop a script that draws anything else (the wire contract). So what a later catalogue adds to the SDK is no widget's until
  * it is there: one that had it would ask for an app that there isn't.
  */
-const NEWER = 'It came to the SDK after widgets did, and no app takes it from one yet. widgets::guide says what there is.'
+const NEWER = 'It came to the SDK after widgets did, and no app takes it from one yet. cockpit::widgets::guide says what there is.'
 
 /** Why no widget has what the SDK itself exports as `name`, if none has. */
 export const whyNot = (name) => LEFT_OUT[name] ?? (name in HAD.types || ALSO.includes(name) ? undefined : NEWER)

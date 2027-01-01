@@ -22,7 +22,7 @@ pub const NATIVE_UI: &str = "widget::native-ui";
 const ABOUT: About = About {
     id: NATIVE_UI,
     title: "Get a widget's script",
-    says: "Internal: the script of a widget that an agent wrote, by the path widgets::open gives.",
+    says: "Internal: the script of a widget that an agent wrote, by the path cockpit::widgets::open gives.",
     agents: false,
 };
 
@@ -91,7 +91,7 @@ pub fn register(iii: &IIIClient, worker: &Arc<Worker>) {
                 "title": ABOUT.title,
                 "internal": true,
                 // The least that any of the bundles needs. What each needs is
-                // said with it, in widgets::open.
+                // said with it, in cockpit::widgets::open.
                 "native_ui": { "v": 1, "catalog": TABLE.since.least, "bundles": "many" },
             }))
             .request_format(json!(spec.request_schema))

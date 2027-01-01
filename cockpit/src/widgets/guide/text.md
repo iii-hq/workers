@@ -4,7 +4,7 @@ One TSX file that you write and the iii app draws where your message is, on the 
 the person will look at it again, try something in it or press something: a thing that is running, numbers to compare, a
 choice to play with, a switch. For an answer that is read once, write words, or a Markdown table. One widget for one
 question. When the person means to come back to it, or the answers are several and belong together, write a page:
-`widgets::guide { "of": ["page"] }` says how.
+`cockpit::widgets::guide { "of": ["page"] }` says how.
 
 ## The file
 
@@ -52,8 +52,8 @@ question. When the person means to come back to it, or the answers are several a
 - A mistake comes back with its line and what to do; nothing is shown until it compiles.
 - Don't describe the widget in your answer: the person sees it. Say what it doesn't. Don't offer it in another place, the
   Dashboard for example: where it can be kept is the app's to show.
-- To change it, `widgets::write` with its `widget_id`, the `version` you read and the whole file. The person sees the new one where you wrote it last.
+- To change it, `cockpit::widgets::write` with its `widget_id`, the `version` you read and the whole file. The person sees the new one where you wrote it last.
 - If it fails on the person's screen you get a message that begins with `[widgets]`.
 
-`widgets::guide { "of": ["Chart", "useCall"] }` gives the props and the types; `["components"]`, `["icons"]` and
+`cockpit::widgets::guide { "of": ["Chart", "useCall"] }` gives the props and the types; `["components"]`, `["icons"]` and
 `["common"]` (what every component takes) list what there is.

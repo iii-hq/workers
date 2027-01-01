@@ -195,6 +195,16 @@ claude-code::terminal::needs  asks
 claude-code::terminals::list  asks
 claude-code::terminals::on-changed  asks
 claude-code::terminals::set  asks
+cockpit::widgets::guide  read
+cockpit::widgets::kept  asks
+cockpit::widgets::list  read
+cockpit::widgets::on-change  asks
+cockpit::widgets::on-event  asks
+cockpit::widgets::open  asks
+cockpit::widgets::read  read
+cockpit::widgets::remove  each time
+cockpit::widgets::report  asks
+cockpit::widgets::write  asks
 code-runner::inject-guidance  each time
 code-runner::register_function  each time
 code-runner::run  each time
@@ -968,16 +978,6 @@ tmux::windows::select  each time
 widget::call  asks
 widget::feed  asks
 widget::native-ui  asks
-widgets::guide  read
-widgets::kept  asks
-widgets::list  read
-widgets::on-change  asks
-widgets::on-event  asks
-widgets::open  asks
-widgets::read  read
-widgets::remove  each time
-widgets::report  asks
-widgets::write  asks
 worktree::claim  asks
 worktree::create  asks
 worktree::get  read

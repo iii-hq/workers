@@ -123,8 +123,8 @@ pub async fn widgets(url: &str, folder: &TempDir) -> Process {
         .spawn();
     let process = Process(process.unwrap());
     let probe = connect(url, "test-probe");
-    until("the widgets worker", async || {
-        let ask = json!({ "function_ids": ["widget::feed", "widgets::write"] });
+    until("the cockpit worker", async || {
+        let ask = json!({ "function_ids": ["widget::feed", "cockpit::widgets::write"] });
         let known = call(&probe, "engine::functions::info", ask).await;
         known.is_ok_and(|known| {
             let known = known["functions"].as_array().unwrap();

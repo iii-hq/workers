@@ -19,7 +19,7 @@ pub struct Change {
     pub rev: Option<u64>,
 }
 
-/// What an event and an answer of `home::apply` have in common.
+/// What an event and an answer of `cockpit::dashboard::apply` have in common.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Heard {
     pub change_id: String,
@@ -44,7 +44,7 @@ impl Device {
         self.pending.push(change);
     }
 
-    /// An event, or the answer to a change. Whether to ask `home::get`: the
+    /// An event, or the answer to a change. Whether to ask `cockpit::dashboard::get`: the
     /// base missed something.
     pub fn hear(&mut self, heard: &Heard) -> bool {
         if let Some(own) = self
@@ -71,7 +71,7 @@ impl Device {
         behind
     }
 
-    /// The answer of `home::get`, asked when the base was at `asked_at`.
+    /// The answer of `cockpit::dashboard::get`, asked when the base was at `asked_at`.
     pub fn board(&mut self, board: Board, asked_at: u64) -> bool {
         if board.rev < asked_at {
             // Another store: what this one was told is gone with the old one.
@@ -88,7 +88,7 @@ impl Device {
     /// The worker refused a change. Whether it is dropped: without State it is
     /// sent again later.
     pub fn refused(&mut self, change_id: &str, code: &str) -> bool {
-        if code == "HOME_STATE_UNAVAILABLE" {
+        if code == "COCKPIT_STATE_UNAVAILABLE" {
             return false;
         }
         self.pending.retain(|change| change.change_id != change_id);

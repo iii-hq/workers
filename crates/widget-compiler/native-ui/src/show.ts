@@ -28,7 +28,7 @@ export interface MainProps {
   width(): number
 }
 
-/** What `widgets::write` was told of it. */
+/** What `cockpit::widgets::write` was told of it. */
 export interface About {
   title: string
   /** The widget in words, for who can't see it. */

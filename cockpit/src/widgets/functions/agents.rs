@@ -12,16 +12,16 @@ use crate::widgets::guide;
 use crate::widgets::shelf::{Place, Trouble, Widget};
 use crate::widgets::worker::{Can, Worker, Writing};
 
-pub const WRITE: &str = "widgets::write";
-pub const READ: &str = "widgets::read";
+pub const WRITE: &str = "cockpit::widgets::write";
+pub const READ: &str = "cockpit::widgets::read";
 
 pub fn write_down(book: &mut impl Book) {
     book.function(
         About {
-            id: "widgets::guide",
+            id: "cockpit::widgets::guide",
             title: "Read how to write a widget",
             says: "How to write a widget for the person: when one beats words, the file, its functions, what it looks \
-like, three examples. Read it before your first widgets::write. With `of`, the props of the components you name.",
+like, three examples. Read it before your first cockpit::widgets::write. With `of`, the props of the components you name.",
             agents: true,
         },
         guide,
@@ -32,7 +32,7 @@ like, three examples. Read it before your first widgets::write. With `of`, the p
             title: "Show a widget",
             says: "Shows the person a widget in this conversation: one TSX file of @iii-dev/native-ui, checked and \
 compiled here. A mistake comes back with its line and what to do. `calls` and `observes` are all the functions it \
-reaches. With `widget_id` and the `version` you read, writes it again in place. widgets::guide says how.",
+reaches. With `widget_id` and the `version` you read, writes it again in place. cockpit::widgets::guide says how.",
             agents: true,
         },
         write,
@@ -49,7 +49,7 @@ on the person's screen, if something did.",
     );
     book.function(
         About {
-            id: "widgets::list",
+            id: "cockpit::widgets::list",
             title: "List the widgets",
             says: "The widgets of this conversation, the last written first, without their sources.",
             agents: true,
@@ -58,7 +58,7 @@ on the person's screen, if something did.",
     );
     book.function(
         About {
-            id: "widgets::remove",
+            id: "cockpit::widgets::remove",
             title: "Remove a widget",
             says: "Removes a widget of this conversation, with all its versions. One that the person keeps somewhere \
 stays.",
@@ -125,7 +125,7 @@ pub struct WriteRequest {
     #[serde(default)]
     pub observes: Option<Vec<String>>,
     /// Where it was made to be drawn. Leave it out for the conversation.
-    /// `["page"]`: a page beside it, for which `widgets::guide` has
+    /// `["page"]`: a page beside it, for which `cockpit::widgets::guide` has
     /// `{ of: ["page"] }`. Another only when the person asked for it.
     #[serde(default)]
     pub places: Option<Vec<Place>>,

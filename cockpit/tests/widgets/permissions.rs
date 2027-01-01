@@ -28,12 +28,15 @@ fn agents_write_widgets_and_do_nothing_else_with_them() {
             let id = spec.about.id;
             let expected = match id {
                 // A deny would keep agents from observing it.
-                "widgets::on-change" => None,
+                "cockpit::widgets::on-change" => None,
                 _ => Some(spec.about.agents),
             };
             assert_eq!(free(file, id), expected, "{id}");
         }
-        for id in ["widgets::on-conversation-deleted", "widget::anything"] {
+        for id in [
+            "cockpit::widgets::on-conversation-deleted",
+            "widget::anything",
+        ] {
             assert_eq!(free(file, id), Some(false), "{id}");
         }
     }

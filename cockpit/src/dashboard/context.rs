@@ -26,18 +26,18 @@ use crate::dashboard::functions::{Home, event, serve};
 use crate::dashboard::records::{CONTEXT, Records, Unavailable};
 use crate::dashboard::refusal::{BAD_CHOICE, Refusal, STALE, STATE_UNAVAILABLE};
 
-pub const GET_FN: &str = "home::context::get";
-pub const SET_FN: &str = "home::context::set";
-pub const ON_CHANGED_FN: &str = "home::context::on-changed";
+pub const GET_FN: &str = "cockpit::context::get";
+pub const SET_FN: &str = "cockpit::context::set";
+pub const ON_CHANGED_FN: &str = "cockpit::context::on-changed";
 
 const GET_DESCRIPTION: &str = "For the iii app: what the person chose for the workers' widgets beside a conversation, one \
      choice on every device. Answers { rev, widgets: { \"<ns>/<widget>\": { shown?, open? } }, order }; a widget that is \
      not there has no choice of theirs.";
 const SET_DESCRIPTION: &str = "For the iii app: the person shows, hides, folds or opens a widget beside a conversation, or \
      puts them in another order. What is left out stays, and null takes a choice back. Answers all of it, as \
-     home::context::get does.";
+     cockpit::context::get does.";
 const ON_CHANGED_DESCRIPTION: &str = "The person chose something else for the widgets beside a conversation: observe it. \
-     It has all of it, as home::context::get answers. Only the home worker calls it.";
+     It has all of it, as cockpit::context::get answers. Only the cockpit worker calls it.";
 const PERSONS: &str = "What shows beside a conversation is the person's to choose, there";
 
 /// Of the stored record.
@@ -101,7 +101,7 @@ impl Choice {
             return Ok(Self::new(0));
         }
         if raw["v"].as_u64().is_some_and(|v| v > VERSION.into()) {
-            let why = "a newer home worker wrote it: update this one";
+            let why = "a newer cockpit worker wrote it: update this one";
             return Err(Unavailable::nothing_done(why));
         }
         Self::deserialize(raw).or_else(|why| {

@@ -8,13 +8,13 @@ use serde_json::Value;
 use crate::dashboard::model::{Board, By, View, Who};
 use crate::dashboard::reduce::Refused;
 
-/// `home::on-changed`: one call for each change.
+/// `cockpit::dashboard::on-changed`: one call for each change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Changed {
     /// The board's revision after the change.
     pub rev: u64,
     /// The one before it: a board at this revision becomes the new one by
-    /// putting `views` on and keeping `order`. Any other asks `home::get`.
+    /// putting `views` on and keeping `order`. Any other asks `cockpit::dashboard::get`.
     pub prev_rev: u64,
     pub change_id: String,
     pub by: By,
@@ -89,7 +89,7 @@ pub struct Answer {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Done {
-    /// What `home::undo` takes.
+    /// What `cockpit::dashboard::undo` takes.
     pub id: String,
     /// What it did, as a sentence for the person, without a full stop: "Made
     /// Queue bigger".
