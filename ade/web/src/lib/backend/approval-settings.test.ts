@@ -68,6 +68,22 @@ describe('approveAlways', () => {
 })
 
 describe('onApprovalSettingsChanged', () => {
+  it('drops both listeners when observation fails so setup can retry', async () => {
+    const off = vi.fn()
+    vi.mocked(getIiiClient).mockResolvedValue({
+      browserId: 'b1',
+      on: () => off,
+      addConnectionStateListener: () => off,
+      observe: () => {
+        throw new Error('disconnected')
+      },
+    } as never)
+    await expect(onApprovalSettingsChanged('s1', vi.fn())).rejects.toThrow(
+      'disconnected',
+    )
+    expect(off).toHaveBeenCalledTimes(2)
+  })
+
   it('says so on the event of its session and after a reconnect, until it is left', async () => {
     let event: (payload: unknown) => void = () => {}
     let connection: (state: string) => void = () => {}
@@ -86,8 +102,7 @@ describe('onApprovalSettingsChanged', () => {
       },
     } as never)
     const changed = vi.fn()
-    const leave = onApprovalSettingsChanged('s1', changed)
-    await vi.waitFor(() => expect(observe).toHaveBeenCalled())
+    const leave = await onApprovalSettingsChanged('s1', changed)
     expect(observe).toHaveBeenCalledWith(
       {
         function_id: 'approval::on-settings-changed',
@@ -95,9 +110,9 @@ describe('onApprovalSettingsChanged', () => {
       },
       'iii::console::approval_settings_changed::b1',
     )
-    event({ session_id: 's1', changed_at: 1 })
+    event({ session_id: 's1', event_id: 'one', changed_at: 1 })
     expect(changed).toHaveBeenCalledTimes(1)
-    event({ session_id: 'other', changed_at: 1 })
+    event({ session_id: 'other', event_id: 'two', changed_at: 1 })
     connection('disconnected')
     expect(changed).toHaveBeenCalledTimes(1)
     connection('connected')

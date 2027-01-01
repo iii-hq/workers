@@ -154,25 +154,25 @@ export async function clearApprovalSettings(sessionId: string): Promise<void> {
  * the connection is back and what it said meanwhile is lost. An older gate
  * never says so.
  */
-export function onApprovalSettingsChanged(
+export async function onApprovalSettingsChanged(
   sessionId: string,
   onChanged: () => void,
-): () => void {
-  let disposed = false
-  let off: (() => void) | null = null
-  let offConnection: (() => void) | null = null
-  getIiiClient()
-    .then((client) => {
-      if (disposed) return
-      off = startSettingsChangedSubscription(client, sessionId, onChanged)
-      offConnection = client.addConnectionStateListener((state) => {
-        if (state === 'connected') onChanged()
-      })
-    })
-    .catch(() => {})
-  return () => {
-    disposed = true
-    off?.()
+): Promise<() => void> {
+  const client = await getIiiClient()
+  const offConnection = client.addConnectionStateListener?.((state) => {
+    if (state === 'connected') onChanged()
+  })
+  try {
+    const off =
+      typeof client.observe === 'function'
+        ? startSettingsChangedSubscription(client, sessionId, onChanged)
+        : undefined
+    return () => {
+      off?.()
+      offConnection?.()
+    }
+  } catch (err) {
     offConnection?.()
+    throw err
   }
 }

@@ -133,14 +133,27 @@ export function useApprovalSettings(
   useEffect(() => {
     setLoaded(false)
     readRef.current = false
+    staleRef.current = false
     if (!enabled) {
       setSettings(DEFAULT_APPROVAL_SETTINGS)
       return
     }
     activeRef.current = sessionId
     let cancelled = false
+    let unsubscribe: (() => void) | undefined
     const load = async (tries: number) => {
       try {
+        // Events are not replayed. Subscribe before the first read and keep
+        // the observer while retrying a read the gate did not answer.
+        if (!unsubscribe) {
+          unsubscribe = await onApprovalSettingsChanged(sessionId, () => {
+            if (!cancelled) void refresh()
+          })
+          if (cancelled) {
+            unsubscribe()
+            return
+          }
+        }
         const fetched = await getApprovalSettings(sessionId)
         if (cancelled || activeRef.current !== sessionId) return
         // First-touch initialization: when the backend has no persisted
@@ -195,15 +208,11 @@ export function useApprovalSettings(
     void load(0)
     return () => {
       cancelled = true
+      unsubscribe?.()
       activeRef.current = ''
       // A read still waiting to be repeated is not for the next time.
       refreshRef.current += 1
     }
-  }, [sessionId, enabled, refresh])
-
-  useEffect(() => {
-    if (enabled)
-      return onApprovalSettingsChanged(sessionId, () => void refresh())
   }, [sessionId, enabled, refresh])
 
   const setMode = useCallback(

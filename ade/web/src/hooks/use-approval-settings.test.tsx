@@ -8,6 +8,7 @@ import {
   addAlwaysAllow,
   approveAlways,
   getApprovalSettings,
+  onApprovalSettingsChanged,
   removeAlwaysAllow,
   setApprovalMode,
 } from '@/lib/backend/approval-settings'
@@ -35,10 +36,10 @@ vi.mock('@/lib/backend/approval-settings', async (orig) => ({
   setApprovalMode: vi.fn(),
   addAlwaysAllow: vi.fn(),
   removeAlwaysAllow: vi.fn(),
-  onApprovalSettingsChanged: (_: string, onChanged: () => void) => {
+  onApprovalSettingsChanged: vi.fn(async (_: string, onChanged: () => void) => {
     told.add(onChanged)
     return () => told.delete(onChanged)
-  },
+  }),
 }))
 
 let mounted: Root | undefined
@@ -112,6 +113,36 @@ describe('the mode that shows is the one the gate says', () => {
     vi.useRealTimers()
     vi.mocked(console.error).mockRestore()
     read.mockReset().mockResolvedValue(base)
+  })
+
+  async function mountWhileSubscribing() {
+    let ready: (leave: () => void) => void = () => {}
+    vi.mocked(onApprovalSettingsChanged).mockReturnValueOnce(
+      new Promise((resolve) => {
+        ready = resolve
+      }),
+    )
+    await mount()
+    return ready
+  }
+
+  it('observes before reading once, even when the client is slow', async () => {
+    const ready = await mountWhileSubscribing()
+    expect(read).not.toHaveBeenCalled()
+    const leave = vi.fn()
+    await act(async () => ready(leave))
+    expect(read).toHaveBeenCalledTimes(1)
+    await setEnabled(false)
+    expect(leave).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a subscription that arrived after the chat closed', async () => {
+    const ready = await mountWhileSubscribing()
+    await setEnabled(false)
+    const leave = vi.fn()
+    await act(async () => ready(leave))
+    expect(leave).toHaveBeenCalledTimes(1)
+    expect(read).not.toHaveBeenCalled()
   })
 
   it('shows none after a first read that failed, and the right one after the next', async () => {

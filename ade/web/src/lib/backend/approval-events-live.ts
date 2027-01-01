@@ -96,15 +96,21 @@ function bind<P>(
       return
     onEvent(payload as P)
   })
-  const offObserver = client.observe(
-    {
-      function_id: functionId,
-      ...(sessionId
-        ? { filters: { 'input.session_id': { $eq: sessionId } } }
-        : {}),
-    },
-    `${handlerFn}::${client.browserId}`,
-  )
+  let offObserver: () => void
+  try {
+    offObserver = client.observe(
+      {
+        function_id: functionId,
+        ...(sessionId
+          ? { filters: { 'input.session_id': { $eq: sessionId } } }
+          : {}),
+      },
+      `${handlerFn}::${client.browserId}`,
+    )
+  } catch (err) {
+    off()
+    throw err
+  }
   return () => {
     off()
     try {
