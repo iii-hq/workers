@@ -51,7 +51,7 @@ calls `configuration::set` on its temporary engine.
 |---|---|
 | discovery | Use `{}`. The id matches the namespace, the picker shows Ready, promised functions exist and advertised models load. |
 | reply | Send `say`. Save one reply with `expect`, agent, turn id and stop reason. Report one end. |
-| late | Like reply. Send extra output from the stand-in after the end. Use receipts below. |
+| late | Like reply. Send extra output from the stand-in after the end. It may become a message of its own. The finished reply stays as it is. Use receipts below. |
 | queue | Keep the first turn busy and decline steering. Expect `expect` first, then one new turn for `next` with reply `then`. |
 | failed_start | Refuse the start, or accept it and report failure with a reason. Both must show a readable error in the chat. |
 | slow | Keep working until Stop. Report cancelled before the harness's 15-second deadline. The runner sends the reply case again in the same chat. |
@@ -63,7 +63,7 @@ calls `configuration::set` on its temporary engine.
 | ask_stop | Leave a card open until Stop. Close it. |
 | ask_end | Leave the card visible long enough to read. Close it as the turn ends. The runner sends a late `answer` directly to the worker, which should return `delivered:false`. |
 | ask_two | Ask two questions. Show both cards together or the second after the first answer. Receive `answer` and `second` in question id order for cards shown together and reply with `expect`. |
-| allow, deny | Open a card with `permission` for each case. Give each its own `answer`. Only delivery and successful completion count. |
+| allow, deny | Open a permission card for each case. Give each its own `answer`. Only delivery and successful completion count. |
 
 Use one question per card. Give the option label or free text. The runner
 compares saved messages and counts end events again after 600 ms. Set

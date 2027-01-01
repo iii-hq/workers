@@ -56,9 +56,19 @@ impl Suite<'_> {
             let before = self.rows(&t).await?;
             fs::write(self.stack.dir.path().join("emit-late"), b"")?;
             self.wait_receipt(&t, "late").await?;
-            let after = self.stable(&t, s, 1).await?;
-            ensure!(before == after, "late output changed the finished chat");
-            after
+            s.quiet().await;
+            // It may follow as a message of its own. What was there stays as
+            // it was, and no turn begins.
+            ensure!(
+                self.rows(&t).await?.starts_with(&before),
+                "late output changed the finished chat"
+            );
+            ensure!(
+                self.stack.ends(&t.session).len() == 1
+                    && self.status(&t).await?["status"] != "running",
+                "late output started a turn"
+            );
+            before
         } else {
             self.stable(&t, s, 1).await?
         };

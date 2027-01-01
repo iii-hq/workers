@@ -65,8 +65,10 @@ impl Suite<'_> {
             return Ok((Pass, "Stop closed the open card."));
         }
         for i in 0..if two { 2 } else { 1 } {
+            // The permission object is extra detail for the card. A question
+            // never carries one.
             ensure!(
-                card["permission"].is_object() == permission,
+                permission || card["permission"].is_null(),
                 "the wrong kind of card opened"
             );
             let q = &card["questions"][0];
