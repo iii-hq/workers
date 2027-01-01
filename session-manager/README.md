@@ -650,7 +650,9 @@ iii call session::tool-output::disable-nightly-deletion
 ```
 
 Both switch commands return `on` and the time of the change (`switched_at`
-in epoch ms). Check `on` to confirm the result.
+in epoch ms). Check `on` to confirm the result. If switching off answers with
+an error, it is still on: the running pass stops, but the next night runs. Free
+some disk space, for example, and switch it off again.
 
 - **What goes:** the output that the report counts, by the rules described with
   `session::tool-output::report` above. A one-line note stays in its place, with the
