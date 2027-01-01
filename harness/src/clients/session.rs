@@ -1157,7 +1157,7 @@ impl SessionClient {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .filter_map(|item| LoadedEntry::read(session_id, item.clone()))
             .collect())
     }
 

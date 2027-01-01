@@ -237,7 +237,11 @@ import {
   type ProviderListEntry,
   preferredStartingModel,
 } from '@/lib/models-catalog'
-import { parseNextPromptSetting } from '@/lib/next-prompt'
+import {
+  dismissNextPrompt,
+  parseNextPromptSetting,
+  replyToFollow,
+} from '@/lib/next-prompt'
 import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
@@ -4567,6 +4571,10 @@ export function ChatView({
         open = false
         setPreparing((count) => count - 1)
       }
+      // The suggestion after this reply is used up, also for the view that
+      // stands here when somebody comes back while the message is on its way.
+      const answered = replyToFollow(conversationNowRef.current)
+      if (answered) dismissNextPrompt(answered.id)
       setPreparing((count) => count + 1)
       setSending(true)
       handedOverRef.current = handedOver

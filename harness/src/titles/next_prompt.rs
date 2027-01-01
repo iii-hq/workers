@@ -162,13 +162,19 @@ async fn predict(
     })
 }
 
-/// Nobody types in a sub-agent's chat or an automation's, and nothing is
-/// suggested while a turn runs or a question waits for its answer.
+/// Nobody types in a sub-agent's chat or an automation's, and a side chat is a
+/// question beside one. Nothing is suggested while a turn runs, after one that
+/// failed or was stopped, or while a question waits for its answer.
 fn somebody_types(summary: &SessionSummary) -> bool {
+    use crate::session_status::{AWAITING_ANSWER_REASON, STOPPED_REASON};
     summary.meta_str("parent_session_id").is_none()
+        && summary.meta_str(crate::side_chat::SIDE_CHAT_OF).is_none()
         && summary.kind.as_deref() != Some("automation")
-        && summary.status.as_deref() != Some("working")
-        && summary.status_reason.as_deref() != Some(crate::session_status::AWAITING_ANSWER_REASON)
+        && !matches!(summary.status.as_deref(), Some("working" | "error"))
+        && !matches!(
+            summary.status_reason.as_deref(),
+            Some(AWAITING_ANSWER_REASON | STOPPED_REASON)
+        )
 }
 
 /// The id of the finished reply at the chat's end, when it answers a person

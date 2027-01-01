@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { Switch } from '@/components/shadcn/switch'
 import { useChatSettings } from '@/hooks/use-chat-settings'
-import { setChatSettings } from '@/lib/backend/projects'
 import { errText } from '@/lib/errors'
 import {
   NEXT_PROMPT_DESCRIPTION,
@@ -13,9 +12,9 @@ import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 
 /** Settings › Chat › "Suggest the next prompt", on a harness that has it. */
 export function NextPromptRow() {
-  const { settings } = useChatSettings()
+  const { settings, setNextPrompt } = useChatSettings()
   const on = parseNextPromptSetting(settings)
-  // What was just picked, until the harness announces it to every page.
+  // What was just picked, until the harness has answered.
   const [picked, setPicked] = useState<boolean | null>(null)
   const [error, setError] = useState<string | null>(null)
   if (picked !== null && picked === on) setPicked(null)
@@ -24,7 +23,7 @@ export function NextPromptRow() {
     setPicked(next)
     setError(null)
     try {
-      await setChatSettings({ next_prompt: { enabled: next } })
+      await setNextPrompt(next)
     } catch (err) {
       setError(errText(err))
       setPicked(null)

@@ -29,6 +29,9 @@ use crate::types::turn::{TurnRecord, TurnStatus};
 /// sidebar and the tab row.
 pub const AWAITING_ANSWER_REASON: &str = "awaiting answer";
 
+/// The `done` reason of a turn that somebody stopped.
+pub const STOPPED_REASON: &str = "stopped";
+
 /// The session status a turn status projects to, or `None` while the turn is
 /// live (the loop owns those phases). `ended_on_ask` is a completed turn whose
 /// last step showed a `harness::ask` card.
@@ -40,7 +43,7 @@ pub fn projection_for(
     match status {
         TurnStatus::Completed if ended_on_ask => Some(("done", Some(AWAITING_ANSWER_REASON))),
         TurnStatus::Completed => Some(("done", None)),
-        TurnStatus::Cancelled => Some(("done", Some("stopped"))),
+        TurnStatus::Cancelled => Some(("done", Some(STOPPED_REASON))),
         TurnStatus::Failed => Some(("error", result_error)),
         TurnStatus::Running | TurnStatus::AwaitingFunctions => None,
     }

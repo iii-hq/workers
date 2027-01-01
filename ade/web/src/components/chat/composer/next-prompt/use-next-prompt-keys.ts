@@ -30,7 +30,10 @@ export function useNextPromptKeys(
       target instanceof Element &&
       target.closest('[contenteditable="true"]') !== null &&
       shell.querySelector('[data-next-prompt]') !== null
+    // A space of a keyboard that is plugged in, also on a touch screen.
+    let ofAKeyboard = false
     const onKeyDown = (event: KeyboardEvent) => {
+      ofAKeyboard = event.code === 'Space'
       if (event.isComposing || event.keyCode === 229) return
       if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey)
         return
@@ -45,6 +48,7 @@ export function useNextPromptKeys(
     // A touch keyboard's keydown doesn't say which key it was; the text does.
     const onBeforeInput = (event: InputEvent) => {
       if (event.data !== ' ' && event.data !== FULL_WIDTH_SPACE) return
+      if (ofAKeyboard) return
       // In the middle of a word being composed it can't be stopped, nor meant.
       if (event.isComposing || !event.cancelable) return
       if (!window.matchMedia(TOUCH).matches || !offered(event.target)) return

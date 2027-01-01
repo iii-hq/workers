@@ -132,6 +132,23 @@ describe.each([
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it('a space of a keyboard at a touch screen is a space', async () => {
+    touch = true
+    await render()
+    await press(' ', { code: 'Space' })
+    await act(async () => {
+      field().dispatchEvent(
+        new InputEvent('beforeinput', {
+          data: ' ',
+          inputType: 'insertText',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+    expect(field().textContent).not.toContain('Now commit it.')
+  })
+
   it('a space stays a space with a mouse, in a word being composed, and without one', async () => {
     await render()
     await type(' ')
@@ -247,7 +264,10 @@ describe('when a chat asks for one', () => {
     act(async () => root.render(<Chat messages={messages} offered={offered} />))
   beforeEach(() => {
     turn += 1
-    call.mockResolvedValue({ entry_id: 'e', suggestion: 'Commit it' })
+    call.mockResolvedValue({
+      entry_id: `reply-${turn}`,
+      suggestion: 'Commit it',
+    })
   })
 
   it('once per reply, however often it is drawn', async () => {
@@ -289,13 +309,23 @@ describe('when a chat asks for one', () => {
   it('asks again after "not now", and not after "no idea"', async () => {
     const messages = [reply()]
     call.mockResolvedValueOnce({ entry_id: null, suggestion: null })
-    call.mockResolvedValueOnce({ entry_id: 'e', suggestion: null })
+    call.mockResolvedValueOnce({ entry_id: `reply-${turn}`, suggestion: null })
     for (const asked of [1, 2, 2]) {
       await show(messages)
       expect(call).toHaveBeenCalledTimes(asked)
       expect(seen).toBeUndefined()
       await show(messages, false)
     }
+  })
+
+  it('shows none that follows a reply the page does not have yet', async () => {
+    const messages = [reply({ id: `reply-${turn}:1` })]
+    call.mockResolvedValueOnce({ entry_id: 'later', suggestion: 'Push it' })
+    await show(messages)
+    expect(seen).toBeUndefined()
+    await show(messages, false)
+    await show(messages)
+    expect(seen?.text).toBe('Commit it')
   })
 
   it('drops an answer that comes after the next message', async () => {

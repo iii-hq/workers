@@ -228,6 +228,8 @@ export interface ChatSettingsApi {
    *  folder; undefined until read, and on a harness without it. */
   projectsFolder: string | null | undefined
   setProjectsFolder: (folder: string | null) => Promise<void>
+  /** Whether an open chat suggests the next prompt (`next_prompt`). */
+  setNextPrompt: (enabled: boolean) => Promise<void>
   /** Where Claude Code compacts its chats: null as [`claudeCode`] is. */
   claudeAutoCompact: ClaudeAutoCompact | null
   /** A rejection is thrown back with the shown value restored. */
@@ -304,6 +306,9 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       projectsFolder: parseProjectsFolder(current.settings),
       setProjectsFolder: async (folder: string | null) => {
         set(await setChatSettings({ projects_folder: folder }))
+      },
+      setNextPrompt: async (enabled: boolean) => {
+        set(await setChatSettings({ next_prompt: { enabled } }))
       },
       claudeAutoCompact: parseClaudeAutoCompact(current.settings),
       setClaudeAutoCompact,

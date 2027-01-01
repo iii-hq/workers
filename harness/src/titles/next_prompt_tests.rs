@@ -63,9 +63,12 @@ fn nobody_types_in_a_sub_agents_or_an_automations_chat() {
     assert!(somebody_types(&summary(json!({ "status": "done" }))));
     for over in [
         json!({ "metadata": { "parent_session_id": "s_root" } }),
+        json!({ "metadata": { "side_chat_of": "s_root" } }),
         json!({ "kind": "automation" }),
         json!({ "status": "working" }),
         json!({ "status": "done", "status_reason": "awaiting answer" }),
+        json!({ "status": "done", "status_reason": "stopped" }),
+        json!({ "status": "error", "status_reason": "the provider is down" }),
     ] {
         assert!(!somebody_types(&summary(over.clone())), "{over}");
     }
@@ -184,6 +187,26 @@ async fn one_reply_is_asked_about_once_for_every_client() {
     fake.data.lock().unwrap().messages[1]["entry_id"] = json!("e_later");
     assert_eq!(next(&fake).await.entry_id.as_deref(), Some("e_later"));
     assert_eq!(fake.calls_to("router::draft").len(), 2);
+}
+
+/// What only the person sees goes to no model, and ends no chat for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_only_the_person_sees_is_not_read() {
+    let fake = fake(Ok(draft("Commit it"))).await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        for at in [1, 3] {
+            let mut card = assistant(&format!("e_card_{at}"), "For your eyes only");
+            card["origin"] = json!({ "person_only": true });
+            data.messages.insert(at, card);
+        }
+    }
+    let answer = next(&fake).await;
+    assert_eq!(answer.entry_id.as_deref(), Some("e_reply"));
+    assert_eq!(
+        fake.calls_to("router::draft")[0]["text"],
+        "USER:\nFix the build\n\nASSISTANT:\nDone. The tests pass."
+    );
 }
 
 /// "No idea" is an answer and is kept; a missing router is none.

@@ -38,6 +38,7 @@ vi.mock('./Composer', () => ({
   },
 }))
 
+import { isNextPromptDismissed } from '@/lib/next-prompt'
 import { ChatView } from './ChatView'
 
 let root: Root
@@ -98,6 +99,8 @@ it('offers none while a message is on its way', async () => {
   await act(async () => void mocks.submit?.(message))
   expect(stream).not.toHaveBeenCalled()
   expect(mocks.offered).toHaveBeenLastCalledWith(false)
+  // Nor in a view that is opened meanwhile.
+  expect(isNextPromptDismissed('m2')).toBe(true)
   await act(async () => arrive())
   await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
 })

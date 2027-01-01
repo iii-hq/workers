@@ -7,6 +7,7 @@
  * without a suggestion looks as it always did: no error is ever shown.
  */
 import { getIiiClient } from '@/lib/iii-client'
+import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import type { AssistantMessage, Conversation } from '@/types/chat'
 
 export const NEXT_PROMPT_FUNCTION_ID = 'harness::next-prompt'
@@ -52,7 +53,7 @@ export function nextPromptAfter(
   const key = `${sessionId}\n${replyId}`
   const known = asked.get(key)
   if (known) return known
-  const answer = ask(sessionId)
+  const answer = ask(sessionId, entryIdOfMessage(replyId))
     .catch(() => ({ settled: false, text: null }))
     .then(({ settled, text }) => {
       // Asked again when the chat is looked at the next time.
@@ -63,9 +64,11 @@ export function nextPromptAfter(
   return answer
 }
 
-/** `settled` is false when the harness could not say: no model right now. */
+/** `settled` is false when the harness could not say: no model right now, or
+    the chat has gone on and its answer follows another reply than `entryId`. */
 async function ask(
   sessionId: string,
+  entryId: string,
 ): Promise<{ settled: boolean; text: string | null }> {
   const client = await getIiiClient()
   const answer = await client.call<{
@@ -76,9 +79,10 @@ async function ask(
     { session_id: sessionId },
     { timeoutMs: TIMEOUT_MS },
   )
-  const text = answer?.suggestion
+  if (answer?.entry_id !== entryId) return { settled: false, text: null }
+  const text = answer.suggestion
   return {
-    settled: typeof answer?.entry_id === 'string',
+    settled: true,
     text: typeof text === 'string' && text.trim() ? text : null,
   }
 }
