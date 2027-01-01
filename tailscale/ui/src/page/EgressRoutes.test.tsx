@@ -108,6 +108,9 @@ function worker(routes: RouteSummary[]) {
       return { route: payload?.route, exit_nodes: now.nodes, reason: null }
     }
     if (now.refuses) throw new Error(now.refuses)
+    // As the worker does it: nothing is written over a list other than the one expected.
+    const stored = now.routes.find((other) => other.route === payload?.route)
+    if (JSON.stringify(stored?.exit_nodes) !== JSON.stringify(payload?.expected_exit_nodes)) throw new Error('changed meanwhile')
     now.saved()
     return {}
   })
@@ -194,6 +197,7 @@ describe('an egress route on the page', () => {
     expect(call).toHaveBeenCalledWith('tailscale::egress::routes::set', {
       route: 'home',
       exit_nodes: ['office.example.ts.net', 'router'],
+      expected_exit_nodes: ['router'],
     })
     // The setting arrived: it is the current one, with nothing left to apply.
     expect(label()).toBe('office')
@@ -214,34 +218,42 @@ describe('an egress route on the page', () => {
     expect(page.textContent).toContain('The exit node was not changed: refused: route `home` is locked')
   })
 
-  it('does not write over exit nodes that somebody else changed meanwhile, or bring back a removed route', async () => {
+  it('reads the routes again when somebody else changed them meanwhile, so that applying again keeps what was added', async () => {
     const { host, call, now } = worker([route('home')])
-    const writes = () => call.mock.calls.filter(([id]) => id === 'tailscale::egress::routes::set')
+    const saved = vi.fn()
+    now.saved = saved
     await show(host)
     await choose('office.example.ts.net')
     now.routes[0].exit_nodes = ['router', 'hub']
     await apply()
-    expect(writes()).toEqual([])
-    expect(page.textContent).toContain('The exit node was not changed: its exit nodes were changed meanwhile.')
+    expect(saved).not.toHaveBeenCalled()
+    expect(page.textContent).toContain('The exit node was not changed: changed meanwhile')
 
-    // The routes were read again, so the same choice now keeps what was added.
     await apply()
-    expect(writes().map(([, payload]) => payload)).toEqual([{ route: 'home', exit_nodes: ['office.example.ts.net', 'router', 'hub'] }])
+    expect(call).toHaveBeenCalledWith('tailscale::egress::routes::set', {
+      route: 'home',
+      exit_nodes: ['office.example.ts.net', 'router', 'hub'],
+      expected_exit_nodes: ['router', 'hub'],
+    })
+    expect(saved).toHaveBeenCalledTimes(1)
+    expect(page.textContent).not.toContain('The exit node was not changed')
 
     now.routes = []
     await apply()
-    expect(writes()).toHaveLength(1)
+    expect(saved).toHaveBeenCalledTimes(1)
     expect(page.textContent).toContain('No egress routes')
   })
 
   it('reports nothing once somebody else has set the same exit node', async () => {
-    const { host, call, now } = worker([route('home')])
+    const { host, now } = worker([route('home')])
     await show(host)
     await choose('office.example.ts.net')
     now.routes[0].exit_nodes = ['office', 'router']
     now.nodes = [node('router', { listed_as: 'router' }), node('office', { listed_as: 'office' })]
+    const saved = vi.fn()
+    now.saved = saved
     await apply()
-    expect(call.mock.calls.map(([id]) => id)).not.toContain('tailscale::egress::routes::set')
+    expect(saved).not.toHaveBeenCalled()
     expect(label()).toBe('office')
     expect(button().disabled).toBe(true)
     expect(page.textContent).not.toContain('The exit node was not changed')

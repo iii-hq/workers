@@ -92,18 +92,18 @@ function RouteCard({ host, route, onChanged }: { host: Host; route: RouteSummary
     setSaving(true)
     setError(null)
     try {
-      // The whole list is written, so not over one that somebody else has changed since it was read.
-      const now = (await readRoutes(host.iii)).find((other) => other.route === route.route)
-      if (JSON.stringify(now?.exit_nodes) !== JSON.stringify(route.exit_nodes)) {
-        onChanged()
-        throw new Error(now ? 'its exit nodes were changed meanwhile. Check the choice, then apply it again.' : 'the route was removed meanwhile.')
-      }
-      await host.iii.call('tailscale::egress::routes::set', { route: route.route, exit_nodes: withFirst(route.exit_nodes, node) })
-      onChanged()
+      await host.iii.call('tailscale::egress::routes::set', {
+        route: route.route,
+        exit_nodes: withFirst(route.exit_nodes, node),
+        // The whole list is written, so the worker refuses when somebody else has changed it since it was read.
+        expected_exit_nodes: route.exit_nodes,
+      })
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
       setSaving(false)
+      // Refused or not: the routes may no longer be the ones shown.
+      onChanged()
     }
   }
 
