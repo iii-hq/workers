@@ -37,6 +37,7 @@ import { stashMenu } from './scm-menus'
 import { TextDialog } from './TextDialog'
 import { useSpin } from './use-spin'
 import { VirtualList } from './VirtualList'
+import { refuseUnderAgents } from './working-chats'
 import { writeBranchForStash, writeStashMessage } from './written-texts'
 
 interface StashViewProps {
@@ -362,6 +363,7 @@ export function StashView({
           if (!stash) return
           if (name !== '') {
             void perform('branch', async () => {
+              await refuseUnderAgents(host, root ?? '')
               await gitStashBranch(host, root ?? '', name, stash.ref)
               return `switched to ${name} with ${stash.ref} applied`
             })

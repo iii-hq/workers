@@ -15,7 +15,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use iii_sdk::errors::Error;
-use iii_sdk::{Call, CallAction, CallRequest, IIIClient, Keys, Match, RegisterFunction};
+use iii_sdk::{
+    Call, CallAction, CallRequest, IIIClient, Keys, Match, ObserveRejection, Observer,
+    RegisterFunction,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,6 +26,7 @@ use serde_json::{Value, json};
 pub const ON_SESSION_STARTED_FN: &str = "browser::on-session-started";
 pub const ON_SESSION_STOPPED_FN: &str = "browser::on-session-stopped";
 pub const ON_SESSION_UPDATED_FN: &str = "browser::on-session-updated";
+pub const ON_STEP_FN: &str = "browser::on-step";
 pub const ON_NAVIGATED_FN: &str = "browser::on-navigated";
 pub const ON_CONSOLE_EVENT_FN: &str = "browser::on-console-event";
 pub const ON_NETWORK_EVENT_FN: &str = "browser::on-network-event";
@@ -46,6 +50,7 @@ pub enum EventKind {
     SessionStarted,
     SessionStopped,
     SessionUpdated,
+    Step,
     Navigated,
     ConsoleEvent,
     NetworkEvent,
@@ -67,6 +72,7 @@ impl EventKind {
             EventKind::SessionStarted => ON_SESSION_STARTED_FN,
             EventKind::SessionStopped => ON_SESSION_STOPPED_FN,
             EventKind::SessionUpdated => ON_SESSION_UPDATED_FN,
+            EventKind::Step => ON_STEP_FN,
             EventKind::Navigated => ON_NAVIGATED_FN,
             EventKind::ConsoleEvent => ON_CONSOLE_EVENT_FN,
             EventKind::NetworkEvent => ON_NETWORK_EVENT_FN,
@@ -82,11 +88,12 @@ impl EventKind {
         }
     }
 
-    pub fn all() -> [EventKind; 15] {
+    pub fn all() -> [EventKind; 16] {
         [
             EventKind::SessionStarted,
             EventKind::SessionStopped,
             EventKind::SessionUpdated,
+            EventKind::Step,
             EventKind::Navigated,
             EventKind::ConsoleEvent,
             EventKind::NetworkEvent,
@@ -127,8 +134,19 @@ impl EventKind {
             }
             EventKind::SessionUpdated => {
                 "A browser tab woke up (page open again), went to sleep (page closed, tab kept), \
-                 its page's title changed, or somebody else has the page now (`holder`). Returns the SessionUpdatedEvent it is called with. \
+                 its page's title changed, somebody else has the page now (`holder`), more or fewer \
+                 of its questions wait for whoever watches it (`asks`; observing this function \
+                 doesn't count as watching), or the number of things wrong on it changed (`wrong`). Returns the SessionUpdatedEvent it is called with. \
                  No args; filter on input.session_id. Private: only the browser worker calls it."
+            }
+            EventKind::Step => {
+                "An agent began something in a tab, ended it, or Chromium said what it is on: the \
+                 step as it is now, by its id (browser::steps::read gives the last ones). Events \
+                 may overtake one another, so go by step.rev, which rises with each change: of \
+                 two with one id the higher is so, also after the step ended, as the next write \
+                 in a row goes on with it. An id you don't have is a step of its own; steps are \
+                 in the order of their ids. Returns the StepEvent it is called with. No args; filter on input.session_id. \
+                 Private: only the browser worker calls it."
             }
             EventKind::Navigated => {
                 "A tab's page committed a navigation. Returns the NavigatedEvent it is called \
@@ -147,8 +165,8 @@ impl EventKind {
             }
             EventKind::Picked => {
                 "The human picked an element in inspect mode. Returns the PickedEvent it is \
-                 called with. No args; filter on input.session_id. Private: only the browser \
-                 worker calls it."
+                 called with. No args; filter on input.session_id. Not for agents: a pick is \
+                 theirs once the person sends it. Private: only the browser worker calls it."
             }
             EventKind::HandoffRequested => {
                 "An agent asked a human for a step on a tab's page (CAPTCHA, 2FA, payment). \
@@ -213,6 +231,7 @@ impl EventKind {
             EventKind::SessionStarted => event_source::<SessionStartedEvent>(),
             EventKind::SessionStopped => event_source::<SessionStoppedEvent>(),
             EventKind::SessionUpdated => event_source::<SessionUpdatedEvent>(),
+            EventKind::Step => event_source::<StepEvent>(),
             EventKind::Navigated => event_source::<NavigatedEvent>(),
             EventKind::ConsoleEvent => event_source::<ConsoleEventPayload>(),
             EventKind::NetworkEvent => event_source::<NetworkEventPayload>(),
@@ -303,11 +322,31 @@ fn session_match() -> Match {
     )
 }
 
-/// Register the event functions. The match hooks of those matched by session
-/// are set by id first, so they file every observer.
+/// Where every observer an agent sets up delivers (the harness's
+/// `observer_deliver.rs`), whatever it does with the event.
+const AGENTS_TARGET: &str = "harness::observer::deliver";
+const NOT_FOR_AGENTS: &str = "the live picture, what a person picks and the field they are in are \
+     for people who watch: an agent looks with browser::snapshot or browser::screenshot, and gets \
+     a pick when the person sends it";
+
+/// Register the event functions. The match hooks of those matched by session,
+/// and the refusals of an agent's observer, are set by id first, so they see
+/// every observer.
 pub fn register_event_functions(iii: &IIIClient) {
     for kind in EventKind::all().iter().filter(|k| k.matched_by_session()) {
         iii.on_observation_match_for(kind.function_id(), session_match());
+    }
+    for kind in [
+        EventKind::FrameEvent,
+        EventKind::Picked,
+        EventKind::FieldEvent,
+    ] {
+        iii.on_observer_added_for(kind.function_id(), |observer: Observer| async move {
+            if observer.target() == AGENTS_TARGET {
+                return Err(ObserveRejection::new("NOT_FOR_AGENTS", NOT_FOR_AGENTS));
+            }
+            Ok(())
+        });
     }
     for kind in EventKind::all() {
         iii.register_function(kind.function_id(), kind.registration());
@@ -358,9 +397,9 @@ pub struct SessionStoppedEvent {
 /// `browser::on-session-updated` — a tab woke up (`active: true`, its page is
 /// open again), went to sleep (`active: false`, page closed, tab kept), its
 /// live page's title changed (`active: true`; reported by an in-page title
-/// watcher the page cannot see), its `holder` did, or how many things are wrong
-/// on it (what goes wrong within a second comes in one event). The tab strip
-/// re-reads `browser::sessions::list` on this; URL moves arrive as
+/// watcher the page cannot see), its `holder` or its `asks` did, or how many
+/// things are wrong on it (what goes wrong within a second comes in one event).
+/// The tab strip re-reads `browser::sessions::list` on this; URL moves arrive as
 /// `browser::on-navigated`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionUpdatedEvent {
@@ -371,6 +410,10 @@ pub struct SessionUpdatedEvent {
     /// Who has the page now, as in `browser::sessions::list`. Null: nobody.
     #[serde(default)]
     pub holder: Option<crate::holder::Holder>,
+    /// How many questions of the page wait for the person who watches it, as in
+    /// `browser::sessions::list`.
+    #[serde(default)]
+    pub asks: u32,
     /// Things that went wrong on the page since it was opened, as in
     /// `browser::sessions::list`.
     #[serde(default)]
@@ -384,6 +427,14 @@ pub struct NavigatedEvent {
     pub session_id: String,
     pub url: String,
     pub timestamp: i64,
+}
+
+/// `browser::on-step` — an agent began something in a tab, or ended it. Several
+/// for one step: it is the same one as long as its `id` is.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StepEvent {
+    pub session_id: String,
+    pub step: crate::steps::Step,
 }
 
 /// `browser::on-download-changed` — a download in the session started,
@@ -417,6 +468,9 @@ pub struct RecordingChangedEvent {
     pub recording_id: String,
     pub session_id: String,
     pub change: RecordingChange,
+    /// Who began it. Absent for one of an older worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<crate::recorder::starter::StartedBy>,
     pub timestamp: i64,
 }
 
@@ -688,6 +742,7 @@ mod tests {
                 "browser::on-session-started",
                 "browser::on-session-stopped",
                 "browser::on-session-updated",
+                "browser::on-step",
                 "browser::on-navigated",
                 "browser::on-console-event",
                 "browser::on-network-event",
@@ -716,6 +771,18 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    /// The harness may rename it: the refusal has to follow.
+    #[test]
+    fn an_agents_observer_is_known_by_the_harness_own_target() {
+        let source = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../harness/src/functions/observer_deliver.rs"
+        );
+        let harness = std::fs::read_to_string(source).expect("the harness, beside this worker");
+        let target = format!("pub const DELIVER_ID: &str = \"{AGENTS_TARGET}\";");
+        assert!(harness.contains(&target), "no `{target}` in {source}");
     }
 
     #[test]

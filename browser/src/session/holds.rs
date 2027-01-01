@@ -1,18 +1,19 @@
 //! Who has each page (`crate::holder`), put to work: agents are told, observers
-//! hear of it, and what ends by itself ends.
+//! hear of it and of how many questions of the page wait, and what ends by itself
+//! ends.
 
 use std::collections::HashSet;
 use std::sync::Weak;
 use std::time::Duration;
 
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::caller::{Caller, Names};
 use crate::events::{HandoffRequestedEvent, HandoffResolvedEvent};
 use crate::field::By;
 use crate::functions::handoff::{WaitingHandoff, resolved_via};
 use crate::holder::words::{self, Owner};
-use crate::holder::{Deed, Held, Holder, Holds, How, Now, Place, Untold, Who};
+use crate::holder::{Deed, Held, Holder, HolderKind, Holds, How, Now, Place, Untold, Who};
 
 use super::*;
 
@@ -28,15 +29,24 @@ pub(super) struct Holding {
     /// A conversation rests that `message` waits for.
     pub turns: watch::Sender<()>,
     names: Arc<Names>,
-    /// Kept while a tab's state is read and told, so that an older one is never
-    /// told last.
-    pub telling: tokio::sync::Mutex<()>,
+    /// More or fewer questions of some page wait (`crate::field::ask`).
+    pub asks: Arc<Notify>,
+    /// What was last told of each tab. Kept while its state is read and told, so
+    /// that an older one is never told last.
+    pub telling: tokio::sync::Mutex<HashMap<String, Shown>>,
+}
+
+/// What `browser::on-session-updated` says of a tab that the keeper looks after.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Shown {
+    /// Without its step: those are told on their own.
+    pub holder: Option<Holder>,
+    pub asks: u32,
 }
 
 /// What the keeper has told of already.
 #[derive(Default)]
 struct Told {
-    holders: HashMap<String, Holder>,
     /// The state of what a person has that whoever waits was told of.
     rev: u64,
     /// The same as `tabs.json` has it.
@@ -266,11 +276,43 @@ impl Sessions {
     }
 
     pub fn holder(&self, tab: &str) -> Option<Holder> {
-        let mut holder = self.holds().holder(tab)?;
+        let holder = self.holds().holder(tab)?;
+        // A step is of whoever acts: a sub-agent, and not the conversation it is
+        // part of, which is the one that is shown.
+        let who = holder.conversation.as_ref().map(|agent| agent.id.clone());
+        let mut holder = self.named(holder);
+        if holder.kind == HolderKind::Agent {
+            holder.step = self.tab(tab).and_then(|tab| tab.newest_step_of(&who));
+        }
+        Some(holder)
+    }
+
+    /// With the conversation that a person sees for it. Whatever goes by the id of
+    /// who acts reads it before this.
+    fn named(&self, mut holder: Holder) -> Holder {
         if let Some(conversation) = &mut holder.conversation {
             *conversation = self.holding.names.of(&conversation.id);
         }
-        Some(holder)
+        holder
+    }
+
+    /// Who has the page, by the id of who acts.
+    fn agent_in(&self, tab: &str) -> Option<String> {
+        let holder = self.holds().holder(tab)?;
+        Some(holder.conversation?.id)
+    }
+
+    pub(super) fn shown(&self, tab: &str) -> Shown {
+        let holder = self.holds().holder(tab);
+        Shown {
+            holder: holder.map(|holder| self.named(holder)),
+            asks: self.asks(tab),
+        }
+    }
+
+    /// How many questions of the page wait for whoever watches it.
+    pub fn asks(&self, tab: &str) -> u32 {
+        self.get(tab).map_or(0, |session| session.asks().count())
     }
 
     pub fn names(&self) -> &Arc<Names> {
@@ -282,9 +324,7 @@ impl Sessions {
     pub async fn name_conversations(&self, tabs: &[Arc<Tab>]) {
         let mut ids: HashSet<String> = HashSet::new();
         for tab in tabs {
-            let holder = self.holds().holder(&tab.id);
-            let of_holder = holder.and_then(|holder| holder.conversation);
-            ids.extend(of_holder.map(|conversation| conversation.id));
+            ids.extend(self.agent_in(&tab.id));
             ids.extend(tab.conversation_id.clone());
         }
         let ids = ids.into_iter().collect();
@@ -415,7 +455,7 @@ impl Sessions {
             return;
         };
         let mut changed = self.holding.changed.subscribe();
-        let names = self.holding.names.clone();
+        let (names, asks) = (self.holding.names.clone(), self.holding.asks.clone());
         let sessions = Arc::downgrade(self);
         runtime.spawn(async move {
             let mut told = Told::default();
@@ -435,6 +475,7 @@ impl Sessions {
                         return;
                     },
                     () = names.changed.notified() => {}
+                    () = asks.notified() => {}
                     () = tokio::time::sleep(TICK), if !is_idle => {}
                 }
             }
@@ -479,22 +520,20 @@ impl Sessions {
         let tabs = self.list_tabs();
         let mut ids = Vec::new();
         for tab in &tabs {
-            let holder = self.holder(&tab.id);
-            let of_holder = holder
-                .as_ref()
-                .and_then(|holder| holder.conversation.as_ref());
-            ids.extend(of_holder.map(|conversation| conversation.id.clone()));
-            if told.holders.get(&tab.id) == holder.as_ref() {
-                continue;
-            }
-            self.emit_updated(tab).await;
-            match holder {
-                Some(holder) => told.holders.insert(tab.id.clone(), holder),
-                None => told.holders.remove(&tab.id),
+            ids.extend(self.agent_in(&tab.id));
+            let shown = self.shown(&tab.id);
+            let is_told = {
+                let told = self.holding.telling.lock().await;
+                let told = told.get(&tab.id);
+                told.map_or(shown == Shown::default(), |told| *told == shown)
             };
+            if !is_told {
+                self.emit_updated(tab).await;
+            }
         }
-        told.holders
-            .retain(|id, _| tabs.iter().any(|tab| tab.id == *id));
+        let mut telling = self.holding.telling.lock().await;
+        telling.retain(|id, _| self.tab(id).is_some());
+        drop(telling);
         // Not waited for: `Names::changed` brings the keeper back.
         let (names, iii) = (self.holding.names.clone(), self.iii.clone());
         tokio::spawn(async move { names.look_up(&iii, ids).await });
@@ -561,6 +600,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::caller::Conversation;
     use crate::config::WorkerConfig;
 
     struct Dir(PathBuf);
@@ -596,6 +636,113 @@ mod tests {
         let tab = Arc::new(Tab::new(&sessions.next_id(), &request, None));
         sessions.tabs.lock().unwrap().push(tab.clone());
         tab
+    }
+
+    /// What observers of every tab hear.
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<serde_json::Value>>);
+
+    #[async_trait::async_trait]
+    impl crate::events::EventSink for Heard {
+        fn is_observed(&self, kind: EventKind, _: &str) -> bool {
+            matches!(kind, EventKind::SessionUpdated)
+        }
+
+        async fn call(&self, _: EventKind, event: serde_json::Value) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    fn heard_registry(dir: &Dir) -> (Arc<Sessions>, Arc<Heard>) {
+        let cfg = WorkerConfig {
+            data_dir: dir.0.to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        let iii = iii_sdk::IIIClient::new("ws://127.0.0.1:9");
+        let heard = Arc::new(Heard::default());
+        let emitter = Arc::new(Emitter::new(heard.clone()));
+        let sessions = Sessions::new(cfg.into_shared(), emitter, Arc::new(iii));
+        (sessions, heard)
+    }
+
+    // Prevents: a tab goes to sleep with a question of its page's, which is told
+    // with that, and the next one is taken for the one that was told before.
+    #[tokio::test]
+    async fn what_was_told_of_a_tab_with_something_else_counts_as_told() {
+        let dir = Dir::new();
+        let (sessions, heard) = heard_registry(&dir);
+        let tab = open(&sessions, OpenRequest::default());
+        let asked = Shown {
+            holder: None,
+            asks: 1,
+        };
+        let telling = &sessions.holding.telling;
+        telling.lock().await.insert(tab.id.clone(), asked);
+        sessions.emit_updated(&tab).await;
+        assert_eq!(telling.lock().await[&tab.id], Shown::default());
+        // Nor is it told twice.
+        sessions.keep_holds(&mut Told::default()).await;
+        assert_eq!(heard.0.lock().unwrap().len(), 1);
+        assert_eq!(heard.0.lock().unwrap()[0]["asks"], 0);
+        // And a tab that is gone is not kept.
+        sessions.remove_tab(&tab.id, "stopped");
+        sessions.keep_holds(&mut Told::default()).await;
+        assert!(telling.lock().await.is_empty());
+    }
+
+    // Prevents: a screen that puts an event's `holder` in its row goes back to an
+    // older step, as those are told on their own.
+    #[tokio::test]
+    async fn whose_page_it_is_is_told_without_a_step() {
+        let dir = Dir::new();
+        let (sessions, heard) = heard_registry(&dir);
+        let tab = open(&sessions, OpenRequest::default());
+        let who = Some("s_1".to_string());
+        let _acts = sessions.agent_acts(&tab.id, &who).unwrap();
+        let _step = sessions.agent_does(&tab, Doing::Look, &who);
+        assert!(sessions.holder(&tab.id).unwrap().step.is_some());
+        sessions.emit_updated(&tab).await;
+        let told = heard.0.lock().unwrap();
+        let holder = &told.last().unwrap()["holder"];
+        assert_eq!(holder["conversation"]["id"], "s_1", "{holder}");
+        assert!(holder.get("step").is_none(), "{holder}");
+    }
+
+    // Prevents: a tab that a sub-agent has shows what the agent that began it did
+    // there last, or nothing, as the steps are looked for by the conversation that
+    // is shown.
+    #[tokio::test]
+    async fn the_step_of_a_page_is_of_the_sub_agent_that_has_it() {
+        let dir = Dir::new();
+        let (sessions, heard) = heard_registry(&dir);
+        let tab = open(&sessions, OpenRequest::default());
+        let (parent, sub) = (Some("s_1".to_string()), Some("s_1_a".to_string()));
+        let checkout = Conversation {
+            id: "s_1".to_string(),
+            name: Some("Checkout redesign".to_string()),
+        };
+        sessions.names().is_seen_as("s_1_a", checkout.clone());
+        let does = |who: &Who, key| {
+            let acts = sessions.agent_acts(&tab.id, who).unwrap();
+            let step = sessions.agent_does(&tab, Doing::Key(key), who);
+            step.is_over(true);
+            acts
+        };
+        let _acts = [does(&parent, "Enter"), does(&sub, "Tab")];
+        // It did something there again, and the page is still the sub-agent's.
+        sessions.agent_does(&tab, Doing::Key("End"), &parent);
+        let holder = sessions.holder(&tab.id).unwrap();
+        assert_eq!(holder.conversation, Some(checkout.clone()));
+        assert_eq!(holder.step.unwrap().text, "Pressed Tab");
+
+        // Its name is kept fresh for as long as it has the page.
+        sessions.keep_holds(&mut Told::default()).await;
+        let told = heard.0.lock().unwrap().last().unwrap()["holder"].clone();
+        assert_eq!(told["conversation"], serde_json::json!(checkout));
+        while !sessions.names().is_asked_for("s_1_a") {
+            assert!(!sessions.names().is_asked_for("s_1"));
+            tokio::task::yield_now().await;
+        }
     }
 
     #[tokio::test]
