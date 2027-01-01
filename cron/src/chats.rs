@@ -1,0 +1,130 @@
+//! One observer per event for the worker. A chat's waiters hear only that it
+//! may have changed. Each asks the harness what that means for its own run.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use iii_sdk::errors::Error;
+use iii_sdk::runtime::FunctionRef;
+use iii_sdk::{Capture, IIIClient, Observed, ObserverHandle, RegisterFunction, Source};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+use tokio::time::Instant;
+
+pub(crate) const FIRST_LOOK: Duration = Duration::from_secs(5);
+const LONGEST: Duration = Duration::from_secs(60);
+const TARGET: &str = "cron::on-chat-changed";
+const EVENTS: [&str; 5] = [
+    "harness::on-turn-started",
+    "harness::on-turn-completed",
+    "harness::on-observers-changed",
+    "harness::on-ask-settled",
+    "session::on-deleted",
+];
+
+#[derive(Deserialize, JsonSchema)]
+struct Chat {
+    session_id: String,
+}
+
+type Listeners = HashMap<String, Vec<Arc<Notify>>>;
+
+#[derive(Clone, Default)]
+pub struct ChatChanges(Arc<Mutex<Listeners>>);
+
+impl ChatChanges {
+    pub(crate) fn register(&self, iii: &IIIClient) -> (FunctionRef, Vec<ObserverHandle>) {
+        let changes = self.clone();
+        let target = iii.register_function(
+            TARGET,
+            RegisterFunction::new(move |event: Observed<Value, Chat>| {
+                if let Some(chat) = event.output {
+                    changes.signal(&chat.session_id);
+                }
+                Ok::<_, Error>(())
+            })
+            .description("Internal: asks runs waiting on this chat to check it again.")
+            .metadata(json!({ "internal": true })),
+        );
+        let observers =
+            EVENTS.map(|id| iii.observe(Source::function(id).capture([Capture::Output]), TARGET));
+        (target, observers.into())
+    }
+
+    fn listeners(&self) -> MutexGuard<'_, Listeners> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn signal(&self, session_id: &str) {
+        if let Some(waiting) = self.listeners().get(session_id) {
+            for changes in waiting {
+                changes.notify_one();
+            }
+        }
+    }
+
+    /// Subscribe before asking. A change during the call stays unread until
+    /// the next wait, and a hundred such changes still mean one more look.
+    pub(crate) fn listen(&self, session_id: &str) -> ChatWait {
+        let changes = Arc::new(Notify::new());
+        self.listeners()
+            .entry(session_id.to_owned())
+            .or_default()
+            .push(changes.clone());
+        ChatWait {
+            chats: self.clone(),
+            session_id: session_id.to_owned(),
+            changes,
+            delay: FIRST_LOOK,
+        }
+    }
+}
+
+pub(crate) struct ChatWait {
+    chats: ChatChanges,
+    pub(crate) session_id: String,
+    changes: Arc<Notify>,
+    delay: Duration,
+}
+
+impl Drop for ChatWait {
+    fn drop(&mut self) {
+        let mut listeners = self.chats.listeners();
+        let Some(waiting) = listeners.get_mut(&self.session_id) else {
+            return;
+        };
+        waiting.retain(|changes| !Arc::ptr_eq(changes, &self.changes));
+        if waiting.is_empty() {
+            listeners.remove(&self.session_id);
+        }
+    }
+}
+
+impl ChatWait {
+    pub(crate) fn next_in(&mut self, delay: Duration) {
+        self.delay = delay;
+    }
+
+    /// A lost event or an older harness can cost at most a minute. Leave
+    /// time for the answer even on a short run. A carried turn has no deadline.
+    pub(crate) async fn wait(&mut self, deadline: Option<Instant>) {
+        let mut wait = self.delay;
+        if let Some(up) = deadline {
+            let left = up.duration_since(Instant::now());
+            wait = wait
+                .min((left / 2).max(Duration::from_millis(250)))
+                .min(left);
+        }
+        self.delay = if tokio::time::timeout(wait, self.changes.notified())
+            .await
+            .is_ok()
+        {
+            FIRST_LOOK
+        } else {
+            (self.delay * 2).clamp(FIRST_LOOK, LONGEST)
+        };
+    }
+}

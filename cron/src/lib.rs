@@ -2,6 +2,7 @@ pub mod agents;
 pub mod boot;
 pub mod bus;
 pub mod cadence;
+mod chats;
 pub mod definition;
 pub mod describe;
 pub mod fire;

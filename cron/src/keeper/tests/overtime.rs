@@ -171,3 +171,31 @@ async fn pausing_or_deleting_stops_the_late_runs_status_checks() {
         keeper.shutdown();
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_checks_at_once_and_a_late_run_hears_when_to_ask_again() {
+    let world = World::new();
+    stands(&world, "running");
+    world.serves(SEND, Duration::ZERO, Ok(Value::Null));
+    let once = Wanted {
+        missed: Some(Missed::RunOnce),
+        expression: Some(HOURLY.into()),
+        ..asking()
+    };
+    let id = left_behind(&world, once, TimeDelta::hours(2), None);
+    let chat = format!("cron-{id}");
+    tamper(&world, &runs_of(&id), &id, |record| {
+        record["latest"] = json!({"id": "old", "status": "failed", "session_id": chat});
+    });
+    let from = tokio::time::Instant::now();
+    let keeper = start(&world).await;
+    until("the first look", || !world.calls_of(STATUS).is_empty()).await;
+    keeper.bus.chat_changes().signal(&chat);
+    until("it asks again", || world.calls_of(STATUS).len() == 2).await;
+    assert_eq!(sent(&world), 0);
+    stands(&world, "completed");
+    keeper.bus.chat_changes().signal(&chat);
+    until("it sends the late prompt", || sent(&world) == 1).await;
+    assert!(from.elapsed() < Duration::from_secs(5));
+    keeper.shutdown();
+}

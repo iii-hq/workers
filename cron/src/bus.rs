@@ -14,6 +14,8 @@ use iii_sdk::runtime::IIIConnectionState;
 use iii_sdk::{CallAction, CallRequest, CallRequestWithMetadata, IIIClient};
 use serde_json::Value;
 
+pub use crate::chats::ChatChanges;
+
 /// A boxed answer: the trait is used as an object.
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -65,16 +67,22 @@ pub trait Bus: Send + Sync + 'static {
     /// Whether the engine is there. The answers of the calls in progress are
     /// lost when it goes.
     fn connected(&self) -> bool;
+
+    fn chat_changes(&self) -> &ChatChanges;
 }
 
 /// The engine this worker is connected to.
 pub struct EngineBus {
     iii: Arc<IIIClient>,
+    changes: ChatChanges,
 }
 
 impl EngineBus {
     pub fn new(iii: Arc<IIIClient>) -> Self {
-        Self { iii }
+        Self {
+            iii,
+            changes: ChatChanges::default(),
+        }
     }
 }
 
@@ -131,6 +139,10 @@ impl Bus for EngineBus {
                 tracing::warn!(%function_id, %error, "event not sent");
             }
         });
+    }
+
+    fn chat_changes(&self) -> &ChatChanges {
+        &self.changes
     }
 
     fn connected(&self) -> bool {

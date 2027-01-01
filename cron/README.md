@@ -599,10 +599,15 @@ sub-agent is not seen: that run says that the agent was still working.
 
 ### A late run
 
-A catch-up run waiting for an earlier agent checks its status every five
-seconds until it can run or the schedule is paused or deleted. A turn ending
-doesn't say whether sub-agents or observers are done, and a completion event
-missed during a restart could leave the schedule waiting forever.
+A catch-up run checks at once whether the earlier agent is still working.
+It waits until it can run or the schedule is paused or deleted.
+
+Both the run following its own agent and a catch-up run check the chat when
+a turn starts or ends, a question closes, the chat's observers change or
+the chat is deleted. The turn that ended may belong to someone else. Only
+what the harness says about the chat and the prompt counts. In case an
+event is lost, cron also checks after 5 seconds, then 10, 20, 40 and once
+a minute. It checks sooner when the run is nearly out of time.
 
 Every run says at the end of its prompt which day and time it is, on the
 schedule's clock: an agent may not know which day "today" is. One that starts in

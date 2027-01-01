@@ -12,7 +12,7 @@ use iii_sdk::runtime::FunctionRef;
 use iii_sdk::{IIIClient, ObserverHandle, ObserverOptions, RegisterFunction, Source};
 use serde_json::json;
 
-use crate::bus::EngineBus;
+use crate::bus::{Bus, EngineBus};
 use crate::keeper::{Keeper, Patience};
 use crate::manage;
 use crate::native_ui;
@@ -30,6 +30,7 @@ pub struct BootHandle {
     keeper: Arc<Keeper>,
     /// `cron::schedules::*`, `cron::runs::list` and the events.
     functions: Vec<FunctionRef>,
+    observers: Vec<ObserverHandle>,
     native_ui: NativeUiHandle,
     webhook: ObserverHandle,
     iii: Arc<IIIClient>,
@@ -45,6 +46,9 @@ impl BootHandle {
         let _ =
             tokio::time::timeout(std::time::Duration::from_secs(2), self.webhook.dispose()).await;
         self.native_ui.unregister();
+        for observer in &self.observers {
+            let _ = observer.dispose().await;
+        }
         for function in &self.functions {
             function.unregister();
         }
@@ -79,6 +83,7 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
 pub fn start_with(iii: Arc<IIIClient>, targets: SavedTargets) -> BootHandle {
     let scheduler = Arc::new(Scheduler::new(Arc::new(OnTickCaller::new(iii.clone()))));
     let bus = Arc::new(EngineBus::new(iii.clone()));
+    let (chat_changed, observers) = bus.chat_changes().register(&iii);
     let keeper = Keeper::start(bus, Patience::default(), targets);
     let changed = keeper.clone();
     let on_tick = on_tick::register(
@@ -92,6 +97,7 @@ pub fn start_with(iii: Arc<IIIClient>, targets: SavedTargets) -> BootHandle {
         keeper.clone(),
     ));
     let mut functions = schedules::register(&iii, schedules.clone());
+    functions.push(chat_changed);
     functions.extend(manage::register(&iii, keeper.clone(), schedules));
 
     let (receiver, webhook) = register_webhook(&iii, keeper.clone());
@@ -104,6 +110,7 @@ pub fn start_with(iii: Arc<IIIClient>, targets: SavedTargets) -> BootHandle {
         on_tick,
         keeper,
         functions,
+        observers,
         native_ui,
         webhook,
         iii,

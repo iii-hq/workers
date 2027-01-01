@@ -103,9 +103,6 @@ pub const MAX_SCHEDULES: usize = 500;
 const SWAPS: usize = 8;
 /// How often a fire looks whether the one before it was claimed.
 const CLAIM_POLL: Duration = Duration::from_millis(50);
-/// A turn ending says nothing about work it left to sub-agents or observers,
-/// and a completion event missed during a restart would hold the run forever.
-const AT_WORK_POLL: Duration = Duration::from_secs(5);
 
 pub mod codes {
     /// Nothing was changed.
@@ -1273,7 +1270,10 @@ impl Keeper {
         };
         let due = due.with_its_turn();
         let asked = tokio::time::Instant::now();
-        if overlap == Overlap::Skip && self.outlasted(&entry).await {
+        if overlap == Overlap::Skip
+            && let Some(chat) = Self::previous_agent(&entry)
+            && is_at_work(self.bus.as_ref(), &chat).await
+        {
             if let Some(_due) = entry.left_to_late(due) {
                 self.pass_busy(&entry, at, true).await;
             }
@@ -1284,24 +1284,17 @@ impl Keeper {
         self.run(&entry, Cause::OnTime(at), give_up, due).await;
     }
 
-    /// Whether the agent of the last run is still at it in the schedule's own
-    /// chat, although the run is over: its time was up, say. Another prompt
-    /// would only wait behind it, and each later one too. In a chat somebody
-    /// chose others may be at work, and nobody can say which it is.
-    async fn outlasted(&self, entry: &Entry) -> bool {
+    /// Which chat to check for an agent whose run may have ended before
+    /// it did. In a chat somebody chose, others may be at work.
+    fn previous_agent(entry: &Entry) -> Option<String> {
         let (definition, log) = (entry.definition(), entry.log());
         let Work::Agent { agent } = &definition.target else {
-            return false;
+            return None;
         };
-        let chat = chat_of(&definition, &log, None).filter(|_| agent.session_id.is_none());
-        let Some(chat) = chat else {
-            return false;
-        };
+        let chat = chat_of(&definition, &log, None).filter(|_| agent.session_id.is_none())?;
         // One whose end is not written down yet counts as well.
-        let last = log.active.last().or(log.latest.as_ref());
-        last.is_some_and(|run| {
-            run.status != RunStatus::Ok && run.session_id.as_ref() == Some(&chat)
-        }) && is_at_work(self.bus.as_ref(), &chat).await
+        let last = log.active.last().or(log.latest.as_ref())?;
+        (last.status != RunStatus::Ok && last.session_id.as_ref() == Some(&chat)).then_some(chat)
     }
 
     /// A fire came while a run was in progress, or its agent was still at it.
@@ -1427,16 +1420,27 @@ impl Keeper {
                 let ready = async {
                     let patience = keeper.patience.grace.to_std().unwrap_or_default();
                     target_is_there(keeper.bus.as_ref(), &definition, patience).await;
+                    let mut waiting: Option<crate::chats::ChatWait> = None;
                     loop {
                         let turn = entry.turn.lock().await;
                         // Fires that pass meanwhile are left to this run too.
-                        if entry.definition().overlap != Overlap::Skip
-                            || !keeper.outlasted(&entry).await
-                        {
+                        if entry.definition().overlap != Overlap::Skip {
+                            break turn;
+                        }
+                        let Some(chat) = Self::previous_agent(&entry) else {
+                            break turn;
+                        };
+                        // After a restart look at once, already listening.
+                        if waiting.as_ref().is_some_and(|w| w.session_id != chat) {
+                            waiting = None;
+                        }
+                        let changes =
+                            waiting.get_or_insert_with(|| keeper.bus.chat_changes().listen(&chat));
+                        if !is_at_work(keeper.bus.as_ref(), &chat).await {
                             break turn;
                         }
                         drop(turn);
-                        tokio::time::sleep(AT_WORK_POLL).await;
+                        changes.wait(None).await;
                     }
                 };
                 let _turn = tokio::select! {
