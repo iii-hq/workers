@@ -6,7 +6,6 @@ import {
   Column,
   createEffect,
   createSignal,
-  EmptyState,
   type JSX,
   on,
   onCleanup,
@@ -16,6 +15,7 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import { act, call, say } from './api'
+import { Loading, NotRead } from './parts'
 
 export interface Paged<T, A> {
   /** Null until the first page was read, and once nothing is asked. */
@@ -143,21 +143,9 @@ export function More(props: { of: Paged<unknown, unknown>; children?: JSX.Elemen
 export const NoRows = (props: { of: Paged<unknown, unknown>; children: JSX.Element }) => (
   <Show
     when={props.of.error() === null}
-    fallback={
-      <EmptyState
-        testTag="not-read"
-        icon="circle-alert"
-        title="This could not be read"
-        description={props.of.error() ?? ''}
-        actions={
-          <Button testTag="again" onPress={() => void props.of.again()}>
-            Try again
-          </Button>
-        }
-      />
-    }
+    fallback={<NotRead testTag="not-read" why={props.of.error()} onAgain={() => void props.of.again()} />}
   >
-    <Show when={props.of.items() !== null && !props.of.waits()} fallback={<Spinner padding={32} />}>
+    <Show when={props.of.items() !== null && !props.of.waits()} fallback={<Loading />}>
       {props.children}
     </Show>
   </Show>

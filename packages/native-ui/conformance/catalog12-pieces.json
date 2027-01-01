@@ -1,0 +1,378 @@
+{
+  "name": "catalog12-pieces",
+  "description": "Catalogue 12: a Page with something right after its title (titleEnd, slot 5), a Mosaic (37) whose four items come by one listSplice, with its rules (17, 18), its words for what arrived (21) and three templates in slots 1, 2 and 3: a FileFace (69) bound to the item, a label on a black Band (ground, 19) and the buttons of the first piece; its empty and its footer in 4 and 5. A FileFace alone has no template around it. select [\"orders.csv\"] of the Mosaic sets lead (20) to it and sends no item; a press on Open in the actions of that item is an item event (3); open [\"orders.csv\"] says the same without a button; longPress [key] only writes a line in the log. One item more, before the others, is a listSplice of that item alone. Then a page with a FileView (63): file, name, mime, size and more (16 to 20), what stands for a file without a viewer in slot 0; step [1] gives it another file, which sets only what differs, and error is written under it.",
+  "catalog": 12,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog12-pieces.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":12,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[2,2,5,[\"orders.csv\"]]]",
+    "[[3,2,\"orders.csv\",7,1,[]]]",
+    "[[2,2,22,[\"kyoto.png\"]]]",
+    "[[2,2,2,[\"harbour.mp3\"]]]",
+    "[[8,1,1,null]]",
+    "[[2,13,1,[]]]",
+    "[[6,2,\"report\",{}]]",
+    "[[2,16,30,[1]]]",
+    "[[2,16,11,[\"unsupported: damaged\"]]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":12,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false},{\"name\":\"report\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[1,1,40],[2,1,16,\"Files\"],[1,2,37],[2,2,17,{\"columns\":12,\"first\":[[0,0,8,4],[8,0,4,2],[8,2,4,2]],\"rows\":[[4,4,4]],\"high\":2,\"row\":{\"of\":8,\"min\":88}}],[2,2,18,{\"columns\":2,\"first\":[[0,0,2,2]],\"rows\":[[1,1]],\"high\":1,\"row\":{\"ratio\":1},\"gap\":3}],[2,2,21,{\"one\":\"1 new file\",\"many\":\"{n} new files\"}],[2,2,2,4194340],[2,2,3,\"wall\"],[2,2,10,\"iii://demo/in/\"],[1,3,69],[2,3,16,{\"$item\":\"name\"}],[2,3,17,{\"$item\":\"mime\"}],[2,3,18,{\"$item\":\"size\"}],[2,3,19,{\"$item\":\"file\"}],[2,3,22,{\"$item\":\"over\"}],[2,3,3,\"face\"],[3,2,1,0,3],[1,4,7],[2,4,19,1],[2,4,8,[10,14,10,14]],[2,4,9,0],[1,5,10],[2,5,16,{\"$item\":\"name\"}],[2,5,17,1],[2,5,19,1],[3,4,0,0,5],[3,2,2,0,4],[1,6,7],[2,6,19,1],[1,7,20],[2,7,16,\"Open\"],[2,7,17,3],[2,7,20,true],[2,7,2,2],[2,7,3,\"open\"],[3,6,0,0,7],[3,2,3,0,6],[1,8,10],[2,8,16,\"No files yet\"],[3,2,4,0,8],[1,9,10],[2,9,3,\"opened\"],[3,2,5,0,9],[8,2,0,0,[{\"key\":\"kyoto.png\",\"name\":\"kyoto.png\",\"size\":48210,\"file\":{\"fn\":\"demo::read\",\"payload\":{\"key\":\"kyoto.png\"},\"key\":\"kyoto.png-1\"},\"mime\":\"image/png\"},{\"key\":\"orders.csv\",\"name\":\"orders.csv\",\"size\":940,\"file\":{\"fn\":\"demo::read\",\"payload\":{\"key\":\"orders.csv\"},\"key\":\"orders.csv-1\"}},{\"key\":\"nightly-118.log\",\"name\":\"nightly-118.log\",\"size\":88000,\"file\":{\"fn\":\"demo::read\",\"payload\":{\"key\":\"nightly-118.log\"},\"key\":\"nightly-118.log-1\"},\"over\":{\"title\":\"+48\",\"detail\":\"nightly\"}},{\"key\":\"harbour.mp3\",\"name\":\"harbour.mp3\",\"size\":1536878,\"file\":{\"fn\":\"demo::read\",\"payload\":{\"key\":\"harbour.mp3\"},\"key\":\"harbour.mp3-1\"}}]],[3,1,0,0,2],[1,10,1],[2,10,7,120],[1,11,69],[2,11,16,\"palette.json\"],[2,11,19,{\"fn\":\"demo::read\",\"payload\":{\"key\":\"palette.json\"}}],[2,11,3,\"alone\"],[3,10,0,0,11],[3,1,0,1,10],[1,12,20],[2,12,16,\"Bring a file\"],[2,12,1,false],[2,12,2,2],[2,12,3,\"bring\"],[3,1,0,2,12],[1,13,20],[2,13,16,\"One more\"],[2,13,2,2],[2,13,3,\"new\"],[3,1,0,3,13],[1,14,24],[2,14,16,[\"Latest\",\"Folders\"]],[2,14,3,\"ways\"],[3,1,5,0,14],[7,1,1]]",
+    "[[2,2,20,\"orders.csv\"]]",
+    "[[2,9,16,\"orders.csv\"]]",
+    "[[2,9,16,\"kyoto.png\"]]",
+    "[[20,1,20,{\"text\":\"Menu of harbour.mp3\"}]]",
+    "[[8,2,0,0,[{\"key\":\"harbour.png\",\"name\":\"harbour.png\",\"size\":9100,\"file\":{\"fn\":\"demo::read\",\"payload\":{\"key\":\"harbour.png\"},\"key\":\"harbour.png-1\"}}]]]",
+    "[[1,15,40],[2,15,16,\"week-52.pdf\"],[1,16,63],[2,16,16,{\"fn\":\"demo::read\",\"payload\":{\"key\":\"week-52.pdf\"},\"key\":\"week-52.pdf-1\"}],[2,16,17,\"week-52.pdf\"],[2,16,18,\"application/pdf\"],[2,16,19,48211],[2,16,20,{\"before\":true,\"after\":true}],[2,16,2,1073743872],[2,16,3,\"report\"],[2,16,5,1],[1,17,10],[2,17,16,\"Nothing to show\"],[3,16,0,0,17],[3,15,0,0,16],[1,18,10],[2,18,3,\"failure\"],[3,15,0,1,18],[7,2,15]]",
+    "[[2,15,16,\"week-53.pdf\"],[2,16,17,\"week-53.pdf\"],[2,16,19,48212],[2,16,16,{\"fn\":\"demo::read\",\"payload\":{\"key\":\"week-53.pdf\"},\"key\":\"week-53.pdf-1\"}],[2,16,20,{\"before\":true,\"after\":false}]]",
+    "[[2,18,16,\"unsupported: damaged\"]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "title": "Files"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Mosaic",
+            "id": 2,
+            "props": {
+              "events": ["longPress", "select", "open"],
+              "testTag": "wall",
+              "filesTo": "iii://demo/in/",
+              "wide": {
+                "columns": 12,
+                "first": [[0, 0, 8, 4], [8, 0, 4, 2], [8, 2, 4, 2]],
+                "rows": [[4, 4, 4]],
+                "high": 2,
+                "row": {
+                  "of": 8,
+                  "min": 88
+                }
+              },
+              "narrow": {
+                "columns": 2,
+                "first": [[0, 0, 2, 2]],
+                "rows": [[1, 1]],
+                "high": 1,
+                "row": {
+                  "ratio": 1
+                },
+                "gap": 3
+              },
+              "lead": "orders.csv",
+              "arrived": {
+                "one": "1 new file",
+                "many": "{n} new files"
+              }
+            },
+            "slots": {
+              "piece": [
+                {
+                  "type": "FileFace",
+                  "id": 3,
+                  "props": {
+                    "testTag": "face",
+                    "name": {
+                      "$item": "name"
+                    },
+                    "mime": {
+                      "$item": "mime"
+                    },
+                    "size": {
+                      "$item": "size"
+                    },
+                    "file": {
+                      "$item": "file"
+                    },
+                    "over": {
+                      "$item": "over"
+                    }
+                  }
+                }
+              ],
+              "label": [
+                {
+                  "type": "Band",
+                  "id": 4,
+                  "props": {
+                    "padding": [10, 14, 10, 14],
+                    "alignSelf": "start",
+                    "ground": "black"
+                  },
+                  "slots": {
+                    "children": [
+                      {
+                        "type": "Text",
+                        "id": 5,
+                        "props": {
+                          "text": {
+                            "$item": "name"
+                          },
+                          "role": "strong",
+                          "maxLines": 1
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "actions": [
+                {
+                  "type": "Band",
+                  "id": 6,
+                  "props": {
+                    "ground": "black"
+                  },
+                  "slots": {
+                    "children": [
+                      {
+                        "type": "Button",
+                        "id": 7,
+                        "props": {
+                          "events": ["press"],
+                          "testTag": "open",
+                          "text": "Open",
+                          "kind": "ghost",
+                          "small": true
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "empty": [
+                {
+                  "type": "Text",
+                  "id": 8,
+                  "props": {
+                    "text": "No files yet"
+                  }
+                }
+              ],
+              "footer": [
+                {
+                  "type": "Text",
+                  "id": 9,
+                  "props": {
+                    "testTag": "opened",
+                    "text": "kyoto.png"
+                  }
+                }
+              ]
+            },
+            "items": [
+              {
+                "key": "harbour.png",
+                "name": "harbour.png",
+                "size": 9100,
+                "file": {
+                  "fn": "demo::read",
+                  "payload": {
+                    "key": "harbour.png"
+                  },
+                  "key": "harbour.png-1"
+                }
+              },
+              {
+                "key": "kyoto.png",
+                "name": "kyoto.png",
+                "size": 48210,
+                "file": {
+                  "fn": "demo::read",
+                  "payload": {
+                    "key": "kyoto.png"
+                  },
+                  "key": "kyoto.png-1"
+                },
+                "mime": "image/png"
+              },
+              {
+                "key": "orders.csv",
+                "name": "orders.csv",
+                "size": 940,
+                "file": {
+                  "fn": "demo::read",
+                  "payload": {
+                    "key": "orders.csv"
+                  },
+                  "key": "orders.csv-1"
+                }
+              },
+              {
+                "key": "nightly-118.log",
+                "name": "nightly-118.log",
+                "size": 88000,
+                "file": {
+                  "fn": "demo::read",
+                  "payload": {
+                    "key": "nightly-118.log"
+                  },
+                  "key": "nightly-118.log-1"
+                },
+                "over": {
+                  "title": "+48",
+                  "detail": "nightly"
+                }
+              },
+              {
+                "key": "harbour.mp3",
+                "name": "harbour.mp3",
+                "size": 1536878,
+                "file": {
+                  "fn": "demo::read",
+                  "payload": {
+                    "key": "harbour.mp3"
+                  },
+                  "key": "harbour.mp3-1"
+                }
+              }
+            ]
+          },
+          {
+            "type": "Column",
+            "id": 10,
+            "props": {
+              "height": 120
+            },
+            "slots": {
+              "children": [
+                {
+                  "type": "FileFace",
+                  "id": 11,
+                  "props": {
+                    "testTag": "alone",
+                    "name": "palette.json",
+                    "file": {
+                      "fn": "demo::read",
+                      "payload": {
+                        "key": "palette.json"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "Button",
+            "id": 12,
+            "props": {
+              "visible": false,
+              "events": ["press"],
+              "testTag": "bring",
+              "text": "Bring a file"
+            }
+          },
+          {
+            "type": "Button",
+            "id": 13,
+            "props": {
+              "events": ["press"],
+              "testTag": "new",
+              "text": "One more"
+            }
+          }
+        ],
+        "titleEnd": [
+          {
+            "type": "Segmented",
+            "id": 14,
+            "props": {
+              "testTag": "ways",
+              "options": ["Latest", "Folders"]
+            }
+          }
+        ]
+      }
+    },
+    "2": {
+      "type": "Page",
+      "id": 15,
+      "props": {
+        "title": "week-53.pdf"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "FileView",
+            "id": 16,
+            "props": {
+              "events": ["error", "step"],
+              "testTag": "report",
+              "weight": 1,
+              "file": {
+                "fn": "demo::read",
+                "payload": {
+                  "key": "week-53.pdf"
+                },
+                "key": "week-53.pdf-1"
+              },
+              "name": "week-53.pdf",
+              "mime": "application/pdf",
+              "size": 48212,
+              "more": {
+                "before": true,
+                "after": false
+              }
+            },
+            "slots": {
+              "none": [
+                {
+                  "type": "Text",
+                  "id": 17,
+                  "props": {
+                    "text": "Nothing to show"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "Text",
+            "id": 18,
+            "props": {
+              "testTag": "failure",
+              "text": "unsupported: damaged"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "host": {
+    "toasts": [
+      {
+        "text": "Menu of harbour.mp3",
+        "kind": "info"
+      }
+    ]
+  }
+}
