@@ -1054,12 +1054,14 @@ async fn seed_child(
     // A re-tasked child keeps its own working directory (it may have moved
     // into a worktree it created): `send` inherits it from the child's turn.
     if worktree.is_none() && keeps_own_root(explicit_root, previous_child.as_ref()) {
+        let own = previous_child
+            .as_ref()
+            .and_then(|child| child.options.filesystem_root());
+        // Retry reads the session's folder. Mirror the root the turn inherits.
+        child_scope = own.map(fs_scope_metadata);
         options.metadata = None;
         // Held like a new child of this parent, in the folder it has.
         if let Some(parent) = parent_record.filter(|_| held) {
-            let own = previous_child
-                .as_ref()
-                .and_then(|child| child.options.filesystem_root());
             options.metadata = child_filesystem_scope(own, Some(parent), confine_to.as_deref())?;
             options.keep_to_folder_as(&parent.options);
         }
@@ -1418,15 +1420,19 @@ fn rescoped_session_metadata(
     stored: serde_json::Map<String, Value>,
     scope: Option<&Value>,
 ) -> Option<serde_json::Map<String, Value>> {
-    let scope = scope?.as_object()?;
-    if scope
-        .iter()
-        .all(|(key, value)| stored.get(key) == Some(value))
-    {
+    use crate::types::turn::{FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY};
+
+    let scope = scope?.get(FS_SCOPE_KEY)?;
+    let root = scope.get(FS_SCOPE_ROOT_KEY)?;
+    // Keep `moved_from` while the chat still works where it moved.
+    let current = stored
+        .get(FS_SCOPE_KEY)
+        .and_then(|s| s.get(FS_SCOPE_ROOT_KEY));
+    if current == Some(root) {
         return None;
     }
     let mut merged = stored;
-    merged.extend(scope.clone());
+    merged.insert(FS_SCOPE_KEY.into(), scope.clone());
     Some(merged)
 }
 

@@ -313,6 +313,7 @@
 - **"Try again" runs in the folder the chat has now.** It went back to the folder of the
   turn that failed, also when that one was gone or you had picked another since. A chat
   that is held to its folder stays there.
+- **A sub-agent that made its own worktree stays there when you retry a later task.**
 - **What you asked for last goes along when a chat moves to another agent.** A long chat is
   shortened for the new agent, to your first message and the newest items. Several long
   results after your last message pushed that message out. It is kept now, before what is newest.

@@ -207,6 +207,78 @@ async fn a_re_tasked_child_stays_where_it_went_inside_its_worktree() {
     let child = spawn(&stack, &parent, Some("child")).await;
     assert!(child.reused);
     assert_eq!(scope(&stack, "child").await, held);
+    read_back_child_metadata(&stack);
+    let session = stack.deps.session().await;
+    let saved = session.metadata_of("child").await.unwrap().unwrap();
+    assert_eq!(saved["fs_scope"]["root"], inside);
+}
+
+// The delivery fake records whole metadata writes. Give its next read the
+// last one for the child, just as session-manager would.
+fn read_back_child_metadata(stack: &Stack) {
+    let written = calls(stack, "session::set-meta")
+        .into_iter()
+        .rev()
+        .find(|call| call["session_id"] == "child")
+        .unwrap();
+    let metadata = written["metadata"].as_object().unwrap().clone();
+    let mut data = stack.data.lock().unwrap();
+    data.patched.insert("child".into(), metadata);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_of_a_second_task_stays_in_the_worktree_the_child_made() {
+    let stack = Stack::new().await;
+    let parent = turn("parent", TurnStatus::Running, "/repo");
+    put(&stack, &parent).await;
+    stack.data.lock().unwrap().children = BTreeMap::from([("parent".into(), vec!["child".into()])]);
+
+    // The first task ran `git worktree add` itself, without spawn isolation.
+    let mut first = turn("child", TurnStatus::Running, "/repo");
+    let mut answer = crate::functions::observe::ok_result(&json!({}));
+    let from = turn_loop::adopt_moved_root(&mut first, &mut answer, Some(FOLDER.into())).unwrap();
+    first.status = TurnStatus::Completed;
+    put(&stack, &first).await;
+    let session = stack.deps.session().await;
+    turn_loop::mirror_moved_root(&session, &first, &from).await;
+    read_back_child_metadata(&stack);
+
+    let task = json!({ "task": "check it", "model": "m", "session_id": "child" });
+    let child = crate::subagent::spawn_from_turn(&stack.deps, &parent, "call-2", &task, false)
+        .await
+        .unwrap();
+    assert!(child.reused && child.worktree.is_none());
+    let mut second = crate::state::get_turn(&stack.deps.iii, "child", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.turn_id, child.turn_id);
+    assert_eq!(second.options.filesystem_root(), Some(FOLDER));
+    second.status = TurnStatus::Failed;
+    put(&stack, &second).await;
+    read_back_child_metadata(&stack);
+
+    let retry = crate::accounts::RetryRequest {
+        session_id: "child".into(),
+        report_to_parent: None,
+    };
+    let again = crate::accounts::retry(&stack.deps, retry).await.unwrap();
+    assert_ne!(again.turn_id, second.turn_id);
+    let mut retried = crate::state::get_turn(&stack.deps.iii, "child", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retried.turn_id, again.turn_id);
+    assert_eq!(retried.options.filesystem_root(), Some(FOLDER));
+    let saved = session.metadata_of("child").await.unwrap().unwrap();
+    assert_eq!(saved["fs_scope"]["moved_from"], "/repo");
+
+    retried.status = TurnStatus::Completed;
+    put(&stack, &retried).await;
+    handle(&stack.deps, request("child", "Continue", None, None))
+        .await
+        .unwrap();
+    assert_eq!(scope(&stack, "child").await["root"], FOLDER);
 }
 
 // Prevents: a direct call that makes a worktree of a folder nobody named.
