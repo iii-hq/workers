@@ -63,7 +63,7 @@ fn both_files_let_agents_arrange_the_dashboard_and_speak_for_no_device() {
         for id in FREE {
             assert_eq!(verdict(&rules, id), Some(true), "{id}");
         }
-        for id in REFUSED {
+        for id in REFUSED.into_iter().chain(["cockpit::on-config-change"]) {
             assert_eq!(verdict(&rules, id), Some(false), "{id}");
         }
         for id in NO_RULE {
@@ -89,8 +89,13 @@ fn the_ids_of_before_have_the_same_rules() {
 /// Every function there is, is decided above.
 #[tokio::test]
 async fn no_function_is_forgotten() {
-    for id in crate::common::every_function().await.keys() {
-        let decided = FREE.iter().chain(&REFUSED).chain(&NO_RULE);
-        assert!(decided.clone().any(|known| known == id), "{id}");
+    for id in crate::common::every_function().await.into_keys() {
+        // One of before has the rules of its other name: see above.
+        let id = match id.starts_with("home::") {
+            true => iii_renamed_functions::other_name(&id).expect("its other name"),
+            false => id,
+        };
+        let mut decided = FREE.iter().chain(&REFUSED).chain(&NO_RULE);
+        assert!(decided.any(|known| *known == id), "{id}");
     }
 }

@@ -12,8 +12,9 @@ use tracing::Level;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::prelude::*;
 
+use cockpit::settings::{self, Switch};
 use cockpit::{dashboard, widgets};
-use iii_widget_compiler::child::{self, Compiler};
+use iii_widget_compiler::child;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -21,8 +22,9 @@ use iii_widget_compiler::child::{self, Compiler};
     about = "Keeps what people and agents arrange in the iii app."
 )]
 struct Cli {
-    /// The engine passes a worker's `config:` block as `--config <file>`. This
-    /// worker has no settings and does not read the file.
+    /// The engine passes a worker's `config:` block as `--config <file>`. The
+    /// settings of this one are in the configuration worker, and the file is
+    /// not read.
     #[arg(long, hide = true)]
     config: Option<String>,
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
@@ -98,7 +100,7 @@ fn main() -> Result<()> {
 
 async fn run(cli: Cli) -> Result<()> {
     if let Some(path) = cli.config.as_deref() {
-        tracing::info!(path = %path, "the cockpit worker has no settings; --config is not read");
+        tracing::info!(path = %path, "the settings of the cockpit worker are in the configuration worker; --config is not read");
     }
     let iii = Arc::new(register_worker(
         &cli.url,
@@ -109,22 +111,22 @@ async fn run(cli: Cli) -> Result<()> {
     ));
     let folder = iii_worker_paths::resolve_path(&cli.data_dir);
     let dashboard = dashboard::boot::start(iii.clone());
-    let widgets = async {
-        // There are none beside an older `home`.
-        dashboard.opened().await;
-        let started = Compiler::own()
-            .map_err(|error| error.to_string())
-            .and_then(|compiler| {
-                let started = widgets::boot::start(&iii, folder.clone(), compiler);
-                started.map_err(|refusal| refusal.to_string())
-            });
-        // The Dashboard needs no folder, and goes on without them.
-        if let Err(error) = &started {
-            tracing::error!(folder = %folder.display(), %error, "the widgets that agents write are off");
+    let mut settings = settings::follow(&iii);
+    let mut here = dashboard.here();
+    let mut last = None;
+    // There are none beside an older `home`.
+    let on = async || loop {
+        let wanted = settings.borrow_and_update().widgets == Switch::On;
+        let on = wanted && *here.borrow_and_update();
+        if last.replace(on) != Some(on) {
+            return on;
         }
-        std::future::pending::<()>().await;
-        drop(started);
+        tokio::select! {
+            _ = settings.changed() => {}
+            _ = here.changed() => {}
+        }
     };
+    let widgets = widgets::boot::follow(&iii, folder.clone(), on);
     tracing::info!(folder = %folder.display(), "cockpit ready");
 
     let ended = tokio::select! {

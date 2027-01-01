@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
 use iii_sdk::protocol::Capture;
+use iii_sdk::runtime::FunctionRef;
 use iii_sdk::{
     AddedHook, CallAction, CallRequest, IIIClient, Match, ObserveRejection, Observed, Observer,
     ObserverHandle, ObserverOptions, ObserverState, RegisterFunction, RemovedHook, Source,
@@ -150,7 +151,7 @@ pub struct Feeds {
 }
 
 /// Registers `widget::feed`, its hooks first: they see every observer.
-pub fn register(iii: &Arc<IIIClient>, worker: &Arc<Worker>) -> Feeds {
+pub fn register(iii: &Arc<IIIClient>, worker: &Arc<Worker>) -> (Feeds, [FunctionRef; 2]) {
     let feeds = Feeds {
         iii: iii.clone(),
         worker: worker.clone(),
@@ -159,7 +160,7 @@ pub fn register(iii: &Arc<IIIClient>, worker: &Arc<Worker>) -> Feeds {
     };
     let [feed, on_event] = specs();
     let taking = feeds.clone();
-    iii.register_function(
+    let on_event = iii.register_function(
         ON_EVENT,
         RegisterFunction::new(move |observed: Observed| {
             let taken = taking.take(observed);
@@ -176,7 +177,7 @@ pub fn register(iii: &Arc<IIIClient>, worker: &Arc<Worker>) -> Feeds {
         FEED,
         Match::predicate(|observer, call| call.input["observer"] == observer.id()),
     );
-    iii.register_function(
+    let feed = iii.register_function(
         FEED,
         RegisterFunction::new(|feeding: Feeding| {
             Ok::<_, Error>(Fed {
@@ -190,7 +191,7 @@ pub fn register(iii: &Arc<IIIClient>, worker: &Arc<Worker>) -> Feeds {
         .response_format(json!(feed.response_schema))
         .private(),
     );
-    feeds
+    (feeds, [on_event, feed])
 }
 
 fn no(code: &str, message: impl Into<String>) -> ObserveRejection {
@@ -208,7 +209,7 @@ impl Feeds {
 
     /// What the person keeps on the Dashboard is read again at each change of it,
     /// and when a `home` that was away is back.
-    pub fn hears_of_the_dashboard(&self) {
+    pub fn hears_of_the_dashboard(&self) -> ObserverHandle {
         let source = Source::function(ON_HOME).capture([]);
         let options = ObserverOptions::default().id(HOME);
         let handle = self.iii.observe_with(source, ON_EVENT, options);
@@ -218,16 +219,17 @@ impl Feeds {
                 worker.dashboard_changed();
             }
         });
+        handle
     }
 
     /// What was archived is heard of as it happens. It waits by itself for a
     /// session-manager that isn't here yet.
-    pub fn hears_of_archives(&self) {
+    pub fn hears_of_archives(&self) -> ObserverHandle {
         let source = Source::function(ON_META)
             .filters(json!({ "input.metadata.archived_at": { "$exists": true } }))
             .capture([]);
         let options = ObserverOptions::default().id(ARCHIVED);
-        self.iii.observe_with(source, ON_EVENT, options);
+        self.iii.observe_with(source, ON_EVENT, options)
     }
 
     /// The widget and where it is drawn, when it may observe what `args` names.
@@ -337,9 +339,18 @@ impl Feeds {
 
     /// The widget was written again or removed: what it observed ends.
     pub async fn end_all(&self, widget_id: &str) {
+        self.end_those(|feed| feed.widget_id == widget_id).await;
+    }
+
+    /// Nothing is observed for any widget any more.
+    pub async fn end_every(&self) {
+        self.end_those(|_| true).await;
+    }
+
+    async fn end_those(&self, which: impl Fn(&Feed) -> bool) {
         let its: Vec<String> = {
             let open = self.open();
-            let its = open.iter().filter(|(_, feed)| feed.widget_id == widget_id);
+            let its = open.iter().filter(|(_, feed)| which(feed));
             its.map(|(id, _)| id.clone()).collect()
         };
         for observer in its {

@@ -266,6 +266,7 @@ dependencies = [
  "clap",
  "futures-util",
  "hex",
+ "iii-config-client",
  "iii-function-titles",
  "iii-helpers",
  "iii-read-functions",
@@ -847,6 +848,18 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "iii-config-client"
+version = "0.1.0"
+dependencies = [
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

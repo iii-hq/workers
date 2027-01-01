@@ -20,6 +20,7 @@ path = "src/main.rs"
 [dependencies]
 iii-sdk = "=0.27.0"
 iii-helpers = "=0.27.0"
+iii-config-client = { path = "../crates/config-client" }
 # What only reads runs without a touch (src/widgets/lists.rs).
 iii-read-functions = { path = "../crates/read-functions" }
 # The ids of before, which are served too (src/dashboard/served.rs).

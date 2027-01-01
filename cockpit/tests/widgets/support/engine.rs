@@ -113,16 +113,31 @@ pub async fn engine() -> Option<Engine> {
     Some(engine)
 }
 
+/// Turns the widgets on or off, as the iii app's Settings do.
+pub async fn turn(iii: &IIIClient, widgets: &str) {
+    let set = json!({ "id": "cockpit", "value": { "widgets": widgets } });
+    until("the settings of the cockpit", async || {
+        call(iii, "configuration::set", set.clone()).await.is_ok()
+    })
+    .await;
+}
+
 /// This worker, as it is installed: its own process on `url`.
-pub async fn widgets(url: &str, folder: &TempDir) -> Process {
+pub fn cockpit(url: &str, folder: &TempDir) -> Process {
     let process = Command::new(env!("CARGO_BIN_EXE_cockpit"))
         .args(["--url", url, "--data-dir"])
         .arg(folder.path())
         .env("RUST_LOG", "warn")
         .stdout(Stdio::null())
         .spawn();
-    let process = Process(process.unwrap());
+    Process(process.unwrap())
+}
+
+/// It, with the widgets on.
+pub async fn widgets(url: &str, folder: &TempDir) -> Process {
+    let process = cockpit(url, folder);
     let probe = connect(url, "test-probe");
+    turn(&probe, "on").await;
     until("the cockpit worker", async || {
         let ask = json!({ "function_ids": ["widget::feed", "cockpit::widgets::write"] });
         let known = call(&probe, "engine::functions::info", ask).await;

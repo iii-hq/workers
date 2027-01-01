@@ -8,6 +8,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
+use iii_sdk::runtime::FunctionRef;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use schemars::schema::RootSchema;
@@ -54,6 +55,7 @@ pub fn every(book: &mut impl Book) {
 struct Engine<'a> {
     iii: &'a IIIClient,
     worker: &'a Arc<Worker>,
+    registered: Vec<FunctionRef>,
 }
 
 impl Book for Engine<'_> {
@@ -68,7 +70,7 @@ impl Book for Engine<'_> {
             let answer = answer(about, worker.clone(), serve, payload);
             async move { answer.await.map_err(Error::from) }
         };
-        self.iii.register_function(
+        let function = self.iii.register_function(
             about.id,
             RegisterFunction::new_async(handler)
                 .description(about.says)
@@ -76,6 +78,7 @@ impl Book for Engine<'_> {
                 .request_format(json!(schema_of::<Req>()))
                 .response_format(json!(schema_of::<Resp>())),
         );
+        self.registered.push(function);
     }
 }
 
@@ -110,8 +113,14 @@ where
     serde_json::to_value(answer).map_err(|error| refuse(codes::DISK, error.to_string()))
 }
 
-pub fn register(iii: &IIIClient, worker: &Arc<Worker>) {
-    every(&mut Engine { iii, worker });
+pub fn register(iii: &IIIClient, worker: &Arc<Worker>) -> Vec<FunctionRef> {
+    let mut engine = Engine {
+        iii,
+        worker,
+        registered: Vec::new(),
+    };
+    every(&mut engine);
+    engine.registered
 }
 
 /// The request, or where it is wrong.

@@ -12,7 +12,9 @@
 use std::sync::{Arc, Mutex};
 
 use crate::support::app::{App, call};
-use crate::support::engine::{Engine, Process, connect, engine, state, until, widgets};
+use crate::support::engine::{
+    Engine, Process, cockpit, connect, engine, state, turn, until, widgets,
+};
 use crate::support::{TALK, harness};
 use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
@@ -680,4 +682,52 @@ async fn a_deleted_conversation_takes_its_widgets_also_off_the_dashboard() {
         pages(&app).await.is_empty()
     })
     .await;
+}
+
+/// Off, as they come, an app finds no function of theirs and says so. What was
+/// written is there when they are on again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_widgets_are_there_while_the_setting_is_on() {
+    let Some(engine) = engine().await else { return };
+    let app = connect(&engine.url, "photos");
+    harness::stand_in(&app);
+    photos(&app);
+    let folder = tempfile::tempdir().unwrap();
+    let _cockpit = cockpit(&engine.url, &folder);
+    let there = async |prefix: &str| {
+        let ask = json!({ "prefix": prefix, "include_internal": true });
+        let list = call(&app, "engine::functions::list", ask).await.unwrap();
+        list["functions"].as_array().unwrap().len()
+    };
+    until("the Dashboard", async || {
+        there("cockpit::dashboard::").await > 5
+    })
+    .await;
+    let none = [there("cockpit::widgets::").await, there("widget::").await];
+    assert_eq!(none, [0, 0]);
+
+    let mut all = Vec::new();
+    for _ in 0..2 {
+        turn(&app, "on").await;
+        until("the widgets", async || there("widget::").await == 3).await;
+        until("what an agent calls", async || {
+            there("cockpit::widgets::write").await == 1
+        })
+        .await;
+        all.push(there("cockpit::widgets::").await);
+        let list = call(&app, "cockpit::widgets::list", json!({})).await;
+        let list = list.unwrap()["widgets"].as_array().unwrap().len();
+        assert_eq!(list, all.len() - 1);
+        let mut asked = photos_widget();
+        asked["session_id"] = json!(TALK);
+        let written = call(&app, "cockpit::widgets::write", asked).await;
+        written.unwrap_or_else(|error| panic!("{error}"));
+
+        turn(&app, "off").await;
+        until("no widgets", async || {
+            there("widget::").await + there("cockpit::widgets::").await == 0
+        })
+        .await;
+    }
+    assert!(all[0] > 5 && all[0] == all[1], "{all:?}");
 }

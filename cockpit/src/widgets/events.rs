@@ -1,9 +1,11 @@
 //! `cockpit::widgets::on-change`: that a widget was written again, or removed.
 //! It says which, and nothing of what is in it: the app opens it again.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
+use iii_sdk::runtime::FunctionRef;
 use iii_sdk::{
     AddedHook, CallAction, CallRequest, IIIClient, ObserveRejection, Observer, RegisterFunction,
     RemovedHook,
@@ -80,8 +82,12 @@ pub fn specs() -> [Spec; 1] {
     [Spec::new::<Changed, Changed>(ABOUT)]
 }
 
-/// Registers it, and tells of everything that changes from now on.
-pub fn register(iii: &Arc<IIIClient>, worker: &Arc<Worker>) {
+/// Registers it. The future, which does not end, tells of everything that
+/// changes from now on.
+pub fn register(
+    iii: &Arc<IIIClient>,
+    worker: &Arc<Worker>,
+) -> (FunctionRef, impl Future<Output = ()> + Send + use<>) {
     let [spec] = specs();
     // Its hooks first: they see every observer.
     iii.on_observer_added_for(ON_CHANGE, Apps(worker.clone()));
@@ -97,7 +103,8 @@ pub fn register(iii: &Arc<IIIClient>, worker: &Arc<Worker>) {
             .private(),
     );
     let (iii, mut changes) = (iii.clone(), worker.changes());
-    tokio::spawn(async move {
+    let registered = function.clone();
+    let tell = async move {
         loop {
             let changed = match changes.recv().await {
                 Ok(changed) => changed,
@@ -118,5 +125,6 @@ pub fn register(iii: &Arc<IIIClient>, worker: &Arc<Worker>) {
                 tracing::warn!(%error, "a change of a widget wasn't told");
             }
         }
-    });
+    };
+    (registered, tell)
 }

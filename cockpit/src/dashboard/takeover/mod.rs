@@ -17,7 +17,7 @@ use iii_renamed_functions::other_name;
 use iii_sdk::IIIClient;
 use iii_sdk::runtime::FunctionRef;
 use serde_json::json;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use crate::dashboard::bus::{Bus, EngineBus, Outgoing};
@@ -43,6 +43,8 @@ const TOGETHER: Duration = Duration::from_millis(100);
 pub struct Ids {
     now: Mutex<Vec<FunctionRef>>,
     before: Mutex<Vec<FunctionRef>>,
+    /// Whether those of now are registered.
+    here: watch::Sender<bool>,
 }
 
 fn withdraw(functions: &Mutex<Vec<FunctionRef>>) {
@@ -53,7 +55,12 @@ fn withdraw(functions: &Mutex<Vec<FunctionRef>>) {
 }
 
 impl Ids {
+    pub fn here(&self) -> watch::Receiver<bool> {
+        self.here.subscribe()
+    }
+
     pub fn withdraw(&self) {
+        self.here.send_replace(false);
         withdraw(&self.now);
         withdraw(&self.before);
     }
@@ -188,6 +195,9 @@ impl Takeover {
         let mut functions = functions.lock().unwrap_or_else(PoisonError::into_inner);
         if functions.is_empty() {
             *functions = functions::register(&self.iii, &self.home, names);
+            if names == Names::Now {
+                self.ids.here.send_replace(true);
+            }
         }
     }
 

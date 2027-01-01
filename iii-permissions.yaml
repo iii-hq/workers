@@ -902,6 +902,7 @@ rules:
   # cockpit: agents look at the Dashboard of the iii app and arrange it: every
   # change can be undone, and says who made it. The board as the state worker
   # keeps it is cockpit's own, and what a device says of itself is the device's.
+  - '!cockpit::on-config-change'
   - '!cockpit::state::*'
   - '!cockpit::dashboard::import'
   - '!cockpit::dashboard::here'

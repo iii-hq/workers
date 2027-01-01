@@ -9,6 +9,7 @@ rules:
   # agent too.
   - '!cockpit::dashboard::import'
   - '!cockpit::dashboard::here'
+  - '!cockpit::on-config-change'
   - '!cockpit::dashboard::on-engine-change'
   - '!cockpit::dashboard::on-session-deleted'
   # The Dashboard's own chat: which it is, who runs it and what it may do is the

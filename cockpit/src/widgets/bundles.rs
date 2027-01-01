@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
+use iii_sdk::runtime::FunctionRef;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -64,7 +65,7 @@ pub fn spec() -> Spec {
     Spec::new::<BundleRequest, BundleResponse>(ABOUT)
 }
 
-pub fn register(iii: &IIIClient, worker: &Arc<Worker>) {
+pub fn register(iii: &IIIClient, worker: &Arc<Worker>) -> FunctionRef {
     let spec = spec();
     let worker = worker.clone();
     let serve = move |asked: BundleRequest| {
@@ -96,5 +97,5 @@ pub fn register(iii: &IIIClient, worker: &Arc<Worker>) {
             }))
             .request_format(json!(spec.request_schema))
             .response_format(json!(spec.response_schema)),
-    );
+    )
 }

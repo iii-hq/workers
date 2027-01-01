@@ -9,7 +9,7 @@ async fn every_function_has_a_title() {
     let functions = iii_function_titles::registered(async |iii| {
         let compiler = Compiler::new(env!("CARGO_BIN_EXE_cockpit").into());
         let started = boot::start(&iii, folder.path().join("widgets"), compiler);
-        assert!(started.is_ok());
+        started.unwrap_or_else(|refusal| panic!("{refusal}"))
     })
     .await;
     for id in ["cockpit::widgets::write", "widget::call", "widget::feed"] {

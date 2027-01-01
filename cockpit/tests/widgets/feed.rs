@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use crate::support::mini::{Mini, observed};
 use crate::support::{Bench, TALK, bench, ids, source, writing};
+use cockpit::widgets::boot::{self, Widgets};
 use cockpit::widgets::broker::At;
 use cockpit::widgets::error::codes;
-use cockpit::widgets::worker::{Worker, Writing};
-use cockpit::widgets::{boot, feed};
+use cockpit::widgets::feed;
+use cockpit::widgets::worker::Writing;
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use iii_widget_compiler::child::Compiler;
 use serde_json::{Value, json};
@@ -330,23 +331,23 @@ async fn what_does_something_as_it_is_observed_is_in_no_widget() {
 }
 
 /// The whole worker on an engine of its own, over the folder of `bench`.
-async fn booted(bench: &Bench) -> (Mini, Arc<IIIClient>, Arc<Worker>) {
+async fn booted(bench: &Bench) -> (Mini, Arc<IIIClient>, Widgets) {
     booted_on(Mini::start().await, bench)
 }
 
-fn booted_on(mini: Mini, bench: &Bench) -> (Mini, Arc<IIIClient>, Arc<Worker>) {
+fn booted_on(mini: Mini, bench: &Bench) -> (Mini, Arc<IIIClient>, Widgets) {
     let iii = Arc::new(register_worker(&mini.url, InitOptions::default()));
     let compiler = Compiler::new(env!("CARGO_BIN_EXE_cockpit").into());
-    let worker = boot::start(&iii, bench.folder().join("widgets"), compiler);
-    let worker = worker.unwrap_or_else(|refusal| panic!("{refusal}"));
-    (mini, iii, worker)
+    let widgets = boot::start(&iii, bench.folder().join("widgets"), compiler);
+    let widgets = widgets.unwrap_or_else(|refusal| panic!("{refusal}"));
+    (mini, iii, widgets)
 }
 
 /// What puts an end to a widget is heard of from the start, before anybody looks at one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_listens_for_archived_and_deleted_conversations() {
     let bench = bench();
-    let (mini, _iii, _worker) = booted(&bench).await;
+    let (mini, _iii, _widgets) = booted(&bench).await;
     for id in [
         "widgets-conversation-archived",
         "cockpit::widgets::on-conversation-deleted",
@@ -360,7 +361,8 @@ async fn a_start_listens_for_archived_and_deleted_conversations() {
 async fn a_conversation_is_archived_with_the_one_it_was_started_from() {
     let put_away = json!({ "archived_at": 1, "parent_session_id": "above" });
     let talk = json!({ "meta": { "status": "idle", "metadata": put_away } });
-    let (_mini, _iii, worker) = booted_on(Mini::with_talk(talk).await, &bench());
+    let (_mini, _iii, widgets) = booted_on(Mini::with_talk(talk).await, &bench());
+    let worker = widgets.worker.clone();
     let talk = worker.others().talk(TALK).await.unwrap().unwrap();
     // The nearest one that is in the archive.
     assert_eq!(talk.archived.as_deref(), Some(TALK));
@@ -382,7 +384,8 @@ async fn a_start_forgets_the_widgets_of_a_deleted_conversation() {
             .unwrap_or_else(|refusal| panic!("{refusal}"))
             .widget
             .id;
-        let (mini, _iii, worker) = booted_on(Mini::with_talk(talk.clone()).await, &bench);
+        let (mini, _iii, widgets) = booted_on(Mini::with_talk(talk.clone()).await, &bench);
+        let worker = widgets.worker.clone();
         let asked = |frame: &Value| frame["function_id"] == "session::get";
         mini.wait("the question", asked).await;
         let there = async || {
@@ -406,7 +409,8 @@ async fn a_start_forgets_the_widgets_of_a_deleted_conversation() {
 async fn an_agent_is_told_of_no_widget_and_is_no_app() {
     const CHANGES: &str = "cockpit::widgets::on-change";
     let bench = bench();
-    let (mini, _iii, worker) = booted(&bench).await;
+    let (mini, _iii, widgets) = booted(&bench).await;
+    let worker = widgets.worker.clone();
     let is_it = |frame: &Value| frame["type"] == "registerfunction" && frame["id"] == CHANGES;
     mini.wait(CHANGES, is_it).await;
     for (revision, target, code) in [
@@ -436,7 +440,8 @@ async fn only_session_manager_says_that_a_conversation_is_gone() {
         .unwrap_or_else(|refusal| panic!("{refusal}"))
         .widget
         .id;
-    let (mini, _iii, worker) = booted(&bench).await;
+    let (mini, _iii, widgets) = booted(&bench).await;
+    let worker = widgets.worker.clone();
     let is_hears = |frame: &Value| frame["type"] == "registerfunction" && frame["id"] == HEARS;
     mini.wait(HEARS, is_hears).await;
     let there = || async {

@@ -12,7 +12,7 @@ use iii_sdk::{Capture, IIIClient, ObserverHandle, ObserverState, RegisterFunctio
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
 use crate::dashboard::bus::EngineBus;
@@ -60,7 +60,6 @@ struct Heard {
 }
 
 pub struct BootHandle {
-    home: Arc<Home>,
     ids: Arc<Ids>,
     /// Those that no person and no agent calls.
     internal: Vec<FunctionRef>,
@@ -69,10 +68,10 @@ pub struct BootHandle {
 }
 
 impl BootHandle {
-    /// The Dashboard is this worker's: no older `home` runs, and what one kept
-    /// is here.
-    pub async fn opened(&self) {
-        self.home.gate.opened().await;
+    /// Whether the functions are there: not while an older `home` has the
+    /// Dashboard.
+    pub fn here(&self) -> watch::Receiver<bool> {
+        self.ids.here()
     }
 
     pub fn shutdown(&self) {
@@ -125,7 +124,6 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     // Without it the app finds out as it sends, and begins another chat.
     tasks.spawn(observe(iii, deleted, ON_SESSION_DELETED_FN));
     BootHandle {
-        home,
         ids,
         internal,
         _tasks: tasks,
