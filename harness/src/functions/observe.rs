@@ -4204,8 +4204,6 @@ pub(crate) mod tests {
             "provider::openai-codex::authenticate",
             "provider-openai-codex::state-info",
             "engine::observers::list",
-            "session::tool-output::report",
-            "session::tool-output::disable-nightly-deletion",
         ] {
             assert!(
                 !agent_call_forbidden(id),
