@@ -226,6 +226,7 @@ export function ConfirmSideChatDelete({
       open={open}
       onOpenChange={onOpenChange}
       title="Delete this side chat?"
+      description="Any commands still running in the background will end too. This cannot be undone."
       confirmLabel="Delete"
       cancelLabel="Cancel"
       tone="danger"

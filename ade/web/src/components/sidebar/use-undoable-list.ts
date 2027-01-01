@@ -31,6 +31,8 @@ export function useUndoableList(
     ReturnType<typeof useChatListArrangement>,
     'archivedChats' | 'archivedGroups' | 'archiveChat' | 'archiveGroup'
   >,
+  /** Where a chat is after each step, an undo's too. */
+  onArchived?: (id: string, archived: boolean) => void,
 ) {
   const pin = useCallback(
     (id: string) => {
@@ -51,16 +53,18 @@ export function useUndoableList(
       const at = archived ? -1 : pinnedIds.indexOf(id)
       if (at !== -1) setPin(id, null)
       archiveChat(id, !archived)
+      onArchived?.(id, !archived)
       offerUndo({
         kind: archived ? 'unarchive' : 'archive',
         summary: said(archived ? 'unarchived' : 'archived', 'chat'),
         undo: () => {
           archiveChat(id, archived)
+          onArchived?.(id, archived)
           if (at !== -1) setPin(id, at)
         },
       })
     },
-    [archivedChats, pinnedIds, setPin, archiveChat],
+    [archivedChats, pinnedIds, setPin, archiveChat, onArchived],
   )
   const archiveProject = useCallback(
     (key: string) => {

@@ -124,6 +124,8 @@ interface ConversationSidebarProps {
   single?: SingleConversations
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
+  /** A chat was put under Archived, or taken out again. */
+  onArchived?: (id: string, archived: boolean) => void
   /** Discard a chat that was written but never sent. */
   onDiscardDraft?: (id: string, keyboard: boolean) => void
   /**
@@ -287,6 +289,7 @@ export function ConversationSidebar({
   single,
   onRename,
   onRemove,
+  onArchived,
   onDiscardDraft,
   chatProjects,
   defaultFolder,
@@ -386,7 +389,7 @@ export function ConversationSidebar({
   const filing = useChatListArrangement()
   const { arrangement, archivedChats, archivedGroups, moveRow, moveGroup } =
     filing
-  const undoable = useUndoableList(pins, filing)
+  const undoable = useUndoableList(pins, filing, onArchived)
 
   /* Pinned chats, a project's chats and the projects themselves rearrange by
  drag, each within its own scope (a pin never lands among a project's chats).

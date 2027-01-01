@@ -50,6 +50,7 @@ import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { useNewChatMode } from '@/lib/new-chat-mode'
+import { DeletionFailedError } from '@/lib/sessions/delete-tree'
 import {
   getRemovalPreview,
   type RemovalPreview,
@@ -63,6 +64,7 @@ import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
 import { ConversationSkeleton } from './ConversationSkeleton'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
+import { useLeftServers } from './LeftServers'
 import {
   TerminalSessionsButton,
   TerminalSessionsNotice,
@@ -632,6 +634,16 @@ export function ChatPanel({
     [conversations, performRemoval],
   )
 
+  // The servers a chat leaves behind: said when it is archived, asked about
+  // when it is deleted.
+  const leftServers = useLeftServers(conversations)
+  const { endingCommands, ofDeleted, lookBeforeDelete, atDelete } = leftServers
+  const pendingRemovalId = pendingRemoval?.id
+  useEffect(
+    () => lookBeforeDelete(pendingRemovalId),
+    [lookBeforeDelete, pendingRemovalId],
+  )
+
   const cancelRemoval = useCallback(() => {
     if (removalWaitRef.current) return
     setPendingRemoval(null)
@@ -647,9 +659,12 @@ export function ChatPanel({
     removalWaitRef.current = wait
     setRemovalPending(true)
     setRemovalError(null)
+    const { keepJobs, after } = atDelete(target)
     try {
-      await remove(target.id, { signal: wait.signal })
+      await remove(target.id, { signal: wait.signal, keepJobs })
+      after('deleted')
     } catch (error) {
+      after(error instanceof DeletionFailedError ? 'failed' : 'unknown')
       if (!wait.signal.aborted) {
         throw new Error(`The deletion wasn't confirmed: ${errText(error)}`)
       }
@@ -659,7 +674,7 @@ export function ChatPanel({
         setRemovalPending(false)
       }
     }
-  }, [pendingRemoval, remove])
+  }, [pendingRemoval, remove, atDelete])
 
   const removalAction = pendingRemoval?.hasRunningWork
     ? 'Stop and delete'
@@ -819,6 +834,7 @@ export function ChatPanel({
               single={conversationsLoading ? undefined : singleConversations}
               onRename={rename}
               onRemove={requestRemoval}
+              onArchived={leftServers.afterArchive}
               onDiscardDraft={handleDiscardDraft}
               chatProjects={
                 chatProjects.available && chatProjects.loaded
@@ -915,6 +931,7 @@ export function ChatPanel({
           }
         />
       ) : null}
+      {leftServers.notice}
       <ConfirmDialog
         open={pendingRemoval !== null}
         onOpenChange={(open) => {
@@ -930,6 +947,7 @@ export function ChatPanel({
               {pendingRemoval.hasRunningWork
                 ? 'Running work will be stopped first. '
                 : null}
+              {endingCommands ? `${endingCommands} ` : null}
               {pendingRemoval.parentId
                 ? 'The parent will be notified, not stopped or deleted. '
                 : null}
@@ -942,7 +960,9 @@ export function ChatPanel({
         error={removalError}
         tone="danger"
         onConfirm={confirmRemoval}
-      />
+      >
+        {ofDeleted}
+      </ConfirmDialog>
     </div>
   )
 }

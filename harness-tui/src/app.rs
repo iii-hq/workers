@@ -2855,9 +2855,12 @@ impl App {
     }
 
     fn confirm_delete(&mut self, session_id: String) {
-        let title = self.session_title(&session_id);
+        // Short enough that a small screen has room for what the question warns of.
+        let title = text::truncate(&text::one_line(&self.session_title(&session_id)), 60);
         self.popup = Some(Popup::Confirm {
-            message: format!("Delete “{title}” and its sub-agents?"),
+            message: format!(
+                "Delete “{title}” and its sub-agents? Any commands still running in the background will end too. This cannot be undone."
+            ),
             action: ConfirmAction::Delete(session_id),
         });
     }
@@ -4113,6 +4116,28 @@ mod tests {
 
     fn press(app: &mut App, code: KeyCode) {
         app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[tokio::test]
+    async fn the_question_before_a_delete_shows_all_it_says_and_its_keys() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        for (title, width, height) in [
+            ("Port", 100, 40),
+            (&*"a long title ".repeat(12), 100, 40),
+            ("Port", 40, 14),
+            (&*"a long title ".repeat(30), 40, 14),
+        ] {
+            // A chat without a row is called by its id.
+            app.confirm_delete(title.to_string());
+            let shown = frame(&mut app, width, height);
+            let words: String = shown
+                .chars()
+                .map(|c| if c == '│' { ' ' } else { c })
+                .collect();
+            for part in ["background", "undone.", "[y] yes", "[n] no"] {
+                assert!(words.contains(part), "{part} at {width}x{height}: {words}");
+            }
+        }
     }
 
     #[tokio::test]

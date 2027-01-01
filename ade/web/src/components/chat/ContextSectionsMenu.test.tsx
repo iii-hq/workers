@@ -1,12 +1,29 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import { resetFoldedGroups } from '@/lib/context-groups'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import {
+  moveSection,
+  resetFoldedGroups,
+  setSectionHidden,
+} from '@/lib/context-groups'
 import { ContextSectionsMenu } from './ContextSectionsMenu'
 
 let root: Root | null = null
+
+function Menu() {
+  const [open, setOpen] = useState(false)
+  return (
+    <ContextSectionsMenu
+      phone={false}
+      open={open}
+      empty={new Set(['images', 'project:branch'])}
+      onOpenChange={setOpen}
+    />
+  )
+}
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -16,7 +33,7 @@ beforeEach(() => {
   act(() =>
     root?.render(
       <TooltipProvider delay={0}>
-        <ContextSectionsMenu phone={false} />
+        <Menu />
       </TooltipProvider>,
     ),
   )
@@ -25,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root?.unmount())
   root = null
+  setChatCapabilitiesForTests(null)
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
 })
@@ -67,6 +85,7 @@ describe('the Sections menu', () => {
       'changes',
       'tickets',
       'observers',
+      'context',
     ])
     const links = document.querySelector(
       'li[data-reorder-item="links"] input[type="checkbox"]',
@@ -77,8 +96,65 @@ describe('the Sections menu', () => {
     expect(links.checked).toBe(false)
   })
 
-  it('moves a section with its handle and resets the order', () => {
+  it('puts Servers beside Project, also into an order kept before', () => {
+    act(() => setChatCapabilitiesForTests({ servers: true }))
     open()
+    expect(names().slice(7, 10)).toEqual(['project', 'servers', 'changes'])
+    act(() => moveSection(['project', 'links'], 'links', { before: 'project' }))
+    const kept = names()
+    expect(kept.indexOf('servers')).toBe(kept.indexOf('project') + 1)
+  })
+
+  it('has Limits and Context window, off until somebody ticks them', () => {
+    act(() => setChatCapabilitiesForTests({ accountUsage: true }))
+    // An older choice says nothing about them, and stays as it was.
+    act(() => setSectionHidden('links', true))
+    open()
+    const box = (id: string) =>
+      document.querySelector(
+        `li[data-reorder-item="${id}"] input[type="checkbox"]`,
+      ) as HTMLInputElement
+    expect(names().slice(-3)).toEqual(['observers', 'limits', 'context'])
+    expect(box('limits').checked).toBe(false)
+    expect(box('context').checked).toBe(false)
+    act(() => box('limits').click())
+    expect(box('limits').checked).toBe(true)
+    expect(stored('iii-context-hidden')).toEqual(['links'])
+    act(() => (button('Reset to default') as HTMLButtonElement).click())
+    expect(box('limits').checked).toBe(false)
+    expect(box('links').checked).toBe(true)
+  })
+
+  it('has a tick for each row of Project, which goes with its section', () => {
+    open()
+    const box = (label: string) =>
+      [...document.querySelectorAll('label')]
+        .find((el) => el.textContent?.startsWith(label))
+        ?.querySelector('input') as HTMLInputElement
+    act(() => box('Branch').click())
+    expect(stored('iii-context-hidden')).toEqual(['project:branch'])
+    expect(box('Folder').disabled).toBe(false)
+    act(() => box('Project').click())
+    expect(box('Folder').disabled).toBe(true)
+    // What was chosen for the rows is still there.
+    expect(box('Folder').checked).toBe(true)
+    expect(box('Branch').checked).toBe(false)
+  })
+
+  it('says which items have nothing to show', () => {
+    open()
+    const said = [...document.querySelectorAll('label')]
+      .map((el) => el.textContent ?? '')
+      .filter((text) => text.endsWith('empty'))
+    expect(said).toEqual(['Imagesempty', 'Branchempty'])
+  })
+
+  it('moves a section with its handle; the reset brings back the order and what was hidden', () => {
+    open()
+    const reset = () => button('Reset to default') as HTMLButtonElement
+    expect(reset().disabled).toBe(true)
+    act(() => setSectionHidden('images', true))
+    expect(reset().disabled).toBe(false)
     const handle = button('Move Links') as HTMLButtonElement
     act(() => {
       handle.dispatchEvent(
@@ -87,8 +163,9 @@ describe('the Sections menu', () => {
     })
     expect(names()[0]).toBe('links')
     expect(stored('iii-context-order')[0]).toBe('links')
-    act(() => (button('Reset to default order') as HTMLButtonElement).click())
+    act(() => reset().click())
     expect(names()[0]).toBe('checklists')
     expect(stored('iii-context-order')).toEqual([])
+    expect(stored('iii-context-hidden')).toEqual([])
   })
 })

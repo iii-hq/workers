@@ -3,6 +3,10 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "keep_jobs": {
+        "description": "Leave the background jobs (`shell::exec_bg`) of the deleted sessions running. Without it they end.",
+        "type": "boolean"
+      },
       "session_id": {
         "type": "string"
       }

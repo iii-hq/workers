@@ -163,7 +163,8 @@ Consumer-facing:
   `harness::accounts::pins` — the accounts the harnesses run on, by family
   (`claude-code`, `codex`): which one is the default, each one's state and
   plan usage (`windows: [{ kind: five_hour | week, used_percent,
-  resets_at_ms }]`), and the projects and tmux windows pinned to one. A
+  resets_at_ms }]`), and the projects and tmux windows pinned to one.
+  `list` with a `session_id` says which account that chat runs on (`chat`). A
   sign-in shows in `sign_ins`, without its link. Signing in, the default
   account, pins and edits (`sign_in::*`, `set_default`, `pin`, `update`,
   `remove`, `rules`; internal) each need the person's approval.

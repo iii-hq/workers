@@ -27,6 +27,7 @@ import {
   Layers,
   MessagesSquare,
   Plus,
+  SlidersHorizontal,
   SquareTerminal,
   Ticket,
   Trash2,
@@ -34,14 +35,9 @@ import {
   X,
 } from '@iii-workers/icons'
 import {
-  type ButtonHTMLAttributes,
-  type CSSProperties,
-  createContext,
   Fragment,
-  forwardRef,
   type ReactNode,
   useCallback,
-  useContext,
   useEffect,
   useId,
   useMemo,
@@ -72,14 +68,16 @@ import {
   useImageViewer,
 } from '@/components/ui/ImageViewer'
 import { LiveRegion } from '@/components/ui/LiveRegion'
-import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
+import { useChatLimits } from '@/hooks/use-chat-limits'
 import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useContextSnapshot } from '@/hooks/use-context-snapshot'
+import { useDocumentVisible } from '@/hooks/use-document-visible'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
@@ -134,15 +132,18 @@ import {
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import {
+  allSectionsHidden,
   moveSection,
+  PROJECT_ITEMS,
+  type ProjectItemId,
   sectionSource,
-  toggleGroup,
   useContextSections,
   useFoldedGroups,
   useHiddenSections,
 } from '@/lib/context-groups'
 import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { keepsOwnMenu } from '@/lib/keeps-own-menu'
 import {
   githubPullRequest,
   githubPullRequestId,
@@ -157,6 +158,7 @@ import {
 } from '@/lib/linked-items'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { checksLabel } from '@/lib/pull-request-checks'
+import { useRunningServers } from '@/lib/running-servers'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { shortAge } from '@/lib/short-age'
 import { requestChatMessageFocus } from '@/lib/trace-links'
@@ -198,6 +200,13 @@ import {
   shareEntry,
   subagentStatusText,
 } from './context-items-rows'
+import {
+  deltaClassName,
+  Row,
+  Section,
+  SectionMover,
+  ShowMore,
+} from './context-panel-parts'
 import type { ReadPullRequest } from './LinkItemDialog'
 import {
   LinkedItemMenu,
@@ -209,14 +218,10 @@ import {
   ObserverStatus,
   observerTrigger,
 } from './ObserverDetailDialog'
-import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
+import type { ReorderTarget } from './ReorderHandle'
+import { ServersSection, serversOfChat } from './ServersSection'
+import { ContextWindowSection, hasLimits, LimitsSection } from './UsageSections'
 import { WorktreeOf } from './WorktreeOf'
-
-/**
- * Coloured trailing text is a plain span: the tree recipe's `__meta` class
- * sets its own colour unlayered, so a colour utility on it would lose.
- */
-const deltaClassName = 'font-mono text-meta leading-4 tabular-nums'
 
 /** Sub-agents are what people come here for; every other section shows less. */
 const SUBAGENT_CAP = 5
@@ -274,6 +279,10 @@ interface ChatContextPanelProps {
     entryId?: string
     messageId?: string
   }) => void
+  /** Open the list of what the panel shows: at the pointer, or at a button. */
+  onChooseSections?: (at: { x: number; y: number }) => void
+  /** The sections and rows with nothing to show right now, for that list. */
+  onEmptySections?: (ids: ReadonlySet<string>) => void
   /** The phone drawer: the filter chips under the header. */
   phone?: boolean
   /**
@@ -313,6 +322,7 @@ type ContextFilter =
   | 'links'
   | 'attachments'
   | 'images'
+  | 'servers'
 
 const COMMON_SECTIONS: readonly Exclude<ContextFilter, 'all'>[] = [
   'checklists',
@@ -322,6 +332,7 @@ const COMMON_SECTIONS: readonly Exclude<ContextFilter, 'all'>[] = [
   'links',
   'attachments',
   'images',
+  'servers',
 ]
 
 const FILTER_LABELS: Record<Exclude<ContextFilter, 'all'>, string> = {
@@ -332,6 +343,7 @@ const FILTER_LABELS: Record<Exclude<ContextFilter, 'all'>, string> = {
   links: 'Links',
   attachments: 'Files',
   images: 'Images',
+  servers: 'Servers',
 }
 
 const PR_STATE_LABEL: Record<PullRequestRow['state'], string> = {
@@ -392,12 +404,18 @@ export function ChatContextPanel({
   items = null,
   finishedChecklists = [],
   onShowInConversation,
+  onChooseSections,
+  onEmptySections,
   phone = false,
   sideChats,
 }: ChatContextPanelProps) {
   useDateTimeFormat()
   const [filter, setFilter] = useState<ContextFilter>('all')
   const workingDir = conversation.workingDir ?? null
+  const order = useContextSections()
+  const hiddenSections = useHiddenSections()
+  const documentVisible = useDocumentVisible()
+  const inSight = active && documentVisible
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const toggle = (key: string) =>
     setExpanded((current) => ({ ...current, [key]: !current[key] }))
@@ -752,6 +770,7 @@ export function ChatContextPanel({
     linkedPrIds.has(githubPullRequestId(pr)) ||
     !dismissed.has(pullRequestKey(pr))
   const panelRef = useRef<HTMLDivElement>(null)
+  const chooseRef = useRef<HTMLButtonElement>(null)
   useLiveChecks({
     rows: pullRequests.filter(shown),
     since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
@@ -963,6 +982,47 @@ export function ChatContextPanel({
         : [],
     [items, subagents],
   )
+  const serversKnown = order.some(({ id }) => id === 'servers')
+  const runningServers = useRunningServers(
+    inSight && serversKnown && !hiddenSections.has('servers'),
+  )
+  const agentNames = useMemo(
+    () =>
+      new Map([
+        ...engineSubagents.map(
+          (item) => [item.session_id, item.display ?? item.title] as const,
+        ),
+        ...subagents.map(
+          ({ child, appearance }) => [child.id, appearance.name] as const,
+        ),
+      ]),
+    [engineSubagents, subagents],
+  )
+  const chatTitles = useMemo(
+    () => new Map(conversations.map((chat) => [chat.id, chat.title] as const)),
+    [conversations],
+  )
+  const servers = useMemo(
+    () =>
+      serversOfChat(
+        runningServers,
+        new Set([conversation.id, ...agentNames.keys()]),
+      ),
+    [runningServers, conversation.id, agentNames],
+  )
+  const ownServers = servers.own.length + servers.ended.length
+  // A chip of the phone shows one kind alone, and neither of these.
+  const usageInSight = inSight && filter === 'all'
+  const limits = useChatLimits(
+    conversation,
+    usageInSight &&
+      !hiddenSections.has('limits') &&
+      order.some(({ id }) => id === 'limits'),
+  )
+  const contextSnapshot = useContextSnapshot(
+    conversation,
+    usageInSight && !hiddenSections.has('context'),
+  )
   const subagentTotal = subagents.length + engineSubagents.length
   const activeCount = subagents.filter(
     (s) => subagentRank(s.status) === 0,
@@ -1116,9 +1176,19 @@ export function ChatContextPanel({
     active,
     connectionState,
   })
-  const order = useContextSections()
-  const hiddenSections = useHiddenSections()
   const workerSections = useExtContextSections()
+  const [emptyWorkerSections, setWorkerSectionEmpty] = useIdSet()
+  const showsRow = (id: ProjectItemId) => !hiddenSections.has(id)
+  const emptyRows: Record<ProjectItemId, boolean> = {
+    'project:folder': !workingDir,
+    'project:branch': !branch && !gitLoading,
+    'project:changes': !summary?.changed && !gitLoading,
+    'project:create-pr': !canCreatePr,
+  }
+  // Without a folder, only its row has something to say.
+  const showsProject = PROJECT_ITEMS.some(
+    ({ id }) => showsRow(id) && (!emptyRows[id] || id === 'project:folder'),
+  )
   const { announcement, announce } = useLiveAnnouncer()
   const onMove = (id: string, target: ReorderTarget) => {
     moveSection(
@@ -1216,15 +1286,15 @@ export function ChatContextPanel({
         <ContextTrackingBody {...tracking} onAskAgent={onAskAgent} />
       </Section>
     ),
-    project: (
+    project: showsProject ? (
       <Section
         id="project"
         label="Project"
         brief={
           workingDir ? (
             <span className="truncate font-mono text-ink-ghost">
-              {branch ?? basename(workingDir)}
-              {summary && summary.changed > 0
+              {(showsRow('project:branch') && branch) || basename(workingDir)}
+              {showsRow('project:changes') && summary && summary.changed > 0
                 ? ` · ${summary.changed} changed`
                 : ''}
             </span>
@@ -1233,71 +1303,74 @@ export function ChatContextPanel({
       >
         {workingDir ? (
           <>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Row
-                  icon={<FolderGlyph />}
-                  label={basename(workingDir)}
-                  suffix={parentDir(workingDir)}
-                  suffixIsPath
-                  title={workingDir}
-                  description={
-                    worktreeOf ? <WorktreeOf checkout={worktreeOf} /> : null
-                  }
-                  ariaLabel={`Folder ${workingDir}${worktreeOf ? `, worktree of ${worktreeOf}` : ''}`}
-                  meta={<ChevronDown aria-hidden className="size-4" />}
-                />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                <DropdownMenuItem
-                  onSelect={() =>
-                    requestPanelOpen({
-                      pageId: 'ide',
-                      context: {
-                        type: 'agent-terminal',
-                        cwd: workingDir,
-                        command: '',
-                      },
-                    })
-                  }
-                >
-                  <SquareTerminal
-                    aria-hidden
-                    className="size-4 text-ink-faint"
+            {showsRow('project:folder') ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Row
+                    icon={<FolderGlyph />}
+                    label={basename(workingDir)}
+                    suffix={parentDir(workingDir)}
+                    suffixIsPath
+                    title={workingDir}
+                    description={
+                      worktreeOf ? <WorktreeOf checkout={worktreeOf} /> : null
+                    }
+                    ariaLabel={`Folder ${workingDir}${worktreeOf ? `, worktree of ${worktreeOf}` : ''}`}
+                    meta={<ChevronDown aria-hidden className="size-4" />}
                   />
-                  Open in terminal
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => void copyTextToClipboard(workingDir)}
-                >
-                  <Copy aria-hidden className="size-4 text-ink-faint" />
-                  Copy path
-                </DropdownMenuItem>
-                {repo ? (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        openExternal(`https://github.com/${repo}`)
-                      }
-                    >
-                      <ExternalLink
-                        aria-hidden
-                        className="size-4 text-ink-faint"
-                      />
-                      Open repository on GitHub
-                    </DropdownMenuItem>
-                  </>
-                ) : null}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            {gitLoading ? (
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      requestPanelOpen({
+                        pageId: 'ide',
+                        context: {
+                          type: 'agent-terminal',
+                          cwd: workingDir,
+                          command: '',
+                        },
+                      })
+                    }
+                  >
+                    <SquareTerminal
+                      aria-hidden
+                      className="size-4 text-ink-faint"
+                    />
+                    Open in terminal
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => void copyTextToClipboard(workingDir)}
+                  >
+                    <Copy aria-hidden className="size-4 text-ink-faint" />
+                    Copy path
+                  </DropdownMenuItem>
+                  {repo ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onSelect={() =>
+                          openExternal(`https://github.com/${repo}`)
+                        }
+                      >
+                        <ExternalLink
+                          aria-hidden
+                          className="size-4 text-ink-faint"
+                        />
+                        Open repository on GitHub
+                      </DropdownMenuItem>
+                    </>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+            {gitLoading &&
+            (showsRow('project:branch') || showsRow('project:changes')) ? (
               <div className="flex flex-col gap-2 px-3 py-1.5" aria-hidden>
                 <Skeleton className="h-3 w-40" />
                 <Skeleton className="h-3 w-28" />
               </div>
             ) : null}
-            {branch ? (
+            {branch && showsRow('project:branch') ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Row
@@ -1342,7 +1415,7 @@ export function ChatContextPanel({
                 </DropdownMenuContent>
               </DropdownMenu>
             ) : null}
-            {summary && summary.changed > 0 ? (
+            {summary && summary.changed > 0 && showsRow('project:changes') ? (
               <Row
                 icon={<FileDiff aria-hidden />}
                 label={`${summary.changed} changed ${summary.changed === 1 ? 'file' : 'files'}`}
@@ -1365,7 +1438,11 @@ export function ChatContextPanel({
                 }
               />
             ) : null}
-            {canCreatePr && workingDir && repo && branch ? (
+            {canCreatePr &&
+            showsRow('project:create-pr') &&
+            workingDir &&
+            repo &&
+            branch ? (
               <Row
                 icon={<GitPullRequestCreate aria-hidden />}
                 label="Create pull request"
@@ -1395,7 +1472,7 @@ export function ChatContextPanel({
           />
         )}
       </Section>
-    ),
+    ) : null,
     changes:
       changedFiles > 0 ? (
         <Section
@@ -2123,6 +2200,22 @@ export function ChatContextPanel({
         </Section>
       ) : null,
   }
+  // What else listens on this machine is no reason for a card in every chat;
+  // a server another chat left behind is, or nobody could stop it.
+  const chatsServers =
+    ownServers > 0 ||
+    servers.others.some((program) => program.servers[0].session_id)
+  if (serversKnown && chatsServers)
+    groups.servers = (
+      <ServersSection
+        servers={servers}
+        agentNames={agentNames}
+        chatTitles={chatTitles}
+      />
+    )
+  if (hasLimits(limits)) groups.limits = <LimitsSection limits={limits} />
+  if (contextSnapshot)
+    groups.context = <ContextWindowSection snapshot={contextSnapshot} />
   // The common sections' counts: the empty pane, and the phone drawer's chips.
   const commonCounts = {
     checklists: finishedChecklists.length,
@@ -2132,7 +2225,9 @@ export function ChatContextPanel({
     links: links.length,
     attachments: attachmentCount,
     images: images.length,
+    servers: ownServers,
     total:
+      ownServers +
       finishedChecklists.length +
       (sideChats?.rows.length ?? 0) +
       subagentTotal +
@@ -2157,15 +2252,47 @@ export function ChatContextPanel({
         workingDir={workingDir ?? undefined}
         active={active}
         isStreaming={conversation.status === 'working'}
+        onEmpty={setWorkerSectionEmpty}
       />
     )
   }
+  /** Drawn or not: some sections stand there with nothing in them. */
+  const emptySections = new Set([
+    ...PROJECT_ITEMS.map(({ id }) => id).filter((id) => emptyRows[id]),
+    ...(workingDir ? [] : ['project']),
+    ...(tracking.items.length > 0 ? [] : ['tracking']),
+    // Servers may show other chats' alone.
+    ...COMMON_SECTIONS.filter(
+      (id) => id !== 'servers' && commonCounts[id] === 0,
+    ),
+    ...workerSections
+      .filter((it) =>
+        emptyWorkerSections.has(reportKey(it.registrationId, conversation.id)),
+      )
+      .map(({ id }) => id),
+    ...order.map(({ id }) => id).filter((id) => !groups[id]),
+  ])
+  const emptyKey = [...emptySections].sort().join('\0')
+  // biome-ignore lint/correctness/useExhaustiveDependencies: emptyKey stands for `emptySections`
+  useEffect(() => {
+    onEmptySections?.(emptySections)
+  }, [emptyKey, onEmptySections])
+  const allHidden = allSectionsHidden(order, hiddenSections)
+  const nothingShown = order.every(
+    ({ id }) => hiddenSections.has(id) || emptySections.has(id),
+  )
 
   return (
     <SectionMover.Provider value={onMove}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: a right-click is a second way to the list; its button is the first */}
       <div
         ref={panelRef}
         data-reorder-list=""
+        onContextMenu={(event) => {
+          if (!onChooseSections || keepsOwnMenu(event)) return
+          event.preventDefault()
+          onChooseSections({ x: event.clientX, y: event.clientY })
+        }}
         className="@container/context flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-1 pb-3"
       >
         {phone && commonCounts.total > 0 ? (
@@ -2209,7 +2336,17 @@ export function ChatContextPanel({
             })}
           </div>
         ) : null}
-        {commonCounts.total === 0 && filter === 'all' ? (
+        {allHidden ? (
+          <Row
+            icon={<SlidersHorizontal aria-hidden />}
+            label="Choose what to show"
+            onActivate={() => {
+              const row = chooseRef.current?.getBoundingClientRect()
+              onChooseSections?.({ x: row?.left ?? 0, y: row?.bottom ?? 0 })
+            }}
+            ref={chooseRef}
+          />
+        ) : nothingShown && filter === 'all' ? (
           <EmptyState
             compact
             icon={Layers}
@@ -2276,6 +2413,24 @@ export function ChatContextPanel({
       </div>
     </SectionMover.Provider>
   )
+}
+
+/** A set of ids, changed one by one; the same set while nothing changes. */
+function useIdSet(): [
+  ReadonlySet<string>,
+  (id: string, include: boolean) => void,
+] {
+  const [ids, setIds] = useState<ReadonlySet<string>>(() => new Set())
+  const set = useCallback((id: string, include: boolean) => {
+    setIds((current) => {
+      if (current.has(id) === include) return current
+      const next = new Set(current)
+      if (include) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }, [])
+  return [ids, set]
 }
 
 /** Running work first, then failures, then the finished. */
@@ -2612,121 +2767,9 @@ function plural(parts: [number, string, string][]): string | null {
   return text || null
 }
 
-/** Moves a section among the others; absent outside the Context panel. */
-const SectionMover = createContext<
-  ((id: string, target: ReorderTarget) => void) | null
->(null)
-
-/**
- * A section card whose header folds it. Folded, the header keeps a one-line
- * brief of what is inside, so a failing check or a running agent stays in
- * sight. Its handle moves it among the others. Which sections are folded,
- * and where they go, is remembered in this browser, for every chat.
- */
-function Section({
-  id,
-  label,
-  source,
-  count,
-  extra,
-  brief,
-  hidden,
-  keepMounted,
-  action,
-  children,
-}: {
-  id: string
-  label: string
-  /** A control beside the header ("+ New"), outside its fold button. */
-  action?: ReactNode
-  /** The worker that adds it. */
-  source?: string
-  count?: number
-  extra?: ReactNode
-  brief?: ReactNode
-  /** Left out for now, its body still mounted (a worker's, while empty). */
-  hidden?: boolean
-  /** Keep the body mounted while folded, so a worker's summary keeps up. */
-  keepMounted?: boolean
-  children: ReactNode
-}) {
-  const open = !useFoldedGroups().has(id)
-  const onMove = useContext(SectionMover)
-  return (
-    <section
-      aria-label={label}
-      data-reorder-item={id}
-      hidden={hidden}
-      className={cn(
-        'group/section flex shrink-0 flex-col rounded-lg border border-card-edge bg-card data-[dragging]:relative data-[dragging]:z-10 data-[dragging]:shadow-floating data-[dragging]:ring-1 data-[dragging]:ring-ring/50',
-        open && 'pb-1',
-      )}
-    >
-      <div className="flex items-center gap-0.5 pr-1">
-        <Pressable
-          aria-expanded={open}
-          onClick={() => toggleGroup(id)}
-          className={cn(
-            uiClasses.listGroupLabel,
-            'flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left hover:text-ink pointer-coarse:min-h-control-touch',
-            // Folded, the header is the whole card: room to read and to hit.
-            // Important: the recipe's padding is unlayered and would win.
-            !open && 'py-2.5!',
-          )}
-        >
-          <span className="min-w-0 truncate">{label}</span>
-          {source ? (
-            <span className="shrink-0 font-mono text-meta font-normal text-ink-ghost">
-              {source}
-            </span>
-          ) : null}
-          <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-meta font-normal whitespace-nowrap">
-            {open ? null : brief}
-          </span>
-          {extra}
-          {count !== undefined ? (
-            <span className="font-mono text-meta font-normal text-ink-ghost tabular-nums">
-              {count}
-            </span>
-          ) : null}
-          <ChevronDown
-            aria-hidden
-            className={cn(
-              'size-4 shrink-0 text-ink-ghost motion-safe:transition-transform',
-              !open && '-rotate-90',
-            )}
-          />
-        </Pressable>
-        {action}
-        {onMove ? (
-          // The grip shows on the section's hover, while it drags, or when
-          // the keyboard lands on it.
-          <span className="flex opacity-0 group-hover/section:opacity-100 group-data-[dragging]/section:opacity-100 has-focus-visible:opacity-100 pointer-coarse:hidden">
-            <ReorderHandle
-              label={label}
-              onMove={(target) => onMove(id, target)}
-              className="size-7"
-            />
-          </span>
-        ) : null}
-      </div>
-      {open || keepMounted ? (
-        // Rows sit 6px in from the card's edge, so a hover or selected wash
-        // never touches its border; the inset tokens give the 6px back, so
-        // the text still lines up with the header above it.
-        <div
-          hidden={!open}
-          className={cn(
-            uiClasses.tree,
-            'mx-1.5 [--iii-ui-tree-inset:4px] [--iii-ui-tree-trailing:6px]',
-          )}
-        >
-          {children}
-        </div>
-      ) : null}
-    </section>
-  )
-}
+/** Whose word it is that a section is empty: this script's, for this chat. */
+const reportKey = (registrationId: string | number, sessionId: string) =>
+  `${registrationId} ${sessionId}`
 
 /**
  * A worker's section: the panel's header around the worker's body, which
@@ -2739,14 +2782,20 @@ function WorkerSection({
   workingDir,
   active,
   isStreaming,
+  onEmpty,
 }: {
   section: RegisteredContextSection
   sessionId: string
   workingDir?: string
   active: boolean
   isStreaming: boolean
+  /** What it said last holds while it is hidden, which takes it off the page. */
+  onEmpty: (key: string, empty: boolean) => void
 }) {
   const [summary, setSummary] = useState<ContextSectionSummary>({})
+  const empty = summary.empty === true
+  const key = reportKey(section.registrationId, sessionId)
+  useEffect(() => onEmpty(key, empty), [onEmpty, key, empty])
   const open = !useFoldedGroups().has(section.id)
   const Body = section.render
   return (
@@ -2755,7 +2804,7 @@ function WorkerSection({
       label={section.title}
       source={sectionSource(section)}
       count={summary.count}
-      hidden={summary.empty === true}
+      hidden={empty}
       keepMounted
       extra={
         summary.live ? (
@@ -2785,157 +2834,6 @@ function WorkerSection({
     </Section>
   )
 }
-
-interface RowProps
-  extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'title'> {
-  icon: ReactNode
-  /** Glyph tone (`SubagentColor`) for an identity mark. */
-  color?: string
-  label: ReactNode
-  /** Quiet text right after the label, such as a folder's parent path. */
-  suffix?: string
-  /** The suffix is a path: it is middle-truncated, keeping both ends. */
-  suffixIsPath?: boolean
-  mono?: boolean
-  /** A second line under the label (pull requests). */
-  description?: ReactNode
-  /** Status at the row's end. With `actions` it yields to them on hover. */
-  meta?: ReactNode
-  /** Revealed on hover and focus, in place of `meta`. */
-  actions?: ReactNode
-  title?: string
-  ariaLabel?: string
-  onActivate?: () => void
-}
-
-/** A two-line row keeps the recipe's padding and grows to the list height. */
-const TWO_LINE_ROW = { '--iii-ui-tree-row': '2.75rem' } as CSSProperties
-
-/**
- * One tree row. Without actions it is the button itself (and can be a menu
- * trigger). With actions the row is a plain frame holding the activating
- * button and the action buttons side by side: buttons never nest, and the
- * recipe's hover hides only the metadata the actions replace.
- */
-const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
-  {
-    icon,
-    color,
-    label,
-    suffix,
-    suffixIsPath,
-    mono,
-    description,
-    meta,
-    actions,
-    title,
-    ariaLabel,
-    onActivate,
-    onClick,
-    className,
-    style,
-    ...rest
-  },
-  ref,
-) {
-  const labelNode = (
-    <span
-      className={cn(
-        uiClasses.treeItemLabel,
-        'text-ink',
-        mono && 'font-mono text-xs',
-      )}
-    >
-      {label}
-      {suffix ? (
-        <span className="ml-2 font-mono text-meta font-normal text-ink-ghost">
-          {suffix}
-        </span>
-      ) : null}
-    </span>
-  )
-  // A path beside the name (the folder's parent) keeps its start and its
-  // last folder when the row is narrow, instead of losing its end.
-  const pathLabelNode =
-    suffix && suffixIsPath ? (
-      <span
-        className={cn(
-          uiClasses.treeItemLabel,
-          'flex min-w-0 items-baseline gap-2 text-ink',
-        )}
-      >
-        <span className="min-w-0 shrink-0 truncate">{label}</span>
-        <MiddleTruncatePath
-          keepMono
-          path={suffix}
-          title={title ?? suffix}
-          variant="meta"
-        />
-      </span>
-    ) : null
-  const body = (
-    <>
-      <span className={uiClasses.treeItemIcon} data-color={color}>
-        {icon}
-      </span>
-      {description ? (
-        <span className="flex min-w-0 flex-1 flex-col">
-          {pathLabelNode ?? labelNode}
-          <span className="flex min-w-0 items-center gap-1.5 truncate text-meta font-normal text-ink-faint">
-            {description}
-          </span>
-        </span>
-      ) : (
-        (pathLabelNode ?? labelNode)
-      )}
-    </>
-  )
-  const activate: RowProps['onClick'] = (event) => {
-    onClick?.(event)
-    if (!event.defaultPrevented) onActivate?.()
-  }
-  if (!actions) {
-    return (
-      <Pressable
-        ref={ref}
-        title={title}
-        aria-label={ariaLabel}
-        className={cn(uiClasses.treeItem, className)}
-        style={description ? { ...TWO_LINE_ROW, ...style } : style}
-        onClick={activate}
-        {...rest}
-      >
-        {body}
-        {meta ? (
-          <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-2 text-ink-ghost">
-            {meta}
-          </span>
-        ) : null}
-      </Pressable>
-    )
-  }
-  return (
-    <div
-      className={cn(uiClasses.treeItem, className)}
-      style={description ? { ...TWO_LINE_ROW, ...style } : style}
-    >
-      <Pressable
-        ref={ref}
-        title={title}
-        aria-label={ariaLabel}
-        className="flex min-w-0 flex-1 items-center self-stretch rounded-sm text-left"
-        onClick={activate}
-        {...rest}
-      >
-        {body}
-      </Pressable>
-      <span className={cn(uiClasses.treeItemTrailing, 'text-ink-ghost')}>
-        {meta}
-        <span className={uiClasses.treeItemActions}>{actions}</span>
-      </span>
-    </div>
-  )
-})
 
 function CopyAction({ text, label }: { text: string; label: string }) {
   return (
@@ -3021,41 +2919,6 @@ function ChangeRow({ file, root }: { file: GitFileChange; root: string }) {
         ) : undefined
       }
     />
-  )
-}
-
-function ShowMore({
-  hidden,
-  expanded,
-  total,
-  cap,
-  onToggle,
-}: {
-  hidden: number
-  expanded: boolean
-  total: number
-  cap: number
-  onToggle: () => void
-}) {
-  // "Show less" only once something was actually folded away.
-  if (hidden === 0 && !(expanded && total > cap + 1)) return null
-  return (
-    <Pressable
-      className={uiClasses.treeItem}
-      aria-expanded={expanded}
-      onClick={onToggle}
-    >
-      <span className={uiClasses.treeItemIcon} />
-      <span className={cn(uiClasses.treeItemLabel, 'text-xs')}>
-        {expanded ? 'Show less' : `Show ${hidden} more`}
-      </span>
-      <span className={uiClasses.treeItemTrailing}>
-        <ChevronDown
-          aria-hidden
-          className={cn('size-4 text-ink-ghost', expanded && 'rotate-180')}
-        />
-      </span>
-    </Pressable>
   )
 }
 

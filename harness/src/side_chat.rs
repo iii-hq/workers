@@ -907,6 +907,30 @@ pub(crate) async fn prepare_send(
     Ok(Some(out))
 }
 
+/// The lock the next send goes by: the stored one, else the one `lazy_lock`
+/// would make then. Stores nothing.
+pub(crate) async fn next_lock(
+    deps: &Deps,
+    session_id: &str,
+    parent: &str,
+) -> Result<Option<SideChatLock>, HarnessError> {
+    if let Some(lock) = load_lock(deps, session_id).await? {
+        return Ok(Some(lock));
+    }
+    if consult::record(deps, session_id).await?.is_some() {
+        return Ok(None);
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let record = crate::state::get_turn_unhydrated(&deps.iii, parent, timeout).await?;
+    Ok(record.map(|record| lazy_lock_of(session_id, parent, &record)))
+}
+
+fn lazy_lock_of(session_id: &str, parent: &str, record: &TurnRecord) -> SideChatLock {
+    let mut lock = SideChatLock::from_options(session_id, parent, None, &record.options, "lazy");
+    lock.account = record.account.clone();
+    lock
+}
+
 /// Lock a side chat forked before phase 2 to its conversation's options now,
 /// and give it the conversation's turn record to start from when it has no
 /// turn of its own. `None` when the conversation has no turn record (the
@@ -928,8 +952,7 @@ async fn lazy_lock(
         );
         return Ok(None);
     };
-    let mut lock = SideChatLock::from_options(session_id, parent, None, &record.options, "lazy");
-    lock.account = record.account.clone();
+    let lock = lazy_lock_of(session_id, parent, &record);
     if crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout)
         .await?
         .is_none()
@@ -1143,6 +1166,7 @@ pub async fn close(
         deps,
         crate::functions::delete_session_tree::DeleteRequest {
             session_id: req.session_id.clone(),
+            keep_jobs: false,
         },
     )
     .await?;

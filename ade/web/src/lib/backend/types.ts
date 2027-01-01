@@ -332,6 +332,8 @@ export interface ContextUsageReport {
    * them. Absent from an older harness.
    */
   autocompact?: SnapshotAutocompact | null
+  /** When the harness counted. */
+  timestamp?: number
 }
 
 export interface ChatBackend {

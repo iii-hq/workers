@@ -958,6 +958,7 @@ async fn in_flight_tool_lock_must_exit_before_deletion_and_late_descendants_are_
         &stack.deps,
         DeleteRequest {
             session_id: "child2".into(),
+            keep_jobs: false,
         },
     );
     tokio::pin!(request);
@@ -989,7 +990,7 @@ async fn in_flight_tool_lock_must_exit_before_deletion_and_late_descendants_are_
             .unwrap()
             .calls
             .iter()
-            .any(|(f, _)| f == "session::delete")
+            .any(|(f, _)| f == "session::delete" || f == "shell::kill-session-jobs")
     );
     drop(held);
     let done = tokio::time::timeout(Duration::from_secs(3), job)
@@ -1759,7 +1760,8 @@ async fn zero_attempt_command_does_not_normalize_or_retry_and_max_attempt_overfl
         deletion::handle(
             &stack.deps,
             DeleteRequest {
-                session_id: "child2".into()
+                session_id: "child2".into(),
+                keep_jobs: false,
             }
         )
         .await
@@ -1789,7 +1791,8 @@ async fn zero_attempt_command_does_not_normalize_or_retry_and_max_attempt_overfl
         deletion::handle(
             &stack.deps,
             DeleteRequest {
-                session_id: "child2".into()
+                session_id: "child2".into(),
+                keep_jobs: false,
             }
         )
         .await
@@ -2155,6 +2158,51 @@ async fn ordinary_stop_kills_the_stopped_subtree_background_jobs() {
         .fail
         .insert("shell::kill-session-jobs".into());
     ordinary_stop(&stack, "child1").await;
+}
+
+/// A deleted chat leaves no background job behind that nothing leads to: the
+/// jobs of every deleted session end before the first session is erased, unless
+/// the caller keeps them. A failing shell worker doesn't fail the deletion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deletion_ends_the_background_jobs_of_every_deleted_session() {
+    let stack = Stack::new("completed").await;
+    stack.side_chat("side", "child2", "completed");
+    let delete = async |keep: bool| {
+        let request = json!({"session_id": "child2", "keep_jobs": keep});
+        let request = serde_json::from_value(request).unwrap();
+        let accepted = deletion::handle(&stack.deps, request).await.unwrap();
+        stack.run(&accepted.operation_id).await.status
+    };
+    let sweeps = || -> Vec<Value> {
+        let store = stack.store.lock().unwrap();
+        let of = |(id, _): &&(String, Value)| id == "shell::kill-session-jobs";
+        let calls = store.calls.iter().filter(of);
+        calls.map(|(_, data)| data["session_ids"].clone()).collect()
+    };
+    let fail = |function: &str| stack.store.lock().unwrap().fail.insert(function.into());
+
+    fail("session::delete");
+    assert_eq!(delete(true).await, DeletionStatus::Failed);
+    assert_eq!(sweeps(), Vec::<Value>::new(), "the caller keeps them");
+
+    // Tried again without: the newer choice counts.
+    assert_eq!(delete(false).await, DeletionStatus::Failed);
+    assert_eq!(sweeps().len(), 1);
+    assert_eq!(stack.store.lock().unwrap().sessions.len(), 5);
+
+    stack.store.lock().unwrap().fail.remove("session::delete");
+    fail("shell::kill-session-jobs");
+    assert_eq!(delete(false).await, DeletionStatus::Completed);
+    assert_eq!(sweeps().len(), 2);
+    for ids in sweeps() {
+        let ids: BTreeSet<&str> = ids
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(Value::as_str)
+            .collect();
+        assert_eq!(ids, BTreeSet::from(["child2", "grandchild1", "side"]));
+    }
 }
 
 /// A background job started in another namespace runs under that namespace's

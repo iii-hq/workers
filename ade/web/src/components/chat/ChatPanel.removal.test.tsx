@@ -10,11 +10,15 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(),
   getRemovalPreview: vi.fn(),
   watchConversation: vi.fn(() => vi.fn()),
+  call: vi.fn(),
   /** The id the mocked sidebar asks to remove. */
   target: 'child2',
 }))
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: mocks.useConversationsCtx,
+}))
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: () => Promise.resolve({ call: mocks.call }),
 }))
 vi.mock('@/lib/sessions/removal-preview', () => ({
   getRemovalPreview: mocks.getRemovalPreview,
@@ -27,14 +31,35 @@ vi.mock('@/hooks/use-media-query', () => ({
   useMediaQuery: () => false,
 }))
 vi.mock('@/components/sidebar/ConversationSidebar', () => ({
-  ConversationSidebar: ({ onRemove }: { onRemove: (id: string) => void }) => (
-    <button type="button" onClick={() => onRemove(mocks.target)}>
-      Request removal
-    </button>
+  ConversationSidebar: ({
+    onRemove,
+    onArchived,
+  }: {
+    onRemove: (id: string) => void
+    onArchived: (id: string, archived: boolean) => void
+  }) => (
+    <>
+      <button type="button" onClick={() => onRemove(mocks.target)}>
+        Request removal
+      </button>
+      <button type="button" onClick={() => onArchived(mocks.target, true)}>
+        Archive
+      </button>
+      <button type="button" onClick={() => onArchived(mocks.target, false)}>
+        Undo
+      </button>
+    </>
   ),
 }))
 vi.mock('./ChatView', () => ({ ChatView: () => <div>Chat</div> }))
 
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import {
+  ALL_HARNESS_CAPABILITIES,
+  BUILT_IN_HARNESS,
+  setHarnessCatalogForTests,
+} from '@/lib/harnesses'
+import { DeletionFailedError } from '@/lib/sessions/delete-tree'
 import { ChatPanel } from './ChatPanel'
 
 function conversation(id: string, parentId?: string): Conversation {
@@ -141,7 +166,532 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  setChatCapabilitiesForTests(null)
   vi.unstubAllGlobals()
+})
+
+describe('servers a chat leaves behind', () => {
+  const server = (port: number, session_id: string, extra = {}) => ({
+    id: `s-${port}`,
+    port,
+    host: '127.0.0.1',
+    url: `http://localhost:${port}`,
+    name: 'vite',
+    session_id,
+    can_stop: true,
+    ...extra,
+  })
+  let servers: ReturnType<typeof server>[]
+  let refuse: boolean
+  /** As the worker: one it doesn't know by that id is `gone`. */
+  const stop = (id: string) => {
+    if (refuse) return Promise.reject(new Error('it did not end'))
+    const state = servers.some((it) => it.id === id) ? 'stopped' : 'gone'
+    servers = servers.filter((it) => it.id !== id)
+    return Promise.resolve({ state })
+  }
+  const stopped = () =>
+    mocks.call.mock.calls
+      .filter(([fn]) => fn === 'shell::servers::stop')
+      .map(([, payload]) => payload)
+
+  const kept = () => mocks.remove.mock.lastCall?.[1]?.keepJobs
+  /** The question says of the commands what the deletion does. */
+  const saysTheyEnd = () =>
+    dialog()?.textContent?.includes('in the background will end too')
+
+  beforeEach(async () => {
+    refuse = false
+    // Its own, its sub-agent's, and another chat's.
+    servers = [server(5173, 'child2'), server(6000, 'child1')]
+    mocks.call.mockImplementation((fn: string, { id }: { id: string }) => {
+      if (fn === 'shell::servers::list')
+        return Promise.resolve({ servers, supported: true, read_at_ms: 1 })
+      if (fn === 'shell::servers::stop') return stop(id)
+      return Promise.reject(new Error(fn))
+    })
+    await act(async () => setChatCapabilitiesForTests({ servers: true }))
+  })
+
+  it('says so when a chat is archived, and stops them there', async () => {
+    servers.push(server(5174, 'grandchild1'))
+    await click('Archive')
+    const text = () => host.textContent ?? ''
+    expect(text()).toContain('2 servers still run')
+    expect(text()).toContain(
+      'vite on 5173, vite on 5174, from “Selected child”',
+    )
+    expect(text()).not.toContain('6000')
+    expect(stopped()).toEqual([])
+    await click('Stop')
+    expect(stopped()).toEqual([{ id: 's-5173' }, { id: 's-5174' }])
+    expect(text()).not.toContain('still run')
+  })
+
+  it('says nothing any more once the chat is out of the archive again', async () => {
+    await click('Archive')
+    expect(host.textContent).toContain('1 server still runs')
+    await click('Undo')
+    expect(host.textContent).not.toContain('still run')
+    // Also when the servers are known only after the undo.
+    let answer = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+        }),
+    )
+    await click('Archive')
+    await click('Undo')
+    await act(async () => answer())
+    expect(host.textContent).not.toContain('still run')
+  })
+
+  it('says nothing about a chat without servers', async () => {
+    servers = [server(6000, 'child1')]
+    await click('Archive')
+    expect(host.textContent).not.toContain('still run')
+  })
+
+  it('stops them with the chat, unless the tick is taken away', async () => {
+    await click('Request removal')
+    expect(dialog()?.textContent).toContain('1 server still runs: vite on 5173')
+    const tick = () => dialog()?.querySelector('input')
+    expect(tick()?.checked).toBe(true)
+    expect(saysTheyEnd()).toBe(true)
+    await click('Stop and delete')
+    expect(mocks.remove).toHaveBeenCalledOnce()
+    expect(kept()).toBe(false)
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+
+    mocks.call.mockClear()
+    servers = [server(5173, 'child2')]
+    await click('Request removal')
+    await act(async () => tick()?.click())
+    expect(saysTheyEnd()).toBe(false)
+    await click('Stop and delete')
+    expect(mocks.remove).toHaveBeenCalledTimes(2)
+    expect(kept()).toBe(true)
+    expect(stopped()).toEqual([])
+  })
+
+  it('takes no other choice once their stop went with a deletion', async () => {
+    mocks.remove.mockRejectedValue(new DeletionFailedError('no'))
+    await click('Request removal')
+    const tick = () => dialog()?.querySelector('input')
+    await act(async () => tick()?.click())
+    await click('Stop and delete')
+    expect(kept()).toBe(true)
+    // It left them running, so the person may still change their mind.
+    expect(tick()?.disabled).toBe(false)
+    await act(async () => tick()?.click())
+    await click('Retry stop and delete')
+    expect(kept()).toBe(false)
+    // The harness may have ended them by now, or do it any moment.
+    expect(tick()?.disabled).toBe(true)
+    await click('Close')
+    await click('Request removal')
+    expect(tick()?.disabled).toBe(true)
+    expect(tick()?.checked).toBe(true)
+  })
+
+  it('says what the first deletion does while nobody knows how it ended', async () => {
+    mocks.remove.mockRejectedValue(new Error('Timed out'))
+    await click('Request removal')
+    const tick = () => dialog()?.querySelector('input')
+    await act(async () => tick()?.click())
+    await click('Stop and delete')
+    expect(kept()).toBe(true)
+    // The harness still works on the first one, and takes no other choice.
+    await act(async () => tick()?.click())
+    expect(saysTheyEnd()).toBe(false)
+    await click('Close')
+    await click('Request removal')
+    expect(saysTheyEnd()).toBe(false)
+    mocks.remove.mockRejectedValue(new DeletionFailedError('no'))
+    await click('Stop and delete')
+    expect(kept()).toBe(true)
+    // That one is over: the next is a new one.
+    expect(saysTheyEnd()).toBe(true)
+    await click('Retry stop and delete')
+    expect(kept()).toBe(false)
+  })
+
+  const ownEnd = 'What Claude Code itself still runs will end too.'
+  it.each([
+    ['of a chat that goes too', ['grandchild1'], true],
+    ['of none, where all run on iii', [], false],
+    // Its view alone goes: the session is the parent chat's.
+    ['of none, below a chat of that harness', ['parent', 'child2'], false],
+  ])("says that a harness's own commands end: %s", async (_, on, says) => {
+    const capabilities = { ...ALL_HARNESS_CAPABILITIES, background: true }
+    const iii = { ...BUILT_IN_HARNESS, capabilities }
+    const claude = { ...iii, id: 'claude-code', name: 'Claude Code' }
+    const { conversations, ...rest } = mocks.useConversationsCtx()
+    mocks.useConversationsCtx.mockReturnValue({
+      ...rest,
+      conversations: conversations.map((chat: Conversation) =>
+        on.includes(chat.id) ? { ...chat, harness: 'claude-code' } : chat,
+      ),
+    })
+    // The question stands before the list has answered.
+    let answer = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+        }),
+    )
+    await act(async () => {
+      setHarnessCatalogForTests({ default: 'iii', harnesses: [iii, claude] })
+      setChatCapabilitiesForTests({ servers: true, harnesses: true })
+    })
+    try {
+      const ends = () => dialog()?.textContent?.includes('itself still runs')
+      await click('Request removal')
+      expect(ends()).toBe(says)
+      await act(async () => answer())
+      // The one sentence for all commands says it now.
+      expect(saysTheyEnd()).toBe(true)
+      expect(ends()).toBe(false)
+      await act(async () => dialog()?.querySelector('input')?.click())
+      expect(saysTheyEnd()).toBe(false)
+      expect(dialog()?.textContent?.includes(ownEnd)).toBe(says)
+    } finally {
+      setHarnessCatalogForTests(null)
+    }
+  })
+
+  it('keeps the tick away when the list is gone at the click', async () => {
+    await click('Request removal')
+    await act(async () => dialog()?.querySelector('input')?.click())
+    await act(async () => setChatCapabilitiesForTests({}))
+    await click('Stop and delete')
+    expect(kept()).toBe(true)
+  })
+
+  it('stops only what it may when another needs its own question', async () => {
+    servers = [
+      server(5173, 'child2'),
+      server(5174, 'child2', { ask_first: true }),
+    ]
+    const deletion = deferred()
+    mocks.remove.mockReturnValueOnce(deletion.promise)
+    await click('Request removal')
+    const tick = () => dialog()?.querySelector('input')
+    expect(tick()?.disabled).toBe(false)
+    await click('Stop and delete')
+    expect(kept()).toBe(true)
+    // What was agreed to is done, so nothing can be changed meanwhile.
+    expect(tick()?.disabled).toBe(true)
+    await act(async () => deletion.resolve())
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+  })
+
+  it('leaves the background jobs of a chat without servers to their end', async () => {
+    servers = [server(6000, 'child1')]
+    await click('Request removal')
+    await click('Stop and delete')
+    expect(kept()).toBe(false)
+  })
+
+  it("names a side chat's servers, which goes with its chat", async () => {
+    const side = {
+      ...conversation('side', 'parent'),
+      sessionMetadata: { side_chat_of: 'grandchild1' },
+    }
+    mocks.useConversationsCtx.mockReturnValue({
+      ...mocks.useConversationsCtx(),
+      conversations: [
+        side,
+        ...mocks.useConversationsCtx().conversations,
+        conversation('helper', 'side'),
+      ],
+    })
+    servers = [server(5173, 'side'), server(5174, 'helper')]
+    await click('Request removal')
+    expect(dialog()?.textContent).toContain('2 servers still run')
+  })
+
+  describe('of chats that are not in the list of this page', () => {
+    /** What `session::get` answers for each. */
+    let stored: Record<string, Record<string, unknown> | Error>
+    beforeEach(() => {
+      stored = {
+        // A sub-agent of a side chat of the selected one's sub-agent.
+        far: { parent_session_id: 'side' },
+        side: { side_chat_of: 'grandchild1', parent_session_id: 'child1' },
+        stranger: { parent_session_id: 'child1' },
+        gone: Object.assign(new Error('session/not_found: gone'), {
+          code: 'session/not_found',
+        }),
+      }
+      const others = mocks.call.getMockImplementation()
+      mocks.call.mockImplementation((fn: string, payload) => {
+        if (fn !== 'session::get') return others?.(fn, payload)
+        const metadata = stored[payload.session_id]
+        return metadata instanceof Error
+          ? Promise.reject(metadata)
+          : Promise.resolve({ meta: { metadata } })
+      })
+    })
+
+    it('names their servers all the same, and no others', async () => {
+      servers = [
+        server(5173, 'far'),
+        server(5174, 'stranger'),
+        server(5175, 'gone'),
+      ]
+      await click('Request removal')
+      expect(dialog()?.textContent).toContain('1 server still runs')
+      expect(dialog()?.textContent).toContain('vite on 5173')
+      await act(async () => dialog()?.querySelector('input')?.click())
+      await click('Stop and delete')
+      expect(kept()).toBe(true)
+      expect(stopped()).toEqual([])
+    })
+
+    it('ends nothing when one of them could not be read', async () => {
+      stored.far = new Error('Invocation timeout')
+      servers = [server(5173, 'far')]
+      await click('Request removal')
+      expect(dialog()?.textContent).toContain('could not be checked')
+      await click('Stop and delete')
+      expect(kept()).toBe(true)
+    })
+  })
+
+  it('takes no answer that was meant for an earlier opening', async () => {
+    let first = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          first = () => resolve({ servers: [], supported: true, read_at_ms: 1 })
+        }),
+    )
+    await click('Request removal')
+    await click('Cancel')
+    await click('Request removal')
+    await act(async () => dialog()?.querySelector('input')?.click())
+    await act(async () => first())
+    expect(dialog()?.textContent).toContain('1 server still runs')
+    await click('Stop and delete')
+    expect(kept()).toBe(true)
+    expect(stopped()).toEqual([])
+  })
+
+  it('says so when they were read only after the chat was deleted', async () => {
+    let answer = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+        }),
+    )
+    await click('Request removal')
+    expect(dialog()?.textContent).not.toContain('still run')
+    expect(saysTheyEnd()).toBe(false)
+    await click('Stop and delete')
+    await act(async () => answer())
+    // Nobody was asked, so nothing is stopped.
+    expect(kept()).toBe(true)
+    expect(stopped()).toEqual([])
+    expect(host.textContent).toContain('1 server still runs')
+    expect(host.textContent).toContain('which was deleted')
+    await click('Stop')
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+  })
+
+  const fails = () => Promise.reject(new Error('Invocation timeout'))
+  it.each([
+    ['fails', fails, 'Invocation timeout'],
+    ['answers nothing', () => Promise.resolve(null), 'gave no list'],
+  ])(
+    'says that they could not be checked when the list %s',
+    async (_, list, why) => {
+      const said = 'Running servers could not be checked'
+      mocks.call.mockImplementationOnce(list)
+      await click('Archive')
+      expect(host.textContent).toContain(said)
+      expect(host.textContent).toContain('“Selected child”')
+      expect(host.textContent).toContain(why)
+      await click('Dismiss')
+      expect(host.textContent).not.toContain(said)
+
+      mocks.call.mockImplementationOnce(list)
+      await click('Request removal')
+      expect(dialog()?.textContent).toContain(said)
+      expect(dialog()?.textContent).toContain(why)
+      expect(dialog()?.querySelector('input')).toBeNull()
+      await click('Stop and delete')
+      // The chat goes all the same, and the question has said it already.
+      expect(mocks.remove).toHaveBeenCalledOnce()
+      expect(kept()).toBe(true)
+      expect(stopped()).toEqual([])
+      expect(host.textContent).not.toContain(said)
+    },
+  )
+
+  it('says it afterwards when it fails only once the delete is confirmed', async () => {
+    let fail = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = () => reject(new Error('Invocation timeout'))
+        }),
+    )
+    await click('Request removal')
+    await click('Stop and delete')
+    await act(async () => fail())
+    expect(host.textContent).toContain('Running servers could not be checked')
+    expect(host.textContent).toContain('after it was deleted')
+  })
+
+  it.each([
+    ['is not installed', async () => setChatCapabilitiesForTests({})],
+    [
+      'has left meanwhile',
+      async () => {
+        mocks.call.mockRejectedValue({
+          code: 'function_not_found',
+          message: 'Function shell::servers::list not found',
+        })
+      },
+    ],
+    [
+      "can't read ports there",
+      async () => {
+        mocks.call.mockResolvedValue({
+          servers: [],
+          supported: false,
+          read_at_ms: 1,
+        })
+      },
+    ],
+  ])('says nothing where the IDE worker %s', async (_, prepare) => {
+    await act(prepare)
+    await click('Archive')
+    await click('Request removal')
+    expect(dialog()?.textContent).not.toContain('servers')
+    await click('Stop and delete')
+    expect(mocks.remove).toHaveBeenCalledOnce()
+    expect(host.textContent).not.toContain('servers')
+  })
+
+  it('stops nothing it asked about only while the chat was deleted', async () => {
+    let answer = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+        }),
+    )
+    const deletion = deferred()
+    mocks.remove.mockReturnValueOnce(deletion.promise)
+    await click('Request removal')
+    await click('Stop and delete')
+    await act(async () => answer())
+    // No tick for something that isn't going to happen.
+    expect(dialog()?.textContent).not.toContain('still run')
+    expect(dialog()?.querySelector('input')).toBeNull()
+    await act(async () => deletion.resolve())
+    expect(stopped()).toEqual([])
+    expect(host.textContent).toContain('1 server still runs')
+    expect(host.textContent).toContain('which was deleted')
+  })
+
+  it('asks about them after all when the chat was not deleted', async () => {
+    let answer = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+        }),
+    )
+    const deletion = deferred()
+    mocks.remove.mockReturnValueOnce(deletion.promise)
+    await click('Request removal')
+    await click('Stop and delete')
+    await act(async () => answer())
+    await act(async () => deletion.reject(new Error('no')))
+    expect(dialog()?.textContent).toContain('1 server still runs: vite on 5173')
+    expect(dialog()?.querySelector('input')?.checked).toBe(true)
+    expect(stopped()).toEqual([])
+  })
+
+  it('names what a stop ends besides the servers of the chat', async () => {
+    servers = [server(5173, 'child2', { also_ends: [6000] })]
+    await click('Request removal')
+    expect(dialog()?.textContent).toContain(
+      'vite on 5173 (a stop ends 6000 too)',
+    )
+  })
+
+  it('stops one that started again since, under its new id', async () => {
+    await click('Archive')
+    servers = [{ ...server(5173, 'child2'), id: 's-new' }]
+    await click('Stop')
+    expect(stopped()).toEqual([{ id: 's-new' }])
+    expect(host.textContent).not.toContain('still run')
+  })
+
+  it('says so when one starts again as it is stopped', async () => {
+    await click('Archive')
+    mocks.call.mockImplementationOnce((fn: string) => {
+      expect(fn).toBe('shell::servers::list')
+      const answer = { servers, supported: true, read_at_ms: 1 }
+      // Its program restarts itself between the list and the stop.
+      servers = [{ ...server(5173, 'child2'), id: 's-new' }]
+      return Promise.resolve(answer)
+    })
+    await click('Stop')
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+    const alert = host.querySelector('[role="alert"]')
+    expect(alert?.textContent).toContain('1 server still runs')
+    expect(alert?.textContent).toContain('vite on 5173 started again.')
+  })
+
+  it('keeps a notice for each chat', async () => {
+    await click('Archive')
+    mocks.target = 'child1'
+    await click('Archive')
+    expect(host.textContent).toContain('from “Selected child”')
+    expect(host.textContent).toContain('vite on 6000')
+    const stopFirst = [...host.querySelectorAll('button')].find(
+      (el) => el.textContent === 'Stop',
+    )
+    await act(async () => stopFirst?.click())
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+    expect(host.textContent).not.toContain('from “Selected child”')
+    expect(host.textContent).toContain('vite on 6000')
+  })
+
+  it('leaves them alone when the chat could not be deleted', async () => {
+    mocks.remove.mockRejectedValueOnce(new Error('no'))
+    await click('Request removal')
+    await click('Stop and delete')
+    expect(stopped()).toEqual([])
+  })
+
+  it('keeps one in sight that could not be stopped', async () => {
+    refuse = true
+    await click('Request removal')
+    await click('Stop and delete')
+    const alert = host.querySelector('[role="alert"]')
+    expect(alert?.textContent).toContain('1 server still runs')
+    expect(alert?.textContent).toContain('it did not end')
+  })
+
+  it('offers no tick for one that needs a question of its own', async () => {
+    servers = [server(5173, 'child2', { ask_first: true })]
+    await click('Request removal')
+    expect(dialog()?.textContent).toContain('1 server still runs')
+    expect(dialog()?.querySelector('input')).toBeNull()
+    expect(saysTheyEnd()).toBe(false)
+    await click('Stop and delete')
+    expect(kept()).toBe(true)
+    expect(stopped()).toEqual([])
+  })
 })
 
 describe('ChatPanel contextual delete confirmation', () => {
@@ -308,9 +858,8 @@ describe('ChatPanel contextual delete confirmation', () => {
       'This chat and its subagent chats will be permanently deleted.',
     )
     expect(dialog()?.textContent).toContain(
-      'The parent will be notified, not stopped or deleted.',
+      'Any commands still running in the background will end too. The parent will be notified, not stopped or deleted. This cannot be undone.',
     )
-    expect(dialog()?.textContent).toContain('This cannot be undone.')
     // The dialog hands focus to Cancel on its next frame.
     await act(() => new Promise<void>((r) => requestAnimationFrame(() => r())))
     expect(document.activeElement).toBe(button('Cancel'))
@@ -341,6 +890,7 @@ describe('ChatPanel contextual delete confirmation', () => {
     expect(mocks.remove).toHaveBeenCalledTimes(1)
     expect(mocks.remove).toHaveBeenCalledWith('child2', {
       signal: expect.any(AbortSignal),
+      keepJobs: false,
     })
     expect(button('Stopping and deleting…').disabled).toBe(true)
     expect(button('Cancel').disabled).toBe(true)
@@ -401,7 +951,7 @@ describe('ChatPanel contextual delete confirmation', () => {
     const description = document.getElementById(descriptionId ?? '')
     expect(description?.textContent).not.toContain(title)
     expect(description?.textContent).toBe(
-      'This chat will be permanently deleted. This cannot be undone.',
+      'This chat will be permanently deleted. Any commands still running in the background will end too. This cannot be undone.',
     )
     await click('Delete')
     const alert = dialog()?.querySelector('[role="alert"]')

@@ -2519,23 +2519,25 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
         // Drawn above.
         Popup::Approvals { .. } => {}
         Popup::Confirm { message, .. } => {
-            let area = centered(screen, 70, 6);
-            frame.render_widget(Clear, area);
-            frame.render_widget(
-                Paragraph::new(vec![
-                    Line::from(message.clone()),
-                    Line::default(),
-                    Line::from(vec![
-                        Span::styled("[y] ", theme::accent()),
-                        Span::raw("yes   "),
-                        Span::styled("[n] ", theme::accent()),
-                        Span::raw("no"),
-                    ]),
-                ])
-                .wrap(Wrap { trim: false })
-                .block(popup_block("Confirm")),
-                area,
+            let width = centered(screen, 70, 6).width;
+            let mut lines = wrap_plain(
+                message,
+                width.saturating_sub(2) as usize,
+                Style::default(),
+                &[],
             );
+            // Two borders, an empty line and the keys, which stay in view.
+            let area = centered(screen, 70, lines.len() as u16 + 4);
+            lines.truncate(area.height.saturating_sub(4) as usize);
+            lines.push(Line::default());
+            lines.push(Line::from(vec![
+                Span::styled("[y] ", theme::accent()),
+                Span::raw("yes   "),
+                Span::styled("[n] ", theme::accent()),
+                Span::raw("no"),
+            ]));
+            frame.render_widget(Clear, area);
+            frame.render_widget(Paragraph::new(lines).block(popup_block("Confirm")), area);
         }
         Popup::Rename { input, .. } => {
             let area = centered(screen, 64, 5);

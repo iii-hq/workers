@@ -15,10 +15,12 @@ let pins: ReturnType<typeof usePinnedConversations>
 let filing: ReturnType<typeof useChatListArrangement>
 let list: ReturnType<typeof useUndoableList>
 
+const onArchived = vi.fn()
+
 function Probe() {
   pins = usePinnedConversations()
   filing = useChatListArrangement()
-  list = useUndoableList(pins, filing)
+  list = useUndoableList(pins, filing, onArchived)
   return null
 }
 
@@ -58,7 +60,9 @@ it('archives a pinned chat, and undo brings back both', async () => {
   await act(async () => list.archive('b'))
   expect([...filing.archivedChats]).toEqual(['b'])
   expect(pins.pinnedIds).toEqual(['a', 'c'])
+  expect(onArchived.mock.lastCall).toEqual(['b', true])
   await undo()
+  expect(onArchived.mock.lastCall).toEqual(['b', false])
   expect([...filing.archivedChats]).toEqual([])
   expect(pins.pinnedIds).toEqual(['a', 'b', 'c'])
 })

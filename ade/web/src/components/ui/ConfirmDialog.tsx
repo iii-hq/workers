@@ -17,6 +17,8 @@ export interface ConfirmDialogProps {
   title: string
   /** One or two plain sentences: what happens, and whether it can be undone. */
   description?: React.ReactNode
+  /** A choice that goes with the action, such as one more tick. */
+  children?: React.ReactNode
   confirmLabel?: string
   cancelLabel?: string
   /** `danger` paints the confirm control in `destructive` for destructive actions. */
@@ -47,7 +49,8 @@ export interface ConfirmDialogProps {
 /**
  * The console's one confirmation, in place of `window.confirm`: the shadcn
  * dialog as an alert dialog, with a title, a short description, and the
- * actions on their own band. Nothing else goes in it. Cancel owns initial
+ * actions on their own band. Only a choice that belongs to the action may
+ * join them. Cancel owns initial
  * focus; Escape, the close control, Cancel and a click outside all cancel.
  */
 export function ConfirmDialog({
@@ -55,6 +58,7 @@ export function ConfirmDialog({
   onOpenChange,
   title,
   description,
+  children,
   confirmLabel = 'Continue',
   cancelLabel = 'Cancel',
   tone = 'default',
@@ -137,6 +141,7 @@ export function ConfirmDialog({
               {description}
             </DialogDescription>
           ) : null}
+          {children ? <div className="mt-4">{children}</div> : null}
         </section>
         {/* Why the action failed stays in sight, above the actions, however
  far the text above is scrolled; on a very short screen it shrinks

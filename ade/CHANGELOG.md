@@ -79,6 +79,8 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
+- The question before a chat or a side chat is deleted says when commands still running in the
+  background end with it, as `harness::delete-session-tree` now does.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
@@ -116,6 +118,10 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Choose the single rows of a chat's side panel.** The folder, the branch, the changed files and
+  "Create pull request" each have a tick of their own in the "Sections" list, which a right-click on
+  the panel opens too. What has nothing to show says "empty" there, and "Reset to default" also
+  brings back what was hidden. A second tab follows at once.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
@@ -131,6 +137,14 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **A chat's running servers.** Its side panel lists the programs that listen on a port and were
+  started from the chat or its sub-agents. A click opens one in iii's browser beside the chat, its
+  button stops it; what this chat didn't start is only stopped after a question. One that ended by
+  itself stays with its last lines until you close it. Archiving a chat says which servers go on;
+  deleting it stops them too, unless you take the tick away. What it started with
+  `shell::exec_bg` goes on then, and also when one of them needs its own question; what another
+  harness such as Claude Code itself runs ends with the chat. Needs an IDE worker with
+  `shell::servers::list`.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -149,6 +163,12 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **What is left of the limits, and of the context, in a chat's side panel.** Two more sections, off
+  until you tick them in the "Sections" list: "Limits" says what is left of the week, and opened of
+  the five hours, with the time each starts again, for the account the chat runs on: Claude
+  Code's, Codex's or Antigravity's. "Context window" shows the number of the header's chip, and the
+  two stay the same while a turn runs. Which account it is, the harness says: Limits need
+  one whose `harness::accounts::list` takes a `session_id`.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by

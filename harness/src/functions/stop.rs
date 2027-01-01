@@ -183,13 +183,13 @@ async fn handle_by(
 
 /// Background jobs (`shell::exec_bg`) outlive the turn that started them, and
 /// idle or parked members are exactly the ones waiting on one, so reap the
-/// whole tree's jobs here rather than in `stop_one`. Best effort, like
-/// `router::abort`: the stop is already persisted, and the shell worker may
-/// not be deployed.
+/// whole tree's jobs here rather than in `stop_one`. A deletion does it for its
+/// members. Best effort, like `router::abort`: the stop is already persisted,
+/// and the shell worker may not be deployed.
 // ponytail: an exec_bg dispatch already in flight when the stop lands can
 // register its job after this sweep (MOT-3682 territory); wait on the
 // session's dispatch witnesses first if that leak shows up.
-async fn kill_session_jobs(deps: &Deps, session_ids: Vec<String>) {
+pub(super) async fn kill_session_jobs(deps: &Deps, session_ids: Vec<String>) {
     if session_ids.is_empty() {
         return;
     }

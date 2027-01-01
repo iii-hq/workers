@@ -120,6 +120,11 @@
 - **Agents link the chats they name.** The default prompt says to write
   `@session(id="…")` for a chat, never a bare id, also without the `judge`
   worker, whose `<mention_providers>` block was the only thing that named it.
+- **`harness::accounts::list { session_id }` says which account a chat runs
+  on.** `chat: { family, account_id }` is the account a turn that starts now
+  would take, by the turn's own resolution, for iii's loop and for every other
+  harness; `null` when it runs on none, or that can't be told now. A client no
+  longer has to work it out from pins, projects and defaults.
 - **The Auto-compact size reaches Claude Code conversations.** A `claude-code` turn
   carries `auto_compact`: the size of the conversation, its project or the global
   setting, as iii's own conversations follow it. Where none applies,
@@ -273,6 +278,11 @@
   are refused to agents, whatever a policy says: the person starts it, from the apps.
 - **A message that comes out of a queue answers no question card.** A queued `harness::send`
   doesn't say who queued it, so it is no person's answer; the message itself arrives as before.
+- **Deleting a chat ends the commands its agent left running.** A server or a build
+  started with `shell::exec_bg` ran on after its chat, and its place in the Chat,
+  were gone. `harness::delete-session-tree` now ends those of
+  every session it deletes, sub-agents and side chats included, once their calls have
+  ended. `keep_jobs: true` in its request leaves them running.
 - **Agents' calls wait for the project's approval gate while it is away.** In a project that has
   approval-gate they wait for it, all together for about 10 seconds, and are then refused until it
   is back; the agent reads why. The same for what an observer and its conditions call, and for a

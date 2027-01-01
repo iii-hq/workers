@@ -118,6 +118,16 @@ describe('deleteSessionTree', () => {
     cleaned()
   })
 
+  it('leaves the background jobs running when it is told to', async () => {
+    const { result } = await start({ keepJobs: true })
+    expect(client.call).toHaveBeenCalledWith('harness::delete-session-tree', {
+      session_id: 'child2',
+      keep_jobs: true,
+    })
+    accepted.resolve(snapshot('completed'))
+    await result
+  })
+
   it('buffers a terminal event before acceptance and ignores old operations', async () => {
     const { result } = await start()
     emit(snapshot('failed', 'old-operation'))
