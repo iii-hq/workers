@@ -155,7 +155,15 @@ export function usePastedKeysInDraft({
   const strip = (
     <>
       {chips}
-      {kept.length > 0 ? <KeptKeys sessionId={sessionId} items={kept} /> : null}
+      {kept.length > 0 ? (
+        <KeptKeys
+          key={sessionId}
+          shell={shell}
+          sessionId={sessionId}
+          items={kept}
+          enabled={enabled === true}
+        />
+      ) : null}
       {adding === sessionId && enabled ? (
         <AddSecretDialog
           takenNames={pendingNames}
