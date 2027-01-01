@@ -2638,9 +2638,18 @@ async fn finish_step(
                     .await;
             }
 
-            let checkpoint = record.calls.get(&call.id);
-            if checkpoint.is_some_and(|c| c.state != CallState::Dispatched) {
-                continue;
+            // Per-call checkpoint: skip done/pending, recover an interrupted
+            // call.
+            match record.calls.get(&call.id).map(|c| c.state) {
+                Some(CallState::Done) | Some(CallState::Pending) => continue,
+                Some(CallState::Dispatched) => {
+                    append_unreturned(&session, &mut record, call, interrupted_result()).await?;
+                    let eid = record_entry_id(&record, &call.id);
+                    mark_done(&mut record, &call.id, &eid);
+                    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                    continue;
+                }
+                _ => {}
             }
 
             // A call still named `agent_call` here means plan_calls found
@@ -2728,18 +2737,6 @@ async fn finish_step(
             } else {
                 policy.offers_in(&namespace, &call.function_id)
             };
-            // A rebuilt checkpoint has no function id. A malformed or
-            // policy-denied call could never have reached dispatch. A saved
-            // dispatch still counts even if today's policy would refuse it.
-            if let Some(checkpoint) = checkpoint
-                && (checkpoint.function_id.is_some() || permitted)
-            {
-                append_unreturned(&session, &mut record, call, interrupted_result()).await?;
-                let eid = record_entry_id(&record, &call.id);
-                mark_done(&mut record, &call.id, &eid);
-                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
-                continue;
-            }
             if !permitted {
                 let functions = deps.functions().await;
                 let did_you_mean =
@@ -5611,24 +5608,22 @@ pub(crate) enum DispatchStop {
 
 impl DispatchStop {
     fn result(self, function_id: &str) -> call::ResultData {
-        let (error, msg) = match self {
-            Self::BeforeDispatch => (
-                "not_dispatched",
-                format!("{function_id} was stopped by the user before it was sent. Nothing ran."),
-            ),
-            Self::InFlight => (
-                "cancelled",
-                format!(
-                    "{function_id} was stopped by the user before it returned. Its result was \
-                     discarded and it may still be running on its worker: do not assume it \
-                     completed, and do not assume its side effects were undone."
-                ),
+        let msg = match self {
+            Self::BeforeDispatch => {
+                format!("{function_id} was stopped by the user before it was sent. Nothing ran.")
+            }
+            Self::InFlight => format!(
+                "{function_id} was stopped by the user before it returned. Its result was \
+                 discarded and it may still be running on its worker: do not assume it \
+                 completed, and do not assume its side effects were undone."
             ),
         };
-        let mut details = json!({ "error": error, "cancelled_by": "user", "message": msg });
-        if matches!(self, Self::InFlight) {
-            details["effect_unknown"] = json!(true);
-        }
+        let details = json!({
+            "error": "cancelled",
+            "cancelled_by": "user",
+            "message": msg,
+            "effect_unknown": matches!(self, Self::InFlight),
+        });
         call::ResultData {
             content: vec![ContentBlock::text(msg)],
             is_error: true,
@@ -10589,8 +10584,13 @@ mod tests {
         })
         .await;
         let stopped = out.unwrap_err().result("test::hold");
-        assert_eq!(stopped.details["error"], "not_dispatched");
-        assert!(stopped.details.get("effect_unknown").is_none());
+        assert_eq!(stopped.details["error"], "cancelled");
+        assert_eq!(stopped.details["cancelled_by"], "user");
+        assert_eq!(stopped.details["effect_unknown"], false);
+        assert_eq!(
+            stopped.details["message"],
+            "test::hold was stopped by the user before it was sent. Nothing ran."
+        );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(!started.load(std::sync::atomic::Ordering::SeqCst));
     }

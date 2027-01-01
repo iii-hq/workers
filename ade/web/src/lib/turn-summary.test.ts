@@ -149,7 +149,14 @@ describe('changedFilesFromCalls', () => {
         { ...written, ...refused },
         { ...written, ...failed({ error: 'not_dispatched' }) },
         { ...written, ...failed({ error: { code: 'cancelled' } }) },
-        { ...written, ...failed({ error: 'timeout', effect_unknown: false }) },
+        {
+          ...written,
+          ...failed({
+            error: 'cancelled',
+            cancelled_by: 'user',
+            effect_unknown: false,
+          }),
+        },
         { ...written, functionCallId: 'never-started' },
       ]),
     ).toEqual([])

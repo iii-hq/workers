@@ -564,25 +564,6 @@ async fn a_stale_record_closes_the_calls_without_a_result_as_interrupted() {
     assert_eq!(turn["calls"]["call_b"]["state"], "done", "{turn}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rebuilt_checkpoint_does_not_make_an_unsent_call_uncertain() {
-    let mut reply = hold_reply_calling(&["done", "denied", "partial"]);
-    let calls = &mut reply["message"]["content"];
-    calls[1]["arguments"]["namespace"] = json!("zz-denied");
-    calls[2]["arguments"]["payload"] = json!({"_partial": true});
-    let (result, calls, _) = redeliver(json!({}), json!([reply, logged_result("done")])).await;
-    assert_eq!(result.unwrap().next_step, Some(2));
-    for id in ["denied", "partial"] {
-        let (_, data) = calls
-            .iter()
-            .find(|(f, data)| f == "session::append" && data["message"]["function_call_id"] == id)
-            .unwrap();
-        assert_eq!(data["message"]["is_error"], true);
-        assert!(data["message"]["details"].get("effect_unknown").is_none());
-    }
-    assert!(!calls.iter().any(|(f, _)| f == "test::hold"));
-}
-
 /// A record whose every logged result is `Done` but with no call in flight may
 /// have lost only the `Dispatched` write of the next call, which then ran: it
 /// closes as interrupted, never runs twice.
