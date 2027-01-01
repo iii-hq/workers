@@ -953,7 +953,10 @@ store.
 
 ### `storage::listBuckets`
 
-`{}` → `{ buckets: [...], count, config_id }`, sorted by name. Each bucket:
+`{}` → `{ buckets: [...], count, config_id, local_data_dir? }`, sorted by name.
+`local_data_dir` is the full path of the folder that holds the local buckets: after
+a change of the configuration entry that it could not apply, for example because
+the address of its local listener is taken, the entry names another. Each bucket:
 `name`, `provider`, `bucket` (the provider-side bucket), `region?` (s3),
 `endpoint_url?` (userinfo stripped), `account_id?` (r2: the literal or the
 reference as stored), `worker?` (worker: the serving worker), `display?`,

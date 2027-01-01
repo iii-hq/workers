@@ -4,7 +4,9 @@
 
 use super::AppState;
 use crate::backend::Backend;
-use crate::config::{BucketConfig, BucketDisplay, InvalidBucket, redact_url};
+use crate::config::{
+    BucketConfig, BucketDisplay, InvalidBucket, default_local_data_dir, redact_url,
+};
 use crate::material::Stage;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -66,6 +68,10 @@ pub struct ListBucketsResp {
     pub count: usize,
     /// The configuration entry the buckets live in.
     pub config_id: String,
+    /// The full path of the folder that holds the local buckets, when there is
+    /// one. After a change that could not be applied, the entry names another.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_data_dir: Option<String>,
 }
 
 pub async fn handle(state: &AppState, _req: ListBucketsReq) -> Result<ListBucketsResp, String> {
@@ -111,10 +117,20 @@ pub async fn handle(state: &AppState, _req: ListBucketsReq) -> Result<ListBucket
         }
     }
     buckets.sort_by(|a, b| a.name.cmp(&b.name));
+    let config = &catalog.config;
+    let local = |bucket: &BucketConfig| matches!(bucket, BucketConfig::Local(_));
+    let local_data_dir = config.buckets.values().any(local).then(|| {
+        let set = config.providers.local.as_ref();
+        let folder = set.map_or_else(default_local_data_dir, |local| local.data_dir.clone());
+        let folder = iii_worker_paths::resolve_path(&folder);
+        let folder = std::path::absolute(&folder).unwrap_or(folder);
+        folder.to_string_lossy().into_owned()
+    });
     Ok(ListBucketsResp {
         count: buckets.len(),
         buckets,
         config_id: crate::configuration::config_id().to_string(),
+        local_data_dir,
     })
 }
 
@@ -311,6 +327,29 @@ mod tests {
         assert!(
             json["buckets"][0].get("error").is_none() || json["buckets"][0]["error"].is_string()
         );
+    }
+
+    #[tokio::test]
+    async fn the_folder_of_local_buckets_is_the_one_in_use() {
+        let listed = async |config: serde_json::Value| {
+            let state = AppState::new(HashMap::new());
+            state.catalog.write().await.config = WorkerConfig::from_json(&config).unwrap();
+            let listed = handle(&state, ListBucketsReq {}).await.unwrap();
+            listed.local_data_dir
+        };
+        let local = serde_json::json!({ "files": { "provider": "local" } });
+        let set = serde_json::json!({
+            "providers": { "local": { "data_dir": "elsewhere" } },
+            "buckets": local,
+        });
+        let folder = listed(set).await.unwrap();
+        assert!(std::path::Path::new(&folder).is_absolute(), "{folder}");
+        assert!(folder.ends_with("elsewhere"), "{folder}");
+        let unset = serde_json::json!({ "buckets": local });
+        let folder = listed(unset).await.unwrap();
+        assert!(folder.ends_with("storage"), "{folder}");
+        let none = serde_json::json!({ "providers": { "local": { "data_dir": "elsewhere" } } });
+        assert_eq!(listed(none).await, None);
     }
 
     #[tokio::test]
