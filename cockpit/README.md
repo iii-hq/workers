@@ -148,7 +148,8 @@ refused with what is wrong: a `..`, two slashes together, a control character, a
 and what isn't.
 
 - **It answers `{ device, did }`**: "Asked Ana's Mac to open the settings of queue". The app was asked, which is not
-  yet that somebody saw it. With no app in front `device` is null, and nothing waits for one.
+  yet that somebody saw it. When no app said that it is in front `device` is null, and nothing waits for one. An app
+  of before this can't say it, and `did` tells the person so.
 - **An app is in front because it says so**, with `cockpit::here { device, visible, touched?, opens }`, when it comes
   to the front and every minute after. `opens` names what it knows how to open: `settings`, `worker`, `dashboard`,
   `chat`, `new-chat`, `widget`, `file`, `storage`, `page`. The app touched last is asked; if it doesn't know this one

@@ -73,11 +73,13 @@ async fn the_app_in_front_is_asked_and_told_who_asks() {
 
     // Nobody is there: it is said, and nothing waits.
     let nobody = open(settings.clone()).await.unwrap();
-    let said = "No iii app said that it is in front, so nothing was opened";
+    let said =
+        "No iii app said that it is in front, and an older one can't say it, so nothing was opened";
     assert_eq!(nobody, json!({ "device": null, "did": said }));
     let (code, message) =
         why(open(json!({ "address": "iii://app/settings", "device": "Leo" })).await);
     assert_eq!(code, "COCKPIT_UNKNOWN_DEVICE", "{message}");
+    assert!(message.contains("an older one can't say it"), "{message}");
 
     // An app of before says only that it shows the Dashboard.
     let old = json!({ "device": phone("fold"), "view": null, "visible": true });
@@ -158,7 +160,8 @@ async fn the_app_in_front_is_asked_and_told_who_asks() {
     call(&app, "cockpit::here", left).await.unwrap();
     let asked = json!({ "address": "iii://app/chat/s-1", "device": "pixel" });
     let away = open(asked).await.unwrap();
-    let said = "Ana's pixel does not have the iii app in front, so nothing was opened";
+    let said = "Ana's pixel did not say that it has the iii app in front, and an older app can't say it, so nothing \
+                was opened";
     assert_eq!(away, json!({ "device": null, "did": said }));
     let on_mac = open(settings).await.unwrap();
     assert_eq!(on_mac["device"]["id"], "mac");

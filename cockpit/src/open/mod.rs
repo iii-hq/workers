@@ -37,8 +37,9 @@ const OPEN_DESCRIPTION: &str = concat!(
      it or not. Nothing is changed or sent by it. `address` is one of: ",
     forms!(),
     ". Answers { device, did }, and `did` is what to tell the person: the app was asked, which is not yet that they \
-     see it. `device` is null when no app is in front, and nothing waits for one. A file is not looked for. For a \
-     widget of the Dashboard call cockpit::dashboard::show, and a page of the web goes in your answer, as a link."
+     see it. `device` is null when no app said that it is in front, and nothing waits for one. A file is not looked \
+     for. For a widget of the Dashboard call cockpit::dashboard::show, and a page of the web goes in your answer, as a \
+     link."
 );
 const HERE_DESCRIPTION: &str = "For the iii app: says which device has it in front, and the kinds of address that it opens. Said when it \
      comes to the front, when the person does something after a while, every minute, and with `visible: false` when it \
@@ -56,7 +57,10 @@ const MINUTE: Duration = Duration::from_secs(60);
 /// Characters of a name in a sentence.
 const MAX_SAID: usize = 80;
 
-const NOBODY: &str = "No iii app said that it is in front, so nothing was opened";
+/// An app of before `cockpit::here` may well be in front: that it said nothing is
+/// all there is to say.
+const NOBODY: &str =
+    "No iii app said that it is in front, and an older one can't say it, so nothing was opened";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct OpenRequest {
@@ -213,7 +217,8 @@ fn named_in<'a>(front: &'a [InFront], named: &str) -> Option<&'a InFront> {
     by_id.or_else(|| front.iter().find(|one| is_called(&one.device, named)))
 }
 
-/// A device that is known has nothing in front; another was never heard of.
+/// A device that is known did not say that it has the app in front; another was
+/// never heard of.
 async fn not_in_front(
     home: &Home,
     front: &[InFront],
@@ -233,12 +238,15 @@ async fn not_in_front(
     let named = named.trim();
     if let Some(device) = known.iter().find(|device| is_called(device, named)) {
         let name = said(&device.name);
-        let did = format!("{name} does not have the iii app in front, so nothing was opened");
+        let did = format!(
+            "{name} did not say that it has the iii app in front, and an older app can't say it, so nothing was \
+             opened"
+        );
         return Ok(nothing(did));
     }
     let named = unquoted(named, MAX_SAID);
     let there = match front {
-        [] => "no iii app said that it is in front".to_string(),
+        [] => "no iii app said that it is in front, and an older one can't say it".to_string(),
         front => {
             let names = front.iter().map(|one| one.device.name.as_str());
             format!("the iii app is in front on {}", quoted(names))
