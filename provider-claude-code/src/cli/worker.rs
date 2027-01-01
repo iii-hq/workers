@@ -223,6 +223,7 @@ impl Worker {
             s.typed = saved.typed.or(command);
             s.put_aside = saved.put_aside;
             s.pasted = saved.pasted;
+            s.kept = Arc::new(saved.kept.into());
             s.stop_owed = saved.stop_owed;
             s.due = saved.due;
             s.away = saved.away;
@@ -444,6 +445,7 @@ impl Worker {
                 shell: None,
                 put_aside: s.put_aside.clone(),
                 pasted: s.pasted,
+                kept: s.kept.load(Ordering::SeqCst),
                 stop_owed: s.stop_owed.clone(),
                 due: s.due.clone(),
                 away: s.away.clone(),

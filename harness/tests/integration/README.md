@@ -4,7 +4,8 @@ Deterministic public-path regression tests for the harness. Each scenario
 boots a fresh isolated stack with the latest published `iii@rc` engine and the real queue,
 session-manager, context-manager, iii-directory, state, database, and harness
 workers. Only the `router::*` model boundary is replaced by a strict scripted
-worker.
+worker. A scenario that sets approval rules (INT-106) also runs the real
+approval-gate worker.
 
 No provider key or network access is required.
 
@@ -52,7 +53,6 @@ No provider key or network access is required.
 | INT-042 | `stop-parked-next-notification` | direct | an agent's stop on a parked session leaves it to end on its next notification, the deadline notice included |
 | INT-043 | `harness-crash-recovery` | direct | SIGKILL the harness while a controlled function is in flight and start a new harness process; the queue delivers the interrupted step again, the call closes as `interrupted`, and the turn completes inside the orphan redrive window |
 | INT-044 | `provider-recovery-exhausted` | direct | A stream breaks after partial output, then every reconnect fails before any output. The turn keeps the partial result and reports exhaustion after three retries. |
-| INT-045 | `set-description-ends-turn` | direct | a step whose only call is `harness::set-description`, beside reply text, is answered by the turn loop for the turn's own session (one `session::patch-meta`), `session::on-meta-updated` carries the description; with `work_remains: false` the turn ends on the reply with one model call |
 | INT-046 | `side-chat-same-prefix` | direct | after the conversation's turn, the probe opens a side chat at its reply (`harness::side-chat::open`) and sends in it; the side chat's first router request carries the conversation's system prompt (its frozen runtime context included), system sections and tools, its history starts with the conversation's, and nothing reaches the conversation |
 | INT-047 | `ask-open-answer` | direct | an ask remains listed and observable while steering continues the turn; a later operator answer arrives once, agent answers remain denied, and status/completion expose `open_asks` |
 | INT-048 | `account-usage-limit-retry` | direct | a stand-in `tmux::accounts::list` offers two Claude Code accounts and a setup call creates a project over the send's folder pinned to the second; the conversation joins it, its turn carries `provider_options.claude-code.account` of the pinned account, and the router answers `rate_limited` with `error_details.usage_limit`. The turn fails once with `llm.usage_limit` naming the account and no resume; after `session::patch-meta` names the other account, `harness::retry` runs the turn on it with no second user message, and the verbose status shows `account {id, source: "session"}` |
@@ -71,14 +71,15 @@ No provider key or network access is required.
 | INT-066 | `agent-send-names-its-chat` | direct | with the real session-manager between them: the agent of a second chat calls `harness::send` to the run's chat, and `session::messages` returns that message with `sender {kind: "session", session_id, title}` of the calling chat, while the run's own send, from outside any chat, has no `sender`; before that message alone, the model reads one line that names the calling chat |
 | INT-079 | `attachment-names` | direct | a message's file tokens reach the router as the files' names, and each picture right behind its own note, whatever order the blocks came in; a later mention keeps the token beside the name, and every request extends the one before it; after a compaction the kept turn is sent as it was, and the files only the summary has keep their names |
 | INT-080 | `compaction-keeps-question` | direct | a forced compaction keeps the last question although the harness logged a notice right after it: only the turn before is summarised, and the next request has the question, the notice and the answer as they were sent |
+| INT-106 | `observer-real-approval-gate` | direct | with the real approval gate and a rule that allows `mail::search` only while a call names no `account`, the agent may observe it: another worker's search without an account notifies it, two with one are held back (no notification, one `observer_fired` record that says why, the observer stays) and the next search without one notifies it again. An observer of `state::get`, which the gate calls for the session's settings, hears the probe's read and none of the gate's |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
 | UI-003 | `console-anthropic-messages-error` | playground | an Anthropic Messages permanent provider failure is shown and the chat recovers |
 | UI-004 | `console-openai-chat-error` | playground | an OpenAI Chat Completions permanent provider failure is shown and the chat recovers |
 | UI-005 | `console-openai-responses-error` | playground | an OpenAI Responses permanent provider failure is shown and the chat recovers |
-| UI-006 | `console-set-description` | playground | a Console turn whose reply comes with `harness::set-description`: the description reaches the header and the sidebar, the transcript shows no call, and the turn ends on the reply with one model call (`work_remains: false`) |
 | UI-007 | `console-side-chat` | playground | after the conversation's turn, the Console opens a side chat at its reply (`harness::side-chat::open`) and sends in it with no model or effort; the run waits for that second generation (`await_generations`). Its request carries the conversation's system prompt, system sections and tools, its history starts with the conversation's, nothing reaches the conversation, and the run makes exactly two model calls |
 | UI-008 | `console-account-usage-limit` | playground | Playwright stands in for tmux (`tmux::accounts::list` and the rest, registered with iii-browser-sdk; the fixture has no stand-in of its own) with `personal` global, and a setup call creates the project `acme-web` over the send's folder, following the global. The turn runs on `personal` and the router answers its five-hour usage limit; the Console's limit card ("Continue in Work") writes `claude_account: default` and calls `harness::retry`, and the turn runs again on `default` with no second user message. `verify` is INT-048's |
+| UI-009 | `console-schedule-calls` | playground | Playwright runs the approval gate beside the stack, with its defaults. "Replace" on the Cron page sends in the chat, and the page releases the new `harness::observe`, and the `harness::unobserve` of the old schedule only after it: asked for between two expressions the cron worker refuses, it waits for the person; asked for before a new schedule the worker takes, it runs after that one. That a new schedule only listed, not yet active, is not enough is the page's unit test: it lasts milliseconds here. A `state::set`, an observer that calls it and one that has it as a condition, in the same turn, wait for the person. A new schedule from the page gets a chat of its own and its observer released; the same call in a later turn of that chat waits. From the page's form, with a time and a function to call, only the observer with both is released: one at another time and one that calls another function, in the same turn, wait for the person. Before that turn a rule of the gate lets the form's function run without asking, since the harness makes no schedule that calls a function the gate would hold. No chat keeps a standing grant |
 | UI-SEC-001 | `adversarial-content-rendering` | playground | hostile-looking user, model, function-argument, and function-result content remains inert across persistence, rendering, and reload |
 
 Each fixture is defined end to end in its own `src/scenarios/*.rs` file with a
@@ -88,12 +89,16 @@ visible at the call site. Builders compile directly to the runtime types; there
 is no YAML, macro layer, inferred history, or generic authored-scenario
 compiler.
 
-Two builders reach outside the stack's workers. A stand-in function
+Three builders reach outside the stack's workers. A stand-in function
 (`stand_in_function`) is registered by the probe before the harness starts
 and answers every call with a fixed value, standing in for a worker the stack
 does not run (INT-048's `tmux::accounts::list`). A setup call (`setup_call`)
 runs once the harness is ready and before the send, and its response must
 contain the expected subset (INT-048's `harness::projects::create`).
+Approval rules (`approval_rules`) start the real approval gate once the
+harness is ready, with those rules in its `--config` seed, and the run goes on
+when the harness asks it about calls (INT-106). No other scenario runs the
+gate.
 
 ## Run the direct scenarios
 
@@ -180,7 +185,7 @@ cargo clippy --manifest-path harness/Cargo.toml \
 ```
 
 `validate --scenario all` checks every fixture. `run --scenario all` executes
-all direct scenarios; UI-001 through UI-008 and UI-SEC-001 must use
+all direct scenarios; UI-001 through UI-009 and UI-SEC-001 must use
 `playground`. INT-003 produces
 two terminal turns from one send: generation 1
 steers a message into the running session (it parks durably) and then fails,

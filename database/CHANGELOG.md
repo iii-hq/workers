@@ -15,6 +15,12 @@ iii app's Chat.
   asked whether it still answers. The README says what that means when the
   network drops it without a word.
 
+- The form for a connection's password says in the `Server` field that a server on
+  this computer is connected to without TLS.
+- The README, the schema and the Settings say that on MySQL every `tls.mode` with
+  TLS checks the host name of the certificate. `require` and `verify-ca` said
+  that they don't. The connections do what they did.
+
 ### Added
 
 - `database::addPrivateConnection`: a connection from a private form
