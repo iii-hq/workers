@@ -65,6 +65,7 @@ import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { expandAttachments } from '@/lib/attachments'
 import {
   type DraftAttachmentChange,
+  type DraftPlaces,
   withLateFiles,
 } from '@/lib/attachments/draft-attachments'
 import {
@@ -1386,6 +1387,7 @@ export function ChatView({
       const files = filesWithPulledBack(
         getDraftAttachments(conversationId),
         rows,
+        getDraftText(conversationId),
       )
       conversationsCtx.setDraftText(
         conversationId,
@@ -2732,8 +2734,8 @@ export function ChatView({
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
   const handleComposerTextChange = useCallback(
-    (text: string) => {
-      conversationsCtx?.setDraftText(conversation.id, text)
+    (text: string, places?: DraftPlaces) => {
+      conversationsCtx?.setDraftText(conversation.id, text, places)
     },
     [conversationsCtx, conversation.id],
   )

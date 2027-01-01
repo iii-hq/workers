@@ -250,6 +250,7 @@ ADE_WEB_PREFIXES = (
     "packages/editor-prefs/",
     "packages/terminal-font/",
     "crates/mention-contract/fixtures/",
+    "crates/attachment-names/fixtures/",
     "judge/assets/marks/",
 )
 # The agents that need a logo (logo-conformance.test.tsx).
