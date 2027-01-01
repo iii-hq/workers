@@ -42,6 +42,8 @@ export interface ColdStartStack {
   url: string
   /** Removed with the stack: browser profiles go here. */
   dir: string
+  /** The settings forms this ADE offers: none on one older than the kind. */
+  forms: string[]
   /** What was served since the last call. */
   take(): ServedFile[]
   /** Resolves once no file was in flight for `quietMs`. */
@@ -277,17 +279,31 @@ export async function startColdStartStack(options: {
       )
     }
     let count = 0
+    let forms: string[] = []
     await until('every worker page file to be served', async () => {
       const response = await fetch(`http://127.0.0.1:${adePort}/ui`, {
         signal: AbortSignal.timeout(5_000),
       })
-      const manifest = (await response.json()) as { assets: { path: string }[] }
+      const manifest = (await response.json()) as {
+        assets: { path: string; kind: string }[]
+      }
       const served = new Set(manifest.assets.map((asset) => asset.path))
+      forms = manifest.assets
+        .filter(({ kind }) => kind === 'form')
+        .map((asset) => asset.path)
       // The ADE and the engine add files of their own: wait for those too.
       const settled = served.size === count
       count = served.size
       if (!settled) await sleep(400)
-      return settled && assets.every((asset) => served.has(asset.path))
+      // An ADE older than settings forms refuses every one of them; the spec
+      // says which build must have them. One that takes them has all or waits.
+      return (
+        settled &&
+        assets.every(
+          ({ kind, path }) =>
+            served.has(path) || (kind === 'form' && forms.length === 0),
+        )
+      )
     })
 
     const proxy = recordingProxy(adePort)
@@ -296,6 +312,7 @@ export async function startColdStartStack(options: {
     return {
       url: `http://127.0.0.1:${port}/`,
       dir,
+      forms,
       take: proxy.take,
       idle: proxy.idle,
       stop,

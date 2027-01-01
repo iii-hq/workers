@@ -3,7 +3,8 @@
  * total size, as a console with 89 workers installed was measured to load
  * (129 files, about 16.4 MB). Six of those files come with every console, four from
  * the ADE and two from the engine, so the fixture stands in for the other 87
- * workers and their 123 files.
+ * workers and their 123 files. Some of them also have a settings form, which
+ * nobody opens here, so none of those files may be asked for.
  *
  * The files are generated from a fixed seed: every run, on every machine,
  * serves the same bytes, so a changed count or size comes from the console.
@@ -11,7 +12,7 @@
 
 export interface FixtureAsset {
   path: string
-  kind: 'script' | 'style'
+  kind: 'script' | 'style' | 'form'
   content: string
 }
 
@@ -19,6 +20,7 @@ const WORKERS = 87
 /** Some workers ship more than one script, and only some ship a sheet. */
 const SCRIPTS = 92
 const STYLES = 31
+const FORMS = 20
 const SCRIPT_BYTES = 15_300_000
 const STYLE_BYTES = 700_000
 
@@ -119,7 +121,16 @@ export function coldStartAssets(): FixtureAsset[] {
       ),
     })
   }
+  for (let i = 0; i < FORMS; i++) {
+    const scope = workerName(i)
+    assets.push({
+      path: `${scope}/settings.js`,
+      kind: 'form',
+      content: `export default function setup(host){host.configForms.register("${scope}",()=>null)}`,
+    })
+  }
   return assets
 }
 
 export const FIXTURE_SCRIPTS = SCRIPTS
+export const FIXTURE_FORMS = FORMS

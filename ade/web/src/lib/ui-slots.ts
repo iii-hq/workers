@@ -52,6 +52,13 @@ export interface RegisteredConfigForm {
   layout: ConfigFormLayout
   scope: string
   path: string
+  /**
+   * Only on a `form` asset whose script has not run: imports it. The script
+   * registers the real form, which takes this one's place, so `component`
+   * draws nothing. Resolves to false when no form came of it; call it again
+   * to retry.
+   */
+  load?: () => Promise<boolean>
 }
 
 export interface RegisteredProviderConfigForm {

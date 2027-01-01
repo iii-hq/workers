@@ -129,7 +129,7 @@ async fn check_boot(shutdown_signal: Option<&str>) {
         }
         let mut functions = BTreeSet::new();
         let mut identity = !console_ui_enabled;
-        let (mut config, mut reload, mut script, mut style, mut evaluated) = (
+        let (mut config, mut reload, mut form, mut style, mut evaluated) = (
             false,
             false,
             !console_ui_enabled,
@@ -139,7 +139,7 @@ async fn check_boot(shutdown_signal: Option<&str>) {
         while !(config
             && functions == expected_functions
             && reload
-            && script
+            && form
             && style
             && identity
             && evaluated)
@@ -207,12 +207,12 @@ async fn check_boot(shutdown_signal: Option<&str>) {
                 }
                 "observe"
                     if value["source"]["function_id"] == "ade::ui::asset"
-                        && value["source"]["args"]["kind"] == "script" =>
+                        && value["source"]["args"]["kind"] == "form" =>
                 {
                     assert!(console_ui_enabled);
                     assert_eq!(value["target"]["function_id"], "judge-laya::ui-content");
                     assert_eq!(value["source"]["args"]["path"], "judge-laya/page.js");
-                    script = true;
+                    form = true;
                 }
                 "observe"
                     if value["source"]["function_id"] == "ade::ui::asset"

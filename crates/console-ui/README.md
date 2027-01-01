@@ -35,7 +35,10 @@ imports and calls `setup(host)` on), `.style(path, content)` a `style` (a
 stylesheet scoped under `[data-iii-ui="<worker>"]`), and
 `.module(path, content)` a `module`: a `.js` asset the console serves but
 never imports at mount, loaded by a script through `host.importModule(path)`
-(the ide's xterm terminal).
+(the ide's xterm terminal). `.form(path, content)` adds the worker's settings
+form: a script the console imports only when someone opens those settings (the
+`judge-*` workers). A console from before settings forms gets the same file as
+a `script`.
 
 That's the entire worker side. Defaults derived from the worker name (each
 has a builder override):
@@ -52,7 +55,7 @@ What `register` does:
   MIME derived from the asset kind), flagged `internal: true` so it stays
   console plumbing rather than discoverable API;
 - observes `ade::ui::asset` once per asset, with the content function
-  as the target: modules and styles at once, and each script once every
+  as the target: modules, styles and settings forms at once, and each script once every
   module observer is active or has failed, so the console commits the
   modules a script imports before the script (whether `register` runs before
   or after the connection is up, and whether the console registers before or
@@ -73,7 +76,9 @@ What `register` does:
   worker stays disconnected, and the SDK replays them by id on reconnect.
   An observer stays `pending` while the console is not running. A rejection
   (`UI_ASSET_FETCH_FAILED`, an invalid `kind` or `path`) is warn-logged, not
-  fatal;
+  fatal. A console that does not know the kind `form` is no such failure: the
+  crate offers it the file as a `script`, and, unless that was rejected too, the
+  console that replaces it the `form` again;
 - when the watch env var is set, polls the build output (1 s) and on change
   swaps the served bytes, observes the same path afresh, *then* disposes the
   previous observer — observe-first avoids a flash without the asset in tabs
@@ -81,7 +86,8 @@ What `register` does:
   trailing dispose keeps the SDK's replay map at one observer per path.
 
 The builder panics on paths the ADE worker would reject (wrong extension,
-uppercase, `..` segments, duplicates) — an authoring error should fail the
+uppercase, `..` segments, a segment that starts with `.`, `_` or `-`,
+duplicates) — an authoring error should fail the
 first unit test, not warn-log on a running engine.
 
 Reference adopter: `workers/state/src/ui.rs`. The Rust wiring SOP:

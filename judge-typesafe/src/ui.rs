@@ -11,7 +11,7 @@ const STYLES_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/d
 
 fn console_ui() -> ConsoleUi {
     ConsoleUi::new("judge-typesafe")
-        .script(PAGE_PATH, PAGE_JS)
+        .form(PAGE_PATH, PAGE_JS)
         .style(STYLES_PATH, STYLES_CSS)
 }
 

@@ -103,14 +103,19 @@ function createHarness({
   },
   importModule = vi.fn(async () => setupForm('default')),
   manifest = Promise.resolve({ disabled: false }),
-  call = vi.fn(() => manifest),
+  serve,
+  call = vi.fn(async (_id: string, payload?: { path?: string }) =>
+    serve && payload?.path !== undefined ? serve(payload.path) : manifest,
+  ),
   connection,
-  assetsViaEngine,
+  assetsViaEngine = serve ? true : undefined,
 }: {
   conversationAdapter?: ConversationAdapter
   importModule?: (url: string) => Promise<UiModule>
   manifest?: Promise<{ disabled: boolean }>
-  call?: (functionId: string) => Promise<unknown>
+  /** Reads assets over the engine, as a saved engine's are, instead of `/ui`. */
+  serve?: (path: string) => { content: string } | Promise<{ content: string }>
+  call?: (functionId: string, payload?: { path?: string }) => Promise<unknown>
   /** Set: addresses resolve as in production, with no `baseUrl` over them. */
   connection?: EngineConnectionInfo
   assetsViaEngine?: boolean
@@ -1110,6 +1115,310 @@ describe('module assets (ade::ui::asset kind module)', () => {
   })
 })
 
+describe('settings forms (ade::ui::asset kind form)', () => {
+  const base = 'http://console.test/base/ui'
+  const asset = (hash: string) => ({
+    path: 'llm-router/settings.js',
+    kind: 'form' as const,
+    hash,
+  })
+  const open = async () => await getExtConfigForm('llm-router')?.load?.()
+
+  it('is listed at startup and imported once, when its settings open', async () => {
+    const importModule = vi.fn(async () => setupForm('opened'))
+    const harness = createHarness({ importModule })
+    harness.emit({ op: 'sync', assets: [asset('one')] })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    expect(getExtConfigForm('llm-router')).toBeDefined()
+    expect(importModule).not.toHaveBeenCalled()
+
+    const load = getExtConfigForm('llm-router')?.load
+    await expect(Promise.all([load?.(), load?.()])).resolves.toEqual([
+      true,
+      true,
+    ])
+    expect(importModule).toHaveBeenCalledExactlyOnceWith(
+      `${base}/llm-router/settings.js?v=one`,
+    )
+    expect(getExtConfigForm('llm-router')?.load).toBeUndefined()
+    expect(renderCurrentForm()).toContain('opened')
+
+    await harness.emit({ op: 'delete', path: 'llm-router/settings.js' })
+    await vi.waitFor(() =>
+      expect(getExtConfigForm('llm-router')).toBeUndefined(),
+    )
+    harness.stop()
+  })
+
+  it('never waits behind a script, nor is downloaded with the scripts', async () => {
+    const page = deferred<UiModule>()
+    const harness = createHarness({ importModule: () => page.promise })
+    harness.emit({
+      op: 'sync',
+      assets: [
+        { path: 'a/page.js', kind: 'script', hash: 'one' },
+        asset('one'),
+      ],
+    })
+    await vi.waitFor(() => expect(getExtConfigForm('llm-router')).toBeDefined())
+    const hinted = [
+      ...document.head.querySelectorAll<HTMLLinkElement>(
+        'link[rel=modulepreload]',
+      ),
+    ].map((link) => link.href)
+    expect(hinted).toEqual([`${base}/a/page.js?v=one`])
+    page.resolve({ default: () => undefined })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    harness.stop()
+  })
+
+  it('replaces an open form in place and leaves an unopened one alone', async () => {
+    const importModule = vi.fn(async (url: string) =>
+      setupForm(url.endsWith('three') ? 'new' : 'old'),
+    )
+    const harness = createHarness({ importModule })
+    harness.emit({ op: 'sync', assets: [asset('one')] })
+    harness.emit({ op: 'set', asset: asset('two') })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    expect(importModule).not.toHaveBeenCalled()
+
+    await open()
+    expect(importModule).toHaveBeenCalledExactlyOnceWith(
+      `${base}/llm-router/settings.js?v=two`,
+    )
+    harness.emit({ op: 'set', asset: asset('three') })
+    await vi.waitFor(() => expect(renderCurrentForm()).toContain('new'))
+    harness.stop()
+    expect(getExtConfigForm('llm-router')).toBeUndefined()
+  })
+
+  it('says when no form came of it and imports again on the next try', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockRejectedValueOnce(new Error('404'))
+      .mockResolvedValueOnce({ default: () => undefined })
+      .mockResolvedValue(setupForm('third time'))
+    const harness = createHarness({ importModule })
+    harness.emit({ op: 'sync', assets: [asset('one')] })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    await expect(open()).resolves.toBe(false)
+    expect(error).toHaveBeenCalledOnce()
+    // A script that registers nothing leaves nothing to draw either.
+    await expect(open()).resolves.toBe(false)
+    await expect(open()).resolves.toBe(true)
+    expect(renderCurrentForm()).toContain('third time')
+    // An address can stay failed in the browser: each try is a new one.
+    expect(importModule.mock.calls.map(([url]) => url)).toEqual([
+      `${base}/llm-router/settings.js?v=one`,
+      `${base}/llm-router/settings.js?v=one&retry=1`,
+      `${base}/llm-router/settings.js?v=one&retry=2`,
+    ])
+    harness.stop()
+  })
+
+  it('takes a new version of a form that failed, without another click', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockRejectedValueOnce(new Error('broken'))
+      .mockResolvedValue(setupForm('fixed'))
+    const harness = createHarness({ importModule })
+    harness.emit({ op: 'sync', assets: [asset('one')] })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    await expect(open()).resolves.toBe(false)
+    harness.emit({ op: 'set', asset: asset('two') })
+    await vi.waitFor(() => expect(renderCurrentForm()).toContain('fixed'))
+    harness.stop()
+  })
+
+  it('gives a restarted worker with the same file an address of its own', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockRejectedValueOnce(new Error('404'))
+      .mockResolvedValue(setupForm('back'))
+    const harness = createHarness({ importModule })
+    harness.emit({ op: 'sync', assets: [asset('one')] })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    const before = getExtConfigForm('llm-router')
+    await expect(open()).resolves.toBe(false)
+    harness.emit({ op: 'delete', path: 'llm-router/settings.js' })
+    harness.emit({ op: 'set', asset: asset('one') })
+    await vi.waitFor(() => {
+      expect(getExtConfigForm('llm-router')?.load).toBeDefined()
+      expect(getExtConfigForm('llm-router')).not.toBe(before)
+    })
+    await expect(open()).resolves.toBe(true)
+    expect(importModule).toHaveBeenLastCalledWith(
+      `${base}/llm-router/settings.js?v=one&retry=1`,
+    )
+    expect(renderCurrentForm()).toContain('back')
+    harness.stop()
+  })
+
+  it('never sets up a script whose asset was replaced while it loaded', async () => {
+    const old = deferred<UiModule>()
+    const oldSetup = vi.fn()
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValue(setupForm('new'))
+    const harness = createHarness({ importModule })
+    harness.emit({ op: 'sync', assets: [asset('one')] })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    const before = getExtConfigForm('llm-router')
+    const first = open()
+    harness.emit({ op: 'delete', path: 'llm-router/settings.js' })
+    harness.emit({ op: 'set', asset: asset('two') })
+    await vi.waitFor(() => {
+      expect(getExtConfigForm('llm-router')?.load).toBeDefined()
+      expect(getExtConfigForm('llm-router')).not.toBe(before)
+    })
+    await expect(open()).resolves.toBe(true)
+    old.resolve({ default: oldSetup })
+    await expect(first).resolves.toBe(false)
+    expect(oldSetup).not.toHaveBeenCalled()
+    expect(renderCurrentForm()).toContain('new')
+    harness.stop()
+  })
+
+  it('keeps the open form when its replacement fails, and tries again on a reconnect', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce(setupForm('old'))
+      .mockRejectedValueOnce(new Error('404'))
+      .mockResolvedValue(setupForm('new'))
+    const harness = createHarness({ importModule })
+    harness.emit({ op: 'sync', assets: [asset('one')] })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    await open()
+    harness.emit({ op: 'set', asset: asset('two') })
+    await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(2))
+    expect(renderCurrentForm()).toContain('old')
+    harness.emit({ op: 'sync', assets: [asset('two')] })
+    await vi.waitFor(() => expect(renderCurrentForm()).toContain('new'))
+    harness.stop()
+  })
+
+  it('drops a form whose worker left while it was loading', async () => {
+    const script = deferred<UiModule>()
+    const harness = createHarness({ importModule: () => script.promise })
+    harness.emit({ op: 'sync', assets: [asset('one')] })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    const opened = open()
+    harness.emit({ op: 'delete', path: 'llm-router/settings.js' })
+    await vi.waitFor(() =>
+      expect(getExtConfigForm('llm-router')).toBeUndefined(),
+    )
+    script.resolve(setupForm('too late'))
+    await expect(opened).resolves.toBe(false)
+    expect(getExtConfigForm('llm-router')).toBeUndefined()
+    harness.stop()
+  })
+
+  it('is read over the engine only once it is opened, where assets come that way', async () => {
+    const urls = {
+      createObjectURL: vi.fn(() => 'blob:form'),
+      revokeObjectURL: vi.fn(),
+    }
+    Object.assign(URL, urls)
+    const serve = vi.fn(() => ({ content: 'export default () => {}' }))
+    const importModule = vi.fn(async () => setupForm('over the engine'))
+    const harness = createHarness({ importModule, serve })
+    harness.emit({ op: 'sync', assets: [asset('one')] })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    expect(serve).not.toHaveBeenCalled()
+    await open()
+    expect(serve).toHaveBeenCalledExactlyOnceWith('llm-router/settings.js')
+    expect(importModule).toHaveBeenCalledExactlyOnceWith('blob:form')
+    expect(renderCurrentForm()).toContain('over the engine')
+    harness.stop()
+    expect(urls.revokeObjectURL).toHaveBeenCalledWith('blob:form')
+  })
+
+  it('leaves nothing of a worker that left while its form was read over the engine', async () => {
+    const urls = {
+      createObjectURL: vi.fn(() => 'blob:form'),
+      revokeObjectURL: vi.fn(),
+    }
+    Object.assign(URL, urls)
+    const answer = deferred<{ content: string }>()
+    const importModule = vi.fn(async () => setupForm('gone'))
+    const harness = createHarness({
+      importModule,
+      serve: () => answer.promise,
+    })
+    harness.emit({ op: 'sync', assets: [asset('one')] })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    const opened = open()
+    harness.emit({ op: 'delete', path: 'llm-router/settings.js' })
+    await vi.waitFor(() =>
+      expect(getExtConfigForm('llm-router')).toBeUndefined(),
+    )
+    answer.resolve({ content: 'export default () => {}' })
+    await expect(opened).resolves.toBe(false)
+    expect(urls.createObjectURL).not.toHaveBeenCalled()
+    expect(importModule).not.toHaveBeenCalled()
+    harness.stop()
+  })
+
+  it('undoes the setup of a form whose worker left during it', async () => {
+    const settingUp = deferred<void>()
+    const teardown = vi.fn()
+    const setup = vi.fn(async (host: Parameters<SetupFn>[0]) => {
+      host.configForms.register('llm-router', () => <p>gone</p>)
+      await settingUp.promise
+      return teardown
+    })
+    const harness = createHarness({
+      importModule: async () => ({ default: setup }),
+    })
+    harness.emit({ op: 'sync', assets: [asset('one')] })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    const opened = open()
+    await vi.waitFor(() => expect(setup).toHaveBeenCalledOnce())
+    harness.emit({ op: 'delete', path: 'llm-router/settings.js' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    settingUp.resolve()
+    await expect(opened).resolves.toBe(false)
+    expect(teardown).toHaveBeenCalledOnce()
+    expect(getExtConfigForm('llm-router')).toBeUndefined()
+    harness.stop()
+  })
+
+  it('drops a form nobody opened when a reconnect no longer lists it', async () => {
+    const harness = createHarness()
+    harness.emit({ op: 'sync', assets: [asset('one')] })
+    await vi.waitFor(() => expect(getExtConfigForm('llm-router')).toBeDefined())
+    harness.emit({ op: 'sync', assets: [] })
+    await vi.waitFor(() =>
+      expect(getExtConfigForm('llm-router')).toBeUndefined(),
+    )
+    harness.stop()
+  })
+
+  it('follows a path that changes between script and form', async () => {
+    const harness = createHarness({
+      importModule: vi.fn(async () => setupForm('drawn')),
+    })
+    harness.emit({ op: 'set', asset: { ...asset('one'), kind: 'script' } })
+    await vi.waitFor(() => expect(renderCurrentForm()).toContain('drawn'))
+    harness.emit({ op: 'set', asset: asset('one') })
+    await vi.waitFor(() =>
+      expect(getExtConfigForm('llm-router')?.load).toBeDefined(),
+    )
+    harness.emit({ op: 'set', asset: { ...asset('one'), kind: 'script' } })
+    await vi.waitFor(() => expect(renderCurrentForm()).toContain('drawn'))
+    harness.emit({ op: 'delete', path: 'llm-router/settings.js' })
+    await vi.waitFor(() =>
+      expect(getExtConfigForm('llm-router')).toBeUndefined(),
+    )
+    harness.stop()
+  })
+})
+
 describe('worker pages of another engine', () => {
   const ownUi = new URL('ui/', document.baseURI).href
   const cloudBase = new URL(
@@ -1131,6 +1440,7 @@ describe('worker pages of another engine', () => {
     { path: 'other/styles.css', kind: 'style', hash: '4' },
     { path: 'other/heavy.js', kind: 'module', hash: '5' },
     { path: '../ui-files/x/y.js', kind: 'script', hash: '6' },
+    { path: 'other/settings.js', kind: 'form', hash: '7' },
   ]
   const served = () =>
     vi.fn(async (functionId: string) =>
@@ -1200,6 +1510,8 @@ describe('worker pages of another engine', () => {
         expect.anything(),
       )
       expect(getWorkerPagesOff()).toBe(true)
+      // Not offered at all, so nothing can load it by opening its settings.
+      expect(getExtConfigForm('other')).toBeUndefined()
       harness.stop()
       expect(getWorkerPagesOff()).toBe(false)
     },
