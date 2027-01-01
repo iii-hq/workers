@@ -10,6 +10,8 @@ import {
   Image,
   iii,
   Row,
+  Show,
+  Spacer,
   Spinner,
   StatusDot,
   Text,
@@ -154,13 +156,41 @@ export const NotRead = (props: { testTag?: string; title?: string; why: string |
 /** A column to read in does not grow with a tablet. An older app does not say how wide it is: there it fills. */
 export const reading = () => (iii.env.width > 0 ? Math.min(480, iii.env.width) : -1)
 
-export const isWide = () => iii.env.windowClass === 'wide'
+/**
+ * A phone that opens, as an iPhone Duo: a phone with two pages beside each other. The app calls it compact upright and
+ * wide on its side. One on its side that does not open is as wide, and not as tall.
+ */
+export const isOpened = () => {
+  const { width, height, platform, windowClass } = iii.env
+  if (Math.min(width, height) < 520) return false
+  return windowClass === 'wide' ? platform === 'ios' : width >= 600 && (platform === 'ios' || platform === 'android')
+}
+export const isWide = () => iii.env.windowClass === 'wide' && !isOpened()
+/** The list stands beside the conversation. */
+export const isBeside = () => isWide() || isOpened()
+export const isComputer = () => isWide() && (iii.env.platform === 'macos' || iii.env.platform === 'web')
 
 /**
- * On a computer each column has a head of its own, as tall as the others': the app's one bar would stand over the list
- * and the conversation. A phone and a tablet keep the app's bar, where Back and the button that folds the list are.
+ * On a computer, and on a phone that is open, each column has a head of its own, as tall as the others': the app's one
+ * bar would stand over the list and the conversation. A phone and a tablet keep the app's bar, where Back and the button
+ * that folds the list are.
  */
-export const hasHeads = () => isWide() && (iii.env.platform === 'macos' || iii.env.platform === 'web')
+export const hasHeads = () => isComputer() || isOpened()
+
+/** Where a phone that is half open bends: between two pages as a book, or across, standing on its lower half. */
+const bend = (posture: 'book' | 'tabletop') => (isOpened() && iii.env.posture === posture ? iii.env.hinge : null)
+export const spine = () => bend('book')
+export const edge = () => bend('tabletop')
+/** What lies between the two pages: the bend, or a line. */
+const between = () => spine()?.size ?? 1
+/** Between two pages beside each other. Nothing stands where the phone bends. */
+export const Between = () => (
+  <Show when={spine()} fallback={<Divider vertical />}>
+    <Spacer size={between()} />
+  </Show>
+)
+/** How wide the first of the two pages is. Half open each has its half. */
+export const firstPage = () => spine()?.at ?? (iii.env.width > 800 ? 300 : 252)
 
 /** How wide a conversation is read and written in, as in the ADE, and how wide a link's page and a file in it get. */
 const COLUMN = 760
@@ -170,13 +200,20 @@ export const QUESTION = 560
 /** How tall the colour of an answer is, with its number and those who chose it on it. */
 export const tall = () => (isWide() ? 112 : 100)
 /** The list beside an open conversation, with its line. */
-const list = () => (hasHeads() ? 321 : 361)
+const list = () => (isComputer() ? 321 : 361)
 /** The thread beside the conversation, with its line, and the least that is left to read the conversation in. */
 export const THREAD = 372
 const LEAST = 480
 
-/** A thread stands beside its conversation where both have room. */
-export const hasRoom = () => hasHeads() && iii.env.width - list() - THREAD - 1 >= LEAST
+/** A thread stands beside its conversation where both have room: on an open phone in place of the list. */
+export const hasRoom = () =>
+  isOpened()
+    ? !!spine() || iii.env.width - THREAD - 1 >= LEAST
+    : isComputer() && iii.env.width - list() - THREAD - 1 >= LEAST
+export const threadWidth = () => {
+  const s = spine()
+  return s ? iii.env.width - s.at - s.size : THREAD
+}
 
 /** The room at each side of a conversation, so that its lines stay as long as in the Chat and in the middle. */
 export function sides(beside: boolean, thread = false): number {
@@ -187,6 +224,8 @@ const WIDE = 720
 /** How wide the column of a conversation is, with its sides. An older app does not say it: there it is a small one. */
 export const columnWidth = (beside: boolean, thread = false) => {
   const { width } = iii.env
+  if (isOpened() && beside && !edge())
+    return thread ? (spine()?.at ?? width - THREAD - 1) : width - firstPage() - between()
   if (!isWide()) return width || 360
   return Math.max(width || 900, WIDE) - (beside ? list() : 0) - (thread ? THREAD + 1 : 0)
 }

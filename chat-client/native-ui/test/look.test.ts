@@ -193,7 +193,7 @@ describe('on a phone', () => {
     await host.env({ windowClass: 'compact', platform: 'ios', width: 390, height: 844 })
     await into(host)
     expect([width(host, 'file-0'), width(host, 'page-0')]).toEqual([null, null])
-    await host.env({ width: 690, height: 980 })
+    await host.env({ windowClass: 'wide', width: 879, height: 648 })
     await host.tick(20)
     expect([width(host, 'file-0'), width(host, 'page-0')]).toEqual([340, 400])
   })
@@ -287,6 +287,118 @@ describe('a thread beside its conversation', () => {
     expect(host.findAll('beside')).toHaveLength(0)
     await into(host)
     expect(host.findAll('beside')).toHaveLength(0)
+  })
+})
+
+describe('on a phone that opens', () => {
+  const flat = { platform: 'ios', posture: 'flat', hinge: null } as const
+  const closed = { ...flat, windowClass: 'compact', width: 466, height: 624 } as const
+  const upright = { ...flat, windowClass: 'compact', width: 669, height: 813 } as const
+  const onItsSide = { ...flat, windowClass: 'wide', width: 879, height: 648 } as const
+  const book = { ...onItsSide, posture: 'book', hinge: { at: 393, size: 20 } } as const
+  const standing = { ...upright, posture: 'tabletop', hinge: { at: 411, size: 20 } } as const
+  type Pose = typeof closed | typeof upright | typeof onItsSide | typeof book | typeof standing
+  const turn = async (host: Host, pose: Pose) => {
+    await host.env(pose)
+    await host.tick(20)
+  }
+  const there = (host: Host, id: string) => host.findAll(id).length
+  const answered = () => {
+    const w = world()
+    w.messages = [
+      message('a', 1, 'Which build?', { replies: { count: 1, unread: 0, last_at: 2, people: [person(BIA)] } as never }),
+      message('r', 2, 'This one', { thread: 'a' }),
+    ]
+    return w
+  }
+
+  test('the list and the conversation stand beside each other, each with a head of its own', async () => {
+    const { host } = await open(world())
+    await turn(host, upright)
+    await into(host)
+    expect(['split', 'pages', 'chat-title', 'conversation-title'].map((id) => there(host, id))).toEqual([0, 1, 1, 1])
+    expect([host.prop('first-page', 'width'), host.prop('team-chat', 'topBar')]).toEqual([252, false])
+    await turn(host, onItsSide)
+    expect(host.prop('first-page', 'width')).toBe(300)
+    await into(host, 'secret')
+    expect(there(host, 'pages')).toBe(1)
+    expect(host.logs.filter((l) => l.level === 'error')).toEqual([])
+  })
+
+  test('closed it is a phone as any other, and so is one on its side that does not open', async () => {
+    const { host } = await open(world())
+    for (const pose of [closed, { ...closed, width: 678, height: 412 }, { ...closed, width: 844, height: 390 }]) {
+      await turn(host, pose as Pose)
+      expect([there(host, 'split'), there(host, 'pages')]).toEqual([1, 0])
+    }
+  })
+
+  test('half open as a book each has its half, and nothing stands in the bend', async () => {
+    const { host } = await open(answered())
+    await turn(host, book)
+    await into(host)
+    expect([host.prop('first-page', 'width'), there(host, 'conversation-title')]).toEqual([393, 1])
+    await host.itemPress('messages', 'a', { testTag: 'answers' })
+    await host.tick(20)
+    // The thread takes the place of the list, and has the other half.
+    expect([there(host, 'first-page'), host.prop('beside', 'width')]).toEqual([0, 466])
+    await press(host, 'close-thread')
+    expect(there(host, 'first-page')).toBe(1)
+  })
+
+  test('standing half open it is read above the bend, and written under it', async () => {
+    const { host } = await open(world())
+    await turn(host, standing)
+    expect([there(host, 'first-page'), there(host, 'conversation')]).toEqual([1, 0])
+    await into(host)
+    expect([there(host, 'first-page'), host.prop('above', 'height'), there(host, 'conversations')]).toEqual([0, 411, 1])
+    // Another one is opened from under the field.
+    await into(host, 'secret')
+    expect(host.prop('above', 'height')).toBe(411)
+    await turn(host, upright)
+    expect([there(host, 'first-page'), host.prop('above', 'height') ?? null]).toEqual([1, null])
+  })
+
+  test('a list at its end is called there again as the phone bends', async () => {
+    const { host, allKeys } = await open(world())
+    await turn(host, onItsSide)
+    await into(host)
+    const ends = [allKeys('messages').at(-1)]
+    for (const pose of [book, onItsSide, upright, standing]) {
+      await turn(host, pose)
+      ends.push(allKeys('messages').at(-1))
+      // And once more when it has its new height.
+      await host.tick(300)
+      ends.push(allKeys('messages').at(-1))
+    }
+    expect(ends.every((end, i) => String(end).startsWith('end ') && end !== ends[i - 1])).toBe(true)
+  })
+
+  test('opened and closed, the conversation stays, and what was being written', async () => {
+    const { host } = await open(world())
+    await turn(host, closed)
+    await into(host)
+    await host.type('message', 'Half a thou')
+    for (const pose of [upright, standing, upright, onItsSide, book, closed]) {
+      await turn(host, pose)
+      expect([pose.width, pose.posture, host.find('message').props?.value]).toEqual([
+        pose.width,
+        pose.posture,
+        'Half a thou',
+      ])
+    }
+    expect(host.logs.filter((l) => l.level === 'error')).toEqual([])
+  })
+
+  test('a thread is a page of its own where the two would be too narrow', async () => {
+    const { host } = await open(answered())
+    await turn(host, onItsSide)
+    await into(host)
+    await host.itemPress('messages', 'a', { testTag: 'answers' })
+    await host.tick(20)
+    expect([there(host, 'beside'), there(host, 'first-page')]).toEqual([1, 0])
+    await turn(host, upright)
+    expect([there(host, 'beside'), host.prop('thread', 'title')]).toEqual([0, 'Replies'])
   })
 })
 

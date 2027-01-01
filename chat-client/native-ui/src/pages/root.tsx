@@ -38,12 +38,17 @@ import { fold, listOptions, setListOptions } from '../list-options'
 import { named } from '../names'
 import { dot } from '../own'
 import {
+  Between,
   Count,
   type Counted,
   counted,
+  edge,
   firstName,
+  firstPage,
   Head,
   hasHeads,
+  isBeside,
+  isOpened,
   isWide,
   joined,
   Lead,
@@ -55,6 +60,7 @@ import {
   otherOf,
 } from '../parts'
 import {
+  aside,
   conversation,
   conversations,
   invitePeople,
@@ -86,10 +92,12 @@ const SMALL = 24
 /** How tall a view is on a phone, and any row beside a conversation. */
 const VIEW = 44
 const DENSE = 36
+/** A finger takes more than a pointer. */
+const slim = () => (isWide() ? DENSE : VIEW)
 
 type Room = [number, number, number, number]
 /** What the name of a row of one line leaves free: before it the picture, after it what stands at the end. */
-const roomFor = (end: number, height = DENSE): Room => {
+const roomFor = (end: number, height = slim()): Room => {
   const over = (height - 20) / 2
   return [over, end > 0 ? end + 18 : 10, over, 10 + SMALL + 11]
 }
@@ -149,7 +157,7 @@ const EMPTY: Line = {
 }
 
 function line(c: Conversation, selected: boolean): Line {
-  const wide = isWide()
+  const wide = isBeside()
   const who = c.last ? (c.last.mine ? 'You' : firstName(c.last.person.display_name)) : ''
   const said = named(c.last?.text ?? '')
   const fresh = c.member && isNew(c)
@@ -199,9 +207,9 @@ const part = (id: string, title: string, folded = false): Line => ({
 const other = (key: string, title: string, subtitle: string, icon: IconName): Line => ({
   ...EMPTY,
   key,
-  kind: isWide() ? 2 : 0,
+  kind: isBeside() ? 2 : 0,
   title,
-  tone: isWide() ? 'muted' : 'default',
+  tone: isBeside() ? 'muted' : 'default',
   subtitle,
   shape: 'circle',
   icon,
@@ -309,11 +317,11 @@ const Views = () => (
       {(view) => (
         <Slim
           testTag={`view-${view.id}`}
-          height={isWide() ? DENSE : VIEW}
+          height={slim()}
           title={view.label}
           tone={view.count() > 0 ? 'default' : 'muted'}
           says={joined(', ', view.label, view.count() > 0 && `${view.count()} ${view.counts}`)}
-          room={roomFor(20, isWide() ? DENSE : VIEW)}
+          room={roomFor(20)}
           onPress={() => void iii.nav.push(view.id)}
         >
           <Glyph of={view.icon} />
@@ -331,7 +339,7 @@ function Conversations(props: { onHold: (c: Conversation) => void; onHoldPart: (
   const stays = createMemo<Stays>((before) => staying(before, open(), conversations()), { at: null, ids: new Set() })
   createEffect(() => list.set([...lines(stays()), ...lockedLines(status())]))
   createEffect(() => {
-    if (conversations().length > 0 && iii.env.visible && !isWide()) void askDays([])
+    if (conversations().length > 0 && iii.env.visible && !isBeside()) void askDays([])
   })
   const press = (key: string) => {
     if (key.startsWith(PART)) fold(key.slice(PART.length))
@@ -419,7 +427,9 @@ function Conversations(props: { onHold: (c: Conversation) => void; onHoldPart: (
           <Show when={outside() || waiting().length > 0 || cameIn().length > 0 || status()?.code_not_kept}>
             <Notices />
           </Show>
-          <Views />
+          <Show when={!edge()}>
+            <Views />
+          </Show>
         </Column>
       }
       templates={[
@@ -472,7 +482,7 @@ function Conversations(props: { onHold: (c: Conversation) => void; onHoldPart: (
         (row) => (
           <Slim
             testTag="conversation-row"
-            height={DENSE}
+            height={slim()}
             title={row.title}
             tone={row.tone}
             selected={row.selected}
@@ -554,6 +564,52 @@ export function RootPage() {
   )
   /** Its own over the list, or the app's over all. */
   const hasHead = () => hasHeads() && ready()
+  /** Over all of the page, but where that would push what stands at the bend off it. */
+  const Offline = () => (
+    <Show when={ready() && !online()}>
+      <Column padding={[8, 12, 0, 12]}>
+        <StatusPanel
+          testTag="offline"
+          variant="warn"
+          icon="wifi-off"
+          headline={silent() ?? 'Offline'}
+          detail={
+            silent()
+              ? 'What was open can still be read. It goes on by itself when the chat runs again.'
+              : outside()
+                ? "You read what this machine has; it can be let in when the team's server is back."
+                : "You can read and write; messages go out when the team's server is back."
+          }
+        />
+      </Column>
+    </Show>
+  )
+  const Listed = () => (
+    <>
+      <Show when={edge()}>
+        <Offline />
+      </Show>
+      <Show when={hasHead()}>
+        <Head
+          testTag="chat-title"
+          title="Team chat"
+          subtitle={words()}
+          leading={<OwnTile visible />}
+          onTitle={own}
+          sides={[16, 8]}
+        >
+          <Buttons />
+        </Head>
+      </Show>
+      <Conversations onHold={(c) => void show(c)} onHoldPart={(id) => void parts.show(id)} />
+    </>
+  )
+  const Pick = () => <EmptyState weight={1} icon="messages-square" title="Pick a conversation" />
+  /** Made once: as a phone is opened and closed it changes its place, with what is being said and written in it. */
+  const talked = createMemo(() => {
+    const id = open()
+    return id ? <ConversationView id={id} beside list={Listed} /> : null
+  })
   return (
     <Page
       testTag="team-chat"
@@ -567,22 +623,8 @@ export function RootPage() {
         </Show>
       }
       top={
-        <Show when={ready() && !online()}>
-          <Column padding={[8, 12, 0, 12]}>
-            <StatusPanel
-              testTag="offline"
-              variant="warn"
-              icon="wifi-off"
-              headline={silent() ?? 'Offline'}
-              detail={
-                silent()
-                  ? 'What was open can still be read. It goes on by itself when the chat runs again.'
-                  : outside()
-                    ? "You read what this machine has; it can be let in when the team's server is back."
-                    : "You can read and write; messages go out when the team's server is back."
-              }
-            />
-          </Column>
+        <Show when={!edge()}>
+          <Offline />
         </Show>
       }
     >
@@ -598,34 +640,31 @@ export function RootPage() {
         }
       >
         <Show when={ready()} fallback={<Setup />}>
-          <ListDetail
-            testTag="split"
-            listTitle="Conversations"
-            detailFullHeight
-            showDetail={open() !== null}
-            onDismiss={() => setOpen(null)}
-            list={[
-              <Show when={hasHead()}>
-                <Head
-                  testTag="chat-title"
-                  title="Team chat"
-                  subtitle={words()}
-                  leading={<OwnTile visible />}
-                  onTitle={own}
-                  sides={[16, 8]}
-                >
-                  <Buttons />
-                </Head>
-              </Show>,
-              <Conversations onHold={(c) => void show(c)} onHoldPart={(id) => void parts.show(id)} />,
-            ]}
-            detail={
-              <Show when={open()} keyed>
-                {(id: string) => <ConversationView id={id} beside />}
-              </Show>
+          <Show
+            when={isOpened()}
+            fallback={
+              <ListDetail
+                testTag="split"
+                listTitle="Conversations"
+                detailFullHeight
+                showDetail={open() !== null}
+                onDismiss={() => setOpen(null)}
+                list={<Listed />}
+                detail={talked()}
+                emptyDetail={<Pick />}
+              />
             }
-            emptyDetail={<EmptyState icon="messages-square" title="Pick a conversation" />}
-          />
+          >
+            <Row testTag="pages" weight={1} gap={0} align="stretch">
+              <Show when={!(open() && (edge() || aside()))}>
+                <Column testTag="first-page" width={firstPage()} gap={0}>
+                  <Listed />
+                </Column>
+                <Between />
+              </Show>
+              {talked() ?? <Pick />}
+            </Row>
+          </Show>
         </Show>
       </Show>
       {sheets()}
