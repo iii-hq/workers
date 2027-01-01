@@ -28,6 +28,7 @@
 //! prompt doesn't show enough to tell, it goes only right after a Stop in the
 //! Chat, before anybody could change it.
 
+use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
@@ -284,36 +285,47 @@ pub(crate) struct Found {
     pub(crate) sure: bool,
 }
 
+/// The prompt's rule where there is more of it than it shows.
+static MORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^─+ [↑↓] \d+ more ─").unwrap());
+
+/// Where the prompt is in the `rows` of a screen: between the two rules at the
+/// bottom, its first line behind `❯`, or `!` for the shell, and the others
+/// under it. None when it isn't there, under a dialog say.
+pub(crate) fn prompt_rows(rows: &[&str]) -> Option<Range<usize>> {
+    let rule = |row: &usize| {
+        let row = rows[*row].trim_end();
+        row.starts_with("───") && row.ends_with('─')
+    };
+    let bottom = (0..rows.len()).rev().find(rule)?;
+    let top = (0..bottom).rev().find(rule)?;
+    let cut = MORE.is_match(rows[top]);
+    let typed = |at: usize| match rows[at].chars().next() {
+        None | Some(' ') => cut || at > top + 1,
+        Some('❯' | '!') => at == top + 1,
+        _ => false,
+    };
+    (top + 1..bottom).all(typed).then_some(top + 1..bottom)
+}
+
 impl Draft {
-    /// Reads the prompt: between the two rules at the bottom, its first line
-    /// behind `❯`, or `!` for the shell, and the others under it. None when it
-    /// isn't there, under a dialog say.
+    /// Reads the prompt, where [`prompt_rows`] finds it.
     pub(crate) fn read(screen: &vt100::Screen) -> Option<Draft> {
-        static MORE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^─+ [↑↓] \d+ more ─").unwrap());
         let rows: Vec<Row> = (0..screen.size().0)
             .map(|row| Row::read(screen, row))
             .collect();
-        let rule = |row: &usize| {
-            let row = rows[*row].drawn.trim_end();
-            row.starts_with("───") && row.ends_with('─')
-        };
-        let bottom = (0..rows.len()).rev().find(rule)?;
-        let top = (0..bottom).rev().find(rule)?;
-        let cut = MORE.is_match(&rows[top].drawn);
+        let drawn: Vec<&str> = rows.iter().map(|row| row.drawn.as_str()).collect();
+        let prompt = prompt_rows(&drawn)?;
+        let cut = MORE.is_match(drawn[prompt.start - 1]);
         let (mut text, mut cursor) = (String::new(), None);
-        for (at, row) in rows[top + 1..bottom].iter().enumerate() {
-            match row.drawn.chars().next()? {
-                ' ' if cut || at > 0 => {}
-                '❯' if at == 0 => {}
-                '!' if at == 0 => text.push('!'),
-                _ => return None,
+        for row in &rows[prompt.clone()] {
+            if row.drawn.starts_with('!') {
+                text.push('!');
             }
             cursor = row.cursor.map(|at| text.len() + at).or(cursor);
             text.push_str(&row.typed);
         }
         // With more under it, the cursor is somewhere above its end.
-        let moved = MORE.is_match(&rows[bottom].drawn)
+        let moved = MORE.is_match(drawn[prompt.end])
             || cursor.is_some_and(|at| !solid(&text[at..]).is_empty());
         Some(Draft {
             moved,
@@ -360,6 +372,25 @@ impl Draft {
         }
         sure &= !self.cut;
         left.is_empty().then_some(Found { keys, sure })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// Whether words stand there that are not what it `shown` with `text` in
+    /// it. Where it was not seen then: that don't end in `text`.
+    pub(crate) fn is_others(&self, text: &str, shown: Option<&Draft>) -> bool {
+        let ours = match shown {
+            Some(shown) => self.text == shown.text,
+            None => self.ends_in(text),
+        };
+        !self.is_empty() && !ours && !(self.cut && drawn(text).ends_with(&self.text))
+    }
+
+    /// Whether `text` is at its end, as its paste or written out.
+    pub(crate) fn ends_in(&self, text: &str) -> bool {
+        self.number_of(text).is_some() || self.text.ends_with(&drawn(text))
     }
 
     /// The Backspaces that erase `text`, just pasted at its end: one for a
@@ -498,27 +529,30 @@ impl Worker {
         true
     }
 
-    /// Makes the prompt of `pane` ready for the next message, once no held
-    /// message's dialog is over it: what Claude Code put back goes, also when
-    /// the Stop was a moment ago and it is not there yet. `given_up`: the next
-    /// message is not typed after all.
+    /// Makes the prompt of `pane` ready for the next message, once no dialog
+    /// has the keys: what Claude Code put back goes, also when the Stop was a
+    /// moment ago and it is not there yet. `given_up`: the next message is not
+    /// typed after all. False when it is not typed behind the person's words
+    /// there ([`Pane::keeps_words`]); `waited`: for a dialog, before this.
     pub(crate) async fn clear_prompt(
         self: &Arc<Self>,
         id: &str,
         pane: &Pane,
+        waited: bool,
         given_up: impl Fn() -> bool,
-    ) {
-        if !matches!(pane.held_message_gone(&given_up).await, Ok(true)) {
-            return;
-        }
+    ) -> bool {
+        let Ok(Some(waited)) = pane.dialog_gone(waited, &given_up, |_| true).await else {
+            return true;
+        };
         while !self.take_back(id, pane, false).await {
             let settles = self.with(id, |s| s.typed.as_ref().is_some_and(Typed::just_stopped));
             if settles != Some(true) || given_up() {
-                return;
+                return !pane.keeps_words(waited).unwrap_or(false);
             }
             sleep_ms(100).await;
             self.catch_up(id).await;
         }
+        true
     }
 }
 

@@ -505,6 +505,11 @@ call `harness::observe` with `{ function_id: 'cron::on-tick', args: {
 expression } }`; schedules created there live in a session of their own, so
 each routine keeps its own transcript.
 
+Where the approval gate holds a call, pressing the button answers for the calls
+it asks for, in the turn it started and no later: the new schedule, with the
+function the form named, and, once that one is active, the removal of the one it
+replaces. Every other call waits for an answer in the chat.
+
 ## Console observer activity
 
 The worker injects a cron-specific source section into Consoles that support

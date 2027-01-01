@@ -234,14 +234,17 @@ pub async fn answer(deps: &Deps, entry: &Entry) -> Option<Answer> {
 }
 
 /// The held call runs, or ends with the person's no. The call itself is not
-/// waited for (a command may take minutes).
-pub fn settle(deps: &Deps, entry: &Entry, answer: Answer) {
+/// waited for (a command may take minutes). `holder`: whose card it was. An
+/// answer can come a second time, after a failed write or a restart: a call that
+/// another one holds by then is left to them.
+pub fn settle(deps: &Deps, entry: &Entry, holder: &str, answer: Answer) {
     let mut resolve = FunctionResolveRequest {
         session_id: entry.session_id.clone(),
         turn_id: entry.turn_id.clone(),
         function_call_id: answer.call_id,
         action: Some("execute".into()),
         by_card: true,
+        checked_holder: Some(holder.into()),
         ..FunctionResolveRequest::default()
     };
     if !matches!(answer.kind.as_str(), "allow_once" | "allow_always") {

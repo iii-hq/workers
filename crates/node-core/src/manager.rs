@@ -19,6 +19,7 @@ use crate::runtime::{Command, RuntimeOpts, RuntimeThread, Unregisters};
 use crate::wire::register::{RegisterRequest, RegisterResponse};
 use crate::wire::run::{RunRequest, RunResponse};
 use crate::wire::teardown::{TeardownRequest, TeardownResponse};
+use crate::worker_namespaces::is_worker_namespace;
 
 /// A worker name becomes a namespace prefix and a display name, so it is kept
 /// to a shape that cannot change how an id parses and cannot render two
@@ -97,6 +98,10 @@ fn validate_worker_name(name: &str) -> Result<(), String> {
 /// PREFIX test, so `myapp::v2::save` still registers under namespace `myapp::`.
 /// Only the namespace itself is held to one segment.
 ///
+/// A worker's namespace is refused (`is_worker_namespace`), connected or not:
+/// whoever calls a name in it expects that worker's answer, and other workers
+/// take the connection that holds one for the worker itself.
+///
 /// Deliberately STRICTER than upstream `iii`, which allows any
 /// `is_ascii_alphanumeric` in a worker name (`types.rs`): `MyApp` is refused
 /// here though `iii` would install it. LOOSER than upstream would be the bug,
@@ -120,7 +125,18 @@ pub fn normalize_namespace(ns: &str, ids: &[String]) -> Result<String, String> {
         return Err(empty_namespace_message(ns, ids));
     }
     validate_worker_name(stem).map_err(|why| invalid_namespace_message(ns, stem, &why))?;
+    if is_worker_namespace(stem) {
+        return Err(worker_namespace_message(stem));
+    }
     Ok(format!("{stem}::"))
+}
+
+/// Why a script can't have the namespace `name`: a worker has it.
+pub fn worker_namespace_message(name: &str) -> String {
+    format!(
+        "namespace \"{name}::\" belongs to a worker, running or not, so a script can't register \
+         functions in it. Use a name of your own, such as \"my-app::\"."
+    )
 }
 
 /// The one namespace we cannot repair. Suggests a concrete value taken from
@@ -2217,6 +2233,53 @@ mod tests {
             );
             assert_eq!(m.live_runtime_count(), 0, "stem {stem:?} leaked a runtime");
             assert!(fake.registered_ids().is_empty(), "stem {stem:?}");
+        }
+    }
+
+    /// A worker's namespace is its own whether the worker is connected or not,
+    /// and the whole of it: whoever calls one of these ids expects the worker.
+    /// Both ways a runtime gets a namespace are held to it.
+    #[tokio::test]
+    async fn a_worker_s_namespace_is_refused_to_a_script() {
+        let (m, fake) = manager(NodeEngineConfig::default());
+        for id in [
+            "approval::gate",
+            "code-runner::status",
+            "iii-cloud::machine::status",
+            "mcp-server::chat::endpoint",
+            "secrets::resolve",
+            "shell::worktree::create",
+            "ui::mentions::workers-changed",
+            // Names that workers make up as they run.
+            "acp-opencode::harness::turn",
+            "chat-client-1::on-event",
+            "identity-acme::verify",
+            "kanban-client-1::on-change",
+            "member-1::chat-client-1::on-event",
+        ] {
+            let registered = m
+                .register(reg(id, "export function handler() { return 1 }", None))
+                .await;
+            let mut run = req(&format!("iii.registerFunction('{id}', () => 1)"), None);
+            run.namespace = id.split("::").next().map(str::to_string);
+            for err in [registered.err(), m.run(run).await.err()] {
+                let err = err.unwrap_or_else(|| panic!("{id} was registered"));
+                assert_eq!(err.code(), "node-engine::invalid_request", "{id}");
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("belongs to a worker") && msg.contains("my-app::"),
+                    "{id}: {msg}"
+                );
+            }
+        }
+        assert_eq!(m.live_runtime_count(), 0);
+        assert!(fake.registered_ids().is_empty());
+
+        // A name of the script's own, however close to a worker's.
+        for id in ["approval-notes::gate", "my-app::approval::gate"] {
+            m.register(reg(id, "export function handler() { return 1 }", None))
+                .await
+                .unwrap_or_else(|e| panic!("{id}: {e}"));
         }
     }
 

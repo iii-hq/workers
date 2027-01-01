@@ -65,6 +65,7 @@ import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { expandAttachments } from '@/lib/attachments'
 import {
   type DraftAttachmentChange,
+  type DraftPlaces,
   withLateFiles,
 } from '@/lib/attachments/draft-attachments'
 import {
@@ -990,7 +991,7 @@ export function ChatView({
     if (phoneViewport) setAsideSheetOpen(false)
     else setAsideHideSeq((seq) => seq + 1)
   }, [phoneViewport])
-  // The name and the description open Conversation details (§1.3.5).
+  // The name opens Conversation details (§1.3.5).
   const canEditDetails =
     conversationsCtx !== null &&
     !side &&
@@ -1502,6 +1503,7 @@ export function ChatView({
       const files = filesWithPulledBack(
         getDraftAttachments(conversationId),
         rows,
+        getDraftText(conversationId),
       )
       conversationsCtx.setDraftText(
         conversationId,
@@ -3261,10 +3263,10 @@ export function ChatView({
   // The claimed words that are a message even when they read like a command.
   const messageRef = useRef<string | null>(null)
   const handleComposerTextChange = useCallback(
-    (text: string) => {
+    (text: string, places?: DraftPlaces) => {
       // Edited, the words are the person's again and can be a command.
       messageRef.current = null
-      conversationsCtx?.setDraftText(conversation.id, text)
+      conversationsCtx?.setDraftText(conversation.id, text, places)
       onDraftChange()
     },
     [conversationsCtx, conversation.id, onDraftChange],
@@ -6585,7 +6587,6 @@ export function ChatView({
             conversationsCtx.saveDetails(conversation.id, draft)
           }
           projects={chatProjects.available ? chatProjects.projects : undefined}
-          agentSwitch={chatCaps.setDescription && chatSettings.agentWrites}
           provider={chatProvider}
           lockedResolution={lockedAccount ? accountResolution : null}
         />

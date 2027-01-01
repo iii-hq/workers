@@ -50,6 +50,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "router::title",
             "router::draft",
             "router::kinds",
+            "router::writing-places",
             "router::embed",
             "router::embed::providers",
             "router::transcribe",

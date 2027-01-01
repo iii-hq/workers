@@ -157,6 +157,23 @@ async fn an_archived_chat_or_one_with_an_open_card_starts_after_that() {
     assert_eq!(state(&stack).await, Some(WaitState::Waiting));
 
     crate::ask_store::purge(&stack.deps, "s1").await.unwrap();
+    // Another chat's message that the person has yet to let in holds nothing up.
+    let held = json!({ "v": 1, "sender": { "session_id": "s9", "name": "Release checklist" } });
+    let card = crate::ask::CardObjects {
+        held_message: held.as_object().cloned(),
+        ..Default::default()
+    };
+    let to = Some(crate::tell::held::DELIVER_TO.to_string());
+    crate::ask_store::accept_card(&stack.deps, "s1", &turn, "q2", &ask, &card, to)
+        .await
+        .unwrap();
+    let of_chat = crate::needs_you::ListRequest {
+        root_session_id: None,
+        session_id: Some("s1".into()),
+    };
+    let items = stack.deps.needs_you.list(&of_chat).items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, crate::needs_you::ItemKind::Message);
     round(&stack).await;
     assert_eq!(stack.calls(TURN).len(), 2);
 }
