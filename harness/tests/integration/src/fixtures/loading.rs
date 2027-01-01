@@ -142,6 +142,12 @@ pub const ACP_SIDE_CHAT_ACTION: &str = "probe::acp-side-chat";
 /// answer, or `{ "refused": <reason> }`.
 pub const MERGE_FORK_ACTION: &str = "probe::merge-fork";
 
+/// The probe action that forks the run's session (`harness::fork`) with its
+/// payload's `draft` waiting in the copy, checks what came along and what
+/// stayed, sends the payload's `message` in the copy and waits until that turn
+/// is terminal. Like a side chat's, no completion observer sees that turn.
+pub const FORK_ACTION: &str = "probe::fork";
+
 /// Race two identical human answers and require one winner and one refusal.
 pub const ANSWER_RACE_ACTION: &str = "probe::answer-race";
 

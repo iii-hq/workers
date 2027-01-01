@@ -283,6 +283,9 @@ impl ScenarioRunner<'_> {
         if action.function_id == crate::fixtures::ACP_SIDE_CHAT_ACTION {
             return super::acp_side_chat::run(services, &payload, deadline).await;
         }
+        if action.function_id == crate::fixtures::FORK_ACTION {
+            return super::fork::run(services, &self.session_id, &payload, deadline).await;
+        }
         if action.function_id == crate::fixtures::GATE_ACTION {
             return gate_probe_action(services, &payload, deadline).await;
         }

@@ -66,6 +66,11 @@ pub(super) fn side_chat_generation() -> Generation {
 /// then [`SIDE_MESSAGE`]; nothing of the side chat reached the conversation;
 /// exactly two generations ran.
 pub(super) fn verify_side_chat(run: &RunEvidence) -> anyhow::Result<()> {
+    verify_copy(run, 1)
+}
+
+/// A fork has the same prefix but no side-chat notice.
+pub(super) fn verify_copy(run: &RunEvidence, expected_notices: usize) -> anyhow::Result<()> {
     anyhow::ensure!(
         run.generations_consumed == 2 && run.generations_total == 2,
         "expected the conversation's and the side chat's router calls, got {} of {}",
@@ -133,11 +138,13 @@ pub(super) fn verify_side_chat(run: &RunEvidence) -> anyhow::Result<()> {
         "the side chat's history is not the conversation's up to the reply, then its \
          message: {side_texts:?}"
     );
-    // Its agent is told that it is in one, once, and after what it was told before.
+    // Only a side chat gets the notice, after the shared history.
     let places = |texts: &[String]| texts.iter().filter(|t| t.contains(PLACE)).count();
     anyhow::ensure!(
-        places(&side_texts) == 1 && places(&side_texts[..2]) == 0 && places(&texts(main)) == 0,
-        "expected one notice of the side chat, in the side chat alone: {side_texts:?}"
+        places(&side_texts) == expected_notices
+            && places(&side_texts[..2]) == 0
+            && places(&texts(main)) == 0,
+        "expected {expected_notices} side-chat notices in the copy alone: {side_texts:?}"
     );
     // Nothing of the side chat reached the conversation.
     let leaked = run.transcript.iter().any(|item| {

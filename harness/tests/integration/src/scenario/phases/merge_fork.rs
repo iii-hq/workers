@@ -98,7 +98,7 @@ fn reason(error: &str) -> Option<String> {
     refusal["reason"].as_str().map(str::to_string)
 }
 
-async fn call(
+pub(super) async fn call(
     client: &Client,
     function: &str,
     payload: Value,
