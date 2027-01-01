@@ -103,13 +103,15 @@ const isShown = () => document.visibilityState !== 'hidden'
 /**
  * The chats that finished unseen. `visible` are the chats on screen (the open
  * one): while the page is looked at and their text is there, what they say is
- * read, a failure and a wake up to `now` with it.
+ * read, a failure and a wake up to `now` with it. `failed` is one on screen
+ * whose text could not be loaded.
  */
 export function useFinishedUnseen(
   conversations: readonly ReadableChat[],
   visible: ReadonlySet<string>,
   reading: ChatReading,
   now: number,
+  failed: string | null = null,
 ): ReadonlySet<string> {
   const shown = useSyncExternalStore(onVisibility, isShown, () => true)
   const inSight = shown ? visible : NONE
@@ -138,22 +140,31 @@ export function useFinishedUnseen(
         again.current.delete(id)
       }
     for (const chat of conversations) {
-      if (!inSight.has(chat.id) || chat.hydrated === false) continue
+      if (!inSight.has(chat.id)) continue
       const since = newsAt(chat, now)
       if (since === undefined) continue
       const seenAt = seen.current.get(chat.id) ?? 0
-      const retry = again.current.delete(chat.id)
+      const retry = again.current.has(chat.id)
       if (seenAt >= since && !retry) continue
-      // Its reply was marked unread meanwhile, here or on another device: it
-      // stays so, also when the chat wakes. The engine puts that mark right
-      // before the reply; any other can be one it was not told of yet.
+      // Its reply was marked unread and the chat woke, before this or since the
+      // last try: the reply stays so. To try again, the mark has to stand where
+      // the engine puts it for that, right before the reply; any other can be
+      // from before the reply was read.
       const at = readAt(chat.id)
+      const ended = endedAt(chat)
       const later = retry
-        ? at === endedAt(chat) - 1
-        : seenAt >= endedAt(chat) && isUnread(chat, at)
-      if (later) continue
+        ? since > ended && at === ended - 1
+        : seenAt >= ended && isUnread(chat, at)
+      if (later) {
+        again.current.delete(chat.id)
+        continue
+      }
+      const told = (at ?? 0) >= since
+      // Nobody has seen what isn't there yet.
+      if (!told && (chat.hydrated === false || chat.id === failed)) continue
+      again.current.delete(chat.id)
       seen.current.set(chat.id, since)
-      if ((at ?? 0) >= since) continue
+      if (told) continue
       void read(chat.id, since).then(({ error }) => {
         if (error === undefined) return
         // Refused or offline: it is still unread, and still on screen.
@@ -164,7 +175,17 @@ export function useFinishedUnseen(
         }, RETRY_MS)
       })
     }
-  }, [available, conversations, visible, inSight, readAt, read, now, tries])
+  }, [
+    available,
+    conversations,
+    visible,
+    inSight,
+    readAt,
+    read,
+    now,
+    failed,
+    tries,
+  ])
 
   if (available) return unread
   return asking ? NONE : here

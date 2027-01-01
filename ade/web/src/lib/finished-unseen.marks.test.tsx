@@ -21,6 +21,7 @@ let unseen: ReadonlySet<string>
 let marks: Record<string, number | undefined>
 let available: boolean
 let now: number
+let failed: string | null
 const read = vi.fn<ChatReading['read']>(async () => ({}))
 
 function Panel(props: { chats: ReadableChat[]; visible: ReadonlySet<string> }) {
@@ -31,7 +32,7 @@ function Panel(props: { chats: ReadableChat[]; visible: ReadonlySet<string> }) {
     read,
     unread: async () => ({}),
   }
-  unseen = useFinishedUnseen(props.chats, props.visible, reading, now)
+  unseen = useFinishedUnseen(props.chats, props.visible, reading, now, failed)
   return null
 }
 const show = (visible: ReadonlySet<string>, ...chats: ReadableChat[]) =>
@@ -47,6 +48,7 @@ beforeEach(() => {
   marks = {}
   available = true
   now = NOW
+  failed = null
   read.mockClear()
   root = createRoot(document.createElement('div'))
 })
@@ -208,10 +210,35 @@ it('does not try again for a chat that was left', async () => {
 it('waits for the text of the chat', async () => {
   marks = { a: 50 }
   await show(at('a'), chat({ hydrated: false }))
+  failed = 'a'
+  await show(at('a'), chat({ hydrated: true }))
   expect(read).not.toHaveBeenCalled()
   expect([...unseen]).toEqual(['a'])
+  failed = null
   await show(at('a'), chat({ hydrated: true }))
   expect(read.mock.calls).toEqual([['a', 100]])
+})
+
+// Prevents: "Mark unread", pressed while the text still loads, undone by it.
+it('leaves a chat unread that was marked so before its text was there', async () => {
+  marks = { a: 100 }
+  await show(at('a'), chat({ hydrated: false }))
+  marks = { a: 99 }
+  await show(at('a'), chat({ hydrated: true }))
+  expect(read).not.toHaveBeenCalled()
+  expect([...unseen]).toEqual(['a'])
+})
+
+// Prevents: a first reply staying unread although the person looks at it. The
+// engine starts a chat's mark right before that reply.
+it('tries again for the first reply of a chat', async () => {
+  vi.useFakeTimers()
+  marks = { a: 99 }
+  read.mockResolvedValueOnce({ error: new Error('offline') })
+  await show(at('a'), chat())
+  await act(async () => vi.advanceTimersByTimeAsync(30_000))
+  expect(read).toHaveBeenCalledTimes(2)
+  vi.useRealTimers()
 })
 
 // Prevents: what a browser noted before the update coming back at each start.

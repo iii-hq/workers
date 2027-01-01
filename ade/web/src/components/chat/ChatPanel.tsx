@@ -902,6 +902,7 @@ export function ChatPanel({
     onScreen,
     reading,
     wakeTime,
+    displayedId && conversationLoadErrors?.[displayedId] ? displayedId : null,
   )
   const markUnread = useMarkUnread(reading, listedConversations)
   const seenFailures = useSeenFailures(
