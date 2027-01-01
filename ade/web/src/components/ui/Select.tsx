@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { SelectContent } from '@/components/shadcn/select'
 import { composerPillClass } from '@/components/ui/ComposerPill'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 import {
   BottomSheet,
@@ -259,6 +260,7 @@ export function Select<T extends string>({
     const trigger = (
       <button
         ref={triggerRef}
+        {...part('select.trigger')}
         id={id}
         type="button"
         data-field={dataField}
@@ -382,6 +384,7 @@ export function Select<T extends string>({
         disabled={disabled}
       >
         <SelectPrimitive.Trigger
+          {...part('select.trigger')}
           ref={triggerRef}
           id={id}
           data-field={dataField}
@@ -447,11 +450,14 @@ export function Select<T extends string>({
           ) : null}
           {groups
             ? groups.map((g) => (
-                <SelectPrimitive.Group key={g.label}>
+                <SelectPrimitive.Group key={g.label} {...part('select.group')}>
                   {renderGroupHeader ? (
                     renderGroupHeader(g)
                   ) : (
-                    <SelectPrimitive.GroupLabel className="px-2 pt-2 pb-1 text-xs font-medium text-ink-faint">
+                    <SelectPrimitive.GroupLabel
+                      {...part('select.label')}
+                      className="px-2 pt-2 pb-1 text-xs font-medium text-ink-faint"
+                    >
                       {g.label}
                     </SelectPrimitive.GroupLabel>
                   )}
@@ -516,6 +522,8 @@ function SelectSheetPanel<T extends string>({
     return (
       <label
         key={option.value}
+        {...part('sheet.radio-item')}
+        data-selected={selected || undefined}
         onClick={(event) => {
           if (!selected || disabled || option.disabled) return
           // Checked radios do not emit change. Dismiss on activation while
@@ -524,7 +532,7 @@ function SelectSheetPanel<T extends string>({
           onChange(option.value)
         }}
         className={cn(
-          'relative flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-left font-inter text-base text-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50',
+          'relative flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-left font-inter text-base ink-row-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50 data-selected:[--row-ink:var(--selected-ink)] data-selected:[--row-weight:var(--selected-weight)]',
           (disabled || option.disabled) &&
             'pointer-events-none cursor-default opacity-40',
         )}
@@ -539,7 +547,9 @@ function SelectSheetPanel<T extends string>({
           className="sr-only"
         />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="font-medium">{option.label}</span>
+          <span className="[font-weight:var(--row-weight,var(--font-weight-medium))]">
+            {option.label}
+          </span>
           {option.description || option.title ? (
             <span className="text-sm leading-relaxed text-ink-faint">
               {option.description ?? option.title}
@@ -547,7 +557,11 @@ function SelectSheetPanel<T extends string>({
           ) : null}
         </span>
         {selected ? (
-          <Check className="size-5 shrink-0 text-ink" aria-hidden />
+          <Check
+            {...part('sheet.tick')}
+            className="size-5 shrink-0 text-ink [visibility:var(--selected-tick,inherit)]"
+            aria-hidden
+          />
         ) : null}
       </label>
     )
@@ -559,7 +573,8 @@ function SelectSheetPanel<T extends string>({
         {allowEmpty ? (
           <fieldset
             disabled={disabled}
-            className="divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
+            {...part('sheet.list')}
+            className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
           >
             <legend className="sr-only">{label}</legend>
             {optionRow(emptyOption)}
@@ -567,10 +582,16 @@ function SelectSheetPanel<T extends string>({
         ) : null}
         {groups.map((group) => (
           <fieldset key={group.label} disabled={disabled}>
-            <legend className="px-1 pb-1 font-inter text-sm font-medium text-ink-faint">
+            <legend
+              {...part('sheet.label')}
+              className="px-1 pb-1 font-inter text-sm font-medium text-ink-faint"
+            >
               {group.label}
             </legend>
-            <div className="divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge">
+            <div
+              {...part('sheet.list')}
+              className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
+            >
               {group.options.map((option) => optionRow(option))}
             </div>
           </fieldset>
@@ -582,7 +603,8 @@ function SelectSheetPanel<T extends string>({
   return (
     <fieldset
       disabled={disabled}
-      className="divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
+      {...part('sheet.list')}
+      className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
     >
       <legend className="sr-only">{label}</legend>
       {allowEmpty ? optionRow(emptyOption) : null}
@@ -608,6 +630,7 @@ function SelectItem({
 }: SelectItemProps) {
   return (
     <SelectPrimitive.Item
+      {...part('select.item')}
       value={value}
       title={title}
       disabled={disabled}
@@ -615,15 +638,19 @@ function SelectItem({
         // The check sits at the right, as in the shadcn item, so the text
         // starts at the row's edge instead of behind a 28px empty column.
         // `pr-8` keeps long labels clear of it (8px inset + 16px check + gap).
-        'relative flex min-h-12 cursor-pointer select-none items-center rounded-md py-2 pr-8 pl-2 outline-none sm:min-h-0 sm:py-1.5',
+        'relative flex min-h-12 cursor-pointer select-none items-center rounded-md py-2 pr-8 pl-2 outline-none sm:min-h-0 sm:py-[calc((var(--spacing-row-md)-1.25rem)/2)]',
         'data-highlighted:bg-surface-hover data-highlighted:text-foreground',
-        'data-selected:text-foreground',
+        'ink-row',
+        'data-selected:[font-weight:var(--selected-weight,inherit)] data-selected:ink-selected-foreground',
         'data-disabled:pointer-events-none data-disabled:opacity-40',
       )}
     >
       <SelectPrimitive.ItemIndicator
         render={
-          <span className="absolute right-2 top-1/2 -translate-y-1/2 text-ink" />
+          <span
+            {...part('select.tick')}
+            className="absolute right-2 top-1/2 -translate-y-1/2 text-ink [visibility:var(--selected-tick,inherit)]"
+          />
         }
       >
         <Check size={16} aria-hidden />

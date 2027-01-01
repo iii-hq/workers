@@ -19,14 +19,22 @@ import {
   routeFromHash,
   standaloneRouteFromHash,
 } from '@/hooks/use-hash-route'
+import { PartChoices } from '@/hooks/use-part-choices'
+import { repaintTheme } from '@/hooks/use-theme'
+import { startAppearance } from '@/lib/appearance-prefs'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
+import { startChatPicture } from '@/lib/chat-picture/chat-picture'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
 import { getIiiClient } from '@/lib/iii-client'
+import { partKinds } from '@/lib/parts/kinds'
 import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
 import { reloadOnStaleChunk } from '@/lib/reload-on-stale-chunk'
+import { repaintStyle, styleKind } from '@/lib/style/style-kind'
 import { initTelemetry } from '@/lib/telemetry'
+import { keepCopies, subscribeColors } from '@/lib/theme/colors'
+import { subscribeThemes } from '@/lib/theme/library'
 import { setUiAssetsStatus } from '@/lib/ui-slots'
 import { App } from './App'
 import './index.css'
@@ -39,6 +47,20 @@ import { Standalone } from './Standalone'
 // (main.test.ts guards both). Runs before the injectable-UI boot below —
 // getIiiClient() is exactly the SDK path that needs it.
 installRandomUUIDPolyfill()
+
+// This device's theme, contrast, chat width and panel speed, before anything
+// renders.
+startAppearance(() => {
+  repaintTheme()
+  repaintStyle()
+})
+subscribeThemes(repaintTheme)
+subscribeColors(() => {
+  keepCopies()
+  repaintTheme()
+})
+styleKind.subscribe(repaintStyle)
+startChatPicture()
 
 // Refresh buttons everywhere (console and worker pages) turn when pressed.
 installRefreshTurn()
@@ -147,6 +169,7 @@ createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <ConsoleDateTime />
+      <PartChoices kinds={partKinds} />
       <TooltipProvider>
         <Root injectableUiRuntime={injectableUiRuntime} />
         {DevAgentation ? (

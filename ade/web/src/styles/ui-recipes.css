@@ -8,14 +8,18 @@
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: var(--spacing-row-gap);
+}
+
+.iii-ui-list:where(:has(> .iii-ui-list-group)) {
+  gap: var(--spacing-group-gap);
 }
 
 .iii-ui-list-group {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: var(--spacing-row-gap);
 }
 
 .iii-ui-list-group__label {
@@ -31,14 +35,14 @@
   position: relative;
   display: flex;
   min-width: 0;
-  min-height: 2.25rem;
+  min-height: var(--spacing-row-lg);
   align-items: center;
   gap: 0.75rem;
-  padding: 0.375rem 0.75rem;
+  padding: calc((var(--spacing-row-lg) - 1.5rem) / 2) 0.75rem;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
-  color: var(--color-ink);
+  color: var(--row-ink, var(--color-ink));
   font-family: var(--font-sans);
   text-align: left;
   transition:
@@ -54,21 +58,36 @@ a.iii-ui-list-item,
 }
 
 .iii-ui-list-item[data-highlighted="true"] {
-  background: var(--color-surface-hover);
+  background-color: var(--color-surface-hover);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .iii-ui-list-item:not([aria-disabled="true"]):not(:disabled):hover {
-    background: var(--color-surface-hover);
+    background-color: var(--color-surface-hover);
   }
 }
 
 .iii-ui-list-item[data-selected="true"],
 .iii-ui-list-item[aria-selected="true"],
 .iii-ui-list-item[aria-current="true"] {
-  border-color: var(--color-edge);
-  background: var(--color-surface-selected);
-  color: var(--color-ink);
+  border-color: var(--color-selected-edge);
+  background:
+    linear-gradient(var(--color-selected-line) 0 0) 0 50% / var(--selected-bar)
+    100% no-repeat var(--color-selected);
+  color: var(--selected-ink, var(--color-ink));
+}
+
+/* The weight of a chosen one counts no more than the part's own class, here
+   and below, so a page's own class that sets a weight keeps it. */
+:where(
+    .iii-ui-list-item:is(
+      [data-selected="true"],
+      [aria-selected="true"],
+      [aria-current="true"]
+    )
+  )
+  .iii-ui-list-item__title {
+  font-weight: var(--selected-weight, inherit);
 }
 
 /* A selected row under the pointer or the keyboard steps up once. */
@@ -81,7 +100,7 @@ a.iii-ui-list-item,
     :not([aria-disabled="true"]):not(:disabled):hover,
     [data-highlighted="true"]
   ) {
-    background: var(--color-surface-active);
+    background-color: var(--color-selected-hover);
   }
 }
 
@@ -155,7 +174,7 @@ a.iii-ui-list-item,
    needs a different rhythm, and sets `data-narrow` when the pane is a
    phone-sized drill-in so rows and controls grow to touch size. */
 .iii-ui-tree {
-  --iii-ui-tree-row: 1.75rem;
+  --iii-ui-tree-row: var(--spacing-row-sm);
   --iii-ui-tree-inset: 10px;
   --iii-ui-tree-gap: 10px;
   --iii-ui-tree-indent: 14px;
@@ -187,7 +206,7 @@ a.iii-ui-list-item,
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
-  color: var(--color-ink-faint);
+  color: var(--row-ink, var(--color-ink-faint));
   font-family: var(--font-sans);
   font-size: 0.8125rem;
   font-weight: var(--font-weight-medium);
@@ -210,13 +229,13 @@ a.iii-ui-tree-item {
 }
 
 .iii-ui-tree-item[data-highlighted="true"] {
-  background: var(--color-surface-hover);
+  background-color: var(--color-surface-hover);
   color: var(--color-ink);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .iii-ui-tree-item:hover {
-    background: var(--color-surface-hover);
+    background-color: var(--color-surface-hover);
     color: var(--color-ink);
   }
 }
@@ -225,8 +244,19 @@ a.iii-ui-tree-item {
 .iii-ui-tree-item[aria-selected="true"],
 .iii-ui-tree-item[aria-current="true"],
 .iii-ui-tree-item[aria-current="page"] {
-  background: var(--color-surface-selected);
-  color: var(--color-ink);
+  background:
+    linear-gradient(var(--color-selected-line) 0 0) 0 50% / var(--selected-bar)
+    100% no-repeat var(--color-selected);
+  color: var(--selected-ink, var(--color-ink));
+}
+
+.iii-ui-tree-item:where(
+  [data-selected="true"],
+  [aria-selected="true"],
+  [aria-current="true"],
+  [aria-current="page"]
+) {
+  font-weight: var(--selected-weight, var(--font-weight-medium));
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -236,7 +266,7 @@ a.iii-ui-tree-item {
     [aria-current="true"],
     [aria-current="page"]
   ):is(:hover, [data-highlighted="true"]) {
-    background: var(--color-surface-active);
+    background-color: var(--color-selected-hover);
   }
 }
 
@@ -520,12 +550,12 @@ a.iii-ui-tree-item {
 }
 
 .iii-ui-card[data-selected="true"] {
-  background: var(--color-surface-selected);
+  background: var(--color-selected);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .iii-ui-card[data-selected="true"][data-interactive="true"]:hover {
-    background: var(--color-surface-active);
+    background: var(--color-selected-hover);
   }
 }
 
@@ -852,9 +882,13 @@ a.iii-ui-tree-item {
 }
 
 .iii-ui-chip[data-selected="true"] {
-  border-color: var(--color-edge);
-  background: var(--color-surface-selected);
-  color: var(--color-ink);
+  border-color: var(--color-selected-edge);
+  background: var(--color-selected);
+  color: var(--selected-ink, var(--color-ink));
+}
+
+.iii-ui-chip:where([data-selected="true"]) {
+  font-weight: var(--selected-weight, var(--font-weight-medium));
 }
 
 .iii-ui-chip[data-tone="accent"] {
@@ -912,7 +946,7 @@ a.iii-ui-tree-item {
 
 .iii-ui-table__header .iii-ui-table__row,
 .iii-ui-table__body .iii-ui-table__row {
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line);
 }
 
 .iii-ui-table__body .iii-ui-table__row:last-child {
@@ -920,7 +954,7 @@ a.iii-ui-tree-item {
 }
 
 .iii-ui-table__footer .iii-ui-table__row {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line);
 }
 
 .iii-ui-table__row[data-interactive="true"] {
@@ -934,12 +968,12 @@ a.iii-ui-tree-item {
 }
 
 .iii-ui-table__row[data-selected="true"] {
-  background: var(--color-surface-selected);
+  background: var(--color-selected);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .iii-ui-table__row[data-selected="true"][data-interactive="true"]:hover {
-    background: var(--color-surface-active);
+    background: var(--color-selected-hover);
   }
 }
 
@@ -1036,7 +1070,7 @@ a.iii-ui-tree-item {
   padding: 0.5rem 0.125rem;
   border: 0;
   background: transparent;
-  color: var(--color-ink-faint);
+  color: var(--row-ink, var(--color-ink-faint));
   font-family: var(--font-sans);
   font-size: 0.8125rem;
   font-weight: var(--font-weight-semibold);
@@ -1055,7 +1089,7 @@ a.iii-ui-tree-item {
   bottom: 0;
   left: 0;
   height: 2px;
-  background: var(--color-ink);
+  background: var(--color-selected-line);
   content: "";
   transform: scaleX(0);
   transform-origin: center;
@@ -1092,7 +1126,16 @@ a.iii-ui-tree-item {
 .iii-ui-tab[data-active],
 .iii-ui-tab[data-selected="true"],
 .iii-ui-tab[aria-selected="true"] {
-  color: var(--color-ink);
+  color: var(--selected-ink, var(--color-ink));
+}
+
+.iii-ui-tab:where(
+  [data-state="active"],
+  [data-active],
+  [data-selected="true"],
+  [aria-selected="true"]
+) {
+  font-weight: var(--selected-weight, var(--font-weight-semibold));
 }
 
 .iii-ui-tab[data-state="active"]::after,
@@ -1147,7 +1190,7 @@ a.iii-ui-tree-item {
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--color-ink-faint);
+  color: var(--row-ink, var(--color-ink-faint));
   font-family: var(--font-sans);
   font-size: 0.8125rem;
   font-weight: var(--font-weight-medium);
@@ -1166,8 +1209,16 @@ a.iii-ui-tree-item {
 .iii-ui-segmented__item[data-selected="true"],
 .iii-ui-segmented__item[aria-selected="true"],
 .iii-ui-segmented__item[aria-checked="true"] {
-  background: var(--color-surface-selected);
-  color: var(--color-ink);
+  background: var(--color-selected);
+  color: var(--selected-ink, var(--color-ink));
+}
+
+.iii-ui-segmented__item:where(
+  [data-selected="true"],
+  [aria-selected="true"],
+  [aria-checked="true"]
+) {
+  font-weight: var(--selected-weight, var(--font-weight-medium));
 }
 
 .iii-ui-segmented__item:focus-visible {
@@ -1449,7 +1500,7 @@ a.iii-ui-tree-item {
  * composites and nested sections included, as native settings lists do. */
 .iii-ui-settings-row + .iii-ui-settings-row,
 .iii-ui-settings-list[data-dividers="all"] > * + * {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line);
 }
 
 .iii-ui-settings-row__inner {
@@ -1598,8 +1649,8 @@ a.iii-ui-tree-item {
   }
 
   .iii-ui-settings-row__inner {
-    min-height: 3rem;
-    padding: 0.75rem;
+    min-height: var(--spacing-row-xl);
+    padding: calc((var(--spacing-row-xl) - 1.5rem) / 2) 0.75rem;
   }
 
   .iii-ui-settings-row__label {
@@ -1719,29 +1770,35 @@ a.iii-ui-tree-item {
 
 /* Radix keeps dialog content mounted while its closed keyframe runs. This is
    the panel-reveal recipe expressed as keyframes so every BottomSheet gets
-   the same enter and exit presence behavior without consumer-owned timers. */
+   the same enter and exit presence behavior without consumer-owned timers.
+   A person who sets panels faster gets faster sheets too. */
 .iii-ui-motion-sheet {
-  animation: iii-ui-sheet-enter var(--duration-slow) var(--ease-smooth-out) both;
+  animation: iii-ui-sheet-enter
+    min(var(--duration-slow), var(--panel-duration) * 2) var(--ease-smooth-out)
+    both;
   will-change: transform, opacity, filter;
 }
 
 .iii-ui-motion-sheet[data-state="closed"],
 .iii-ui-motion-sheet[data-ending-style] {
   pointer-events: none;
-  animation: iii-ui-sheet-exit var(--duration-medium) var(--ease-smooth-out)
-    both;
+  animation: iii-ui-sheet-exit
+    min(var(--duration-medium), var(--panel-duration) * 2)
+    var(--ease-smooth-out) both;
 }
 
 .iii-ui-motion-sheet-overlay {
-  animation: iii-ui-sheet-overlay-enter var(--duration-slow)
-    var(--ease-smooth-out) both;
+  animation: iii-ui-sheet-overlay-enter
+    min(var(--duration-slow), var(--panel-duration) * 2) var(--ease-smooth-out)
+    both;
   will-change: opacity;
 }
 
 .iii-ui-motion-sheet-overlay[data-state="closed"],
 .iii-ui-motion-sheet-overlay[data-ending-style] {
   pointer-events: none;
-  animation: iii-ui-sheet-overlay-exit var(--duration-medium)
+  animation: iii-ui-sheet-overlay-exit
+    min(var(--duration-medium), var(--panel-duration) * 2)
     var(--ease-smooth-out) both;
 }
 

@@ -39,6 +39,7 @@ import {
   openPaneConfiguration,
   usePaneConfigurationId,
 } from '@/lib/pane-configuration'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 import { IconButton } from './IconButton'
 
@@ -119,6 +120,7 @@ export function PageHeader({
     // actions clip from their far side (the ones beside ✕ stay), and the
     // title truncates last.
     <header
+      {...part('page.header')}
       className={cn(
         'flex h-14 min-w-0 shrink-0 items-center gap-2.5 whitespace-nowrap px-3 sm:h-11',
         'bg-panel-raised border-b border-edge',
@@ -213,6 +215,7 @@ export interface PageBodyProps extends React.HTMLAttributes<HTMLDivElement> {
 export function PageBody({ side = 'left', className, ...rest }: PageBodyProps) {
   return (
     <div
+      {...part('page.body')}
       className={cn(
         'flex-1 min-h-0 min-w-0 flex gap-px bg-edge',
         side === 'right' && 'flex-row-reverse',
@@ -230,6 +233,7 @@ export function PageMain({
 }: React.HTMLAttributes<HTMLElement>) {
   return (
     <main
+      {...part('page.main')}
       className={cn(
         'flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden bg-panel',
         className,
@@ -242,7 +246,7 @@ export function PageMain({
 /** The header's ⋯ menu: the page's rows, then Settings. Roomier than a
  context menu (36px rows, a 10px icon gap, shortcuts set apart) because
  it is read, not just aimed at. */
-const MENU_ROW = 'min-h-8 gap-2.5 rounded-sm pl-2 text-sm'
+const MENU_ROW = 'min-h-row-md gap-2.5 rounded-sm pl-2 text-sm'
 const MENU_SHORTCUT = 'pl-6 tracking-normal text-ink-faint'
 
 function PageHeaderMenu({

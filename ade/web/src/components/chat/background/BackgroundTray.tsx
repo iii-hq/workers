@@ -282,6 +282,7 @@ function BackgroundRow({
             label={
               stopping ? `Stopping ${itemName(item)}` : `Stop ${itemName(item)}`
             }
+            data-iii-must-show="stop"
             data-background-stop={item.id}
             data-background-stopping={stopping ? '' : undefined}
             aria-disabled={stopping || undefined}

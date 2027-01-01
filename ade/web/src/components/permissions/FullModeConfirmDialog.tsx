@@ -35,8 +35,11 @@ export function FullModeConfirmContent({
   const target =
     scope === 'default' ? 'every new conversation' : 'this conversation'
   return (
-    <div className={cn('font-sans', className)}>
-      <p className="text-base leading-relaxed text-ink">
+    <div data-iii-must-show="approval" className={cn('font-sans', className)}>
+      <p
+        data-iii-must-show="approval"
+        className="text-base leading-relaxed text-ink"
+      >
         In full mode every function runs in {target} with no prompt, including
         file writes, shell commands and messages.
       </p>
@@ -44,10 +47,21 @@ export function FullModeConfirmContent({
         Switch back to manual or auto from the mode picker at any time.
       </p>
       <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        <Button size="lg" type="button" variant="secondary" onClick={onCancel}>
+        <Button
+          data-iii-must-show="approval"
+          size="lg"
+          type="button"
+          variant="secondary"
+          onClick={onCancel}
+        >
           Cancel
         </Button>
-        <Button size="lg" type="button" onClick={onConfirm}>
+        <Button
+          data-iii-must-show="approval"
+          size="lg"
+          type="button"
+          onClick={onConfirm}
+        >
           Enable full
         </Button>
       </div>

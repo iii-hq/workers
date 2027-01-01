@@ -269,13 +269,15 @@ export function WorkerSidebar({
                   <Pressable
                     aria-current={selection === PROJECT ? 'page' : undefined}
                     onClick={() => onSelect(PROJECT)}
-                    className={cn(ROW, selection === PROJECT && ROW_SELECTED)}
+                    data-iii-part="nav.item"
+                    data-active={selection === PROJECT || undefined}
+                    className={ROW}
                   >
-                    <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-selected/70 text-muted-foreground">
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-selected/70 text-muted-foreground group-data-active/row:bg-surface-active">
                       <Layers className="size-4" aria-hidden />
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-body font-medium leading-5">
+                      <span className="block truncate text-body leading-5 weight-nav-title">
                         Project
                       </span>
                       <span className="block truncate text-xs leading-4 text-muted-foreground">
@@ -326,14 +328,12 @@ export function WorkerSidebar({
 }
 
 /* The shared navigation row (nav-row.ts): two lines tall, touch-sized on
-   a coarse pointer. The keyboard-active result and the current page both
-   wear the sidebar wash; the current one in the medium weight. */
+   a coarse pointer. `data-active` marks the current one, as in every other
+   navigation; the row under the arrow keys gets a lighter wash. */
 const ROW = cn(
   navRowVariants({ size: 'auto' }),
   'gap-2.5 px-2.5 font-inter pointer-coarse:min-h-12',
 )
-const ROW_SELECTED =
-  'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
 const ROW_ACTIVE = 'bg-sidebar-accent/60 text-sidebar-accent-foreground'
 
 function Group({
@@ -404,7 +404,9 @@ const Row = React.forwardRef<
       data-list-item
       onClick={onClick}
       onPointerMove={onHover}
-      className={cn(ROW, active && ROW_ACTIVE, selected && ROW_SELECTED)}
+      data-iii-part="nav.item"
+      data-active={selected || undefined}
+      className={cn(ROW, active && ROW_ACTIVE)}
     >
       <span className="flex size-6 shrink-0 items-center justify-center">
         <span
@@ -417,7 +419,7 @@ const Row = React.forwardRef<
         />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-body font-medium leading-5">
+        <span className="block truncate text-body leading-5 weight-nav-title">
           <Highlight text={item.name} ranges={nameRanges} />
         </span>
         <span

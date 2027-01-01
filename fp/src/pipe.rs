@@ -855,6 +855,11 @@ fn forbidden_unprefixed_step(
                 | "computer::resize"
                 | "computer::run::stop"
                 | "computer::journal::keep"
+                // The console's own calls for a person's themes.
+                | "ade::themes::read"
+                | "ade::themes::save"
+                | "ade::themes::delete"
+                | "ade::themes::shown"
         )
     {
         return Some(
@@ -2378,6 +2383,9 @@ pub(crate) mod tests {
             ("shell::scm::commit-message", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
             ("ade::conversations::import", "policy denies"),
+            ("ade::themes::save", "policy denies"),
+            ("ade::themes::delete", "policy denies"),
+            ("ade::themes::on-changed", "lifecycle"),
             ("kanban::ticket::delete", "policy denies"),
             ("kanban::release::delete", "policy denies"),
             ("eval::step", "policy denies"),

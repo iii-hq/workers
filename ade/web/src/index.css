@@ -218,10 +218,143 @@
   --inset-highlight: inset 0 1px 0 0 oklch(1 0 0 / 0.06);
 }
 
+/* ── This device's appearance ─────────────────────────────────────────────
+   Settings, Appearance (`lib/appearance-prefs.ts` sets the attributes and
+   `--panel-duration`). Nothing chosen sets nothing, so what stands here
+   first is iii's own look. */
+:root {
+  /* The chat's column: messages, composer and notices share it. */
+  --chat-column: 47.5rem;
+  /* A panel that opens or closes: panes, sidebars, drawers and sheets. */
+  --panel-duration: 220ms;
+}
+
+/* The two wider columns are T3 Code's. */
+:root[data-chat-width="wide"] {
+  --chat-column: 72rem;
+}
+
+:root[data-chat-width="full"] {
+  --chat-column: 100%;
+}
+
+/* See-through menus, solid unless somebody turns them down. The mix, the blur
+   and the saturation are T3 Code's: 18% of a menu's colour stays underneath, so
+   at 40% it is still half solid. Dialogs, approvals and the composer have no
+   `glass`. The rule is this strong because a worker's menu names its own
+   surface, in a stylesheet that comes later. */
+@media (forced-colors: none) {
+  @supports (backdrop-filter: blur(1px)) {
+    :root[data-glass] .glass.glass {
+      background-color: color-mix(
+        in srgb,
+        var(--popover) 18%,
+        color-mix(in srgb, var(--popover) var(--glass-opacity), transparent)
+      );
+      backdrop-filter: blur(12px) saturate(1.14);
+    }
+
+    :root[data-glass][data-theme="dark"] .glass.glass {
+      backdrop-filter: blur(16px) saturate(1.08);
+    }
+  }
+}
+
+/* Softer: only the main text steps back, to about 13:1. Quiet text already
+   sits at the least that reads. */
+:root[data-contrast="softer"]:not([data-theme="dark"]) {
+  --foreground: oklch(0.3 0 0);
+  --card-foreground: oklch(0.3 0 0);
+  --popover-foreground: oklch(0.3 0 0);
+  --sidebar-foreground: oklch(0.3 0 0);
+}
+
+:root[data-contrast="softer"][data-theme="dark"] {
+  --foreground: oklch(0.87 0 0);
+  --card-foreground: oklch(0.87 0 0);
+  --popover-foreground: oklch(0.87 0 0);
+  --sidebar-foreground: oklch(0.87 0 0);
+}
+
+/* More: main and quiet text reach 7:1, status colours read as text, and a
+   field, a focus ring and a button's fill stand clear of what they lie on. Red
+   and green differ in lightness too, for eyes that can't tell them apart. */
+:root[data-contrast="more"] {
+  /* The faintest text steps up to the quiet one. */
+  --color-ink-ghost: var(--muted-foreground);
+}
+
+:root[data-contrast="more"]:not([data-theme="dark"]) {
+  --foreground: oklch(0 0 0);
+  --card-foreground: oklch(0 0 0);
+  --popover-foreground: oklch(0 0 0);
+  --sidebar-foreground: oklch(0 0 0);
+  --muted: oklch(0.93 0 0);
+  --accent: oklch(0.93 0 0);
+  --sidebar-accent: oklch(0.93 0 0);
+  --muted-foreground: oklch(0.37 0 0);
+  --primary: oklch(0.42 0.2 264.376);
+  --sidebar-primary: oklch(0.42 0.2 264.376);
+  --secondary: oklch(0.88 0.002 286.375);
+  --destructive: oklch(0.34 0.14 27.518);
+  --destructive-ink: oklch(0.34 0.14 27.518);
+  --border: oklch(0.75 0 0);
+  --sidebar-border: oklch(0.75 0 0);
+  --input: oklch(0.6 0 0);
+  --ring: oklch(0.45 0 0);
+  --sidebar-ring: oklch(0.45 0 0);
+  --success: oklch(0.48 0.14 149.214);
+  --warning: oklch(0.48 0.12 58.318);
+  --skill: oklch(0.5 0.27 302.321);
+}
+
+:root[data-contrast="more"][data-theme="dark"] {
+  --foreground: oklch(1 0 0);
+  --card-foreground: oklch(1 0 0);
+  --popover-foreground: oklch(1 0 0);
+  --sidebar-foreground: oklch(1 0 0);
+  --muted-foreground: oklch(0.87 0 0);
+  /* A light fill with dark words: only so do both stand out in the dark. */
+  --primary: oklch(0.78 0.11 264.376);
+  --primary-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.78 0.11 264.376);
+  --sidebar-primary-foreground: oklch(0.145 0 0);
+  --secondary: oklch(0.37 0.006 286.033);
+  --destructive: oklch(0.72 0.18 22.216);
+  --destructive-ink: oklch(0.72 0.18 22.216);
+  --destructive-foreground: oklch(0.145 0 0);
+  --success: oklch(0.86 0.19 149.579);
+  --border: oklch(1 0 0 / 30%);
+  --sidebar-border: oklch(1 0 0 / 30%);
+  --input: oklch(1 0 0 / 40%);
+  --ring: oklch(0.75 0 0);
+  --sidebar-ring: oklch(0.75 0 0);
+}
+
 /* `static`: every token here reaches :root even when no utility uses it.
    Worker sheets read them with var() (the public inventory in
    packages/console-ui/token-names.mjs), and Tailwind would otherwise drop
    the ones it inlines, e.g. --shadow-floating in light mode. */
+:root {
+  /* More on how the chosen one is marked (`--color-selected*` in the theme
+     below). `initial` means that every part keeps its own: a chosen row in
+     a navigation column gets medium weight, one in a list stays as it was.
+     A value counts for all of them. */
+  --selected-weight: initial;
+  --selected-ink: initial;
+  /* The text of everything beside it that can be chosen: rows, entries, tabs
+     and segments. What can't be chosen now stays paler. */
+  --row-ink: initial;
+  /* How wide the content of a page may get. `initial` leaves every page its
+     own width: its sheet says `max-width: var(--page-width, 1040px)`. */
+  --page-width: initial;
+  /* How wide the bar at the start of a chosen row is (lists, trees and
+     navigation). */
+  --selected-bar: 0px;
+  /* `hidden` takes the tick beside a chosen entry away. */
+  --selected-tick: initial;
+}
+
 @theme static {
   /* The three design-system families (defined on :root above): Inter for
      humans, Geist Mono for machines, Georgia where prose asks for serif. */
@@ -290,10 +423,10 @@
   --color-ink-faint: var(--muted-foreground);
   --color-muted-foreground: var(--muted-foreground);
   --color-call-running: var(--muted-foreground);
-  --color-ink-ghost: color-mix(
-    in oklab,
-    var(--muted-foreground) 72%,
-    var(--background)
+  /* A theme brings its own, which reads (`lib/theme/guard.ts`). */
+  --color-ink-ghost: var(
+    --ink-ghost,
+    color-mix(in oklab, var(--muted-foreground) 72%, var(--background))
   );
   --color-ink-disabled: color-mix(
     in oklab,
@@ -325,6 +458,20 @@
   --color-dialog-surface: var(--popover);
   --color-dialog-edge: color-mix(in oklab, var(--foreground) 10%, transparent);
   --color-control-edge: var(--input);
+  /* The line between two rows of a table, a settings list or a phone sheet,
+     and between two groups of a menu: `transparent` leaves the space to separate them. */
+  --color-row-line: var(--border);
+
+  /* ── The chosen one ───────────────────────────────────────────────────
+     How a row, tab, chip or segment shows that it is the chosen one. Its
+     own tokens rather than `surface-selected`, which an open menu's button
+     and a pressed toggle use as well. The weight, the ink, the bar and the
+     tick are the `--selected-*` properties below. */
+  --color-selected: var(--color-surface-selected);
+  --color-selected-hover: var(--color-surface-active);
+  --color-selected-edge: var(--border);
+  /* The line under a chosen tab and the bar at the start of a chosen row. */
+  --color-selected-line: var(--color-ink);
 
   /* The console's accent is a FILL (live state, gauges, primary actions,
      with `accent-fg` type on it): the design-system `primary`. shadcn's own
@@ -341,7 +488,7 @@
   /* The accent as INK (a glyph, a link, an id in mono): the fill blue in
      light, where it reads on white, and a lighter step in dark, where the
      fill blue sank into the black (the ƒ on a function call). */
-  --color-accent-ink: var(--primary);
+  --color-accent-ink: var(--accent-ink, var(--primary));
   --color-accent-border: color-mix(in oklab, var(--primary) 35%, transparent);
 
   /* The error color — every error surface (text-alert, StatusDot,
@@ -666,6 +813,23 @@
   --spacing-control-lg: 2.25rem;
   --spacing-control-touch: 2.75rem;
 
+  /* ── Row heights ──────────────────────────────────────────────────────
+     How tall a row in a list is, apart from the controls inside it. A row's
+     own padding follows, so a lower value really gives lower rows; a row
+     never gets lower than its text. `h-row-md`, `min-h-row-lg`; worker CSS
+     as `var(--spacing-row-lg)`.
+       sm 28    menus, trees, small navigation
+       md 32    navigation columns
+       lg 36    lists, selects
+       xl 48    settings (on phones they keep their own, taller rows) */
+  --spacing-row-sm: 1.75rem;
+  --spacing-row-md: 2rem;
+  --spacing-row-lg: 2.25rem;
+  --spacing-row-xl: 3rem;
+  /* Between two rows of a list, and between two groups of rows. */
+  --spacing-row-gap: 0.25rem;
+  --spacing-group-gap: 0.25rem;
+
   --spacing-gutter: 24px;
   --spacing-section-x: 36px;
   --spacing-section-y: 80px;
@@ -676,7 +840,8 @@
 [data-theme="dark"],
 .dark {
   color-scheme: dark;
-  --color-accent-ink: oklch(0.707 0.165 254.624);
+  /* A theme brings its own (`--accent-ink`, lib/theme/palette.ts). */
+  --color-accent-ink: var(--accent-ink, oklch(0.707 0.165 254.624));
   /* The palette flips on the design-system variables above; every alias
      follows. Only the console-only tones (status, glyph, worker, syntax)
      and the elevation ingredients are re-tuned here. */
@@ -997,6 +1162,18 @@
   --code-surface: #101010;
 }
 
+/* In a theme code lies on the theme's page, in iii's tones made readable
+   there (`lib/theme/code.ts`). */
+:root[data-theme-id] .code-theme-editor {
+  --syntax-plain: var(--foreground);
+  --syntax-key: var(--foreground);
+  --syntax-string: var(--color-syntax-string);
+  --syntax-literal: var(--color-syntax-constant);
+  --syntax-punctuation: var(--muted-foreground);
+  --syntax-comment: var(--muted-foreground);
+  --code-surface: var(--background);
+}
+
 .code-theme-editor pre,
 .code-theme-editor code {
   font-family: var(--font-geist-mono);
@@ -1059,11 +1236,12 @@
 
 .configuration-surface .iii-ui-settings-row + .iii-ui-settings-row,
 .configuration-surface .iii-ui-settings-list[data-dividers="all"] > * + * {
-  border-top-color: var(--border);
+  border-top-color: var(--color-row-line);
 }
 
 .configuration-surface .iii-ui-settings-row__inner {
-  min-height: 4.5rem;
+  /* 72px: half as tall again as a settings row elsewhere. */
+  min-height: calc(var(--spacing-row-xl) * 1.5);
   gap: 1.5rem;
   padding: 1.25rem 0;
 }
@@ -1115,7 +1293,7 @@
   .iii-ui-settings-list[data-dividers="all"]
   > *
   + * {
-  border-top-color: var(--border);
+  border-top-color: var(--color-row-line);
 }
 
 [data-theme="dark"] .configuration-surface .iii-ui-segmented {
@@ -1522,8 +1700,48 @@
   }
 }
 
+/* The text of a row one can choose, and of the chosen one: a style's
+   `--row-ink` or `--selected-ink`, else the colour named after it
+   (`ink-row-muted-foreground`), else whatever the row inherits. */
+@utility ink-row {
+  color: var(--row-ink, inherit);
+}
+
+/* A menu's or a select's entry: the chosen one points `--row-ink` and this
+   at the `--selected-*` tokens, so a caller's own class wins on it too. */
+@utility weight-row {
+  font-weight: var(--row-weight, inherit);
+}
+
+/* The first of two lines in a navigation row: medium at rest, and the weight a
+   style gives the chosen one. */
+@utility weight-nav-title {
+  font-weight: var(--font-weight-medium);
+
+  [data-active] > * > &,
+  [data-active] > & {
+    font-weight: var(--selected-weight, var(--font-weight-medium));
+  }
+}
+
+@utility ink-row-* {
+  color: var(--row-ink, --value(--color-*));
+}
+
+@utility ink-selected-* {
+  color: var(--selected-ink, --value(--color-*));
+}
+
 @utility pulse-dot {
   animation: pulse-dot 1.6s ease-out infinite;
+}
+
+/* While the theme or the contrast changes (`lib/at-once.ts`). */
+:root[data-colors-at-once],
+:root[data-colors-at-once] *:not([data-keeps-moving]),
+:root[data-colors-at-once] *::before,
+:root[data-colors-at-once] *::after {
+  transition: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1531,6 +1749,8 @@
     --motion-duration-fast: 0ms;
     --motion-duration-control: 0ms;
     --motion-duration-panel: 0ms;
+    /* Over the device's own choice, which is set on the element. */
+    --panel-duration: 0ms !important;
   }
 
   *,
@@ -1772,22 +1992,24 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .workspace-panel-enter-left > .workspace-panel-surface {
-    animation: workspace-panel-surface-enter-left var(--motion-duration-panel)
+    animation: workspace-panel-surface-enter-left var(--panel-duration)
       var(--motion-ease-enter) both;
   }
 
   .workspace-panel-enter-right > .workspace-panel-surface {
-    animation: workspace-panel-surface-enter-right var(--motion-duration-panel)
+    animation: workspace-panel-surface-enter-right var(--panel-duration)
       var(--motion-ease-enter) both;
   }
 
   .workspace-panel-exit-left > .workspace-panel-surface {
-    animation: workspace-panel-surface-exit-left var(--motion-duration-control)
+    animation: workspace-panel-surface-exit-left
+      min(var(--motion-duration-control), var(--panel-duration))
       var(--motion-ease-exit) both;
   }
 
   .workspace-panel-exit-right > .workspace-panel-surface {
-    animation: workspace-panel-surface-exit-right var(--motion-duration-control)
+    animation: workspace-panel-surface-exit-right
+      min(var(--motion-duration-control), var(--panel-duration))
       var(--motion-ease-exit) both;
   }
 
@@ -1803,25 +2025,25 @@
 @media (min-width: 640px) and (prefers-reduced-motion: no-preference) {
   .workspace-panel-enter-left,
   .workspace-panel-enter-right {
-    animation: workspace-panel-expand var(--motion-duration-panel)
+    animation: workspace-panel-expand var(--panel-duration)
       var(--motion-ease-standard) both;
     will-change: flex-grow, min-width;
   }
 
   .workspace-panel-exit-left,
   .workspace-panel-exit-right {
-    animation: workspace-panel-collapse var(--motion-duration-panel)
+    animation: workspace-panel-collapse var(--panel-duration)
       var(--motion-ease-standard) both;
     will-change: flex-grow, min-width;
   }
 
   .workspace-panel-divider-enter {
-    animation: workspace-panel-divider-expand var(--motion-duration-panel)
+    animation: workspace-panel-divider-expand var(--panel-duration)
       var(--motion-ease-standard) both;
   }
 
   .workspace-panel-divider-exit {
-    animation: workspace-panel-divider-collapse var(--motion-duration-panel)
+    animation: workspace-panel-divider-collapse var(--panel-duration)
       var(--motion-ease-standard) both;
   }
 }

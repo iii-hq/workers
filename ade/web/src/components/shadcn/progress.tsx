@@ -1,4 +1,5 @@
 import { Progress as ProgressPrimitive } from '@base-ui/react/progress'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 function Progress({
@@ -11,6 +12,7 @@ function Progress({
     <ProgressPrimitive.Root
       value={value}
       data-slot="progress"
+      {...part('progress')}
       className={cn('flex flex-wrap gap-3', className)}
       {...props}
     >
@@ -30,6 +32,7 @@ function ProgressTrack({ className, ...props }: ProgressPrimitive.Track.Props) {
         className,
       )}
       data-slot="progress-track"
+      {...part('progress.track')}
       {...props}
     />
   )
@@ -42,6 +45,7 @@ function ProgressIndicator({
   return (
     <ProgressPrimitive.Indicator
       data-slot="progress-indicator"
+      {...part('progress.bar')}
       className={cn(
         // No value: a short segment slides across instead (`progress-indeterminate`).
         'h-full bg-primary transition-[width,transform] duration-200 ease-out motion-reduce:transition-none data-indeterminate:progress-indeterminate',
@@ -57,6 +61,7 @@ function ProgressLabel({ className, ...props }: ProgressPrimitive.Label.Props) {
     <ProgressPrimitive.Label
       className={cn('text-sm font-medium', className)}
       data-slot="progress-label"
+      {...part('progress.label')}
       {...props}
     />
   )
@@ -70,6 +75,7 @@ function ProgressValue({ className, ...props }: ProgressPrimitive.Value.Props) {
         className,
       )}
       data-slot="progress-value"
+      {...part('progress.value')}
       {...props}
     />
   )

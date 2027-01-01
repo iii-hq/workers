@@ -49,6 +49,7 @@ export function AlwaysAllowButton({
     <>
       <Button
         variant="secondary"
+        data-iii-must-show="approval"
         data-message-action="always-allow"
         onClick={handleClick}
         disabled={disabled || submitting}

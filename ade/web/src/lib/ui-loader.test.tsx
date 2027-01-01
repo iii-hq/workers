@@ -12,6 +12,7 @@ import type {
   UiAssetRef,
   UiAssetsEvent,
 } from '../types/injectable-ui'
+import { offeredChatLists } from './chat-parts'
 import {
   markComposerUsed,
   onComposerInsert,
@@ -23,6 +24,7 @@ import {
   resetPanelContextForTests,
   subscribeScreenOpen,
 } from './panel-context'
+import { workerThemes } from './theme/colors'
 import {
   type ConversationAdapter,
   ON_ASSETS_CHANGED_FN,
@@ -846,6 +848,191 @@ describe('injectable UI script updates', () => {
     expect(warn).not.toHaveBeenCalled()
 
     harness.stop()
+  })
+
+  it('offers a chat list once its script has started, and keeps it when a new one fails', async () => {
+    const started = deferred<void>()
+    const offer = (title: string, then: () => Promise<void>): UiModule => ({
+      async default(host) {
+        host.looks.offer('chat-list', {
+          id: 'mine',
+          title,
+          load: async () => ({ default: () => null }),
+        })
+        await then()
+      },
+    })
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce(offer('First', () => started.promise))
+      .mockResolvedValueOnce(
+        offer('Second', async () => {
+          throw new Error('setup failed')
+        }),
+      )
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const titles = () => {
+      return offeredChatLists().map(({ title }) => title)
+    }
+    const harness = createHarness({ importModule })
+    const set = (hash: string) =>
+      harness.emit({
+        op: 'set',
+        asset: { path: 'mywork/page.js', kind: 'script', hash },
+      })
+    set('one')
+    await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(1))
+    expect(titles()).toEqual([])
+    started.resolve()
+    await vi.waitFor(() => expect(titles()).toEqual(['First']))
+    const before = offeredChatLists()[0].revision
+    harness.emit({
+      op: 'set',
+      asset: { path: 'mywork/list.js', kind: 'module', hash: 'm1' },
+    })
+    await vi.waitFor(() =>
+      expect(offeredChatLists()[0].revision).not.toBe(before),
+    )
+    // Its module goes: what is offered is without it at once.
+    harness.emit({ op: 'delete', path: 'mywork/list.js' })
+    await vi.waitFor(() => expect(offeredChatLists()[0].revision).toBe(before))
+    const seen = vi.fn(() => titles())
+    set('two')
+    await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(console.error).toHaveBeenCalled())
+    expect(seen()).toEqual(['First'])
+    harness.stop()
+    expect(titles()).toEqual([])
+  })
+
+  it('offers nothing of a script that starts after the loader stopped', async () => {
+    const started = deferred<void>()
+    const teardown = vi.fn()
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce({
+        async default(host) {
+          host.looks.offer('chat-list', {
+            id: 'mine',
+            title: 'Late',
+            load: async () => ({ default: () => null }),
+          })
+          await started.promise
+          return teardown
+        },
+      })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'set',
+      asset: { path: 'mywork/page.js', kind: 'script', hash: 'one' },
+    })
+    await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(1))
+    harness.stop()
+    started.resolve()
+    await vi.waitFor(() => expect(teardown).toHaveBeenCalledTimes(1))
+    expect(offeredChatLists()).toEqual([])
+  })
+
+  it('takes no chat list from a script that is gone', async () => {
+    let offerLate = () => {}
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce({
+        default(host) {
+          offerLate = () =>
+            host.looks.offer('chat-list', {
+              id: 'mine',
+              title: 'Late',
+              load: async () => ({ default: () => null }),
+            })
+        },
+      })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'mywork/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    offerLate()
+    expect(offeredChatLists()).toHaveLength(1)
+    harness.stop()
+    offerLate()
+    expect(offeredChatLists()).toEqual([])
+  })
+
+  it('offers colors as data, and a wrong one says so', async () => {
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const offer = (background: string): UiModule => ({
+      default(host) {
+        host.looks.offer('colors', {
+          id: 'dusk',
+          title: 'Dusk',
+          look: { dark: { colors: { background } } },
+        })
+      },
+    })
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce(offer('#101820'))
+      .mockResolvedValueOnce(offer('url(//x.y)'))
+    const harness = createHarness({ importModule })
+    const set = (hash: string) =>
+      harness.emit({
+        op: 'set',
+        asset: { path: 'mywork/page.js', kind: 'script', hash },
+      })
+    const names = () => workerThemes().map(({ id, from }) => `${id} ${from}`)
+    set('one')
+    await vi.waitFor(() =>
+      expect(names()).toEqual(['mywork/dusk mywork/page.js']),
+    )
+    set('two')
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled())
+    expect(names()).toEqual(['mywork/dusk mywork/page.js'])
+    harness.stop()
+    expect(names()).toEqual([])
+  })
+
+  it('takes looks from any number of workers, and leaves out a part it has not got', async () => {
+    const worker = (title: string): UiModule => ({
+      default(host) {
+        const load = async () => ({ default: () => null })
+        // For a console newer than this one.
+        host.looks.offer('no-such-part' as 'chat-list', {
+          id: 'mine',
+          title: 'Elsewhere',
+          load,
+        })
+        host.looks.offer('chat-list', { id: 'mine', title, load })
+      },
+    })
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockImplementation(async (url) =>
+        worker(url.includes('/first/') ? 'First' : 'Second'),
+      )
+    const said = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: ['first', 'second'].map((name) => ({
+        path: `${name}/page.js`,
+        kind: 'script' as const,
+        hash: 'one',
+      })),
+    })
+    const keys = () => offeredChatLists().map(({ key, title }) => [key, title])
+    await vi.waitFor(() =>
+      expect(keys().sort()).toEqual([
+        ['first/mine', 'First'],
+        ['second/mine', 'Second'],
+      ]),
+    )
+    expect(said).toHaveBeenCalledTimes(2)
+    harness.emit({ op: 'delete', path: 'first/page.js' })
+    await vi.waitFor(() => expect(keys()).toEqual([['second/mine', 'Second']]))
+    harness.stop()
+    expect(keys()).toEqual([])
   })
 
   it('retains the last good form when a replacement fails', async () => {

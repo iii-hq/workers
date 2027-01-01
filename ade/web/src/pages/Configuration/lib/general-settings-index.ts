@@ -8,7 +8,16 @@ import type { SettingsSearchField } from './settings-search'
  */
 export const GENERAL_ANCHOR = {
   appearance: 'settings-general-appearance',
+  style: 'settings-general-style',
   theme: 'settings-general-theme',
+  lightTheme: 'settings-general-light-theme',
+  darkTheme: 'settings-general-dark-theme',
+  addedThemes: 'settings-general-added-themes',
+  contrast: 'settings-general-contrast',
+  chatWidth: 'settings-general-chat-width',
+  panelSpeed: 'settings-general-panel-speed',
+  menuOpacity: 'settings-general-menu-opacity',
+  chatPicture: 'settings-general-chat-picture',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
   notifications: 'settings-general-notifications',
@@ -30,6 +39,7 @@ export const GENERAL_ANCHOR = {
   allowlist: 'settings-general-allowlist',
   workspace: 'settings-general-workspace',
   newChat: 'settings-general-new-chat',
+  chatList: 'settings-general-chat-list',
   tabLimit: 'settings-general-tab-limit',
   providers: 'settings-general-providers',
   setup: 'settings-general-setup',
@@ -48,12 +58,99 @@ const BASE_FIELDS: SettingsSearchField[] = [
     anchor: A.appearance,
   },
   {
+    key: 'style',
+    label: 'Style',
+    trail: ['Appearance'],
+    description: 'How everything is drawn: rows, lines, marks.',
+    keywords: ['look', 'design', 'calm', 't3 code', 'layout', 'density'],
+    anchor: A.style,
+  },
+  {
     key: 'theme',
     label: 'Interface theme',
     trail: ['Appearance'],
     description: 'System matches your device.',
     keywords: ['light', 'dark', 'system', 'color scheme', 'mode'],
     anchor: A.theme,
+  },
+  {
+    key: 'light-theme',
+    label: 'Light theme',
+    trail: ['Appearance'],
+    description: 'The colours while iii is light.',
+    keywords: ['colors', 'palette', 'grove', 'ocean', 'ember', 'iris'],
+    anchor: A.lightTheme,
+  },
+  {
+    key: 'dark-theme',
+    label: 'Dark theme',
+    trail: ['Appearance'],
+    description: 'The colours while iii is dark.',
+    keywords: ['colors', 'palette', 'grove', 'ocean', 'ember', 'iris'],
+    anchor: A.darkTheme,
+  },
+  {
+    key: 'added-themes',
+    label: 'Your themes',
+    trail: ['Appearance'],
+    description: 'Make a theme, or add one from a file.',
+    keywords: [
+      'theme editor',
+      'import',
+      'export',
+      'vs code',
+      't3 code',
+      'file',
+      'json',
+    ],
+    anchor: A.addedThemes,
+  },
+  {
+    key: 'contrast',
+    label: 'Contrast',
+    trail: ['Appearance'],
+    description: 'System follows your device.',
+    keywords: ['readable', 'accessibility', 'softer', 'more', 'borders'],
+    anchor: A.contrast,
+  },
+  {
+    key: 'chat-width',
+    label: 'Chat width',
+    trail: ['Appearance'],
+    description: 'How wide messages and the composer can grow.',
+    keywords: ['wide', 'full', 'comfortable', 'column', 'messages'],
+    anchor: A.chatWidth,
+  },
+  {
+    key: 'panel-speed',
+    label: 'Panel animation',
+    trail: ['Appearance'],
+    description: 'How long panels take to open.',
+    keywords: ['motion', 'speed', 'slide', 'duration', 'sidebar'],
+    anchor: A.panelSpeed,
+  },
+  {
+    key: 'menu-opacity',
+    label: 'Menu opacity',
+    trail: ['Appearance'],
+    description: 'How much of the page shines through menus.',
+    keywords: [
+      'glass',
+      'transparent',
+      'see-through',
+      'blur',
+      'solid',
+      'popover',
+    ],
+    anchor: A.menuOpacity,
+  },
+  {
+    key: 'chat-picture',
+    label: 'Background picture',
+    trail: ['Appearance'],
+    description: 'One of your own, behind the messages.',
+    keywords: ['background', 'image', 'wallpaper', 'photo', 'chat'],
+    anchor: A.chatPicture,
   },
   {
     key: 'date',
@@ -307,6 +404,14 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     anchor: A.newChat,
   },
   {
+    key: 'chat-list',
+    label: 'Chat list',
+    trail: ['Workspace'],
+    description: 'How your chats are listed, on every device.',
+    keywords: ['sidebar', 'conversations', 'sessions', 'layout'],
+    anchor: A.chatList,
+  },
+  {
     key: 'tab-limit',
     label: 'Tab limit',
     trail: ['Workspace'],
@@ -375,6 +480,8 @@ export function generalSearchFields(
     skipPermissions?: boolean
     autocompact?: boolean
     harnesses?: boolean
+    /** The chat list has a row (`hasPartRow`). */
+    chatLists?: boolean
     terminalSessions?: boolean
   } = {},
 ): SettingsSearchField[] {
@@ -388,6 +495,8 @@ export function generalSearchFields(
     ...(chat.terminalSessions ? TERMINAL_SESSION_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
-    ...TRAILING_FIELDS,
+    ...TRAILING_FIELDS.filter(
+      (field) => field.key !== 'chat-list' || chat.chatLists,
+    ),
   ]
 }

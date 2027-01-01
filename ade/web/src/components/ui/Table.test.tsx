@@ -57,7 +57,7 @@ describe('Table', () => {
     )
 
     expect(tableCss).toContain('font-family: var(--font-sans)')
-    expect(tableCss).toContain('border-bottom: 1px solid var(--color-edge)')
+    expect(tableCss).toContain('border-bottom: 1px solid var(--color-row-line)')
     expect(tableCss).not.toContain('text-transform:')
     expect(tableCss).not.toContain('border-left:')
     expect(tableCss).not.toContain('border-right:')

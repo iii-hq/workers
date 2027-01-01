@@ -2,6 +2,7 @@ import { mergeProps } from '@base-ui/react/merge-props'
 import { useRender } from '@base-ui/react/use-render'
 import { ChevronRightIcon, MoreHorizontalIcon } from '@iii-workers/icons'
 import type * as React from 'react'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 function Breadcrumb({ className, ...props }: React.ComponentProps<'nav'>) {
@@ -9,6 +10,7 @@ function Breadcrumb({ className, ...props }: React.ComponentProps<'nav'>) {
     <nav
       aria-label="breadcrumb"
       data-slot="breadcrumb"
+      {...part('breadcrumb')}
       className={cn(className)}
       {...props}
     />
@@ -32,6 +34,7 @@ function BreadcrumbItem({ className, ...props }: React.ComponentProps<'li'>) {
   return (
     <li
       data-slot="breadcrumb-item"
+      {...part('breadcrumb.item')}
       className={cn('inline-flex items-center gap-1', className)}
       {...props}
     />
@@ -62,6 +65,7 @@ function BreadcrumbPage({ className, ...props }: React.ComponentProps<'span'>) {
   return (
     <span
       data-slot="breadcrumb-page"
+      {...part('breadcrumb.page')}
       role="link"
       aria-disabled="true"
       aria-current="page"
@@ -79,6 +83,7 @@ function BreadcrumbSeparator({
   return (
     <li
       data-slot="breadcrumb-separator"
+      {...part('breadcrumb.separator')}
       role="presentation"
       aria-hidden="true"
       className={cn('[&>svg]:size-3.5', className)}

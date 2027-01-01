@@ -17,6 +17,7 @@ import { decisionChatCapabilities } from '@/components/chat/decision/host'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { hashForWorkerPage, workerRouteFromHash } from '@/hooks/use-hash-route'
 import { listSavedFolders, recentFolderPaths } from '@/lib/backend/folders'
+import { offerChatList, readChatList, refreshChatLists } from '@/lib/chat-parts'
 import {
   attachToComposer,
   composerForSession,
@@ -32,6 +33,8 @@ import { registerPaletteSource } from '@/lib/palette/providers'
 import { PaneConfigurationProvider } from '@/lib/pane-configuration'
 import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
+import { offerColors } from '@/lib/theme/colors'
+import { readWorkerColors } from '@/lib/theme/read-worker-colors'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import {
@@ -63,6 +66,8 @@ import type {
   ContextSectionProps,
   DecisionChatHandle,
   Host,
+  LookOffer,
+  LookParts,
   MessageBlockProps,
   ProviderConfigFormProps,
   SessionChipProps,
@@ -108,6 +113,8 @@ interface LoadedScript {
   screenDisposed: boolean
   /** Every host registration + any setup() teardown, run LIFO on dispose. */
   cleanups: Array<() => void>
+  /** What waits for setup() to finish; gone once it has. */
+  staged?: Array<() => void>
 }
 
 interface LoadedStyle {
@@ -213,12 +220,27 @@ function makeHost(
   path: string,
   entry: LoadedScript,
   importModule: (path: string) => Promise<unknown>,
+  readRevision: () => string,
 ): Host {
   const scope = path.split('/')[0]
   const { cleanups } = entry
   const track = (off: () => void): (() => void) => {
     cleanups.push(off)
     return off
+  }
+  /** With the whole script: a setup that fails later takes nothing away. */
+  const once = (publish: () => () => void): (() => void) => {
+    let off: (() => void) | undefined
+    let gone = false
+    const offer = () => {
+      if (!gone) off = publish()
+    }
+    if (entry.staged) entry.staged.push(offer)
+    else offer()
+    return () => {
+      gone = true
+      off?.()
+    }
   }
   const decisionChat = decisionChatCapabilities(api.iii)
   const trackDecisionChat = async <T extends DecisionChatHandle | null>(
@@ -416,6 +438,30 @@ function makeHost(
             ),
           }),
         )
+      },
+    },
+    looks: {
+      offer(part, look) {
+        // As for `keepAwake`: a late call of a script that is gone.
+        if (entry.screenDisposed) return () => undefined
+        const readers: {
+          [P in keyof LookParts]: (look: LookOffer<P>) => () => () => void
+        } = {
+          'chat-list': (look) => {
+            const list = readChatList(look, scope, path, readRevision)
+            return () => offerChatList(list)
+          },
+          colors: (look) => {
+            const { theme, ...offer } = readWorkerColors(look, scope, path)
+            return () => offerColors(theme, offer)
+          },
+        }
+        // A worker made for a newer console keeps the rest of its page.
+        if (!Object.hasOwn(readers, part)) {
+          console.warn(`[iii-ui] ${path}: no looks for "${part}" here`)
+          return () => undefined
+        }
+        return track(once(readers[part](look)))
       },
     },
     mentions: {
@@ -724,8 +770,18 @@ export function startUiLoader(
   }
 
   function dispose(path: string) {
+    if (drop(path)) refreshChatLists(path.split('/')[0])
+  }
+
+  /** Whether it was a module, which the looks of its worker may be made of. */
+  function drop(path: string): boolean {
+    const wasModule = modules.delete(path)
+    dropLoaded(path)
+    return wasModule
+  }
+
+  function dropLoaded(path: string) {
     releaseBlob(path)
-    modules.delete(path)
     const entry = loaded.get(path)
     if (!entry) return
     loaded.delete(path)
@@ -751,16 +807,39 @@ export function startUiLoader(
       hash,
       cleanups,
       screenDisposed: false,
+      staged: [],
     }
+    // The modules are the script's own: `host.importModule` loads them.
+    const scope = path.split('/')[0]
+    const readRevision = () =>
+      [
+        hash,
+        ...[...modules]
+          .filter(([module]) => module.split('/')[0] === scope)
+          .map(([module, version]) => `${module}@${version}`)
+          .sort(),
+      ].join(' ')
     try {
       const mod = await importModule(await assetHref(path, hash))
       if (typeof mod.default !== 'function') {
         throw new Error('no default setup() export')
       }
-      const host = makeHost(api, conversationAdapter, path, entry, importAsset)
+      const host = makeHost(
+        api,
+        conversationAdapter,
+        path,
+        entry,
+        importAsset,
+        readRevision,
+      )
       const teardown = await mod.default(host)
       if (typeof teardown === 'function') cleanups.push(teardown)
+      // Stopped while it started: nothing would take it away again.
+      if (!active) return disposeEntry(entry)
       loaded.set(path, entry)
+      const staged = entry.staged ?? []
+      entry.staged = undefined
+      for (const publish of staged) publish()
       if (previous) disposeEntry(previous)
     } catch (err) {
       // Non-fatal and atomic: discard only the failed candidate. The last
@@ -810,11 +889,13 @@ export function startUiLoader(
     // A path that changes kind (script ⇄ module) gets only a `set`: drop
     // what it was first.
     if (kind === 'module') {
-      dispose(path)
+      const changed = modules.get(path) !== hash
+      drop(path)
       modules.set(path, hash)
+      if (changed) refreshChatLists(path.split('/')[0])
       return
     }
-    modules.delete(path)
+    if (modules.delete(path)) refreshChatLists(path.split('/')[0])
     const current = loaded.get(path)
     if (current?.hash === hash) return // dedupe (replay, reconnect sync)
     if (kind === 'style') {

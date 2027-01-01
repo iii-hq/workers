@@ -142,7 +142,7 @@ export const ASIDE_STORAGE_KEY = 'console:chat:aside'
 /** Show / Hide context pane (§1.3.6): ⌘⌥0 on a Mac, Ctrl+Alt+0 elsewhere. */
 export const CONTEXT_PANE_SHORTCUT = 'Mod+Alt+0'
 /** How long a phone drawer's close may take before a pending "Show in
- * conversation" lands anyway (the slide is --motion-duration-panel). */
+ * conversation" lands anyway (the slide is --panel-duration, at most 400 ms). */
 const DRAWER_CLOSE_FALLBACK_MS = 600
 /** Where "Show in conversation" lands: an entry, or a loaded message. */
 type ShowTarget = { entryId?: string; messageId?: string }
@@ -1862,9 +1862,9 @@ export function SelectionToolbar({
 /**
  * The side panel on a phone (max-width 639px): a drawer from the right
  * (chat-projects §0.5), min(screen width − 48, 380) wide on the popover
- * surface over the sheet scrim. It slides in over 220 ms (none with reduced
- * motion) and closes on a tap on the scrim, a swipe to the right, Escape or
- * its close button. It names the conversation above the tabs, and the
+ * surface over the sheet scrim. It slides in at the panels' speed (not at all
+ * with reduced motion) and closes on a tap on the scrim, a swipe to the right,
+ * Escape or its close button. It names the conversation above the tabs, and the
  * Context tab carries the item count. It follows the visual viewport, so a
  * raised keyboard shrinks it instead of covering the side chat's composer.
  */
@@ -1967,7 +1967,7 @@ function PhonePanelContent({
       onPointerCancel={() => {
         swipe.current = null
       }}
-      className="fixed top-0 right-0 z-50 flex h-dvh w-[min(calc(100vw-48px),380px)] flex-col bg-popover font-sans text-ink shadow-floating transition-transform duration-(--motion-duration-panel) ease-(--motion-ease-enter) focus:outline-none side-panel-safe-area data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none"
+      className="fixed top-0 right-0 z-50 flex h-dvh w-[min(calc(100vw-48px),380px)] flex-col bg-popover font-sans text-ink shadow-floating transition-transform duration-(--panel-duration) ease-(--motion-ease-enter) focus:outline-none side-panel-safe-area data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none"
     >
       <div className="flex h-12 shrink-0 items-center gap-1 pr-1 pl-4">
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">

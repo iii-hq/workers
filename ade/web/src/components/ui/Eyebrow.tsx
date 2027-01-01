@@ -1,4 +1,5 @@
 import type { HTMLAttributes } from 'react'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 /**
@@ -35,6 +36,7 @@ export function Eyebrow({
 }: EyebrowProps) {
   return (
     <Tag
+      {...part('eyebrow')}
       className={cn(
         size === 'lg' ? eyebrowLgClassName : eyebrowClassName,
         className,

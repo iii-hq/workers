@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { Badge } from '@/components/shadcn/badge'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 export type ChipTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
@@ -26,12 +27,14 @@ export const Chip = React.forwardRef<HTMLSpanElement, ChipProps>(
     <Badge
       ref={ref}
       variant="outline"
+      {...part('chip')}
       data-tone={tone === 'neutral' ? undefined : tone}
       data-selected={selected || undefined}
       className={cn(
         'h-6 max-w-full gap-1.5 rounded-sm border-transparent px-2 py-0.5 font-sans text-xs font-medium',
         TONE[tone],
-        selected && 'border-border bg-surface-selected text-foreground',
+        selected &&
+          'border-selected-edge bg-selected ink-selected-foreground [font-weight:var(--selected-weight,var(--font-weight-medium))]',
         className,
       )}
       {...props}
