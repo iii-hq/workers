@@ -133,15 +133,27 @@ function showEnd(editor: Editor): void {
  * Chromium leaves the caret a letter early for each line break in it, and in
  * the place of a selected chip. No key comes with it that would say so before.
  */
-function insertAtOnce(
-  editor: Editor,
-  { inputType, data }: InputEvent,
-): boolean {
+function insertAtOnce(editor: Editor, event: InputEvent): boolean {
+  const { inputType, data } = event
   if (inputType !== 'insertText' || !data) return false
   // ProseMirror reads a line break alone as Enter.
   const isLines = /[\r\n]/.test(data) && /\S/.test(data)
-  if (!leaveChip(editor.view) && !isLines) return false
-  insertDraftText(editor, data)
+  const { view } = editor
+  const wasChip = leaveChip(view)
+  if (!wasChip && !isLines) return false
+  // It can be meant for other words than the ones the caret is at.
+  const [range] = event.getTargetRanges?.() ?? []
+  if (range && !wasChip && view.state.selection.empty) {
+    const { startContainer, startOffset, endContainer, endOffset } = range
+    if (view.dom.contains(startContainer) && view.dom.contains(endContainer)) {
+      const from = view.posAtDOM(startContainer, startOffset)
+      const to = view.posAtDOM(endContainer, endOffset)
+      // At the caret itself it would forget the style typing goes on in.
+      if (from !== view.state.selection.from || to !== from)
+        editor.commands.setTextSelection({ from, to })
+    }
+  }
+  insertDraftText(editor, data.replace(/\r\n?/g, '\n'))
   return true
 }
 
