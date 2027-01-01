@@ -100,6 +100,7 @@ const TRANSIENT_STEP_BACKOFF_MS: u64 = 500;
 /// would ack as stale and silently wedge the turn instead of failing it.
 fn is_transient_step_error(error: &HarnessError) -> bool {
     let message = match error {
+        HarnessError::RouterUnavailable(_) => return true,
         HarnessError::Dependency(m) => m.to_ascii_lowercase(),
         // Retrying a read from the top of the step is safe. Do not classify
         // state writes broadly: a lost acknowledgement after a successful
@@ -129,36 +130,42 @@ async fn run(deps: &Deps, payload: TurnStepPayload) -> Result<TurnStepResult, Ha
     let _activity = deps.turn_activity.guard(&session_id).await;
     let mut transient_attempts = 0u32;
     let result = loop {
-        match turn_loop::run_step(deps, payload.clone()).await {
+        let error = match turn_loop::run_step(deps, payload.clone()).await {
             Ok(result) => break result,
-            Err(e)
-                if transient_attempts < TRANSIENT_STEP_RETRIES && is_transient_step_error(&e) =>
-            {
-                transient_attempts += 1;
-                tracing::warn!(
-                    session_id = %session_id,
-                    turn_id = %turn_id,
-                    error = %e,
-                    attempt = transient_attempts,
-                    "turn step hit a transient dependency outage (engine restart boot race); retrying in place"
-                );
-                tokio::time::sleep(std::time::Duration::from_millis(TRANSIENT_STEP_BACKOFF_MS))
-                    .await;
+            Err(error) => error,
+        };
+        if transient_attempts < TRANSIENT_STEP_RETRIES && is_transient_step_error(&error) {
+            transient_attempts += 1;
+            tracing::warn!(
+                session_id = %session_id,
+                turn_id = %turn_id,
+                %error,
+                attempt = transient_attempts,
+                "turn step hit a transient dependency outage (engine restart boot race); retrying in place"
+            );
+            let delay = std::time::Duration::from_millis(TRANSIENT_STEP_BACKOFF_MS);
+            if !matches!(error, HarnessError::RouterUnavailable(_)) {
+                tokio::time::sleep(delay).await;
+                continue;
             }
-            Err(e) => {
-                tracing::error!(session_id = %session_id, turn_id = %turn_id, error = %e, "turn step failed; finalising turn as failed");
-                // Keep failure finalization out of this future's inline state:
-                // its size propagates through every handler wrapper even on
-                // successful turns, exhausting the SDK thread's debug stack.
-                break Box::pin(turn_loop::fail_turn(
-                    deps,
-                    &session_id,
-                    &turn_id,
-                    &e.to_string(),
-                ))
-                .await?;
+            turn_loop::pause_unless_stopped(&deps.cancels, &turn_id, delay).await;
+            if !deps.cancels.is_fired(&turn_id) {
+                continue;
             }
         }
+        // Keep finalization boxed: its inline state exhausts the SDK thread's
+        // debug stack through the handler wrappers, even on successful turns.
+        if let HarnessError::RouterUnavailable(function) = error {
+            break Box::pin(turn_loop::finish_router_outage(deps, &payload, function)).await?;
+        }
+        tracing::error!(session_id = %session_id, turn_id = %turn_id, %error, "turn step failed; finalising turn as failed");
+        break Box::pin(turn_loop::fail_turn(
+            deps,
+            &session_id,
+            &turn_id,
+            &error.to_string(),
+        ))
+        .await?;
     };
     deps.deletion_changed.notify_waiters();
     record_step_status(&result);

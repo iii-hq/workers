@@ -7,6 +7,8 @@ use iii_sdk::IIIClient;
 use iii_sdk::protocol::CallRequest;
 use serde_json::{Value, json};
 
+use crate::clients::engine::functions_in;
+
 /// Why an owner did not answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallError {
@@ -114,13 +116,6 @@ fn classify(function_id: &str, error: &iii_sdk::errors::Error) -> CallError {
 fn names_another(function_id: &str, message: &str) -> bool {
     let mut named = functions_in(message).peekable();
     named.peek().is_some() && named.all(|named| named != function_id)
-}
-
-/// The function ids `text` names.
-fn functions_in(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_alphanumeric() || "_-:.".contains(c)))
-        .map(|word| word.trim_matches(['.', ':']))
-        .filter(|word| word.contains("::"))
 }
 
 /// A handler's refusal as clients read it: the first `{` to the last `}`

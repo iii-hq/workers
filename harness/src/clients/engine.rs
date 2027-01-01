@@ -10,6 +10,13 @@ use iii_sdk::IIIClient;
 use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use serde_json::{Value, json};
 
+/// The function ids `text` names.
+pub(crate) fn functions_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || "_-:.".contains(c)))
+        .map(|word| word.trim_matches(['.', ':']))
+        .filter(|word| word.contains("::"))
+}
+
 /// The message a dispatch interrupted by an engine restart resolves with —
 /// it becomes the synthesized error `function_result` that closes the call
 /// in the transcript (iii-hq/workers#507).

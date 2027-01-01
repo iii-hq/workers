@@ -1889,11 +1889,14 @@ async fn generate_step(
     let mut outcome = match router.chat(params, &sink, abort_rx).await {
         Ok(outcome) => outcome,
         Err(error) => {
-            // The provider may have consumed the request without returning
-            // usage. Charge the full reservation so transport failures cannot
-            // bypass a hard budget.
             if let Some(reservation) = budget_reservation.as_ref() {
-                crate::budget::reconcile(deps, reservation, None, None).await?;
+                // No router took this call. Other transport errors may hide
+                // actual usage, so they still cost the full reservation.
+                if matches!(error, HarnessError::RouterUnavailable(_)) {
+                    crate::budget::release(deps, reservation).await?;
+                } else {
+                    crate::budget::reconcile(deps, reservation, None, None).await?;
+                }
             }
             return Err(error);
         }
@@ -4374,6 +4377,10 @@ fn failure_class(failure: FailureInfo<'_>) -> &'static str {
 
 fn failure_presentation(public_message: &str, failure: FailureInfo<'_>) -> FailurePresentation {
     let (summary, next_actions): (&str, &[&str]) = match failure.code {
+        "harness.router_unavailable" => (
+            public_message,
+            &["Retry the turn when the model router is running."],
+        ),
         "router/not_configured" => (
             "The selected provider is not configured.",
             &[
@@ -4995,7 +5002,7 @@ fn enqueue_step_after(
 
 /// Sleep `delay` unless the turn is stopped first. The cancel signal is
 /// level-triggered, so a stop fired before the wait cuts it too.
-async fn pause_unless_stopped(
+pub(crate) async fn pause_unless_stopped(
     cancels: &crate::locks::TurnCancels,
     turn_id: &str,
     delay: std::time::Duration,
@@ -5306,6 +5313,22 @@ pub(crate) async fn fail_unenqueued_turn(
     }
 }
 
+/// Stop cut the wait short or the step spent its last retry.
+pub(crate) async fn finish_router_outage(
+    deps: &Deps,
+    payload: &TurnStepPayload,
+    function: &str,
+) -> Result<TurnStepResult, HarnessError> {
+    finish_interrupted_step(
+        deps,
+        &payload.session_id,
+        &payload.turn_id,
+        "iii's model router isn't running.",
+        Some((payload.step, function)),
+    )
+    .await
+}
+
 /// Finalise a turn as failed after an unexpected step error (harness.md §
 /// `harness::turn` failure handling). Idempotent: a terminal turn is left
 /// untouched.
@@ -5314,6 +5337,16 @@ pub async fn fail_turn(
     session_id: &str,
     turn_id: &str,
     reason: &str,
+) -> Result<TurnStepResult, HarnessError> {
+    finish_interrupted_step(deps, session_id, turn_id, reason, None).await
+}
+
+async fn finish_interrupted_step(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    reason: &str,
+    router_miss: Option<(u64, &str)>,
 ) -> Result<TurnStepResult, HarnessError> {
     let cfg = deps.cfg().await;
     let session = deps.session().await;
@@ -5326,12 +5359,64 @@ pub async fn fail_turn(
     // the step error this most often finalizes.
     let record =
         crate::state::get_turn_unhydrated(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-    match record {
-        Some(mut rec) if rec.turn_id == turn_id && !rec.status.is_terminal() => {
-            finalize_failed(deps, &session, &mut rec, reason, INTERNAL_FAILURE).await
-        }
-        _ => Ok(skipped(session_id)),
+    let Some(mut rec) = record.filter(|r| r.turn_id == turn_id && !r.status.is_terminal()) else {
+        return Ok(skipped(session_id));
+    };
+    let Some((step, function)) = router_miss else {
+        return Box::pin(finalize_failed(
+            deps,
+            &session,
+            &mut rec,
+            reason,
+            INTERNAL_FAILURE,
+        ))
+        .await;
+    };
+    // A redelivery may have advanced while the router call held no lock.
+    if rec.step > step {
+        return Ok(skipped(session_id));
     }
+
+    // Stop fires before its durable write, even if router::abort hangs.
+    let stopped = rec.abort || deps.cancels.is_fired(turn_id);
+    // Close only the placeholder this step opened before dispatch.
+    if rec.stream_request_id == Some(format!("{turn_id}:{}", rec.step)) {
+        use crate::types::event::StopReason;
+        let stop = if stopped {
+            StopReason::Aborted
+        } else {
+            StopReason::Error
+        };
+        let _ = session
+            .update_message(
+                session_id,
+                &ids::assistant_entry_id(turn_id, rec.step),
+                &[],
+                None,
+                Some(stop),
+                false,
+                Some(AgentMessage::now_ms()),
+                None,
+                None,
+            )
+            .await;
+    }
+    if stopped || deps.cancels.is_fired(turn_id) {
+        rec.abort = true;
+        return Box::pin(finalize_cancelled(deps, &session, &mut rec, "cancelled")).await;
+    }
+    let failure = FailureInfo {
+        code: "harness.router_unavailable",
+        phase: if function == crate::clients::router::CHAT {
+            "generation"
+        } else {
+            "budget_preflight"
+        },
+        retryable: true,
+        detail: Some(function),
+        ..INTERNAL_FAILURE
+    };
+    Box::pin(finalize_failed(deps, &session, &mut rec, reason, failure)).await
 }
 
 fn skipped(session_id: &str) -> TurnStepResult {

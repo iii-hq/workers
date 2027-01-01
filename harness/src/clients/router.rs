@@ -309,6 +309,27 @@ fn response_chat_error(response: &Value) -> Option<ChatError> {
     })
 }
 
+pub(crate) const CHAT: &str = "router::chat";
+const MODELS_GET: &str = "router::models::get";
+
+/// Only the engine's refusal to dispatch is safe to repeat. A router can
+/// pass on a missing provider function with the same code.
+fn router_absent(function: &str, error: &iii_sdk::errors::Error) -> bool {
+    let iii_sdk::errors::Error::Remote { code, message, .. } = error else {
+        return false;
+    };
+    if !code.eq_ignore_ascii_case("function_not_found") || message.trim_start().starts_with('{') {
+        return false;
+    }
+    // The SDK names no function. A nested error may name both the
+    // router and its target, so require every id to be ours.
+    let mut names = super::engine::functions_in(message);
+    match names.next() {
+        None => message.trim().eq_ignore_ascii_case("Function not found"),
+        Some(id) => id == function && names.all(|id| id == function),
+    }
+}
+
 fn dispatch_chat_error(error: &iii_sdk::errors::Error) -> ChatError {
     match error {
         iii_sdk::errors::Error::Remote { code, message, .. } => {
@@ -692,7 +713,7 @@ impl RouterClient {
         let mut chat_call = tokio::spawn(
             async move {
                 iii.call(CallRequest {
-                    function_id: "router::chat".into(),
+                    function_id: CHAT.into(),
                     payload,
                     action: None,
                     timeout_ms: Some(timeout_ms),
@@ -709,6 +730,8 @@ impl RouterClient {
         let mut final_message: Option<AssistantMessage> = None;
         let mut terminal_error: Option<String> = None;
         let mut streamed = false;
+        // Even a terminal or unreadable frame means a writer reached the pipe.
+        let mut saw_frame = false;
         // Incremental tool-call arguments per call id. Block snapshots keep a
         // replay-safe placeholder until FunctioncallEnd; llm-router adds a
         // bounded identity preview so even an open `function`/`description`
@@ -812,12 +835,20 @@ impl RouterClient {
                         response = Some(r.map_err(|e| {
                             HarnessError::Internal(format!("router::chat task: {e}"))
                         })?);
+                        // An unregistered function has no writer. Waiting for a
+                        // 750 ms lull on each miss would outlast the step's backoff.
+                        if !saw_frame && rx.is_empty()
+                            && matches!(&response, Some(Err(e)) if router_absent(CHAT, e))
+                        {
+                            break;
+                        }
                         drain_deadline = Instant::now() + Duration::from_secs(10);
                         continue;
                     }
                 }
             };
             let Some(frame) = frame else { break };
+            saw_frame = true;
             let Ok(event) = serde_json::from_str::<AssistantMessageEvent>(&frame) else {
                 continue;
             };
@@ -892,6 +923,10 @@ impl RouterClient {
                 .await
                 .map_err(|e| HarnessError::Internal(format!("router::chat task: {e}")))?,
         };
+
+        if !saw_frame && rx.is_empty() && matches!(&response, Err(e) if router_absent(CHAT, e)) {
+            return Err(HarnessError::RouterUnavailable(CHAT));
+        }
 
         let (failed, message, error) = settle_outcome(
             final_message,
@@ -976,28 +1011,37 @@ impl RouterClient {
     /// Look up one model's capabilities (`None` when unregistered or router
     /// absent — the caller degrades).
     pub async fn models_get(&self, provider: Option<&str>, id: &str) -> Option<Model> {
+        self.model_for_budget(provider, id).await.ok().flatten()
+    }
+
+    /// A cost cap must distinguish a missing router from a model without pricing.
+    pub(crate) async fn model_for_budget(
+        &self,
+        provider: Option<&str>,
+        id: &str,
+    ) -> Result<Option<Model>, HarnessError> {
         let mut payload = json!({ "id": id });
         if let Some(p) = provider {
             payload["provider"] = json!(p);
         }
-        let resp = self
+        let response = self
             .iii
             .call(CallRequest {
-                function_id: "router::models::get".into(),
+                function_id: MODELS_GET.into(),
                 payload,
                 action: None,
                 timeout_ms: Some(self.timeout_ms),
             })
-            .await
-            .ok()?;
-        if resp.is_null() {
-            return None;
+            .await;
+        match response {
+            Err(e) if router_absent(MODELS_GET, &e) => {
+                Err(HarnessError::RouterUnavailable(MODELS_GET))
+            }
+            Err(_) => Ok(None),
+            Ok(resp) => Ok(resp
+                .get("model")
+                .and_then(|row| serde_json::from_value(row.clone()).ok())),
         }
-        let model = resp.get("model").cloned().unwrap_or(Value::Null);
-        if model.is_null() {
-            return None;
-        }
-        serde_json::from_value::<Model>(model).ok()
     }
 
     /// Whether the router catalog lists this model: `Some(false)` only when
@@ -1659,6 +1703,33 @@ mod error_contract_tests {
     use super::*;
     use iii_sdk::errors::Error;
     use serde_json::json;
+
+    // Prevents ambiguous and wrapped failures from replaying a paid request.
+    #[test]
+    fn only_a_router_registration_miss_can_repeat_the_dispatch() {
+        let remote = |code: &str, message: &str| Error::Remote {
+            code: code.into(),
+            message: message.into(),
+            stacktrace: None,
+        };
+        for error in [
+            Error::Timeout,
+            Error::NotConnected,
+            remote("invocation_failed", "Function router::chat not found"),
+            remote(
+                "function_not_found",
+                "router::chat: Function provider::fake::stream not found",
+            ),
+            remote("function_not_found", r#"{"message":"router::chat failed"}"#),
+            remote("function_not_found", "handler error: missing provider"),
+            remote(
+                "function_not_found",
+                "Function router::chat::other not found",
+            ),
+        ] {
+            assert!(!router_absent(CHAT, &error), "{error}");
+        }
+    }
 
     #[test]
     fn response_error_preserves_the_extended_router_contract() {

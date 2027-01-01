@@ -569,8 +569,8 @@ pub async fn reserve(
         let model = deps
             .router()
             .await
-            .models_get(record.options.provider.as_deref(), &record.options.model)
-            .await;
+            .model_for_budget(record.options.provider.as_deref(), &record.options.model)
+            .await?;
         let Some(pricing) = model.and_then(|model| model.pricing) else {
             return Ok(ReserveOutcome::Rejected(BudgetRejection::Unavailable(
                 pricing_unavailable(&record.options.model),

@@ -28,6 +28,10 @@ pub enum HarnessError {
     #[error("harness/dependency: {0}")]
     Dependency(String),
 
+    /// The engine could not dispatch a required call to the model router.
+    #[error("harness/router_unavailable: {0} is not registered")]
+    RouterUnavailable(&'static str),
+
     /// No provider-safe context can fit inside the resolved model budget.
     #[error("harness/context_overflow: {0}")]
     ContextOverflow(String),
@@ -66,6 +70,7 @@ impl HarnessError {
             HarnessError::SpawnDepthExceeded(_) => "harness/spawn_depth_exceeded",
             HarnessError::SpawnFanoutExceeded(_) => "harness/spawn_fanout_exceeded",
             HarnessError::Dependency(_) => "harness/dependency",
+            HarnessError::RouterUnavailable(_) => "harness/router_unavailable",
             HarnessError::ContextOverflow(_) => "harness/context_overflow",
             HarnessError::State(_) => "harness/state",
             HarnessError::ProjectStore(_) => "harness/project_store",
@@ -118,6 +123,7 @@ mod tests {
             HarnessError::SpawnDepthExceeded("m".into()),
             HarnessError::SpawnFanoutExceeded("m".into()),
             HarnessError::Dependency("m".into()),
+            HarnessError::RouterUnavailable("router::chat"),
             HarnessError::ContextOverflow("m".into()),
             HarnessError::State("m".into()),
             HarnessError::ProjectStore("m".into()),

@@ -9,6 +9,7 @@ use tokio::sync::{RwLock, mpsc, oneshot};
 
 mod agent_validator;
 mod gate_away;
+mod router_away;
 
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
@@ -4977,7 +4978,7 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
     stored: Value,
     reply: Option<Value>,
     hooks: Value,
-    refuse: fn(&str, &Value) -> bool,
+    mut refuse: impl FnMut(&str, &Value) -> bool + Send + 'static,
     lands: fn(&str, &Value) -> bool,
     refused_with: Value,
     mut interrupt_append: Option<oneshot::Sender<()>>,
@@ -5010,6 +5011,7 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
     let every_frame = !stream_frames.is_empty();
     let observed_hooks = observed_hook_points(&hooks);
     let server = tokio::spawn(async move {
+        let mut budget = Value::Null;
         let mut queue = serde_json::Map::new();
         let mut prompts = serde_json::Map::new();
         let mut bindings = serde_json::Map::new();
@@ -5023,6 +5025,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
         socket.send(frame).await.unwrap();
         ready_tx.send(()).unwrap();
         let channel = reply.is_some();
+        // Registration tests open the pipe before dispatch. No writer
+        // appears until the first chat the engine actually delivers.
+        let (deliver, accepted) = tokio::sync::watch::channel(hooks["wait_for_chat"] != true);
         tokio::spawn(async move {
             let Some(reply) = reply else { return };
             let done = json!({"type": "done", "message": reply}).to_string();
@@ -5038,7 +5043,11 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                         tokio_tungstenite::tungstenite::Message::Text(frame.clone().into())
                     })
                     .collect();
+                let mut accepted = accepted.clone();
                 tokio::spawn(async move {
+                    if accepted.wait_for(|ready| *ready).await.is_err() {
+                        return;
+                    }
                     for frame in frames {
                         let _ = stream.send(frame).await;
                     }
@@ -5121,6 +5130,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 }
                 continue;
             }
+            if function == "router::chat" {
+                let _ = deliver.send(true);
+            }
             let result = match function.as_str() {
                 hook if !hooks[hook].is_null() => hooks[hook].clone(),
                 "engine::workers::register" => json!({"success": true}),
@@ -5136,6 +5148,11 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 }
                 "state::get" | "harness::state::get" if data["scope"] == crate::todo::SCOPE => {
                     hooks[crate::todo::SCOPE].clone()
+                }
+                "state::get" if data["scope"] == "harness_budget" => budget.clone(),
+                "state::set" if data["scope"] == "harness_budget" => {
+                    budget = data["value"].clone();
+                    json!({})
                 }
                 "state::set" if data["scope"] == "harness_turn" => {
                     *stored_turn.lock().unwrap() = data["value"].clone();

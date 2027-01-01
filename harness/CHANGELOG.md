@@ -123,6 +123,9 @@
 - **An agent's validator and the conditions of its observers say whose conversation they
   are for.** The harness called both without the mark every other call of a conversation
   carries, so a worker that keeps conversations apart couldn't tell whose they were.
+- **A message sent while the model router restarts can still get an answer.**
+  The step waits about five seconds for the router to register. If it stays
+  away, the turn says "iii's model router isn't running." and can be retried.
 - **A compaction keeps the last question when the harness wrote after it.** A notice to
   the model (the session context changed, a skills update, what a hook adds, a rejected
   result, a reply that was cut) is a user message, so a compaction took the newest one for
