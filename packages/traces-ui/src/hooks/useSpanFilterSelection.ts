@@ -21,7 +21,11 @@
 
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { EMPTY_HIDDEN_IDS, sameHiddenIdSet } from '../api/hidden-functions'
+import {
+  EMPTY_HIDDEN_IDS,
+  rememberedHiddenIds,
+  sameHiddenIdSet,
+} from '../api/hidden-functions'
 import { useTraceSource } from '../host'
 import {
   EMPTY_SPAN_FILTER_PREFS,
@@ -43,26 +47,22 @@ export function useSpanFilterSelection(): SpanFilterControls {
 
   // Producer-default-hidden groups (`trace_hidden: true` registration
   // metadata). Registrations only change on worker deploys, so a long
-  // staleTime is fine; failures resolve to the empty set (hide nothing).
-  // A refetch that finds the same ids keeps the same Set instance: the
-  // selection below — and the trace list's verdict cache, keyed on the
-  // selection's identity — hangs off it, and a fresh-but-equal Set used to
+  // staleTime is fine; failures resolve to the ids of last time, which also
+  // stand in until the first answer. An answer with the same ids (the first
+  // one too) keeps the same Set instance: the selection below — and the trace
+  // list's verdict cache, keyed on the selection's identity — hangs off it, and a fresh-but-equal Set used to
   // reset that cache mid-session, blinking rows out and back in (MOT-4621).
-  const { data: producerHidden } = useQuery<ReadonlySet<string>>({
+  const { data: answered } = useQuery<ReadonlySet<string>>({
     queryKey: TRACE_HIDDEN_FUNCTIONS_QUERY_KEY,
     queryFn: () => source.hiddenFunctionIds?.() ?? EMPTY_HIDDEN_IDS,
+    placeholderData: rememberedHiddenIds,
     staleTime: 5 * 60_000,
     retry: 1,
-    structuralSharing: (previous, next) =>
-      sameHiddenIdSet(
-        previous as ReadonlySet<string> | undefined,
-        next as ReadonlySet<string>,
-      )
-        ? previous
-        : next,
   })
   const producerHiddenRef = useRef<ReadonlySet<string>>(EMPTY_HIDDEN_IDS)
-  producerHiddenRef.current = producerHidden ?? EMPTY_HIDDEN_IDS
+  if (!sameHiddenIdSet(producerHiddenRef.current, answered ?? EMPTY_HIDDEN_IDS))
+    producerHiddenRef.current = answered ?? EMPTY_HIDDEN_IDS
+  const producerHidden = producerHiddenRef.current
 
   const [prefs, setPrefs] = useState<SpanFilterPrefs>(EMPTY_SPAN_FILTER_PREFS)
 
@@ -157,13 +157,13 @@ export function useSpanFilterSelection(): SpanFilterControls {
   }, [])
 
   const selection = useMemo(
-    () => effectiveSpanFilters(prefs, producerHidden ?? EMPTY_HIDDEN_IDS),
+    () => effectiveSpanFilters(prefs, producerHidden),
     [prefs, producerHidden],
   )
 
   const defaults = useMemo(
     () => ({
-      hiddenGroups: producerHidden ?? EMPTY_HIDDEN_IDS,
+      hiddenGroups: producerHidden,
       hiddenWorkers: EMPTY_HIDDEN_IDS,
       shownInternal: EMPTY_HIDDEN_IDS,
     }),

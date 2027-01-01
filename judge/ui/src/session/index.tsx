@@ -323,7 +323,8 @@ export function JudgeSessionPicker({
       { source: 'secrets::on-changed', handler: secretsHandler },
     ].flatMap(({ source, handler }) => {
       try {
-        return [iii.observe(source, `${handler}::${iii.browserId}`)]
+        // Only that something changed: the menu reads again by itself.
+        return [iii.observe({ function_id: source, capture: [] }, `${handler}::${iii.browserId}`)]
       } catch {
         // No engine to observe through: the menu reads on open.
         return []

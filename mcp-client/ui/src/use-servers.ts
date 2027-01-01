@@ -1,4 +1,4 @@
-import type { Host } from '@iii-dev/console-ui'
+import type { Host, ObserveSource } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { useMemo, useRef } from 'react'
@@ -8,7 +8,11 @@ import type { EngineFunction, ServersList } from './types'
 
 /** Per-tab handler id (the host namespaces it `::<browserId>`). */
 const EVENTS_FN = 'iii::mcp-client-ui::events'
-const SOURCES = ['mcp-client::on-servers-changed', 'engine::on-functions-changed'] as const
+const SOURCES: readonly (string | ObserveSource)[] = [
+  'mcp-client::on-servers-changed',
+  // Only that it was called: its event carries every function of the engine, and the page reads its own.
+  { function_id: 'engine::on-functions-changed', capture: [] },
+]
 
 export interface ServersData {
   list: ServersList | null

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import { getIiiClient } from '@/lib/iii-client'
+import { oneRead, WORKERS_SETTLE_MS } from '@/lib/one-read'
 import { useWorkersChanged } from './use-workers-changed'
 
 /**
@@ -35,12 +36,17 @@ export function workerListed(response: unknown, name: string): boolean {
   )
 }
 
-async function checkWorkerPresent(
-  client: IiiClient,
-  name: string,
-): Promise<boolean> {
-  return workerListed(await client.call('engine::workers::list', {}), name)
-}
+/**
+ * The engine's workers, read once for all hooks that follow them. An answer
+ * that got lost with the connection must not hold up the next read for long.
+ */
+export const readWorkers = oneRead(async () =>
+  (await getIiiClient()).call(
+    'engine::workers::list',
+    {},
+    { timeoutMs: 10_000 },
+  ),
+)
 
 export interface UseWorkerPresenceOptions {
   /** Engine worker name to probe, e.g. `shell` or `approval-gate`. */
@@ -76,8 +82,8 @@ export function useWorkerPresence({
     const seq = ++reads.current.issued
     void (async () => {
       try {
-        const client = await getIiiClient()
-        applyPresence(seq, await checkWorkerPresent(client, workerName))
+        const workers = await readWorkers(WORKERS_SETTLE_MS)
+        applyPresence(seq, workerListed(workers, workerName))
       } catch {
         // keep the last known presence
       }
@@ -97,8 +103,7 @@ export function useWorkerPresence({
     const seq = ++reads.current.issued
     void (async () => {
       try {
-        const client = await getIiiClient()
-        const found = await checkWorkerPresent(client, workerName)
+        const found = workerListed(await readWorkers(), workerName)
         if (!cancelled) applyPresence(seq, found)
       } catch {
         if (!cancelled) applyPresence(seq, false)

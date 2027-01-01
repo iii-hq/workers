@@ -454,8 +454,9 @@ const iii = {
     handlers.set(target, handler)
     return () => handlers.delete(target)
   },
-  observe(source, target) {
+  observe(source, target, _options, onState) {
     observers.set(target, source)
+    onState?.('active')
     return () => observers.delete(target)
   },
   addConnectionStateListener(listener) {

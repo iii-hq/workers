@@ -107,7 +107,10 @@ fixtures). The kanban (`@kanban`), session-manager (`@session`) and ADE
 ## The descriptor
 
 Register it as `metadata.mention` on the **get** function — the function that
-carries it *is* the get function, so the descriptor names only the search:
+carries it *is* the get function. Keep `mention` in its id
+(`<worker>::mention::get`): the console asks the engine for those when a chat
+opens, and finds a provider named otherwise later. The descriptor names only
+the search:
 
 ```json
 {

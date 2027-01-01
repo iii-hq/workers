@@ -86,6 +86,14 @@
   chat to import. An argument named `password` or `api_key` reads `•••` too. The common forms are left
   out, not every possible one. Open the call to see the whole command. A call that waits for your
   approval looks as before.
+- **Pages show their data sooner with many workers installed.** The console read every function the
+  engine has several times while a page opened, 3 MB each time with 7,000 functions, and the page's
+  own data waited behind it. It now asks for the few functions it needs. The whole list is read
+  when somebody opens the `@` menu or the palette, and once for the Traces pane, after the page has
+  loaded.
+- **A command in a terminal no longer makes every open console read the list of workers nine times.**
+  Each `iii call` is a worker that comes for a moment and goes. The console now reads that list once
+  for all its parts, and waits until the coming and going has settled.
 
 ### Added
 
