@@ -23,9 +23,18 @@ describe('metadata writes through session::patch-meta (D9)', () => {
     for (const key of patch.unset) {
       expect(patch.set).not.toHaveProperty(key)
     }
-    expect([...Object.keys(patch.set), ...patch.unset].sort()).toEqual(
-      [...CONSOLE_METADATA_KEYS, 'mode'].sort(),
-    )
+    // All but the folder, which this write is not about.
+    expect(
+      [...Object.keys(patch.set), ...patch.unset, 'fs_scope'].sort(),
+    ).toEqual([...CONSOLE_METADATA_KEYS, 'mode'].sort())
+    expect(patch.unset).not.toContain('fs_scope')
+  })
+
+  it('removes the folder only when the write is about it', () => {
+    expect(consoleMetadataPatch({}, ['fs_scope']).unset).toContain('fs_scope')
+    expect(
+      consoleMetadataPatch({ fs_scope: { root: '/w' } }, ['fs_scope']).set,
+    ).toEqual({ fs_scope: { root: '/w' } })
   })
 
   it('adds the keys a write named (a worker control), set or unset', () => {

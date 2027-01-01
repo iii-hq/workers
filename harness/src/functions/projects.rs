@@ -61,7 +61,9 @@ pub const DELETE_DESC: &str = "Internal control-plane: delete a chat project { i
      before projects).";
 pub const ASSIGN_ID: &str = "harness::projects::assign";
 pub const ASSIGN_DESC: &str = "Internal control-plane: move conversations { session_ids, project: <id> | \"none\" } and \
-     their sub-agents and side chats into a project, or keep them out of every project. Answers { updated }.";
+     their sub-agents and side chats into a project, or keep them out of every project; same_folder: true \
+     brings the other conversations without a project that work in the very folder of a named one, \
+     when it is one of the project's. Answers { updated }.";
 pub const UPSERT_ID: &str = "harness::projects::upsert";
 pub const UPSERT_DESC: &str =
     "Deprecated: forwards to harness::folders::upsert (apps released before chat projects).";
@@ -210,11 +212,17 @@ pub struct ProjectAssignRequest {
     /// A project id, or `"none"` to keep the conversations out of every
     /// project on purpose.
     pub project: String,
+    /// Bring every other root conversation without a project (one kept out on
+    /// purpose, too) that works in the very folder of a named one, when that is
+    /// one of the project's folders. Those in folders below it stay.
+    #[serde(default)]
+    pub same_folder: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectAssignResponse {
-    /// Sessions written: the named ones and their descendants.
+    /// Sessions written: the named ones, those `same_folder` brought, and the
+    /// descendants of both.
     pub updated: u64,
 }
 
@@ -410,19 +418,29 @@ pub async fn assign(
     request: ProjectAssignRequest,
 ) -> Result<ProjectAssignResponse, HarnessError> {
     let project = request.project.trim().to_string();
+    let mut folders = Vec::new();
     if project != NONE {
         let file_path = deps.cfg().await.projects_file_path.clone();
         let document = deps.projects.list(&file_path).await?;
-        if !document.projects.iter().any(|p| p.id == project) {
-            return Err(projects::not_found(&project));
-        }
+        let found = document.projects.into_iter().find(|p| p.id == project);
+        folders = found.ok_or_else(|| projects::not_found(&project))?.folders;
+    } else if request.same_folder {
+        return Err(HarnessError::rejected(
+            "bad_request",
+            "`same_folder` needs a project to bring the conversations into",
+            json!({}),
+        ));
     }
     if request.session_ids.is_empty() {
         return Ok(ProjectAssignResponse { updated: 0 });
     }
     let session = deps.session().await;
     let all = session.list_summaries(None).await?;
-    let targets = with_descendants(&request.session_ids, &all);
+    let mut named = request.session_ids;
+    if request.same_folder {
+        named.extend(in_same_folder(&named, &all, &folders));
+    }
+    let targets = with_descendants(&named, &all);
     let mut updated = 0;
     for id in targets {
         let current = all
@@ -528,6 +546,32 @@ pub fn bring_candidates(
                     owner.id == project.id && added.iter().any(|a| a == folder)
                 })
         })
+        .map(|s| s.session_id.clone())
+        .collect()
+}
+
+/// The root sessions without a project (`"none"` counts as without one) that work
+/// in the very folder of a `named` one. Only one of `folders`, the project's, counts:
+/// a folder that conversations merely share brings nobody.
+pub fn in_same_folder(
+    named: &[String],
+    sessions: &[SessionSummary],
+    folders: &[String],
+) -> Vec<String> {
+    let folder = |s: &SessionSummary| {
+        let root = projects::trim_trailing_slashes(session_root(s)?);
+        folders.iter().find(|folder| *folder == root)
+    };
+    let theirs: HashSet<&String> = sessions
+        .iter()
+        .filter(|s| named.contains(&s.session_id))
+        .filter_map(folder)
+        .collect();
+    sessions
+        .iter()
+        .filter(|s| is_root(s))
+        .filter(|s| s.meta_str(METADATA_KEY).is_none_or(|id| id == NONE))
+        .filter(|s| folder(s).is_some_and(|folder| theirs.contains(folder)))
         .map(|s| s.session_id.clone())
         .collect()
 }
@@ -706,6 +750,61 @@ mod tests {
             ids(bring_candidates(&sessions, &docs, &all, &docs.folders)),
             ["s_docs"]
         );
+    }
+
+    #[test]
+    fn the_same_folder_counts_whatever_else_the_scope_says() {
+        let at = |id: &str, root: &str| session(id, json!({ "fs_scope": { "root": root } }));
+        let sessions = vec![
+            session(
+                "s_own",
+                json!({
+                    "fs_scope": { "root": "/w/regex", "own": true, "shared_root": "/w" },
+                    "project_id": "none",
+                }),
+            ),
+            at("s_plain", "/w/regex/"),
+            session(
+                "s_grants",
+                json!({ "fs_scope": { "root": "/w/regex", "grants": ["/w/api"] } }),
+            ),
+            session(
+                "s_other",
+                json!({ "fs_scope": { "root": "/w/regex" }, "project_id": "prj_x" }),
+            ),
+            session(
+                "s_sub",
+                json!({ "fs_scope": { "root": "/w/regex" }, "parent_session_id": "s_plain" }),
+            ),
+            at("s_below", "/w/regex/src"),
+            at("s_beside", "/w/regex-2"),
+            at("s_shared", "/w"),
+            at("s_shared_too", "/w"),
+            session("s_bare", json!({})),
+        ];
+        let found = |named: &str, folders: &[&str]| {
+            let folders: Vec<String> = folders.iter().map(|f| f.to_string()).collect();
+            ids(in_same_folder(&[named.into()], &sessions, &folders))
+        };
+        let same = ["s_own", "s_plain", "s_grants"];
+        assert_eq!(found("s_own", &["/w/regex"]), same);
+        assert_eq!(found("s_plain", &["/w/api", "/w/regex"]), same);
+        // A folder that isn't the project's brings nobody, nor does another of its own.
+        assert!(found("s_shared", &["/w/regex"]).is_empty());
+        assert!(found("s_bare", &["/w/regex"]).is_empty());
+        assert!(found("s_gone", &["/w/regex"]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_project_takes_nobody_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let request = ProjectAssignRequest {
+            session_ids: vec!["s_web".into()],
+            project: NONE.into(),
+            same_folder: true,
+        };
+        let refused = assign(&offline_deps(dir.path()), request).await;
+        assert!(refused.unwrap_err().to_string().contains("bad_request"));
     }
 
     #[test]
@@ -1171,6 +1270,7 @@ mod tests {
             ProjectAssignRequest {
                 session_ids: vec!["s_web".into()],
                 project: other.project.id.clone(),
+                same_folder: false,
             },
         )
         .await

@@ -1092,10 +1092,11 @@ impl SessionService {
     }
 
     /// Merge metadata keys under the session's write lock: each `set` key is
-    /// replaced whole, each `unset` key removed, every other key kept. One
-    /// `session::on-meta-updated` with the merged map; nothing is written
-    /// (and nothing emitted) when the patch changes nothing. `touch: false`
-    /// keeps `updated_at`.
+    /// replaced whole, each `unset` key removed, each `set_new` key written
+    /// where there is none, every other key kept. One
+    /// `session::on-meta-updated` with the merged map; nothing is written (and
+    /// nothing emitted) when the patch changes nothing. `touch: false` keeps
+    /// `updated_at`.
     pub async fn patch_meta(&self, req: PatchMetaRequest) -> ServiceResult<PatchMetaResponse> {
         let set = req.set.unwrap_or_default();
         let unset = req.unset.unwrap_or_default();
@@ -1104,7 +1105,17 @@ impl SessionService {
                 "metadata key `{key}` is named in both `set` and `unset`"
             )));
         }
-        archive::refuse_archived_at_write(set.keys().chain(unset.iter()).map(String::as_str))?;
+        let set_new = req.set_new.unwrap_or_default();
+        if let Some(key) = set_new
+            .keys()
+            .find(|key| set.contains_key(key.as_str()) || unset.contains(key))
+        {
+            return Err(SessionError::InvalidRequest(format!(
+                "metadata key `{key}` is named in `set_new` and in `set` or `unset`"
+            )));
+        }
+        let named = set.keys().chain(unset.iter()).chain(set_new.keys());
+        archive::refuse_archived_at_write(named.map(String::as_str))?;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -1115,13 +1126,16 @@ impl SessionService {
         if let Some(description) = req.description {
             next.description = description;
         }
-        if !set.is_empty() || !unset.is_empty() {
+        if !set.is_empty() || !unset.is_empty() || !set_new.is_empty() {
             let mut metadata = next.metadata.take().unwrap_or_default();
             for key in &unset {
                 metadata.remove(key);
             }
             for (key, value) in set {
                 metadata.insert(key, value);
+            }
+            for (key, value) in set_new {
+                metadata.entry(key).or_insert(value);
             }
             next.metadata = Some(metadata);
         }
@@ -4220,6 +4234,7 @@ mod tests {
                     .as_object()
                     .cloned(),
                 unset: None,
+                set_new: None,
                 touch: None,
             })
             .await
@@ -4243,6 +4258,7 @@ mod tests {
                 description: None,
                 set: on_branch("fix/till").as_object().cloned(),
                 unset: None,
+                set_new: None,
                 touch: Some(false),
             })
             .await
@@ -4917,6 +4933,7 @@ mod tests {
                 set: serde_json::json!({ "parent_session_id": b })
                     .as_object()
                     .cloned(),
+                set_new: None,
                 unset: None,
                 touch: Some(false),
             })
@@ -5220,6 +5237,7 @@ mod tests {
             description: None,
             set: set.as_object().cloned(),
             unset,
+            set_new: None,
             touch: None,
         };
         let is = |meta: &SessionMeta, metadata: serde_json::Value| {
@@ -5386,12 +5404,17 @@ mod tests {
             title: None,
             description: None,
             set: set.as_object().cloned(),
+            set_new: None,
             unset,
             touch: None,
         };
         for req in [
             patch(serde_json::json!({ "archived_at": 5 }), None),
             patch(serde_json::json!({}), Some(vec!["archived_at".into()])),
+            PatchMetaRequest {
+                set_new: serde_json::json!({ "archived_at": 5 }).as_object().cloned(),
+                ..patch(serde_json::json!({}), None)
+            },
         ] {
             let err = service.patch_meta(req).await.expect_err("refused");
             assert!(

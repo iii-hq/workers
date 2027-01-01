@@ -16,6 +16,12 @@ use crate::types::output::OutputContract;
 
 pub const FS_SCOPE_KEY: &str = "fs_scope";
 pub const FS_SCOPE_ROOT_KEY: &str = "root";
+/// `true` beside a root the harness made for this chat alone
+/// ([`crate::scratch`]): a client that shows no folder takes it over.
+pub const FS_SCOPE_OWN_KEY: &str = "own";
+/// Beside `own`: the folder all these chats have in common. What is kept by
+/// folder and belongs to all of them (memory's bank) goes by this one.
+pub const FS_SCOPE_SHARED_ROOT_KEY: &str = "shared_root";
 /// `"workspace"` holds the session to its root and grants whatever the
 /// harness's own boundary is ([`TurnOptions::keeps_to_folder`]).
 pub const FS_SCOPE_BOUNDARY_KEY: &str = "boundary";
@@ -24,6 +30,15 @@ pub const FS_SCOPE_BOUNDARY_KEY: &str = "boundary";
 /// [`TurnOptions::filesystem_root`] reads back.
 pub fn fs_scope_metadata(root: &str) -> Value {
     serde_json::json!({ FS_SCOPE_KEY: { FS_SCOPE_ROOT_KEY: root } })
+}
+
+/// The `fs_scope` of a chat in a folder of its own ([`crate::scratch`]).
+pub fn own_fs_scope(root: &str, shared_root: &str) -> Value {
+    serde_json::json!({
+        FS_SCOPE_ROOT_KEY: root,
+        FS_SCOPE_OWN_KEY: true,
+        FS_SCOPE_SHARED_ROOT_KEY: shared_root,
+    })
 }
 
 /// The coarse, harness-internal turn lifecycle (harness.md § API Reference).
@@ -455,7 +470,34 @@ impl TurnOptions {
             return false;
         }
         self.set_filesystem_root(root);
+        self.set_shared_root(incoming.shared_root());
         true
+    }
+
+    /// The folder this turn's one has in common with those of the other chats
+    /// without a project, when it is the chat's own
+    /// (`metadata.fs_scope { own: true, shared_root }`).
+    pub fn shared_root(&self) -> Option<&str> {
+        let scope = self.metadata.as_ref()?.get(FS_SCOPE_KEY)?;
+        scope.get(FS_SCOPE_OWN_KEY)?.as_bool().filter(|own| *own)?;
+        scope.get(FS_SCOPE_SHARED_ROOT_KEY)?.as_str()
+    }
+
+    /// Say that the turn's folder is the chat's own and shares `shared_root`;
+    /// with `None`, that it is a folder like any other.
+    pub fn set_shared_root(&mut self, shared_root: Option<&str>) {
+        if let Some(shared_root) = shared_root {
+            self.write_fs_scope(FS_SCOPE_OWN_KEY, true);
+            self.write_fs_scope(FS_SCOPE_SHARED_ROOT_KEY, shared_root);
+        } else if let Some(scope) = self
+            .metadata
+            .as_mut()
+            .and_then(|metadata| metadata.get_mut(FS_SCOPE_KEY))
+            .and_then(Value::as_object_mut)
+        {
+            scope.remove(FS_SCOPE_OWN_KEY);
+            scope.remove(FS_SCOPE_SHARED_ROOT_KEY);
+        }
     }
 
     /// Set `metadata.fs_scope.root`, preserving every other metadata key and
@@ -476,7 +518,7 @@ impl TurnOptions {
 
     /// Write one key of `metadata.fs_scope`, making both objects where there
     /// are none.
-    fn write_fs_scope(&mut self, key: &str, value: &str) {
+    fn write_fs_scope(&mut self, key: &str, value: impl Into<Value>) {
         let empty = || Value::Object(Default::default());
         let metadata = self.metadata.get_or_insert_with(empty);
         if !metadata.is_object() {
@@ -1621,6 +1663,34 @@ pub(crate) mod tests {
         let nowhere = hold(json!({ "boundary": "workspace" })).unwrap();
         assert!(!nowhere.may_move_to(&path("repo")));
         assert_eq!(hold(json!({ "root": path("repo") })), None);
+    }
+
+    #[test]
+    fn what_makes_a_folder_the_chats_own_goes_with_it() {
+        let own = json!({ "root": "/d/scratch/a", "own": true, "shared_root": "/d" });
+        let mut running = scoped(json!({ "root": "/d" }));
+        assert!(running.refresh_filesystem_root_from(&scoped(own.clone())));
+        assert_eq!(running.metadata.as_ref().unwrap()["fs_scope"], own);
+        assert_eq!(running.shared_root(), Some("/d"));
+
+        assert!(running.refresh_filesystem_root_from(&scoped(json!({ "root": "/repo" }))));
+        assert_eq!(
+            running.metadata.as_ref().unwrap()["fs_scope"],
+            json!({ "root": "/repo" })
+        );
+
+        let mut claimed = scoped(own);
+        claimed.set_shared_root(None);
+        assert_eq!(
+            claimed.metadata.as_ref().unwrap()["fs_scope"],
+            json!({ "root": "/d/scratch/a" })
+        );
+        let mut bare = record().options;
+        bare.metadata = None;
+        bare.set_shared_root(None);
+        assert_eq!(bare.metadata, None);
+        let unmarked = json!({ "root": "/d/scratch/a", "shared_root": "/d" });
+        assert_eq!(scoped(unmarked).shared_root(), None);
     }
 
     #[test]

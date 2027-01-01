@@ -6,6 +6,8 @@
 //! the parent turn's bank, else the parent session's, walked up (a sub-agent
 //! works in its parent's bank) → the bank of the turn's `fs_scope.root`
 //! repository, else of that directory ([`root_bank`]) → `default_bank`.
+//! The own folder of a chat without a project selects the bank of the folder
+//! these chats share ([`shared_field`]).
 //! A bank the directory chose reads `default_bank` under its own
 //! ([`Resolved::layer`]); so does the session's own `agent_profile` bank,
 //! `agent-<id>`, under any bank no metadata named ([`Resolved::layers`]).
@@ -49,6 +51,18 @@ fn root_field(metadata: Option<&Value>) -> Option<&str> {
         .filter(|r| !r.is_empty())
 }
 
+/// The folder that chats without a project share, when `metadata` says that
+/// `root` is one the harness made for such a chat alone (`fs_scope { root,
+/// own: true, shared_root }`): what they learn belongs together. Only that
+/// says it, never what a folder is called.
+fn shared_field<'a>(metadata: Option<&'a Value>, root: &str) -> Option<&'a str> {
+    let scope = metadata?.get("fs_scope")?;
+    let own = scope["own"] == true && scope["root"] == root;
+    scope["shared_root"]
+        .as_str()
+        .filter(|shared| own && !shared.is_empty())
+}
+
 /// The `agent_profile` id in a metadata object: the harness's snapshot
 /// `{ "id": … }`, or a bare id. The bundled general identities read as no
 /// profile: the console preselects `default` for every new chat, so it names
@@ -71,15 +85,19 @@ pub(crate) fn agent_bank(profile: &str) -> String {
 /// The bank a working directory selects: `<name>-<6 hex>`, the name from
 /// the repository holding `root` (its main checkout's folder, so every
 /// worktree of a repo shares one bank), else from `root` itself; the hex
-/// from the canonical path, so two folders of one name never share. `None`
-/// when `root` does not exist.
-pub(crate) fn root_bank(root: &Path) -> Option<String> {
+/// from the canonical path, so two folders of one name never share. In no
+/// repository, `shared` selects it in place of `root` ([`shared_field`]).
+/// `None` when `root` does not exist.
+pub(crate) fn root_bank(root: &Path, shared: Option<&Path>) -> Option<String> {
     // Canonical first: a missing path under a repository selects nothing,
     // and a symlink is discovered from where it points.
     let root = root.canonicalize().ok()?;
     let hashed = match common_dir(&root) {
         Some(common) => common.canonicalize().ok()?,
-        None => root,
+        None => match shared.and_then(|shared| root_bank(shared, None)) {
+            Some(bank) => return Some(bank),
+            None => root,
+        },
     };
     // `<checkout>/.git` names the checkout; a bare `<name>.git` itself.
     let named = match hashed.file_name() {
@@ -242,14 +260,15 @@ pub(crate) fn into_layer(entities: &mut Vec<String>) {
 /// The resolver over injected lookups, so tests need no engine: `recorded`
 /// is the bank a turn was injected with ([`turn_bank`]), `lookup` a
 /// session's metadata object (`None`: no such session), `from_root` the
-/// bank a working directory selects ([`root_bank`]).
+/// bank a working directory selects, with the folder it shares
+/// ([`root_bank`]).
 pub(crate) async fn resolve_with<L, Fut>(
     turn_metadata: Option<&Value>,
     session_id: &str,
     default_bank: &str,
     deleted: impl Fn(&str) -> bool,
     recorded: impl Fn(&str) -> Option<Option<Resolved>>,
-    from_root: impl Fn(&str) -> Option<String>,
+    from_root: impl Fn(&str, Option<&str>) -> Option<String>,
     lookup: L,
 ) -> Result<Option<Resolved>, String>
 where
@@ -260,17 +279,19 @@ where
         Some(bank) => Resolved::named(bank),
         None => {
             // Only a chain that names no bank reaches the directory's.
-            let top = || match root_field(turn_metadata).and_then(&from_root) {
-                Some(bank) => Resolved {
-                    bank,
+            let top = |session: &Value| {
+                let bank = root_field(turn_metadata).and_then(|root| {
+                    // A sub-agent's turn names its parent chat's folder, and
+                    // only that chat's metadata says whose it is.
+                    let shared = shared_field(turn_metadata, root)
+                        .or_else(|| shared_field(Some(session), root));
+                    from_root(root, shared)
+                });
+                Resolved {
+                    bank: bank.unwrap_or_else(|| default_bank.to_string()),
                     derived: true,
                     agent: None,
-                },
-                None => Resolved {
-                    bank: default_bank.to_string(),
-                    derived: true,
-                    agent: None,
-                },
+                }
             };
             match walk(session_id, top, recorded, lookup).await? {
                 Some(bank) => bank,
@@ -298,14 +319,14 @@ where
 
 /// The session's own bank, else a sub-agent's parent turn's (the bank that
 /// turn was injected with, an override included, its layer kept) or the
-/// parent session's, walked up; `top` at the top. `None` — no memory — for
-/// a session that no longer exists, or a chain that cycles or runs past
-/// [`MAX_PARENT_DEPTH`]: never `top` in their place. The bank carries
-/// `session_id`'s own `agent_profile`: a sub-agent reads its own profile's
-/// bank, never its parent's.
+/// parent session's, walked up; `top` at the top, with the metadata of the
+/// session there. `None` — no memory — for a session that no longer exists,
+/// or a chain that cycles or runs past [`MAX_PARENT_DEPTH`]: never `top` in
+/// their place. The bank carries `session_id`'s own `agent_profile`: a
+/// sub-agent reads its own profile's bank, never its parent's.
 async fn walk<L, Fut>(
     session_id: &str,
-    top: impl FnOnce() -> Resolved,
+    top: impl FnOnce(&Value) -> Resolved,
     recorded: impl Fn(&str) -> Option<Option<Resolved>>,
     mut lookup: L,
 ) -> Result<Option<Resolved>, String>
@@ -339,7 +360,7 @@ where
         }
         match field("parent_session_id") {
             Some(parent) => id = parent.to_string(),
-            None => return Ok(Some(own(top()))),
+            None => return Ok(Some(own(top(&meta)))),
         }
     }
     Ok(None)
@@ -359,7 +380,7 @@ pub async fn resolve(
         &cfg.default_bank,
         |bank| store.is_deleted(bank),
         turn_bank,
-        |root| root_bank(Path::new(root)),
+        |root, shared| root_bank(Path::new(root), shared.map(Path::new)),
         |id| async move {
             let meta = session_meta(&deps.iii, id.clone()).await?;
             // The hook's header reads the same record: no second lookup.
@@ -849,7 +870,7 @@ mod tests {
                     .find(|(id, _)| *id == t)
                     .map(|(_, bank)| bank.clone())
             },
-            |root| (root != "gone").then(|| format!("{root}-bank")),
+            |root, shared| (root != "gone").then(|| format!("{}-bank", shared.unwrap_or(root))),
             // An unknown session reads as `null`, like session::get.
             |id| {
                 let found = store.get(&id).cloned();
@@ -1226,7 +1247,7 @@ mod tests {
                 "main",
                 |_| false,
                 |_| None,
-                |_| None,
+                |_, _| None,
                 |id| async move { Err::<Option<Value>, _>(format!("session::get {id}: timeout")) },
             )
             .await
@@ -1277,9 +1298,43 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn chats_without_a_project_share_the_bank_of_their_folder() {
+        let own = json!({ "root": "own", "own": true, "shared_root": "shared" });
+        let store = sessions(&[
+            ("bare", json!({})),
+            ("chat", json!({ "fs_scope": own })),
+            ("child", json!({ "parent_session_id": "chat" })),
+        ]);
+        let bank = async |scope: &Value, session| {
+            let turn = Some(json!({ "fs_scope": scope }));
+            resolve(turn, session, &store, &[]).await.unwrap().unwrap()
+        };
+        assert_eq!(bank(&own, "bare").await, "shared-bank", "the turn says it");
+        let root = json!({ "root": "own" });
+        assert_eq!(bank(&root, "chat").await, "shared-bank", "or its session");
+        assert_eq!(bank(&root, "child").await, "shared-bank", "or its parent's");
+        assert_eq!(bank(&json!({ "root": "w" }), "chat").await, "w-bank");
+        for unmarked in [
+            root,
+            json!({ "root": "own", "shared_root": "shared" }),
+            json!({ "root": "own", "own": "true", "shared_root": "shared" }),
+            json!({ "root": "own", "own": true }),
+            json!({ "root": "own", "own": true, "shared_root": "" }),
+            json!({ "root": "own", "own": true, "shared_root": 7 }),
+        ] {
+            assert_eq!(bank(&unmarked, "bare").await, "own-bank", "{unmarked}");
+        }
+    }
+
     fn git_init(dir: &Path) {
         std::fs::create_dir_all(dir.join(".git")).unwrap();
         std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+
+    /// The bank of a folder nobody says more of.
+    fn bank_of(root: &Path) -> Option<String> {
+        root_bank(root, None)
     }
 
     #[test]
@@ -1288,9 +1343,9 @@ mod tests {
         let repo = tmp.path().join("a/workers");
         git_init(&repo);
         std::fs::create_dir_all(repo.join("src/deep")).unwrap();
-        let bank = root_bank(&repo).unwrap();
+        let bank = bank_of(&repo).unwrap();
         assert!(bank.starts_with("workers-"), "{bank}");
-        assert_eq!(root_bank(&repo.join("src/deep")), Some(bank.clone()));
+        assert_eq!(bank_of(&repo.join("src/deep")), Some(bank.clone()));
 
         // A linked worktree elsewhere: `.git` file → its git dir → commondir.
         let wt_git = repo.join(".git/worktrees/feat");
@@ -1300,22 +1355,48 @@ mod tests {
         let wt = tmp.path().join("elsewhere/feat");
         std::fs::create_dir_all(&wt).unwrap();
         std::fs::write(wt.join(".git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
-        assert_eq!(root_bank(&wt), Some(bank.clone()), "same repo, same bank");
+        assert_eq!(bank_of(&wt), Some(bank.clone()), "same repo, same bank");
 
         let other = tmp.path().join("b/workers");
         git_init(&other);
-        let other = root_bank(&other).unwrap();
+        let other = bank_of(&other).unwrap();
         assert!(other.starts_with("workers-") && other != bank, "{other}");
 
         let plain = tmp.path().join("Notes Dir");
         std::fs::create_dir_all(&plain).unwrap();
-        assert!(root_bank(&plain).unwrap().starts_with("notes-dir-"));
-        assert_eq!(root_bank(&tmp.path().join("missing")), None);
+        assert!(bank_of(&plain).unwrap().starts_with("notes-dir-"));
+
+        assert_eq!(bank_of(&tmp.path().join("missing")), None);
         assert_eq!(
-            root_bank(&repo.join("missing")),
+            bank_of(&repo.join("missing")),
             None,
             "a missing path inside a repository selects nothing"
         );
+    }
+
+    #[test]
+    fn a_chats_own_folder_selects_the_bank_of_the_one_it_shares() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The default folder may itself be such a folder.
+        let shared = tmp.path().join("scratch/2026-12-27-old-0a1b2c3d");
+        let own = shared.join("scratch/2026-12-27-regex-for-logs-1a2b3c4d");
+        std::fs::create_dir_all(&own).unwrap();
+        let bank = bank_of(&shared);
+        assert!(bank.is_some());
+        assert_eq!(root_bank(&own, Some(&shared)), bank);
+
+        // By its name alone it is a folder like any other.
+        let alone = bank_of(&own);
+        assert!(alone.is_some());
+        assert_ne!(alone, bank);
+        assert_eq!(root_bank(&own, Some(&tmp.path().join("missing"))), alone);
+        assert_eq!(root_bank(&own.join("missing"), Some(&shared)), None);
+
+        // A repository in it has its own.
+        git_init(&own);
+        let repository = root_bank(&own, Some(&shared));
+        assert_eq!(repository, bank_of(&own));
+        assert_ne!(repository, bank);
     }
 
     #[test]
@@ -1324,7 +1405,7 @@ mod tests {
         for name in ["My.Repo", "--__--", "ünï", &"x".repeat(100), "a_b-c"] {
             let dir = tmp.path().join(name);
             std::fs::create_dir_all(&dir).unwrap();
-            let bank = root_bank(&dir).unwrap();
+            let bank = bank_of(&dir).unwrap();
             assert!(validate_name(&bank).is_ok(), "{name:?} → {bank:?}");
             assert!(directory_shaped(&bank), "{name:?} → {bank:?}");
         }

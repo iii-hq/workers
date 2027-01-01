@@ -1523,6 +1523,33 @@ describe('the new chat across a browser restart', () => {
     expect(api.getDraftText(newChat().id)).toBeUndefined()
   })
 
+  it('stays outside every project in the folder it carries on in', async () => {
+    await boot()
+    let id = ''
+    await act(async () => {
+      id = api.createNew({ text: 'go on', outsideProjectsIn: '/w/repo' })
+    })
+    expect(newChat()).toMatchObject({ id, workingDir: '/w/repo' })
+    expect(newChat().noProject).toBeUndefined()
+    const meta: SessionMeta = {
+      session_id: id,
+      title: 'go on',
+      description: '',
+      status: 'idle',
+      metadata: {},
+      created_at: 1,
+      updated_at: 1,
+      message_count: 0,
+    }
+    vi.mocked(ensureSession).mockResolvedValue({ meta } as never)
+    vi.mocked(getSession).mockResolvedValue(meta)
+    await act(async () => api.ensureSession(id, 'go on'))
+    expect(vi.mocked(ensureSession).mock.lastCall?.[0].metadata).toMatchObject({
+      project_id: 'none',
+      fs_scope: { root: '/w/repo' },
+    })
+  })
+
   it('records the harness the person picked when it creates the session (D14)', async () => {
     setChatCapabilitiesForTests({ harnesses: true })
     try {

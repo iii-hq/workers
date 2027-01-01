@@ -101,6 +101,15 @@
   back), and works as one that began in the console. A session still open in a terminal shows in the
   chat as it goes; type `/bg` there to go on with that same session from the chat. Turn the box off
   to import a copy, as before.
+- **A chat without a project shows the folder the harness made for it** with its first message
+  (`fs_scope { root, own: true }`), in every open window, and on hover in the list. The next new
+  chat doesn't start in it. "Start a new chat" with another agent goes on in it, without a project.
+  A title or a model written before the console has heard of the folder no longer removes it.
+- **Turn into project.** The menu of a chat without a project makes a project of the folder it works
+  in, with one click: named after the chat, in place, and the other chats without a project in that
+  folder come along. Only for a folder of the chat's own, not for the one that chats without a folder
+  share.
+- The card that names a chat's folder no longer lies in the way of the row's menu and pin.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.

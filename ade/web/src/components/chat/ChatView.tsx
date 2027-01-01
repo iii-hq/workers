@@ -4880,7 +4880,9 @@ export function ChatView({
       model: profile.model ?? conversation.model ?? null,
       thinkingLevel: profile.reasoningEffort ?? thinkingLevel,
       workingDir: conversation.workingDir ?? null,
-      ...(conversation.workingDir ? {} : { noProject: true }),
+      ...(!conversation.workingDir || conversation.projectId === NO_PROJECT
+        ? { noProject: true }
+        : {}),
       agentProfile: profile,
       systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
       attachments: [],

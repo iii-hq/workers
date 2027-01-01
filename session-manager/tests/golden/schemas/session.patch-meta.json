@@ -21,6 +21,14 @@
           "null"
         ]
       },
+      "set_new": {
+        "additionalProperties": true,
+        "description": "Top-level metadata keys to write only where the stored metadata does not have them; one it has stays as it is. `meta` in the answer says what holds. A key named here and in `set` or `unset` is refused (`session/invalid_request`), and so is `archived_at`.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "title": {
         "description": "New title (omit to keep the current one).",
         "type": [

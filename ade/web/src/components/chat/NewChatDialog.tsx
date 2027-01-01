@@ -43,7 +43,8 @@ export interface NewChatDraft {
   /** The chat's name, when it is not to come from its first message. */
   title?: string
   /** "No project" was picked: the chat starts without a folder, and the
-      last-used one is not filled in behind it. */
+      last-used one is not filled in behind it. Beside a `workingDir`, that
+      folder stays out of every project. */
   noProject?: boolean
   /** The Directory agent profile to freeze onto the chat, if one is chosen. */
   agentProfile?: AgentProfileSnapshot

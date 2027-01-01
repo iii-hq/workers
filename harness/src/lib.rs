@@ -71,6 +71,7 @@ pub mod queue;
 pub mod quiet_traces;
 pub mod reconcile;
 pub mod said;
+pub mod scratch;
 pub mod sender_note;
 pub mod session_status;
 pub mod side_chat;

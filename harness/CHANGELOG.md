@@ -73,6 +73,21 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **A chat without a project gets a folder of its own.** The first message of a
+  new chat under "No project" makes
+  `scratch/<date>-<first words>-<id>` in `default_filesystem_root`, where that is
+  set and in no Git repository. Before, all of these chats shared the default
+  folder. Existing chats, and chats that say nothing of a project, stay where
+  they are. `scratch_folders: false` in `harness-chat` turns it off.
+  The session's and each iii turn's `fs_scope` say so: `own: true`, and
+  `shared_root`, the default folder these chats have in common. A folder the
+  person picks meanwhile wins, which takes a `session-manager` with `set_new`.
+  **Update `memory` with the harness**: it keeps one bank for all of these
+  chats by `shared_root`, and until it is updated each of them gets a bank of
+  its own. Nothing is lost: what such a chat learned stays in that bank.
+- **`harness::projects::assign` takes `same_folder: true`** and brings the other
+  conversations without a project that work in the same folder, whatever else
+  their `fs_scope` says. The folder has to be one of the project's.
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.

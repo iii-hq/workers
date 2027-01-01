@@ -280,9 +280,43 @@ folder_preload:                  # contracts a conversation in a folder starts w
   - shell::exec
   - web::fetch
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
+scratch_folders: true            # a new chat under "No project" gets a folder of its own (see "A chat without a project"); absent: true
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
 ```
+
+### A chat without a project
+
+A new chat under "No project" (`metadata.project_id: "none"`) works in a folder
+of its own. Its first message makes it:
+`<default_filesystem_root>/scratch/<date>-<first words>-<id>`, in any harness.
+What one chat writes no longer lies among the files of the others, and its
+folder can become a project later.
+
+- Only where `default_filesystem_root` is set. Without it chats start in the
+  folder iii runs in, and share it as before.
+- Not when that folder lies in a Git repository: each of these chats would show
+  the repository's changes as its own. Nor when `scratch` in it is a link.
+- A chat that says nothing of a project, as a schedule or a workflow starts it,
+  shares the default folder, so that one run finds what the last one left.
+- A chat that exists keeps its folder. Deleting a chat leaves its folder there.
+- `metadata.fs_scope` carries the folder as `{ root, own: true, shared_root }`,
+  in the session and in each iii turn. A client that shows no folder yet takes
+  it over by `own`; `shared_root` is the default folder these chats have in
+  common. Go by those two, never by the folder's name. A folder the person
+  picks while the first message is on its way wins.
+- A later message finds the folder there, else where the chat's last turn ran,
+  else by the end of its name, which stands for the session's id (a chat that
+  `harness::send` itself creates has no id yet, so its name can't).
+- When the disk fails or doesn't answer within five seconds, the chat works in
+  the default folder, and stays there.
+- Memory treats these chats as one place, by `shared_root`: what they learn is
+  shared among them and with chats in the default folder, as before. Update
+  `memory` together with the harness. Until then each of these chats gets a bank
+  of its own; nothing is lost, what it learned stays in that bank.
+- Files elsewhere in the default folder are now outside the chat's folder:
+  where the boundary is `workspace`, reading them asks the person.
+- `scratch_folders: false` in `harness-chat` turns this off.
 
 ## Anonymous usage reporting
 
@@ -1634,7 +1668,7 @@ it does not know.
 | `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
-| `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
+| `harness::projects::assign` | `{ session_ids, project: <id> \| "none", same_folder? }` | `{ updated }` |
 
 Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with
@@ -1676,7 +1710,10 @@ keeps it out on purpose. `bring_existing` stamps the root conversations whose
 `metadata.fs_scope.root` falls in the project's folders (only the folders an
 `update` adds) and that have no `project_id` (a `"none"` one stays out); `delete` removes
 `project_id` from its conversations; `assign` moves each conversation with its
-sub-agents (`parent_session_id`) and side chats (`side_chat_of`).
+sub-agents (`parent_session_id`) and side chats (`side_chat_of`). With
+`same_folder: true` it brings the other conversations without a project (a
+`"none"` one, too) that work in the very folder of a named one, when that is one
+of the project's folders.
 `harness::send` stamps `project_id` on a conversation that has none when its
 working folder belongs to a project, before its turn starts, whatever harness
 runs it (an iii or a `claude-code` conversation alike; the default folder
@@ -3037,7 +3074,8 @@ idempotency, the queue, `harness::status`, `harness::stop` and the turn
 events; the owning worker runs the agent, writes what it says to the
 transcript and ends the turn with `harness::turn::report`. A send without
 `options` runs in the session's `metadata.fs_scope.root`; with no folder in
-either, in `default_filesystem_root`, as an iii chat does. A session such a
+either, in the chat's own folder (see "A chat without a project") or in
+`default_filesystem_root`, as an iii chat does. A session such a
 send creates stores its folder there.
 
 A send while such a turn runs is queued for after it (`queued: true`),

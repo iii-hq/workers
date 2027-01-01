@@ -185,6 +185,26 @@ export async function fetchNewChatWorkingDir(): Promise<string | null> {
   return fetchDefaultWorkingDir()
 }
 
+/**
+ * The folder every chat without one works in, in each spelling chats keep it:
+ * the harness writes it as it is set, a pick here as the shell resolves it
+ * (a link to it has two). Empty when there is none. Rejects while the harness
+ * or the shell can't say.
+ */
+export async function fetchSharedFolders(): Promise<string[]> {
+  const client = await getIiiClient()
+  const info = await client.call<HarnessFilesystemInfoResult>(
+    HARNESS_FILESYSTEM_INFO_FUNCTION_ID,
+    {},
+  )
+  const root = info?.default_root
+  if (!root) return []
+  const resolved = await validateWorkspaceDir(root)
+  if (resolved.ok) return [root, resolved.path]
+  if (isInvalidWorkspace(resolved)) return [root]
+  throw new Error(resolved.error)
+}
+
 type DefaultWorkingDirResolution =
   | { status: 'resolved'; path: string | null }
   | { status: 'unavailable' }

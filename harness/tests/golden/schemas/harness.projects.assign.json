@@ -7,6 +7,11 @@
         "description": "A project id, or `\"none\"` to keep the conversations out of every project on purpose.",
         "type": "string"
       },
+      "same_folder": {
+        "default": false,
+        "description": "Bring every other root conversation without a project (one kept out on purpose, too) that works in the very folder of a named one, when that is one of the project's folders. Those in folders below it stay.",
+        "type": "boolean"
+      },
       "session_ids": {
         "items": {
           "type": "string"
@@ -25,7 +30,7 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "updated": {
-        "description": "Sessions written: the named ones and their descendants.",
+        "description": "Sessions written: the named ones, those `same_folder` brought, and the descendants of both.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"

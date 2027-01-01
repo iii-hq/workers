@@ -170,7 +170,7 @@ pub fn project_of<'a>(path: &str, projects: &'a [Project]) -> Option<&'a Project
     project_and_folder_of(path, projects).map(|(project, _)| project)
 }
 
-fn trim_trailing_slashes(path: &str) -> &str {
+pub(crate) fn trim_trailing_slashes(path: &str) -> &str {
     let trimmed = path.trim_end_matches('/');
     if trimmed.is_empty() && path.starts_with('/') {
         "/"

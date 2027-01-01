@@ -107,12 +107,14 @@ all but two keys that others write while a client holds its copy of the map:
 `archived_at` (below) and `context_kept`, what is kept in the conversation's
 Context, stay as stored, present or absent, and `session::patch-meta` is how
 `context_kept` changes.
-`session::patch-meta { session_id, title?, description?, set?, unset?, touch? }`
+`session::patch-meta { session_id, title?, description?, set?, set_new?, unset?, touch? }`
 merges on the server, under the session's write lock: each key in `set`
 replaces that top-level key whole, each key in `unset` is removed, and every
 key the patch does not name stays as stored, so two writers that each change
-their own keys never lose one another's. A key named in both `set` and
-`unset` is refused (`session/invalid_request`), an unknown session is
+their own keys never lose one another's. A key in `set_new` is written only
+where the session has none, for a value that must not replace somebody's
+choice; `meta` in the answer says which one holds. A key named in two of the
+three is refused (`session/invalid_request`), an unknown session is
 `session/not_found`, and a patch that changes nothing writes nothing. It
 calls `session::on-meta-updated` once, with the merged metadata, and answers
 `{ meta }`. Like `set-meta`, a write bumps `updated_at`, which orders

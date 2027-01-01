@@ -302,15 +302,19 @@ export async function deleteProject(id: string): Promise<{ released: number }> {
 /**
  * Move conversations (with their subagents and sidechats, which the harness
  * follows) to a project, or out of every project with `NO_PROJECT`.
+ * `sameFolder` brings the other ones without a project in the very folder of a
+ * named one: the harness chooses them.
  */
 export async function assignProject(
   sessionIds: string[],
   project: string,
+  { sameFolder = false }: { sameFolder?: boolean } = {},
 ): Promise<{ updated: number }> {
   const c = await client()
   const res = await c.call<{ updated?: unknown }>(PROJECTS_ASSIGN_FUNCTION_ID, {
     session_ids: sessionIds,
     project,
+    ...(sameFolder ? { same_folder: true } : {}),
   })
   return { updated: num(res?.updated) }
 }

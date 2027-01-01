@@ -962,6 +962,35 @@ describe('working directory moved by the harness', () => {
     expect(next.messages).toHaveLength(0)
   })
 
+  it('takes over the folder made for a chat that has none, without a row', () => {
+    const own = movedEvent({ root: '/stack/scratch/regex', own: true })
+    const next = applyConversationMetadataEvent(
+      conversation({ workingDir: null, hydrated: true, started: true }),
+      own,
+    )
+    expect(next.workingDir).toBe('/stack/scratch/regex')
+    expect(next.messages).toHaveLength(0)
+    // A chat that shows a folder keeps it, and so does one nobody marked.
+    expect(applyConversationMetadataEvent(open, own).workingDir).toBe('/repo')
+    const unmarked = applyConversationMetadataEvent(
+      conversation({ workingDir: null }),
+      movedEvent({ root: '/elsewhere' }),
+    )
+    expect(unmarked.workingDir).toBeNull()
+  })
+
+  it('keeps what the server says of the same folder, and only of that', () => {
+    const scope = { root: '/d/scratch/a', own: true, shared_root: '/d' }
+    const next = applyConversationMetadataEvent(
+      conversation({ workingDir: null }),
+      movedEvent(scope),
+    )
+    expect(metadataForWrite(next).fs_scope).toEqual(scope)
+    expect(
+      metadataForWrite({ ...next, workingDir: '/picked' }).fs_scope,
+    ).toEqual({ root: '/picked' })
+  })
+
   it('does not write moved_from back', () => {
     const next = applyConversationMetadataEvent(
       open,

@@ -74,6 +74,7 @@ import {
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
+import { canTurnIntoProject } from '@/lib/turn-into-project'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
@@ -141,6 +142,10 @@ interface ConversationSidebarProps {
   onSaveDetails?: (id: string, draft: ConversationDetailsDraft) => Promise<void>
   /** "Move to project" in a row's menu. */
   onMoveToProject?: (id: string, projectId: string) => Promise<void>
+  /** Where every chat without a folder works; null until that is known. */
+  sharedFolders?: readonly string[] | null
+  /** "Turn into project" in the menu of a chat with a folder of its own. */
+  onTurnIntoProject?: (id: string) => void
   /** Show the details' "Let the agent keep it up to date" switch. */
   agentSwitch?: boolean
   /** "New project", next to New chat. */
@@ -292,6 +297,8 @@ export function ConversationSidebar({
   defaultFolder,
   onSaveDetails,
   onMoveToProject,
+  sharedFolders = null,
+  onTurnIntoProject,
   agentSwitch = false,
   onNewProject,
   onEditProject,
@@ -948,6 +955,14 @@ export function ConversationSidebar({
         onMoveToProject={
           onMoveToProject && projectsMode
             ? (projectId) => onMoveToProject(c.id, projectId)
+            : undefined
+        }
+        onTurnIntoProject={
+          onTurnIntoProject &&
+          chatProjects &&
+          depth === 0 &&
+          canTurnIntoProject(c, sharedFolders, chatProjects)
+            ? () => onTurnIntoProject(c.id)
             : undefined
         }
         agentSwitch={agentSwitch}

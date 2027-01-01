@@ -122,6 +122,8 @@ struct LoadedSessionMeta {
     /// Milliseconds since epoch.
     #[serde(default)]
     created_at: i64,
+    #[serde(default)]
+    message_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -271,6 +273,11 @@ pub struct MetaPatch {
     pub title: Option<String>,
     pub description: Option<String>,
     pub set: serde_json::Map<String, Value>,
+    /// Keys written only where the session has none; the answer says what
+    /// holds. A session-manager that predates it writes none of them, and one
+    /// without `session::patch-meta` is asked for none: between a read and a
+    /// write here somebody can have set the key.
+    pub set_new: serde_json::Map<String, Value>,
     pub unset: Vec<String>,
     /// Bump the session's `updated_at` (the default). `false` for writes that
     /// are not activity and must not re-order lists sorted by it: project
@@ -285,6 +292,7 @@ impl Default for MetaPatch {
             title: None,
             description: None,
             set: serde_json::Map::new(),
+            set_new: serde_json::Map::new(),
             unset: Vec::new(),
             touch: true,
         }
@@ -305,6 +313,20 @@ impl MetaPatch {
         patch
     }
 
+    /// A patch that writes one key where the session has none.
+    pub fn set_new(key: &str, value: Value) -> Self {
+        let mut patch = Self::default();
+        patch.set_new.insert(key.to_string(), value);
+        patch
+    }
+
+    fn only_sets_new(&self) -> bool {
+        self.title.is_none()
+            && self.description.is_none()
+            && self.set.is_empty()
+            && self.unset.is_empty()
+    }
+
     /// A patch that removes one key.
     pub fn unset(key: &str) -> Self {
         Self {
@@ -323,6 +345,9 @@ impl MetaPatch {
         }
         if !self.set.is_empty() {
             payload["set"] = Value::Object(self.set.clone());
+        }
+        if !self.set_new.is_empty() {
+            payload["set_new"] = Value::Object(self.set_new.clone());
         }
         if !self.unset.is_empty() {
             payload["unset"] = json!(self.unset);
@@ -534,6 +559,9 @@ impl SessionClient {
                 let mut metadata = self.metadata_of(session_id).await?.ok_or_else(|| {
                     HarnessError::Dependency(format!("session {session_id} does not exist"))
                 })?;
+                if patch.only_sets_new() {
+                    return Ok(json!({ "session_id": session_id, "metadata": metadata }));
+                }
                 patch.apply(&mut metadata);
                 let mut payload = json!({ "session_id": session_id, "metadata": metadata });
                 if let Some(title) = &patch.title {
@@ -576,6 +604,13 @@ impl SessionClient {
             harness: meta.harness,
             metadata: meta.metadata.unwrap_or_default(),
         }))
+    }
+
+    /// Whether nobody has written in the session yet, or it does not exist. One
+    /// whose session-manager doesn't say counts as written in.
+    pub async fn is_unwritten(&self, session_id: &str) -> Result<bool, HarnessError> {
+        let meta = self.meta(session_id).await?;
+        Ok(meta.is_none_or(|meta| meta.message_count == Some(0)))
     }
 
     /// What `harness::metrics` reads of a session, in one `session::get`: when
@@ -1478,6 +1513,23 @@ mod tests {
             "custom records must not be message-wrapped (stored as kind: message, \
              returned with custom: None, invisible to the read-back)"
         );
+    }
+
+    // Prevents: a default written over what a person set between the read and
+    // the write that a session-manager without `session::patch-meta` takes.
+    #[test]
+    fn set_new_is_left_to_the_session_manager() {
+        let patch = MetaPatch::set_new("fs_scope", json!({ "root": "/own" }));
+        assert_eq!(
+            patch.payload("s_1"),
+            json!({ "session_id": "s_1", "set_new": { "fs_scope": { "root": "/own" } } })
+        );
+        // Without that function nobody can tell whether there is one.
+        assert!(patch.only_sets_new());
+        assert!(!MetaPatch::set("fs_scope", json!({})).only_sets_new());
+        let mut empty = serde_json::Map::new();
+        patch.apply(&mut empty);
+        assert!(empty.is_empty());
     }
 
     // Prevents: the session kind being dropped between harness::send and

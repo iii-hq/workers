@@ -721,17 +721,12 @@ pub async fn send(
     // Membership on send (D8) takes the default folder only for a session
     // this send creates, as an iii send does.
     let folder_known = sent_root.is_some() || init_root.is_some() || stored_root().is_some();
-    // With no folder anywhere, the default an iii chat gets, so a new ADE
-    // chat without a folder works on any harness.
-    let cwd = sent_root
-        .or(init_root)
-        .or_else(stored_root)
-        .or_else(|| cfg.resolved_default_filesystem_root());
     let mut opts = TurnOpts {
         model: req.model,
         provider: req.provider,
         thinking_level: options.thinking_level,
-        cwd: cwd.clone(),
+        // Below, once nothing refuses the message any more.
+        cwd: None,
         parent_session_id: None,
         instructions: instructions(&target, options.system_prompt.as_deref())?,
         limits: options.functions.filter(FunctionPolicy::asks),
@@ -747,6 +742,29 @@ pub async fn send(
         let kept = last.as_ref().and_then(|last| last.limits.as_ref());
         refuse_unheld(deps, &target, in_force(kept, opts.limits.as_ref())).await?;
     }
+    let chat = match &stored {
+        Some(stored) => Some(&stored.metadata),
+        None => init.metadata.as_ref().and_then(Value::as_object),
+    };
+    // Found or made only now: a refused message leaves no folder behind.
+    let own_folder = if folder_known {
+        None
+    } else {
+        // Read under the session's lock, unlike `chat`.
+        let ran_in = last.as_ref().and_then(|last| last.cwd.as_deref());
+        let id = req.session_id.as_deref();
+        crate::scratch::folder(deps, &cfg, id, chat, ran_in, &message).await?
+    };
+    // With no folder anywhere, the default an iii chat gets, so a new ADE
+    // chat without a folder works on any harness.
+    let mut cwd = sent_root
+        .or(init_root)
+        .or_else(stored_root)
+        .or_else(|| own_folder.clone())
+        .or_else(|| cfg.resolved_default_filesystem_root());
+    let own_scope = cwd
+        .as_deref()
+        .and_then(|cwd| crate::scratch::scope(&cfg, chat, cwd));
     // Stored with the session it creates, so a follow-up without options
     // runs in the same folder. `session::ensure` keeps an existing session's.
     // A scope the client sent keeps its keys: it only gains a missing root.
@@ -764,10 +782,11 @@ pub async fn send(
         let scope = cwd.as_deref().map(crate::types::turn::fs_scope_metadata);
         init.metadata = crate::subagent::session_metadata_with_scope(init.metadata, scope.as_ref());
     }
+    init.metadata = crate::scratch::mark_metadata(&cfg, init.metadata);
     let session = deps.session().await;
     let topology = deps.topology.lock().await;
     // The metadata the session holds now, for membership on send.
-    let (session_id, known_metadata) = match req.session_id {
+    let (session_id, mut known_metadata) = match req.session_id {
         Some(id) => {
             super::delete_session_tree::ensure_live(deps, &id).await?;
             // A send that requires an existing session never ensures it:
@@ -834,6 +853,16 @@ pub async fn send(
     {
         crate::private_form::opened(deps, &session_id, asked_by).await?;
     }
+    // `session::ensure` writes nothing into a session that exists.
+    if let (Some(scope), Some(known)) = (&own_scope, known_metadata.as_mut()) {
+        crate::scratch::settle(&session, &session_id, known, scope).await;
+        if own_folder.is_some()
+            && let Some(root) = crate::scratch::named_root(known)
+        {
+            cwd = Some(root.to_string());
+        }
+    }
+    opts.cwd = cwd.clone();
     // Membership on send (D8), as for an iii turn: a conversation without
     // `project_id` whose working folder belongs to a project joins it before
     // its turn starts, so the turn's account and skip_permissions follow that

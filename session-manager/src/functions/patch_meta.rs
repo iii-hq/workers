@@ -4,8 +4,10 @@
 //! `crate::stored_keys`), so two writers that each read, change one key and
 //! write back lose one another's change. A patch names only the keys it
 //! changes: each key in `set` is replaced whole, each key in `unset` is
-//! removed, and every other key stays as stored. The merge runs under the
-//! session's write lock, so concurrent patches of different keys all land.
+//! removed, each key in `set_new` is written only where the session has none,
+//! and every other key stays as stored. The merge runs under the session's
+//! write lock, so concurrent patches of different keys all land, and of two
+//! writers of one `set_new` key the first one's value holds.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,6 +26,11 @@ pub struct PatchMetaRequest {
     /// Top-level metadata keys to write; each value replaces that key whole.
     /// Keys not named here or in `unset` are left as stored.
     pub set: Option<JsonMap>,
+    /// Top-level metadata keys to write only where the stored metadata does
+    /// not have them; one it has stays as it is. `meta` in the answer says
+    /// what holds. A key named here and in `set` or `unset` is refused
+    /// (`session/invalid_request`), and so is `archived_at`.
+    pub set_new: Option<JsonMap>,
     /// Top-level metadata keys to remove. A key named in both `set` and
     /// `unset` is refused (`session/invalid_request`), and so is
     /// `archived_at` in either: only `session::archive` and

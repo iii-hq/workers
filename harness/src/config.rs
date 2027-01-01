@@ -218,6 +218,11 @@ pub struct WorkerConfig {
     #[serde(skip, default = "default_handoff_budget_bytes")]
     pub handoff_budget_bytes: usize,
 
+    /// [`ChatEntry::scratch_folders`], filled from the chat entry. Never in
+    /// this entry, as `default_model`.
+    #[serde(skip, default = "default_scratch_folders")]
+    pub scratch_folders: bool,
+
     /// [`ChatEntry::claude_code`], filled from the chat entry. Never in this
     /// entry, as `default_model`.
     #[serde(skip)]
@@ -261,6 +266,17 @@ pub struct ChatEntry {
     )]
     pub handoff_budget_bytes: usize,
 
+    /// Whether a new chat under "No project" gets a folder of its own,
+    /// `scratch/<date>-<first words>-<id>` in `default_filesystem_root`,
+    /// instead of sharing that one. Only where `default_filesystem_root` is
+    /// set and in no Git repository; chats that exist keep their folder. Left
+    /// out while it is the default, on.
+    #[serde(
+        default = "default_scratch_folders",
+        skip_serializing_if = "is_default_scratch_folders"
+    )]
+    pub scratch_folders: bool,
+
     /// The Chat's Claude Code settings (claude-code-skip-permissions §1):
     /// `skip_permissions`, the global default projects inherit. Read and
     /// written by devices through `harness::chat-settings::get|set`. Left
@@ -279,6 +295,7 @@ impl Default for ChatEntry {
             default_model: None,
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
+            scratch_folders: default_scratch_folders(),
             claude_code: ClaudeCodeConfig::default(),
         }
     }
@@ -321,6 +338,17 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("scratch_folders") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match stored.as_bool() {
+                Some(on) => entry.scratch_folders = on,
+                None => {
+                    tracing::warn!(
+                        "unreadable scratch_folders in the harness chat entry; using the default"
+                    );
+                }
+            },
+        }
         match map.get("claude_code") {
             None | Some(Value::Null) => {}
             Some(stored) => match serde_json::from_value::<ClaudeCodeConfig>(stored.clone()) {
@@ -338,6 +366,7 @@ impl ChatEntry {
             default_model: cfg.default_model.clone(),
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
+            scratch_folders: cfg.scratch_folders,
             claude_code: cfg.claude_code.clone(),
         }
     }
@@ -347,6 +376,7 @@ impl ChatEntry {
         cfg.default_model = self.default_model;
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
+        cfg.scratch_folders = self.scratch_folders;
         cfg.claude_code = self.claude_code;
     }
 
@@ -731,6 +761,14 @@ fn expand_env(input: &str) -> String {
     out
 }
 
+fn default_scratch_folders() -> bool {
+    true
+}
+
+fn is_default_scratch_folders(on: &bool) -> bool {
+    *on
+}
+
 impl Default for WorkerConfig {
     fn default() -> Self {
         Self {
@@ -755,6 +793,7 @@ impl Default for WorkerConfig {
             default_functions: default_functions(),
             side_chat_functions: default_side_chat_functions(),
             default_filesystem_root: None,
+            scratch_folders: default_scratch_folders(),
             filesystem_boundary: Default::default(),
             projects_file_path: default_projects_file_path(),
             folders_file_path: default_folders_file_path(),
@@ -922,10 +961,13 @@ mod tests {
         let later = ChatEntry::from_stored(&serde_json::json!({
             "default_model": { "model": "a::b", "speed": "fast" },
             "folder_preload": ["coder::tree"],
+            "scratch_folders": false,
             "something_new": true,
         }));
         assert_eq!(later.default_model, None);
         assert_eq!(later.folder_preload, ["coder::tree"]);
+        assert!(!later.scratch_folders);
+        assert!(ChatEntry::default().scratch_folders);
         assert!(WorkerConfig::from_json(&serde_json::json!({ "default_model": null })).is_err());
         // The hand-off budget: absent while default, read leniently, applied,
         // never in the harness entry (a harness older than this one refuses it there).

@@ -7,6 +7,7 @@ import {
 import { OpenFolderPicker } from '@/components/chat/OpenFolderPicker'
 import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
+import { useTurnIntoProject } from '@/components/projects/useTurnIntoProject'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -22,6 +23,7 @@ import {
   useConversationsWithWaiting,
   useObserverWaiting,
 } from '@/hooks/use-observer-waiting'
+import { useSharedFolders } from '@/hooks/use-shared-folders'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -173,6 +175,9 @@ export function ChatPanel({
   const chatProjects = useChatProjects(realBackend)
   // The launch folder: under No project, a chat there shows no folder line.
   const defaultFolder = useDefaultWorkingDir(
+    chatProjects.available && chatProjects.loaded,
+  )
+  const sharedFolders = useSharedFolders(
     chatProjects.available && chatProjects.loaded,
   )
   const chatCaps = useChatCapabilities(realBackend)
@@ -502,7 +507,13 @@ export function ChatPanel({
   // left in a blank chat's composer for the person to finish.
   const handleNewChat = useCallback(
     (draft: NewChatDraft, { send = true }: { send?: boolean } = {}) => {
-      const id = createNew({ text: draft.text, title: draft.title })
+      // It carries on a chat without a project: in its folder, in none.
+      const outside = draft.noProject ? draft.workingDir : null
+      const id = createNew({
+        text: draft.text,
+        title: draft.title,
+        ...(outside ? { outsideProjectsIn: outside } : {}),
+      })
       showInPane(id)
       setSystemPrompt(id, draft.systemPrompt)
       // The profile first: it sets its own model and effort, and the
@@ -511,7 +522,9 @@ export function ChatPanel({
       if (draft.model) setModel(id, draft.model)
       setThinkingLevel(id, draft.thinkingLevel)
       // The dialog's folder choice is the default for the next new chat.
-      if (draft.workingDir) {
+      if (outside) {
+        // Not where the next one starts.
+      } else if (draft.workingDir) {
         setWorkingDir(id, draft.workingDir)
         saveNewChatNoProject(false)
       } else if (draft.noProject) {
@@ -565,6 +578,11 @@ export function ChatPanel({
             else setAddProjectOpen(true)
           }),
     [pinned, ownKey],
+  )
+
+  const { turnIntoProject, turnIntoProjectDialog } = useTurnIntoProject(
+    conversationRecords ?? conversations,
+    moveToProject,
   )
 
   const handleBack = useCallback(() => {
@@ -713,6 +731,7 @@ export function ChatPanel({
         onOpenChange={setAddProjectOpen}
         onAdded={handleProjectAdded}
       />
+      {turnIntoProjectDialog}
       {chatProjects.available ? (
         <ProjectDialogHost
           projects={chatProjects.projects}
@@ -828,6 +847,8 @@ export function ChatPanel({
               defaultFolder={defaultFolder}
               onSaveDetails={saveDetails}
               onMoveToProject={moveToProject}
+              sharedFolders={sharedFolders}
+              onTurnIntoProject={turnIntoProject}
               agentSwitch={agentSwitch}
               onNewProject={() => requestProjectDialog({ mode: 'new' })}
               onEditProject={(projectId) =>
