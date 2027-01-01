@@ -22,6 +22,8 @@ iii-sdk = "=0.27.0"
 iii-helpers = "=0.27.0"
 # What only reads runs without a touch (src/widgets/lists.rs).
 iii-read-functions = { path = "../crates/read-functions" }
+# The ids of before, which are served too (src/dashboard/served.rs).
+iii-renamed-functions = { path = "../crates/renamed-functions" }
 iii-worker-paths = { path = "../crates/worker-paths" }
 # What reads, checks and compiles a widget; the only user of OXC.
 iii-widget-compiler = { path = "../crates/widget-compiler" }

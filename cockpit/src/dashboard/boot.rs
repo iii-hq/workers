@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 
 use crate::dashboard::bus::EngineBus;
 use crate::dashboard::functions::{self, Home};
+use crate::dashboard::served::Names;
 
 /// Called by the engine when a worker brings functions or takes them with it.
 /// (`engine::on-workers-changed` is called for each `iii call` too.)
@@ -75,7 +76,8 @@ impl BootHandle {
 /// Registers this worker's functions and starts to look for State.
 pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     let home = Home::new(Arc::new(EngineBus::new(iii.clone())));
-    let mut functions = functions::register(&iii, &home);
+    let mut functions = functions::register(&iii, &home, Names::Now);
+    functions.extend(functions::register(&iii, &home, Names::Before));
     let changed = Arc::new(Notify::new());
     functions.push(register_engine_change(&iii, &home, &changed));
     functions.push(register_session_deleted(&iii, &home));

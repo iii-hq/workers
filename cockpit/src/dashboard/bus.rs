@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use iii_renamed_functions::other_name;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::IIIConnectionState;
 use iii_sdk::{CallRequest, CallRequestWithMetadata, IIIClient};
@@ -93,32 +94,39 @@ async fn tell(iii: Arc<IIIClient>, mut queue: mpsc::UnboundedReceiver<(Instant, 
     // delivery takes longer.
     let mut away = None;
     while let Some((said, event)) = queue.recv().await {
-        loop {
-            if !connected(&iii) {
-                away = Some(Instant::now());
+        // The apps of before observe the id of before.
+        let before = other_name(event.function_id);
+        for function_id in [Some(event.function_id), before.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            loop {
+                if !connected(&iii) {
+                    away = Some(Instant::now());
+                }
+                if !event.waits && (said.elapsed() > MOMENT || away > Some(said)) {
+                    break;
+                }
+                let Err(error) = deliver(&iii, function_id, &event.event).await else {
+                    break;
+                };
+                if !event.waits || !matches!(error, Error::NotConnected) {
+                    tracing::warn!(function_id, %error, "event not sent");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
-            if !event.waits && (said.elapsed() > MOMENT || away > Some(said)) {
-                break;
-            }
-            let Err(error) = deliver(&iii, &event).await else {
-                break;
-            };
-            if !event.waits || !matches!(error, Error::NotConnected) {
-                tracing::warn!(function_id = event.function_id, %error, "event not sent");
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
 }
 
-async fn deliver(iii: &IIIClient, event: &Event) -> Result<(), Error> {
+async fn deliver(iii: &IIIClient, function_id: &str, event: &Value) -> Result<(), Error> {
     if !connected(iii) {
         return Err(Error::NotConnected);
     }
     let request = CallRequest {
         timeout_ms: Some(u64::try_from(DELIVERY.as_millis()).unwrap_or(u64::MAX)),
-        ..CallRequest::new(event.function_id, event.event.clone())
+        ..CallRequest::new(function_id, event.clone())
     };
     iii.call(request).await.map(|_| ())
 }

@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
-use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::FunctionRef;
 use schemars::JsonSchema;
@@ -19,13 +18,13 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, OnceCell};
 
 use crate::dashboard::bus::{Bus, Event, Outgoing};
-use crate::dashboard::functions::{Home, event, serve};
 use crate::dashboard::ideas::Idea;
 use crate::dashboard::keeper::now_ms;
 use crate::dashboard::records::{Records, Unavailable};
 use crate::dashboard::refusal::{
     BAD_CHOICE, HARNESS_UNAVAILABLE, Refusal, STALE, STATE_UNAVAILABLE, TALK_MISSING, TALK_OLD,
 };
+use crate::dashboard::served::Served;
 use crate::dashboard::words::line;
 
 pub mod harnesses;
@@ -1179,11 +1178,9 @@ fn send(choice: &Choice, who: &Who) -> Send {
 }
 
 /// Registers the chat's functions and its event.
-pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
+pub(crate) fn register(served: Served<'_>) -> Vec<FunctionRef> {
     vec![
-        serve(
-            iii,
-            home,
+        served.function(
             GET_FN,
             GET_DESCRIPTION,
             |home, request: GetRequest| async move {
@@ -1192,38 +1189,22 @@ pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
                 Ok(home.with_ideas(chat, device.as_deref()).await)
             },
         ),
-        serve(
-            iii,
-            home,
-            SET_FN,
-            SET_DESCRIPTION,
-            |home, request| async move {
-                home.person(SET_FN, PERSONS).await?;
-                let chat = home.chats.set(request).await?;
-                Ok(home.with_ideas(chat, None).await)
-            },
-        ),
-        serve(
-            iii,
-            home,
-            FRESH_FN,
-            FRESH_DESCRIPTION,
-            |home, request| async move {
-                home.person(FRESH_FN, PERSONS).await?;
-                let chat = home.chats.fresh(request).await?;
-                Ok(home.with_ideas(chat, None).await)
-            },
-        ),
-        serve(
-            iii,
-            home,
+        served.function(SET_FN, SET_DESCRIPTION, |home, request| async move {
+            home.person(SET_FN, PERSONS).await?;
+            let chat = home.chats.set(request).await?;
+            Ok(home.with_ideas(chat, None).await)
+        }),
+        served.function(FRESH_FN, FRESH_DESCRIPTION, |home, request| async move {
+            home.person(FRESH_FN, PERSONS).await?;
+            let chat = home.chats.fresh(request).await?;
+            Ok(home.with_ideas(chat, None).await)
+        }),
+        served.function(
             HARNESSES_FN,
             HARNESSES_DESCRIPTION,
             |home, _request: HarnessesRequest| async move { home.chats.harnesses().await },
         ),
-        serve(
-            iii,
-            home,
+        served.function(
             TALK_FN,
             TALK_DESCRIPTION,
             |home, request: TalkRequest| async move {
@@ -1232,6 +1213,6 @@ pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
                 home.chats.call(brief).await
             },
         ),
-        event::<Changed>(iii, ON_CHANGED_FN, ON_CHANGED_DESCRIPTION),
+        served.event::<Changed>(ON_CHANGED_FN, ON_CHANGED_DESCRIPTION),
     ]
 }

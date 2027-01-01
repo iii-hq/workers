@@ -269,6 +269,7 @@ dependencies = [
  "iii-function-titles",
  "iii-helpers",
  "iii-read-functions",
+ "iii-renamed-functions",
  "iii-sdk",
  "iii-widget-compiler",
  "iii-worker-paths",
@@ -896,6 +897,10 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
 ]
+
+[[package]]
+name = "iii-renamed-functions"
+version = "0.1.0"
 
 [[package]]
 name = "iii-sdk"

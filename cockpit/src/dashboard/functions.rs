@@ -1,16 +1,12 @@
 //! `cockpit::dashboard::*`, as they are called.
 
-use std::future::Future;
-use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Instant;
 
-use iii_sdk::errors::Error;
+use iii_sdk::IIIClient;
 use iii_sdk::runtime::FunctionRef;
-use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::dashboard::bus::{Bus, Event};
@@ -28,7 +24,7 @@ use crate::dashboard::presence::{Device, Looking, Presence, Said};
 use crate::dashboard::reduce::{find_view, unknown_widget};
 use crate::dashboard::refusal::{PERSON_ONLY, Refusal, bad_op, quoted};
 use crate::dashboard::said::Telling;
-use crate::dashboard::titles;
+use crate::dashboard::served::{Names, Served};
 use crate::dashboard::words::line;
 use crate::dashboard::{deeds, ideas};
 
@@ -739,103 +735,18 @@ impl KnownDevices<'_> {
     }
 }
 
-// ---- how they are served ----------------------------------------------------
-
-/// A request as it was sent, read in the handler: one that does not parse is
-/// refused with what is wrong, in a sentence. Its schema is `T`'s.
-struct Sent<T>(Value, PhantomData<T>);
-
-impl<'de, T> Deserialize<'de> for Sent<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Value::deserialize(deserializer).map(|sent| Self(sent, PhantomData))
-    }
-}
-
-impl<T: JsonSchema> JsonSchema for Sent<T> {
-    fn schema_name() -> String {
-        T::schema_name()
-    }
-
-    fn schema_id() -> std::borrow::Cow<'static, str> {
-        T::schema_id()
-    }
-
-    fn json_schema(generator: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
-        T::json_schema(generator)
-    }
-
-    fn is_referenceable() -> bool {
-        T::is_referenceable()
-    }
-}
-
-impl<T: DeserializeOwned> Sent<T> {
-    fn read(self) -> Result<T, Refusal> {
-        // `iii call` without a payload sends null.
-        let sent = if self.0.is_null() { json!({}) } else { self.0 };
-        serde_json::from_value(sent)
-            .map_err(|wrong| bad_op(format!("this cannot be read: {wrong}")))
-    }
-}
-
-pub(crate) fn serve<Request, Reply, Work>(
-    iii: &IIIClient,
-    home: &Arc<Home>,
-    function_id: &'static str,
-    description: &'static str,
-    work: impl Fn(Arc<Home>, Request) -> Work + Send + Sync + Clone + 'static,
-) -> FunctionRef
-where
-    Request: DeserializeOwned + JsonSchema + Send + 'static,
-    Reply: Serialize + JsonSchema + Send + 'static,
-    Work: Future<Output = Result<Reply, Refusal>> + Send + 'static,
-{
-    let home = home.clone();
-    iii.register_function(
-        function_id,
-        RegisterFunction::new_async(move |sent: Sent<Request>| {
-            let (home, work) = (home.clone(), work.clone());
-            async move { Ok::<_, Error>(work(home, sent.read()?).await?) }
-        })
-        .description(description)
-        .metadata(titles::metadata(function_id)),
-    )
-}
-
-/// One of this worker's events: a private function whose handler returns what
-/// it is called with, which is what its observers observe.
-pub(crate) fn event<Told>(
-    iii: &IIIClient,
-    id: &'static str,
-    description: &'static str,
-) -> FunctionRef
-where
-    Told: DeserializeOwned + Serialize + JsonSchema + Send + 'static,
-{
-    iii.register_function(
-        id,
-        RegisterFunction::new(|event: Told| Ok::<_, Error>(event))
-            .description(description)
-            .metadata(titles::metadata(id))
-            .private(),
-    )
-}
-
-/// Registers the functions and the events.
-pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
+/// Registers the functions and the events under their ids of `names`.
+pub fn register(iii: &IIIClient, home: &Arc<Home>, names: Names) -> Vec<FunctionRef> {
+    let served = Served { iii, home, names };
     macro_rules! serve {
         ($id:expr, $description:expr, |$home:ident, $request:ident: $kind:ty| $answer:expr) => {
-            serve(
-                iii,
-                home,
-                $id,
-                $description,
-                |$home, $request: $kind| async move { $answer.await },
-            )
+            served.function($id, $description, |$home, $request: $kind| async move {
+                $answer.await
+            })
         };
     }
-    let mut functions = chat::register(iii, home);
-    functions.extend(context::register(iii, home));
+    let mut functions = chat::register(served);
+    functions.extend(context::register(served));
     functions.extend([
         serve!(GET_FN, GET_DESCRIPTION, |home, _request: GetRequest| home
             .get()),
@@ -862,8 +773,8 @@ pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
         ),
         serve!(HERE_FN, HERE_DESCRIPTION, |home, request: HereRequest| home
             .here(request)),
-        event::<Changed>(iii, ON_CHANGED_FN, ON_CHANGED_DESCRIPTION),
-        event::<Shown>(iii, ON_SHOW_FN, ON_SHOW_DESCRIPTION),
+        served.event::<Changed>(ON_CHANGED_FN, ON_CHANGED_DESCRIPTION),
+        served.event::<Shown>(ON_SHOW_FN, ON_SHOW_DESCRIPTION),
     ]);
     functions
 }

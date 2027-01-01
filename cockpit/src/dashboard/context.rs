@@ -14,7 +14,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use iii_sdk::IIIClient;
 use iii_sdk::runtime::FunctionRef;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -22,9 +21,9 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 
 use crate::dashboard::bus::{Bus, Event};
-use crate::dashboard::functions::{Home, event, serve};
 use crate::dashboard::records::{CONTEXT, Records, Unavailable};
 use crate::dashboard::refusal::{BAD_CHOICE, Refusal, STALE, STATE_UNAVAILABLE};
+use crate::dashboard::served::Served;
 
 pub const GET_FN: &str = "cockpit::context::get";
 pub const SET_FN: &str = "cockpit::context::set";
@@ -305,25 +304,17 @@ impl Contexts {
     }
 }
 
-pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
+pub(crate) fn register(served: Served<'_>) -> Vec<FunctionRef> {
     vec![
-        serve(
-            iii,
-            home,
+        served.function(
             GET_FN,
             GET_DESCRIPTION,
             |home, _request: GetRequest| async move { home.contexts.get().await },
         ),
-        serve(
-            iii,
-            home,
-            SET_FN,
-            SET_DESCRIPTION,
-            |home, request| async move {
-                home.person(SET_FN, PERSONS).await?;
-                home.contexts.set(request).await
-            },
-        ),
-        event::<Choice>(iii, ON_CHANGED_FN, ON_CHANGED_DESCRIPTION),
+        served.function(SET_FN, SET_DESCRIPTION, |home, request| async move {
+            home.person(SET_FN, PERSONS).await?;
+            home.contexts.set(request).await
+        }),
+        served.event::<Choice>(ON_CHANGED_FN, ON_CHANGED_DESCRIPTION),
     ]
 }

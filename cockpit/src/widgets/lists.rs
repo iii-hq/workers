@@ -9,7 +9,7 @@ use crate::widgets::others::Function;
 /// Whole families that no widget calls or observes, whatever its conversation
 /// may: what is said in conversations and what they are allowed, secrets and
 /// settings, which workers there are, and what the person's app shows and how.
-const FAMILIES: [&str; 8] = [
+const FAMILIES: [&str; 9] = [
     "session",
     "harness",
     "approval",
@@ -17,6 +17,8 @@ const FAMILIES: [&str; 8] = [
     "configuration",
     "compose",
     "cockpit",
+    // The Dashboard by its ids of before.
+    "home",
     "widget",
 ];
 
@@ -117,6 +119,8 @@ mod tests {
             "cockpit::widgets::write",
             "cockpit::dashboard::get",
             "cockpit::dashboard::apply",
+            "home::get",
+            "home::apply",
             "widget::call",
             "laptop::compose::add",
             "fp::pipe",

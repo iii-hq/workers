@@ -1153,6 +1153,78 @@ async fn a_state_that_keeps_nothing_gets_home_again() {
 
 /// Events are calls of the worker's own functions, which the SDK runs in the
 /// worker.
+/// An app or a chat of before calls and observes `home::*`.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_ids_of_before_lead_to_the_same_dashboard() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let phone = live.connect_to_home("ide-android-1").await;
+    let now = observe(&phone, "cockpit::dashboard::on-changed").await;
+    let before = observe(&phone, "home::on-changed").await;
+
+    let brought = call(&phone, "home::import", today(&["chat"])).await;
+    let rev = brought.unwrap()["rev"].as_u64().unwrap();
+    let wrong = json!({ "op": "remove", "view": "Today", "id": "nobody" });
+    for (function_id, kind, unknown) in [
+        ("home::apply", "tmux", "HOME_UNKNOWN_WIDGET"),
+        (
+            "cockpit::dashboard::apply",
+            "engine",
+            "COCKPIT_UNKNOWN_WIDGET",
+        ),
+    ] {
+        let ops = json!({ "ops": [add(kind, "")["ops"][0], wrong], "strict": false });
+        let done = call(&phone, function_id, ops).await.unwrap();
+        assert_eq!(done["skipped"][0]["code"], unknown, "{done}");
+        let strict = json!({ "ops": [wrong] });
+        assert_eq!(code(call(&phone, function_id, strict).await), unknown);
+    }
+    assert_eq!(
+        call(&phone, "home::get", json!({})).await.unwrap(),
+        call(&phone, "cockpit::dashboard::get", json!({}))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        call(&phone, "home::context::get", json!({})).await.unwrap(),
+        call(&phone, "cockpit::context::get", json!({}))
+            .await
+            .unwrap()
+    );
+    live.until("each is told", async || {
+        [&now, &before].map(revs) == [[rev, rev + 1, rev + 2], [rev, rev + 1, rev + 2]]
+    })
+    .await;
+    assert_eq!(*now.lock().unwrap(), *before.lock().unwrap());
+
+    // Each function has both, and a list shows one.
+    let list = async |all: bool| {
+        let ask = json!({ "include_internal": all });
+        let list = call(&phone, "engine::functions::list", ask).await.unwrap();
+        let functions = list["functions"].as_array().unwrap().iter();
+        let ids = functions.filter_map(|function| function["function_id"].as_str());
+        ids.map(str::to_string).collect::<Vec<_>>()
+    };
+    let has = |ids: &[String], prefix: &str| -> Vec<String> {
+        let ids = ids.iter().filter(|id| id.starts_with(prefix));
+        ids.cloned().collect()
+    };
+    let shown = list(false).await;
+    assert_eq!(has(&shown, "home::"), [""; 0]);
+    let mut twins: Vec<_> = ["cockpit::dashboard::", "cockpit::context::"]
+        .iter()
+        .flat_map(|prefix| has(&shown, prefix))
+        .map(|id| iii_renamed_functions::other_name(&id).unwrap())
+        .collect();
+    twins.sort_unstable();
+    assert!(twins.len() > 10, "{twins:?}");
+    let mut served = has(&list(true).await, "home::");
+    served.sort_unstable();
+    assert_eq!(served, twins);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[serial]
 async fn events_arrive_in_the_order_they_are_told_in() {
