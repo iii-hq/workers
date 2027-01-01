@@ -463,7 +463,7 @@ export function CronSchedulesPage({
       if (request !== sendRequest.current) return
       closeInspector()
       setSending(false)
-      await followSchedule(sent, request, { target, expression: spec.expression })
+      await followSchedule(sent, request, { target, expression: spec.expression, maxFires: spec.maxFires || undefined })
     } catch (error) {
       if (request !== sendRequest.current) return
       setFeedback({ tone: 'alert', message: errorMessage(error) })

@@ -414,6 +414,8 @@ export interface AskedSchedule {
   target?: string
   /** The form's expression. A request in words has none to compare. */
   expression?: string
+  /** The form's limit of runs. With the form's expression and no limit, the schedule has none. */
+  maxFires?: number
   /** The observer the new schedule takes the place of. */
   replaces?: string
   /** The chat's schedules before the button's message went (`schedulesBefore`).
@@ -426,8 +428,22 @@ export interface AskedSchedule {
 export const schedulesBefore = (host: Host, sessionId: string): Promise<SessionCronTask[] | undefined> =>
   listSessionCronTasks(host, sessionId).catch(() => undefined)
 
+/** The form ends a schedule by a limit of runs and nothing else, and picks no ticks. */
+function endsAsTheForm(args: Record<string, unknown>, maxFires?: number): boolean {
+  const { lifecycle, once, filters } = args
+  const limit = lifecycle ?? {}
+  return (
+    isRecord(limit) &&
+    Object.keys(limit).every((key) => key === 'max_fires') &&
+    (limit.max_fires ?? undefined) === maxFires &&
+    (once == null || once === false) &&
+    (filters == null || (isRecord(filters) && Object.keys(filters).length === 0))
+  )
+}
+
 /** Every tick calls the target and each condition, so a call with one the person
-    did not ask for, or that the page cannot read, is left to them. */
+    did not ask for, or that the page cannot read, is left to them. So is a call for
+    the form's schedule that does not end as the form said. */
 function isAskedFor(held: Record<string, unknown>, asked: AskedSchedule): boolean {
   const args = isRecord(held.arguments_excerpt) ? held.arguments_excerpt : {}
   if (held.function_id === OBSERVE_FN) {
@@ -436,7 +452,8 @@ function isAskedFor(held: Record<string, unknown>, asked: AskedSchedule): boolea
       args.function_id === ON_TICK_FN &&
       (asked.target ? isRecord(target) && target.function_id === asked.target : target == null) &&
       (conditions == null || (Array.isArray(conditions) && conditions.length === 0)) &&
-      (!asked.expression || (isRecord(schedule) && schedule.expression === asked.expression))
+      (!asked.expression ||
+        (isRecord(schedule) && schedule.expression === asked.expression && endsAsTheForm(args, asked.maxFires)))
     )
   }
   return held.function_id === UNOBSERVE_FN && asked.replaces !== undefined && args.id === asked.replaces
@@ -450,8 +467,8 @@ const ENDED: unknown[] = ['completed', 'cancelled', 'failed']
     waits in the chat, or comes later, is for the person. No lasting grant either:
     the session stays a real chat the operator can type into.
 
-    Not compared: the time of a schedule asked for in words, the label, and what a
-    target is given. Nor are they counted: every call of that turn that matches is
+    Not compared: the time and the end of a schedule asked for in words, the label,
+    and what a target is given. Nor are they counted: every call of that turn that matches is
     released, so an agent can try again after a refused expression.
 
     The removal of the replaced schedule is released only once the chat has an active

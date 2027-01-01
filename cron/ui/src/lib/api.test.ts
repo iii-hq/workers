@@ -458,10 +458,43 @@ describe('releaseScheduleCalls', () => {
     hold(observing('other-target', { args, target: { function_id: 'shell::exec' } }))
     hold(observing('target-list', { args, target: ['state::set', {}] }))
     hold(observing('condition', { args, target, conditions: [{ function_id: 'shell::exec' }] }))
+    hold(observing('with-a-limit', { args, target, lifecycle: { max_fires: 3 } }))
+    hold(observing('with-an-end', { args, target, lifecycle: { expires_in_ms: 60_000 } }))
+    hold(observing('once', { args, target, once: true }))
+    hold(observing('some-ticks', { args, target, filters: { 'input.minute': { $eq: 0 } } }))
     hold(observing('as-given', { args, target, conditions: [], label: 'Daily', once: false }))
+    hold(observing('as-given-spelled-out', { args, target, lifecycle: null, filters: {} }))
+    end('t1')
+    await done
+    expect(released()).toEqual(['as-given', 'as-given-spelled-out'])
+  })
+
+  it("releases the form's schedule with the form's limit of runs, and no other", async () => {
+    const args = { expression: '0 0 9 * * *' }
+    const { host, observed, hold, end, released } = stack()
+    const done = releaseScheduleCalls(host, sent, { expression: '0 0 9 * * *', maxFires: 3 })
+    await listening(observed)
+    hold(observing('no-limit', { args }))
+    hold(observing('no-limit-spelled-out', { args, lifecycle: {} }))
+    hold(observing('more-runs', { args, lifecycle: { max_fires: 30 } }))
+    hold(observing('limit-as-words', { args, lifecycle: { max_fires: '3' } }))
+    hold(observing('limit-and-an-end', { args, lifecycle: { max_fires: 3, expires_in_ms: 60_000 } }))
+    hold(observing('limit-in-a-list', { args, lifecycle: [{ max_fires: 3 }] }))
+    hold(observing('as-given', { args, lifecycle: { max_fires: 3 } }))
     end('t1')
     await done
     expect(released()).toEqual(['as-given'])
+  })
+
+  it('leaves the end of a schedule asked for in words to the agent', async () => {
+    const { host, observed, hold, end, released } = stack()
+    const done = releaseScheduleCalls(host, sent, {})
+    await listening(observed)
+    hold(observing('three-runs', { args: { expression: '0 0 9 * * *' }, lifecycle: { max_fires: 3 } }))
+    hold(observing('once', { args: { expression: '0 0 9 * * *' }, once: true }))
+    end('t1')
+    await done
+    expect(released()).toEqual(['three-runs', 'once'])
   })
 
   it('listens through the end of another turn, and to nothing after its own', async () => {
