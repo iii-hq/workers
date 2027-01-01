@@ -147,6 +147,22 @@ fn mistakes_that_agents_make_have_words_of_their_own() {
     );
     let video = "import { Video } from '@iii-dev/native-ui'";
     says(video, "", &["a widget has no Video."]);
+    // What came to the SDK with a later catalogue than widgets did: a component, a
+    // prop that every one has, and one of a component of before.
+    let mosaic = "import { Mosaic } from '@iii-dev/native-ui'";
+    says(
+        mosaic,
+        "",
+        &["a widget has no Mosaic.", "after widgets did"],
+    );
+    let files = "<Button text=\"x\" filesTo=\"y\" />";
+    says("", files, &["a widget's Button has no filesTo."]);
+    let band = "import { Band } from '@iii-dev/native-ui'";
+    says(
+        band,
+        "<Band ground=\"black\" />",
+        &["a widget's Band has no ground.", "after widgets did"],
+    );
     let sheet = "import { Sheet } from '@iii-dev/native-ui'";
     says(sheet, "", &["a widget has no Sheet.", "with <Show>"]);
     says(

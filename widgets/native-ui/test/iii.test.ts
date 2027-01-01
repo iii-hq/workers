@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url'
 import { createTestHost, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, beforeAll, expect, test } from 'vitest'
 import * as widget from '../src/index'
-import { LEFT_OUT } from '../src/left-out.mjs'
 import { build } from './build.mjs'
 
 type Answer = Record<string, unknown>
@@ -135,6 +134,7 @@ test('what a widget doesn’t have is not in its SDK', () => {
   // script, whose names are these.
   const sdk = JSON.parse(readFileSync(new URL('../dist/sdk.json', import.meta.url), 'utf8'))
   const given = new Set<string>([...Object.keys(sdk.components), ...sdk.values])
-  for (const name of Object.keys(LEFT_OUT)) expect(given.has(name), name).toBe(false)
+  for (const name of ['Page', 'Sheet', 'Video', 'defineApp', 'Mosaic']) expect(name in sdk.left_out, name).toBe(true)
+  for (const name of Object.keys(sdk.left_out)) expect(given.has(name), name).toBe(false)
   for (const name of given) expect(name in widget, name).toBe(true)
 })
