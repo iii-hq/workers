@@ -9,7 +9,7 @@ import { ConversationSidebar } from './ConversationSidebar'
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
 
-it('says which chat was archived, and nothing when it comes back', async () => {
+it('says which chat was archived, and when it comes back', async () => {
   const onArchived = vi.fn()
   const chat = {
     id: 'c1',
@@ -52,13 +52,16 @@ it('says which chat was archived, and nothing when it comes back', async () => {
     await act(async () => item?.click())
   }
   await choose('Archive')
-  expect(onArchived.mock.calls).toEqual([['c1']])
+  expect(onArchived.mock.calls).toEqual([['c1', true]])
   // Under Archived, which starts folded.
   const archived = [...view.querySelectorAll('button')].find((el) =>
     el.textContent?.includes('Archived'),
   )
   await act(async () => archived?.click())
   await choose('Unarchive')
-  expect(onArchived).toHaveBeenCalledOnce()
+  expect(onArchived.mock.calls).toEqual([
+    ['c1', true],
+    ['c1', false],
+  ])
   act(() => root.unmount())
 })
