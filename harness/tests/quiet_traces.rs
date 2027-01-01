@@ -1,5 +1,6 @@
-//! What a chat's key opens leaves no payload in the harness's traces: the
-//! real SDK handles the calls, with an in-memory exporter behind the filter.
+//! What a chat's key opens, and what signs an account in, leaves no payload in
+//! the harness's traces and takes no observers: the real SDK handles the calls,
+//! with an in-memory exporter behind the filter.
 //! One test in a process of its own: the tracer provider is global.
 
 use std::sync::Arc;
@@ -18,7 +19,8 @@ use tokio_tungstenite::tungstenite::Message;
 const SECRET: &str = "made-up-secret-5d1f";
 
 /// An engine that hands each frame of `to_worker` to the harness, answers
-/// its calls with nothing, and gives back what the harness answered.
+/// its calls with nothing, and gives back what the harness registered and
+/// answered.
 async fn engine(
     mut to_worker: mpsc::UnboundedReceiver<Value>,
     answers: mpsc::UnboundedSender<Value>,
@@ -62,7 +64,7 @@ async fn engine(
                     continue;
                 };
                 match frame["type"].as_str() {
-                    Some("invocationresult") => answers.send(frame).unwrap(),
+                    Some("invocationresult" | "registerfunction") => answers.send(frame).unwrap(),
                     Some("invokefunction") if frame["invocation_id"].is_string() => {
                         let reply = json!({
                             "type": "invocationresult",
@@ -84,7 +86,7 @@ async fn engine(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_functions_of_a_chats_key_leave_no_payload_in_a_span() {
+async fn a_chats_key_and_a_sign_in_leave_no_payload_and_take_no_observers() {
     let (calls, to_worker) = mpsc::unbounded_channel();
     let (answers, mut answered) = mpsc::unbounded_channel();
     let url = engine(to_worker, answers).await;
@@ -115,7 +117,7 @@ async fn the_functions_of_a_chats_key_leave_no_payload_in_a_span() {
     global::set_tracer_provider(provider);
     harness::quiet_traces::install();
 
-    // The last one is no function of a key: it shows that payloads are kept.
+    // The last one is neither: it shows that payloads are kept.
     let sent = [
         ("harness::chat-key::check", json!({ "digest": SECRET })),
         (
@@ -127,8 +129,29 @@ async fn the_functions_of_a_chats_key_leave_no_payload_in_a_span() {
             json!({ "session_id": "s1", "digest": SECRET, "turn_id": "t1" }),
         ),
         ("harness::chat-key::revoke", json!({ "session_id": SECRET })),
+        (
+            "harness::accounts::sign_in::start",
+            json!({ "harness": "none", "account": SECRET }),
+        ),
+        (
+            "harness::accounts::sign_in::status",
+            json!({ "harness": "none", "login_id": SECRET }),
+        ),
+        (
+            "harness::accounts::sign_in::input",
+            json!({ "harness": "none", "login_id": "l1", "secret_value": SECRET }),
+        ),
+        (
+            "harness::accounts::sign_in::input",
+            json!({ "harness": "none", "login_id": SECRET, "secret_value": 1 }),
+        ),
+        (
+            "harness::accounts::sign_in::cancel",
+            json!({ "harness": "none", "login_id": SECRET }),
+        ),
         ("harness::status", json!({ "session_id": SECRET })),
     ];
+    let mut closed = std::collections::HashSet::new();
     for (at, (function_id, data)) in sent.iter().enumerate() {
         calls
             .send(json!({
@@ -138,10 +161,18 @@ async fn the_functions_of_a_chats_key_leave_no_payload_in_a_span() {
                 "data": data,
             }))
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(20), answered.recv())
-            .await
-            .unwrap_or_else(|_| panic!("{function_id} answers"))
-            .unwrap();
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(20), answered.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{function_id} answers"))
+                .unwrap();
+            if frame["type"] == "invocationresult" {
+                break;
+            }
+            if frame["observable"] == false {
+                closed.insert(frame["id"].as_str().unwrap().to_string());
+            }
+        }
     }
 
     let spans = exporter.get_finished_spans().unwrap();
@@ -154,11 +185,9 @@ async fn the_functions_of_a_chats_key_leave_no_payload_in_a_span() {
             .collect();
         assert!(!of.is_empty(), "no span of {function_id}: nothing checked");
         let kept = of.iter().any(|span| span.contains(SECRET));
-        assert_eq!(
-            kept,
-            *function_id == "harness::status",
-            "{function_id}: {of:?}"
-        );
+        let open = *function_id == "harness::status";
+        assert_eq!(kept, open, "{function_id}: {of:?}");
+        assert_eq!(closed.contains(*function_id), !open, "{function_id}");
     }
     iii.shutdown_async().await;
 }

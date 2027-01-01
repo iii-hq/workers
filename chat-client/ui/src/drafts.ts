@@ -1,10 +1,12 @@
 /**
  * What was begun and not sent, by conversation or thread. It belongs to no component: a file goes on uploading, and an
  * edit stays open, while the person looks at another conversation.
+ * The words are on the person's other machines as well (draft-sync.ts); files stay in this tab.
  */
 
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { FileInfo, Message } from './api'
+import { DraftSync } from './draft-sync'
 import type { ChatModel } from './model'
 import { say } from './say'
 import { isPicture, upload } from './transfer'
@@ -27,17 +29,32 @@ export interface Draft {
   editing: { message: Message; text: string } | null
   /** It was sent while its files were on their way: it goes by itself once they are there. */
   sending: boolean
+  /** In a thread: the answer also goes to the conversation. Off again once it was sent. */
+  also: boolean
 }
 
-const EMPTY: Draft = { text: '', files: [], editing: null, sending: false }
+const EMPTY: Draft = { text: '', files: [], editing: null, sending: false, also: false }
 const drafts = new Map<string, Draft>()
 const stops = new Map<string, AbortController>()
 const listeners = new Set<() => void>()
 
+/** The words go to the person's other machines, too. */
+const sync = new DraftSync({
+  text: (key) => getDraft(key).text,
+  put: (key, text) => put(key, (d) => ({ ...d, text })),
+  saved: store,
+})
+export const savesDrafts = sync.saves.bind(sync)
+export const placeDraft = sync.place.bind(sync)
+export const saveDraft = sync.save.bind(sync)
+export const saveDrafts = sync.saveAll.bind(sync)
+export const readingDrafts = sync.reading
+export const takeDrafts = sync.take.bind(sync)
+
 /** Kept over a reload, but not on a computer that is not theirs once the tab is closed. */
 const stored = (key: string) => `chat-client:draft:${key}`
 
-type Kept = { text?: unknown; files?: unknown }
+type Kept = { text?: unknown; files?: unknown; synced?: unknown; apart?: unknown }
 
 function read(key: string): Draft {
   let kept: Kept = {}
@@ -49,6 +66,7 @@ function read(key: string): Draft {
   }
   const files = Array.isArray(kept.files) ? (kept.files as Partial<Pending>[]) : []
   const text = typeof kept.text === 'string' ? kept.text : ''
+  if (typeof kept.synced === 'string') sync.known(key, kept.synced, kept.apart === true)
   if (!text && files.length === 0) return EMPTY
   return {
     ...EMPTY,
@@ -80,7 +98,14 @@ export function getDraft(key: string): Draft {
   return draft
 }
 
+/** Changes a draft as the person does. */
 export function setDraft(key: string, change: (draft: Draft) => Draft): void {
+  const { text } = getDraft(key)
+  put(key, change)
+  if (getDraft(key).text !== text) sync.changed(key)
+}
+
+function put(key: string, change: (draft: Draft) => Draft): void {
   const before = getDraft(key)
   const draft = change(before)
   if (draft === before) return
@@ -88,15 +113,21 @@ export function setDraft(key: string, change: (draft: Draft) => Draft): void {
   for (const file of before.files) {
     if (!draft.files.some((f) => f.key === file.key)) forget(file)
   }
+  store(key)
+  for (const listener of listeners) listener()
+}
+
+function store(key: string): void {
+  const draft = getDraft(key)
   try {
     if (draft.text || draft.files.length > 0) {
       const files = draft.files.map(({ name, mime, size, added }) => ({ name, mime, size, added }))
-      sessionStorage.setItem(stored(key), JSON.stringify({ text: draft.text, files }))
+      const kept: Kept = { text: draft.text, files, synced: sync.synced(key), apart: sync.isApart(key) }
+      sessionStorage.setItem(stored(key), JSON.stringify(kept))
     } else sessionStorage.removeItem(stored(key))
   } catch {
     // A browser that keeps nothing: the draft lives as long as the tab.
   }
-  for (const listener of listeners) listener()
 }
 
 function forget(file: Pending): void {
@@ -127,9 +158,23 @@ export const hasDraft = (key: string): boolean => {
 export const useDrafts = (keys: readonly string[]): string =>
   useSyncExternalStore(subscribe, () => keys.filter(hasDraft).join(' '))
 
+/** The words begun in a conversation and its threads, as this tab has them now: a message that is changed counts, too. */
+export const begunIn = (conversation: string): string[] =>
+  sync.keysOf(conversation).flatMap((key) => {
+    const { text, editing } = getDraft(key)
+    return [editing && editing.text !== editing.message.text ? editing.text : '', text].filter((words) => words.trim())
+  })
+
+export const useBegunIn = (conversation: string): readonly string[] => {
+  // One text for all of them: what is read must be the same until it changes.
+  const words = useSyncExternalStore(subscribe, () => JSON.stringify(begunIn(conversation)))
+  return useMemo(() => JSON.parse(words) as string[], [words])
+}
+
 /** Another team or person: nothing of the one before stays. */
 export function forgetDrafts(): void {
-  for (const key of [...drafts.keys()]) setDraft(key, () => EMPTY)
+  sync.forget()
+  for (const key of [...drafts.keys()]) put(key, () => EMPTY)
 }
 
 const uploading = (draft: Draft) => draft.files.some((f) => !f.added && !f.error)
@@ -174,8 +219,32 @@ export function addFile(
   )
 }
 
+/** A message has up to so many letters; the worker refuses more. */
+export const MAX_TEXT = 12_000
+/** As the worker counts them: an emoji is one, not two. */
+export const lengthOf = (text: string) => (text.length > MAX_TEXT ? [...text.trim()].length : text.length)
+
+/** For a text that is too long for a message: it goes as a file, and stays in the field until that is uploaded. */
+export async function sendAsFile(
+  model: ChatModel,
+  key: string,
+  conversation: string,
+  thread: string | undefined,
+): Promise<boolean> {
+  const { text } = getDraft(key)
+  const file = new File([text], 'message.txt', { type: 'text/plain' })
+  const added = await upload(model, conversation, file, () => {}, new AbortController().signal)
+  // Written on meanwhile: what is there now is another text.
+  if (getDraft(key).text !== text) return false
+  const about = { name: file.name, mime: file.type, size: file.size }
+  const there: Pending = { ...about, key: `text-${Date.now()}`, progress: 1, added, error: null, preview: null }
+  setDraft(key, (d) => ({ ...d, text: '', files: [...d.files, there] }))
+  return sendDraft(model, key, conversation, thread)
+}
+
 /** Sends what is written, now or once its files are there. False when there is nothing that can go. */
 export function sendDraft(model: ChatModel, key: string, conversation: string, thread: string | undefined): boolean {
+  placeDraft(key, conversation, thread)
   const draft = getDraft(key)
   const files = draft.files.flatMap((f) => (f.added ? [f.added] : []))
   if ((!draft.text.trim() && draft.files.length === 0) || draft.files.some((f) => f.error)) return false
@@ -183,8 +252,14 @@ export function sendDraft(model: ChatModel, key: string, conversation: string, t
     setDraft(key, (d) => ({ ...d, sending: true }))
     return true
   }
-  setDraft(key, (d) => ({ ...d, text: '', files: [], sending: false }))
+  setDraft(key, (d) => ({ ...d, text: '', files: [], sending: false, also: false }))
   model.stoppedTyping(key)
-  model.send({ conversation, thread: thread ?? null, text: draft.text.trim(), files })
+  model.send({
+    conversation,
+    thread: thread ?? null,
+    also: thread ? draft.also : undefined,
+    text: draft.text.trim(),
+    files,
+  })
   return true
 }

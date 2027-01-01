@@ -4,8 +4,15 @@
    argv form, cwd-scoped to the browsed root, so nothing is shell-tokenized. */
 
 import type { Host } from '@iii-dev/console-ui'
-import { type GitComparisonEntry, type GitFileStatus, type NameStatusEntry, parseNameStatus, READ_ONLY } from './git'
-import { gitFiltered } from './git-actions'
+import {
+  type GitComparisonEntry,
+  type GitFileStatus,
+  IN_ENGLISH,
+  type NameStatusEntry,
+  parseNameStatus,
+  READ_ONLY,
+} from './git'
+import { gitFiltered, literal } from './git-actions'
 
 interface ExecResponse {
   exit_code: number | null
@@ -26,6 +33,7 @@ function git(host: Host, cwd: string, args: string[]): Promise<ExecResponse> {
     args: [READ_ONLY, ...args],
     cwd,
     timeout_ms: 15_000,
+    env: IN_ENGLISH,
   })
 }
 
@@ -336,7 +344,7 @@ export async function gitDescribeChanges(
     // A changed file can also be a folder by now, so what is left out is named too.
     const names = tracked.flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path]))
     const paths = [
-      ...names.map((path) => `:(literal)${path}`),
+      ...literal(names),
       ...without.map((path) => `:(exclude,literal)${path}`),
     ]
     const [stat, patch] = await Promise.all([
