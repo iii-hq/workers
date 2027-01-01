@@ -180,7 +180,7 @@ composer starts a little over the middle, on a phone too, and keeps its place wh
 under it; in a low window it goes to the foot. One quiet row under the composer
 (`composer/ComposerPlace`) has the machine when there are several, the branch and the permissions.
 It goes with the first message; the permissions are in the composer's own row then, on a phone
-behind the "+". Where a chat still has to choose
+as an icon beside the "+". Where a chat still has to choose
 its folder later, the same element is a strip on top. The composer has a compact agent selector; profile
 configuration and worker-provided settings live inside that selector. Starter prompts below
 it insert editable drafts and never send immediately. The same composer stays mounted when
