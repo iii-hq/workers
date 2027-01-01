@@ -94,13 +94,18 @@ pub fn speed_tiers(model_id: &str) -> Option<Vec<SpeedTier>> {
 /// Strip a trailing `-YYYYMMDD` date suffix
 /// (`claude-sonnet-4-6-20260115` → `claude-sonnet-4-6`).
 pub fn base_id(id: &str) -> &str {
-    if id.len() > 9 {
-        let (head, tail) = id.split_at(id.len() - 9);
-        if tail.starts_with('-') && tail[1..].chars().all(|c| c.is_ascii_digit()) {
-            return head;
+    // No date where the cut would fall inside a character.
+    let cut = id.len().checked_sub(9).filter(|at| *at > 0);
+    match cut.and_then(|at| id.split_at_checked(at)) {
+        Some((head, tail))
+            if tail
+                .strip_prefix('-')
+                .is_some_and(|date| date.chars().all(|c| c.is_ascii_digit())) =>
+        {
+            head
         }
+        _ => id,
     }
-    id
 }
 
 #[cfg(test)]
@@ -157,5 +162,8 @@ mod tests {
         assert_eq!(base_id("claude-sonnet-4-6-20260115"), "claude-sonnet-4-6");
         assert_eq!(base_id("claude-sonnet-4-6"), "claude-sonnet-4-6");
         assert_eq!(base_id("claude-haiku-4-5"), "claude-haiku-4-5");
+        // Cut inside a character.
+        assert_eq!(base_id("modèle-abcdefg"), "modèle-abcdefg");
+        assert_eq!(base_id("aé12345678"), "aé12345678");
     }
 }

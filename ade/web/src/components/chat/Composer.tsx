@@ -1438,7 +1438,11 @@ export function Composer({
   const selectedOption = modelOptions.find((option) => option.id === model)
   const takesEffort = harnessControls.model && harnessControls.effort
   const permissionModeDecides =
-    showPermissionMode && !(agentOptions && requestsRule(agentOptions.view))
+    showPermissionMode &&
+    (!agentOptions ||
+      agentOptions.view.modeFollows ||
+      agentOptions.view.rulesFollow ||
+      requestsRule(agentOptions.view) === null)
   const cycleEffort = useCallback(() => {
     if (!takesEffort || optionsDisabled || modelLocked || lockedModel) return
     const levels = effortOptionsFor(selectedOption).filter(

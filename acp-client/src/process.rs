@@ -18,6 +18,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use crate::builtin::names_package;
 use crate::cache::AgentInfo;
 use crate::codex_folder::Folder;
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
@@ -124,14 +125,13 @@ pub fn child_env(
 fn path_of(env: &[(String, String)]) -> &str {
     env.iter()
         .rev()
-        .find(|(k, _)| {
-            if cfg!(windows) {
-                k.eq_ignore_ascii_case("PATH")
-            } else {
-                k == "PATH"
-            }
-        })
+        .find(|(k, _)| same_name(k, "PATH"))
         .map_or("", |(_, v)| v.as_str())
+}
+
+/// Whether two names are of one variable: on Windows also in another case.
+fn same_name(a: &str, b: &str) -> bool {
+    a == b || (cfg!(windows) && a.eq_ignore_ascii_case(b))
 }
 
 /// The worker's environment as an agent inherits it: `PATH` is the agent
@@ -277,8 +277,35 @@ pub(crate) fn env_of(spec: &SpawnSpec) -> (Vec<(String, String)>, Folder) {
         spec.session,
         spec.also,
     );
+    for (name, value) in told_at_start(spec) {
+        if !env.iter().any(|(k, _)| same_name(k, name)) {
+            env.push((name.to_string(), value.to_string()));
+        }
+    }
     let folder = Folder::tell(spec, &mut env);
     (env, folder)
+}
+
+/// What a known program has to be told in its environment, under the entry's
+/// own `env`. `kilo acp` names its client only once Kilo has read that, so
+/// Kilo offers its model the question tool. That tool asks no ACP client, and
+/// the turn waits for an answer nobody can give.
+fn told_at_start(spec: &SpawnSpec) -> &'static [(&'static str, &'static str)] {
+    let program = Path::new(spec.command)
+        .file_name()
+        .and_then(|name| name.to_str());
+    let program = program.unwrap_or_default();
+    // On Windows a program from npm is a `.cmd`.
+    let bare = [".exe", ".cmd"]
+        .iter()
+        .find_map(|end| program.strip_suffix(end));
+    let kilo = matches!(bare.unwrap_or(program), "kilo" | "kilocode")
+        // `npx`, or Node itself, runs the package named in its arguments.
+        || spec.args.iter().any(|arg| names_package(arg, "@kilocode/cli"));
+    match kilo {
+        true => &[("KILO_CLIENT", "acp")],
+        false => &[],
+    }
 }
 
 pub struct SpawnSpec<'a> {
@@ -323,7 +350,7 @@ pub struct AgentProcess {
     pid: Option<u32>,
 }
 
-/// Runs the command directly, no shell, with `child_env` as its whole
+/// Runs the command directly, no shell, with `env_of` as its whole
 /// environment. On unix it runs in its own session (setsid): with no
 /// controlling terminal a lost login fails fast instead of waiting on a TTY
 /// (`provider-antigravity/src/acp.rs`), and signals reach its whole group.
@@ -631,6 +658,46 @@ mod tests {
         let env = child_env(&parent, &own, None, &[], session, &[]);
         assert!(env.contains(&("III_SESSION_ID".into(), "mine".into())));
         assert_eq!(env.len(), 3);
+    }
+
+    // Prevents: a Kilo turn that waits for the answer to a question nobody saw.
+    #[test]
+    fn kilo_is_told_its_client_unless_the_entry_says_another() {
+        let client = |line: &str, own: &[(&str, &str)]| {
+            let mut words = line.split(' ').map(str::to_string);
+            let command = words.next().unwrap();
+            let env = env_of(&SpawnSpec {
+                command: &command,
+                args: &words.collect::<Vec<_>>(),
+                env: &map(own),
+                engine_url: None,
+                iii_env: &[],
+                session: None,
+                path: None,
+                cwd: Path::new("/"),
+                also: &[],
+            })
+            .0;
+            let named = env.into_iter().filter(|(k, _)| k == "KILO_CLIENT");
+            named.map(|(_, v)| v).collect::<Vec<_>>()
+        };
+        for line in [
+            "kilo acp",
+            "/opt/kilo/kilo acp",
+            "kilo.exe acp",
+            "kilocode.cmd acp",
+            "npx -y @kilocode/cli@7.8.32 acp",
+            "node /opt/node_modules/@kilocode/cli/bin/kilo acp",
+        ] {
+            assert_eq!(client(line, &[]), ["acp"], "{line}");
+        }
+        assert_eq!(client("kilo", &[("KILO_CLIENT", "cli")]), ["cli"]);
+        if cfg!(windows) {
+            assert_eq!(client("kilo", &[("Kilo_Client", "cli")]).len(), 0);
+        }
+        for line in ["opencode acp", "kilo-other", "/kilo/agent", "npx cli acp"] {
+            assert!(client(line, &[]).is_empty(), "{line}");
+        }
     }
 
     /// `name` as an executable file in `dir`.

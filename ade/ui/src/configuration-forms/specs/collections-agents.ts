@@ -92,12 +92,12 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
               {
                 value: '"chat"',
                 label: "Follow the chat's permission mode",
-                description: 'A chat on Full allows every request. On Manual or Auto, each request shows in the chat for you to answer.',
+                description: 'A chat on Full allows every approval, and a question still shows in the chat. On Manual or Auto, each request shows for you to answer.',
               },
               {
                 value: 'true',
                 label: 'Allow every request',
-                description: 'Agents run commands and change files on this computer without asking you.',
+                description: 'Agents run commands and change files on this computer without asking you. A question still shows in the chat.',
               },
               {
                 value: '"edits"',

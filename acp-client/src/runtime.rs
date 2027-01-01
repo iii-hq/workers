@@ -8,7 +8,7 @@
 //! one's process first. Also the stop of a removed agent, the shutdown, and
 //! the boot sweep that settles the turns a stopped worker left.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -22,12 +22,15 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::allow::{ChatFolder, Named};
+use crate::asked::Asked;
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
+use crate::habits::Begun;
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
+use crate::model_options::ModelOption;
 use crate::options::MOVED;
 use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
 use crate::process::{self, AgentProcess};
@@ -46,8 +49,12 @@ pub const SESSION_SCOPE: &str = "acp_client_session";
 pub const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// `session/resume` and `session/load`, which may replay a long conversation.
 pub const RESUME_TIMEOUT: Duration = Duration::from_secs(120);
+/// Kiro lists it well within 100 ms of the answer.
+const MODEL_LISTED: Duration = Duration::from_secs(2);
 /// How long a cancelled prompt has to answer before its process is stopped.
 pub const CANCEL_GRACE: Duration = Duration::from_secs(10);
+/// Kiro was seen to drop one sent within half a second of the prompt.
+const CANCEL_HOLD: Duration = Duration::from_secs(2);
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 /// `session/close` at the idle stop; the process is stopped either way.
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -100,6 +107,17 @@ pub struct SessionRow {
     /// which every resume gives again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub note_in_system: bool,
+    /// The mode the agent session started in, before any was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_mode: Option<String>,
+    /// The chat's permission mode set the session's mode, which goes back to
+    /// `start_mode` when that no longer does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mode_by_chat: bool,
+    /// The agent's last process started with what makes it ask, as the chat's
+    /// permission mode wanted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_from_start: bool,
     /// The `CODEX_HOME` the agent session was opened under (harness-hub
     /// W8, D468): an agent that keeps its sessions there finds it nowhere else.
     /// Absent: the agent's own (`~/.codex`), as every row before.
@@ -108,6 +126,9 @@ pub struct SessionRow {
     /// The folder whose own Codex settings the conversation was told stay out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<String>,
+    /// The conversation was told what is known of the agent's asking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told_asks: bool,
 }
 
 impl SessionRow {
@@ -125,6 +146,10 @@ impl SessionRow {
             cwd: String::new(),
             adopted: false,
             note_in_system: false,
+            start_mode: None,
+            mode_by_chat: false,
+            asks_from_start: false,
+            told_asks: false,
             home: None,
             ..self
         }
@@ -135,7 +160,11 @@ impl SessionRow {
 pub struct RunTimings {
     pub rpc: Duration,
     pub resume: Duration,
+    /// How long a model set before the agent listed any may take to show.
+    pub model_listed: Duration,
     pub cancel_grace: Duration,
+    /// How long a stop's `session/cancel` waits for the agent to begin.
+    pub cancel_hold: Duration,
     pub stop_grace: Duration,
     /// At most one streamed transcript write per batch.
     pub stream_batch: Duration,
@@ -157,7 +186,9 @@ impl Default for RunTimings {
         RunTimings {
             rpc: RPC_TIMEOUT,
             resume: RESUME_TIMEOUT,
+            model_listed: MODEL_LISTED,
             cancel_grace: CANCEL_GRACE,
+            cancel_hold: CANCEL_HOLD,
             stop_grace: process::STOP_GRACE,
             stream_batch: STREAM_BATCH,
             progress_every: PROGRESS_EVERY,
@@ -185,6 +216,15 @@ pub struct TurnRequest {
     pub model: Option<String>,
     pub provider: Option<String>,
     pub thinking_level: Option<String>,
+    /// The effort by the agent's own name (`max`), or `default`, from a client
+    /// without `model_options`; wins over `thinking_level`.
+    pub reasoning_effort: Option<String>,
+    /// What was picked for the model, by the ids of its `option_descriptors`;
+    /// wins over both. An option left out has its default, an empty list
+    /// resets all but the modes. Absent (an older harness): the chat keeps
+    /// what it has. A mode is not taken here, only by `options::set`.
+    #[serde(default)]
+    pub model_options: Option<Vec<ModelOption>>,
     /// The session's working folder.
     pub cwd: Option<String>,
     /// The account the harness resolved for the turn, for an agent that
@@ -453,6 +493,8 @@ pub(crate) struct Live {
     pub(crate) lifted: bool,
     /// What the agent last told about this session's options.
     pub(crate) values: AgentCache,
+    /// The options written in this session since the process opened it.
+    pub(crate) written: BTreeSet<String>,
     /// The entry key the process was started with.
     pub(crate) key: String,
     /// Of the entry the process was started with.
@@ -466,6 +508,14 @@ pub(crate) struct Live {
     pub(crate) placed: crate::account::Placed,
     /// `metadata.account_in_use` is still to be written for it.
     pub(crate) in_use_due: Arc<std::sync::atomic::AtomicBool>,
+    /// It started with what makes it ask.
+    pub(crate) asks_from_start: bool,
+    /// The mode it was started in, for an agent that takes one there.
+    pub(crate) begun: Option<Begun>,
+    /// Only held: the files pi asks with go when this does, with the process.
+    pub(crate) _pi_asks: Option<crate::pi::Asks>,
+    /// Its cards offer no "always".
+    pub(crate) once_only: bool,
     /// The folder `cwd` led to when the process started. What the level
     /// `edits` allows is in it, wherever `cwd` leads later.
     pub(crate) folder: Option<ChatFolder>,
@@ -484,6 +534,17 @@ pub(crate) struct Live {
     /// What its running tool calls named, which a permission request may
     /// leave out.
     pub(crate) named: Named,
+    /// What its running tool calls are about, for the cards that ask.
+    pub(crate) asked: Asked,
+}
+
+impl Live {
+    /// The chat's folder, as it was given and as it is on disk.
+    pub(crate) fn home(&self) -> Vec<&Path> {
+        let given = Path::new(&self.cwd);
+        let real = self.folder.as_ref().map(ChatFolder::path);
+        std::iter::once(given).chain(real).collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -519,10 +580,13 @@ impl TurnSender {
 
     /// False when the turn reads no more events.
     pub(crate) fn send(&self, event: TurnEvent) -> bool {
-        if event.stops() {
+        let stops = event.stops();
+        let sent = self.events.send(event).is_ok();
+        // Flagged after it is queued: whoever wakes on the flag finds the stop.
+        if stops {
             self.stopping.send_replace(true);
         }
-        self.events.send(event).is_ok()
+        sent
     }
 
     /// Waits until the turn is told to stop.
@@ -594,7 +658,7 @@ impl Manager {
                 None,
                 None,
             );
-            self.settle_task(&report, "").await;
+            self.settle_task(&report, "", false).await;
         }
         accepted
     }
@@ -1142,7 +1206,10 @@ fn spawn_idle_stops(convs: &[Arc<Conversation>], stops: &mut JoinSet<()>) {
     }
 }
 
-async fn load_row(host: &dyn Host, session_id: &str) -> Result<Option<SessionRow>, String> {
+pub(crate) async fn load_row(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<Option<SessionRow>, String> {
     let Some(value) = state_get(host, SESSION_SCOPE, session_id).await? else {
         return Ok(None);
     };

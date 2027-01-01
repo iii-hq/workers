@@ -299,6 +299,29 @@ async fn a_stop_before_the_prompt_keeps_the_context_owed() {
 }
 
 #[tokio::test]
+async fn a_session_whose_first_message_never_went_out_still_gets_the_note() {
+    let path = path_folder(true);
+    let entry = json!({"env": {"PATH": path.path()}});
+    let run = RunTimings {
+        render_timeout: Duration::from_secs(5),
+        ..idle(300)
+    };
+    let s = boot_with(says("ok"), entry, json!({}), run, Some(ENGINE)).await;
+    s.host.answer_with(RENDER, |_| Err(HANG.into()));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the render is asked", || async { !renders(&s).is_empty() }).await;
+    cancel(&s, "s1", "t1").await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    idle_stopped(&s).await;
+    s.host.answer_with(RENDER, |_| Ok(Value::Null));
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    assert_eq!(count(&s, "session/resume"), 1);
+    let note = ctx(&iii_cli_note(fast_run().turn_idle.unwrap(), None));
+    assert_eq!(prompts(&s), [json!([note, hi()])]);
+}
+
+#[tokio::test]
 async fn each_render_outcome() {
     let older = "remote error (function_not_found): Function harness::handoff::render not found in namespace default.";
     // (answer, owed after, notice written). HANG sleeps the call's own 300 ms, so it ends as an error or as no answer in time: both keep it owed. handoff::tests::no_answer_in_time_keeps_it_owed pins the timeout arm itself.

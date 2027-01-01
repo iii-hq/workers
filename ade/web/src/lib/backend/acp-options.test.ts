@@ -26,6 +26,7 @@ describe('parseAgentOptions', () => {
         chosen: true,
         asks: true,
         auto_allow: false,
+        mode_follows: true,
       }),
     ).toEqual({
       rev: 3,
@@ -55,6 +56,8 @@ describe('parseAgentOptions', () => {
       chosen: true,
       asks: true,
       autoAllow: false,
+      modeFollows: true,
+      rulesFollow: false,
     })
   })
 
@@ -74,6 +77,9 @@ describe('parseAgentOptions', () => {
     })
     expect(view?.options.map((option) => option.id)).toEqual(['mode'])
     expect(view?.autoAllow).toBe(true)
+    // An older acp-client doesn't say.
+    expect(view?.modeFollows).toBe(false)
+    expect(view?.rulesFollow).toBe(false)
   })
 
   it('reads the level acp-client allows on its own', () => {

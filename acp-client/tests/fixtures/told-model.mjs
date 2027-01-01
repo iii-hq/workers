@@ -1,0 +1,56 @@
+// A model that does as it is told, for tests/real_agents.rs. "run: <command>"
+// in the person's last message becomes a call of the shell tool, or of a
+// sub-agent when the message says so. Anything else gets "Done.".
+import { createServer } from 'node:http'
+
+const text = (content) => (typeof content === 'string' ? content : (content ?? []).map((part) => part.text ?? '').join('\n'))
+
+function reply({ messages, tools = [] }) {
+  const at = messages.findLastIndex((message) => message.role === 'user')
+  const said = text(messages[at]?.content)
+  const command = [...said.matchAll(/run: ([^\n"<]+)/g)].at(-1)?.[1]?.trim()
+  const done = messages.slice(at + 1).some((message) => message.role === 'tool')
+  if (!command || done) return { role: 'assistant', content: 'Done.' }
+  const names = tools.map((tool) => tool.function?.name)
+  const shell = names.find((name) => ['bash', 'shell'].includes(name))
+  const helper = names.find((name) => ['task', 'subagent'].includes(name))
+  // fx's shell runs, reads and stops; before 0.0.17 it takes that in `request`.
+  const takes = tools.find((tool) => tool.function?.name === shell)?.function?.parameters?.properties ?? {}
+  const act = { action: 'run', command }
+  const input = takes.request ? { request: act } : takes.action ? act : { command, description: 'As told' }
+  // Without such a tool it does nothing, so that the test sees it.
+  const call = said.includes('sub-agent')
+    ? [helper, { description: 'As told', prompt: `run: ${command}`, subagent_type: 'general', agent: 'general' }]
+    : [shell, input]
+  if (!call[0]) return { role: 'assistant', content: 'Done.' }
+  const run = { name: call[0], arguments: JSON.stringify(call[1]) }
+  return { role: 'assistant', tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: 'function', function: run }] }
+}
+
+const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+
+function answer(response, asked) {
+  const message = reply(asked)
+  const finish_reason = message.tool_calls ? 'tool_calls' : 'stop'
+  const base = { id: 'told', created: 1, model: 'm' }
+  if (!asked.stream) {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    const choices = [{ index: 0, message, finish_reason }]
+    return response.end(JSON.stringify({ ...base, object: 'chat.completion', choices, usage }))
+  }
+  const chunk = (choices, more) => `data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices, ...more })}\n\n`
+  response.writeHead(200, { 'content-type': 'text/event-stream' })
+  response.write(chunk([{ index: 0, delta: message, finish_reason: null }]))
+  response.write(chunk([{ index: 0, delta: {}, finish_reason }]))
+  response.end(`${chunk([], { usage })}data: [DONE]\n\n`)
+}
+
+const server = createServer((request, response) => {
+  let body = ''
+  request.on('data', (data) => (body += data))
+  request.on('end', () => {
+    if (request.method === 'POST') return answer(response, JSON.parse(body))
+    response.end(JSON.stringify({ object: 'list', data: [{ id: 'm', object: 'model' }] }))
+  })
+})
+server.listen(Number(process.env.TOLD_MODEL_PORT), '127.0.0.1')

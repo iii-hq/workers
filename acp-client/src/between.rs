@@ -342,7 +342,14 @@ pub(crate) async fn handle(
     agents_own: bool,
 ) {
     let (session, update) = match message {
-        Inbound::Request { id, method, params } => {
+        Inbound::Request {
+            id,
+            method,
+            mut params,
+        } => {
+            if method != elicitation::METHOD {
+                live.asked.complete(&mut params, &live.home());
+            }
             return answer(manager, live, id, &method, &params).await;
         }
         Inbound::Notification { method, mut params } if method == "session/update" => (
@@ -362,6 +369,7 @@ pub(crate) async fn handle(
         | Inbound::ReplayComplete { .. } => return,
     };
     live.named.note(session.as_deref(), &update);
+    live.asked.note(session.as_deref(), &update);
     if session.as_deref() != Some(live.acp_session_id.as_str()) {
         live.subagents
             .child(session.as_deref(), &update, None)
@@ -445,7 +453,7 @@ async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, par
     let name = manager.snapshot(&live.key).map(|(entry, _)| entry.name);
     let name = name.unwrap_or_else(|_| live.key.clone());
     let what = permission::title(params)
-        .map(|title| format!(" to “{title}”"))
+        .map(|title| format!(" to “{}”", permission::brief(title)))
         .unwrap_or_default();
     let message =
         format!("{name} asked for permission{what} while no turn ran, so it was cancelled.");

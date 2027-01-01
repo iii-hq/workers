@@ -269,6 +269,7 @@ pub fn enrich(id: &str) -> Model {
                         .map(|e| ReasoningEffort {
                             effort: (*e).to_string(),
                             description: None,
+                            default: false,
                         })
                         .collect(),
                 )
