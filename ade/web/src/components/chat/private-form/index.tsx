@@ -47,10 +47,14 @@ function Summary({ view }: { view: View }) {
 
 function Editor({ view, form, cancel }: { view: View; form: ReturnType<typeof useForm>; cancel: () => void }) {
   const prefix = useId()
-  const [values, setValues] = useState<Values>(() =>
-    Object.fromEntries(view.fields.map((f) => [f.id, f.suggested ?? ''])),
-  )
-  const [keep, setKeep] = useState<Keep>(view.keep)
+  const [edits, setEdits] = useState<Values>({})
+  const [choice, setChoice] = useState<Keep>()
+  const keep = choice && view.keep_options.includes(choice) ? choice : view.keep
+  // Only carry edits into the same kind of field. Fixed values always come from get.
+  const values: Values = Object.fromEntries(view.fields.map((field) => {
+    const typed = field.fixed_by ? undefined : edits[`${field.kind}/${field.id}`]
+    return [field.id, typed ?? field.suggested ?? '']
+  }))
   const locked = Boolean(form.pending || form.offline)
   const ready = view.fields.every(({ id, kind }) => {
     const text = values[id].trim()
@@ -62,7 +66,7 @@ function Editor({ view, form, cancel }: { view: View; form: ReturnType<typeof us
   const change = (id: string, value: string) => {
     if (locked) return
     form.clear()
-    setValues((current) => ({ ...current, [id]: value }))
+    setEdits((current) => ({ ...current, [id]: value }))
   }
   return (
     <form
@@ -74,13 +78,13 @@ function Editor({ view, form, cancel }: { view: View; form: ReturnType<typeof us
     >
       {view.fields.map((field) => (
         <PrivateField
-          key={field.id}
+          key={JSON.stringify([field.id, field.kind, field.fixed_by])}
           id={`${prefix}-${field.id}`}
           field={field}
           value={values[field.id]}
           disabled={locked}
           error={form.problem?.field === field.id ? form.problem.message : undefined}
-          change={(value) => change(field.id, value)}
+          change={(value) => change(`${field.kind}/${field.id}`, value)}
           save={save}
         />
       ))}
@@ -92,7 +96,7 @@ function Editor({ view, form, cancel }: { view: View; form: ReturnType<typeof us
             aria-label="Keep for"
             value={keep}
             options={view.keep_options.map((key) => ({ value: key, label: duration[key] }))}
-            onChange={setKeep}
+            onChange={setChoice}
             disabled={locked}
           />
         )}
@@ -150,7 +154,7 @@ function Card({ id, session }: { id: string; session: string }) {
     )
   }
   const later = view.state === 'not_now' || view.state === 'refused'
-  const edit = view.state === 'waiting' || (later && resume)
+  const edit = view.state === 'waiting' || (later && (resume || form.changed))
   return (
     <div className="@container flex min-w-0 flex-col rounded-xl bg-panel-raised p-1 font-inter text-sm wrap-anywhere text-ink ph-no-capture">
       <div className="flex min-h-9 items-center gap-2 px-2.5 py-1.5">
@@ -167,7 +171,8 @@ function Card({ id, session }: { id: string; session: string }) {
           For <bdi>{view.for}</bdi> via Secrets, outside the chat · The agent asks for it “{view.why}”
         </p>
         <Summary view={view} />
-        {later && !resume && (
+        {form.changed && !edit && <p role="alert">{form.problem?.message}</p>}
+        {later && !edit && (
           <Button type="button" size="sm" variant="secondary" onClick={() => setResume(true)}>
             Fill in
           </Button>
@@ -175,7 +180,6 @@ function Card({ id, session }: { id: string; session: string }) {
       </div>
       {edit && (
         <Editor
-          key={JSON.stringify([view.fields, view.keep_options, view.replaces, view.state])}
           view={view}
           form={form}
           cancel={() => {

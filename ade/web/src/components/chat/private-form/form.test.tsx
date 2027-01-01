@@ -159,8 +159,8 @@ describe('private form', () => {
     })
     expect(call).toHaveBeenCalledTimes(1)
     await press('Save')
-    expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET, FILL, GET])
-    expect(call.mock.calls[1][1]).toEqual({ form_id: 'f1', keep: 'once', values: { key: secret } })
+    expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET, GET, FILL, GET])
+    expect(call.mock.calls[2][1]).toEqual({ form_id: 'f1', keep: 'once', values: { key: secret } })
     expect(input()).toBeNull()
     expect(pane.innerHTML).not.toContain(secret)
     expect(pane.textContent).toContain('The key is there.')
@@ -198,8 +198,52 @@ describe('private form', () => {
     expect(pane.textContent).toContain('No clear answer')
     expect(pane.innerHTML).not.toContain(secret)
     await act(async () => connection('connected'))
-    expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET, FILL, GET, GET])
+    expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET, GET, FILL, GET, GET])
     expect(button('Save').disabled).toBe(false)
+  })
+
+  it.each([
+    ['worker', { for: 'mail' }],
+    ['name', { name: 'dock', ref: 'secret://dock' }],
+    ['destination', { fields: [key, { id: 'host', label: 'Host', kind: 'text', destination: true, suggested: 'db.example' }] }],
+    ['replacement', { replaces: { elsewhere: true, filled_at: '2026-01-01T10:00:00Z' } }],
+    ['label', { fields: [{ ...key, label: 'Another key' }] }],
+    ['check', { checks: true }],
+    ['duration', { keep_options: ['once', 'conversation'] }],
+    ['commands', { commands: true }],
+    ['worker connection', { newcomer: { known: true, connected_at: '2026-01-01T10:00:00Z' } }],
+    ['state', { state: 'not_now' }],
+  ] as const)('keeps the key and waits for another press after a change to %s', async (_, edit) => {
+    await mount()
+    await type(secret)
+    view = { ...waiting, ...edit }
+    await press('Save')
+    expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET, GET])
+    expect(pane.textContent).toContain('This form has changed. Look at it again before you save.')
+    expect(input().value).toBe(secret)
+    expect(pane.innerHTML).not.toContain(secret)
+    await press('Save')
+    expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET, GET, GET, FILL, GET])
+  })
+
+  it('never moves a key into a text field that reused the id', async () => {
+    await mount()
+    await type(secret)
+    view = { ...waiting, fields: [{ ...key, kind: 'text' }] }
+    await press('Save')
+    expect(pane.querySelector('input')?.value).toBe('')
+    expect(button('Save').disabled).toBe(true)
+    expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET, GET])
+  })
+
+  it('keeps the key if the check before Save fails', async () => {
+    await mount()
+    await type(secret)
+    call.mockRejectedValueOnce(new Error(secret))
+    await press('Save')
+    expect(pane.innerHTML).not.toContain(secret)
+    expect(input().value).toBe(secret)
+    expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET, GET])
   })
 
   it('puts off without sending values, then lets the person return', async () => {

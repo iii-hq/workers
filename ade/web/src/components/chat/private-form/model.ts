@@ -33,6 +33,7 @@ export interface View {
   title: string
   why: string
   for: string
+  name: string
   ref: string
   fields: Field[]
   keep: Keep
@@ -69,6 +70,7 @@ export function identify(message: FunctionCallMessage) {
 function validField(field: unknown): field is Field {
   if (!record(field) || !text(field.id) || !/^[a-z][a-z0-9_-]{0,31}$/.test(field.id)) return false
   if (!text(field.kind) || !['secret', 'text', 'email', 'phone', 'address'].includes(field.kind)) return false
+  if (field.destination !== undefined && typeof field.destination !== 'boolean') return false
   if (field.kind === 'secret' && (field.suggested !== undefined || field.destination || field.fixed_by)) return false
   if (field.fixed_by !== undefined && (!text(field.fixed_by) || !text(field.suggested))) return false
   return text(field.label) && optional(field.suggested) && optional(field.where) && optional(field.hint)
@@ -109,4 +111,17 @@ export function refusal(raw: unknown, view: View, values: Values): Refusal {
   if (Object.values(values).some((value) => value.trim() && message.includes(value.trim()))) return fallback
   const field = view.fields.find((field) => field.id === raw.field)?.id
   return { message: raw.by_reader === true ? `${view.for} says “${message}”` : message, field }
+}
+
+/** Compare the terms shown to the person, independent of object key order. */
+export function terms(view: View) {
+  return JSON.stringify([
+    view.form_id, view.session_id, view.for, view.name, view.title, view.why,
+    view.fields.map((f) => [
+      f.id, f.label, f.kind, f.suggested, f.destination, f.fixed_by, f.hint, f.where,
+    ]),
+    view.checks, view.replaces?.filled_at, view.replaces?.elsewhere,
+    view.keep_options, view.keep, view.commands, view.newcomer?.connected_at,
+    view.newcomer?.known, view.state,
+  ])
 }

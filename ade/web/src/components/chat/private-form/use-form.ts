@@ -13,7 +13,10 @@ import {
   type Values,
   type View,
   validView,
+  terms,
 } from './model'
+
+const CHANGED_MESSAGE = 'This form has changed. Look at it again before you save.'
 
 type Read = View | 'loading' | 'gone' | 'unavailable' | 'other'
 type Pending = 'Sending…' | 'Checking…' | 'Reading the form…'
@@ -30,22 +33,31 @@ export function useForm(id: string, session: string) {
   const sending = useRef(false)
   const mounted = useRef(false)
 
-  const read = useCallback(async () => {
+  const read = useCallback(async (shown?: View) => {
     const request = ++current.current
     try {
       const iii = client.current
       if (!iii) return
-      if (request !== current.current) return
       const next = await iii.call(GET, { form_id: id }, { timeoutMs: 12000 })
-      if (request !== current.current) return
+      if (request !== current.current) return false
+      setOffline(false)
       if (next === null) setView('gone')
       else if (record(next) && next.session_id !== session) setView('other')
       else if (!validView(next) || next.form_id !== id) setView('unavailable')
-      else setView(next)
-      setOffline(false)
+      else {
+        if (!shown || terms(shown) !== terms(next)) {
+          setView(next)
+          if (shown) setProblem({ message: CHANGED_MESSAGE })
+          return false
+        }
+        return true
+      }
     } catch {
-      if (request === current.current) setView('unavailable')
+      if (request !== current.current) return false
+      if (shown) setProblem({ message: 'Couldn’t check the form. Try again.' })
+      else setView('unavailable')
     }
+    return false
   }, [id, session])
 
   useEffect(() => {
@@ -99,9 +111,15 @@ export function useForm(id: string, session: string) {
     sending.current = true
     current.current++
     setProblem(undefined)
-    setPending(answer && view.checks ? 'Checking…' : 'Sending…')
-    let refresh = true
+    setPending(answer ? 'Reading the form…' : 'Sending…')
+    let refresh = false
     try {
+      if (answer) {
+        const checked = await read(view)
+        if (!mounted.current || !checked) return
+        setPending(view.checks ? 'Checking…' : 'Sending…')
+      }
+      refresh = true
       const reply = await iii.call(answer ? FILL : DEFER, { form_id: id, ...answer }, { timeoutMs: 45000 })
       if (!mounted.current) return
       if (answer && record(reply) && reply.refused) {
@@ -127,5 +145,5 @@ export function useForm(id: string, session: string) {
       if (mounted.current) setPending(undefined)
     }
   }
-  return { view, pending, problem, offline, send, retry: () => retry((n) => n + 1), clear: () => setProblem(undefined) }
+  return { view, pending, problem, changed: problem?.message === CHANGED_MESSAGE, offline, send, retry: () => retry((n) => n + 1), clear: () => setProblem(undefined) }
 }
