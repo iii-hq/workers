@@ -1,6 +1,10 @@
 import type { Editor } from '@tiptap/core'
 import type { Mark, Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { type EditorState, NodeSelection, TextSelection } from '@tiptap/pm/state'
+import {
+  type EditorState,
+  NodeSelection,
+  TextSelection,
+} from '@tiptap/pm/state'
 import { buildTiptapContent } from '@/lib/composer-editor/from-markdown'
 import {
   draftText,
