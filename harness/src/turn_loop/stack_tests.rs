@@ -5056,6 +5056,17 @@ async fn send_frames(
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
+/// Whether the approval gate asks the person about the call in `question`. `asks_about`
+/// lists what it asks about, each entry a part of such a question, and `asks_because`
+/// is the reason it gives.
+fn gate_asks(hooks: &Value, question: &Value) -> bool {
+    let parts = hooks["asks_about"].as_array().into_iter().flatten();
+    parts.filter_map(Value::as_object).any(|part| {
+        let mut fields = part.iter();
+        fields.all(|(field, value)| question[field] == *value)
+    })
+}
+
 /// The error a refused engine call answers unless a test names another.
 fn store_busy() -> Value {
     json!({"code": "UNAVAILABLE", "message": "store busy"})
@@ -5271,6 +5282,10 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 continue;
             }
             let result = match function.as_str() {
+                "approval::evaluate" if gate_asks(&hooks, &data) => {
+                    let why = hooks["asks_because"].as_str();
+                    json!({"verdict": "needs_approval", "reason": why.unwrap_or("no rule allows it")})
+                }
                 hook if !hooks[hook].is_null() => hooks[hook].clone(),
                 "engine::workers::register" => json!({"success": true}),
                 // All that came until now, for a test that waits for a thing of it.

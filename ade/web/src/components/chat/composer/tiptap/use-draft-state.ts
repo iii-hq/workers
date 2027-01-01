@@ -9,8 +9,11 @@ import {
 import { uid } from '@/hooks/use-conversations'
 import {
   type DraftAttachmentChange,
+  type DraftPlaces,
   mergeSyncedAttachments,
+  placesOf,
   restoredDraftAttachment,
+  withoutPlace,
 } from '@/lib/attachments/draft-attachments'
 import {
   attachmentsFromFiles,
@@ -45,11 +48,6 @@ import { isInCodeBlock } from './code-position'
 import type { DraftEditorHandle } from './DraftEditor'
 import type { ChipPlacement, SentDraft } from './draft'
 
-function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
-  void offset
-  return attachment
-}
-
 const WAITS_FOR_FILES = 'This goes out as soon as its files are here.'
 
 /** A send that waits: what was written then. */
@@ -83,7 +81,7 @@ export function useDraftState(
   const [hasText, setHasText] = useState(textRef.current.trim() !== '')
   // A file's place counts for opening the draft only: the text can change.
   const [files, setFiles] = useState<Attachment[]>(() =>
-    (draft.initialAttachments ?? []).map(withoutOffset),
+    (draft.initialAttachments ?? []).map(withoutPlace),
   )
   const filesRef = useRef(files)
   const show = useCallback((next: Attachment[]) => {
@@ -333,21 +331,26 @@ export function useDraftState(
     sendBeside(beside)
   }, [ready, submit])
 
+  // Where the chips stand in `textRef`: the editor is gone when it is asked.
+  const placesRef = useRef<DraftPlaces | undefined>(undefined)
   /** The person changed the draft in the editor. */
   const onEditorChange = useCallback(
-    (text: string, ids: string[]) => {
+    (
+      text: string,
+      ids: string[],
+      places: DraftPlaces | undefined,
+      hasMoved: boolean,
+    ) => {
       // When only a file went, the words stay unsaid: another view of the chat
       // can have newer ones.
-      const isNewText = text !== textRef.current
+      const isNewDraft = text !== textRef.current || hasMoved
       textRef.current = text
+      placesRef.current = places
       setHasText(text.trim() !== '')
       if (waiting.current?.text !== text) setWaiting(null)
       if (waitsForFiles.current !== null && waitsForFiles.current !== text) {
         waitsForFiles.current = sentInWord.current ? text : null
         if (!sentInWord.current) setNotice(null)
-      }
-      if (browsedRef.current === null && isNewText) {
-        hostRef.current.draft.onTextChange(text)
       }
       const present = new Set(ids)
       const kept = filesRef.current.filter((file) => present.has(file.id))
@@ -372,19 +375,15 @@ export function useDraftState(
           reason: 'attach',
         })
       }
+      // After the files: a place counts for one the draft has.
+      if (browsedRef.current === null && isNewDraft) {
+        hostRef.current.draft.onTextChange(text, places)
+      }
     },
     [reportFiles, setWaiting],
   )
   // Files whose chip was deleted, for an undo to bring back with their bytes.
   const deleted = useRef(new Map<string, Attachment>())
-
-  // The places are used up; saved with the draft they would soon be wrong.
-  useEffect(() => {
-    const { initialAttachments, onAttachmentsChange } = hostRef.current.draft
-    if (initialAttachments?.some((file) => file.offset !== undefined)) {
-      onAttachmentsChange(filesRef.current, { reason: 'hydrate' })
-    }
-  }, [])
 
   // Ids, bytes and thumbnails the host learned since.
   const { syncedAttachments } = draft
@@ -492,7 +491,7 @@ export function useDraftState(
           const offset = at.get(file.id)
           return offset === undefined
             ? []
-            : [{ ...withoutOffset(file), offset }]
+            : [{ ...withoutPlace(file), offset }]
         }),
         hostRef.current.chat.sessionId,
       )
@@ -547,6 +546,10 @@ export function useDraftState(
           reportFiles([...here, ...withOwnNames(back, here)], {
             reason: 'attach',
           })
+          // The words came before the files and said nothing of their places.
+          if (browsedRef.current === null) {
+            hostRef.current.draft.onTextChange(textRef.current, editor.places())
+          }
         }
       })
       return true
@@ -566,8 +569,9 @@ export function useDraftState(
       browse(target.id)
       loaded.current = target
       const count = browseCount.current
-      show(target.attachments.map(withoutOffset))
+      show(target.attachments.map(withoutPlace))
       textRef.current = target.text
+      placesRef.current = placesOf(target.attachments)
       setHasText(target.text.trim() !== '')
       editorRef.current?.load(target.text, target.attachments)
       if (target.id !== null) {
@@ -624,9 +628,16 @@ export function useDraftState(
     () => () => {
       const id = browsedRef.current
       if (id === null) return
+      const text = textRef.current
+      const lead = text.length - text.trimStart().length
       hostRef.current.queue?.onAbandon(id, {
-        text: textRef.current.trim(),
-        attachments: filesRef.current,
+        text: text.trim(),
+        attachments: filesRef.current.map((file) => {
+          const at = placesRef.current?.get(file.id)
+          return at === undefined
+            ? file
+            : { ...file, offset: Math.max(at - lead, 0) }
+        }),
       })
     },
     [],
@@ -716,6 +727,11 @@ export function useDraftState(
     }
   }, [attachFiles, externalInput, isHidden, sessionId])
 
+  const mention = useCallback(
+    (token: string) => editorRef.current?.mention(token),
+    [editorRef],
+  )
+
   return {
     files,
     hasContent: hasText || files.length > 0,
@@ -727,6 +743,7 @@ export function useDraftState(
     submit,
     attach,
     attachFiles,
+    mention,
     history,
     onEditorChange,
     onPaste,

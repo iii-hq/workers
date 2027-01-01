@@ -13,10 +13,17 @@ claude-code::sessions::list
 claude::harness::adopt
 claude::harness::cancel
 claude::harness::release
+cockpit::state::compare-and-set
+cockpit::widgets::kept
+cockpit::widgets::on-conversation-deleted
+cockpit::widgets::on-event
+cockpit::widgets::open
+cockpit::widgets::report
 cron::state::compare-and-set
 cron::state::get
 cron::state::list
 engine::observers::dispose
+gantry::middleware
 harness::agent-named
 harness::ask::answer
 harness::ask::dismiss
@@ -51,6 +58,7 @@ harness::outside::feed
 harness::outside::judge
 harness::outside::on-event
 harness::regenerate-title
+harness::retry
 harness::side-chat::said
 harness::state::compare-and-set
 harness::state::get
@@ -65,6 +73,7 @@ iii::background::on-changed
 iii::background::read
 iii::background::stop
 kanban::question::answer
+laptop::gantry::middleware
 laptop::mcp-server::handler
 laptop::shell::kill-session-jobs
 mcp-client::login::start
@@ -93,8 +102,3 @@ shell::kill-session-jobs
 state::claim-namespace
 widget::call
 widget::feed
-widgets::kept
-widgets::on-conversation-deleted
-widgets::on-event
-widgets::open
-widgets::report

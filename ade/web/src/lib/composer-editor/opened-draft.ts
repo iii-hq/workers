@@ -1,5 +1,6 @@
 import type { Node as ProseMirrorNode, Schema } from '@tiptap/pm/model'
 import { buildDocJson } from './from-markdown'
+import { withSkillSpaces } from './skill-space'
 import { serializeEditorDoc } from './to-markdown'
 
 /** A saved draft as the editor opened it. */
@@ -31,9 +32,13 @@ function blockShape(doc: ProseMirrorNode): string {
  * own `value`, not to this text.
  */
 export function draftText(doc: ProseMirrorNode, opened: OpenedDraft): string {
-  const { value } = serializeEditorDoc(doc)
+  const map = serializeEditorDoc(doc)
+  const openedMap = serializeEditorDoc(opened.doc)
+  const { text } = withSkillSpaces(map)
+  // `value` alone can't tell the skill `reviewplease` from `review` and a word.
   const unchanged =
-    value === serializeEditorDoc(opened.doc).value &&
+    map.value === openedMap.value &&
+    text === withSkillSpaces(openedMap).text &&
     blockShape(doc) === blockShape(opened.doc)
-  return unchanged ? opened.text : value
+  return unchanged ? opened.text : text
 }

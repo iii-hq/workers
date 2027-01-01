@@ -1,7 +1,7 @@
 //! The functions that say what there is and change nothing, for the workers that
-//! let something run by itself what only reads: the chat of `home`, and the
-//! widgets that agents write (`widgets`). And the ones that say what happened,
-//! which a widget may observe.
+//! let something run by itself what only reads: in `cockpit`, the chat of the
+//! Dashboard and the widgets that agents write. And the ones that say what
+//! happened, which a widget may observe.
 //!
 //! The engine has no word for either, and a function's name proves nothing, so
 //! these are tables of exact ids. What is not here asks. A worker says the same of
@@ -25,6 +25,7 @@ use serde_json::Value;
 /// credential was used, something of its own put right that it puts right by
 /// itself too.
 pub const READ: &[&str] = &[
+    "cockpit::dashboard::get",
     "home::get",
     // The engine, its workers and what they can do.
     "engine::functions::list",
@@ -148,9 +149,9 @@ pub const READ: &[&str] = &[
     "canvas::rounds::list",
     "canvas::rounds::get",
     "canvas::notes::list",
-    "widgets::guide",
-    "widgets::list",
-    "widgets::read",
+    "cockpit::widgets::guide",
+    "cockpit::widgets::list",
+    "cockpit::widgets::read",
     "iii-cloud::alerts",
     "iii-cloud::check::get",
     "iii-cloud::environments::options",
@@ -201,9 +202,11 @@ pub const READ: &[&str] = &[
 /// that somebody talks to reads them as it reads the rest, and nothing calls them
 /// over and over by itself, as a widget would.
 pub const READ_AND_MORE: &[&str] = &[
-    // Makes the chat of Home when there is none.
+    // Makes the chat of the Dashboard when there is none.
+    "cockpit::dashboard::look",
     "home::look",
     // Calls the functions that other workers named for a widget's choices.
+    "cockpit::dashboard::widgets",
     "home::widgets",
     // May ask a model that is paid for, and says no function twice to a chat.
     "directory::search_functions",
@@ -296,7 +299,7 @@ pub const TELLS: &[&str] = &[
     "router::models::on-changed",
     "router::provider::on-changed",
     "tunnel::on-changed",
-    "home::on-changed",
+    "cockpit::dashboard::on-changed",
     "worktree::on-created",
     "worktree::on-claimed",
     "worktree::on-released",

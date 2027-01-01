@@ -14,6 +14,7 @@ import {
   type Transaction,
 } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
+import type { DraftPlaces } from '@/lib/attachments/draft-attachments'
 import type { RichDocMap } from '@/lib/composer-editor/doc-runs'
 import type { ComposerListEdit } from '@/lib/composer-editor/list-continuation'
 import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
@@ -25,6 +26,7 @@ import {
   serializedMarkdownOffset,
 } from '@/lib/composer-editor/offsets'
 import { type OpenedDraft, openDraft } from '@/lib/composer-editor/opened-draft'
+import { withSkillSpaces } from '@/lib/composer-editor/skill-space'
 import {
   copiedLength,
   selectionAsDoc,
@@ -53,16 +55,21 @@ export function attachmentIds(doc: ProseMirrorNode): string[] {
  * The draft as a message: the document's own Markdown, which the chips' places
  * are measured in. What is saved meanwhile is `draftText`.
  */
-export function sentDraft(doc: ProseMirrorNode): SentDraft {
+export function sentDraft(
+  doc: ProseMirrorNode,
+  /** Only so much of the document's own Markdown. */
+  length = Number.POSITIVE_INFINITY,
+): SentDraft {
   const map = serializeEditorDoc(doc)
+  const { text, at } = withSkillSpaces(map)
   return {
-    text: map.value,
+    text: text.slice(0, at(length)),
     chips: map.runs.flatMap((run) =>
       run.nodeName === COMPOSER_ATTACHMENT_NODE
         ? [
             {
               id: String(doc.nodeAt(run.pmPos)?.attrs.id ?? ''),
-              offset: run.mdStart + run.openLen,
+              offset: at(run.mdStart + run.openLen),
             },
           ]
         : [],
@@ -77,8 +84,37 @@ export function copiedDraft(
   to: number,
 ): SentDraft {
   const part = selectionAsDoc(doc, from, to)
-  const { text, chips } = sentDraft(part)
-  return { text: text.slice(0, copiedLength(doc, to, part)), chips }
+  return sentDraft(part, copiedLength(doc, to, part))
+}
+
+/**
+ * Where each chip stands in `text`, what is saved for `doc`: until the person
+ * changes something that can lack blank lines the document's Markdown has.
+ */
+export function placesInDraft(
+  doc: ProseMirrorNode,
+  text: string,
+): DraftPlaces | undefined {
+  if (attachmentIds(doc).length === 0) return undefined
+  const { text: value, chips } = sentDraft(doc)
+  return new Map(
+    chips.map(({ id, offset }) => [id, savedOffset(text, value, offset)]),
+  )
+}
+
+/** The way back of `serializedMarkdownOffset`, by the same steps. */
+function savedOffset(text: string, value: string, offset: number): number {
+  if (text === value) return offset
+  let index = 0
+  let mapped = 0
+  let target = -1
+  while (index < text.length && mapped < value.length) {
+    if (mapped === offset) target = index
+    if (text[index] === value[mapped] || value[mapped] !== '\n') index += 1
+    mapped += 1
+  }
+  const aligned = index === text.length && mapped === value.length
+  return aligned && target >= 0 ? target : Math.min(offset, text.length)
 }
 
 /** Where an offset in the document's own Markdown is in the document. */
@@ -288,12 +324,13 @@ export function removeChips(editor: Editor, ids: ReadonlySet<string>): void {
   if (tr.docChanged) editor.view.dispatch(tr)
 }
 
-/** The caret and selection as offsets in the document's own Markdown. */
+/** The caret and selection as offsets in the Markdown that `sentDraft` gives. */
 export function markdownSelection(state: EditorState) {
   const map = serializeEditorDoc(state.doc)
-  const at = (pos: number) => flatToMarkdown(map, pmToFlat(map, pos))
+  const spaced = withSkillSpaces(map)
+  const at = (pos: number) => spaced.at(flatToMarkdown(map, pmToFlat(map, pos)))
   return {
-    value: map.value,
+    value: spaced.text,
     start: at(state.selection.from),
     end: at(state.selection.to),
   }

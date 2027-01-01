@@ -420,6 +420,30 @@ describe('one chat', () => {
     expect(isChatStarting(draft.id)).toBe(false)
   })
 
+  it('gives each file its place back, in words that stand elsewhere now', async () => {
+    mocks.startNewChat.mockRejectedValue(new Error('disk full'))
+    const draft = chat()
+    const order: string[] = []
+    deps.chats.setDraftText = (id, text) => {
+      order.push('words')
+      texts.set(id, text)
+    }
+    deps.chats.setDraftAttachments = (id, next) => {
+      order.push('files')
+      files.set(id, next)
+    }
+    texts.set(draft.id, 'and look')
+    files.set(draft.id, [{ ...file, id: 'f2', name: 'b.txt', offset: 3 }])
+    const sent = { ...message, attachments: [{ ...file, offset: 4 }] }
+    await startInBackground(sent, [draft], deps)
+    expect(texts.get(draft.id)).toBe('fix the build\n\nand look')
+    expect(files.get(draft.id)).toMatchObject([
+      { id: 'f1', offset: 4 },
+      { id: 'f2', offset: 18 },
+    ])
+    expect(order).toEqual(['words', 'files'])
+  })
+
   it('is taken in by the composer of a view that is open', async () => {
     mocks.startNewChat.mockRejectedValue(new Error('disk full'))
     const draft = chat()

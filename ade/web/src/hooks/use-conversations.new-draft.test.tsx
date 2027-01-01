@@ -1200,6 +1200,26 @@ describe('unsent chats', () => {
     })
   })
 
+  it('keeps the places when the words and the model change after them', async () => {
+    await boot()
+    const { id } = newChat()
+    const chip = chipOf('placed')
+    const places = (at: number) => new Map([['placed', at]])
+    await act(async () => {
+      api.setDraftAttachments(id, [chip])
+      api.setDraftText(id, 'see  for the numbers', places(4))
+    })
+    await act(async () =>
+      api.setDraftText(id, 'Please see  for the numbers', places(11)),
+    )
+    await act(async () => api.setModel(id, 'openai::gpt-6-astra'))
+    await settle()
+    expect(record(id)).toMatchObject({
+      text: 'Please see  for the numbers',
+      files: [{ id: 'placed', offset: 11 }],
+    })
+  })
+
   it('writes nothing over another tab when it only reads files back', async () => {
     const chip = chipOf('back')
     const { file, ...named } = chip

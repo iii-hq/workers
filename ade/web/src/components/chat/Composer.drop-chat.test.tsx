@@ -52,8 +52,6 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-const later = () => new Promise((resolve) => setTimeout(resolve, 20))
-
 const render = (props: Partial<React.ComponentProps<typeof Composer>> = {}) =>
   act(async () => {
     root.render(
@@ -76,8 +74,6 @@ const render = (props: Partial<React.ComponentProps<typeof Composer>> = {}) =>
         />
       </section>,
     )
-    // The mention providers load.
-    await later()
   })
 
 const editable = () =>
@@ -88,8 +84,7 @@ const chip = () => document.querySelector('[data-worker-mention="session"]')
 
 const update = (change: () => void) =>
   act(async () => {
-    editable().__lexicalEditor.update(change)
-    await later()
+    editable().__lexicalEditor.update(change, { discrete: true })
   })
 
 /** Select from `start` to `end` in the draft's first words. */
@@ -115,7 +110,6 @@ function drag(data: Record<string, string>, files: File[] = []) {
     Object.defineProperty(event, 'dataTransfer', { value: dataTransfer })
     await act(async () => {
       document.querySelector('[data-transcript]')?.dispatchEvent(event)
-      await later()
     })
     return event
   }
@@ -178,7 +172,6 @@ it('is one step to undo', async () => {
   expect(chip()).not.toBeNull()
   await act(async () => {
     editable().__lexicalEditor.dispatchCommand(UNDO_COMMAND, undefined)
-    await later()
   })
   expect(chip()).toBeNull()
   expect(onTextChange).toHaveBeenLastCalledWith('compare with')

@@ -100,6 +100,10 @@ A sandbox operation answers as the router's `sandbox::<op>` and as the adapter's
 once a read of `sandbox::adapter::info` succeeds, at startup and on each registry change. If it
 fails, for example because RBAC refuses it, the harness logs a warning and the adapter's ids stay
 callable until a later read succeeds.
+A function of iii's workers that got a new name answers under both
+([`crates/renamed-functions`](https://github.com/iii-hq/workers/blob/main/crates/renamed-functions/src/lib.rs)).
+A `functions.deny` or `ask_each` glob, or a hook's `functions` glob, written for either name covers
+both; `functions.allow` and `functions.ask` give only the name they say.
 Between running a function and refusing it there is asking the person:
 `options.functions.ask` and `ask_each` (see [A conversation's limits](#a-conversations-limits)).
 
@@ -381,14 +385,35 @@ capability-walled out of the orchestration surface (`harness::spawn`,
 `options: { orchestrator: true }`; spawn `options.system_prompt` remains the
 identity escape hatch.
 
-iii's own prompt ends with a few words on widgets ("Showing something") where the
-conversation can write them: `widgets::write` is on the engine and the policy offers it.
-The first prompt of the conversation decides, and later ones repeat it, so a worker that
-comes or goes changes no prompt that a provider has cached. iii's own words are the embedded
-prompt and a profile that the directory marks as built in, or as the `iii/base` kit's and not
-modified, and that extends nothing. A prompt or a profile that a person wrote or edited stays
-as it is, and a sub-agent has no such words. They are a fixed table of the harness
-(`src/prompt/lines.rs`): a worker can't add a sentence there.
+After the prompt come a few words on a function, where that function is on the engine and the
+policy offers it:
+
+| Words | Function | Goes under | In a spawn without a parent turn | In a sub-agent |
+|---|---|---|---|---|
+| "Asking for a key" | `secrets::form::ask` | iii's own prompt, and every profile | the same | no |
+| "Showing something" | `cockpit::widgets::write` | iii's own prompt and profiles | the same | no |
+
+A spawn without a parent turn (the console, a worker, the CLI) is a conversation at the top:
+the harness lets it show a form, and `cockpit::widgets::write` takes its widgets.
+
+iii's own words are the embedded prompt and a profile that the directory marks as built in, or
+as the `iii/base` kit's and not modified, and that extends nothing. A profile that a person or
+another kit wrote gets the first line and no other, also when it speaks of private forms
+itself: an agent that wasn't told asks for a password in words, and then the password is in
+the conversation. The profile does not change. Its file, what `directory::agents::get` answers
+and a kit made from it stay as their author left them; the line is added to the prompt that
+the conversation begins with. `harness::system-prompt::get { session_id }` shows that prompt,
+once the conversation has begun.
+
+The first prompt of the conversation decides, and later ones repeat it, also when a spawn
+gives a task to a conversation that is there, so a worker that comes or goes changes no prompt
+that a provider has cached. One that an older harness began, with these words in its default
+prompt, has the line wherever its prompt is made again. A conversation that begins with a
+turn that owes a JSON value has no words on private forms, as nobody is there to fill one in;
+in a later turn of that kind the harness refuses the form. A sub-agent has none of these
+words, and neither has a prompt that a caller sends with `override`, nor the person's own
+`system-prompts/default`. They are a fixed table of the harness (`src/prompt/lines.rs`): a
+worker can't add a sentence there.
 
 A spawn may also give its child a display-only identity with
 `display: { name, icon?, color? }`. `name` is trimmed, cut to its first 48
@@ -525,8 +550,9 @@ resolves it ONCE via `directory::agents::get` and freezes the result onto the
 turn: the profile's RESOLVED system prompt — the directory composes `extends`
 chains root-first, so `tech-lead` extending the bundled `iii` base arrives as
 the full iii doctrine followed by the tech-lead body — IS the session
-identity. Nothing built-in sits underneath it and no prefix is added (only iii's own
-profiles may end with the words on widgets, see [System prompt](#system-prompt)); the
+identity. Nothing built-in sits underneath it and no prefix is added (after it come the
+words on private forms, and under iii's own profiles those on widgets, see
+[System prompt](#system-prompt)); the
 usual per-step runtime context (session id, working directory, response language, composer args, policy aid,
 skills index, hook injections) follows it. A profile whose `extends` chain does not resolve is refused as an
 invalid request with the directory's D415 text. The profile's `skills` are
@@ -1298,7 +1324,7 @@ through a console/operator surface answers.
 An agent that needs a key, a password or an address asks for it with a
 [private form](https://github.com/iii-hq/workers/tree/main/secrets#private-forms)
 of the `secrets` worker, never in the conversation and never with
-`harness::ask`; the system prompt says so. Like `harness::ask`, the call is
+`harness::ask`; [the prompt says so](#system-prompt), under every profile. Like `harness::ask`, the call is
 answered by the turn loop: it shares the "one per step" rule, needs a person
 (no sub-agent, no JSON output contract), and ends the turn. The harness says
 which conversation asks and when it began, whatever the arguments say, and
@@ -1410,7 +1436,8 @@ script). All of that is one conversation here: once a list was held back in one
 of them, they are in all, later ones too. A conversation that the person opens
 starts without any of it. After a few different answers with a key or a password
 cut out of them, every such answer is held back as well
-(`private_value_repeated`); the same words again count once. The widgets of a
+(`private_value_repeated`); the same words again count once, and an observed call
+that the approval gate keeps back counts for nothing. The widgets of a
 conversation count apart from its agent, all of them together. The person is
 told in the conversation. A new form starts this count again, and so does a
 restart.
@@ -1848,7 +1875,7 @@ known serves meanwhile. After 2 s a worker is left out, as one that fails is.
 to ask again: a worker's own event, one that came or went, or a late answer. The
 workers' events are only followed while somebody observes this one. Agents can't
 call it: it answers for any conversation. Which of them show, and in which order, is the person's
-choice, kept by the `home` worker.
+choice, kept by the `cockpit` worker.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with
@@ -2019,7 +2046,9 @@ other: `harness::function::resolve` with `execute` (and its `fs_scope.grants`) o
 must come from the connection that registers the holding function, in the harness's
 namespace. The engine stamps that connection on the call. Any other caller gets
 `harness/rejected` with code `function.resolve_not_holder`, and the call keeps waiting. A
-pending call that no hook holds takes its result from any worker. approval-gate sends
+pending call that no hook holds takes its result from any worker. The answer to a card of the
+harness's own (a conversation's limits, a side chat) settles the call only while it waits for
+that card: one that a hook holds by then waits for that hook's worker. approval-gate sends
 `fs_scope` only with the answer to a folder request, so an `execute` that carries it leaves a
 call that `approval::gate` holds waiting (`resolved: false`).
 
@@ -2080,7 +2109,7 @@ message sent into one that a person wrote: any other (a notification, another ag
 not be taken for a command of the agent's (`!ls`, `/login`) or for the answer to a card. One
 that declares `limits` lets its
 agent skip none of its own permission questions in such a conversation and puts every shell
-command to `harness::limits::check` before it runs (a call of `widgets::*` in one has to say this
+command to `harness::limits::check` before it runs (a call of `cockpit::widgets::*` in one has to say this
 conversation's `session_id`: its function gets no more than the agent's word). One that does not declare it gets no
 message under a policy that asks: `limits_not_held`, whose message says which harnesses do.
 That is by what its worker declares when the message would reach it, so an older worker put
@@ -2134,7 +2163,7 @@ permission question.
 
 A widget that the agent wrote reads while the person looks at it, and does something when
 they touch a button of it. No turn makes those calls, so the worker that runs the widget
-(`widgets`) hands each one to the harness, which holds it to what the conversation itself
+(`cockpit`) hands each one to the harness, which holds it to what the conversation itself
 may do: the lists of its last turn's policy, its limits and what the person always allows
 in it, `approval::evaluate`, and the other `pre_call` and `post_call` hooks.
 
@@ -2181,7 +2210,18 @@ filters? }`, and gets `{ event }` for each event of `function_id`:
 
 - It is judged as the agent's own `harness::observe` is in a turn: what an observer may
   read, the lists, the limits, the gate with the source and its args, and the hooks.
-  Nobody is asked: `would_ask` refuses it.
+  Nobody is asked: `would_ask` refuses it. An observer of a source that is not an event
+  (`<worker>::on-<event>`, `publish`) hears the calls others make of it, so the gate is
+  asked about that function too: whether it runs without asking when it is given no
+  arguments. If it doesn't, `not_allowed` refuses it.
+- Before each event of such a source, the gate is asked whether it allows that very call,
+  with its arguments, under the limits that the conversation has by then: the rule that
+  holds for what agents observe. A call it doesn't allow isn't passed on. Neither is one
+  whose arguments aren't known where the project has a gate, as those of a source that
+  delivers itself. The harness's log says so, with nothing of the call, and the observer
+  stays. When the gate fails, what it said is in the log as it came, and that can quote
+  the call, unless a private value is stored. The gate's own calls of the source, which it makes to answer this, aren't passed
+  on either. About an event none of this is asked.
 - Every call the harness makes, for any conversation, is one of the source's too. What
   another conversation was answered isn't passed on, by the rule that holds for what
   agents observe: only the calls of this conversation and of its sub-agents are, and those
@@ -2191,9 +2231,11 @@ filters? }`, and gets `{ event }` for each event of `function_id`:
   what it writes itself (the rules of the conversation, its turns), and of approval-gate's
   mode, its "always" and its settings, once each is in force. A change it isn't told of (a
   record written into `state` by another program, a policy hook that decides otherwise now)
-  counts within the 3 seconds. When they say no, or the conversation is gone, the observer
-  ends in `error` with the code. While the gate doesn't answer nothing is passed on, and
-  the observer stays.
+  counts within the 3 seconds. Where the answers about one event take longer than that to
+  come, it counts within that time instead: the event goes out by what they say, since asking
+  until each of them is fresh would never end with a slow gate. When the rules say no, or the
+  conversation is gone, the observer ends in `error` with the code. While the gate doesn't
+  answer nothing is passed on, and the observer stays.
 - An event over 64 KiB is dropped, and so are one more than 64 that wait, and a delivery of
   iii that this harness can't read: whose call it was isn't known. A source that
   waits for its observers' answer gets a yes at once, whatever comes of the event.
@@ -3814,7 +3856,29 @@ and its sub-agents did themselves, nor of its own `session::*` events (`own-call
 would notify itself for as long as nobody looks. The
 session's dispatch policy must allow that function, as it must allow a target
 or a condition; functions no agent may call (credential and private state
-accessors, `harness::observer::deliver`) are refused either way. `workflow::start`
+accessors, `harness::observer::deliver`) are refused either way. An observer of a
+function that is not an event (`<worker>::on-<event>`, `publish`) hears the calls
+others make of it, so the approval gate must allow that function too. It is asked
+twice. When the agent observes, no call is there yet, so the question is whether the
+function runs without asking when it is given no arguments: one the gate would ask
+about, or cannot answer for, is not observed. Before each delivery the question is
+whether the gate allows that very call: it is given its arguments, as a rule can
+allow only some (its `args`). Both times a function that only the gate's policy
+function allows counts as one it asks about (`approval::evaluate`). That function
+is asked at each delivery no rule decides, so it must not itself call a function
+that a conversation observes and no rule decides: the harness would ask about that
+call too, and about the next, until the observer is removed. A call the gate does
+not allow is held back, with one entry in the timeline that says why, and the
+observer stays. So is a call whose arguments are not known, because they are a list
+or a plain value or because the source delivers itself (`onObservationDeliver`),
+unless the project has no gate; a worker gives such a source an `on-<event>` name
+to be heard. The gate is given the arguments as the observer would read them, with
+every [private value](#private-forms-secretsformask) cut out: it is a worker too, and
+such a value goes to none but the one that needs it. Arguments that nobody could cut
+count as not known. The entry has nothing of the call in it, and what the gate says
+when it fails goes to the log. An observer with `filters` gets no entry: the source
+sent the call because they matched it, so the entry would say what the call had in
+it. `workflow::start`
 is refused as a target, and a stored binding that names it does not fire: a
 delivered call skips the pre-call hook that stamps the caller's folder. Allowing a
 private event source (`state::on-changed`, `shell::on-job-finished`,

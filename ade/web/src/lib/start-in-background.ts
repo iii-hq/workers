@@ -570,9 +570,10 @@ function giveBack(
 ): void {
   chats.endFirstSend?.(id)
   const back = [{ id: 'not-sent', ...message }]
-  const files = filesWithPulledBack(chats.getDraftAttachments(id), back)
-  const text = draftWithPulledBack(chats.getDraftText(id), back)
+  const typed = chats.getDraftText(id)
+  const files = filesWithPulledBack(chats.getDraftAttachments(id), back, typed)
+  // The words first: each file says where it stands in them.
+  chats.setDraftText(id, draftWithPulledBack(typed, back))
   if (files.length > 0) chats.setDraftAttachments(id, files)
-  chats.setDraftText(id, text)
   refillComposers(id)
 }

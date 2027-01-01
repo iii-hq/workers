@@ -6,14 +6,15 @@ import { Slice } from '@tiptap/pm/model'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { act, createRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { buildDocJson } from '@/lib/composer-editor/from-markdown'
 import { flatToPm, markdownToFlat } from '@/lib/composer-editor/offsets'
+import { openDraft } from '@/lib/composer-editor/opened-draft'
 import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
 import type { Attachment } from '@/types/chat'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
-import { markdownSelection } from './draft'
+import { copiedDraft, markdownSelection } from './draft'
 
 const file = (id: string): Attachment => ({
   id,
@@ -208,7 +209,7 @@ it('reports a chip that is deleted and one that comes back', async () => {
   const editor = handle.editor()!
   await act(async () => editor.commands.selectAll())
   await act(async () => editor.commands.deleteSelection())
-  expect(onChange.mock.lastCall).toEqual(['', []])
+  expect(onChange.mock.lastCall).toEqual(['', [], undefined, false])
   await act(async () => editor.commands.undo())
   expect(onChange.mock.lastCall?.[1]).toEqual(['a'])
 })
@@ -559,6 +560,122 @@ it.each(['one\r\ntwo', 'one\rtwo', 'one\ntwo'])(
   },
 )
 
+// Prevents: `/skill:reviewplease`, while the box shows the skill.
+describe("words right beside a skill's chip", () => {
+  const write = async (
+    draft: string,
+    side: 0 | 1,
+    text: string,
+    chips = '',
+  ) => {
+    const files = chips ? [{ ...file(chips), offset: draft.length }] : []
+    const { view } = (await open(draft, files)).editor()!
+    let at = -1
+    view.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'composer-token') at = pos
+    })
+    await act(async () =>
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, at + side),
+        ),
+      ),
+    )
+    await type(text)
+    return ref.current!.read()
+  }
+
+  it.each<[string, 0 | 1, string, string]>([
+    ['/skill:review now', 1, 'please', '/skill:review please now'],
+    ['see /skill:review', 0, 'a b', 'see a b /skill:review'],
+    ['/skill:review', 1, '. Then', '/skill:review. Then'],
+    ['/skill:review', 1, '.x', '/skill:review .x'],
+    ['/skill:review', 1, '-x', '/skill:review -x'],
+    ['/skill:a /skill:b', 0, 'x', '/skill:a x /skill:b'],
+    ['/skill:review', 0, '(a)', '(a) /skill:review'],
+    ['/skill:review', 0, '"', '" /skill:review'],
+    ['/skill:review', 0, '😀', '😀 /skill:review'],
+    ['/skill:review', 0, '(', '(/skill:review'],
+    ['/skill:review', 0, '~', '~ /skill:review'],
+    ['/skill:review', 0, '**', '** /skill:review'],
+    ['/skill:review it**', 0, '**', '**/skill:review it**'],
+    ['/skill:review', 0, 'x**', 'x** /skill:review'],
+  ])('in %j, on side %d: %j', async (draft, side, text, sent) => {
+    expect((await write(draft, side, text)).text).toBe(sent)
+    expect(saved()).toBe(sent)
+  })
+
+  // Prevents: the draft is taken for the one it was opened from.
+  it('tells them from a skill whose name they spell', async () => {
+    const { view } = (await open('/skill:reviewplease')).editor()!
+    const { schema } = view.state
+    const [review] = openDraft(schema, '/skill:review').doc.firstChild!.children
+    await act(async () =>
+      view.dispatch(
+        view.state.tr.replaceWith(1, 2, [review, schema.text('please')]),
+      ),
+    )
+    expect(saved()).toBe('/skill:review please')
+  })
+
+  it('writes one space between two skills', async () => {
+    const { view } = (await open('/skill:a /skill:b')).editor()!
+    await act(async () => view.dispatch(view.state.tr.delete(2, 3)))
+    expect(view.state.doc.textContent).toBe('')
+    expect(ref.current!.read().text).toBe('/skill:a /skill:b')
+  })
+
+  it('reads a skill that is typed in front of another one to its end', async () => {
+    const { text } = await write('/skill:a', 0, '/skill:review ')
+    expect(text).toBe('/skill:review /skill:a')
+  })
+
+  it('leaves bold words bold', async () => {
+    const { view } = (await open('/skill:review please')).editor()!
+    await act(async () => {
+      ref.current!.editor()!.commands.selectAll()
+      ref.current!.editor()!.commands.toggleBold()
+    })
+    await act(async () =>
+      view.dispatch(
+        view.state.tr.setSelection(TextSelection.atStart(view.state.doc)),
+      ),
+    )
+    expect(ref.current!.read().text).toBe('**/skill:review please**')
+  })
+
+  it('keeps the place of a file behind them', async () => {
+    const { text, chips } = await write('/skill:review now', 1, 'please', 'a')
+    expect(text).toBe('/skill:review please now')
+    expect(chips).toEqual([{ id: 'a', offset: text.length }])
+  })
+
+  // Prevents: two items become one, as the edit is measured without the space.
+  it('nests the item below them, and takes that back', async () => {
+    await write('- /skill:review\n- next', 1, 'please')
+    await act(async () => {
+      const { view } = ref.current!.editor()!
+      view.dispatch(
+        view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)),
+      )
+    })
+    await press('Tab')
+    expect(saved()).toBe('- /skill:review please\n  - next')
+    await press('Tab', { shiftKey: true })
+    expect(saved()).toBe('- /skill:review please\n- next')
+  })
+
+  it('copies them with the space', async () => {
+    await write('/skill:review now', 1, 'please')
+    const { view } = ref.current!.editor()!
+    await act(async () => ref.current!.editor()!.commands.selectAll())
+    const { from, to } = view.state.selection
+    expect(copiedDraft(view.state.doc, from, to).text).toBe(
+      '/skill:review please now',
+    )
+  })
+})
+
 it('puts lines from a dictation tool where the browser says', async () => {
   const { view } = (await open('a old b')).editor()!
   const text = view.domAtPos(1).node.firstChild ?? view.domAtPos(1).node
@@ -639,7 +756,12 @@ it('takes chips out whose files are gone', async () => {
     { ...file('b'), offset: 4 },
   ])
   await act(async () => handle.removeChips(new Set(['b'])))
-  expect(onChange.mock.lastCall).toEqual(['one two', ['a']])
+  expect(onChange.mock.lastCall).toEqual([
+    'one two',
+    ['a'],
+    new Map([['a', 0]]),
+    false,
+  ])
 })
 
 const paste = (text: string) =>
@@ -931,9 +1053,14 @@ it('replaces a chip with what is typed after Select All, until an undo', async (
   const handle = await open('see it', [{ ...file('a'), offset: 4 }])
   await act(async () => handle.editor()!.commands.selectAll())
   await type('(')
-  expect(onChange.mock.lastCall).toEqual(['(', []])
+  expect(onChange.mock.lastCall).toEqual(['(', [], undefined, false])
   await act(async () => handle.editor()!.commands.undo())
-  expect(onChange.mock.lastCall).toEqual(['see it', ['a']])
+  expect(onChange.mock.lastCall).toEqual([
+    'see it',
+    ['a'],
+    new Map([['a', 4]]),
+    true,
+  ])
 })
 
 it('reports nothing while the caret only steps into styled words', async () => {
