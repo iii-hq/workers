@@ -63,7 +63,9 @@ export function mountPane() {
   pane.setAttribute('data-chat-session-id', session)
   root = createRoot(pane.appendChild(document.createElement('div')))
 }
-export const render = (props: Partial<React.ComponentProps<typeof Composer>> = {}) =>
+export const render = (
+  props: Partial<React.ComponentProps<typeof Composer>> = {},
+) =>
   act(async () =>
     root.render(
       <Composer

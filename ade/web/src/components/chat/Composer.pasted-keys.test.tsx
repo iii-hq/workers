@@ -16,8 +16,8 @@ import {
   expectKept,
   mountPane,
   NPM,
-  onSubmit,
   OTHER,
+  onSubmit,
   paste,
   press,
   render,
@@ -130,7 +130,9 @@ describe('a key pasted into the draft', () => {
       await act(async () => {
         lexical?.dispatchCommand(command, undefined)
       })
-      expect(lexical?.read(() => $getRoot().getTextContent())).not.toContain(NPM)
+      expect(lexical?.read(() => $getRoot().getTextContent())).not.toContain(
+        NPM,
+      )
     }
     expect(everSaid()).not.toContain(NPM)
     expect(JSON.stringify(Object.entries(localStorage))).not.toContain(NPM)

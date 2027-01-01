@@ -673,7 +673,8 @@ export function ChatView({
     ownHarness: (conversation.harness ?? harnessId) === DEFAULT_HARNESS_ID,
     side: Boolean(side),
     onlyReads:
-      readOnly || conversation.sessionMetadata?.held_to_reads === conversation.id,
+      readOnly ||
+      conversation.sessionMetadata?.held_to_reads === conversation.id,
     functions: functionEntries,
   })
   const harnessControls = harnessUi
