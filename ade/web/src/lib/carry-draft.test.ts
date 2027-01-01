@@ -322,8 +322,12 @@ describe('taking a draft along', () => {
     ).rejects.toThrow('What you wrote didn’t arrive whole.')
   })
 
-  it.each(['', '#/chat', '#/chat/', '#/chat/a/b', '#/traces'])(
-    'finds no chat in %j',
-    (hash) => expect(carriedChatId(hash)).toBeNull(),
-  )
+  it.each([
+    '',
+    '#/carried-chat/',
+    '#/carried-chat/a/b',
+    '#/chat',
+    '#/chat/x',
+    '#/traces',
+  ])('finds no chat in %j', (hash) => expect(carriedChatId(hash)).toBeNull())
 })

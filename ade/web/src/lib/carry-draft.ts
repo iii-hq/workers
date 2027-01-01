@@ -131,7 +131,9 @@ function sameText(a: string | null | undefined, b: string): boolean {
   return (a ?? '').trim() === b.trim()
 }
 
-const CHAT_HASH = '#/chat/'
+// Not `#/chat/<id>`: that is the address of a chat itself, which has to stay for
+// a reload. This one is read once and dropped.
+const CARRIED_HASH = '#/carried-chat/'
 
 /**
  * The new chat of this page, ready to go along with a switch. `read` is asked
@@ -160,14 +162,16 @@ export function carryChat(
       const now = read()
       return now.text !== written.text || names(now) !== names(written)
     },
-    hash: `${CHAT_HASH}${sessionId}`,
+    hash: `${CARRIED_HASH}${sessionId}`,
     left: () => left(written.text),
   }
 }
 
 /** The chat this page was opened for, from its address. */
 export function carriedChatId(hash: string): string | null {
-  const id = hash.startsWith(CHAT_HASH) ? hash.slice(CHAT_HASH.length) : ''
+  const id = hash.startsWith(CARRIED_HASH)
+    ? hash.slice(CARRIED_HASH.length)
+    : ''
   return /^[\w-]+$/.test(id) ? id : null
 }
 

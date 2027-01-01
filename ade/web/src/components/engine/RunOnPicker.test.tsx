@@ -29,7 +29,7 @@ const rack: SavedEngine = {
   url: 'ws://10.0.0.2:49134',
   addedAt: 1,
 }
-const carried = { hash: '#/chat/x' } as Carry
+const carried = { hash: '#/carried-chat/x' } as Carry
 let host: HTMLDivElement
 let root: Root
 const mount = () =>

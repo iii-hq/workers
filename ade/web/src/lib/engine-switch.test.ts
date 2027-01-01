@@ -545,7 +545,7 @@ describe('a switch that takes a draft along', () => {
       steps.push('undo')
     }),
     changed: vi.fn(() => false),
-    hash: '#/chat/s',
+    hash: '#/carried-chat/s',
     left: vi.fn(() => {
       steps.push('left')
     }),
@@ -576,7 +576,7 @@ describe('a switch that takes a draft along', () => {
     for (const { shutdown } of opened) expect(shutdown).toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(ENGINE_SWITCH_SETTLE_MS)
     expect(steps).toEqual(['write', 'reload'])
-    expect(window.location.hash).toBe('#/chat/s')
+    expect(window.location.hash).toBe('#/carried-chat/s')
     window.dispatchEvent(new Event('pagehide'))
     expect(steps).toEqual(['write', 'reload', 'left'])
   })
