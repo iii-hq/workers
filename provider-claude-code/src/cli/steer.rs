@@ -304,6 +304,21 @@ impl Worker {
         if attachment["type"] != "queued_command" {
             return;
         }
+        // A turn's own message may also reach Claude in the middle of
+        // another answer. Its UUID still counts after this line scrolls
+        // out of the part of the transcript read on restart.
+        if let Some(uuid) = attachment["source_uuid"].as_str()
+            && self.with(id, |s| s.way == crate::cli::link::way::Way::Stream) == Some(true)
+            && let Some(turn) = self.links.said.take(uuid)
+        {
+            self.with(id, |s| {
+                if let Some(current) = s.turn.as_mut().filter(|t| t.id == turn) {
+                    current.prompt_seen = true;
+                }
+            });
+            self.save_state();
+            return;
+        }
         let prompt = user_text(&attachment["prompt"]);
         let (taken, _) = self
             .with(id, |s| take_matching(&mut s.steers, &prompt))

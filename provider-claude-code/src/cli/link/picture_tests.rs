@@ -181,3 +181,34 @@ async fn an_original_and_its_preview_give_claude_one_picture() {
     assert_eq!(w.pictures("c1", &said.files).await.len(), 1);
     w.stop();
 }
+
+#[tokio::test]
+async fn a_picture_read_as_a_queued_command_is_not_sent_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    let mut turn = Turn::new("t1", 0);
+    turn.want = Some(Want::default());
+    w.with("c1", |s| {
+        s.way = Way::Stream;
+        s.turn = Some(turn);
+    });
+    w.links.said.note("source", "t1");
+    let prompt = json!([
+        {"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG}},
+        {"type":"text","text":"bake"}
+    ]);
+    w.on_queued_command(
+        "c1",
+        &json!({
+            "type":"queued_command","source_uuid":"source","prompt":prompt
+        }),
+    );
+    assert!(w.links.said.waiting("t1").is_empty());
+    assert!(
+        w.with("c1", |s| s.turn.as_ref().unwrap().prompt_seen)
+            .unwrap()
+    );
+    assert!(calls(&w).is_empty());
+    w.stop();
+}
