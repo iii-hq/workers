@@ -70,7 +70,7 @@ describe.runIf(III_BIN && III_IDE_BIN)('the IDE, with a real Compose', () => {
     const url = `ws://127.0.0.1:${port}`
     // Nothing here may reach an engine or a home folder that is not this test's.
     const inherited = Object.entries(process.env).filter(
-      ([name]) => !name.startsWith('III_'),
+      ([name]) => !/^(?:III|XDG)_/.test(name),
     )
     const env = {
       ...Object.fromEntries(inherited),
@@ -79,8 +79,13 @@ describe.runIf(III_BIN && III_IDE_BIN)('the IDE, with a real Compose', () => {
       III_TELEMETRY_ENABLED: 'false',
       III_ENGINE_WS_URL: url,
     }
-    const start = (...args: string[]) =>
-      started.push(spawn(III_BIN, args, { cwd: home, env, stdio: 'ignore' }))
+    // Each with a group of its own, so what it started can end with it.
+    const start = (...args: string[]) => {
+      const options = { cwd: home, env, stdio: 'ignore', detached: true } as const
+      const child = spawn(III_BIN, args, options)
+      started.push(child)
+      return child
+    }
     const run = `exec ${JSON.stringify(III_IDE_BIN)} --url ${url}`
     writeFileSync(
       at('config.yaml'),
@@ -96,16 +101,18 @@ describe.runIf(III_BIN && III_IDE_BIN)('the IDE, with a real Compose', () => {
       at('ide/iii.worker.yaml'),
       `iii: v1\nname: ide\nscripts:\n  start: ${run}\n`,
     )
-    start('--no-update-check', '-c', at('config.yaml'))
+    const engine = start('--no-update-check', '-c', at('config.yaml'))
     await vi.waitFor(
       () =>
         promisify(execFile)(
           III_BIN,
           ['call', '--engine', url, 'engine::workers::list', '--json', '{}'],
-          { cwd: home, env },
+          { cwd: home, env, timeout: 10_000 },
         ),
       { timeout: 60_000, interval: 300 },
     )
+    // Somebody else's engine could have taken the port: then this one is gone.
+    expect(engine.exitCode).toBeNull()
     start('compose', '--engine', url, '--up', '-f', at('worker-compose.yaml'))
 
     __setIiiClientDepsForTests({
@@ -154,6 +161,12 @@ describe.runIf(III_BIN && III_IDE_BIN)('the IDE, with a real Compose', () => {
       const late = setTimeout(() => child.kill('SIGKILL'), 25_000)
       await gone
       clearTimeout(late)
+      try {
+        // Whatever it left behind.
+        if (child.pid) process.kill(-child.pid, 'SIGKILL')
+      } catch {
+        // Nothing did.
+      }
     }
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }, 60_000)

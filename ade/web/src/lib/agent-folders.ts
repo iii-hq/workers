@@ -25,7 +25,7 @@ const CALLS = 200
 const TOKEN =
   /\d*(?:<<<|<<|>>|<>|>\||[<>])&?|(?:[^\s;&|()<>"'\\#]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*"|'[^']*'|(?<=\S)#)+|[;&|()\n]|#[^\n]*/g
 /** What may stand before a command, and changes nothing about where it runs. */
-const BEFORE = /^(?:\w+=.*|[{!]|if|then|else|while|do|exec)$/
+const BEFORE = /^(?:\w+=.*|[{!]|if|then|elif|else|while|until|do|exec)$/
 /** Programs that run the one they are given, after options of their own. */
 const RUNS = /^(?:time|timeout|env|sudo|nohup|nice|ionice|setsid|stdbuf)$/
 /** Which of their options go to a folder first, and which have a value in the
@@ -51,6 +51,8 @@ const OPTIONS: Record<string, { to?: RegExp; valued?: RegExp }> = {
 const OPENS = /^(?:\{|if|while|until|for|case|select)$/
 const LEADS = /^(?:!|then|elif|else|do|time|-p)$/
 const CLOSES = /^(?:\}|fi|done|esac)$/
+const LOOPS = /^(?:while|until|for|select)$/
+const MOVES = /^(?:cd|pushd)$/
 /** The programs whose words name a folder. */
 const GOES = /^(?:git|cd|pushd|(?:ba|da|z|k)?sh)$/
 /** Programs that run what they are given on another disk. */
@@ -102,6 +104,8 @@ class Trail {
   readonly folders: string[] = []
   /** False once a command goes where only the shell knows. */
   complete = true
+  /** Where each relative path began. */
+  private readonly starts: string[] = []
 
   /** Goes to `path` from `from`; null when that isn't known from here. */
   go(path: string, from: string | null): string | null {
@@ -116,6 +120,7 @@ class Trail {
       this.complete = false
       return null
     }
+    if (!path.startsWith('/') && from !== null) this.starts.push(from)
     const whole = path.startsWith('/') ? path : `${from}/${path}`
     const names = whole.split('/').filter((name) => name !== '' && name !== '.')
     const folder = `/${names.join('/')}`
@@ -211,6 +216,8 @@ class Trail {
       /** Where the part that may not run began, and whether one of them moved. */
       body: At
       moved: boolean
+      /** How many relative paths there were before it. */
+      starts: number
     }
     let groups: Group[] = []
     // After a `)` the shell is back where it was, too.
@@ -227,7 +234,10 @@ class Trail {
       if (by === '\n' && words.length === 0 && /[|&]$/.test(last)) return
       last = by === '&' ? '' : by
       const open = groups.at(-1)
-      if (open && /^(?:then|do)$/.test(words[0])) open.body = at
+      if (open && /^(?:then|do)$/.test(words[0])) {
+        open.body = at
+        open.starts = this.starts.length
+      }
       if (open && /^(?:else|elif)$/.test(words[0])) {
         open.moved ||= at !== open.body
         at = open.body === open.at ? open.at : PAST
@@ -236,17 +246,30 @@ class Trail {
       let began = at
       for (const word of words) {
         if (OPENS.test(word)) {
-          groups.push({ word, at, now, body: at, moved: false })
+          groups.push({
+            word,
+            at,
+            now,
+            body: at,
+            moved: false,
+            starts: this.starts.length,
+          })
           now = listFrom(at)
         } else if (!LEADS.test(word)) break
       }
       const group = CLOSES.test(words[0]) ? groups.pop() : undefined
       if (group) ({ at: began, now } = group)
       stands = { ...now }
+      const program = words.find((word) => !BEFORE.test(word)) ?? ''
       let then = this.command(words, at)
-      // It may not have run.
-      if (group && group.word !== '{' && (group.moved || then !== group.body))
+      if (group && group.word !== '{' && (group.moved || then !== group.body)) {
+        // The next round begins where this one ended.
+        const again = this.starts.slice(group.starts)
+        if (LOOPS.test(group.word) && again.some((one) => one === group.body))
+          this.complete = false
+        // It may not have run.
         then = PAST
+      }
       const moved = then !== began
       if (defines && moved) this.complete = false
       words = []
@@ -260,7 +283,7 @@ class Trail {
       // Some shells run the last part of a pipe themselves.
       else if (now.piped && moved) this.complete = false
       if (moved && !now.piped && !now.sure && !now.tried) now.maybe = true
-      now.sure &&= moved && !now.piped && !group
+      now.sure &&= MOVES.test(program) && !now.piped
       at = by === '&' ? now.start : now.piped ? now.pipe : then
       if (by === '|') return
       now.piped = false
@@ -269,7 +292,10 @@ class Trail {
         now.tried = undefined
       }
       if (by === '||') {
-        now.tried = { at, from: at === now.start ? at : PAST }
+        now.tried = {
+          at: now.maybe ? PAST : at,
+          from: at === now.start ? at : PAST,
+        }
         at = now.tried.from
         now.sure = false
       } else if (by !== '&&') {
@@ -279,6 +305,8 @@ class Trail {
       now.pipe = at
     }
     let skipped = -1
+    /** Before a pattern of a `case`, whose `)` closes nothing. */
+    let pattern = false
     for (const { 0: token, index } of script.matchAll(TOKEN)) {
       if (index === skipped) continue
       if (/^\d*<<$/.test(token.replace('&', ''))) {
@@ -295,28 +323,38 @@ class Trail {
         const twice = /[&|]/.test(token) && following === token
         if (twice || (token === '|' && following === '&')) skipped = index + 1
         if (token === '(') {
+          if (pattern) continue
           // `files=()` is an empty list.
           const named = /[^=]$/.test(words.at(-1) ?? '')
           if (named && /^\(\s*\)/.test(script.slice(index))) defines = true
           end('(')
           outer.push({ at, now: stands, groups })
           groups = []
+        } else if (token === ')' && pattern) {
+          pattern = false
+          words = words.slice(0, words.indexOf('in') + 1)
+          end(')')
+          const open = groups.at(-1)
+          if (!open) continue
+          // Each branch of a `case` begins where the `case` did.
+          open.moved ||= at !== open.at
+          at = open.at
+          now = listFrom(at)
         } else if (token === ')') {
           end(')')
           const back = outer.pop()
-          const open = groups.at(-1)
           if (back) ({ at, now, groups } = back)
-          else if (open) {
-            // Each branch of a `case` begins where the `case` did.
-            open.moved ||= at !== open.at
-            at = open.at
-            now = listFrom(at)
-          }
-        } else end(twice ? token + token : token)
+        } else {
+          end(twice ? token + token : token)
+          if (token === ';' && /[;&]/.test(following ?? ''))
+            pattern = groups.at(-1)?.word === 'case'
+        }
       } else if (redirected) redirected = false
       else if (!token.startsWith('#')) {
         if (!token.startsWith("'") && WITHIN.test(token)) this.complete = false
         words.push(unquoted(token))
+        if (token === 'in' && words.includes('case')) pattern = true
+        if (token === 'esac') pattern = false
       }
     }
     end()

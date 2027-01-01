@@ -103,6 +103,23 @@ describe('foldersOfCall', () => {
       { command: 'cd /b || { echo no; exit 1; }\ncd src' },
       ['/b', '/b/src'],
     ],
+    [{ command: 'cd /a && cd /b; cd src', cwd: '/a' }, ['/a', '/b', '/b/src']],
+    [
+      { command: 'if x; then :; elif cd /b; then cd src; fi', cwd: '/a' },
+      ['/a', '/b', '/b/src'],
+    ],
+    [
+      { command: '(case x in x) cd /b;; esac); cd src', cwd: '/a' },
+      ['/a', '/b', '/a/src'],
+    ],
+    [
+      { command: 'case $x in (a|c) (cd /b);; (b) cd src;; esac', cwd: '/a' },
+      ['/a', '/b', '/a/src'],
+    ],
+    [
+      { command: 'for x in 1 2; do cd /b && cd src; done', cwd: '/a' },
+      ['/a', '/b', '/b/src'],
+    ],
     // Below the chat's own folder, or one that counts already.
     [{ command: 'cd api && ls; cd -' }, []],
     [
@@ -203,6 +220,12 @@ describe('foldersOfCall', () => {
       ['/a', '/b'],
     ],
     [{ command: 'for x in 1; do cd /b; done; cd src' }, ['/b']],
+    [
+      { command: 'false && cd /b || true && cd src', cwd: '/a' },
+      ['/a', '/b'],
+    ],
+    // The second round begins in `src`.
+    [{ command: 'for x in 1 2; do cd src; done', cwd: '/a' }, ['/a', '/a/src']],
     // Where a shell is after these, not every shell agrees on.
     [{ command: 'ls | cd /b; cd src', cwd: '/a' }, ['/a', '/b', '/a/src']],
     [

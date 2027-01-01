@@ -1700,8 +1700,12 @@ export function ShellExplorerPage({
     [],
   )
 
+  /** A folder named in the chat that the worker still looks at. */
+  const forgetFolderRef = useRef(() => {})
   const changeManualRoot = useCallback(
     (nextRoot: string, onDone?: (outcome: SwitchOutcome) => void, handToChat = true) => {
+      // The person's own choice is the newer one.
+      forgetFolderRef.current()
       const chatDir = workingDirRef.current
       // Suppress both a scheduled retry and an in-flight chat result before the
       // manual validation starts. changeRoot's new sequence supersedes the latter.
@@ -1999,6 +2003,7 @@ export function ShellExplorerPage({
     },
   })
   const { open: openFolder, forget: forgetFolder } = folder
+  forgetFolderRef.current = forgetFolder
 
   const appliedContextRef = useRef(0)
   // Asked for with the first `~/` path, and again with the next one after no
