@@ -931,6 +931,18 @@ workers:
       binary: identity
       targets: *id001
     publish: true
+  identity-oidc:
+    source:
+      path: identity-oidc
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: identity-oidc
+      targets: *id001
+    publish: true
   iii-cloud:
     source:
       path: iii-cloud

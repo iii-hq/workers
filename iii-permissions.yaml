@@ -134,6 +134,8 @@ rules:
   - '!identity::*'
   - '!identity-*::token'
   - '!identity-*::verify'
+  # identity-oidc: signing in is the person's to do, and the tokens are the identity worker's alone.
+  - '!identity-oidc::*'
   # mcp-client. The approval gate never reads these lines at runtime. The MCP client
   # page writes its own allow rules, one per read function by exact id, into
   # the approval gate's entry (mcp-client/README.md, Agent access). These lines

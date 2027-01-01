@@ -860,6 +860,11 @@ async fn a_team_is_found_by_the_account_and_looking_puts_nobody_on_it() {
     let mut accounts = vec![provider(&server, ""), provider(&empty, "")];
     for machine in [&mac, &laptop] {
         let (acme, places) = (provider(machine, "bia"), places.clone());
+        until("a provider that doesn't know where it leads", async || {
+            let found = machine.ask("identity::servers::find", json!({})).await;
+            found.is_ok_and(|found| found["teams"] == json!([]))
+        })
+        .await;
         acme.register_function(
             "identity-acme::servers",
             RegisterFunction::new(move |_: Value| Ok::<_, Error>(places.clone())),

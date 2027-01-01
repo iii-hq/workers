@@ -1,0 +1,121 @@
+name: identity-oidc with real providers
+run-name: Test · identity_oidc_providers · ${{ github.event_name }}
+
+# People of a real Keycloak and a real Authentik join a team with their
+# account, and leave it again: what identity-oidc's README says of the two.
+# Everybody is made up, and no secret is needed. About ten minutes.
+
+on:
+  schedule:
+    - cron: '37 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: identity-oidc-providers-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  III_RELEASE_TAG: 'iii/v0.27.0'
+  III_TELEMETRY_ENABLED: 'false'
+
+jobs:
+  build:
+    name: Build the workers
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir programs
+          for worker in identity-oidc identity secrets oauth http; do
+            cargo build --locked --manifest-path "$worker/Cargo.toml" --bin "$worker" --target-dir target
+            cp "target/debug/$worker" programs/
+          done
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: identity-oidc-programs
+          path: programs
+          retention-days: 1
+          if-no-files-found: error
+
+  people:
+    name: People of ${{ matrix.provider }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [keycloak, authentik]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: identity-oidc-programs
+          path: programs
+
+      - name: Install pinned iii engine and the Node SDK
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-connrefused --retry-delay 5 \
+            https://install.iii.dev/iii/main/install.sh -o "$RUNNER_TEMP/install-iii.sh"
+          sh "$RUNNER_TEMP/install-iii.sh"
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          iii --version
+          echo "ENGINE_BIN=$(command -v iii)" >> "$GITHUB_ENV"
+          chmod +x programs/*
+          npm install --silent --no-audit --no-fund --prefix "$RUNNER_TEMP/sdk" iii-sdk@0.27.0
+
+      - name: Make up the passwords
+        run: |
+          for name in ADMIN_PASSWORD ADMIN_TOKEN DATABASE_PASSWORD SERVER_KEY; do
+            value=$(openssl rand -hex 32)
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+
+      - name: Start ${{ matrix.provider }}
+        run: identity-oidc/tests/providers/start.sh ${{ matrix.provider }}
+
+      - name: Join, renew, change keys, leave
+        env:
+          PROVIDER: ${{ matrix.provider }}
+          WORKERS: ${{ github.workspace }}/programs
+          SDK_DIR: ${{ runner.temp }}/sdk/node_modules/iii-sdk
+        run: |
+          set -euo pipefail
+          node identity-oidc/tests/providers/try.mjs | tee said.txt
+
+      - name: Say it in the summary
+        if: always()
+        run: |
+          { echo "### ${{ matrix.provider }}"; echo '```'; cat said.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: What the provider said
+        if: failure()
+        run: |
+          for name in $(docker ps -a --format '{{.Names}}'); do
+            echo "== $name"
+            docker logs "$name" 2>&1 | grep -iE 'error|warn|exception|traceback' | cut -c1-1500 | tail -40 || true
+          done

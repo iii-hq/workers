@@ -161,11 +161,14 @@ SHARED_TEST_SUPPORT = {
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
     # identity's end-to-end tests run a member's secrets worker and the proxy in front of a team.
-    # chat-client's run those, identity and chat-server.
+    # chat-client's run those, identity and chat-server. identity-oidc's run identity, secrets, oauth
+    # and http.
     "rbac-proxy/": ("identity", "chat-client"),
-    "secrets/": ("identity", "chat-client"),
-    "identity/Cargo.toml": ("chat-client",),
-    "identity/src/": ("chat-client",),
+    "secrets/": ("identity", "chat-client", "identity-oidc"),
+    "identity/Cargo.toml": ("chat-client", "identity-oidc"),
+    "identity/src/": ("chat-client", "identity-oidc"),
+    "oauth/": ("identity-oidc",),
+    "http/": ("identity-oidc",),
     "chat-server/Cargo.toml": ("chat-client",),
     "chat-server/src/": ("chat-client",),
     # iii-directory bundles the base kit's Default as its built-in `default`.

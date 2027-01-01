@@ -1,0 +1,17 @@
+iii: v1
+name: identity-oidc
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: identity-oidc
+tags: [identity, oidc, openid-connect, sso, auth]
+description: Lets people onto a team with the account they have at an OpenID Connect provider, such as Keycloak, Authentik, Entra ID or Okta, instead of an invite. A provider for the identity worker, which asks it for a token on a member's machine and for whose token it was shown on the team's server.
+config:
+  # Nobody comes in with an account until issuer, client_id and
+  # allowed_groups are set.
+  groups_claim: groups
+dependencies:
+  configuration: "latest"
+  identity: "latest"

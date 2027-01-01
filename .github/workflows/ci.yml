@@ -584,6 +584,34 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
 
+      # identity-oidc: three teams and a member's machines against engines the tests
+      # start themselves, with the real workers a sign-in goes through.
+      - name: Install pinned iii engine and build the workers next to it (identity-oidc)
+        if: matrix.worker == 'identity-oidc'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          for worker in identity secrets oauth http; do
+            cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker"
+            built="$GITHUB_WORKSPACE/$worker/target/debug/$worker"
+            [[ -x "$built" ]] || { echo "::error::$worker is unavailable"; exit 3; }
+            echo "III_${worker^^}_BIN=$built" >> "$GITHUB_ENV"
+          done
+
+      - name: End to end (identity-oidc)
+        if: matrix.worker == 'identity-oidc'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e --test callers
+
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.
       # integration-vm needs KVM and runs in sandbox-libkrun-vm-linux.
