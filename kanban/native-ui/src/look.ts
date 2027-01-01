@@ -170,7 +170,8 @@ export function sectionsOf(rows: readonly Summary[], scene: Scene): Section[] {
 // ── The sentence ────────────────────────────────────────────────────────────
 
 export interface Names {
-  person(id: string): string
+  /** `owner`: whose agent it is, on a team's board. */
+  person(id: string, owner?: string | null): string
   project(id: string): string
   release(id: string): string
   milestone(id: string): string

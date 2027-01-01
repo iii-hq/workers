@@ -1,9 +1,9 @@
 //! `kanban` binary entry.
 //!
 //! Boot: parse the CLI, connect to the engine, register the event functions
-//! (`kanban::on-change`, `kanban::on-comment`) and the `kanban::*` functions,
-//! register the `kanban` configuration entry and load its authoritative value,
-//! observe its updates, inject the console UI, publish the native app for the
+//! (`kanban::on-change`, `kanban::on-comment`), register the `kanban`
+//! configuration entry and load its authoritative value, observe its updates,
+//! register the `kanban::*` functions, inject the console UI, publish the native app for the
 //! iii app, then sleep until SIGINT/SIGTERM.
 //! The optional `--config` YAML seeds the configuration entry the first time
 //! only; afterwards the configuration worker is the source of truth.
@@ -16,7 +16,6 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 
 use iii_kanban::functions::{self, Ctx};
-use iii_kanban::store::BoardStore;
 use iii_kanban::{configuration, native_ui, ui};
 
 #[derive(Parser, Debug)]
@@ -63,8 +62,19 @@ fn read_seed(path: &str) -> Option<serde_json::Value> {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // The SDK records what every handler gets and answers as span events. Here
+    // that is an invite, which opens the team to whoever reads it first, and on
+    // the machine that holds the team board all that its members write.
+    // SAFETY: runs first in main, before any other thread starts.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
@@ -82,19 +92,11 @@ async fn main() -> Result<()> {
 
     let config = Arc::new(RwLock::new(iii_kanban::config::KanbanConfig::default()));
     iii_kanban::events::register(&iii);
+    iii_kanban::session_project::register_event(&iii);
 
-    let ctx = Arc::new(Ctx {
-        iii: iii.clone(),
-        store: BoardStore::new(config.clone()),
-        config: config.clone(),
-        dispatch: Default::default(),
-        working: Default::default(),
-    });
-    functions::register_functions(&ctx);
-    iii_kanban::dispatch::register(&ctx);
-    iii_kanban::working::register(&ctx);
+    let ctx = Arc::new(Ctx::new(iii.clone(), config.clone()));
 
-    configuration::register(&iii, seed)
+    configuration::register(&ctx, seed)
         .await
         .map_err(anyhow::Error::msg)
         .context("registering kanban configuration schema")?;
@@ -102,7 +104,17 @@ async fn main() -> Result<()> {
     // Closes the boot gap: fetch the authoritative value through the same
     // serialized path every later update takes.
     reload.run().await;
+    if let Err(error) = iii_kanban::inbox::start(&ctx).await {
+        tracing::error!(error, "kanban cannot keep what was read");
+    }
+    // Only now: a write that came before the value was known would land on the
+    // default board.
+    functions::register_functions(&ctx);
+    iii_kanban::members::follow(&ctx);
+    iii_kanban::dispatch::register(&ctx);
+    iii_kanban::working::register(&ctx);
     iii_kanban::questions::register(&ctx);
+    iii_kanban::session_project::follow(&ctx);
     iii_kanban::questions::spawn_reconcile(ctx.clone());
     // Finish claims a restart interrupted, park cards whose session ended
     // meanwhile, start what the rules call for, and keep checking.
@@ -119,6 +131,7 @@ async fn main() -> Result<()> {
 
     wait_for_shutdown_signal().await?;
     tracing::info!("kanban shutting down");
+    ctx.remote.close().await;
     iii.shutdown_async().await;
     Ok(())
 }

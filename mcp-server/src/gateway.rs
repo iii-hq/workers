@@ -404,7 +404,7 @@ async fn iii_secret_store<B: Bus>(ctx: &Ctx<'_, B>, args: &Value) -> Value {
     match ctx.bus.call(SECRET_SET_FN, payload, None).await {
         Ok(stored) => {
             let mut out = serde_json::Map::new();
-            for key in ["ref", "hint", "fingerprint", "consumers"] {
+            for key in ["ref", "hint", "consumers"] {
                 if let Some(v) = stored.get(key) {
                     out.insert(key.to_string(), v.clone());
                 }
@@ -899,7 +899,7 @@ mod tests {
         assert_eq!(
             v,
             json!({ "ref": "secret://STRIPE_KEY", "hint": "sk-liv…cdef",
-                    "fingerprint": "3f9a0c1d2e4b5a67", "consumers": ["billing"] })
+                    "consumers": ["billing"] })
         );
         assert_eq!(
             stored(&e),

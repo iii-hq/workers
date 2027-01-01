@@ -1713,13 +1713,14 @@ async fn a_private_write_is_acknowledged_by_every_adapter_and_only_memory_is_vol
             let seed = json!({"scope": scope, "key": key, "value": value});
             call(&iii, "state::set", seed).await.expect("seed");
         }
-        call(
+        let claim = call(
             &iii,
             "state::claim-namespace",
             json!({"functions_prefix": name, "scopes": [scope]}),
         )
         .await
         .expect("claim");
+        assert_eq!(claim["durable"], json!(!volatile), "{adapter}");
 
         let answer = call(
             &iii,

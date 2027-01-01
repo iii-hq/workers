@@ -63,7 +63,7 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'screenshot_quality',
   'frame_density',
   'live_view_quality',
-  'live_view',
+  'live_video',
   'live_view_ice_servers',
   'live_view_max_kbps',
   'allowed_schemes',
@@ -78,7 +78,9 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'allow_attach',
   'allowed_proxies',
   'scrapling',
-  // Legacy projection fields remain accepted by the Rust parser.
+  // Legacy projection fields remain accepted by the Rust parser, and so does
+  // `live_view`, which `live_video` took the place of: neither is read.
+  'live_view',
   'allow_loopback',
   'max_bulk_concurrency',
 ] as const
@@ -98,7 +100,7 @@ const DEFAULTS = {
   screenshot_quality: 60,
   frame_density: 2,
   live_view_quality: 70,
-  live_view: 'screencast',
+  live_video: true,
   live_view_max_kbps: 25_000,
   allowed_schemes: ['http', 'https', 'file'],
   max_snapshot_nodes: 2_000,
@@ -153,7 +155,7 @@ const FIELD_SECTION: Record<string, SectionId> = {
   screenshot_quality: 'viewport',
   frame_density: 'viewport',
   live_view_quality: 'viewport',
-  live_view: 'viewport',
+  live_video: 'viewport',
   live_view_ice_servers: 'viewport',
   live_view_max_kbps: 'viewport',
   console_buffer: 'limits',
@@ -1180,21 +1182,18 @@ export function BrowserConfigEditor({
               description="Sharper frames use more bandwidth."
             >
               <SettingsList className="br-cfg-section-list">
-                <SelectField
-                  field="live_view"
-                  label="Streaming"
-                  value={stringValue(value.live_view) || DEFAULTS.live_view}
-                  options={[
-                    { value: 'screencast', label: 'Screencast — JPEG frames' },
-                    { value: 'webrtc', label: 'Video — WebRTC (experimental)' },
-                  ]}
-                  hint="Video captures the tab inside Chromium and streams it peer-to-peer at up to 60 fps, with clicks, keys and hover sent back on the same connection; only the handshake goes through iii. Incognito tabs, attached browsers and the Lightpanda and Obscura engines keep the screencast. Applies when the browser next launches."
-                  error={fieldError(errors, 'live_view')}
-                  onChange={(next) => setString('live_view', next)}
+                <CheckField
+                  field="live_video"
+                  label="Show the page as video"
+                  hint="Scrolling is smooth and what you do reaches the page at once. The video goes straight from this machine to the one that watches, not through iii. Turned off, every page shows as pictures. Incognito tabs, attached browsers and the Lightpanda and Obscura engines show pictures instead. Applies when the browser next launches."
+                  value={value.live_video}
+                  fallback={DEFAULTS.live_video}
+                  error={fieldError(errors, 'live_video')}
+                  onChange={(next) => setBoolean('live_video', next)}
                 />
                 {/* Shown while it has an error too, or a rejected value
-                    would hide behind the Screencast choice. */}
-                {stringValue(value.live_view) === 'webrtc' ||
+                    would hide with the video off. */}
+                {booleanValue(value.live_video, DEFAULTS.live_video) ||
                 fieldError(errors, 'live_view_max_kbps') ? (
                   <NumberField
                     field="live_view_max_kbps"
@@ -1222,7 +1221,7 @@ export function BrowserConfigEditor({
                 />
                 <NumberField
                   field="live_view_quality"
-                  label="Screencast JPEG quality"
+                  label="Picture quality (JPEG)"
                   value={value.live_view_quality}
                   placeholder={DEFAULTS.live_view_quality}
                   min={1}

@@ -4,6 +4,7 @@
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::stack::boxed;
 use crate::turn_loop::{self, TurnStepPayload, TurnStepResult};
 use crate::types::turn::TurnStatus;
 use iii_helpers::observability::opentelemetry::trace::{Status, TraceContextExt as _};
@@ -150,13 +151,8 @@ async fn run(deps: &Deps, payload: TurnStepPayload) -> Result<TurnStepResult, Ha
                 // Keep failure finalization out of this future's inline state:
                 // its size propagates through every handler wrapper even on
                 // successful turns, exhausting the SDK thread's debug stack.
-                break Box::pin(turn_loop::fail_turn(
-                    deps,
-                    &session_id,
-                    &turn_id,
-                    &e.to_string(),
-                ))
-                .await?;
+                let error = e.to_string();
+                break boxed(|| turn_loop::fail_turn(deps, &session_id, &turn_id, &error)).await?;
             }
         }
     };

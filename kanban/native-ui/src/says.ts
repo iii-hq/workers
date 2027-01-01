@@ -25,7 +25,7 @@ export function stateSentence(
     if (still) return text
     return { id, text: text.length < 24 ? whole(text) : text, label }
   }
-  const who = t.assignee === 'user' ? 'you' : t.assignee ? names.person(t.assignee) : 'nobody yet'
+  const who = t.assignee === 'user' ? 'you' : t.assignee ? names.person(t.assignee, t.assignee_owner) : 'nobody yet'
   const priority = t.priority ? `${t.priority} priority` : 'no priority'
   const parts = [slot('status', statusLabel(columns, t.status), 'Column'), 'with', slot('who', who, 'Who it is with')]
   if (t.milestone_ids.length)

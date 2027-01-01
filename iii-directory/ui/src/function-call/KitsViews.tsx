@@ -97,18 +97,19 @@ export function PlanSummary({ plan, decisions }: { plan: Plan; decisions?: Recor
         </ActionLine>
       ))}
       {collided.length ? (
-        <Section label={`existing files replaced · ${collided.length}`}>
+        <Section label={`existing files · ${collided.length}`}>
           <Rows>
             {collided.map((f) => {
-              const d = obj(decisions)[f.path]
-              const keep = d === 'keep' || obj(d).choice === 'keep'
+              const given = obj(decisions)[f.path]
+              const d = str(given) ?? str(obj(given).choice) ?? f.default
+              const what = d === null ? 'needs a choice' : d === 'keep' ? 'kept' : 'replaced'
               return (
                 <Row
                   key={f.path}
                   mono
                   title={f.path}
                   description={f.collision ? ownerLabel(f.collision) : undefined}
-                  meta={<Badge variant={keep ? 'default' : 'warn'}>{keep ? 'kept' : 'replaced'}</Badge>}
+                  meta={<Badge variant={what === 'kept' ? 'default' : 'warn'}>{what}</Badge>}
                 />
               )
             })}

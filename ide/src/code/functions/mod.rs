@@ -553,6 +553,154 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    struct NoStack;
+
+    #[async_trait::async_trait]
+    impl crate::calls::CallFwd for NoStack {
+        async fn call(
+            &self,
+            function_id: &str,
+            _: serde_json::Value,
+        ) -> Result<serde_json::Value, Error> {
+            Err(Error::Handler(format!("{function_id}: no stack")))
+        }
+    }
+
+    /// The arguments with which the function `id` changes `path`; `None` for
+    /// one that only reads. A function that is added later fails the test below
+    /// until it is listed here, and one that writes has to pass it.
+    fn write_of(id: &str, path: &str) -> Option<serde_json::Value> {
+        use serde_json::json;
+        match id {
+            INFO_ID | READ_FILE_ID | SEARCH_ID | LIST_FOLDER_ID | TREE_ID | LIST_TEMPLATES_ID => {
+                None
+            }
+            UPDATE_FILE_ID => Some(json!({ "files": [{
+                "path": path,
+                "ops": [{ "op": "insert", "at_line": 1, "content": "# x" }],
+            }] })),
+            CREATE_FILE_ID => Some(json!({
+                "files": [{ "path": path, "content": "x", "overwrite": true }],
+            })),
+            DELETE_FILE_ID => Some(json!({ "paths": [path], "recursive": true })),
+            MOVE_FILE_ID => Some(json!({ "files": [{ "from": path, "to": "notes/moved" }] })),
+            SCAFFOLD_WORKER_ID => Some(json!({
+                "template": "worker-node-ade",
+                "name": "orders",
+                "directory": "data/state/orders",
+                "start": false,
+            })),
+            other => panic!("say in `write_of` whether {other} changes files"),
+        }
+    }
+
+    #[tokio::test]
+    async fn every_code_function_that_writes_leaves_own_files_alone() {
+        use crate::code::config::{CoderConfig, TemplatesConfig};
+        use crate::code::path::PathResolver;
+        use crate::filesystem_access::fixture::{agent, everything, project};
+        use crate::fs::FsBoundary::{ConfiguredRoots, Workspace};
+        use serde_json::{Value, json};
+
+        let templates = tempfile::tempdir().unwrap();
+        list_templates::fixture::write(templates.path());
+
+        async fn call(
+            resolver: &Arc<PathResolver>,
+            cfg: &Arc<CoderConfig>,
+            id: &str,
+            args: Value,
+        ) -> Result<Value, String> {
+            fn read<T: serde::de::DeserializeOwned>(args: Value) -> T {
+                serde_json::from_value(args).unwrap()
+            }
+            fn said<T: serde::Serialize>(out: T) -> Value {
+                serde_json::to_value(out).unwrap()
+            }
+            // As every function is registered.
+            let scope: Option<crate::fs::FsScope> = read(args["fs_scope"].clone());
+            let resolver = resolver.session_scoped(
+                crate::fs::scope_root(scope.as_ref()),
+                crate::fs::scope_grants(scope.as_ref()),
+            );
+            let (cfg, journal) = (cfg.clone(), Default::default());
+            match id {
+                READ_FILE_ID => read_file::handle(resolver, cfg, read(args)).await.map(said),
+                UPDATE_FILE_ID => update_file::handle(resolver, cfg, read(args))
+                    .await
+                    .map(said),
+                CREATE_FILE_ID => create_file::handle(resolver, cfg, read(args))
+                    .await
+                    .map(said),
+                DELETE_FILE_ID => delete_file::handle(resolver, read(args)).await.map(said),
+                MOVE_FILE_ID => move_file::handle(resolver, read(args)).await.map(said),
+                SCAFFOLD_WORKER_ID => {
+                    let fwd = Arc::new(NoStack);
+                    let made = scaffold_worker::handle(resolver, cfg, journal, fwd, read(args));
+                    made.await.map(said)
+                }
+                other => panic!("call {other} here too"),
+            }
+        }
+
+        for spec in catalog() {
+            for path in [
+                "data/harness-projects.json",
+                "config/default-approval-gate.yaml",
+            ] {
+                let id = spec.function_id;
+                let Some(args) = write_of(id, path) else {
+                    continue;
+                };
+                let dir = project();
+                let root = std::fs::canonicalize(dir.path()).unwrap();
+                let cfg = Arc::new(CoderConfig {
+                    base_paths: vec![root.clone()],
+                    max_read_bytes: 1024 * 1024,
+                    max_write_bytes: 1024 * 1024,
+                    templates: TemplatesConfig {
+                        dir: Some(templates.path().display().to_string()),
+                        ..Default::default()
+                    },
+                    ..CoderConfig::default()
+                });
+                let resolver = Arc::new(PathResolver::new(&cfg).unwrap().in_project(&root));
+                let before = everything(&root);
+                let notes = root.join("notes");
+                // From a chat in the folder iii runs in, and from one beside it,
+                // which may have been granted that folder or not.
+                let up = |args: &Value| {
+                    let text = args.to_string();
+                    let text = text.replace("\"data/", "\"../data/");
+                    serde_json::from_str(&text.replace("\"config/", "\"../config/")).unwrap()
+                };
+                for (mut args, scope) in [
+                    (args.clone(), agent(&root, &[], Workspace)),
+                    (args.clone(), agent(&root, &[&root], ConfiguredRoots)),
+                    (up(&args), agent(&notes, &[&root], Workspace)),
+                    (up(&args), agent(&notes, &[], Workspace)),
+                ] {
+                    args["fs_scope"] = json!(scope);
+                    let refused = call(&resolver, &cfg, id, args).await;
+                    let said = refused.expect_err(id);
+                    assert!(said.contains("\"code\":\"C220\""), "{id}: {said}");
+                    assert!(said.contains("only a person changes"), "{id}: {said}");
+                    assert!(!said.contains("filesystem_access_request"), "{id}: {said}");
+                    assert_eq!(everything(&root), before, "{id}");
+                }
+
+                // Reading stays allowed, and so does a call without the stamp.
+                let scope = agent(&root, &[], Workspace);
+                let read = json!({ "path": path, "fs_scope": scope });
+                let read = call(&resolver, &cfg, READ_FILE_ID, read).await.unwrap();
+                assert!(!read.to_string().contains("\"error\""), "{read}");
+                let out = call(&resolver, &cfg, id, args).await.unwrap();
+                assert!(!out.to_string().contains("\"error\""), "{id}: {out}");
+                assert_ne!(everything(&root), before, "{id}");
+            }
+        }
+    }
+
     /// DRIFT GUARD execution: `IIIClient::new` only buffers registrations into a
     /// channel (no connection, no runtime needed), so `register_all` runs
     /// engine-free here and its debug_assert fires in `cargo test` when

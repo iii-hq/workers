@@ -21,6 +21,7 @@ import {
   ATTACHED_FILE_PREFIX,
   type AttachmentFailure,
   type AttachmentReadSummary,
+  attachedFileBlock,
   type CallFn,
   callOr,
   describeWorkerFailure,
@@ -242,9 +243,8 @@ async function expandOne(
     notes.push('Font encodings decoded badly; treat this text as unreliable.')
   }
 
-  const preamble = notes.length > 0 ? `${notes.join(' ')}\n\n` : ''
   return {
-    block: `${ATTACHED_FILE_PREFIX}${attrs.join(' ')}>\n${preamble}${text}\n</attached-file>`,
+    block: attachedFileBlock(attrs, notes, text),
     summary: {
       id: attachment.id,
       pages: converted.page_count ?? pages,

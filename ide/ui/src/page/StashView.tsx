@@ -37,6 +37,8 @@ import { stashMenu } from './scm-menus'
 import { TextDialog } from './TextDialog'
 import { useSpin } from './use-spin'
 import { VirtualList } from './VirtualList'
+import { refuseUnderAgents } from './working-chats'
+import { writeBranchForStash, writeStashMessage } from './written-texts'
 
 interface StashViewProps {
   host: Host
@@ -324,6 +326,7 @@ export function StashView({
         label="Message"
         placeholder="WIP: login form"
         allowEmpty
+        write={(revision) => writeStashMessage(host, root ?? '', { untracked: includeUntracked }, revision)}
         confirmLabel="Stash"
         onCancel={() => setStashOpen(false)}
         onConfirm={(message) => {
@@ -347,6 +350,11 @@ export function StashView({
         label="New branch (optional)"
         placeholder="feat/login-form"
         allowEmpty
+        write={
+          unstashFor === null
+            ? undefined
+            : (revision) => writeBranchForStash(host, root ?? '', unstashFor, revision)
+        }
         confirmLabel="Unstash"
         onCancel={() => setUnstashFor(null)}
         onConfirm={(name) => {
@@ -355,6 +363,7 @@ export function StashView({
           if (!stash) return
           if (name !== '') {
             void perform('branch', async () => {
+              await refuseUnderAgents(host, root ?? '')
               await gitStashBranch(host, root ?? '', name, stash.ref)
               return `switched to ${name} with ${stash.ref} applied`
             })
