@@ -366,6 +366,9 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         db.events.push(data.clone());
                         data.clone()
                     }
+                    "secrets::form::scrub" => {
+                        json!({"value": data["value"], "cut": 0, "any": false})
+                    }
                     crate::events::ON_ASK_FN => {
                         db.ask_events.push(data.clone());
                         data.clone()
