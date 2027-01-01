@@ -19,6 +19,14 @@ pub enum ApprovalError {
     /// so the decision stays resolvable until turn/session cleanup.
     #[error("approval/harness_unavailable: {0}")]
     HarnessUnavailable(String),
+
+    /// A probe could not read whether a function's worker wants a person to
+    /// allow it, so there is no verdict to report. It carries no detail; the
+    /// log has it.
+    #[error(
+        "approval/mark_unavailable: could not read whether a person must allow this function; try again"
+    )]
+    MarkUnavailable,
 }
 
 impl ApprovalError {
@@ -28,6 +36,7 @@ impl ApprovalError {
             ApprovalError::InvalidPayload(_) => "approval/invalid_payload",
             ApprovalError::StateUnavailable(_) => "approval/state_unavailable",
             ApprovalError::HarnessUnavailable(_) => "approval/harness_unavailable",
+            ApprovalError::MarkUnavailable => "approval/mark_unavailable",
         }
     }
 }
@@ -48,6 +57,7 @@ mod tests {
             ApprovalError::InvalidPayload("m".into()),
             ApprovalError::StateUnavailable("m".into()),
             ApprovalError::HarnessUnavailable("m".into()),
+            ApprovalError::MarkUnavailable,
         ];
         for v in variants {
             assert!(

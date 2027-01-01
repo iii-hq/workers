@@ -6,6 +6,13 @@ import { isAutoAcceptable } from '@/lib/backend/auto-accept-policy'
 import type { FunctionEntry } from '@/lib/functions'
 import { cn } from '@/lib/utils'
 
+/** One question before functions are added. */
+export interface AddQuestion {
+  title: string
+  description: string
+  confirmLabel: string
+}
+
 interface FunctionAllowlistTreeProps {
   functions: FunctionEntry[]
   /** Current allowlist (function ids). */
@@ -14,6 +21,13 @@ interface FunctionAllowlistTreeProps {
   onRemove: (functionId: string) => void
   /** Empty-state hint when the catalog has no entries (still loading, etc). */
   emptyHint?: string
+  /**
+   * What is asked before functions are added, whatever they are called; a
+   * whole branch is one question. `null` asks nothing, for a list that only
+   * makes the gate stricter. Without it, each destructive function is asked
+   * about as an allowlist needs it.
+   */
+  questionFor?: ((functionIds: string[]) => AddQuestion) | null
 }
 
 interface TreeNode {
@@ -89,6 +103,7 @@ export function FunctionAllowlistTree({
   onAdd,
   onRemove,
   emptyHint = 'no functions in the catalog yet.',
+  questionFor,
 }: FunctionAllowlistTreeProps) {
   const tree = useMemo(() => buildTree(functions), [functions])
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
@@ -101,6 +116,20 @@ export function FunctionAllowlistTree({
   const [destructiveQueue, setDestructiveQueue] = useState<string[]>([])
   const pendingDestructive = destructiveQueue[0] ?? null
   const remainingDestructive = Math.max(destructiveQueue.length - 1, 0)
+  /** What `questionFor` is asked about; kept while its dialog closes. */
+  const [asked, setAsked] = useState<{ ids: string[]; open: boolean }>({
+    ids: [],
+    open: false,
+  })
+
+  /** Adds without a question or with the caller's; false: the allowlist's
+   *  own way applies. */
+  function addAs(ids: string[]): boolean {
+    if (questionFor === undefined) return false
+    if (questionFor === null) for (const id of ids) onAdd(id)
+    else if (ids.length > 0) setAsked({ ids, open: true })
+    return true
+  }
 
   function toggleBranch(path: string) {
     setExpanded((prev) => ({ ...prev, [path]: !prev[path] }))
@@ -109,6 +138,7 @@ export function FunctionAllowlistTree({
   function setSubtreeAllowed(node: TreeNode, value: boolean) {
     const { leafIds } = collectCounts(node, allowlist)
     if (value) {
+      if (addAs(leafIds.filter((id) => !allowlist.has(id)))) return
       const nonDestructive = leafIds.filter((id) => isAutoAcceptable(id))
       const destructive = leafIds.filter(
         (id) => !isAutoAcceptable(id) && !allowlist.has(id),
@@ -131,6 +161,7 @@ export function FunctionAllowlistTree({
       onRemove(id)
       return
     }
+    if (addAs([id])) return
     if (!isAutoAcceptable(id)) {
       setDestructiveQueue((prev) => [...prev, id])
       return
@@ -171,6 +202,17 @@ export function FunctionAllowlistTree({
           setDestructiveQueue((prev) => prev.slice(1))
         }}
       />
+      {questionFor && asked.ids.length > 0 ? (
+        <ConfirmDialog
+          {...questionFor(asked.ids)}
+          open={asked.open}
+          onOpenChange={(open) => setAsked((prev) => ({ ...prev, open }))}
+          tone="danger"
+          onConfirm={() => {
+            for (const id of asked.ids) onAdd(id)
+          }}
+        />
+      ) : null}
     </>
   )
 }

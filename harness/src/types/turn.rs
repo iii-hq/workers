@@ -532,6 +532,10 @@ pub struct CallCheckpoint {
     /// still notes them on the result and its origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconciled: Option<Vec<crate::reconcile::Change>>,
+    /// How the call was decided, kept while it is held once more for another
+    /// reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<crate::functions::function_resolve::ApprovalNote>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1246,6 +1250,7 @@ pub(crate) mod tests {
             held_by: None,
             held_arguments: None,
             reconciled: None,
+            approval: None,
             pending_timeout_ms: None,
             pending_at: None,
             namespace: None,

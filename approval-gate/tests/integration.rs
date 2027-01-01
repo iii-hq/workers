@@ -1,7 +1,7 @@
 //! Engine-backed integration suite — the worker's production surface
 //! registered against a real iii engine.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use approval_gate::testkit::{
     BootOpts, call, hook_input, log_snapshot, settle, wait_for, with_stack,
@@ -72,8 +72,30 @@ async fn resolve_allow_releases_and_deny_delivers_through_the_fake_harness() {
             assert!(out.get("pending_timeout_ms").is_none());
         }
 
+        // From a connection of its own: the gate's client would answer itself.
+        let inbox = iii_sdk::register_worker(
+            &stack.engine_url,
+            iii_sdk::InitOptions {
+                metadata: Some(iii_sdk::runtime::WorkerMetadata {
+                    name: "test-inbox".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        // The engine knows the name a moment after the connection.
+        let mut is_known = false;
+        for _ in 0..100 {
+            let workers = call(&inbox, "engine::workers::list", json!({})).await;
+            is_known = workers.is_ok_and(|w| w.to_string().contains("\"test-inbox\""));
+            if is_known {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(is_known, "the engine never listed the inbox's connection");
         let res = call(
-            iii,
+            &inbox,
             "approval::resolve",
             json!({ "session_id": "s_1", "function_call_id": "c_allow", "decision": "allow" }),
         )
@@ -82,7 +104,7 @@ async fn resolve_allow_releases_and_deny_delivers_through_the_fake_harness() {
         assert_eq!(res["resolved"], json!(true));
 
         let res = call(
-            iii,
+            &inbox,
             "approval::resolve",
             json!({
                 "session_id": "s_1",
@@ -100,6 +122,12 @@ async fn resolve_allow_releases_and_deny_delivers_through_the_fake_harness() {
         assert_eq!(harness[0]["action"], json!("execute"));
         assert_eq!(harness[1]["action"], json!("deliver"));
         assert_eq!(harness[1]["details"]["denied_by"], json!("user"));
+        // The way each decision came in, for the reader of the chat: the name
+        // the engine gave the connection that called.
+        for (sent, decision) in [(&harness[0], "allow"), (&harness[1], "deny")] {
+            assert_eq!(sent["approval"]["decision"], json!(decision));
+            assert_eq!(sent["approval"]["by"], json!("test-inbox"));
+        }
 
         let listed = call(iii, "approval::list-pending", json!({}))
             .await
@@ -111,7 +139,12 @@ async fn resolve_allow_releases_and_deny_delivers_through_the_fake_harness() {
             "approval::on-pending-resolved should reach the observing recorder"
         );
         settle().await;
-        assert_eq!(log_snapshot(&stack.resolved).len(), 2);
+        let resolved = log_snapshot(&stack.resolved);
+        assert_eq!(resolved.len(), 2);
+        assert!(
+            resolved.iter().all(|e| e["decided_by"] == "test-inbox"),
+            "{resolved:?}"
+        );
     })
     .await;
 }
@@ -161,6 +194,97 @@ async fn a_null_set_is_refused_and_the_floor_stays() {
         .await
         .unwrap();
         assert_eq!(out["decision"], json!("deny"));
+    })
+    .await;
+}
+
+/// What the console's settings page relies on when it saves a person's lists
+/// (`ade/web/src/lib/backend/approval-gate-config.ts`), whose own tests stand
+/// in for the configuration worker.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_persons_lists_are_saved_the_way_the_console_does_it() {
+    with_stack(BootOpts::allow(), |stack| async move {
+        let iii = &stack.iii;
+        let id = call(iii, "approval-gate::configuration-id", json!({}))
+            .await
+            .expect("the gate names its entry")["id"]
+            .clone();
+        let read = || async {
+            call(iii, "configuration::get", json!({ "id": id, "raw": true }))
+                .await
+                .expect("configuration get")["value"]
+                .clone()
+        };
+        let write = |value: Value| {
+            call(
+                iii,
+                "configuration::set",
+                json!({ "id": id, "value": value }),
+            )
+        };
+        let with_lists = |entry: &Value, always_ask: Value| {
+            let mut next = entry.clone();
+            next["always_ask"] = always_ask;
+            next
+        };
+
+        // The schema says which lists this gate has.
+        let schema = call(iii, "configuration::schema", json!({ "id": id }))
+            .await
+            .expect("configuration schema");
+        for list in ["never", "always_ask", "needs_no_human"] {
+            assert!(
+                schema["schema"]["properties"].get(list).is_some(),
+                "{list}: {schema}"
+            );
+        }
+
+        let decision = |call_id: &'static str| async move {
+            call(
+                iii,
+                "approval::gate",
+                hook_input("s_1", call_id, "bank::pay"),
+            )
+            .await
+            .unwrap()["decision"]
+                .clone()
+        };
+        let config = &stack.config;
+        let loaded = |always_ask: &'static [&'static str]| {
+            wait_for(5_000, move || {
+                config
+                    .try_read()
+                    .is_ok_and(|cfg| cfg.rules == [json!("*")] && cfg.always_ask == always_ask)
+            })
+        };
+
+        // Everything runs before a person puts something on a list.
+        let mut before = read().await;
+        before["rules"] = json!(["*"]);
+        write(before.clone()).await.expect("allow everything");
+        assert!(loaded(&[]).await, "the rules should load");
+        assert_eq!(decision("c_1").await, json!("continue"));
+
+        // A save answers with what it replaced, and the gate asks from then on.
+        let ours = with_lists(&before, json!(["bank::pay"]));
+        let answer = write(ours.clone()).await.expect("save a list");
+        assert_eq!(answer["old_value"], before);
+        assert_eq!(read().await, ours);
+        assert!(loaded(&["bank::pay"]).await, "the list should load");
+        assert_eq!(decision("c_2").await, json!("hold"));
+
+        // Two saves from the same reading: the second one sees that it
+        // replaced the first, not what it had read.
+        let theirs = with_lists(&before, json!(["mail::send"]));
+        let answer = write(theirs.clone()).await.expect("save across another");
+        assert_eq!(answer["old_value"], ours);
+
+        // A refused one says so by its code, and changes nothing.
+        let refused = write(with_lists(&before, json!("mail::send")))
+            .await
+            .expect_err("a list that is no list");
+        assert!(refused.to_string().contains("SCHEMA_INVALID"), "{refused}");
+        assert_eq!(read().await, theirs);
     })
     .await;
 }

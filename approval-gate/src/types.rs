@@ -191,6 +191,16 @@ pub struct PendingApprovalRecord {
     /// Redacted — safe to forward to notification channels.
     #[serde(default)]
     pub arguments_excerpt: Value,
+    /// A person allows every single call, because the function's worker wants it
+    /// or because the call writes the gate's own configuration entry: an "always"
+    /// does not cover the next one, so a surface offers none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub each_time: bool,
+    /// What this call would do, in one line: the answer of the function's
+    /// `approval_describe`, else, for a function marked `each_time`, the start of
+    /// its description. The worker's words, not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// ms epoch
     pub pending_at: i64,
 
@@ -215,6 +225,14 @@ pub struct PendingApprovalRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_excerpt: Option<String>,
 
+    /// Why the deployment's `policy` wants a person for this call: the reason
+    /// it gave, on one line and clipped, or the gate's own when the policy
+    /// could not see the arguments. The policy's own text, not redacted, so
+    /// only `approval::get-pending` returns it, not the event or the list.
+    /// Absent when something else held the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_reason: Option<String>,
+
     /// `"function"` or `"filesystem_access"`.
     pub kind: PendingKind,
     /// Present only when `kind == "filesystem_access"`.
@@ -237,10 +255,21 @@ pub struct PendingCreatedEvent {
     pub status: PendingStatus,
 }
 
+impl PendingApprovalRecord {
+    /// The record for whoever watches many calls: without the policy's own
+    /// text, which only a read of this one call returns.
+    pub fn without_policy_reason(self) -> Self {
+        Self {
+            policy_reason: None,
+            ..self
+        }
+    }
+}
+
 impl PendingCreatedEvent {
     pub fn pending(record: PendingApprovalRecord) -> Self {
         Self {
-            record,
+            record: record.without_policy_reason(),
             status: PendingStatus::Pending,
         }
     }
@@ -273,6 +302,11 @@ pub struct PendingResolvedEvent {
     /// Operator-supplied on deny.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The name of the connection the decision came in by (`iii-cli:call`,
+    /// `browser:…`). Absent when nobody decided (the floor refused the call, or
+    /// it was cleaned up) or another answer had settled the call first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
     /// Tenancy routing, from the record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_metadata: Option<JsonMap>,
@@ -360,11 +394,25 @@ pub struct HookInput {
     pub result: Option<HookResult>,
 }
 
+/// Kept in the `origin` of the call's result entry.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct AllowedBy {
+    /// The function of `ask_first` that let the call run without the person.
+    pub allowed_by: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "decision", rename_all = "lowercase")]
 pub enum HookOutput {
     Continue,
-    Deny { reason: String },
+    /// `continue`, with what the harness keeps beside the call's result.
+    #[serde(rename = "continue")]
+    Allowed {
+        annotations: AllowedBy,
+    },
+    Deny {
+        reason: String,
+    },
     Hold,
 }
 
@@ -545,6 +593,12 @@ pub struct EvaluateRequest {
     /// constraints. Defaults to `{}`.
     #[serde(default)]
     pub arguments: Option<serde_json::Value>,
+    /// The caller vouches that it will run the call with exactly these
+    /// `arguments`, `namespace` and `implicit_namespace`. Only then does the
+    /// policy's `allow` answer `allow`; for any other probe it answers
+    /// `needs_approval`. Without `arguments` it counts for nothing.
+    #[serde(default)]
+    pub exact: bool,
     /// The session has limits of its own, by which the harness judges the
     /// call too.
     #[serde(default)]
@@ -707,12 +761,15 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
+            each_time: false,
+            summary: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind: PendingKind::Function,
             access_request: None,
             approved: false,
@@ -746,12 +803,15 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "path": "/a/b/x" }),
+            each_time: false,
+            summary: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: "/a/b".into(),
@@ -765,6 +825,27 @@ mod tests {
         assert_eq!(v["access_request"]["requested_root"], json!("/a/b"));
         let back: PendingApprovalRecord = serde_json::from_value(v).unwrap();
         assert_eq!(back, record);
+    }
+
+    #[test]
+    fn the_created_event_leaves_the_policys_reason_out() {
+        let record: PendingApprovalRecord = serde_json::from_value(json!({
+            "session_id": "s_1",
+            "turn_id": "t_1",
+            "function_call_id": "c_1",
+            "function_id": "web::fetch",
+            "arguments_excerpt": { "url": "https://example.com" },
+            "pending_at": 100,
+            "kind": "function",
+            "policy_reason": "made up",
+        }))
+        .unwrap();
+        let event = serde_json::to_value(PendingCreatedEvent::pending(record.clone())).unwrap();
+        assert!(event.get("policy_reason").is_none(), "{event}");
+        let mut rest = serde_json::to_value(record).unwrap();
+        rest.as_object_mut().unwrap().remove("policy_reason");
+        rest["status"] = json!("pending");
+        assert_eq!(event, rest, "nothing else is missing");
     }
 
     /// `access_duration` on a request that targets a plain `function` record is

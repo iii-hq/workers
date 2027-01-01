@@ -8,6 +8,11 @@
         "default": null,
         "description": "Call arguments, for deployments whose rules carry argument constraints. Defaults to `{}`."
       },
+      "exact": {
+        "default": false,
+        "description": "The caller vouches that it will run the call with exactly these `arguments`, `namespace` and `implicit_namespace`. Only then does the policy's `allow` answer `allow`; for any other probe it answers `needs_approval`. Without `arguments` it counts for nothing.",
+        "type": "boolean"
+      },
       "function_id": {
         "description": "The function id to evaluate.",
         "type": "string"

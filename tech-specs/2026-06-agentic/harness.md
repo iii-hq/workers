@@ -1027,6 +1027,7 @@ type FunctionResolveRequest = {
   turn_id: string;
   function_call_id: string;
   action?: "deliver" | "execute"; // default "deliver"; "execute" only for held calls (held_by set)
+  approval?: { decision: "allow" | "deny"; by?: string }; // kept in the result entry's origin; the model does not see it
   // deliver only (required then; ignored on execute):
   content?: ContentBlock[];
   is_error?: boolean;

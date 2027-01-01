@@ -484,10 +484,12 @@ jobs:
 
       # cron: its saved schedules against an engine and a State that the tests
       # kill themselves. Without both the suite above skips them.
-      - name: Install pinned iii engine and build State (cron, home)
-        if: matrix.worker == 'cron' || matrix.worker == 'home'
+      # approval-gate: its handlers on an engine, which skip the same way.
+      - name: Install pinned iii engine and build State (cron, home, approval-gate)
+        if: matrix.worker == 'cron' || matrix.worker == 'home' || matrix.worker == 'approval-gate'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          III_RELEASE_TAG: ${{ matrix.worker == 'approval-gate' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
         run: |
           set -euo pipefail
           curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
@@ -510,6 +512,15 @@ jobs:
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_saved
+
+      # Not tests/harness_integration.rs, which also needs the harness, queue
+      # and session-manager built.
+      - name: Engine tests (approval-gate)
+        if: matrix.worker == 'approval-gate'
+        run: |
+          set -euo pipefail
+          cargo test --locked --all-features --lib --test engine_bootstrap --test integration --test mark_lookup_bench --test seed_config -- --nocapture 2>&1 | tee "$RUNNER_TEMP/engine-tests.log"
+          ! grep -q 'skipping:' "$RUNNER_TEMP/engine-tests.log" || { echo "::error::engine tests skipped themselves"; exit 1; }
 
       # tailscale: a new key's value handed to the real `secrets` worker over a
       # real engine. Without both the suite above skips it.

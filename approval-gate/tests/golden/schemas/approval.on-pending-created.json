@@ -88,6 +88,10 @@
         "format": "int64",
         "type": "integer"
       },
+      "each_time": {
+        "description": "A person allows every single call, because the function's worker wants it or because the call writes the gate's own configuration entry: an \"always\" does not cover the next one, so a surface offers none.",
+        "type": "boolean"
+      },
       "function_call_id": {
         "type": "string"
       },
@@ -121,6 +125,13 @@
         "format": "int64",
         "type": "integer"
       },
+      "policy_reason": {
+        "description": "Why the deployment's `policy` wants a person for this call: the reason it gave, on one line and clipped, or the gate's own when the policy could not see the arguments. The policy's own text, not redacted, so only `approval::get-pending` returns it, not the event or the list. Absent when something else held the call.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_description": {
         "type": [
           "string",
@@ -146,6 +157,13 @@
       },
       "status": {
         "$ref": "#/definitions/PendingStatus"
+      },
+      "summary": {
+        "description": "What this call would do, in one line: the answer of the function's `approval_describe`, else, for a function marked `each_time`, the start of its description. The worker's words, not checked.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "turn_id": {
         "type": "string"
@@ -250,6 +268,10 @@
         "format": "int64",
         "type": "integer"
       },
+      "each_time": {
+        "description": "A person allows every single call, because the function's worker wants it or because the call writes the gate's own configuration entry: an \"always\" does not cover the next one, so a surface offers none.",
+        "type": "boolean"
+      },
       "function_call_id": {
         "type": "string"
       },
@@ -283,6 +305,13 @@
         "format": "int64",
         "type": "integer"
       },
+      "policy_reason": {
+        "description": "Why the deployment's `policy` wants a person for this call: the reason it gave, on one line and clipped, or the gate's own when the policy could not see the arguments. The policy's own text, not redacted, so only `approval::get-pending` returns it, not the event or the list. Absent when something else held the call.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_description": {
         "type": [
           "string",
@@ -308,6 +337,13 @@
       },
       "status": {
         "$ref": "#/definitions/PendingStatus"
+      },
+      "summary": {
+        "description": "What this call would do, in one line: the answer of the function's `approval_describe`, else, for a function marked `each_time`, the start of its description. The worker's words, not checked.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "turn_id": {
         "type": "string"

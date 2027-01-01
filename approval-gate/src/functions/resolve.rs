@@ -145,15 +145,23 @@ async fn resolve_record(
 
     // `never` is lifted by nothing, a person's allow included: a call whose
     // function was put in the floor while it waited is refused at release,
-    // as a redelivered step would be. With both floor lists empty this is
+    // as a redelivered step would be. With every floor list empty this is
     // never the case.
     let floor = match req.decision {
         ResolveDecision::Allow => floor_refusal(deps, &record).await,
         ResolveDecision::Deny => None,
     };
+    let decided_by = caller_name();
     let payload = match &floor {
         Some(envelope) => deliver_envelope_payload(req, &record, envelope),
-        None => build_payload(deps, req, &record).await,
+        None => {
+            let mut payload = build_payload(deps, req, &record).await;
+            // A folder's answer is not the call's: that one was given before.
+            if record.kind == PendingKind::Function {
+                payload["approval"] = approval_note(req.decision, decided_by.as_deref());
+            }
+            payload
+        }
     };
 
     // An allowed `function` record is marked approved before the resume,
@@ -282,6 +290,8 @@ async fn resolve_record(
                         function_id: deleted.function_id,
                         outcome,
                         reason,
+                        // Another resolve may have settled the call first.
+                        decided_by: decided_by.filter(|_| floor.is_none() && acknowledged),
                         session_metadata: deleted.session_metadata,
                         resolved_at: now_ms(),
                     })
@@ -367,6 +377,7 @@ async fn settle_leftover(deps: &Deps, req: &ResolveRequest, record: &PendingAppr
                     function_id: current.function_id,
                     outcome: ResolvedOutcome::Aborted,
                     reason: None,
+                    decided_by: None,
                     session_metadata: current.session_metadata,
                     resolved_at: now_ms(),
                 })
@@ -439,6 +450,26 @@ async fn build_payload(deps: &Deps, req: &ResolveRequest, record: &PendingApprov
     }
 }
 
+/// The name of the connection that called this handler.
+fn caller_name() -> Option<String> {
+    iii_sdk::current_invocation()
+        .and_then(|invocation| invocation.caller)
+        .and_then(|caller| caller.worker_name)
+        .filter(|name| !name.is_empty())
+}
+
+/// What the harness keeps on the call's result (`ApprovalNote` there).
+fn approval_note(decision: ResolveDecision, by: Option<&str>) -> Value {
+    let mut note = json!({ "decision": match decision {
+        ResolveDecision::Allow => "allow",
+        ResolveDecision::Deny => "deny",
+    }});
+    if let Some(by) = by {
+        note["by"] = json!(by);
+    }
+    note
+}
+
 /// `grants` goes with every answer to a folder request, even one that names no
 /// folder, and with no other: the harness tells the two apart by it.
 fn execute_payload(req: &ResolveRequest, turn_id: &str, grants: Option<&[String]>) -> Value {
@@ -473,7 +504,7 @@ async fn floor_refusal(deps: &Deps, record: &PendingApprovalRecord) -> Option<De
         Denial::FloorInvalid { error } => gate_unavailable_envelope(
             function_id,
             &format!(
-                "approval-gate cannot read its never / always_ask lists ({error}), so {function_id} is denied."
+                "approval-gate cannot read its never / always_ask / always_judge lists ({error}), so {function_id} is denied."
             ),
         ),
         // `floor_denial` gives only the three above.
@@ -662,12 +693,15 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
+            each_time: false,
+            summary: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
             session_metadata: Some(serde_json::from_value(json!({ "owner": "u_1" })).unwrap()),
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind: PendingKind::Function,
             access_request: None,
             approved: false,
@@ -690,12 +724,15 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
+            each_time: false,
+            summary: None,
             pending_at: 200,
             session_title: None,
             session_description: None,
             session_metadata: Some(serde_json::from_value(json!({ "owner": "u_1" })).unwrap()),
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: "/private/tmp".into(),
@@ -1445,12 +1482,15 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "path": requested_root }),
+            each_time: false,
+            summary: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: requested_root.to_string(),

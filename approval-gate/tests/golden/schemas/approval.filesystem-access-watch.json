@@ -190,7 +190,7 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "oneOf": [
+    "anyOf": [
       {
         "properties": {
           "decision": {
@@ -201,6 +201,25 @@
           }
         },
         "required": [
+          "decision"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "`continue`, with what the harness keeps beside the call's result.",
+        "properties": {
+          "annotations": {
+            "$ref": "#/definitions/AllowedBy"
+          },
+          "decision": {
+            "enum": [
+              "continue"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "annotations",
           "decision"
         ],
         "type": "object"
@@ -238,6 +257,21 @@
         "type": "object"
       }
     ],
+    "definitions": {
+      "AllowedBy": {
+        "description": "Kept in the `origin` of the call's result entry.",
+        "properties": {
+          "allowed_by": {
+            "description": "The function of `ask_first` that let the call run without the person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowed_by"
+        ],
+        "type": "object"
+      }
+    },
     "title": "HookOutput"
   }
 }

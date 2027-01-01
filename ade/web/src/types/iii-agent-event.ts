@@ -99,6 +99,11 @@ export interface PendingApprovalRecord {
   session_id: string
   turn_id: string
   arguments_excerpt?: unknown
+  /** A person allows each call of this function anew: no "always" covers it. */
+  each_time?: boolean
+  /** One line from the function's worker that describes the function. Absent
+   * from a gate that sends none. */
+  summary?: string | null
   assistant_excerpt?: string | null
   depth?: number
   pending_at: number
@@ -128,6 +133,8 @@ export interface PendingResolvedEvent {
   outcome: ResolvedOutcome
   /** Operator-supplied on deny. */
   reason?: string | null
+  /** The name of the connection the decision came in by. */
+  decided_by?: string | null
   session_metadata?: Record<string, unknown> | null
   resolved_at: number
 }

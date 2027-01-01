@@ -13,6 +13,7 @@ import {
   type JsonValue,
   setConfiguration,
 } from '@/pages/Configuration/tabs/WorkersTab/api'
+import { jsonEqual } from '@/pages/Configuration/tabs/WorkersTab/dirty'
 
 export interface ApprovalGateConfigView {
   default_mode: PermissionMode
@@ -113,12 +114,15 @@ export async function loadApprovalGateConfig(): Promise<ApprovalGateConfigView> 
     raw && typeof raw === 'object' && !Array.isArray(raw)
       ? (raw as Record<string, JsonValue>)
       : {}
-  const default_mode = isPermissionMode(obj.default_mode)
-    ? obj.default_mode
-    : 'manual'
+  return configView(obj)
+}
+
+function configView(entry: GateEntry): ApprovalGateConfigView {
   return {
-    default_mode,
-    rules: asRulesArray(obj.rules),
+    default_mode: isPermissionMode(entry.default_mode)
+      ? entry.default_mode
+      : 'manual',
+    rules: asRulesArray(entry.rules),
   }
 }
 
@@ -134,33 +138,229 @@ function withoutAutoSeedRules(rules: JsonValue[]): JsonValue[] {
   })
 }
 
+/** The gate's stored entry, with every field it holds. */
+export type GateEntry = Record<string, JsonValue>
+
+export function gateEntry(value: JsonValue): GateEntry {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Approval gate configuration is not an object')
+  }
+  return value
+}
+
+const CROSSED =
+  'Somebody else changed these settings at the same moment. Check the lists.'
+const MAY_BE_MISSING = ' A change may be missing.'
+const ANSWER_LOST =
+  'The answer to a save got lost. A change made at the same moment may be missing. Check the lists.'
+
+/** Answers after which nothing was written: the configuration worker's
+ *  refusals, a call that reached nobody, one too large to be sent. */
+const REFUSALS = [
+  'SCHEMA_INVALID',
+  'SCHEMA_UNAVAILABLE',
+  'NOT_REGISTERED',
+  'INVALID_ID',
+  'function_not_found',
+  'payload_too_large',
+]
+
+/** An error's fields. The engine's own are plain objects, not an `Error`. */
+function errorFields(error: unknown): { code: string; message: string } {
+  const { code, message } = Object(error) as Record<string, unknown>
+  return {
+    code: typeof code === 'string' ? code : '',
+    message: typeof message === 'string' ? message : '',
+  }
+}
+
+/** Why something failed, in words, and never nothing. */
+export function reasonOf(error: unknown): string {
+  if (typeof error === 'string' && error.trim()) return error
+  const { code, message } = errorFields(error)
+  return [code, message].filter(Boolean).join(': ') || 'No reason was given'
+}
+
+/** How a save went, by what the entry holds afterwards. */
+export interface SaveResult {
+  /** The entry as stored now; null when it can't be read. */
+  stored: GateEntry | null
+  /** Why what was wanted isn't in it. */
+  notSaved: string | null
+  /** False when `notSaved` is only a fear: nobody could look, or the write may
+   *  arrive yet. */
+  known: boolean
+  /** What the person has to know, also of a save that worked. */
+  notice: string | null
+  /** The entry the change was last made on. */
+  base: GateEntry | null
+}
+
+export interface SaveOptions {
+  /** Why the change must not be made on an entry; one that crossed is then
+   *  stored again without it. */
+  refuse?: (entry: GateEntry) => string | null
+  /** Whether an entry has what was wanted. By default, when the change makes
+   *  no difference to it. */
+  holds?: (entry: GateEntry) => boolean
+}
+
+let lastTurn: Promise<unknown> = Promise.resolve()
+
+/** Reads and writes of the gate's entry from this page take turns, so that a
+ *  read never answers with what was there before a write. */
+export function inEntryTurn<T>(work: () => Promise<T>): Promise<T> {
+  const turn = lastTurn.then(work)
+  lastTurn = turn.catch(() => undefined)
+  return turn
+}
+
+/**
+ * Change the gate's entry: read it, apply `change`, write the whole value.
+ * The configuration worker takes no "only if unchanged", so two writers can
+ * cross, which shows in the value ours replaced. Ours is then made once more
+ * on that one, and the person is told, whatever comes of it.
+ */
+export function updateApprovalGateEntry(
+  change: (entry: GateEntry) => GateEntry,
+  options: SaveOptions = {},
+): Promise<SaveResult> {
+  return inEntryTurn(() =>
+    save(change, options).catch((error: unknown) => ({
+      // Not even read, so nothing was written.
+      stored: null,
+      notSaved: reasonOf(error),
+      known: true,
+      notice: null,
+      base: null,
+    })),
+  )
+}
+
+async function save(
+  change: (entry: GateEntry) => GateEntry,
+  {
+    refuse = () => null,
+    holds = (entry) => jsonEqual(change(entry), entry),
+  }: SaveOptions,
+): Promise<SaveResult> {
+  const id = await resolveConfigurationId(await getIiiClient(), 'approval-gate')
+  const read = async () => gateEntry(await getConfiguration(id))
+  /** Whether it replaced something else than `expected`. */
+  const write = async (value: GateEntry, expected: GateEntry) => {
+    const { old_value } = await setConfiguration({ id, value })
+    return old_value && !jsonEqual(old_value, expected)
+      ? gateEntry(old_value)
+      : null
+  }
+  let base: GateEntry | null = null
+  let reason: string | null = null
+  let notice: string | null = null
+  /** The entry with ours, or as it is where ours doesn't fit. */
+  const make = (entry: GateEntry) => {
+    try {
+      reason = refuse(entry)
+      if (reason) return entry
+      const next = change(entry)
+      base = entry
+      return next
+    } catch (error) {
+      reason = reasonOf(error)
+      return entry
+    }
+  }
+
+  const before = await read()
+  const ours = make(before)
+  if (jsonEqual(ours, before))
+    return { stored: before, notSaved: reason, known: true, notice, base }
+  /** A write may have got through without our hearing of it. */
+  let unheard = false
+  try {
+    const theirs = await write(ours, before)
+    if (!theirs)
+      return { stored: ours, notSaved: null, known: true, notice, base }
+    notice = CROSSED + MAY_BE_MISSING
+    if (!(await write(make(theirs), ours))) notice = CROSSED
+  } catch (error) {
+    reason = reasonOf(error)
+    unheard = !REFUSALS.includes(errorFields(error).code)
+  }
+  // It failed or crossed: only the entry itself says what became of it.
+  try {
+    const stored = await read()
+    // As it was before, a write that failed replaced nothing.
+    if (unheard && !jsonEqual(stored, before)) notice ??= ANSWER_LOST
+    const notSaved = has(stored, holds) ? null : (reason ?? CROSSED)
+    // Without an answer, it may still arrive after this look.
+    const known = !unheard || notSaved === null
+    return { stored, notSaved, known, notice, base }
+  } catch (error) {
+    const known = !unheard && !notice
+    if (unheard) notice ??= ANSWER_LOST
+    const notSaved = reason ?? reasonOf(error)
+    return { stored: null, notSaved, known, notice, base }
+  }
+}
+
+function has(entry: GateEntry, holds: (entry: GateEntry) => boolean): boolean {
+  try {
+    return holds(entry)
+  } catch {
+    return false
+  }
+}
+
 /** Persist default mode + auto allowlist into the deployment rules list. */
 export async function saveApprovalGateDefaults(
   defaultMode: PermissionMode,
   allowlist: string[],
-): Promise<ApprovalGateConfigView> {
-  const id = await resolveConfigurationId(await getIiiClient(), 'approval-gate')
-  const raw = await getConfiguration(id)
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('Approval gate configuration is not an object')
-  }
-  const baseRules = withoutAutoSeedRules(asRulesArray(raw.rules))
+): Promise<SaveResult & { view: ApprovalGateConfigView | null }> {
   const seedRules: JsonValue[] = allowlist.map((function_id) => ({
     function: function_id,
     action: 'allow',
     modes: ['auto'],
   }))
-  const nextRules = [...baseRules, ...seedRules]
-  const payload = {
-    ...raw,
-    default_mode: defaultMode,
-    rules: nextRules,
-  }
-  await setConfiguration({ id, value: payload })
-  return {
-    default_mode: defaultMode,
-    rules: nextRules,
-  }
+  const result = await updateApprovalGateEntry(
+    (entry) => ({
+      ...entry,
+      default_mode: defaultMode,
+      rules: [...withoutAutoSeedRules(asRulesArray(entry.rules)), ...seedRules],
+    }),
+    {
+      holds: (entry) => {
+        const { default_mode, rules } = configView(entry)
+        const allowed = new Set(autoAllowSeedFromRules(rules))
+        return (
+          default_mode === defaultMode &&
+          allowed.size === new Set(allowlist).size &&
+          allowlist.every((function_id) => allowed.has(function_id))
+        )
+      },
+    },
+  )
+  return { ...result, view: result.stored && configView(result.stored) }
+}
+
+/** The stored mode and allowlist for Settings, after the saves this page still
+ *  has under way. It fails where they aren't known, and assumes nothing. */
+export function loadStoredDefaults(): Promise<{
+  defaultMode: PermissionMode
+  allowlist: string[]
+}> {
+  return inEntryTurn(async () => {
+    const client = await getIiiClient()
+    const id = await resolveConfigurationId(client, 'approval-gate')
+    const entry = gateEntry(await getConfiguration(id))
+    // The gate itself takes a missing mode for manual.
+    const mode = entry.default_mode ?? 'manual'
+    if (!isPermissionMode(mode))
+      throw new Error(`The stored mode is none of its modes: ${String(mode)}`)
+    return {
+      defaultMode: mode,
+      allowlist: autoAllowSeedFromRules(asRulesArray(entry.rules)),
+    }
+  })
 }
 
 /** Derive UI defaults and the function-policy floor from the addressed gate's stored rules. */

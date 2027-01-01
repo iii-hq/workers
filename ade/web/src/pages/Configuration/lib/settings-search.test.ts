@@ -261,3 +261,29 @@ describe('the Skip permission prompts row', () => {
     )
   })
 })
+
+describe('the lists of the approval gate', () => {
+  const labels = (approvalGate: boolean, query: string) =>
+    searchSettings(
+      buildSettingsSearchIndex([
+        {
+          id: 'general',
+          name: 'General',
+          aliases: [],
+          description: 'ADE appearance.',
+          fields: generalSearchFields(approvalGate),
+        },
+      ]),
+      query,
+    ).flatMap((r) => r.fields.map((hit) => hit.field.label))
+
+  it('are found by their names and by the names of their fields', () => {
+    expect(labels(true, 'always ask')).toContain('Always ask me')
+    expect(labels(true, 'always_ask')).toContain('Always ask me')
+    expect(labels(true, 'needs_no_human')).toContain("Ignore a worker's mark")
+  })
+
+  it('are absent without the approval gate', () => {
+    expect(labels(false, 'always ask')).not.toContain('Always ask me')
+  })
+})

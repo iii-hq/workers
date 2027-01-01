@@ -42,6 +42,7 @@ import {
   type FilesystemAccessAction,
   FilesystemAccessPrompt,
 } from '@/components/permissions/FilesystemAccessPrompt'
+import { MarkFunctionMenu } from '@/components/permissions/MarkFunctionMenu'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -58,10 +59,14 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { approvalText } from '@/lib/sessions/approval-note'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
 import { withoutSecrets } from '@/lib/without-secrets'
-import type { FunctionCallMessage as FunctionCallMessageType } from '@/types/chat'
+import type {
+  ApprovalNote,
+  FunctionCallMessage as FunctionCallMessageType,
+} from '@/types/chat'
 import {
   OBSERVE_FUNCTION_ID,
   type ObserveRowTitle,
@@ -564,10 +569,12 @@ function FunctionCallRowMeta({
 function FunctionCallRowFooter({
   functionId,
   pending = false,
+  approval,
   raw,
 }: {
   functionId: string
   pending?: boolean
+  approval?: ApprovalNote
   raw?: {
     input: unknown
     output: unknown
@@ -593,6 +600,14 @@ function FunctionCallRowFooter({
           label="copy function id"
           className="chat-tool-row__fn-copy shrink-0"
         />
+        {approval ? (
+          <span
+            className="min-w-0 truncate font-inter text-meta text-ink-faint"
+            data-approval-note=""
+          >
+            {approvalText(approval)}
+          </span>
+        ) : null}
         {raw ? (
           <Pressable
             aria-expanded={showRaw}
@@ -696,6 +711,18 @@ function argsPreview(input: unknown): string | null {
   return entries.map(([k, v]) => `${k}: ${fmt(k, v)}`).join(', ')
 }
 
+/**
+ * What a worker wrote. The bar beside it shows where it ends: a
+ * quotation mark could be part of the text.
+ */
+function TheirWords({ children }: { children: string }) {
+  return (
+    <blockquote className="border-l-2 border-ink-faint pl-2 text-ink [overflow-wrap:anywhere]">
+      <bdi>{children}</bdi>
+    </blockquote>
+  )
+}
+
 export function FunctionCallCard({
   message,
   defaultOpen,
@@ -774,6 +801,7 @@ export function FunctionCallCard({
       ? (rawInput as { _streaming: string })._streaming
       : undefined
   const filesystemAccess = pending ? message.filesystemAccess : undefined
+  const described = pending && !filesystemAccess ? message.described : undefined
   const [open, setOpen] = useState(!!defaultOpen || pending)
   const [loadFailed, setLoadFailed] = useState(false)
   // Once per open, not per parent render (the parent hands over a fresh
@@ -1038,6 +1066,7 @@ export function FunctionCallCard({
               </div>
               <FunctionCallRowFooter
                 functionId={message.functionId}
+                approval={message.approval}
                 raw={raw}
               />
             </div>
@@ -1098,6 +1127,16 @@ export function FunctionCallCard({
         />
       ) : null}
 
+      {described ? (
+        <div
+          className="chat-tool-row__body flex flex-col gap-1 px-3 py-2.5 font-inter text-body text-ink-faint [overflow-wrap:anywhere]"
+          data-described=""
+        >
+          <p>How the worker of {message.functionId} describes it:</p>
+          <TheirWords>{described}</TheirWords>
+        </div>
+      ) : null}
+
       {open && unloaded ? (
         <div className="chat-tool-row__body">
           {loadFailed ? (
@@ -1130,7 +1169,10 @@ export function FunctionCallCard({
             </div>
           )}
           {description || observeTitle !== undefined ? (
-            <FunctionCallRowFooter functionId={message.functionId} />
+            <FunctionCallRowFooter
+              functionId={message.functionId}
+              approval={message.approval}
+            />
           ) : null}
         </div>
       ) : open && !displayCustomTerminal ? (
@@ -1188,6 +1230,7 @@ export function FunctionCallCard({
           {showFooter ? (
             <FunctionCallRowFooter
               functionId={message.functionId}
+              approval={message.approval}
               raw={!running && hasCustomTerminal ? raw : undefined}
             />
           ) : null}
@@ -1212,7 +1255,11 @@ export function FunctionCallCard({
  and the card. */}
       {open && displayCustomTerminal && showFooter ? (
         <div className="chat-tool-row__body">
-          <FunctionCallRowFooter functionId={message.functionId} raw={raw} />
+          <FunctionCallRowFooter
+            functionId={message.functionId}
+            approval={message.approval}
+            raw={raw}
+          />
         </div>
       ) : null}
 
@@ -1236,7 +1283,7 @@ export function FunctionCallCard({
             {message.namespace
               ? `Execution is paused until you approve or deny this call in namespace ${message.namespace}.`
               : 'Execution is paused until you approve or deny this call.'}
-            {onAlwaysAllow ? (
+            {onAlwaysAllow && !message.eachTime ? (
               <>
                 {' Approve always also allows every later call of '}
                 <span className="font-geist-mono text-xs wrap-anywhere text-ink">
@@ -1268,7 +1315,7 @@ export function FunctionCallCard({
             >
               {submitting === 'deny' ? 'denying…' : 'deny'}
             </Button>
-            {onAlwaysAllow ? (
+            {onAlwaysAllow && !message.eachTime ? (
               <AlwaysAllowButton
                 // An open confirmation is for the request it was opened on.
                 key={message.pendingAt}
@@ -1288,6 +1335,15 @@ export function FunctionCallCard({
           {submitError ? (
             <div className="font-inter text-body text-warn">{submitError}</div>
           ) : null}
+          {/* The function and the namespace the gate held this call in. */}
+          <MarkFunctionMenu
+            key={message.functionCallId}
+            call={{
+              functionId: message.functionId,
+              namespace: message.namespace,
+              eachTime: message.eachTime,
+            }}
+          />
         </div>
       ) : null}
       {chromiumMissing ? <ChromiumMissingAction /> : null}

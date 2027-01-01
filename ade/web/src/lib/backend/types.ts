@@ -33,6 +33,10 @@ export type StreamEvent =
       functionCallId?: string
       /** iii session_id owning this call — needed to resolve approval. */
       sessionId?: string
+      /** No "always" covers this function. */
+      eachTime?: boolean
+      /** How the function's worker describes it. */
+      described?: string
       /**
        * Present when the pending approval is a filesystem-access request
        * (`PendingApprovalRecord.kind === 'filesystem_access'`) rather than a

@@ -57,12 +57,30 @@ pub fn default_policy_timeout_ms() -> u64 {
 #[serde(deny_unknown_fields)]
 pub struct PolicyConfig {
     /// Function id the gate calls (in its own namespace) with
-    /// `{ function_id, namespace?, session_id, args }`.
+    /// `{ function_id, namespace?, session_id, args, judged? }`.
     pub function_id: String,
-    /// Budget for one policy call; a call that takes longer is denied
-    /// (`gate_unavailable`). Default 2000; at least 1, below 4000.
+    /// Budget for everything the policy is asked about one call; without an
+    /// answer in time the call is denied (`gate_unavailable`), or held when
+    /// that was the question `always_judge` has asked. Default 2000; at least
+    /// 1, below 4000.
     #[serde(default = "default_policy_timeout_ms")]
     pub timeout_ms: u64,
+    /// Ask this policy only about the functions `always_judge` lists. Every
+    /// other call is decided as with no policy. Default false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub judged_only: bool,
+}
+
+impl PolicyConfig {
+    /// The same policy with what is left of its budget after `spent`: one
+    /// call's questions share one budget. With nothing left it gives no answer.
+    pub fn after(&self, spent: std::time::Duration) -> Self {
+        let spent = u64::try_from(spent.as_millis()).unwrap_or(u64::MAX);
+        Self {
+            timeout_ms: self.timeout_ms.saturating_sub(spent).max(1),
+            ..self.clone()
+        }
+    }
 }
 
 /// JSON Schema for `policy`, inline (no `$ref`) like `rules`, so the
@@ -70,7 +88,7 @@ pub struct PolicyConfig {
 fn policy_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     serde_json::from_value(json!({
         "type": ["object", "null"],
-        "description": "Optional policy function the gate asks about a call no inline rule matched (the spec's policy step). Inline `rules` are the operator's explicit lines and still win; the policy decides the rest.\n\nThe gate calls `function_id` with { function_id, namespace?, session_id, args } (args whole, credentials replaced: values under credential-named keys and properties the called function's schema marks writeOnly; every value, with args_withheld: true, when that schema cannot be read or walked through, and an allow then holds the call) and expects { decision: \"allow\" | \"deny\" | \"needs_approval\", reason?, rule_id?, matched_constraint? }. A reply without a valid `decision` holds the call; a failed or timed-out call denies it (gate_unavailable). Absent or null: no match holds, as before.",
+        "description": "Optional policy function the gate asks about a call no inline rule matched (the spec's policy step). Inline `rules` are the operator's explicit lines and still win; the policy decides the rest.\n\nThe gate calls `function_id` with { function_id, namespace?, session_id, args, judged? } (args whole, credentials replaced: values under credential-named keys and properties the called function's schema marks writeOnly; every value, with args_withheld: true, when that schema cannot be read or walked through, and an allow then holds the call) and expects { decision: \"allow\" | \"deny\" | \"needs_approval\", reason?, rule_id?, matched_constraint? }. A reply without a valid `decision` holds the call; a failed or timed-out call denies it (gate_unavailable). A function `always_judge` lists is asked about in every mode, with judged: true; there `allow` lets the gate go on as if it were not listed, and no answer to that question holds the call. Absent or null: no match holds, as before.",
         "additionalProperties": false,
         "required": ["function_id"],
         "properties": {
@@ -84,7 +102,12 @@ fn policy_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schem
                 "minimum": 1,
                 "maximum": crate::policy::POLICY_TIMEOUT_LIMIT_MS - 1,
                 "default": default_policy_timeout_ms(),
-                "description": "Budget for one policy call in milliseconds; a slower answer denies the call. Below 4000: the gate hook itself has 5000 ms, and a hold still needs time to write its record."
+                "description": "Budget in milliseconds for everything the policy is asked about one call: a call `always_judge` lists may take two questions, and both have to fit. No answer in time denies the call, or holds it on the judged question. Below 4000: the gate hook itself has 5000 ms, and a hold still needs time to write its record."
+            },
+            "judged_only": {
+                "type": "boolean",
+                "default": false,
+                "description": "Ask the policy only about the functions `always_judge` lists; every other call is decided as with no policy."
             }
         },
         "default": null,
@@ -101,7 +124,7 @@ fn policy_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schem
 pub const FLOOR_PATTERN_REFUSED: &str =
     r"^(!|/|[^/:]*[*?\[{][^/:]*/|[^/:]+//|[^/:]+/$|([^/:]+/)?(hub|peer)::)";
 
-/// JSON Schema for a floor list (`never`, `always_ask`): function patterns in
+/// JSON Schema for a floor list (`never`, `always_ask`, `always_judge`, `needs_no_human`): function patterns in
 /// the rule grammar, with no action.
 fn floor_schema(description: &str) -> schemars::schema::Schema {
     serde_json::from_value(json!({
@@ -124,13 +147,19 @@ fn floor_schema(description: &str) -> schemars::schema::Schema {
 
 fn never_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
-        "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list or `always_ask` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent rewrites this entry through them; keep anything else that can change the stored entry (its files, a shell) away from agents.\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+        "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list, `always_ask`, `always_judge` or `needs_no_human` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent rewrites this entry through them; keep anything else that can change the stored entry (its files, a shell) away from agents.\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
     )
 }
 
 fn always_ask_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
-        "Functions a person must approve every time: held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+        "Functions a person must approve every time, besides those whose own worker says so (`metadata.needs_human`, which holds in manual and auto): held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+    )
+}
+
+fn always_judge_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+    floor_schema(
+        "Functions whose arguments the `policy` judges in every mode (manual, auto and full), for a call that needs a person only sometimes: a document strangers can read, an address the model made up. `needs_approval` holds the call and `deny` denies it; no mode, trust list, allow rule or `approved_always` grant skips the question or lifts the answer. `allow` lets the gate go on as if the function were not listed, so this list never lets a call run that would not have run anyway. With no `policy`, or one that fails, answers late or answers nothing readable when it judges, the call holds.\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
     )
 }
 
@@ -203,6 +232,53 @@ fn rules_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema
     .expect("rules JSON Schema is valid")
 }
 
+fn needs_no_human_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+    floor_schema(
+        "Functions whose worker says a person must allow each call (`metadata.needs_human`), but for which you decide otherwise. The mark is ignored for them: mode, grants, `rules` and `policy` decide, as for any other function. It allows nothing by itself, and `never` and `always_ask` still win.\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+    )
+}
+
+/// JSON Schema for `ask_first`, inline (no `$ref`) like `policy`.
+fn ask_first_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+    serde_json::from_value(json!({
+        "type": "array",
+        "maxItems": crate::ask_first::MOST,
+        "description": "Functions the gate asks right before it would ask a person, all at the same time, so a rule of your own can answer first. Each may refuse the call; one with `may_allow` may also let it run. The strictest answer counts: deny, then needs_approval, then allow. No answer in time, or one the gate cannot read, leaves it to the person.\n\nThe gate calls each with the policy's request plus `mode` and `why` ({ function_id, namespace?, session_id, args, mode, why }, args whole, credentials replaced) and expects { decision: \"deny\" | \"needs_approval\" | \"allow\", reason?, rule_id? }, or null when it has nothing to say. An allow only answers for a call that no rule matched: it lifts neither `always_ask`, a worker's own mark, a sub-agent in another harness nor a write to this entry. It also doesn't count when a credential was replaced in what the function saw, or while any entry of this list can't be read.",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["function_id"],
+            "properties": {
+                "function_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Function id, called in the gate's own namespace. Not an `approval::*` function."
+                },
+                "may_allow": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Whether its allow lets a call run without you: only one of `functions`, which must then list exact function ids. It speaks for you: name only a function you trust with that."
+                },
+                "functions": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 },
+                    "default": [],
+                    "description": "The called functions it is asked about, patterns as in `always_ask`. Empty: every call the gate would ask about."
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": crate::policy::POLICY_TIMEOUT_LIMIT_MS - 1,
+                    "default": crate::policy::DEFAULT_POLICY_TIMEOUT_MS,
+                    "description": "How long the gate waits for it, in milliseconds."
+                }
+            }
+        },
+        "default": [],
+    }))
+    .expect("ask_first JSON Schema is valid")
+}
+
 /// The worker's single configuration entry — deployment approval defaults.
 /// Every field hot-reloads via [`crate::configuration`]; handlers read the
 /// live snapshot per call through [`Deps::config`](crate::functions::Deps::config).
@@ -243,6 +319,29 @@ pub struct WorkerConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "always_ask_schema")]
     pub always_ask: Vec<String>,
+    /// Function patterns whose own mark (`metadata.needs_human`) this
+    /// deployment ignores: the person's word over the worker's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "needs_no_human_schema")]
+    pub needs_no_human: Vec<String>,
+    /// In mode full, heed `metadata.needs_human` as the other modes do, and
+    /// also ask about a function whose worker does not say whether a person
+    /// must allow its calls (missing or `false`), unless `rules` allow it,
+    /// `needs_no_human` lists it, or an `approved_always` grant covers it.
+    /// Default false: mode full runs all of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_unmarked_in_full: bool,
+    /// Function patterns the `policy` judges in every mode: its `allow` lets
+    /// the ladder go on, and anything short of an answer holds the call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "always_judge_schema")]
+    pub always_judge: Vec<String>,
+    /// Functions the gate asks right before it would ask a person
+    /// ([`crate::ask_first::AskFirst`]). Each may refuse the call; one with
+    /// `may_allow` may let it run. While an entry cannot be read, no allow counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "ask_first_schema")]
+    pub ask_first: Vec<Value>,
 }
 
 impl WorkerConfig {
@@ -283,35 +382,13 @@ impl WorkerConfig {
         self.never_patterns().map_err(|e| format!("never: {e}"))?;
         self.always_ask_patterns()
             .map_err(|e| format!("always_ask: {e}"))?;
+        self.needs_no_human_patterns()
+            .map_err(|e| format!("needs_no_human: {e}"))?;
+        self.always_judge_patterns()
+            .map_err(|e| format!("always_judge: {e}"))?;
         if let Some(policy) = &self.policy {
-            if policy.function_id.trim().is_empty() {
-                return Err("policy.function_id must be a non-empty function id".into());
-            }
-            // The id is called as written: one with surrounding whitespace
-            // would name no function, and every call would be denied.
-            if policy.function_id.trim() != policy.function_id {
-                return Err(format!(
-                    "policy.function_id must not start or end with whitespace, got {:?}",
-                    policy.function_id
-                ));
-            }
-            // Asking the gate's own surface would recurse (`approval::evaluate`
-            // runs the ladder that asks the policy) or reach a human-only RPC.
-            if crate::decision::is_human_only(&policy.function_id) {
-                return Err(format!(
-                    "policy.function_id must not be an approval::* function, got {:?}",
-                    policy.function_id
-                ));
-            }
-            if policy.timeout_ms == 0 {
-                return Err("policy.timeout_ms must be at least 1".into());
-            }
-            if policy.timeout_ms >= crate::policy::POLICY_TIMEOUT_LIMIT_MS {
-                return Err(format!(
-                    "policy.timeout_ms must be below {}: the gate hook itself has 5000 ms, and a hold needs time to write its record",
-                    crate::policy::POLICY_TIMEOUT_LIMIT_MS
-                ));
-            }
+            crate::policy::check_target(&policy.function_id, policy.timeout_ms)
+                .map_err(|why| format!("policy.{why}"))?;
         }
         Ok(self)
     }
@@ -391,6 +468,30 @@ impl WorkerConfig {
         PatternList::compile(&self.always_ask)
     }
 
+    /// The compiled `needs_no_human` list.
+    pub fn needs_no_human_patterns(&self) -> Result<PatternList, String> {
+        PatternList::compile_lifting(&self.needs_no_human)
+    }
+
+    /// The compiled `always_judge` list.
+    pub fn always_judge_patterns(&self) -> Result<PatternList, String> {
+        PatternList::compile(&self.always_judge)
+    }
+
+    /// The policy to ask about calls `always_judge` does not list, if any.
+    pub fn policy_for_the_rest(&self) -> Option<&PolicyConfig> {
+        self.policy.as_ref().filter(|policy| !policy.judged_only)
+    }
+
+    /// Whether the deployment decides anything an agent must not rewrite:
+    /// while it does, no agent may write the configuration that holds it.
+    pub fn has_floor(&self) -> bool {
+        !(self.never.is_empty()
+            && self.always_ask.is_empty()
+            && self.always_judge.is_empty()
+            && self.needs_no_human.is_empty())
+    }
+
     /// Rule specs parsed from the configured `rules` array.
     pub fn rule_specs(&self) -> Vec<RuleSpec> {
         parse_rules_from_config(&Value::Array(self.rules.clone()))
@@ -454,6 +555,10 @@ impl Default for WorkerConfig {
             policy: None,
             never: Vec::new(),
             always_ask: Vec::new(),
+            needs_no_human: Vec::new(),
+            ask_unmarked_in_full: false,
+            always_judge: Vec::new(),
+            ask_first: Vec::new(),
         }
     }
 }
@@ -588,6 +693,10 @@ mod tests {
             "policy",
             "never",
             "always_ask",
+            "needs_no_human",
+            "ask_unmarked_in_full",
+            "always_judge",
+            "ask_first",
         ] {
             assert!(
                 props.get(field).is_some(),
@@ -687,6 +796,7 @@ mod tests {
             Some(PolicyConfig {
                 function_id: "policy::check_permissions".into(),
                 timeout_ms: 2_000,
+                judged_only: false,
             })
         );
         let cfg = WorkerConfig::from_yaml(
@@ -756,14 +866,19 @@ mod tests {
         let stored = WorkerConfig::default().to_json();
         assert!(stored.get("never").is_none(), "{stored}");
         assert!(stored.get("always_ask").is_none(), "{stored}");
+        assert!(stored.get("needs_no_human").is_none(), "{stored}");
+        assert!(stored.get("ask_unmarked_in_full").is_none(), "{stored}");
+        assert!(stored.get("always_judge").is_none(), "{stored}");
         let floored = WorkerConfig {
             never: vec!["secrets::*".into()],
             always_ask: vec!["shell::*".into()],
+            always_judge: vec!["web::fetch".into()],
             ..WorkerConfig::default()
         };
         let stored = floored.to_json();
         assert_eq!(stored["never"], json!(["secrets::*"]));
         assert_eq!(stored["always_ask"], json!(["shell::*"]));
+        assert_eq!(stored["always_judge"], json!(["web::fetch"]));
         assert_eq!(WorkerConfig::from_json(&stored).unwrap(), floored);
     }
 
@@ -789,6 +904,8 @@ mod tests {
             ("never", json!(["!shell::*"])),
             ("always_ask", json!(["shell::*", ""])),
             ("always_ask", json!(["peer::laptop::shell::exec"])),
+            ("needs_no_human", json!(["!mail::send"])),
+            ("always_judge", json!(["!web::fetch"])),
         ] {
             let err = WorkerConfig::from_json(&json!({ field: bad })).unwrap_err();
             assert!(err.starts_with(&format!("{field}: ")), "{err}");
@@ -808,7 +925,7 @@ mod tests {
     #[test]
     fn floor_schemas_are_string_arrays() {
         let schema = WorkerConfig::json_schema();
-        for field in ["never", "always_ask"] {
+        for field in ["never", "always_ask", "needs_no_human", "always_judge"] {
             let list = &schema["properties"][field];
             assert_eq!(list["type"], json!("array"), "{field}");
             assert_eq!(list["items"]["type"], json!("string"), "{field}");

@@ -18,11 +18,13 @@
 //! its observers stay pending while a sibling is absent, so the worker also
 //! boots standalone.
 
+pub mod ask_first;
 pub mod config;
 pub mod configuration;
 pub mod credentials;
 pub mod decision;
 pub mod denial;
+pub mod describe;
 pub mod error;
 pub mod events;
 pub mod filesystem_access;

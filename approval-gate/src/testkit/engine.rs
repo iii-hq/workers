@@ -447,6 +447,8 @@ impl BootOpts {
 
 pub struct TestStack {
     pub iii: Arc<IIIClient>,
+    /// For a test that connects a worker of its own.
+    pub engine_url: String,
     pub deps: Arc<Deps>,
     /// The live config snapshot the handlers read (same cell as
     /// `deps.config`); write to it to drive per-call tuning knobs and
@@ -710,8 +712,9 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
             &harness,
             &["--url", &engine.url],
         ));
+        // The harness registers this one after everything else the tests call.
         assert!(
-            wait_for_function(&iii, "harness::status", json!({"session_id":"__probe__"})).await,
+            wait_for_function(&iii, "harness::sweep-pending", json!({})).await,
             "harness worker did not become ready: {}",
             std::fs::read_to_string(engine.dir.join("harness.log")).unwrap_or_default()
         );
@@ -725,6 +728,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
     guard.0 = None;
     TestStack {
         iii,
+        engine_url: engine.url.clone(),
         deps,
         config,
         harness_calls,
@@ -819,8 +823,7 @@ pub async fn wait_for(deadline_ms: u64, mut predicate: impl FnMut() -> bool) -> 
 /// The boot lock is held for the WHOLE test, not just the spawn: each
 /// engine-backed test runs its own engine, and approval-gate depends on the
 /// configuration worker being responsive at boot. Serializing the tests
-/// keeps that worker from being starved under parallel load (the suite is
-/// local-only — it self-skips in CI, where neither binary is provided).
+/// keeps that worker from being starved under parallel load.
 pub async fn with_stack<F, Fut>(opts: BootOpts, f: F)
 where
     F: FnOnce(TestStack) -> Fut,

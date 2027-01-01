@@ -67,14 +67,30 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
         arguments: &arguments,
         limited: req.limited,
     };
-    let outcome = ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), Asker::Probe).await;
-    Ok(response(&req.function_id, outcome))
+    // Only a caller that names the arguments can vouch for them.
+    let asker = if req.exact && req.arguments.is_some() {
+        Asker::ExactProbe
+    } else {
+        Asker::Probe
+    };
+    let outcome = ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), asker).await;
+    answer(&req.function_id, outcome)
+}
+
+/// What the probe answers. The gate holds a call whose mark it cannot read,
+/// but a probe that cannot read it has no verdict: `needs_approval` would tell
+/// a caller that asks after the fact that a person had been asked.
+fn answer(function_id: &str, outcome: Outcome) -> Result<EvaluateResponse, ApprovalError> {
+    match outcome {
+        Outcome::Hold(HoldCause::MarkUnread) => Err(ApprovalError::MarkUnavailable),
+        outcome => Ok(response(function_id, outcome)),
+    }
 }
 
 /// The verdict and reason the probe reports for a ladder outcome.
 pub fn response(function_id: &str, outcome: Outcome) -> EvaluateResponse {
     let (verdict, reason) = match outcome {
-        Outcome::Allow => {
+        Outcome::Allow | Outcome::AllowedBy(_) => {
             return EvaluateResponse {
                 verdict: EvaluateVerdict::Allow,
                 reason: None,
@@ -115,10 +131,10 @@ fn deny_reason(function_id: &str, denial: Denial) -> String {
             "{function_id} is never callable by an agent on this deployment (never: {pattern})"
         ),
         Denial::FloorGuard => format!(
-            "{function_id} writes configuration, which no agent may do while this deployment keeps a never / always_ask floor"
+            "{function_id} writes configuration, which no agent may do while this deployment keeps a never, always_ask, always_judge or needs_no_human list"
         ),
         Denial::FloorInvalid { error } => format!(
-            "approval-gate cannot read its never / always_ask lists ({error}), so {function_id} is denied"
+            "approval-gate cannot read its never / always_ask / always_judge lists ({error}), so {function_id} is denied"
         ),
     }
 }
@@ -149,9 +165,27 @@ fn hold_reason(function_id: &str, cause: HoldCause) -> String {
         HoldCause::PersonAllowed => {
             format!("{function_id} requires human approval for each call")
         }
+        HoldCause::OwnEntry => format!(
+            "{function_id} requires human approval every time: it changes approval-gate's own configuration"
+        ),
+        HoldCause::Marked => format!(
+            "{function_id} requires human approval every time: its worker says a person must allow it"
+        ),
+        HoldCause::MarkedEachTime { .. } => format!(
+            "{function_id} requires human approval for every single call: its worker says so, and an earlier \"always\" does not cover it"
+        ),
+        HoldCause::MarkUnread => format!(
+            "{function_id} requires human approval: the gate could not read whether its worker says a person must allow it"
+        ),
+        HoldCause::Unmarked => format!(
+            "{function_id} requires human approval on this deployment: its worker does not say whether a person must allow it"
+        ),
         HoldCause::ForeignSpawn => format!(
             "{function_id} into another harness requires human approval every time: its agent \
              runs with the person's own permissions there"
+        ),
+        HoldCause::Unjudged { pattern } => format!(
+            "{function_id} requires human approval: this deployment's policy judges each call of it (always_judge: {pattern}) and gave no answer"
         ),
     }
 }
@@ -168,6 +202,7 @@ mod tests {
 
     /// Every ladder outcome maps to the verdict the gate acts on: allow ↔
     /// continue, deny ↔ deny, hold ↔ needs_approval.
+    /// A mark that could not be read has none (the test below).
     #[test]
     fn every_ladder_outcome_maps_to_the_gates_verdict() {
         let denials = [
@@ -208,7 +243,14 @@ mod tests {
                 pattern: "mail::*".into(),
             },
             HoldCause::PolicyAllowedProbe,
+            HoldCause::Unjudged {
+                pattern: "mail::*".into(),
+            },
             HoldCause::ForeignSpawn,
+            HoldCause::OwnEntry,
+            HoldCause::Marked,
+            HoldCause::Unmarked,
+            HoldCause::MarkedEachTime { description: None },
         ];
         for cause in holds {
             let out = response("mail::send", Outcome::Hold(cause));
@@ -218,6 +260,26 @@ mod tests {
         let out = response("mail::send", Outcome::Allow);
         assert_eq!(out.verdict, EvaluateVerdict::Allow);
         assert!(out.reason.is_none());
+    }
+
+    // Prevents: a history that asks the probe afterwards noting a person's
+    // approval because the mark could not be read that time.
+    #[test]
+    fn a_probe_that_cannot_read_the_mark_has_no_verdict() {
+        let error = answer("mail::send", Outcome::Hold(HoldCause::MarkUnread)).unwrap_err();
+        assert_eq!(error, ApprovalError::MarkUnavailable);
+        // The error must not read like a missing gate.
+        let text = error.to_string().to_ascii_lowercase();
+        for absent in [
+            "function_not_found",
+            "not found",
+            "no worker",
+            "unregistered",
+        ] {
+            assert!(!text.contains(absent), "reads as no gate: {text}");
+        }
+        let marked = answer("mail::send", Outcome::Hold(HoldCause::Marked)).unwrap();
+        assert_eq!(marked.verdict, EvaluateVerdict::NeedsApproval);
     }
 
     #[test]
@@ -243,6 +305,7 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: None,
+            exact: false,
             limited: false,
         }
     }
@@ -356,6 +419,49 @@ mod tests {
         .await;
     }
 
+    /// `exact` counts only beside the arguments it vouches for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_probe_takes_the_policys_allow_only_for_exact_arguments() {
+        with_stack(BootOpts::allow(), |stack| async move {
+            for id in ["web::fetch", "test-policy::allows"] {
+                stack.iii.register_function(
+                    id,
+                    iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                        Ok::<_, iii_sdk::errors::Error>(serde_json::json!({ "decision": "allow" }))
+                    }),
+                );
+            }
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                default_mode: PermissionMode::Full,
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::allows".into(),
+                    timeout_ms: 2_000,
+                    judged_only: true,
+                }),
+                always_judge: vec!["web::fetch".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+            let args = || Some(serde_json::json!({ "url": "https://example.com/" }));
+            for (arguments, exact, verdict) in [
+                (args(), true, EvaluateVerdict::Allow),
+                (args(), false, EvaluateVerdict::NeedsApproval),
+                (None, true, EvaluateVerdict::NeedsApproval),
+            ] {
+                let probe = EvaluateRequest {
+                    arguments,
+                    exact,
+                    ..req("web::fetch")
+                };
+                assert_eq!(
+                    handle(&stack.deps, probe).await.unwrap().verdict,
+                    verdict,
+                    "{exact}"
+                );
+            }
+        })
+        .await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn malformed_requests_are_rejected() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
@@ -366,6 +472,7 @@ mod tests {
                 namespace: None,
                 implicit_namespace: None,
                 arguments: None,
+                exact: false,
                 limited: false,
             };
             assert!(handle(&stack.deps, bad_session).await.is_err());

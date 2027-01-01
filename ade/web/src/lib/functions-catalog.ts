@@ -11,6 +11,19 @@ function getCacheTtlMs(): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 10_000
 }
 
+/** The gate's reading of the mark: a missing, null or false one is none, and
+ *  one it doesn't know counts as `each_time`. A false one is still the worker's
+ *  word that the function needs nobody. */
+function markOf(
+  metadata: unknown,
+): Pick<FunctionEntry, 'needsHuman' | 'needsNobody'> {
+  if (!metadata || typeof metadata !== 'object') return {}
+  const mark = (metadata as Record<string, unknown>).needs_human
+  if (mark === undefined || mark === null) return {}
+  if (mark === false) return { needsNobody: true }
+  return { needsHuman: mark === true ? true : 'each_time' }
+}
+
 function parseFunctionsCatalogResponse(res: unknown): FunctionEntry[] {
   if (!res || typeof res !== 'object') return []
   const rows = (res as Record<string, unknown>).functions
@@ -23,15 +36,24 @@ function parseFunctionsCatalogResponse(res: unknown): FunctionEntry[] {
     const id = typeof o.function_id === 'string' ? o.function_id : ''
     const description = typeof o.description === 'string' ? o.description : ''
     if (!id) continue
-    out.push({ id, description })
+    const namespace = typeof o.namespace === 'string' ? o.namespace : ''
+    out.push({
+      id,
+      description,
+      ...(namespace ? { namespace } : {}),
+      ...markOf(o.metadata),
+    })
   }
   return out
 }
 
-export async function fetchFunctionsCatalog(): Promise<FunctionEntry[]> {
+/** `fresh` asks the engine again, whatever is still kept. */
+export async function fetchFunctionsCatalog({
+  fresh = false,
+} = {}): Promise<FunctionEntry[]> {
   const now = Date.now()
   const ttl = getCacheTtlMs()
-  if (cache && now - cache.fetchedAt < ttl) {
+  if (!fresh && cache && now - cache.fetchedAt < ttl) {
     return cache.entries
   }
 

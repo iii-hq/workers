@@ -184,10 +184,13 @@ async fn main() -> Result<()> {
     if let Some(seed) = &seed
         && (seed.never != cfg.never
             || seed.always_ask != cfg.always_ask
+            || seed.always_judge != cfg.always_judge
+            || seed.needs_no_human != cfg.needs_no_human
+            || seed.ask_unmarked_in_full != cfg.ask_unmarked_in_full
             || seed.policy != cfg.policy)
     {
         tracing::warn!(
-            "the stored configuration entry is authoritative: the seed's never, always_ask or policy differ from it and were not applied; change them with configuration::set"
+            "the stored configuration entry is authoritative: the seed's never, always_ask, always_judge, needs_no_human, ask_unmarked_in_full or policy differ from it and were not applied; change them with configuration::set"
         );
     }
 

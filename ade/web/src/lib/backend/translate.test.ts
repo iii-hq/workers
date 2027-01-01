@@ -76,6 +76,28 @@ describe('translateTurnSource — approvals', () => {
     ])
   })
 
+  it('says when no "always" covers the function', () => {
+    const translated = (each_time?: boolean) =>
+      translateTurnSource({
+        kind: 'approval-created',
+        record: pendingRecord({ each_time }),
+      })[0]
+    expect(translated(true)).toHaveProperty('eachTime', true)
+    expect(translated()).not.toHaveProperty('eachTime')
+  })
+
+  it('carries how the worker describes the function, if it does', () => {
+    const described = (summary?: string | null) =>
+      translateTurnSource({
+        kind: 'approval-created',
+        record: pendingRecord({ summary }),
+      })[0]
+    expect(described('Empties it.')).toHaveProperty('described', 'Empties it.')
+    for (const none of [undefined, null, '']) {
+      expect(described(none)).not.toHaveProperty('described')
+    }
+  })
+
   it('maps a filesystem_access record to fcall-start carrying filesystemAccess', () => {
     const event: TurnSourceEvent = {
       kind: 'approval-created',

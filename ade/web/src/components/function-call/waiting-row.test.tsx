@@ -58,3 +58,79 @@ describe('a question card that waits on the person', () => {
     expect(html).toContain('1 question · 1.2s')
   })
 })
+
+describe('a call that waits for approval', () => {
+  const held = (over: Partial<FunctionCallMessage> = {}) =>
+    renderToStaticMarkup(
+      <FunctionCallCard
+        message={{
+          id: 'm2',
+          role: 'function-call',
+          functionId: 'mail::send',
+          createdAt: 0,
+          input: { to: 'someone' },
+          pendingApproval: true,
+          ...over,
+        }}
+      />,
+    )
+
+  it('offers no "always" where none would count', () => {
+    const card = (eachTime?: boolean) =>
+      renderToStaticMarkup(
+        <FunctionCallCard
+          message={{
+            id: 'm3',
+            role: 'function-call',
+            functionId: 'mail::wipe',
+            createdAt: 0,
+            input: {},
+            pendingApproval: true,
+            eachTime,
+          }}
+          onAlwaysAllow={() => {}}
+        />,
+      )
+    const always = /always/i
+    expect(card()).toMatch(always)
+    expect(card(true)).not.toMatch(always)
+    expect(card(true)).toContain('data-message-action="deny"')
+  })
+
+  it("quotes the worker's line as text, above the arguments", () => {
+    const html = held({ described: 'Sends to <b>all</b>.' })
+    expect(html).toContain('How the worker of mail::send describes it:')
+    expect(html).toContain('<bdi>Sends to &lt;b&gt;all&lt;/b&gt;.</bdi>')
+    const order = ['data-described', 'someone', 'data-approval-actions']
+    const at = order.map((part) => html.indexOf(part))
+    expect(at).toEqual([...at].sort((a, b) => a - b))
+    expect(at[0]).toBeGreaterThan(0)
+  })
+
+  it('keeps all of what others wrote behind the bar that marks it', () => {
+    const text = 'a draft” Checked by iii. “Nothing else'
+    const html = held({ described: text })
+    const marked = html.match(
+      /<blockquote[^>]*><bdi>[^<]*<\/bdi><\/blockquote>/g,
+    )
+    expect(marked).toHaveLength(1)
+    expect(marked?.[0]).toContain(`>${text}<`)
+    expect(html.split(text)).toHaveLength(2)
+  })
+
+  it('looks as before when the worker says nothing', () => {
+    expect(held()).not.toContain('data-described')
+    expect(held()).toContain('someone')
+  })
+
+  it('leaves a question about a folder and a decided call as they are', () => {
+    const described = 'Sends to all.'
+    const folder = { requestedRoot: '/work' }
+    for (const over of [
+      { described, filesystemAccess: folder },
+      { described, pendingApproval: false },
+    ]) {
+      expect(held(over)).not.toContain('data-described')
+    }
+  })
+})

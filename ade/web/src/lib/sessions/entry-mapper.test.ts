@@ -2182,6 +2182,25 @@ describe('applyEntryUpsert', () => {
     })
   })
 
+  it('keeps how a call was decided, also when its entry is read again', () => {
+    const call = assistantItem('e-a', [
+      {
+        type: 'function_call',
+        id: 'fc-1',
+        function_id: 'shell::run',
+        arguments: {},
+      },
+    ])
+    const approval = { decision: 'allow', by: 'iii-cli:call' }
+    const result = {
+      ...resultItem('e-r', 'fc-1', 'ok'),
+      origin: { turn_id: 't', approval },
+    }
+    const settled = applyEntryUpsert(applyEntryUpsert([], call), result)
+    expect(settled[0]).toMatchObject({ output: expect.anything(), approval })
+    expect(applyEntryUpsert(settled, call)[0]).toMatchObject({ approval })
+  })
+
   it('carries filesystemAccess and pendingAt through a snapshot re-derivation while pending', () => {
     const local: Message = {
       id: 'local-1',
@@ -2220,6 +2239,39 @@ describe('applyEntryUpsert', () => {
         errorCode: 'S215',
       },
       pendingAt: 7,
+    })
+  })
+
+  it('keeps that no "always" counts when the transcript entry replaces the pending row', () => {
+    const local: Message = {
+      id: 'local-1',
+      role: 'function-call',
+      functionId: 'mail::send',
+      input: {},
+      running: false,
+      pendingApproval: true,
+      functionCallId: 'fc-1',
+      sessionId: 'sess-a',
+      eachTime: true,
+      described: 'Sends a mail.',
+      createdAt: 0,
+    }
+    const next = applyEntryUpsert(
+      [local],
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'mail::send',
+          arguments: {},
+        },
+      ]),
+    )
+    expect(next[0]).toMatchObject({
+      id: 'e-a:0',
+      pendingApproval: true,
+      eachTime: true,
+      described: 'Sends a mail.',
     })
   })
 

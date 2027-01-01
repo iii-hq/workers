@@ -9,7 +9,7 @@
 //! pending-record write is keyed on it, so a duplicate hold is a no-op on the
 //! existing record (and emits no second `pending_created`). A folder request
 //! under that key is not the call's own card, which replaces it. With a policy
-//! configured, a call that already has a pending record holds again before
+//! that may be asked about it, a call that already has a pending record holds again before
 //! anything is decided anew: a redelivered step does not ask the policy
 //! twice, and a second answer cannot release a call a person has yet to
 //! decide. Two copies of one step running at once may both ask it. The
@@ -24,19 +24,22 @@
 //! without asking the policy again: the person's allow stands over it.
 
 use super::Deps;
+use crate::config::WorkerConfig;
 use crate::decision;
 use crate::denial::{
     floor_guard_envelope, gate_unavailable_envelope, human_only_denial, never_deny_envelope,
     permissions_deny_envelope, policy_deny_envelope, policy_unavailable_envelope,
 };
+use crate::describe;
 use crate::error::ApprovalError;
-use crate::ladder::{self, Asker, CallView, Denial, Outcome};
+use crate::ladder::{self, Asker, CallView, Denial, HoldCause, Outcome};
 use crate::pending;
+use crate::policy::{Mark, PolicyClient};
 use crate::redact::redact;
 use crate::session;
 use crate::settings;
 use crate::types::{
-    HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord, PendingKind,
+    AllowedBy, HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord, PendingKind,
     PendingResolvedEvent, ResolvedOutcome, now_ms, validate_id,
 };
 
@@ -81,15 +84,16 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     //    default never widens beyond what the deployment configured.
     let cfg = deps.config().await;
 
-    // With a policy configured, a redelivered step for a call already held
-    // holds again before the ladder can ask the policy a second time. Without
-    // one the ladder re-runs, as it always has, so a call a person has since
+    // With a policy or functions to ask first configured, a redelivered step for a
+    // call already held holds again before the ladder can ask them a second time.
+    // Without any, or for a call the policy is not there for (`judged_only`), the
+    // ladder re-runs, as it always has, so a call a person has since
     // allowed (mode `full`, an inline rule) goes through. A call a person
     // approved walks the ladder, so a deny still denies, and `hold` lets it
     // through. A failed read denies: the call may be waiting for a person
     // already, and asking the policy again could let it through. The floor's
     // denials come first, so a call added to `never` after it was held is
-    // denied; with both floor lists empty there are none.
+    // denied; with every list empty there are none.
     let view = CallView {
         session_id: &input.session_id,
         function_id: &call.function_id,
@@ -99,7 +103,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         limited: input.limited,
     };
     let mut asker = Asker::Gate;
-    if cfg.policy.is_some() {
+    if ladder::may_ask_policy(&cfg, &view) || !cfg.ask_first.is_empty() {
         if let Some(denial) = ladder::floor_denial(&cfg, &view) {
             let reason = denial_reason(&call, denial);
             retire_held(deps, &input.session_id, &call.id, &reason).await;
@@ -119,7 +123,9 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
                 }
                 // Not this call's own card: `hold` puts that one in its place.
                 Some(record) if record.kind == PendingKind::FilesystemAccess => {
-                    return Ok(hold(deps, &input, &call, started).await);
+                    // The policy is not asked again, so it gives no reason.
+                    let cause = HoldCause::NoRule;
+                    return Ok(hold(deps, &cfg, &input, &call, cause, started).await);
                 }
                 _ => return Ok(HookOutput::Hold),
             },
@@ -146,8 +152,20 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     // 3-6. The `never` / `always_ask` floor, mode / allow-list
     //      short-circuits, the inline rules, then the policy function for a
     //      call no rule matched (see `ladder`).
-    match ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), asker).await {
+    let outcome = ladder::decide_since(
+        started.into(),
+        &cfg,
+        &effective,
+        &view,
+        deps.iii.as_ref(),
+        asker,
+    )
+    .await;
+    match outcome {
         Outcome::Allow => Ok(HookOutput::Continue),
+        Outcome::AllowedBy(allowed_by) => Ok(HookOutput::Allowed {
+            annotations: AllowedBy { allowed_by },
+        }),
         Outcome::Deny(denial) => {
             let floor = matches!(
                 denial,
@@ -159,7 +177,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
             }
             Ok(deny(&reason))
         }
-        Outcome::Hold(_) => Ok(hold(deps, &input, &call, started).await),
+        Outcome::Hold(cause) => Ok(hold(deps, &cfg, &input, &call, cause, started).await),
     }
 }
 
@@ -197,7 +215,7 @@ fn denial_reason(call: &HookCall, denial: Denial) -> String {
         Denial::FloorInvalid { error } => gate_unavailable_envelope(
             &call.function_id,
             &format!(
-                "approval-gate cannot read its never / always_ask lists ({error}), so {} is denied.",
+                "approval-gate cannot read its never / always_ask / always_judge lists ({error}), so {} is denied.",
                 call.function_id
             ),
         ),
@@ -232,6 +250,7 @@ async fn retire_held(deps: &Deps, session_id: &str, function_call_id: &str, reas
                     function_id: deleted.function_id,
                     outcome: ResolvedOutcome::Deny,
                     reason: Some(reason.to_string()),
+                    decided_by: None,
                     session_metadata: deleted.session_metadata,
                     resolved_at: now_ms(),
                 })
@@ -255,8 +274,10 @@ async fn retire_held(deps: &Deps, session_id: &str, function_call_id: &str, reas
 /// cleanup collects it.
 async fn hold(
     deps: &Deps,
+    cfg: &WorkerConfig,
     input: &HookInput,
     call: &HookCall,
+    cause: HoldCause,
     started: std::time::Instant,
 ) -> HookOutput {
     let iii = deps.iii.as_ref();
@@ -299,8 +320,50 @@ async fn hold(
         );
         return deny(&envelope.reason);
     }
-    let (session_title, session_description, session_metadata) =
-        fetch_session_context(deps, &input.session_id, left.min(SESSION_CONTEXT_BUDGET)).await;
+    // Whatever held the call: the person should know what the function does, and
+    // that no "always" counts.
+    let mark_ms = u64::try_from(left.as_millis())
+        .unwrap_or(u64::MAX)
+        .min(ladder::MARK_LOOKUP_BUDGET_MS);
+    let namespace = call
+        .namespace
+        .as_deref()
+        .or(call.implicit_namespace.as_deref());
+    let policy_reason = cause.policy_reason().map(str::to_string);
+    let mark = async {
+        match cause {
+            // The mark was read just now.
+            HoldCause::MarkedEachTime { description } => Ok(Mark::EachTime { description }),
+            HoldCause::Marked | HoldCause::MarkUnread | HoldCause::Unmarked => Ok(Mark::None),
+            _ if ladder::mark_is_ignored(cfg, namespace, &call.function_id) => Ok(Mark::None),
+            _ => iii.needs_human(&call.function_id, namespace, mark_ms).await,
+        }
+    };
+    // From here on the call waits, so its worker is asked once and not in vain.
+    let held = describe::Held {
+        session_id: &input.session_id,
+        function_id: &call.function_id,
+        namespace,
+        arguments: &call.arguments,
+    };
+    let ((session_title, session_description, session_metadata), mark, sentence) = tokio::join!(
+        fetch_session_context(deps, &input.session_id, left.min(SESSION_CONTEXT_BUDGET)),
+        mark,
+        describe::sentence(iii, cfg, held, left.min(describe::DESCRIBE_BUDGET)),
+    );
+    let (each_time, summary) = match mark {
+        Ok(Mark::EachTime { description }) => {
+            (true, description.as_deref().and_then(first_paragraph))
+        }
+        _ => (false, None),
+    };
+    // About this very call, so it says more than the function's description.
+    let sentence = sentence
+        .map(|sentence| on_the_card(&sentence))
+        .filter(|sentence| !sentence.is_empty());
+    let summary = sentence.or(summary);
+    // Whatever held it, no "always" covers the next one either.
+    let each_time = each_time || ladder::writes_own_entry(&call.function_id, &call.arguments);
 
     let pending_at = now_ms();
     let record = PendingApprovalRecord {
@@ -311,12 +374,15 @@ async fn hold(
         namespace: call.namespace.clone(),
         implicit_namespace: call.implicit_namespace.clone(),
         arguments_excerpt: redact(&call.arguments),
+        each_time,
+        summary,
         pending_at,
         session_title,
         session_description,
         session_metadata,
         depth: input.depth,
         assistant_excerpt: None,
+        policy_reason,
         kind: PendingKind::Function,
         access_request: None,
         approved: false,
@@ -343,6 +409,35 @@ async fn hold(
             HookOutput::Hold
         }
     }
+}
+
+/// The most of a worker's words a pending record keeps, in characters.
+const WORDS_LEN_CAP: usize = 300;
+
+/// The first paragraph of a function's description, as one line for the card.
+fn first_paragraph(description: &str) -> Option<String> {
+    let paragraph: Vec<&str> = description
+        .trim()
+        .lines()
+        .take_while(|line| !line.trim().is_empty())
+        .collect();
+    Some(on_the_card(&paragraph.join(" "))).filter(|line| !line.is_empty())
+}
+
+/// A worker's words as a card shows them: one line, at most
+/// [`WORDS_LEN_CAP`] characters, without the marks that turn the direction
+/// of the text around them.
+fn on_the_card(words: &str) -> String {
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line: String = words
+        .chars()
+        .filter(|c| !crate::policy::is_format_control(*c) && !c.is_control())
+        .collect();
+    if line.chars().count() <= WORDS_LEN_CAP {
+        return line;
+    }
+    let kept: String = line.chars().take(WORDS_LEN_CAP - 1).collect();
+    format!("{}…", kept.trim_end())
 }
 
 /// Whether `record` is a `function` record a person approved for this very
@@ -722,6 +817,487 @@ mod tests {
         .await;
     }
 
+    // The mark a worker registers its function with reaches the gate, and
+    // counts for that function only.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_function_its_worker_marks_waits_for_a_person() {
+        with_stack(BootOpts::allow(), |stack| async move {
+            for (id, metadata) in [
+                ("mail::send", json!({ "needs_human": true })),
+                ("mail::wipe", json!({ "needs_human": "each_time" })),
+                ("mail::list", json!({ "read_only": true })),
+            ] {
+                stack.iii.register_function(
+                    id,
+                    iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                        Ok::<_, iii_sdk::errors::Error>(json!({}))
+                    })
+                    .description("Works on the\nmailbox.\n\nMore about it.")
+                    .metadata(metadata),
+                );
+            }
+            settle().await;
+            for (id, call, output) in [
+                ("mail::send", "c_1", HookOutput::Hold),
+                ("mail::list", "c_2", HookOutput::Continue),
+                ("mail::unknown", "c_3", HookOutput::Continue),
+            ] {
+                let input: HookInput =
+                    serde_json::from_value(test_hook_input("s_1", call, id)).unwrap();
+                assert_eq!(handle(&stack.deps, input).await.unwrap(), output, "{id}");
+            }
+            let input = serde_json::from_value(test_hook_input("s_1", "c_4", "mail::wipe"));
+            assert_eq!(
+                handle(&stack.deps, input.unwrap()).await.unwrap(),
+                HookOutput::Hold
+            );
+            // Its record says that no "always" counts, and what the function does.
+            let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_4").await;
+            assert_eq!(record["each_time"], json!(true));
+            assert_eq!(record["summary"], json!("Works on the mailbox."));
+            let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert!(record.get("each_time").is_none(), "{record}");
+            assert!(record.get("summary").is_none(), "{record}");
+            // The person said yes: they are asked once about a call.
+            let mut record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            record["approved"] = json!(true);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", record).await;
+            let input = hook_input("mail::send");
+            assert_eq!(
+                handle(&stack.deps, input).await.unwrap(),
+                HookOutput::Continue
+            );
+        })
+        .await;
+    }
+
+    // In mode manual the call waits anyway; its record says the same.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_call_says_that_no_always_counts_in_every_mode() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            stack.iii.register_function(
+                "mail::wipe",
+                iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                    Ok::<_, iii_sdk::errors::Error>(json!({}))
+                })
+                .description("Empties the mailbox.")
+                .metadata(json!({ "needs_human": "each_time" })),
+            );
+            settle().await;
+            let input = serde_json::from_value(test_hook_input("s_1", "c_1", "mail::wipe"));
+            assert_eq!(
+                handle(&stack.deps, input.unwrap()).await.unwrap(),
+                HookOutput::Hold
+            );
+            let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(record["each_time"], json!(true));
+            assert_eq!(record["summary"], json!("Empties the mailbox."));
+        })
+        .await;
+    }
+
+    // No "always" covers a write to the gate's own entry, also where the call
+    // waits anyway; other entries are ordinary calls.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_write_to_the_gates_own_entry_says_that_no_always_counts() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            for (call, entry, each_time) in [
+                ("c_1", crate::configuration::config_id(), json!(true)),
+                ("c_2", "mail", serde_json::Value::Null),
+            ] {
+                let mut input = test_hook_input("s_1", call, "configuration::set");
+                input["call"]["arguments"] = json!({ "id": entry, "value": {} });
+                let input = serde_json::from_value(input).unwrap();
+                assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+                let record = state_get(&stack.iii, PENDING_SCOPE, &format!("s_1/{call}")).await;
+                assert_eq!(record["each_time"], each_time, "{record}");
+            }
+        })
+        .await;
+    }
+
+    /// `<worker>::send`, whose metadata names `<worker>::describe`, which
+    /// answers `reply` after `delay_ms`. What it is asked goes into the log.
+    fn register_described(
+        sends: &iii_sdk::IIIClient,
+        describes: &iii_sdk::IIIClient,
+        worker: &str,
+        reply: serde_json::Value,
+        delay_ms: u64,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        sends.register_function(
+            format!("{worker}::send"),
+            iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                Ok::<_, iii_sdk::errors::Error>(json!({}))
+            })
+            .description("Sends money.")
+            .metadata(json!({ "needs_human": "each_time",
+                "approval_describe": format!("{worker}::describe") })),
+        );
+        let log = asked.clone();
+        describes.register_function(
+            format!("{worker}::describe"),
+            iii_sdk::RegisterFunction::new_async(move |question: serde_json::Value| {
+                log.lock().unwrap().push(question);
+                let reply = reply.clone();
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    Ok::<_, iii_sdk::errors::Error>(reply)
+                }
+            })
+            .metadata(json!({ "read_only": true, "internal": true })),
+        );
+        asked
+    }
+
+    // The person reads what this very call would do, and its worker is asked
+    // for it once, only when the call really waits.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_call_says_what_it_would_do() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let reply = json!({ "summary": "Send 10 €\nto \u{202e}Ada" });
+            let asked = register_described(&stack.iii, &stack.iii, "pay", reply, 0);
+            settle().await;
+            let mut input = test_hook_input("s_1", "c_1", "pay::send");
+            input["call"]["arguments"] = json!({ "to": "ada", "amount": 10 });
+            let input: HookInput = serde_json::from_value(input).unwrap();
+            for _redelivered in [false, true] {
+                assert_eq!(
+                    handle(&stack.deps, input.clone()).await.unwrap(),
+                    HookOutput::Hold
+                );
+            }
+            let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(record["summary"], json!("Send 10 € to Ada"));
+            assert_eq!(record["each_time"], json!(true));
+            let asked_once = asked.lock().unwrap().clone();
+            assert_eq!(asked_once.len(), 1, "{asked_once:?}");
+            assert_eq!(
+                asked_once[0]["arguments"],
+                json!({ "to": "ada", "amount": 10 })
+            );
+            let within = asked_once[0]["within_ms"].as_u64().unwrap();
+            assert!((1..=2_000).contains(&within), "{within}");
+
+            // The operator closed the describer.
+            let mut config = (**stack.config.read().await).clone();
+            config.never = vec!["pay::describe".into()];
+            *stack.config.write().await = std::sync::Arc::new(config);
+            let input = serde_json::from_value(test_hook_input("s_1", "c_3", "pay::send"));
+            assert_eq!(
+                handle(&stack.deps, input.unwrap()).await.unwrap(),
+                HookOutput::Hold
+            );
+            assert_eq!(asked.lock().unwrap().len(), 1);
+
+            // A call that runs asks nobody.
+            let mut config = (**stack.config.read().await).clone();
+            config.never = Vec::new();
+            config.rules = vec![json!("pay::*")];
+            config.needs_no_human = vec!["pay::send".into()];
+            *stack.config.write().await = std::sync::Arc::new(config);
+            let input = serde_json::from_value(test_hook_input("s_1", "c_2", "pay::send"));
+            assert_eq!(
+                handle(&stack.deps, input.unwrap()).await.unwrap(),
+                HookOutput::Continue
+            );
+            assert_eq!(asked.lock().unwrap().len(), 1);
+        })
+        .await;
+    }
+
+    // Prevents: a credential in the sentence because the worker repeats what it
+    // was asked with, under a name that says so or one only the function's own
+    // contract marks. With a contract the gate can't follow, any may be one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_call_is_described_without_its_credentials() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let echo = |question: serde_json::Value| async move {
+                Ok::<_, iii_sdk::errors::Error>(
+                    json!({ "summary": question["arguments"].to_string() }),
+                )
+            };
+            let contract = json!({ "type": "object", "properties": {
+                "pin": { "type": "string", "writeOnly": true } } });
+            let closed = json!({ "type": "object",
+                "patternProperties": { "^p": { "writeOnly": true } } });
+            for (id, contract) in [("pay::send", contract), ("pay::closed", closed)] {
+                stack.iii.register_function(
+                    id,
+                    iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                        Ok::<_, iii_sdk::errors::Error>(json!({}))
+                    })
+                    .request_format(contract)
+                    .metadata(json!({ "approval_describe": "pay::describe" })),
+                );
+            }
+            stack.iii.register_function(
+                "pay::describe",
+                iii_sdk::RegisterFunction::new_async(echo).metadata(json!({ "read_only": true })),
+            );
+            settle().await;
+            let mut input = test_hook_input("s_1", "c_1", "pay::send");
+            input["call"]["arguments"] =
+                json!({ "to": "ada", "pin": 4711, "api_key": "sk-secret" });
+            let input = serde_json::from_value(input).unwrap();
+            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            let summary = record["summary"].as_str().unwrap();
+            assert!(summary.contains("ada"), "{summary}");
+            assert!(!summary.contains("4711"), "{summary}");
+            assert!(!summary.contains("sk-secret"), "{summary}");
+
+            let mut input = test_hook_input("s_1", "c_2", "pay::closed");
+            input["call"]["arguments"] = json!({ "to": "ada" });
+            let input = serde_json::from_value(input).unwrap();
+            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_2").await;
+            assert!(record.get("summary").is_none(), "{record}");
+        })
+        .await;
+    }
+
+    // Prevents: the gate running a function on its own that the deployment's
+    // policy would not let run.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_policy_decides_whether_a_describer_is_asked() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let reply = json!({ "summary": "Send 10 €" });
+            let logs = ["open", "closed", "ruled", "broken"]
+                .map(|worker| register_described(&stack.iii, &stack.iii, worker, reply.clone(), 0));
+            stack.iii.register_function(
+                "test-policy::check",
+                iii_sdk::RegisterFunction::new_async(|req: serde_json::Value| async move {
+                    let decision = match req["function_id"].as_str() {
+                        Some("open::describe") => "allow",
+                        Some("closed::describe") => "deny",
+                        Some("broken::describe") => "perhaps",
+                        _ => "needs_approval",
+                    };
+                    Ok::<_, iii_sdk::errors::Error>(json!({ "decision": decision }))
+                }),
+            );
+            settle().await;
+            let mut config = (**stack.config.read().await).clone();
+            config.policy = Some(crate::config::PolicyConfig {
+                function_id: "test-policy::check".into(),
+                timeout_ms: 1_000,
+                judged_only: false,
+            });
+            // The operator's own line stands above the policy.
+            config.rules.push(json!("ruled::describe"));
+            *stack.config.write().await = std::sync::Arc::new(config);
+            for (worker, asked, summary) in [
+                ("open", &logs[0], "Send 10 €"),
+                ("closed", &logs[1], "Sends money."),
+                ("ruled", &logs[2], "Send 10 €"),
+                ("broken", &logs[3], "Sends money."),
+            ] {
+                let input = test_hook_input("s_1", worker, &format!("{worker}::send"));
+                let input = serde_json::from_value(input).unwrap();
+                assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+                let record = state_get(&stack.iii, PENDING_SCOPE, &format!("s_1/{worker}")).await;
+                assert_eq!(record["summary"], json!(summary), "{worker}");
+                let expected = usize::from(summary == "Send 10 €");
+                assert_eq!(asked.lock().unwrap().len(), expected, "{worker}");
+            }
+        })
+        .await;
+    }
+
+    // Prevents: a describer that `always_judge` lists running because a rule
+    // allows it, and the policy being asked about one it is not there for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_judged_describer_is_asked_only_with_the_policys_allow() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let reply = json!({ "summary": "Send 10 €" });
+            let logs = ["open", "ruled", "rest"]
+                .map(|worker| register_described(&stack.iii, &stack.iii, worker, reply.clone(), 0));
+            let consulted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let log = consulted.clone();
+            stack.iii.register_function(
+                "test-policy::check",
+                iii_sdk::RegisterFunction::new_async(move |req: serde_json::Value| {
+                    let log = log.clone();
+                    async move {
+                        let id = req["function_id"].as_str().unwrap_or_default().to_string();
+                        let decision = if id == "open::describe" {
+                            "allow"
+                        } else {
+                            "deny"
+                        };
+                        log.lock().unwrap().push((id, req["judged"] == json!(true)));
+                        Ok::<_, iii_sdk::errors::Error>(json!({ "decision": decision }))
+                    }
+                }),
+            );
+            settle().await;
+            let mut config = (**stack.config.read().await).clone();
+            config.policy = Some(crate::config::PolicyConfig {
+                function_id: "test-policy::check".into(),
+                timeout_ms: 1_000,
+                judged_only: true,
+            });
+            config.always_judge = vec!["open::describe".into(), "ruled::describe".into()];
+            config.rules.push(json!("ruled::describe"));
+            *stack.config.write().await = std::sync::Arc::new(config);
+            for (worker, asked, summary) in [
+                ("open", &logs[0], "Send 10 €"),
+                ("ruled", &logs[1], "Sends money."),
+                // Not listed, so this policy has no say about it.
+                ("rest", &logs[2], "Send 10 €"),
+            ] {
+                let input = test_hook_input("s_1", worker, &format!("{worker}::send"));
+                let input = serde_json::from_value(input).unwrap();
+                assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+                let record = state_get(&stack.iii, PENDING_SCOPE, &format!("s_1/{worker}")).await;
+                assert_eq!(record["summary"], json!(summary), "{worker}");
+                let expected = usize::from(summary == "Send 10 €");
+                assert_eq!(asked.lock().unwrap().len(), expected, "{worker}");
+            }
+            let judged = |id: &str| (id.to_string(), true);
+            assert_eq!(
+                *consulted.lock().unwrap(),
+                [judged("open::describe"), judged("ruled::describe")]
+            );
+        })
+        .await;
+    }
+
+    // Prevents: a call's arguments going to a function of the same name in
+    // another namespace.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_call_is_described_where_it_runs() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let laptop = iii_sdk::register_worker(
+                stack.iii.address(),
+                iii_sdk::InitOptions {
+                    namespace: Some("laptop".into()),
+                    ..Default::default()
+                },
+            );
+            let here = json!({ "summary": "Send it from here" });
+            let here = register_described(&stack.iii, &stack.iii, "pay", here, 0);
+            let there = json!({ "summary": "Send it from the laptop" });
+            let there = register_described(&laptop, &laptop, "pay", there, 0);
+            settle().await;
+            let mut input = test_hook_input("s_1", "c_1", "pay::send");
+            input["call"]["namespace"] = json!("laptop");
+            let input = serde_json::from_value(input).unwrap();
+            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(record["summary"], json!("Send it from the laptop"));
+            assert_eq!(there.lock().unwrap().len(), 1);
+            assert!(here.lock().unwrap().is_empty());
+            laptop.shutdown_async().await;
+        })
+        .await;
+    }
+
+    // Prevents: a call that is lost or lets something run because its worker
+    // has no good answer, and arguments that go to another worker.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_a_sentence_the_call_waits_all_the_same() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            // A worker of its own.
+            let other = iii_sdk::register_worker(
+                stack.iii.address(),
+                iii_sdk::InitOptions {
+                    metadata: Some(iii_sdk::runtime::WorkerMetadata {
+                        name: "another-worker".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            let good = json!({ "summary": "Send 10 €" });
+            let logs = [
+                register_described(&stack.iii, &stack.iii, "slow", good.clone(), 3_000),
+                register_described(&stack.iii, &stack.iii, "odd", json!({ "text": "x" }), 0),
+                register_described(&stack.iii, &other, "foreign", good, 0),
+            ];
+            settle().await;
+            // It is there and answers; only the gate doesn't ask it.
+            let request = iii_sdk::CallRequest::new("foreign::describe", json!({}));
+            stack.iii.call(request).await.unwrap();
+            logs[2].lock().unwrap().clear();
+            for (worker, asked, expected) in [
+                ("slow", &logs[0], 1),
+                ("odd", &logs[1], 1),
+                ("foreign", &logs[2], 0),
+            ] {
+                let started = std::time::Instant::now();
+                let input = test_hook_input("s_1", worker, &format!("{worker}::send"));
+                let input = serde_json::from_value(input).unwrap();
+                assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+                assert!(started.elapsed().as_millis() < 2_900, "{worker}");
+                let record = state_get(&stack.iii, PENDING_SCOPE, &format!("s_1/{worker}")).await;
+                // The function's own description, as without a describer.
+                assert_eq!(record["summary"], json!("Sends money."), "{worker}");
+                assert_eq!(asked.lock().unwrap().len(), expected, "{worker}");
+            }
+            other.shutdown_async().await;
+        })
+        .await;
+    }
+
+    // The deployment ignores the mark, so the record of a call that waits
+    // anyway does not have it either.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_mark_the_deployment_ignores_is_not_on_the_record() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            stack.iii.register_function(
+                "mail::wipe",
+                iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                    Ok::<_, iii_sdk::errors::Error>(json!({}))
+                })
+                .description("Empties the mailbox.")
+                .metadata(json!({ "needs_human": "each_time" })),
+            );
+            settle().await;
+            let mut config = (**stack.config.read().await).clone();
+            config.needs_no_human = vec!["mail::wipe".into()];
+            *stack.config.write().await = std::sync::Arc::new(config);
+            assert_eq!(
+                handle(&stack.deps, hook_input("mail::wipe")).await.unwrap(),
+                HookOutput::Hold
+            );
+            let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(record["function_id"], json!("mail::wipe"));
+            assert!(record.get("each_time").is_none(), "{record}");
+            assert!(record.get("summary").is_none(), "{record}");
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_summary_ends_at_the_first_blank_line() {
+        for (description, summary) in [
+            ("Empties\nit.\n\nMore.", Some("Empties it.")),
+            ("Empties\r\nit.\r\n\r\nMore.", Some("Empties it.")),
+            ("\n Empties it.\n  \nMore.", Some("Empties it.")),
+            ("Empties it.", Some("Empties it.")),
+            (" \n ", None),
+            ("", None),
+        ] {
+            assert_eq!(first_paragraph(description).as_deref(), summary);
+        }
+    }
+
+    #[test]
+    fn a_long_text_is_clipped_between_characters() {
+        let clipped = on_the_card(&"ü".repeat(WORDS_LEN_CAP + 1));
+        assert_eq!(clipped.chars().count(), WORDS_LEN_CAP);
+        assert!(clipped.ends_with('…'));
+        let whole = "ü".repeat(WORDS_LEN_CAP);
+        assert_eq!(on_the_card(&whole), whole);
+        assert_eq!(
+            on_the_card("to \u{202E}An\u{061C}na\u{1b}[2J"),
+            "to Anna[2J"
+        );
+    }
+
     // Prevents: a deployment's policy function allowing a sub-agent in
     // another harness that the person never approved, or asked again (and
     // refusing) once the person did.
@@ -746,6 +1322,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::yes".into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });
@@ -844,12 +1421,15 @@ mod tests {
             implicit_namespace: None,
             // As the hold redacts `hook_input`'s arguments.
             arguments_excerpt: json!({ "cmd": "ls", "api_key": "<redacted>" }),
+            each_time: false,
+            summary: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind,
             access_request: None,
             approved,
@@ -925,6 +1505,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::check".into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });
@@ -966,6 +1547,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::slow-hold".into(),
                     timeout_ms: 3_900,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });
@@ -995,7 +1577,15 @@ mod tests {
             let started = std::time::Instant::now()
                 .checked_sub(HOOK_BUDGET)
                 .expect("the clock is past the hook budget");
-            let HookOutput::Deny { reason } = hold(&stack.deps, &input, &call, started).await
+            let HookOutput::Deny { reason } = hold(
+                &stack.deps,
+                &WorkerConfig::default(),
+                &input,
+                &call,
+                HoldCause::NoRule,
+                started,
+            )
+            .await
             else {
                 panic!("expected deny");
             };
@@ -1058,6 +1648,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::once".into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });
@@ -1236,6 +1827,7 @@ mod tests {
                     policy: policy.map(|id| crate::config::PolicyConfig {
                         function_id: id.into(),
                         timeout_ms: 500,
+                        judged_only: false,
                     }),
                     ..crate::config::WorkerConfig::default()
                 });
@@ -1278,6 +1870,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::absent".into(),
                     timeout_ms: 500,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });
@@ -1320,6 +1913,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: policy.into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             };
@@ -1357,6 +1951,153 @@ mod tests {
                 panic!("expected deny");
             };
             assert!(reason.contains("in `never`"), "{reason}");
+        })
+        .await;
+    }
+
+    /// `always_judge` in full mode: the policy sees the real arguments, its
+    /// reason reaches the record a person decides on, a person's allow then
+    /// lets that call pass, and a policy that is gone asks instead of denying.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_policy_judges_a_listed_function_under_full_mode() {
+        with_stack(BootOpts::allow(), |stack| async move {
+            for id in ["web::fetch", "mail::read"] {
+                stack.iii.register_function(
+                    id,
+                    iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                        Ok::<_, iii_sdk::errors::Error>(json!({}))
+                    }),
+                );
+            }
+            stack.iii.register_function(
+                "test-policy::judge",
+                iii_sdk::RegisterFunction::new_async(|req: serde_json::Value| async move {
+                    if req["args"]["url"] == json!("https://example.com/again") {
+                        return Ok(json!({ "decision": "deny" }));
+                    }
+                    let known = req["args"]["url"] == json!("https://example.com/docs");
+                    Ok::<_, iii_sdk::errors::Error>(if known {
+                        json!({ "decision": "allow" })
+                    } else {
+                        json!({ "decision": "needs_approval", "reason": "made\nup" })
+                    })
+                }),
+            );
+            let judged_by = |policy: &str| crate::config::WorkerConfig {
+                default_mode: PermissionMode::Full,
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: policy.into(),
+                    timeout_ms: 2_000,
+                    judged_only: false,
+                }),
+                always_judge: vec!["web::fetch".into()],
+                ..crate::config::WorkerConfig::default()
+            };
+            let fetch = |id: &str, url: &str| {
+                let mut input = test_hook_input("s_1", id, "web::fetch");
+                input["call"]["arguments"] = json!({ "url": url });
+                serde_json::from_value::<HookInput>(input).unwrap()
+            };
+            *stack.config.write().await = std::sync::Arc::new(judged_by("test-policy::judge"));
+            assert_eq!(
+                handle(&stack.deps, fetch("c_1", "https://example.com/docs"))
+                    .await
+                    .unwrap(),
+                HookOutput::Continue
+            );
+            let packed = "https://example.com/?q=packed";
+            assert_eq!(
+                handle(&stack.deps, fetch("c_2", packed)).await.unwrap(),
+                HookOutput::Hold
+            );
+            let mut held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_2").await;
+            assert_eq!(held["policy_reason"], json!("made up"));
+            // Whoever opens this call reads why; the list doesn't say it.
+            let opened = crate::functions::get_pending::handle(
+                &stack.deps,
+                serde_json::from_value(json!({ "session_id": "s_1", "function_call_id": "c_2" }))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .expect("the held call");
+            assert_eq!(opened.pending.policy_reason.as_deref(), Some("made up"));
+            let listed = crate::functions::list_pending::handle(
+                &stack.deps,
+                serde_json::from_value(json!({ "session_id": "s_1" })).unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(listed.pending.len(), 1);
+            assert_eq!(listed.pending[0].function_call_id, "c_2");
+            assert_eq!(listed.pending[0].policy_reason, None);
+            // The person allows it: the resume is not judged again, or this
+            // address, which the policy denies, would be refused.
+            held["approved"] = json!(true);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_2", held).await;
+            assert_eq!(
+                handle(&stack.deps, fetch("c_2", "https://example.com/again"))
+                    .await
+                    .unwrap(),
+                HookOutput::Continue
+            );
+            // A function the list does not name runs as full mode says.
+            assert_eq!(
+                handle(&stack.deps, hook_input("mail::read")).await.unwrap(),
+                HookOutput::Continue
+            );
+            *stack.config.write().await = std::sync::Arc::new(judged_by("test-policy::gone"));
+            assert_eq!(
+                handle(&stack.deps, fetch("c_3", "https://example.com/docs"))
+                    .await
+                    .unwrap(),
+                HookOutput::Hold
+            );
+            let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_3").await;
+            assert!(held.get("policy_reason").is_none(), "{held}");
+        })
+        .await;
+    }
+
+    /// With `judged_only`, a call the policy is not there for is redelivered as
+    /// with no policy: held in manual, it goes through once the mode is full.
+    /// One it judges stays held.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn judged_only_leaves_a_redelivered_step_of_other_calls_alone() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let in_mode = |default_mode| crate::config::WorkerConfig {
+                default_mode,
+                rules: Vec::new(),
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::gone".into(),
+                    timeout_ms: 500,
+                    judged_only: true,
+                }),
+                always_judge: vec!["web::fetch".into()],
+                ..crate::config::WorkerConfig::default()
+            };
+            let step = |call_id: &str, function_id: &str| {
+                serde_json::from_value::<HookInput>(test_hook_input("s_1", call_id, function_id))
+                    .unwrap()
+            };
+            for (mode, mail) in [
+                (PermissionMode::Manual, HookOutput::Hold),
+                (PermissionMode::Full, HookOutput::Continue),
+            ] {
+                *stack.config.write().await = std::sync::Arc::new(in_mode(mode));
+                assert_eq!(
+                    handle(&stack.deps, step("c_1", "mail::send"))
+                        .await
+                        .unwrap(),
+                    mail
+                );
+                assert_eq!(
+                    handle(&stack.deps, step("c_2", "web::fetch"))
+                        .await
+                        .unwrap(),
+                    HookOutput::Hold
+                );
+            }
         })
         .await;
     }
@@ -1421,6 +2162,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::hold".into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             };
@@ -1506,6 +2248,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::absent".into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });
@@ -1561,6 +2304,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::seen".into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });
@@ -1593,7 +2337,13 @@ mod tests {
                 .find(|r| r["function_id"] == json!("approval::gate"))
                 .unwrap()
                 .clone();
-            assert_eq!(row["metadata"], json!({ "call_namespace": true }));
+            assert_eq!(
+                row["metadata"],
+                json!({
+                    "call_namespace": true,
+                    "marks": ["needs_human", "needs_human:each_time", "approval_describe"],
+                })
+            );
         })
         .await;
     }

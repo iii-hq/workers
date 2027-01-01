@@ -1,6 +1,13 @@
 export interface FunctionEntry {
   id: string
   description: string
+  /** The engine namespace it is registered in; the same id may be in several. */
+  namespace?: string
+  /** Its worker says a person must allow each call (`metadata.needs_human`);
+   *  `each_time`: no "always" lifts that. */
+  needsHuman?: true | 'each_time'
+  /** Its worker says outright that it needs nobody (`needs_human: false`). */
+  needsNobody?: true
 }
 
 /** Mock-only catalog for playground / examples `@` autocomplete. */
