@@ -219,14 +219,14 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
-  /** Where clones and new projects go (`projects_folder`): null is the home
-   *  folder; undefined until read, and on a harness without it. */
-  projectsFolder: string | null | undefined
-  setProjectsFolder: (folder: string | null) => Promise<void>
   /** Where Claude Code compacts its chats: null as [`claudeCode`] is. */
   claudeAutoCompact: ClaudeAutoCompact | null
   /** A rejection is thrown back with the shown value restored. */
   setClaudeAutoCompact: (value: ClaudeAutoCompact) => Promise<void>
+  /** Where clones and new projects go (`projects_folder`): null is the home
+   *  folder; undefined until read, and on a harness without it. */
+  projectsFolder: string | null | undefined
+  setProjectsFolder: (folder: string | null) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -272,12 +272,12 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
+      claudeAutoCompact: parseClaudeAutoCompact(current.settings),
+      setClaudeAutoCompact,
       projectsFolder: parseProjectsFolder(current.settings),
       setProjectsFolder: async (folder: string | null) => {
         set(await setChatSettings({ projects_folder: folder }))
       },
-      claudeAutoCompact: parseClaudeAutoCompact(current.settings),
-      setClaudeAutoCompact,
     }),
     [available, current],
   )
