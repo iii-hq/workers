@@ -13,6 +13,7 @@ import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Check, Copy } from '@iii-workers/icons'
 import { type ComponentProps, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { PersonRef } from './api'
+import { hueOf } from './hue'
 import { sameDay } from './order'
 import { useScreen } from './screen'
 
@@ -23,31 +24,65 @@ function initials(name: string): string {
   return letters.join('').toUpperCase()
 }
 
-/** A person's picture, else the letters of their name. */
-export function Face({ name, url, size }: { name: string; url?: string | null; size?: 'sm' | 'lg' }) {
+/** Beside a name in a list a face is too small for letters: there it is only the colour. */
+export type FaceSize = 'xs' | 'sm' | 'lg'
+
+/** A person's picture, else the letters of their name on the colour they have everywhere. */
+export function Face({
+  name,
+  of = name,
+  url,
+  size,
+}: {
+  name: string
+  /** The name they have on the team, which their colour comes from. */
+  of?: string
+  url?: string | null
+  size?: FaceSize
+}) {
   return (
-    <ShadcnAvatar aria-hidden className="tc-avatar" size={size}>
+    <ShadcnAvatar aria-hidden className="tc-avatar" data-face={size} data-hue={hueOf(of)}>
       {url ? <ShadcnAvatarImage alt="" referrerPolicy="no-referrer" src={url} /> : null}
-      <ShadcnAvatarFallback className="tc-avatar__letters">{initials(name)}</ShadcnAvatarFallback>
+      <ShadcnAvatarFallback className="tc-avatar__letters">
+        <span>{initials(name)}</span>
+      </ShadcnAvatarFallback>
     </ShadcnAvatar>
   )
 }
 
-export function Avatar({ person, size }: { person: PersonRef; size?: 'sm' | 'lg' }) {
+export function Avatar({ person, size }: { person: PersonRef; size?: FaceSize }) {
   const { people } = useScreen()
   return (
-    <Face name={person.display_name} size={size} url={people.find((p) => p.name === person.name)?.avatar_url} />
+    <Face
+      name={person.display_name}
+      of={person.name}
+      size={size}
+      url={people.find((p) => p.name === person.name)?.avatar_url}
+    />
   )
 }
 
-/** What is not a person stands on a square where a person has a face: a channel, a machine, a file. */
-export function Tile({ size, children }: { size?: 'lg'; children: ReactNode }) {
+/** Who is no person has two eyes and no name of a colour: a program, or an agent. */
+export const AgentFace = ({ size }: { size?: FaceSize }) => <span aria-hidden className="tc-agent" data-face={size} />
+
+/**
+ * What is not a person stands on a square where a person has a face: a channel, a machine, a file. `own`: it says where
+ * one is, in the chat's own colour.
+ */
+export function Tile({ size, own, children }: { size?: 'sm' | 'lg'; own?: boolean; children: ReactNode }) {
   return (
-    <span aria-hidden className="tc-tile" data-size={size}>
+    <span aria-hidden className="tc-tile" data-own={own ? '' : undefined} data-size={size}>
       {children}
     </span>
   )
 }
+
+/** How many: up to where a number says something. */
+export const Count = ({ of, plain }: { of: number; plain?: boolean }) => (
+  <span className="tc-count" data-plain={plain ? '' : undefined}>
+    {of > 99 ? '99+' : of}
+  </span>
+)
 
 /** One thing that is on or off, on a card of its own, as in the console's settings. */
 export function SwitchRow({
@@ -85,8 +120,8 @@ export function useWhen() {
     [format],
   )
   const full = useCallback(
-    (at: number) => formatDateTime(at, { date: { dateStyle: 'full' }, time: { timeStyle: 'short' } }, format),
-    [format],
+    (at: number) => `${formatDateTime(at, { date: { dateStyle: 'full' }, time: false }, format)}, ${time(at)}`,
+    [format, time],
   )
   const day = useCallback((at: number) => {
     const now = Date.now()
@@ -158,10 +193,10 @@ function useCopy(text: string) {
   return { copied, copy, icon: copied ? <Check size={16} /> : <Copy size={16} /> }
 }
 
-export function CopyButton({ text, label }: { text: string; label: string }) {
+export function CopyButton({ text, label, size = 'sm' }: { text: string; label: string; size?: 'xs' | 'sm' }) {
   const { copied, copy, icon } = useCopy(text)
   return (
-    <IconButton label={copied ? 'Copied' : label} onClick={copy} size="sm">
+    <IconButton label={copied ? 'Copied' : label} onClick={copy} size={size}>
       {icon}
     </IconButton>
   )
@@ -178,6 +213,22 @@ export function CopyTextButton({ text, label }: { text: string; label: string })
 }
 
 /** "Ana", "Ana and Bia", "Ana, Bia and 3 others". */
+/** As long as a line says that something was done. Later it would look like news. */
+const SAID = 10_000
+
+export function useGoes(said: unknown, away: () => void) {
+  const last = useRef(away)
+  last.current = away
+  useEffect(() => {
+    if (!said) return
+    const timer = setTimeout(() => last.current(), SAID)
+    return () => clearTimeout(timer)
+  }, [said])
+}
+
+/** `Ana`, where there is little room; "you" for the person themselves. The whole name is in the title beside it. */
+export const firstName = (p: PersonRef, me?: string) => (p.name === me ? 'you' : p.display_name.split(/\s+/)[0])
+
 export function namesOf(people: readonly PersonRef[], most = 2): string {
   const names = people.map((p) => p.display_name)
   if (names.length <= 1) return names[0] ?? ''

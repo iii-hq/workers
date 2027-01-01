@@ -92,6 +92,12 @@ pub(crate) fn fixed() -> Vec<Listed> {
         .collect()
 }
 
+/// The models Claude Code has a 1M window for.
+pub fn model_ids() -> impl Iterator<Item = &'static str> {
+    let large = WINDOWS.iter().filter(|(window, _)| *window == WINDOW);
+    large.flat_map(|(_, ids)| ids.iter().copied())
+}
+
 fn read_json(file: &Path) -> Option<Value> {
     let bytes = fs::read(file).ok()?;
     serde_json::from_str(&String::from_utf8_lossy(&bytes)).ok()
@@ -143,13 +149,13 @@ pub(crate) fn known_name(id: &str) -> Option<String> {
 
 /// The smallest auto-compact window Claude Code takes: a smaller setting is
 /// ignored, a smaller `CLAUDE_CODE_AUTO_COMPACT_WINDOW` reads as this.
-const MIN_WINDOW: u64 = 100_000;
+pub const MIN_WINDOW: u64 = 100_000;
 /// The variable that overrides every auto-compact setting.
-const WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+pub const WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 
 /// An `autoCompactWindow` setting: an integer of at least 100k. `"auto"`,
 /// a number in a string, a fraction and anything smaller are not sizes.
-fn setting_size(value: &Value) -> Option<u64> {
+pub fn setting_size(value: &Value) -> Option<u64> {
     let n = value.as_f64()?;
     (n.is_finite() && n.fract() == 0.0 && n >= MIN_WINDOW as f64).then_some(n as u64)
 }
@@ -158,7 +164,7 @@ fn setting_size(value: &Value) -> Option<u64> {
 /// `k` or `m` after them, commas and decimals allowed (`200k`, `0.3m`,
 /// `300,000`, `1e6`); below 100k it is 100k; zero, negative or not a number,
 /// it is ignored.
-fn var_size(value: &Value) -> Option<u64> {
+pub fn var_size(value: &Value) -> Option<u64> {
     let text = match value {
         Value::String(s) => s.replace(',', ""),
         Value::Number(n) => n.to_string(),
@@ -180,7 +186,7 @@ fn var_size(value: &Value) -> Option<u64> {
 /// model's own window), `Some(Some(n))` for a size, `None` when no entry for
 /// the model names one. An entry's key is the model id, its alias or either
 /// with `[1m]`; the id's own entry is read first.
-fn model_setting(settings: &Value, id: &str) -> Option<Option<u64>> {
+pub(crate) fn model_setting(settings: &Value, id: &str) -> Option<Option<u64>> {
     let model = model_id(id);
     let entries = settings.get("modelSettings")?.as_object()?;
     let exact = entries.get(id).into_iter();
