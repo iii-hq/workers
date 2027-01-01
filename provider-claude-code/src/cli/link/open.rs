@@ -143,6 +143,8 @@ pub struct Call {
     pub tool: String,
     /// It was started in the background.
     pub aside: bool,
+    /// The schedule a CronDelete asks to remove.
+    schedule: Option<String>,
 }
 
 /// What Claude Code wants to wake up for by itself. No list has it, only the
@@ -150,8 +152,8 @@ pub struct Call {
 #[derive(Debug, Default)]
 struct Wakes {
     at: Option<Instant>,
-    /// Schedules it keeps.
-    standing: usize,
+    /// One per successful creation. Some results give no schedule id.
+    standing: Vec<Option<String>>,
 }
 
 impl Wakes {
@@ -163,14 +165,40 @@ impl Wakes {
                 let wait = Duration::try_from_secs_f64(wait).unwrap_or_default();
                 self.at = Instant::now().checked_add(wait + LATE);
             }
-            "CronCreate" => self.standing += 1,
-            "CronDelete" => self.standing = self.standing.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    fn succeeded(&mut self, call: Call, result: &Value) {
+        let named = || text(&result["id"]).or_else(|| text(&result["jobId"]));
+        match call.tool.as_str() {
+            "CronCreate" => {
+                let id = named();
+                if id.is_none() || !self.standing.contains(&id) {
+                    self.standing.push(id);
+                }
+            }
+            "CronDelete" => {
+                let id = call.schedule.or_else(named);
+                if id.is_none() {
+                    // With no way to tell which one went, only the count is known.
+                    self.standing.pop();
+                    self.standing.fill(None);
+                } else if let Some(at) = self
+                    .standing
+                    .iter()
+                    .position(|own| *own == id)
+                    .or_else(|| self.standing.iter().position(Option::is_none))
+                {
+                    self.standing.swap_remove(at);
+                }
+            }
             _ => {}
         }
     }
 
     fn any(&self) -> bool {
-        self.standing > 0 || self.at.is_some_and(|at| at > Instant::now())
+        !self.standing.is_empty() || self.at.is_some_and(|at| at > Instant::now())
     }
 }
 
@@ -223,12 +251,25 @@ impl Course {
                     self.wakes.called(&tool, &block["input"]);
                     if !self.calls.iter().any(|call| call.id == id) {
                         let aside = block["input"]["run_in_background"] == true;
-                        self.calls.push(Call { id, tool, aside });
+                        let schedule = (tool == "CronDelete")
+                            .then(|| text(&block["input"]["id"]))
+                            .flatten();
+                        self.calls.push(Call {
+                            id,
+                            tool,
+                            aside,
+                            schedule,
+                        });
                     }
                 }
                 Some("tool_result") => {
                     let of = word("tool_use_id");
-                    self.calls.retain(|call| call.id != of);
+                    if let Some(at) = self.calls.iter().position(|call| call.id == of) {
+                        let call = self.calls.remove(at);
+                        if block["is_error"] != true {
+                            self.wakes.succeeded(call, &message["tool_use_result"]);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -619,6 +660,49 @@ mod tests {
                 "num_turns": 1, "user_message_uuids": [uuid],
             }))
         }
+    }
+
+    #[tokio::test]
+    async fn only_successful_schedule_calls_change_what_wakes_claude() {
+        let claude = Claude::new();
+        let open = &claude.open;
+        let ask = |id: &str, tool: &str, schedule: &str| {
+            open.read(&json!({ "type": "assistant", "message": { "content": [{
+                "type": "tool_use", "id": id, "name": tool, "input": { "id": schedule }
+            }] }}));
+        };
+        let answer = |id: &str, error: bool, result: Value| {
+            open.read(
+                &json!({ "type": "user", "tool_use_result": result, "message": { "content": [{
+                    "type": "tool_result", "tool_use_id": id, "is_error": error
+                }] }}),
+            );
+        };
+        ask("a", "CronCreate", "");
+        assert!(!open.wakes_up());
+        answer("a", true, json!({}));
+        assert!(!open.wakes_up());
+        ask("b", "CronCreate", "");
+        answer("b", false, json!({"id":"bread"}));
+        assert!(open.wakes_up());
+        ask("c", "CronDelete", "bread");
+        assert!(open.wakes_up());
+        answer("c", true, json!({}));
+        assert!(open.wakes_up());
+        ask("d", "CronDelete", "another");
+        answer("d", false, json!({}));
+        assert!(open.wakes_up());
+        ask("e", "CronDelete", "bread");
+        answer("e", false, json!({}));
+        assert!(!open.wakes_up());
+
+        ask("f", "CronCreate", "");
+        answer("f", false, Value::Null);
+        answer("f", false, Value::Null);
+        assert!(open.wakes_up());
+        ask("g", "CronDelete", "unnamed");
+        answer("g", false, Value::Null);
+        assert!(!open.wakes_up());
     }
 
     #[tokio::test]
