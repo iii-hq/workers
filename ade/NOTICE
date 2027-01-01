@@ -50,9 +50,13 @@ judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
 TypeSafe's from its site's icon.
 
 Settings › Engines (web/src/pages/Configuration/tabs/EngineRow.tsx,
-web/src/components/engine/MachineIcon.tsx and RenameEngineDialog.tsx,
-web/src/lib/machine-kind.ts) is made after T3 Code's list of environments
+web/src/components/engine/MachineIcon.tsx, RenameEngineDialog.tsx and
+AddEngineDialog.tsx, web/src/lib/machine-kind.ts) is made after T3 Code's list
+of environments
 (https://github.com/pingdotgg/t3code, commit
 75e6cd8d4cbe839a51da6202f1727051bd1eed96): the row, its menu, the kinds of
-machine and two of their icons. T3 Code's license is the one above. The
-penguin is Simple Icons' drawing (CC0 1.0).
+machine, two of their icons, and the layout of the dialog that adds one.
+"Run on" at the box of a new chat (web/src/components/engine/RunOnPicker.tsx)
+is made after its BranchToolbarEnvironmentSelector, from the same commit.
+T3 Code's license is the one above. The penguin is Simple Icons' drawing (CC0
+1.0).

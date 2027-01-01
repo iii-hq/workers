@@ -57,6 +57,17 @@
   edited without removing it, so its open chat and pins stay; a saved token is only used for the
   address it was entered for. The page checks an engine when it opens, when you come back to the
   window, when one is new or edited and on "Try again", never on a timer. The header's menu leads there with "Manage engines".
+- **Adding an engine leaves you where you are.** "Add" checks it and keeps it in the list, "Add and
+  open" goes there. An address pasted with its token fills both fields, and one you have already is
+  offered to open. Before a tab moves to an engine that isn't at this machine's own address for the
+  first time you are asked, with the whole address, and again when that changes. An engine saved
+  earlier is asked about the next time you switch to it.
+- **A new chat can start on another engine.** "Run on" stands at the box of a new chat as soon as
+  this browser has a second engine that is switched on. Your message and files go along as the draft
+  of a new chat there, with the harness and the model if that engine has them (an agent's own model
+  goes first), and the tab opens it. If anything fails you stay, with everything still in the box.
+  The folder, agent, memory, permissions, instructions and skills stay behind: the chat gets what a
+  new one starts with there.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

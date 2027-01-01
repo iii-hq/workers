@@ -14,13 +14,15 @@ import {
   engineEdit,
   keepsToken,
   savedToken,
-  serverOf,
 } from '@/lib/edit-engine'
-import { checkEngine, reloadEngine } from '@/lib/engine-switch'
+import { checkEngine, reloadEngine, switchEngine } from '@/lib/engine-switch'
 import {
+  engineChoice,
   loadSavedEngines,
+  mayStay,
   NOT_SAVED,
   type SavedEngine,
+  serverOf,
   upsertSavedEngine,
 } from '@/lib/engines'
 import { EngineField } from './EngineField'
@@ -37,6 +39,7 @@ function EditForm({
   current,
   inputs,
   onBusy,
+  onSwitch,
   onClose,
 }: {
   engine: SavedEngine
@@ -46,6 +49,7 @@ function EditForm({
     React.RefObject<HTMLInputElement | null>
   >
   onBusy: (busy: boolean) => void
+  onSwitch?: () => void
   onClose: () => void
 }) {
   const id = useId()
@@ -103,7 +107,14 @@ function EditForm({
       return
     }
     onClose()
-    if (current) reloadEngine(next.name)
+    if (!current) return
+    if (mayStay(next)) {
+      reloadEngine(engineChoice(next).name)
+      return
+    }
+    // Another address: the question comes over the workspace.
+    onSwitch?.()
+    void switchEngine(engineChoice(next))
   }
 
   return (
@@ -118,7 +129,7 @@ function EditForm({
     >
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto p-5">
         <div className="flex flex-col gap-1 pr-8">
-          <FormDialogTitle>Edit {engine.name}</FormDialogTitle>
+          <FormDialogTitle>Edit {engineChoice(engine).name}</FormDialogTitle>
           <FormDialogDescription>
             {current
               ? 'This tab is on this engine. It loads again once the engine answers.'
@@ -231,11 +242,14 @@ function EditForm({
 export function EditEngineDialog({
   editing,
   currentId,
+  onSwitch,
   onClose,
 }: {
   editing: EngineEditing | null
   /** The engine this tab is on. */
   currentId: string
+  /** This tab is about to switch to the address it was given. */
+  onSwitch?: () => void
   onClose: () => void
 }) {
   const inputs = {
@@ -261,6 +275,7 @@ export function EditEngineDialog({
             current={editing.engine.id === currentId}
             inputs={inputs}
             onBusy={setBusy}
+            onSwitch={onSwitch}
             onClose={onClose}
           />
         ) : null}

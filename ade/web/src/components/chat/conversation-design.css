@@ -896,6 +896,23 @@
   }
 }
 
+/* Without a tray both stand in the phone's one row, where every pixel is the
+   model's and send's. */
+.composer-mobile-toolbar
+  :is([data-run-on], [data-harness-trigger])
+  :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+  display: none;
+}
+
+/* "Run on" in the tray gives way to the folder and the harness beside it. */
+@container (max-width: 21rem) {
+  .composer-tray
+    [data-run-on]
+    :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+    display: none;
+  }
+}
+
 @container (max-width: 30rem) {
   /* The effort gives way before the model's name: a squeezed row read
      "S.. H", and picking an agent with its own effort shifted the row. */

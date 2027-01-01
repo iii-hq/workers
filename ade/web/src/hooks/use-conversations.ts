@@ -1910,6 +1910,14 @@ export interface ConversationsApi {
   moveToProject: (id: string, projectId: string) => Promise<void>
   remove: (id: string, options?: DeleteSessionTreeOptions) => Promise<void>
   setModel: (id: string, model: ModelId) => void
+  /**
+   * What an unsent chat from another engine starts with here. A default, not
+   * the person's pick: neither the last model nor the saved folders learn it.
+   */
+  startArrived: (
+    id: string,
+    start: { model?: ModelId; workingDir?: string },
+  ) => void
   /** Persist this session's reasoning effort and remember it for new chats. */
   setThinkingLevel: (id: string, level: ThinkingLevel) => void
   /** Persist this session's inference speed and remember it for new chats. */
@@ -2004,6 +2012,9 @@ export interface ConversationsApi {
    * restores what the user was typing.
    */
   setDraftText: (id: string, text: string) => void
+  /** An unsent new chat's words are on another engine now: nothing here may
+   *  bring them back. Called while the page goes. */
+  letGoOfDraft: (id: string, text: string) => void
   /**
    * The composer text to seed when (re)opening a conversation: what this tab
    * last recorded via `setDraftText`, else the server-restored
@@ -4295,6 +4306,12 @@ export function useConversations(
     [editMeta],
   )
 
+  const startArrived = useCallback(
+    (id: string, start: { model?: ModelId; workingDir?: string }) =>
+      editMeta(id, (c) => applyConversationMetadataPatch(c, start)),
+    [editMeta],
+  )
+
   const setThinkingLevel = useCallback(
     (id: string, thinkingLevel: ThinkingLevel) => {
       editMeta(id, (c) => applyConversationMetadataPatch(c, { thinkingLevel }))
@@ -4877,6 +4894,13 @@ export function useConversations(
     [serverEnabled, queueDraftSave],
   )
 
+  const letGoOfDraft = useCallback((id: string, text: string) => {
+    draftTextsRef.current.set(id, '')
+    // The slot holds one new chat's words: another's stay.
+    if (loadNewChatDraft() === text) saveNewChatDraft('')
+    saveDraftText(id, '', { keepEmpty: true })
+  }, [])
+
   const getDraftText = useCallback((id: string): string | undefined => {
     const live = draftTextsRef.current.get(id)
     if (live !== undefined) return live || undefined
@@ -5059,6 +5083,8 @@ export function useConversations(
     loadActivityEntries,
     ensureSession,
     setDraftText,
+    letGoOfDraft,
+    startArrived,
     getDraftText,
     setDraftAttachments,
     getDraftAttachments,

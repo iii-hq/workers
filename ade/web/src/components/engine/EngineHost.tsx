@@ -10,20 +10,28 @@ import {
 } from '@/components/ui/FormDialog'
 import { getDefaultBackend } from '@/lib/backend'
 import { followEngineName } from '@/lib/engine-name'
-import { bootEngineId, forgetEngineStorage } from '@/lib/engine-storage'
+import {
+  bootEngineId,
+  forgetEngineStorage,
+  takeWaitingEngine,
+} from '@/lib/engine-storage'
 import {
   cancelSwitch,
+  confirmSwitch,
   ENGINE_RELOAD_STUCK_MS,
   finishSwitch,
+  getSwitchState,
   stayAfterSwitch,
   switchEngine,
   useEngineSwitch,
 } from '@/lib/engine-switch'
 import {
   type EngineChoice,
+  engineChoices,
   HOME_ENGINE_ID,
   removeSavedEngine,
   setEngineTrust,
+  shownAddress,
   takeArriving,
 } from '@/lib/engines'
 import { getIiiClient } from '@/lib/iii-client'
@@ -176,8 +184,54 @@ export function EngineHost({
         engine={ui.trust}
         current={ui.trust?.id === currentId}
       />
+      <OpenEngineQuestion />
       <EngineSwitchOverlay />
     </>
+  )
+}
+
+/** The question before an engine is opened at an address for the first time. */
+function OpenEngineQuestion() {
+  const state = useEngineSwitch()
+  const target = state.phase === 'asking' ? state.target : null
+  // Stays readable while the dialog closes.
+  const [shown, setShown] = useState(target)
+  if (target && target !== shown) setShown(target)
+
+  // This tab was on an engine that got another address: it waits on home.
+  useEffect(() => {
+    const id = takeWaitingEngine()
+    const choice = engineChoices().find((c) => c.id === id)
+    if (choice) void switchEngine(choice)
+  }, [])
+
+  return (
+    <ConfirmDialog
+      open={target !== null}
+      onOpenChange={(open) => {
+        const now = getSwitchState()
+        // A yes has moved on by the time the dialog closes, or asks again
+        // about an address that changed under the question.
+        if (!open && now.phase === 'asking' && now.target === target) {
+          cancelSwitch()
+        }
+      }}
+      title={`Open ${shown?.name ?? 'this engine'}?`}
+      description={
+        <>
+          <span
+            dir="ltr"
+            className="my-3 block text-lg font-medium text-foreground wrap-anywhere"
+          >
+            {shown?.saved ? shownAddress(shown.saved) : null}
+          </span>
+          This tab moves to the engine at this address. Continue only if you
+          trust it.
+        </>
+      }
+      confirmLabel="Open"
+      onConfirm={confirmSwitch}
+    />
   )
 }
 
@@ -205,7 +259,7 @@ function TrustEngineDialog({
       onOpenChange={(open) => {
         if (!open) engineUi.closeTrust()
       }}
-      title={`${trusted ? 'Stop trusting' : 'Trust'} ${engine?.saved?.name ?? 'this engine'}?`}
+      title={`${trusted ? 'Stop trusting' : 'Trust'} ${engine?.name ?? 'this engine'}?`}
       description={
         trusted
           ? `This console stops loading its worker pages. ${tabs}`
@@ -241,14 +295,26 @@ function EngineSwitchOverlay() {
   const state = useEngineSwitch()
   const arriving = useArriving()
 
+  // The question is a dialog of its own, and nothing may cover it.
+  if (state.phase === 'asking') return null
   if (state.phase === 'checking') {
     return (
       <EngineOverlayCard
         overlay="switching"
         activity="thinking"
         title={`Switching to ${state.target.name}`}
-        detail={`Connecting to ${state.target.address}.`}
-      />
+        detail={
+          state.carry
+            ? 'Taking your message along.'
+            : `Connecting to ${state.target.address}.`
+        }
+      >
+        {state.carry ? (
+          <Button type="button" variant="secondary" onClick={cancelSwitch}>
+            Stay here
+          </Button>
+        ) : null}
+      </EngineOverlayCard>
     )
   }
   if (state.phase === 'starting') {
@@ -319,9 +385,9 @@ function EngineSwitchOverlay() {
             type="button"
             onClick={() => {
               const start = state.startable === true
-              const { removing } = state
+              const { removing, carry } = state
               cancelSwitch()
-              void switchEngine(target, { start, removing })
+              void switchEngine(target, { start, removing, carry })
             }}
           >
             {state.startable ? 'Start and switch' : 'Try again'}

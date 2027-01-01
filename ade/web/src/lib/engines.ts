@@ -30,6 +30,12 @@ export const DEFAULT_ENGINE_PORT = 49134
 const LIST_KEY = 'iii-engines'
 /** What this browser calls the home engine, which is never in the list. */
 const HOME_KEY = 'iii-engine-home'
+/**
+ * The address of each engine the person said yes to opening, by id. Empty:
+ * none yet. Missing: saved before this was asked. Under a key of its own,
+ * which an older ADE in another tab leaves alone when it writes the list.
+ */
+const YES_KEY = 'iii-engine-yes'
 /** The engine a new tab opens on. */
 const ACTIVE_KEY = 'iii-engine-active'
 /** The engine this tab is on, so two tabs can drive two engines. */
@@ -125,6 +131,7 @@ export function rawLocalStorage(): Storage | undefined {
 export const ENGINE_LIST_KEYS = [
   LIST_KEY,
   HOME_KEY,
+  YES_KEY,
   ACTIVE_KEY,
   TAB_ACTIVE_KEY,
   ARRIVING_KEY,
@@ -231,9 +238,98 @@ export const NOT_SAVED =
 export function upsertSavedEngine(engine: SavedEngine): boolean {
   const list = loadSavedEngines()
   const at = list.findIndex((e) => e.id === engine.id)
+  const before = list[at]
+  // A new engine, or another address for one from before the question, waits
+  // for a yes from here on.
+  const waits =
+    (!before || shownAddress(before) !== shownAddress(engine)) &&
+    loadYes()[engine.id] === undefined
+  if (waits && !saveYes(engine.id, '')) return false
   if (at === -1) list.push(engine)
   else list[at] = engine
-  return saveList(list)
+  if (saveList(list)) return true
+  if (waits) saveYes(engine.id, null)
+  return false
+}
+
+/** Put a removed engine back where it was, with the answer it had. */
+export function restoreSavedEngine(engine: SavedEngine, at: number): boolean {
+  const list = loadSavedEngines()
+  if (list.some((e) => e.id === engine.id)) return true
+  return saveList([...list.slice(0, at), engine, ...list.slice(at)])
+}
+
+function loadYes(): Record<string, string> {
+  try {
+    const kept: unknown = JSON.parse(read(store(), YES_KEY) ?? '{}')
+    if (typeof kept !== 'object' || kept === null) return {}
+    return Object.fromEntries(
+      Object.entries(kept).filter(([, address]) => typeof address === 'string'),
+    )
+  } catch {
+    return {}
+  }
+}
+
+function saveYes(id: string, address: string | null): boolean {
+  const { [id]: _was, ...rest } = loadYes()
+  return write(
+    store(),
+    YES_KEY,
+    JSON.stringify(address === null ? rest : { ...rest, [id]: address }),
+  )
+}
+
+/** The whole address, as the question shows it: no token in it. */
+export function shownAddress(engine: Pick<SavedEngine, 'url'>): string {
+  return splitToken(engine.url).url
+}
+
+/** Whether to open it without asking: it runs on this machine, or the person
+ *  said yes to exactly this address. */
+export function mayOpen(engine: SavedEngine): boolean {
+  return (
+    savedEngineKind(engine) === 'local' ||
+    loadYes()[engine.id] === shownAddress(engine)
+  )
+}
+
+/** Whether a tab that is on it may stay: as `mayOpen`, or it was opened
+ *  before anything was asked. */
+export function mayStay(engine: SavedEngine): boolean {
+  return loadYes()[engine.id] === undefined || mayOpen(engine)
+}
+
+/** Keep the person's yes to its address. `false` when the browser refused. */
+export function sayYes(engine: SavedEngine): boolean {
+  return saveYes(engine.id, shownAddress(engine))
+}
+
+/** A no: new tabs don't open on it, and don't ask again. That goes for one
+ *  saved before the question too; tabs that are on it stay. */
+export function sayNo(id: string): void {
+  const engine = loadSavedEngines().find((e) => e.id === id)
+  if (engine && !mayOpen(engine) && read(store(), ACTIVE_KEY) === id) {
+    write(store(), ACTIVE_KEY, null)
+  }
+}
+
+/** Forget the answer with everything else of a removed engine. */
+export function forgetYes(id: string): void {
+  saveYes(id, null)
+}
+
+/** An address without its `?token=`, which belongs in the token's field. */
+export function splitToken(url: string): { url: string; token?: string } {
+  const parsed = new URL(url)
+  const token = parsed.searchParams.get('token')
+  if (token === null) return { url }
+  parsed.searchParams.delete('token')
+  const bare = parsed.pathname === '/' && !parsed.search
+  return {
+    url: bare ? parsed.href.replace(/\/$/, '') : parsed.href,
+    ...(token ? { token } : {}),
+  }
 }
 
 /** The home engine's name and icon in this browser. */
@@ -357,10 +453,29 @@ export function activeEngineId(): string {
   const own = read(tabStore(), TAB_ACTIVE_KEY)
   const id = own ?? read(store(), ACTIVE_KEY)
   if (!id || id === HOME_ENGINE_ID) return HOME_ENGINE_ID
-  // A removed engine falls back to home rather than to a dead address. One
-  // that is switched off keeps the tab that is on it and gets no new one.
+  // A removed engine falls back to home rather than to a dead address, and so
+  // does one that got an address nobody has said yes to. One that is switched
+  // off keeps the tab that is on it and gets no new one.
   const engine = loadSavedEngines().find((e) => e.id === id)
-  return engine && (own !== null || !engine.off) ? id : HOME_ENGINE_ID
+  return engine && (own !== null || !engine.off) && mayStay(engine)
+    ? id
+    : HOME_ENGINE_ID
+}
+
+/** The engine this tab was on, or a new one would open on, when its new
+ *  address waits for a yes. */
+export function waitingEngineId(): string | null {
+  const id = read(tabStore(), TAB_ACTIVE_KEY) ?? read(store(), ACTIVE_KEY)
+  const engine = loadSavedEngines().find((e) => e.id === id)
+  return engine && !mayStay(engine) ? engine.id : null
+}
+
+/** Scheme, host and port of an address; `null` for one that can't be read. */
+export function serverOf(address: string): string | null {
+  const parsed = parseEngineAddress(address)
+  if (!parsed.ok) return null
+  const url = new URL(parsed.url)
+  return `${url.protocol}//${url.host}`
 }
 
 /** The saved engine this tab is on; `undefined` on the home engine. */

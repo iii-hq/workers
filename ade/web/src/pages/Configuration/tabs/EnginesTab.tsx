@@ -31,6 +31,7 @@ import {
   connectedEngine,
   type EngineChange,
   type EngineChoice,
+  mayStay,
   NOT_SAVED,
 } from '@/lib/engines'
 import {
@@ -121,6 +122,16 @@ export function EnginesTab({ onClose }: { onClose?: () => void }) {
     }
   }
 
+  /** Onto the saved address. Another address is asked about first. */
+  const reload = (choice: EngineChoice) => {
+    if (choice.saved && mayStay(choice.saved)) {
+      reloadEngine(choice.name)
+      return
+    }
+    onClose?.()
+    void switchEngine(choice)
+  }
+
   const checkNow = async (choice: EngineChoice) => {
     const within = () =>
       document.querySelector(`[data-engine="${CSS.escape(choice.id)}"]`)
@@ -169,9 +180,7 @@ export function EnginesTab({ onClose }: { onClose?: () => void }) {
               choice={choice}
               current={choice.id === currentId}
               state={stateOf(choice)}
-              onReload={
-                outdated(choice) ? () => reloadEngine(choice.name) : undefined
-              }
+              onReload={outdated(choice) ? () => reload(choice) : undefined}
               onOpen={() => {
                 // The switch shows over the workspace, and ends there.
                 onClose?.()
@@ -211,6 +220,7 @@ export function EnginesTab({ onClose }: { onClose?: () => void }) {
       <EditEngineDialog
         editing={editing}
         currentId={currentId}
+        onSwitch={onClose}
         onClose={() => setEditing(null)}
       />
       <RemoveEngineDialog

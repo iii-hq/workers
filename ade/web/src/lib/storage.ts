@@ -221,11 +221,19 @@ export function loadDraftText(id: string): string | undefined {
   return loadDraftTexts()[id]
 }
 
-/** Remember (or, with no text, forget) an unsent draft's text under its id. */
-export function saveDraftText(id: string, text: string): void {
+/**
+ * Remember (or, with no text, forget) an unsent draft's text under its id.
+ * `keepEmpty`: the words went elsewhere, so what the draft was opened with
+ * must not come back in their place.
+ */
+export function saveDraftText(
+  id: string,
+  text: string,
+  { keepEmpty = false }: { keepEmpty?: boolean } = {},
+): void {
   try {
     const { [id]: _previous, ...rest } = loadDraftTexts()
-    const next = text ? { ...rest, [id]: text } : rest
+    const next = text || keepEmpty ? { ...rest, [id]: text } : rest
     const kept = Object.entries(next).slice(-MAX_DRAFT_TEXTS)
     if (kept.length)
       localStorage.setItem(

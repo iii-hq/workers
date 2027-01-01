@@ -364,4 +364,18 @@ describe('how this browser lists an engine', () => {
     expect(heard).toHaveBeenCalledTimes(1)
     off()
   })
+
+  it('takes the waiting answer back when the list refuses the change', () => {
+    upsertSavedEngine(local)
+    const tight = {
+      getItem: (key: string) => localStorage.getItem(key),
+      setItem: (key: string, value: string) => {
+        if (key === 'iii-engines') throw new DOMException('full')
+        localStorage.setItem(key, value)
+      },
+    } as unknown as Storage
+    pinRawStores(tight, sessionStorage)
+    expect(upsertSavedEngine(cloud)).toBe(false)
+    expect(localStorage.getItem('iii-engine-yes')).not.toContain(cloud.id)
+  })
 })

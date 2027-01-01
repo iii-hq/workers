@@ -1,19 +1,31 @@
-import type { LucideIcon } from '@iii-workers/icons'
-import { CircleAlert, Cloud, Save, Server } from '@iii-workers/icons'
+import {
+  ChevronRight,
+  Cloud,
+  type LucideIcon,
+  Server,
+} from '@iii-workers/icons'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/shadcn/collapsible'
 import { Dialog, DialogFooter } from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
-import { Tabs, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import {
   FormDialogContent,
   FormDialogDescription,
   FormDialogTitle,
 } from '@/components/ui/FormDialog'
+import { Pressable } from '@/components/ui/Pressable'
 import { useMounted } from '@/hooks/use-mounted'
-import { alreadyListed, engineAt, splitToken } from '@/lib/edit-engine'
+import { editedElsewhere, engineAt, savedToken } from '@/lib/edit-engine'
+import { ENGINE_NAME_MAX } from '@/lib/engine-name'
+import { bootEngineId } from '@/lib/engine-storage'
 import { checkEngine, switchEngine } from '@/lib/engine-switch'
 import {
+  changeEngine,
   defaultEngineName,
   engineChoice,
   loadSavedEngines,
@@ -22,6 +34,8 @@ import {
   newEngineId,
   parseEngineAddress,
   type SavedEngine,
+  serverOf,
+  splitToken,
   upsertSavedEngine,
 } from '@/lib/engines'
 import { CloudPanel } from './CloudPanel'
@@ -29,9 +43,24 @@ import { EngineField } from './EngineField'
 
 type Source = 'address' | 'cloud'
 
-const SOURCE_OPTIONS: { value: Source; label: string; icon: LucideIcon }[] = [
-  { value: 'address', label: 'Address', icon: Server },
-  { value: 'cloud', label: 'iii Cloud', icon: Cloud },
+const SOURCES: {
+  value: Source
+  title: string
+  description: string
+  icon: LucideIcon
+}[] = [
+  {
+    value: 'address',
+    title: 'Address',
+    description: 'An engine on this machine, your network or the internet.',
+    icon: Server,
+  },
+  {
+    value: 'cloud',
+    title: 'iii Cloud',
+    description: 'Sign in and open one of your team’s computers.',
+    icon: Cloud,
+  },
 ]
 
 interface Draft {
@@ -46,15 +75,45 @@ const EMPTY: Draft = { address: '', name: '', token: '', namespace: '' }
 type Phase =
   | { kind: 'editing' }
   | { kind: 'checking' }
-  /** The check failed: say why, and offer to keep it for later. */
+  /** The check failed: say why, and offer to add it all the same. */
   | { kind: 'failed'; message: string }
+  /** It is in the list already; `token` when another one came with it. */
+  | { kind: 'known'; engine: SavedEngine; token?: string }
+
+/** Whether this dialog may give it another token. The engine this tab is on
+ *  has to load again with it, which "Edit address…" does. */
+function takesToken(engine: SavedEngine): boolean {
+  return !engine.cloud && engine.id !== bootEngineId()
+}
+
+/** "You have this one", and what is different about it. */
+function knownText(engine: SavedEngine, token: string | undefined): string {
+  const how =
+    engine.id === bootEngineId()
+      ? ', and this tab is on it'
+      : engine.off
+        ? ', switched off'
+        : ''
+  const about = !token
+    ? ''
+    : takesToken(engine)
+      ? ' It is saved with another access token, or none.'
+      : engine.cloud
+        ? ' It needs no access token: the ADE signs in to iii Cloud.'
+        : ' Give it another access token with “Edit address…” in Settings › Engines.'
+  return `You have this one: ${engineChoice(engine).name}${how}.${about}`
+}
 
 /**
- * Add an engine the way the iii app's "Add environment" does: an address,
- * a name, and the optional namespace; plus an access token, since a browser
- * cannot send the `Authorization` header a CLI or the app would. The engine
- * is checked first, then this tab switches to it. The iii Cloud source signs
- * in and opens one of the team's computers instead (`CloudPanel`).
+ * Add an engine: its address, an access token when it asks for one (a browser
+ * cannot send the `Authorization` header a CLI would), a name and a
+ * namespace. It is checked first. "Add" stays on this tab's engine, "Add and
+ * open" moves the tab there. The iii Cloud card signs in and opens one of the
+ * team's computers instead (`CloudPanel`).
+ *
+ * After T3 Code's `AddEnvironmentDialog`
+ * (`apps/web/src/components/settings/AddEnvironmentDialog.tsx`).
+ * Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
  */
 export function AddEngineDialog({
   open,
@@ -63,7 +122,7 @@ export function AddEngineDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** This tab is about to switch to the engine it added. */
+  /** This tab is about to switch to an engine. */
   onSwitch?: () => void
 }) {
   const ids = useId()
@@ -71,6 +130,10 @@ export function AddEngineDialog({
   const [phase, setPhase] = useState<Phase>({ kind: 'editing' })
   const [error, setError] = useState<string | null>(null)
   const [source, setSource] = useState<Source>('address')
+  /** Which button is checking, for its label. */
+  const [going, setGoing] = useState(false)
+  /** The server the token was entered for; `null` while there is none. */
+  const tokenFor = useRef<string | null>(null)
   const addressRef = useRef<HTMLInputElement>(null)
   const alertRef = useRef<HTMLDivElement>(null)
   const mounted = useMounted()
@@ -81,36 +144,75 @@ export function AddEngineDialog({
     setDraft(EMPTY)
     setPhase({ kind: 'editing' })
     setError(null)
+    tokenFor.current = null
   }, [open])
 
-  const failed = phase.kind === 'failed'
-  // A failure lands below the fields: bring it into view.
+  const alerting =
+    error !== null || phase.kind === 'failed' || phase.kind === 'known'
+  // An alert lands below the fields: bring it into view. The check switched
+  // off what had the keyboard, so its action takes it.
+  const answered = phase.kind === 'failed' || phase.kind === 'known'
   useEffect(() => {
-    if (failed || error) alertRef.current?.scrollIntoView({ block: 'nearest' })
-  }, [failed, error])
+    if (!alerting) return
+    alertRef.current?.scrollIntoView?.({ block: 'nearest' })
+    if (answered) alertRef.current?.querySelector('button')?.focus()
+  }, [alerting, answered])
 
   const edit = (patch: Partial<Draft>) => {
     setDraft((d) => ({ ...d, ...patch }))
     setError(null)
-    if (phase.kind === 'failed') setPhase({ kind: 'editing' })
+    setPhase({ kind: 'editing' })
   }
 
-  /** The engine the form describes, or why it can't be one. */
-  const build = (): SavedEngine | string => {
+  /** A token is for the server it was entered for: with another one in the
+   *  address it goes. Typed before any address, it waits for the first that
+   *  is finished (`bindToken`). */
+  const editAddress = (address: string) => {
+    const server = tokenFor.current
+    const moved = server !== null && serverOf(address) !== server
+    if (moved) tokenFor.current = null
+    edit({ address, ...(moved ? { token: '' } : {}) })
+  }
+  const editToken = (token: string, address = draft.address) => {
+    tokenFor.current = token ? serverOf(address) : null
+    edit({ address, token })
+  }
+
+  const bindToken = (address: string) => {
+    if (draft.token && tokenFor.current === null) {
+      tokenFor.current = serverOf(address)
+    }
+  }
+
+  /** "You have this one", with the token that came along if it is another. */
+  const knownPhase = (engine: SavedEngine, token: string): Phase => ({
+    kind: 'known',
+    engine,
+    token: token && token !== savedToken(engine) ? token : undefined,
+  })
+
+  /** The engine the form describes; `null` once the form says why it is none. */
+  const build = (): SavedEngine | null => {
     const parsed = parseEngineAddress(draft.address)
-    if (!parsed.ok) return parsed.error
-    const insecure = mixedContentError(parsed.url)
-    if (insecure) return insecure
+    const problem = parsed.ok ? mixedContentError(parsed.url) : parsed.error
+    if (!parsed.ok || problem) {
+      setError(problem)
+      addressRef.current?.focus()
+      return null
+    }
     // A token pasted with the address belongs in its own field.
     const { url, token: pasted } = splitToken(parsed.url)
-    const taken = engineAt(url, loadSavedEngines())
-    if (taken) return alreadyListed(taken)
-    const name = draft.name.trim() || defaultEngineName(url)
-    const token = draft.token.trim() || pasted
+    bindToken(url)
+    const token = pasted || draft.token.trim()
+    const known = engineAt(url, loadSavedEngines())
+    if (known) {
+      setPhase(knownPhase(known, token))
+      return null
+    }
     const namespace = draft.namespace.trim()
     return {
       id: newEngineId(),
-      name,
+      name: draft.name.trim() || defaultEngineName(url),
       url,
       ...(token ? { token } : {}),
       ...(namespace ? { namespace } : {}),
@@ -118,44 +220,77 @@ export function AddEngineDialog({
     }
   }
 
-  const connect = async () => {
-    const engine = build()
-    if (typeof engine === 'string') {
-      setError(engine)
-      addressRef.current?.focus()
-      return
-    }
-    setPhase({ kind: 'checking' })
-    const result = await checkEngine(engine)
-    // The person left meanwhile: nothing is added behind their back.
-    if (!mounted.current) return
-    if (!result.ok) {
-      setPhase({ kind: 'failed', message: result.message })
-      return
-    }
-    const saved = result.namespace
-      ? { ...engine, namespace: result.namespace }
-      : engine
-    if (!upsertSavedEngine(saved)) {
-      setPhase({ kind: 'failed', message: NOT_SAVED })
-      return
-    }
+  const go = (engine: SavedEngine) => {
     onOpenChange(false)
     onSwitch?.()
-    void switchEngine(engineChoice(saved))
+    void switchEngine(engineChoice(engine))
   }
 
-  const keepForLater = () => {
+  const add = async ({ check, visit }: { check: boolean; visit: boolean }) => {
+    setError(null)
     const engine = build()
-    if (typeof engine === 'string') {
-      setError(engine)
-      return
+    if (!engine) return
+    if (check) {
+      setGoing(visit)
+      setPhase({ kind: 'checking' })
+      const result = await checkEngine(engine, undefined, { withName: true })
+      // The person left meanwhile: nothing is added behind their back.
+      if (!mounted.current) return
+      if (!result.ok) {
+        setPhase({ kind: 'failed', message: result.message })
+        return
+      }
+      if (result.name) engine.given = result.name
+      if (result.namespace) engine.namespace = result.namespace
+      // Another tab can have added it during the check.
+      const known = engineAt(engine.url, loadSavedEngines())
+      if (known) {
+        setPhase(knownPhase(known, engine.token ?? ''))
+        return
+      }
     }
     if (!upsertSavedEngine(engine)) {
+      setPhase({ kind: 'editing' })
       setError(NOT_SAVED)
       return
     }
-    onOpenChange(false)
+    if (visit) go(engine)
+    else onOpenChange(false)
+  }
+
+  /** Give the one that is there the token from the form, once it takes it. */
+  const takeToken = async (engine: SavedEngine, token: string) => {
+    setError(null)
+    const { url } = splitToken(engine.url)
+    setGoing(false)
+    setPhase({ kind: 'checking' })
+    const result = await checkEngine({ ...engine, url, token })
+    if (!mounted.current) return
+    // The newest entry: another tab may have changed or removed it.
+    const now = loadSavedEngines().find((e) => e.id === engine.id)
+    const problem = !result.ok
+      ? `${engineChoice(engine).name} keeps its earlier token. ${result.message}`
+      : !now || editedElsewhere(engine, now)
+        ? 'This engine was changed in another tab. Try again.'
+        : upsertSavedEngine({ ...now, url, token })
+          ? null
+          : NOT_SAVED
+    if (problem === null) {
+      onOpenChange(false)
+      return
+    }
+    setPhase({ kind: 'editing' })
+    setError(problem)
+  }
+
+  /** Open the one that is there, on again if it was switched off. */
+  const openKnown = (engine: SavedEngine) => {
+    if (engine.off && !changeEngine(engine.id, { off: false })) {
+      setPhase({ kind: 'editing' })
+      setError(NOT_SAVED)
+      return
+    }
+    go(engine)
   }
 
   const checking = phase.kind === 'checking'
@@ -169,7 +304,7 @@ export function AddEngineDialog({
     >
       <FormDialogContent
         data-add-engine
-        className="w-[min(30rem,calc(100vw-2rem))] [--dialog-max-width:30rem]"
+        className="w-[min(34rem,calc(100vw-2rem))] [--dialog-max-width:34rem]"
         initialFocus={addressRef}
       >
         <form
@@ -177,45 +312,51 @@ export function AddEngineDialog({
           aria-busy={checking || undefined}
           onSubmit={(event) => {
             event.preventDefault()
-            if (!checking && source === 'address') void connect()
+            if (checking || source !== 'address') return
+            void add({ check: true, visit: false })
           }}
-          className="flex max-h-[min(40rem,calc(100dvh-2rem))] flex-col"
+          className="@container flex max-h-[min(44rem,calc(100dvh-2rem))] flex-col"
         >
           <div className="flex min-h-0 flex-col gap-4 overflow-y-auto p-5">
             <div className="flex flex-col gap-1 pr-8">
               <FormDialogTitle>Add engine</FormDialogTitle>
               <FormDialogDescription>
-                Connect to an iii engine on any machine or on iii Cloud.
+                Work on another iii engine from this ADE.
               </FormDialogDescription>
             </div>
-            {/* Two ways in, one track: the raised tab is where the engine is. */}
-            <Tabs
-              value={source}
-              onValueChange={(next) => {
-                setSource(next as Source)
-                setError(null)
-                setPhase({ kind: 'editing' })
-              }}
+            <fieldset
+              aria-label="Where the engine is"
+              className="grid gap-3 @md:grid-cols-2"
             >
-              <TabsList
-                variant="default"
-                aria-label="Where the engine is"
-                className="w-full"
-              >
-                {SOURCE_OPTIONS.map(({ value, label, icon: Icon }) => (
-                  <TabsTrigger
-                    key={value}
-                    value={value}
-                    // Locked while an address is checked: leaving would let
-                    // the check finish and switch after the dialog closed.
-                    disabled={checking}
-                  >
-                    <Icon aria-hidden />
-                    {label}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
+              {SOURCES.map(({ value, title, description, icon: Icon }) => (
+                <Pressable
+                  key={value}
+                  aria-pressed={source === value}
+                  // Locked while an address is checked: leaving would let the
+                  // check finish and add it after the dialog closed.
+                  disabled={checking}
+                  onClick={() => {
+                    if (source === value) return
+                    setSource(value)
+                    setError(null)
+                    setPhase({ kind: 'editing' })
+                  }}
+                  className="group flex items-start gap-3 rounded-lg border border-border p-3 text-left hover:bg-surface-hover aria-pressed:border-primary/50 aria-pressed:bg-primary/5 forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-solid"
+                >
+                  <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground group-aria-pressed:border-primary/30 group-aria-pressed:bg-primary/10 group-aria-pressed:text-primary dark:group-aria-pressed:text-foreground">
+                    <Icon aria-hidden className="size-4" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-foreground">
+                      {title}
+                    </span>
+                    <span className="mt-0.5 block text-xs text-muted-foreground">
+                      {description}
+                    </span>
+                  </span>
+                </Pressable>
+              ))}
+            </fieldset>
             {source === 'cloud' ? (
               <CloudPanel
                 onDone={() => {
@@ -225,27 +366,63 @@ export function AddEngineDialog({
               />
             ) : (
               <>
-                <EngineField
-                  id={`${ids}-address`}
-                  label="Address"
-                  hint="A host alone uses port 49134."
-                >
-                  <Input
-                    ref={addressRef}
+                <div className="grid items-start gap-4 @md:grid-cols-[minmax(0,1fr)_12rem]">
+                  <EngineField
                     id={`${ids}-address`}
-                    name="engine-address"
-                    inputMode="url"
-                    autoComplete="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                    placeholder="ws://127.0.0.1:49134"
-                    value={draft.address}
-                    aria-invalid={error ? true : undefined}
-                    aria-describedby={`${ids}-address-hint`}
-                    disabled={checking}
-                    onChange={(e) => edit({ address: e.target.value })}
-                  />
-                </EngineField>
+                    label="Address"
+                    hint="A host alone uses port 49134. An address with a token fills both fields."
+                  >
+                    <Input
+                      ref={addressRef}
+                      id={`${ids}-address`}
+                      name="engine-address"
+                      dir="ltr"
+                      inputMode="url"
+                      autoComplete="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      placeholder="ws://127.0.0.1:49134"
+                      value={draft.address}
+                      aria-invalid={error ? true : undefined}
+                      aria-describedby={`${ids}-address-hint`}
+                      disabled={checking}
+                      onChange={(e) => editAddress(e.target.value)}
+                      onBlur={() => bindToken(draft.address)}
+                      onPaste={(event) => {
+                        // What the field would say, wherever it is pasted.
+                        const { value, selectionStart, selectionEnd } =
+                          event.currentTarget
+                        const parsed = parseEngineAddress(
+                          value.slice(0, selectionStart ?? 0) +
+                            event.clipboardData.getData('text') +
+                            value.slice(selectionEnd ?? value.length),
+                        )
+                        if (!parsed.ok) return
+                        const { url, token } = splitToken(parsed.url)
+                        if (!token) return
+                        event.preventDefault()
+                        editToken(token, url)
+                      }}
+                    />
+                  </EngineField>
+                  <EngineField
+                    id={`${ids}-token`}
+                    label="Access token"
+                    hint="Only if the engine asks for one. Kept in this browser."
+                  >
+                    <Input
+                      id={`${ids}-token`}
+                      name="engine-token"
+                      type="password"
+                      autoComplete="off"
+                      placeholder="Optional"
+                      value={draft.token}
+                      aria-describedby={`${ids}-token-hint`}
+                      disabled={checking}
+                      onChange={(e) => editToken(e.target.value)}
+                    />
+                  </EngineField>
+                </div>
                 <EngineField
                   id={`${ids}-name`}
                   label="Name"
@@ -256,91 +433,122 @@ export function AddEngineDialog({
                     name="engine-name"
                     autoComplete="off"
                     placeholder="Optional"
+                    maxLength={ENGINE_NAME_MAX}
                     value={draft.name}
                     aria-describedby={`${ids}-name-hint`}
                     disabled={checking}
                     onChange={(e) => edit({ name: e.target.value })}
                   />
                 </EngineField>
-                <EngineField
-                  id={`${ids}-token`}
-                  label="Access token"
-                  hint="Only if the engine asks for one. Kept in this browser."
-                >
-                  <Input
-                    id={`${ids}-token`}
-                    name="engine-token"
-                    type="password"
-                    autoComplete="off"
-                    placeholder="Optional"
-                    value={draft.token}
-                    aria-describedby={`${ids}-token-hint`}
-                    disabled={checking}
-                    onChange={(e) => edit({ token: e.target.value })}
-                  />
-                </EngineField>
-                <EngineField
-                  id={`${ids}-namespace`}
-                  label="Namespace"
-                  hint="Leave empty to use the engine’s own."
-                >
-                  <Input
-                    id={`${ids}-namespace`}
-                    name="engine-namespace"
-                    autoComplete="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                    placeholder="Found when you connect"
-                    value={draft.namespace}
-                    aria-describedby={`${ids}-namespace-hint`}
-                    disabled={checking}
-                    onChange={(e) => edit({ namespace: e.target.value })}
-                  />
-                </EngineField>
+                <Collapsible>
+                  <CollapsibleTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="quiet"
+                        size="sm"
+                        className="group -ml-2.5"
+                      />
+                    }
+                  >
+                    <ChevronRight
+                      aria-hidden
+                      className="transition-transform duration-150 group-data-panel-open:rotate-90 motion-reduce:transition-none"
+                    />
+                    {/* Folded away, it still counts. */}
+                    {draft.namespace.trim()
+                      ? `More · ${draft.namespace.trim()}`
+                      : 'More'}
+                  </CollapsibleTrigger>
+                  <CollapsibleContent className="mt-2">
+                    <EngineField
+                      id={`${ids}-namespace`}
+                      label="Namespace"
+                      hint="Leave empty to use the engine’s own."
+                    >
+                      <Input
+                        id={`${ids}-namespace`}
+                        name="engine-namespace"
+                        autoComplete="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        placeholder="Found when you connect"
+                        value={draft.namespace}
+                        aria-describedby={`${ids}-namespace-hint`}
+                        disabled={checking}
+                        onChange={(e) => edit({ namespace: e.target.value })}
+                      />
+                    </EngineField>
+                  </CollapsibleContent>
+                </Collapsible>
               </>
             )}
-            {source === 'address' && (error || phase.kind === 'failed') ? (
-              <div>
-                <div
-                  ref={alertRef}
-                  role="alert"
-                  data-add-engine-error
-                  className="flex scroll-mb-5 gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 p-3 font-inter text-sm font-normal"
-                >
-                  <CircleAlert
-                    aria-hidden
-                    className="mt-0.5 size-4 shrink-0 text-destructive"
-                  />
-                  <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-                    <p className="text-ink text-pretty">
-                      {error ?? (phase.kind === 'failed' ? phase.message : '')}
-                    </p>
-                    {phase.kind === 'failed' && !error ? (
+            {source === 'address' && alerting ? (
+              <div
+                ref={alertRef}
+                role="alert"
+                data-add-engine-error
+                className="flex scroll-mb-5 flex-col items-start gap-2.5 rounded-lg border border-border bg-muted/50 p-3 text-sm"
+              >
+                <p className="text-ink text-pretty wrap-anywhere">
+                  {error ??
+                    (phase.kind === 'failed'
+                      ? phase.message
+                      : phase.kind === 'known'
+                        ? knownText(phase.engine, phase.token)
+                        : null)}
+                </p>
+                {error ? null : phase.kind === 'failed' ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void add({ check: false, visit: false })}
+                  >
+                    Add anyway
+                  </Button>
+                ) : phase.kind === 'known' ? (
+                  <div className="flex flex-wrap gap-2">
+                    {phase.token && takesToken(phase.engine) ? (
                       <Button
                         type="button"
                         variant="secondary"
                         size="sm"
-                        className="self-start"
-                        onClick={keepForLater}
+                        onClick={() =>
+                          void takeToken(phase.engine, phase.token ?? '')
+                        }
                       >
-                        <Save aria-hidden className="size-4" />
-                        Save without connecting
+                        Use this token
                       </Button>
                     ) : null}
+                    {phase.engine.id === bootEngineId() ? null : (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => openKnown(phase.engine)}
+                      >
+                        {phase.engine.off ? 'Switch on and open' : 'Open'}
+                      </Button>
+                    )}
                   </div>
-                </div>
+                ) : null}
               </div>
             ) : null}
           </div>
-          {/* Closing is the X at the top: the footer only holds the action. */}
+          {/* Closing is the X at the top: the footer only holds the actions. */}
           {source === 'address' ? (
             <DialogFooter className="m-0 shrink-0">
-              <Button type="submit" size="lg" disabled={checking}>
-                {checking
-                  ? 'Connecting'
-                  : phase.kind === 'failed'
-                    ? 'Try again'
-                    : 'Add and switch'}
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={checking}
+                onClick={() => void add({ check: true, visit: true })}
+              >
+                {checking && going ? 'Connecting' : 'Add and open'}
+              </Button>
+              <Button type="submit" disabled={checking}>
+                {checking && !going ? 'Connecting' : 'Add'}
               </Button>
             </DialogFooter>
           ) : null}

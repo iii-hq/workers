@@ -28,6 +28,7 @@ import {
   isHarnessAvailable,
   useHarnessStatus,
 } from '@/hooks/use-harness-status'
+import { replaceHash } from '@/hooks/use-hash-route'
 import { isMemoryAvailable, useMemoryStatus } from '@/hooks/use-memory-status'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import { useScreenWakeLock } from '@/hooks/use-screen-wake-lock'
@@ -43,6 +44,7 @@ import {
 } from '@/hooks/use-worktree-status'
 import type { ChatBackend } from '@/lib/backend'
 import { getDefaultBackend } from '@/lib/backend'
+import { carriedChatId } from '@/lib/carry-draft'
 import { hasWorkingConversation } from '@/lib/chat-activity'
 import { SIDE_CHAT_KEEP_KEY, SIDE_CHAT_QUESTION_KEY } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
@@ -91,6 +93,8 @@ interface ConversationsContextValue extends ConversationsApi {
   refreshingModels: boolean
   /** The model a new chat on iii starts on right now (the last one used, else the list's best). */
   newChatModel: () => string | null
+  /** The unsent chat this page came here with from another engine. */
+  arrivedId?: string | null
   /**
    * Presence of the `harness` worker plus the in-app install lifecycle.
    * Powers the chat empty state (install / configure / ready). Only live on
@@ -446,6 +450,21 @@ export function ConversationsProvider({
     [api.conversationRecords],
   )
   useEffect(() => () => publishLiveMentionViews('session', new Map()), [])
+  // A chat that came along from another engine opens as soon as it is listed.
+  // Until it is sent, it gets here what a new chat starts with (`arrivedId`).
+  const [arrivedId, setArrivedId] = useState<string | null>(null)
+  const [carried, setCarried] = useState(() =>
+    carriedChatId(window.location.hash),
+  )
+  const carriedListed =
+    carried !== null && api.conversations.some((c) => c.id === carried)
+  useEffect(() => {
+    if (!carried || !carriedListed) return
+    setCarried(null)
+    setArrivedId(carried)
+    if (carriedChatId(window.location.hash) === carried) replaceHash('')
+    openConversation(carried)
+  }, [carried, carriedListed, openConversation])
 
   const value: ConversationsContextValue = {
     ...api,
@@ -457,6 +476,7 @@ export function ConversationsProvider({
     refreshModels,
     refreshingModels,
     newChatModel: () => startingModelRef.current(),
+    arrivedId,
     harnessStatus,
     approvalGateAvailable,
     shellAvailable,

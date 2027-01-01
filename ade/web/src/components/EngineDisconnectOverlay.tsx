@@ -91,6 +91,8 @@ export function EngineDisconnectOverlay({
     }
     const offSwitch = subscribeSwitch(() => {
       if (switching()) window.clearTimeout(reloadTimer)
+      // It ended here after all: the engine that is back still needs its reload.
+      else if (recovered) reloadSoon()
     })
 
     const probe = () => {

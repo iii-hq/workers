@@ -531,6 +531,8 @@ interface ComposerProps {
    * strip shows).
    */
   projectControls?: ReactNode
+  /** Which engine a new chat runs on, first in the tray. */
+  runOn?: ReactNode
   /** The chat's project colour: the folder chip's folder wears it. */
   projectColor?: ProjectColor
   functionEntries?: FunctionEntry[]
@@ -702,6 +704,7 @@ export function Composer({
   showSuggestions = false,
   composerControls,
   projectControls,
+  runOn,
   projectColor,
   functionEntries,
   searchFiles,
@@ -1638,6 +1641,11 @@ export function Composer({
           <div className="flex min-w-0 flex-1 items-center gap-0.5">
             {
               <>
+                {runOn ? (
+                  <div className="flex min-w-0 items-center [&_button]:h-7 [&_button]:min-w-0 [&_button]:text-sm">
+                    {runOn}
+                  </div>
+                ) : null}
                 <DirectoryPicker
                   value={workingDir ?? null}
                   color={projectColor}
@@ -1754,6 +1762,14 @@ export function Composer({
                 >
                   <Plus className="size-4 shrink-0" aria-hidden />
                 </Button>
+                {showTray || !runOn ? null : (
+                  <span
+                    className="composer-fold flex shrink-0 items-center"
+                    data-fold="controls"
+                  >
+                    {runOn}
+                  </span>
+                )}
                 {showTray ? null : harnessPicker}
                 <ComposerActionsSlot layout="narrow">
                   {agentPicker}
@@ -1890,6 +1906,14 @@ export function Composer({
               ) : null}
             </div>
             <div className="flex min-w-0 items-center justify-end gap-1">
+              {showTray || !runOn ? null : (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="controls"
+                >
+                  {runOn}
+                </span>
+              )}
               {showTray ? null : harnessPicker}
               {!harnessControls.model ? null : lockedModel ? (
                 <LockedModelLabel

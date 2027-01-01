@@ -23,6 +23,7 @@ import {
   pinRawStores,
   removeSavedEngine,
   type SavedEngine,
+  sayYes,
   upsertSavedEngine,
 } from '@/lib/engines'
 import { EnginesTab } from './EnginesTab'
@@ -266,7 +267,10 @@ it('empties the token when the address becomes another server’s', async () => 
   )
   await press('Save')
   const { token: _gone, ...rest } = studio
-  expect(loadSavedEngines()[0]).toEqual({ ...rest, url: 'ws://10.0.0.9:49134' })
+  expect(loadSavedEngines()[0]).toEqual({
+    ...rest,
+    url: 'ws://10.0.0.9:49134',
+  })
   // Checked as it is now.
   expect(checkEngine).toHaveBeenLastCalledWith(
     expect.not.objectContaining({ token: expect.anything() }),
@@ -299,7 +303,12 @@ it('edits the engine in use only once it answers', async () => {
     url: 'ws://10.0.0.9:49134',
     namespace: 'acme',
   })
-  expect(reloadEngine).toHaveBeenCalledWith('Studio')
+  // Another server: the switch asks before the tab goes there.
+  expect(reloadEngine).not.toHaveBeenCalled()
+  expect(onClose).toHaveBeenCalled()
+  expect(switchEngine).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 'studio', address: '10.0.0.9:49134' }),
+  )
 })
 
 it('says that this tab is still where the engine was before an edit', async () => {
@@ -317,8 +326,27 @@ it('says that this tab is still where the engine was before an edit', async () =
   await act(async () => void upsertSavedEngine({ ...studio, token: 'n3w-one' }))
   expect(state('studio')).toBe('Changed')
   expect(document.documentElement.outerHTML).not.toContain('n3w-one')
+  await act(
+    async () =>
+      void upsertSavedEngine({
+        ...studio,
+        namespace: 'acme',
+      }),
+  )
+  // The person said yes to this address when the tab went there.
+  sayYes(studio)
   await press('Reload', row('studio'))
   expect(reloadEngine).toHaveBeenCalledWith('Studio')
+  await act(
+    async () =>
+      void upsertSavedEngine({
+        ...studio,
+        url: 'ws://10.0.0.9:1',
+      }),
+  )
+  await press('Reload', row('studio'))
+  expect(reloadEngine).toHaveBeenCalledTimes(1)
+  expect(switchEngine).toHaveBeenCalledTimes(1)
 })
 
 it('brings nothing back that another tab changed during a check', async () => {

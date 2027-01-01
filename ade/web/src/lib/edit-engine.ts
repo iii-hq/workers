@@ -1,8 +1,11 @@
 import {
   defaultEngineName,
+  engineChoice,
   mixedContentError,
   parseEngineAddress,
   type SavedEngine,
+  serverOf,
+  splitToken,
 } from './engines'
 
 /** What the "Edit engine" form holds. */
@@ -15,19 +18,6 @@ export interface EngineEdit {
   namespace: string
 }
 
-/** An address without its `?token=`, which belongs in the token's field. */
-export function splitToken(url: string): { url: string; token?: string } {
-  const parsed = new URL(url)
-  const token = parsed.searchParams.get('token')
-  if (token === null) return { url }
-  parsed.searchParams.delete('token')
-  const bare = parsed.pathname === '/' && !parsed.search
-  return {
-    url: bare ? parsed.href.replace(/\/$/, '') : parsed.href,
-    ...(token ? { token } : {}),
-  }
-}
-
 /** The engine saved under this address, whatever token stands in it. */
 export function engineAt(
   url: string,
@@ -38,8 +28,8 @@ export function engineAt(
 
 export function alreadyListed(engine: SavedEngine): string {
   return engine.off
-    ? `This engine is already in the list as ${engine.name}, switched off.`
-    : `This engine is already in the list as ${engine.name}.`
+    ? `This engine is already in the list as ${engineChoice(engine).name}, switched off.`
+    : `This engine is already in the list as ${engineChoice(engine).name}.`
 }
 
 /** Whether another tab changed what the form was opened on. */
@@ -52,14 +42,6 @@ export function editedElsewhere(
     opened.token !== now.token ||
     opened.namespace !== now.namespace
   )
-}
-
-/** Scheme, host and port of an address; `null` for one that can't be read. */
-export function serverOf(address: string): string | null {
-  const parsed = parseEngineAddress(address)
-  if (!parsed.ok) return null
-  const url = new URL(parsed.url)
-  return `${url.protocol}//${url.host}`
 }
 
 /** The token saved with an engine, in its field or in its address. */

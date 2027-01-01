@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { editedEngine, engineEdit, keepsToken, serverOf } from './edit-engine'
-import type { SavedEngine } from './engines'
+import { editedEngine, engineEdit, keepsToken } from './edit-engine'
+import { type SavedEngine, serverOf } from './engines'
 
 const engine: SavedEngine = {
   id: 'engine-a',
