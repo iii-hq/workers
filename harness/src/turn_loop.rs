@@ -4061,10 +4061,12 @@ async fn drain_queued_best_effort(
     // says so itself.
     let stopped = record.stopped_at.is_some() && sweep == Sweep::First;
     record.options.carry_on &= !stopped && (rows.is_empty() || unanswered);
+    record.options.news &= record.options.carry_on;
     note_delivered(record, &rows);
     if sweep == Sweep::OwnTurn {
         // Whatever Stop came before: they go on because the person let them.
         record.options.carry_on = rows.iter().any(|row| row.carry_on);
+        record.options.news = false;
         record.asked_now |= rows
             .iter()
             .any(|row| row.written_at.is_some() && !row.carry_on);
@@ -4077,9 +4079,12 @@ async fn drain_queued_best_effort(
     let news = |row: &crate::state::QueuedMessage| {
         row.channel == Some(crate::functions::send::DeliveryChannel::Notification)
     };
-    if !unanswered && !rows.is_empty() && rows.iter().all(news) {
-        record.options.carry_on |=
-            boxed(|| crate::limit_wait::may_wait(deps, &record.session_id)).await;
+    if !unanswered
+        && !rows.is_empty()
+        && rows.iter().all(news)
+        && boxed(|| crate::limit_wait::may_wait(deps, &record.session_id)).await
+    {
+        record.options.carry_on_news();
     }
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
@@ -4654,7 +4659,7 @@ struct FailurePresentation {
 
 /// The usage limit this turn would surely run into, when nobody sits in front of its
 /// message: it waits for that one without asking the provider.
-async fn known_limit(deps: &Deps, record: &TurnRecord) -> Option<ErrorDetails> {
+pub(crate) async fn known_limit(deps: &Deps, record: &TurnRecord) -> Option<ErrorDetails> {
     let session_id = &record.session_id;
     if record.asked_now
         || !record.options.carry_on

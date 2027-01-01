@@ -84,7 +84,8 @@ pub(crate) fn hold<'a>(deps: &'a Deps, session_id: &'a str) -> BoxFuture<'a, boo
 async fn wait_for_sends(deps: &Deps, session_id: &str) {
     let asked = |row: &QueuedMessage| {
         row.held_for == Some(HeldFor::Limit)
-            && (row.carry_on || row.turn_opts.as_ref().is_some_and(|opts| opts.carry_on))
+            && (row.carry_on
+                || (row.turn_opts.as_ref()).is_some_and(|opts| opts.carry_on && !opts.news))
     };
     let marked = async {
         let timeout = deps.cfg().await.session_timeout_ms;

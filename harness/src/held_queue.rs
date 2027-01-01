@@ -865,6 +865,7 @@ pub(crate) fn answer_without<'a>(
             let lineage = TurnLineage::continuing(&last);
             let mut options = last.options.clone();
             options.carry_on = rows.iter().any(|row| row.carry_on);
+            options.news = false;
             seed_new(
                 deps,
                 &cfg,
@@ -1149,6 +1150,7 @@ async fn answer(
     let mut options = promise.options.clone();
     // Not what the turn before them was asked, but they.
     options.carry_on = rows.iter().any(|row| row.carry_on);
+    options.news = false;
     seed_new(
         deps,
         &cfg,

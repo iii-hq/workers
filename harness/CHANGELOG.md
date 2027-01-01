@@ -83,6 +83,49 @@
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.
+- **A schedule's message survives a provider that is away.** With `options.carry_on` on
+  `harness::send`, a turn that fails at a usage limit, because the provider gives no
+  answer or because it wants a new sign-in runs again by itself, with no second message:
+  after 2, 5, 15 and 30 minutes, then every hour for a day. `harness::status` and
+  `harness::on-turn-completed` say so (`waiting_for_provider`), so do
+  `harness::usage-limits::list` (`provider_waits`) and `::on-changed` (`provider_wait`),
+  and `harness::usage-limits::dont-wait` takes `by`. A turn that wrote something and then lost
+  its provider is not run again, nor one whose failure names no reason. An agent that wants a sign-in now gives its turn the failure
+  code `llm.auth_expired`; where the provider or the agent has a code of its own for
+  that, the failure's `details` say `signed_out`.
+- **A chat at its usage limit looks again as soon as there is room.** When another
+  chat on the same model and account gets an answer, the ones that wait for that limit
+  try at once instead of at the time the provider named, every 30 minutes at most.
+- **News isn't sent into a usage limit that is known.** A notification that starts a turn
+  of its own, or a send with `options.carry_on`, waits for the time this chat or another
+  one on the same model and account was told, without asking the provider, and starts then by
+  itself, also with `limits.carry_on` off. What a person writes or retries goes at once.
+  A limit of five hours counts for every model of the account, a weekly one for its model.
+- **A chat at its usage limit follows your account rule.** When the rule switches to an
+  account with room, the chat carries on there within a minute instead of waiting for the
+  old one, and says so in one line. A pin keeps its account.
+- **Whoever starts chats by the clock can ask first.** `harness::usage-limits::check`
+  (internal) says whether a chat, or a new one with a given model, would run into a
+  usage limit the harness knows of, and when to ask again.
+- **A chat at its usage limit carries on by itself.** With the new Chat setting
+  `limits.carry_on` (`harness::chat-settings`, off by default), a chat whose
+  answer hit its provider's usage limit waits until the limit is back and then
+  runs the failed answer again, once, as `harness::retry` does, in iii's loop
+  and in every harness that declares `retry`. Without a time from the provider
+  it tries after 2, 5 and 15 minutes and then gives up. It survives a restart,
+  does not start more than 24 hours late, nor while the chat is archived or a
+  card is open, and `harness::stop` ends the wait. `harness::usage-limits::list`,
+  `::carry-on` and `::dont-wait` (internal) read and change it per chat, and
+  `harness::usage-limits::on-changed` says every change. `harness::status` carries
+  `waiting_for_limit` while the failed turn is not the end. A sub-agent's parent
+  hears of the failure only when the sub-agent no longer waits; of a wait of more
+  than five minutes it is told once, unless it would run into the same limit. A
+  sub-agent doesn't start by itself while its parent is archived, unless a person
+  told that sub-agent to carry on. A side chat that
+  consults another harness's conversation only says when the limit is back.
+  The queue waits along, with what observers and other agents send meanwhile, and goes on
+  after the answer; it stays held when the wait ends without one. While a schedule's message
+  is in it, the chat tries for up to a day.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -471,9 +514,6 @@
   (`{ turn_id?, entry_id?, summary?, items? }`), kept in the side chat's
   `side_chat_summary_items`. A side chat in which the person sent nothing answers
   `{ items: [] }` and asks no model. Without them both answer as before.
-- **A chat at its usage limit follows your account rule.** When the rule switches to an
-  account with room, the chat carries on there within a minute instead of waiting for the
-  old one, and says so in one line. A pin keeps its account.
 - **A worker's question card takes a free-text question, a longer list and a choice with no
   free text.** In the `request` of `harness::ask::open`, a question with no `options` is one
   the person types the answer to, a question may have up to 12 options (it was 4), and
@@ -481,9 +521,6 @@
   "Something else" row, and an answer with `other` text for it is refused. A model's
   `harness::ask` keeps its 2 to 4 options and its free-text row, and is refused when it sends
   `free_text`. The Chat's question card shows each of the three.
-- **Whoever starts chats by the clock can ask first.** `harness::usage-limits::check`
-  (internal) says whether a chat, or a new one with a given model, would run into a
-  usage limit the harness knows of, and when to ask again.
 
 - **"Switch now"** (harness-hub D393–D395): `harness::accounts::switch_now { harness,
   conversation }` (internal; the person approves) has the Chat harness that runs a conversation
@@ -539,10 +576,6 @@
   another account or shape it is `invalid_input`.
 - A sign-in with `make_default` whose account didn't become the default ends `done` with the
   problem `default_unchanged` and why; `result.default` is what tmux says, or said last.
-- **News isn't sent into a usage limit that is known.** A notification that starts a turn
-  of its own, or a send with `options.carry_on`, waits for the time this chat or another
-  one on the same model and account was told, without asking the provider, and starts then by
-  itself, also with `limits.carry_on` off. What a person writes or retries goes at once.
 - `harness::accounts::resolve` answers the default account for a pin whose account is gone.
 - A turn on an account whose removal tmux never answered says that tmux isn't answering.
 - Permissions: agents may call those three reads; sign-ins, `set_default`, pins, edits, removals
@@ -681,9 +714,6 @@
   The keys are noted as before when a next turn replaces the record. The same goes for a turn that
   another harness runs. A stopped turn that nothing follows gives its keys up: the retry is what
   gets that message an answer.
-- **A chat at its usage limit looks again as soon as there is room.** When another
-  chat on the same model and account gets an answer, the ones that wait for that limit
-  try at once instead of at the time the provider named, every 30 minutes at most.
 - A whole-stack kill no longer breaks a session for good. The state worker saves the turn
   record on a timer, so a kill could roll it back a step while the transcript kept the step's
   reply and the results of its calls. The redelivered step then generated again over that reply
@@ -791,16 +821,6 @@
   goes on (a saved answer is still delivered) and watches the card again in the background
   (1 s doubling to 60 s), from its state then. A relay of a multi-select answer that names no
   `choice` takes the answer's first pick.
-- **A schedule's message survives a provider that is away.** With `options.carry_on` on
-  `harness::send`, a turn that fails at a usage limit, because the provider gives no
-  answer or because it wants a new sign-in runs again by itself, with no second message:
-  after 2, 5, 15 and 30 minutes, then every hour for a day. `harness::status` and
-  `harness::on-turn-completed` say so (`waiting_for_provider`), so do
-  `harness::usage-limits::list` (`provider_waits`) and `::on-changed` (`provider_wait`),
-  and `harness::usage-limits::dont-wait` takes `by`. A turn that wrote something and then lost
-  its provider is not run again, nor one whose failure names no reason. An agent that wants a sign-in now gives its turn the failure
-  code `llm.auth_expired`; where the provider or the agent has a code of its own for
-  that, the failure's `details` say `signed_out`.
 - `harness::ask::open` for a question id that already had a card answered as if the new card
   were shown while the first one stayed. The same open again answers the stored card while it
   is open; a different one is refused with `ask.question_id_taken`, and one for a card no
@@ -813,25 +833,6 @@
   question is single-select, so a reserved answer sets the item again without it. A reply of
   `approval::list-pending` without a `pending` array no longer clears the approval items
   (`{"pending": []}` still does).
-- **A chat at its usage limit carries on by itself.** With the new Chat setting
-  `limits.carry_on` (`harness::chat-settings`, off by default), a chat whose
-  answer hit its provider's usage limit waits until the limit is back and then
-  runs the failed answer again, once, as `harness::retry` does, in iii's loop
-  and in every harness that declares `retry`. Without a time from the provider
-  it tries after 2, 5 and 15 minutes and then gives up. It survives a restart,
-  does not start more than 24 hours late, nor while the chat is archived or a
-  card is open, and `harness::stop` ends the wait. `harness::usage-limits::list`,
-  `::carry-on` and `::dont-wait` (internal) read and change it per chat, and
-  `harness::usage-limits::on-changed` says every change. `harness::status` carries
-  `waiting_for_limit` while the failed turn is not the end. A sub-agent's parent
-  hears of the failure only when the sub-agent no longer waits; of a wait of more
-  than five minutes it is told once, unless it would run into the same limit. A
-  sub-agent doesn't start by itself while its parent is archived, unless a person
-  told that sub-agent to carry on. A side chat that
-  consults another harness's conversation only says when the limit is back.
-  The queue waits along, with what observers and other agents send meanwhile, and goes on
-  after the answer; it stays held when the wait ends without one. While a schedule's message
-  is in it, the chat tries for up to a day.
 - A Needs-you card could stay under the wrong conversation, or stay after it settled, when a
   session lookup or the note's read of the entry failed and the card got no other write: such
   a note is tried again (2 s doubling to 60 s), reading the entry as it is then, until it

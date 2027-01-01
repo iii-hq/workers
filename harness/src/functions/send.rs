@@ -1943,6 +1943,7 @@ pub async fn inject(
         .map(|rec| TurnOptions {
             // Its message asked for that, not this notification.
             carry_on: false,
+            news: false,
             ..rec.options
         })
         .ok_or_else(|| {
@@ -3312,6 +3313,7 @@ fn build_options(
         seeded_contracts: None,
         agent_extensions: Vec::new(),
         carry_on: opts.carry_on.unwrap_or_default(),
+        news: false,
         // Resolved in `start` once the message is normalised.
         response_language: None,
         composer_args: None,
@@ -4119,7 +4121,9 @@ async fn seed_or_merge(
                 }
                 recheck => {
                     let previous = latest_seed_record(&rec, recheck.as_ref());
-                    options.carry_on |= news;
+                    if news {
+                        options.carry_on_news();
+                    }
                     rebase_seed_options(&mut options, Some(previous), d)?;
                     boxed(|| {
                         seed_new(
@@ -4137,7 +4141,9 @@ async fn seed_or_merge(
             }
         }
         previous => {
-            options.carry_on |= news;
+            if news {
+                options.carry_on_news();
+            }
             rebase_seed_options(&mut options, previous.as_ref(), d)?;
             boxed(|| {
                 seed_new(
@@ -5542,6 +5548,7 @@ mod tests {
             response_language: None,
             composer_args: None,
             carry_on: false,
+            news: false,
         }
     }
 

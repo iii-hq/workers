@@ -110,6 +110,9 @@ pub struct TurnOpts {
     /// `options.carry_on` of the turn's message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carry_on: bool,
+    /// `carry_on` is there only because the message is news: no send asked for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub news: bool,
     /// The harness's own worker tells of work its agent already does
     /// ([`from_own_worker`]): to refuse it would only hide it.
     #[serde(skip)]
@@ -131,6 +134,12 @@ fn in_force<'a>(
 }
 
 impl TurnOpts {
+    /// As [`crate::types::turn::TurnOptions::carry_on_news`].
+    fn carry_on_news(&mut self) {
+        self.news |= !self.carry_on;
+        self.carry_on = true;
+    }
+
     /// What the conversation keeps of its last turn where this one names
     /// nothing new.
     fn keep(&mut self, last: &ExtTurnRecord) {
@@ -151,7 +160,7 @@ impl TurnOpts {
         let mut own = self.clone();
         let limits = own.limits.take();
         // The harness's own to keep.
-        own.carry_on = false;
+        (own.carry_on, own.news) = (false, false);
         own.person &= limits.is_some();
         let mut wire = match serde_json::to_value(own) {
             Ok(Value::Object(wire)) => wire,
@@ -284,6 +293,12 @@ pub struct ExtTurnRecord {
     /// [`TurnOpts::carry_on`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carry_on: bool,
+    /// [`TurnOpts::news`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub news: bool,
+    /// The worker was there and did not take the turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
 }
 
 impl ExtTurnRecord {
@@ -316,6 +331,7 @@ impl ExtTurnRecord {
             limits: self.limits.clone(),
             person: false,
             carry_on: false,
+            news: false,
             already_runs: false,
             asked_now: false,
         }
@@ -326,6 +342,7 @@ impl ExtTurnRecord {
         TurnOpts {
             person: self.person,
             carry_on: self.carry_on,
+            news: self.news,
             ..self.opts()
         }
     }
@@ -387,6 +404,8 @@ pub struct TurnEnd {
     /// The agent never got the turn's message: the failed or stopped record keeps
     /// [`ExtTurnRecord::undelivered_entry_id`] for a retry or a resume.
     pub undelivered: bool,
+    /// [`ExtTurnRecord::refused`].
+    pub refused: bool,
 }
 
 impl TurnEnd {
@@ -404,6 +423,7 @@ impl TurnEnd {
             phase: Some("pre_turn"),
             detail,
             undelivered: true,
+            refused: false,
         }
     }
 }
@@ -485,12 +505,18 @@ fn accounts_unavailable(detail: String, family: &str) -> TurnEnd {
     TurnEnd::refused(message, failure, Some(detail))
 }
 
+/// Why a worker did not take a turn, and whether it was there to say so.
+struct NotTaken {
+    why: String,
+    refused: bool,
+}
+
 /// The end of a turn that the worker did not take: its harness is away, or
 /// answered with an error.
-fn not_started(target: &ForeignTarget, error: String) -> TurnEnd {
+fn not_started(target: &ForeignTarget, NotTaken { why, refused }: NotTaken) -> TurnEnd {
     TurnEnd {
         status: TurnStatus::Failed,
-        reason: Some(format!("{} did not start the turn: {error}", target.name)),
+        reason: Some(format!("{} did not start the turn: {why}", target.name)),
         result_error: None,
         error_notice: Some("harness_start_failed".into()),
         context: None,
@@ -501,6 +527,7 @@ fn not_started(target: &ForeignTarget, error: String) -> TurnEnd {
         // Even a timeout: the message sent twice beats a retry that types
         // "continue" into a session that never got it.
         undelivered: true,
+        refused,
     }
 }
 
@@ -597,7 +624,14 @@ async fn unheld_end(
             };
             Some(TurnEnd::refused(not_held(deps, &now).await, failure, None))
         }
-        Err(error) => Some(not_started(target, error.to_string())),
+        Err(error) => {
+            let why = error.to_string();
+            let away = NotTaken {
+                why,
+                refused: false,
+            };
+            Some(not_started(target, away))
+        }
     }
 }
 
@@ -817,6 +851,7 @@ pub async fn send(
         limits: options.functions.filter(FunctionPolicy::asks),
         person,
         carry_on: options.carry_on.unwrap_or_default(),
+        news: false,
         already_runs: from_own_worker(&target),
         asked_now: false,
     };
@@ -1280,6 +1315,7 @@ async fn keep_now(
     let limits = opts.limits.take();
     next.limits = in_force(record.limits.as_ref(), limits.as_ref()).cloned();
     next.limits_came_late |= record.limits.is_none() && next.limits.is_some();
+    next.news &= !opts.carry_on;
     next.carry_on |= opts.carry_on;
     if next == *record {
         return Ok(());
@@ -1393,10 +1429,10 @@ pub(crate) async fn inject(
         }
     });
     // Nobody sits in front of news.
-    let opts = TurnOpts {
-        carry_on: Box::pin(crate::limit_wait::may_wait(deps, session_id)).await,
-        ..opts
-    };
+    let mut opts = opts;
+    if Box::pin(crate::limit_wait::may_wait(deps, session_id)).await {
+        opts.carry_on_news();
+    }
     let turn_id = start_turn_locked(
         deps,
         &target,
@@ -1915,6 +1951,8 @@ async fn launch(
         person: opts.person,
         unheld_since: None,
         carry_on: opts.carry_on,
+        news: opts.news,
+        refused: false,
     };
     if refused.is_none() && !opts.already_runs {
         refused = unheld_end(deps, target, opts.limits.as_ref()).await;
@@ -2125,24 +2163,49 @@ async fn end_unstarted(
 
 /// An error, a timeout or an answer without `accepted: true` means the
 /// worker did not take the turn.
-async fn call_turn(deps: &Deps, function_id: &str, payload: Value) -> Result<(), String> {
+async fn call_turn(deps: &Deps, function_id: &str, payload: Value) -> Result<(), NotTaken> {
     let call = deps.iii.call(CallRequest {
         function_id: function_id.to_string(),
         payload,
         action: None,
         timeout_ms: Some(TURN_START_TIMEOUT_MS),
     });
+    let refused = |why: String| NotTaken { why, refused: true };
+    let away = |why: String| NotTaken {
+        why,
+        refused: false,
+    };
     match tokio::time::timeout(Duration::from_millis(TURN_START_TIMEOUT_MS), call).await {
-        Err(_) => Err(format!(
+        Err(_) => Err(away(format!(
             "it did not answer within {} s",
             TURN_START_TIMEOUT_MS / 1000
-        )),
-        Ok(Err(error)) => Err(error.to_string()),
+        ))),
+        Ok(Err(error)) => Err(match is_the_workers_own(&error) {
+            true => refused(error.to_string()),
+            false => away(error.to_string()),
+        }),
         Ok(Ok(answer)) if answer.get("accepted") == Some(&Value::Bool(true)) => Ok(()),
-        Ok(Ok(answer)) => Err(match answer["reason"].as_str() {
+        Ok(Ok(answer)) => Err(refused(match answer["reason"].as_str() {
             Some(reason) => reason.to_string(),
             None => format!("it answered {answer}"),
-        }),
+        })),
+    }
+}
+
+/// Whether a worker answered with `error`, and not the engine for one that is away or
+/// went away.
+fn is_the_workers_own(error: &iii_sdk::errors::Error) -> bool {
+    let engines = [
+        "function_not_found",
+        "not_found",
+        "invocation_stopped",
+        "timeout",
+    ];
+    match error {
+        iii_sdk::errors::Error::Remote { code, .. } => !engines
+            .iter()
+            .any(|engines| code.eq_ignore_ascii_case(engines)),
+        _ => false,
     }
 }
 
@@ -2408,6 +2471,7 @@ pub async fn report(
                 phase: None,
                 detail: None,
                 undelivered: req.undelivered,
+                refused: false,
             };
             if !finalize_locked(deps, session_id, &req.turn_id, end, true).await? {
                 return Ok(TurnReportResponse::stale(None));
@@ -2820,8 +2884,11 @@ async fn start_queued(
         };
         let mut opts = row.turn_opts.clone().unwrap_or_else(|| last.opts());
         // Nobody sits in front of news.
-        opts.carry_on |= row.channel == Some(DeliveryChannel::Notification)
-            && Box::pin(crate::limit_wait::may_wait(deps, session_id)).await;
+        if row.channel == Some(DeliveryChannel::Notification)
+            && Box::pin(crate::limit_wait::may_wait(deps, session_id)).await
+        {
+            opts.carry_on_news();
+        }
         // Held, it would hold what somebody wrote after it too. And whoever let it go is
         // there.
         opts.asked_now = asked_at.is_some() || queued.iter().any(wants_an_answer_now);
@@ -2946,6 +3013,7 @@ async fn settle(
     done.reason = end.reason.clone();
     done.result_error = end.result_error.clone();
     done.error_notice = end.error_notice.clone();
+    done.refused = end.refused;
     done.failure = end
         .failure
         .clone()
@@ -3187,6 +3255,7 @@ async fn relaunch_locked(
     opts.carry_on = opts.carry_on
         && (by == Trier::Harness
             || Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await);
+    opts.news &= opts.carry_on;
     opts.asked_now = asked_now;
     let (turn_id, refused) = launch(deps, target, session_id, message, None, opts, by).await?;
     if let Some(end) = refused {
@@ -3460,6 +3529,7 @@ fn arm_stop_deadline(deps: &Deps, record: &ExtTurnRecord, deadline_ms: i64) {
                 phase: None,
                 detail: None,
                 undelivered: false,
+                refused: false,
             };
             if let Err(error) = finalize_locked(&deps, &session_id, &turn_id, end, false).await {
                 tracing::warn!(%session_id, %turn_id, %error, "could not end the stopped foreign turn");
@@ -3564,6 +3634,7 @@ pub async fn liveness_pass(deps: &Deps, now_ms: i64, grace_ms: i64) -> LivenessP
                 phase: None,
                 detail: None,
                 undelivered: false,
+                refused: false,
             };
             hold_after_restart(deps, record).await;
             match finalize_locked(deps, &record.session_id, &record.turn_id, end, false).await {

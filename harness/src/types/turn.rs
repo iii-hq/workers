@@ -247,6 +247,9 @@ pub struct TurnOptions {
     /// inherit it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carry_on: bool,
+    /// `carry_on` is there only because news started the turn: no send asked for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub news: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -365,7 +368,15 @@ impl TurnOptions {
     pub(crate) fn carry_on_with(&mut self, asks: bool) -> bool {
         let new = asks && !self.carry_on;
         self.carry_on |= asks;
+        self.news &= !asks;
         new
+    }
+
+    /// Nobody sits in front of the turn, which news starts: where no send asked for it,
+    /// it is carried on all the same.
+    pub(crate) fn carry_on_news(&mut self) {
+        self.news |= !self.carry_on;
+        self.carry_on = true;
     }
 
     /// The filesystem root this turn is scoped to:
@@ -1084,6 +1095,7 @@ pub(crate) mod tests {
                 response_language: None,
                 composer_args: None,
                 carry_on: false,
+                news: false,
             },
             calls: Default::default(),
             parent: None,

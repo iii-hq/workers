@@ -10,6 +10,9 @@ use crate::error::HarnessError;
 use crate::functions::harnesses::III;
 use crate::types::message::{AgentMessage, ErrorDetails};
 
+/// The limit of five hours, which is one for the whole account.
+const FIVE_HOUR: &str = "five_hour";
+
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct CheckRequest {
@@ -154,22 +157,31 @@ pub(super) fn part(provider: &mut Option<String>, model: &mut Option<String>) {
     (*provider, *model) = parted;
 }
 
+/// Whether the limit `shown` met holds for `model` too: it is that model's own, or one of
+/// the whole account. Only a five-hour limit surely is: a weekly one can be of a single
+/// model, and the others then still have room.
+fn holds_for(shown: &LimitWait, model: &str) -> bool {
+    let own = shown.model.as_deref();
+    own == Some(model) || (own.is_some() && shown.window.as_deref() == Some(FIVE_HOUR))
+}
+
 /// Whether the message would surely run on something else than the chat's last
 /// answer. A name missing on either side is not certain.
 fn elsewhere(shown: &LimitWait, req: &CheckRequest) -> bool {
     let differ = |a: &Option<String>, b: &Option<String>| a.is_some() && b.is_some() && a != b;
+    let model = req.model.as_deref();
     differ(&shown.provider, &req.provider)
-        || differ(&shown.model, &req.model)
+        || (shown.model.is_some() && model.is_some_and(|model| !holds_for(shown, model)))
         || differ(&shown.account, &req.account)
 }
 
 /// Whether the limit is certainly the one the message would meet. An account
 /// that only one side names is not certain.
 fn same(shown: &LimitWait, req: &CheckRequest) -> bool {
+    let model = req.model.as_deref();
     req.provider.is_some()
-        && req.model.is_some()
         && shown.provider == req.provider
-        && shown.model == req.model
+        && model.is_some_and(|model| holds_for(shown, model))
         && shown.harness == req.harness
         && shown.account == req.account
 }
@@ -188,10 +200,14 @@ pub(super) async fn on_the_same(deps: &Deps, waits: Vec<Wait>, mut ran: CheckReq
     for wait in waits {
         let mut shown = wait.shown.clone();
         apart(&mut shown);
-        if shown.model != ran.model || shown.harness != ran.harness {
+        if shown.harness != ran.harness {
             continue;
         }
-        if shown.harness.is_none() && (shown.provider.is_none() || ran.provider.is_none()) {
+        // The router says it of one model, so only where both ran on the same.
+        if shown.model == ran.model
+            && shown.harness.is_none()
+            && (shown.provider.is_none() || ran.provider.is_none())
+        {
             if picked.is_none() {
                 let model = ran.model.as_deref().unwrap_or_default();
                 let model = deps.router().await.models_get(None, model).await;
