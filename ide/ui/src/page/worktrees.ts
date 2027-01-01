@@ -17,6 +17,7 @@ import { coderReadFiles, joinPath, workspaceValidate } from './coder'
 import { READ_ONLY } from './git'
 import { git, gitAttribute, run, settleFiltered } from './git-actions'
 import { basename } from './paths'
+import { type PushTarget, pushArgs, pushTargetIn, upstreamOf } from './push'
 
 // ponytail: adding or removing a tree, and rebasing, run in the foreground
 // under the worker's cap (max_timeout_ms, 120 s). Move them to
@@ -175,7 +176,7 @@ export function worktreePathFor(mainPath: string, branch: string): string {
   return `${mainPath.replace(/\.git$/, '')}.${branch.replace(/[/\\]/g, '-')}`
 }
 
-async function readWorktrees(host: Host, cwd: string): Promise<Worktree[]> {
+export async function readWorktrees(host: Host, cwd: string): Promise<Worktree[]> {
   const out = await git(host, cwd, ['worktree', 'list', '--porcelain', '-z'])
   // `-z` came with git 2.36; an older git rejects it as a usage error.
   if (out.exit_code === 129) throw new Error('the Worktrees view needs git 2.36 or newer')
@@ -409,6 +410,12 @@ export async function createWorktree(
   }
 }
 
+/** How a real `CACHEDIR.TAG` begins, as in the worker's own look (`is_cache` in
+    `src/worktree/ignored.rs`). A file that only has the name says nothing. */
+const CACHE_TAG = 'Signature: 8a477f597d28d172789f06886806bc55'
+/** Each line with it: the file, the line's number and the line. */
+const TAG_LINES = ['grep', '--no-index', '--no-recurse-submodules', '--no-color', '-a', '-n', '-z', '-F', '-e', CACHE_TAG]
+
 /** The files in `wt` that git ignores and nothing rebuilds, such as `.env`: a
     plain `git worktree remove` deletes them without a word. Null when there
     are none. Packages (`node_modules`) and folders tagged as a cache
@@ -422,8 +429,11 @@ async function ignoredFiles(host: Host, wt: string): Promise<string | null> {
   const tagged = new Set<string>()
   // As many as fit on any system's command line.
   for (let at = 0; at < tags.length; at += 100) {
-    const found = await run(host, wt, [...list, '--', ...tags.slice(at, at + 100)], 'git ls-files')
-    for (const tag of found.stdout.split('\0')) tagged.add(tag)
+    const found = await git(host, wt, [READ_ONLY, ...TAG_LINES, '--', ...tags.slice(at, at + 100)])
+    // None has it, or git can't say: then they count as files to keep.
+    if (found.exit_code !== 0) continue
+    for (const [, tag, line, text] of found.stdout.matchAll(/([^\0]*)\0(\d+)\0([^\n]*)\n/g))
+      if (line === '1' && text.startsWith(CACHE_TAG)) tagged.add(tag)
   }
   const kept = entries.filter((entry) => !tagged.has(`${entry}CACHEDIR.TAG`))
   if (kept.length === 0) return null
@@ -835,29 +845,6 @@ export async function renameBranch(host: Host, list: WorktreeList, from: string,
   return branch
 }
 
-export interface Upstream {
-  remote: string
-  /** The branch's ref on the remote, `refs/heads/…`. */
-  ref: string
-  /** Its remote-tracking name, `origin/main`. */
-  name: string
-}
-
-async function upstreamOf(host: Host, cwd: string, branch: string): Promise<Upstream | null> {
-  const out = await run(
-    host,
-    cwd,
-    [
-      'for-each-ref',
-      '--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:short)',
-      `refs/heads/${branch}`,
-    ],
-    'git for-each-ref',
-  )
-  const [remote = '', ref = '', name = ''] = out.stdout.trim().split('\0')
-  return remote !== '' && ref !== '' ? { remote, ref, name } : null
-}
-
 /** Asks for no credentials: a remote that needs them fails at once
     instead of waiting on a prompt nobody sees. */
 async function network(host: Host, cwd: string, args: string[], operation: string): Promise<void> {
@@ -874,8 +861,14 @@ async function network(host: Host, cwd: string, args: string[], operation: strin
 /** Update, as WebStorm's: fetches the branch's upstream, then
     fast-forwards the branch to it, in the worktree holding it if one does.
     A branch that diverged from its upstream is left for a merge or a
-    rebase in its worktree. Returns what happened, in a few words. */
-export async function updateBranch(host: Host, list: WorktreeList, branch: string): Promise<string> {
+    rebase in its worktree. `ready` is asked after the fetch, which can take
+    long, and stops it by throwing. Returns what happened, in a few words. */
+export async function updateBranch(
+  host: Host,
+  list: WorktreeList,
+  branch: string,
+  ready: () => Promise<void> = async () => {},
+): Promise<string> {
   const cwd = list.worktrees[0]?.path
   if (!cwd) throw new Error('not a git repository')
   const up = await upstreamOf(host, cwd, branch)
@@ -887,6 +880,7 @@ export async function updateBranch(host: Host, list: WorktreeList, branch: strin
   if (tip === upstream) return `${branch} is up to date with ${up.name}`
   const behindOnly = await git(host, cwd, ['merge-base', '--is-ancestor', tip, upstream])
   if (behindOnly.exit_code === 0) {
+    await ready()
     await fastForward(host, cwd, branch, upstream)
     return `updated ${branch} to ${up.name} (${upstream.slice(0, 9)})`
   }
@@ -895,27 +889,11 @@ export async function updateBranch(host: Host, list: WorktreeList, branch: strin
   throw new Error(`${branch} and ${up.name} diverged: merge or rebase it in its worktree`)
 }
 
-export interface PushTarget extends Upstream {
-  /** The branch has no upstream yet: the push sets this one. */
-  setUpstream: boolean
-  /** Commits the remote lacks, when its side is known. */
-  ahead: number | null
-}
-
-/** Where `branch` pushes: its upstream, else the same name on `origin`
-    (or the only remote), which then becomes its upstream. */
+/** Where `branch` pushes. */
 export async function pushTarget(host: Host, list: WorktreeList, branch: string): Promise<PushTarget> {
   const cwd = list.worktrees[0]?.path
   if (!cwd) throw new Error('not a git repository')
-  const up = await upstreamOf(host, cwd, branch)
-  if (up !== null) {
-    const count = await git(host, cwd, ['rev-list', '--count', `refs/remotes/${up.name}..refs/heads/${branch}`])
-    return { ...up, setUpstream: false, ahead: count.exit_code === 0 ? Number(count.stdout.trim()) : null }
-  }
-  const remotes = (await run(host, cwd, ['remote'], 'git remote')).stdout.split('\n').filter((line) => line !== '')
-  const remote = remotes.includes('origin') ? 'origin' : remotes[0]
-  if (remote === undefined) throw new Error('this repository has no remote to push to')
-  return { remote, ref: `refs/heads/${branch}`, name: `${remote}/${branch}`, setUpstream: true, ahead: null }
+  return pushTargetIn(host, cwd, branch)
 }
 
 /** `git push` of `branch` to `target`, never forced: a remote that moved
@@ -923,12 +901,7 @@ export async function pushTarget(host: Host, list: WorktreeList, branch: string)
 export async function pushBranch(host: Host, list: WorktreeList, branch: string, target: PushTarget): Promise<void> {
   const cwd = list.worktrees[0]?.path
   if (!cwd) throw new Error('not a git repository')
-  await network(
-    host,
-    cwd,
-    ['push', ...(target.setUpstream ? ['--set-upstream'] : []), target.remote, `refs/heads/${branch}:${target.ref}`],
-    'git push',
-  )
+  await network(host, cwd, pushArgs(branch, target), 'git push')
 }
 
 /** `git worktree prune`: drops git's entries for worktrees whose folder is

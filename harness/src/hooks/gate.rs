@@ -16,6 +16,7 @@ use super::{APPROVAL_GATE_ID, HookRegistry};
 use crate::call::old_gate_refusal;
 use crate::clients::engine::{EngineClient, nonempty_env, resolve_namespace};
 use crate::filesystem_scope::FILESYSTEM_ACCESS_WATCH_ID;
+use crate::stack::boxed;
 use crate::types::turn::TurnRecord;
 
 /// How long calls wait for a gate that went away, all of them together: about
@@ -234,6 +235,7 @@ impl HookRegistry {
     #[allow(clippy::too_many_arguments)]
     pub async fn run_pre_call(
         &self,
+        deps: &crate::deps::Deps,
         record: &TurnRecord,
         step: u64,
         call_id: &str,
@@ -246,14 +248,14 @@ impl HookRegistry {
         let gated = if resume_after.is_some_and(held_by_gate) {
             false
         } else {
-            let judges = self.gate_judges(&record.turn_id, function_id, namespace);
-            match Box::pin(judges).await {
+            match boxed(|| self.gate_judges(&record.turn_id, function_id, namespace)).await {
                 Ok(gated) => gated,
                 Err(reason) => return PreCallOutcome::Deny(reason),
             }
         };
         let outcome = self
             .pre_call_chain(
+                deps,
                 record,
                 step,
                 call_id,

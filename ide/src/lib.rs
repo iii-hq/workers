@@ -16,6 +16,7 @@ pub mod functions;
 pub mod git_events;
 pub mod job_events;
 pub mod jobs;
+mod kept_secrets;
 pub mod observed;
 pub mod path;
 pub mod pty;

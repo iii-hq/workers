@@ -180,7 +180,7 @@ pub(crate) fn canonical_workspace_dir(path: &str, cfg: &ShellConfig) -> Result<P
 }
 
 pub(crate) fn is_denylisted(path: &Path, cfg: &ShellConfig) -> bool {
-    cfg.fs.denylist_paths.iter().any(|deny| {
+    cfg.fs.denied_paths().iter().any(|deny| {
         canonicalize_with_fallback(deny)
             .map(|canon| path.starts_with(canon))
             .unwrap_or(false)

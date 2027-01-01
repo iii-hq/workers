@@ -1,0 +1,145 @@
+{
+  "function_id": "harness::tell",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Recipients": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "message": {
+        "description": "Plain text or light Markdown. Say what you need from the other agent; it knows nothing of your conversation.",
+        "type": "string"
+      },
+      "reply_to": {
+        "default": null,
+        "description": "The `message_id` of the message this answers.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "default": "",
+        "description": "Your own chat's id. iii fills it in, also for `iii call` in the shell of another harness's agent; where it is missing there, give your `$III_SESSION_ID`.",
+        "type": "string"
+      },
+      "to": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Recipients"
+          }
+        ],
+        "description": "The chat to write to, or a list of up to 8, as `harness::peers` names them."
+      }
+    },
+    "required": [
+      "message",
+      "to"
+    ],
+    "title": "TellRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "State": {
+        "oneOf": [
+          {
+            "description": "The other agent was free and starts on it now.",
+            "enum": [
+              "started"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It is working and reads it at its next step.",
+            "enum": [
+              "read_next"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It is working and reads it when its turn ends.",
+            "enum": [
+              "queued"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person is asked first.",
+            "enum": [
+              "waiting_for_person"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Not delivered.",
+            "enum": [
+              "refused"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Told": {
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message_id": {
+            "description": "Absent when refused.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/definitions/State"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "state"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "deliveries": {
+        "items": {
+          "$ref": "#/definitions/Told"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "deliveries"
+    ],
+    "title": "TellResponse",
+    "type": "object"
+  }
+}

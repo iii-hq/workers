@@ -131,6 +131,8 @@ The worker resolves them through `secrets::resolve` as consumer **`database`**, 
 
 An unresolvable reference fails only its connection, with a message that names the reference and what to do (`secret://X did not resolve: database is not allowed to read secret X; add database to the secret's consumers`), never a value.
 
+**A password an agent asks for.** An agent of iii's own harness never takes a password in the conversation: it asks with a [private form](../secrets/README.md#private-forms) for `database`, which declares the fields `server` (`host` or `host:port`, after `mysql://` for MySQL), `database`, `user` and `password`. The agent may suggest all but the password: the form marks what it suggested, and the person reads and corrects it. The password goes to the server in the form, so `server` is declared as its `destination` and the form names it beside the button. Before anything is kept, the `secrets` worker calls `database::checkPrivateConnection`, which connects once and answers in words that quote nothing. The agent then calls `database::addPrivateConnection { ref, name }`: the server, user and database that person typed become the connection's settings, like those of the Database settings, and its password stays in the vault as `secret://NAME`. It connects nowhere else: an agent gives the reference and the connection's name, never the server. A server that is not this computer must speak TLS. One on this computer is connected to without it: its certificate is most often one it made itself, and the password never leaves the computer. Only `localhost`, `127.0.0.0/8` and `::1` count as this computer, never another name that leads to it. One that takes only TLS is added in the Database settings. The password stays with the server it was typed for: `saveConnection`, `testConnection` and the configuration refuse its `secret://NAME` for another server, through a tunnel, in another field or with weaker TLS, whoever calls, and a connection whose password was typed again for another server keeps the one it had. To move a connection, type the password again under a new name, or remove the connection first. A form whose name is already a connection's password has that connection's server, as text that nobody can change, and says whose it is (`database::findPrivateConnection`, which the `secrets` worker calls before anybody types). Removing the value in Settings, Private leaves a connection that says its secret is not stored.
+
 ### Hot reload
 
 The worker observes `configuration::on-updated` for its entry (filters on `input.id` and `input.event_type`, delivering only the caller, never the value). When configuration changes (`configuration::set`, `database::saveConnection`, or an external edit to `./data/configuration/database.yaml`), the worker re-reads the entry and rebuilds only the connections whose entry or resolved secrets changed; the others keep their pools, tunnels and open connections. Invalid configs are rejected and the previous pools are kept. In-flight prepared-statement handles and open transactions continue on their original pool until they expire.
@@ -289,7 +291,7 @@ const { rows } = await iii.call({
 
 | Function | Purpose |
 |---|---|
-| `database::query` | Read SQL. Only a statement that starts with a reading keyword is sent, and it cannot write (see [What a read can still do](#what-a-read-can-still-do)). Returns `{ rows, row_count, columns, truncated, elapsed_ms }`. **`max_rows`** caps the rows returned: the worker stops reading after `max_rows + 1` (a postgres portal fetch, mysql's `sql_select_limit`, sqlite's lazy stepping — the SQL is never rewritten) and `truncated` says whether more existed. `elapsed_ms` is the time the statement took, pool acquisition excluded. One statement per call: a sqlite read with a second statement after `;` is refused (`MULTI_STATEMENT`). |
+| `database::query` | Read SQL. Only a statement that starts with a reading keyword is sent, and it cannot write (see [What a read can still do](#what-a-read-can-still-do)). Returns `{ rows, row_count, columns, truncated, elapsed_ms }`. **`max_rows`** caps the rows returned: the worker stops reading after `max_rows + 1` (a postgres portal fetch, mysql's `sql_select_limit`, sqlite's lazy stepping — the SQL is never rewritten) and `truncated` says whether more existed. `elapsed_ms` is the time the statement took, pool acquisition excluded. **`show: { title }`** says that the rows are the answer a person asked for (see [In the Chat](#in-the-chat)); it changes nothing of what is read or returned. One statement per call: a sqlite read with a second statement after `;` is refused (`MULTI_STATEMENT`). |
 | `database::execute` | Write SQL. Returns `{ affected_rows, last_insert_id, returned_rows, elapsed_ms }`.<br>**`returned_rows`** come from a `RETURNING` clause written into the SQL (SQLite, Postgres — MySQL has none): `INSERT INTO t (n) VALUES (?) RETURNING id`. The `returning: [...]` option never adds the clause; SQLite rejects it without one, Postgres and MySQL ignore it.<br>**`last_insert_id` semantics:** SQLite/MySQL surface the engine's `last_insert_rowid()` / `LAST_INSERT_ID()` (only populated for INSERT). Postgres has no equivalent — `last_insert_id` is set from the **first column of the first RETURNING row** of an INSERT, so put your PK first: `RETURNING id, name`, not `RETURNING name, id`. |
 | `database::executeBatch` | Convenience form of `transaction`: statements may be bare SQL strings or `{ sql, params }` objects (use `params` for dynamic values instead of inlining them). Same envelope and semantics as `transaction` — atomic, rolls back on first failure, reports `failed_index`, supports `isolation`. |
 | `database::prepareStatement` | Pin a connection and return `{ handle: { id, expires_at } }`. |
@@ -310,6 +312,9 @@ const { rows } = await iii.call({
 | `database::saveConnection` | `{ name, previous_name?, connection, credentials? }` → `{ name, saved, error?, error_stage? }`. Creates (`previous_name` absent; a taken name is refused), updates (`previous_name` = `name`) or renames (`previous_name` = the old name). A field still holding `"__redacted__"` keeps its stored value. Read-modify-write of the whole configuration through `configuration::set` (raw, so other entries' templates survive); returns after the pools reloaded, with the saved connection's build error, if any (it is saved either way). |
 | `database::deleteConnection` | `{ name }` → `{ deleted }`. The last connection cannot be removed. |
 | `database::testConnection` | Probe a candidate entry before saving (people only — agents are denied it): `{ connection, credentials?, name?, timeout_ms? }` (legacy `{ url, tls }` still works, a url password going in `credentials.url`; `name` resolves `"__redacted__"` from the stored entry, for the same server only — see "Where a credential may go"). One throwaway connection (and tunnel); secrets resolve like a saved connection's. Returns `{ ok, driver, latency_ms, server_version?, message?, stage?, ssh_host_key? }` — `stage` is where it failed: `config`, `secrets`, `ssh`, `tcp`, `tls`, `auth` or `database`. Failures are data, not errors. |
+| `database::findPrivateConnection` | For the `secrets` worker, before anybody types in a private form (agents are denied it): `{ name }` → `{ by?, fields?, refused? }`, the connections whose password is `secret://NAME` and their server, or why a form can't have that name. |
+| `database::checkPrivateConnection` | For the `secrets` worker, before it keeps what a person typed in a private form (agents are denied it): `{ name, values }` → `{ ok, message?, field? }`. |
+| `database::addPrivateConnection` | `{ ref, name }` → `{ name, ready, error_stage? }`: the connection a person described in a private form, by its `secret://NAME`. Called again with the same `ref` and `name`, it takes what the person typed when they replaced it. |
 
 ### Reading the schema
 
@@ -387,6 +392,40 @@ sqlite returns what each value is stored as (its affinity): `NUMERIC` columns ma
 **PostgreSQL money.** For a parameter typed as `money`, a JSON integer counts minor units, as in earlier versions. In a two-decimal locale, `123` stores `1.23`. A string uses PostgreSQL's monetary input syntax, so `"123"` stores `123.00` there. This also applies to domains and arrays. Use one form throughout a `money[]` parameter. Mixing integer minor units with other amounts in one array is rejected. Integer and all-null monetary arrays preserve nulls even with `array_nulls=off`. Text-format arrays containing nulls require `array_nulls=on`.
 
 **PostgreSQL binary values.** Bind `bytea` as standard padded base64, the format returned by a read. Older builds stored the characters of a string parameter directly as bytes. To store the UTF-8 bytes of plain text explicitly, use `convert_to($1::text, 'UTF8')`. Existing rows are unchanged.
+
+## In the Chat
+
+An agent that reads the rows a person asked for says so, with `show: { title }`
+in `database::query`, and the Chat of the iii app shows them in place of the
+call. The message says that it is of `Database`; the title is the agent's own
+word, and stands over the rows:
+
+- bars, for one name and one number a row, 8 rows at most and nothing under
+  zero;
+- else a table of 8 rows and 4 columns at most (2 where there is little room),
+  with how much isn't there;
+- or, for one row, its columns under each other.
+
+A query without `show` is the agent's own reading, and stays a line in the
+conversation. "Copy" takes what is on the screen, with tabs.
+
+Columns that look private are hidden, by their names and by what is in them:
+
+- a credential (`password_hash`, `api_key`, `sk-…`, a private key) is never
+  shown or copied;
+- what is of a person (an e-mail address, a phone number, an address, a date of
+  birth, an ID or account number) is hidden until somebody presses "Show
+  email", and hidden again in the picture the conversation keeps. A person's
+  name is shown.
+
+**This keeps things from being shown by accident. It protects nothing.** The
+rows are in the conversation, where the agent read them, and a column called
+`notes` with a password in it is shown. Keep an agent from data with a role
+that can't read it.
+
+It is built from `native-ui/` (`@iii-dev/native-ui`, "Messages of the Chat")
+and served by `database::native-ui`, which is internal and denied to agents. It
+never queries the database: it shows what the call answered.
 
 ## Row changes
 
@@ -607,7 +646,7 @@ Worth knowing:
 - **Postgres prepared statements.** Session-level `PREPARE` / `EXECUTE` / `DEALLOCATE` are refused in every statement a call carries — `query`, `execute`, `transaction` / `executeBatch`, the interactive transaction calls and `prepareStatement` (`INVALID_PARAM`): a named statement would outlive the call on the pooled session (the reset cannot `DEALLOCATE ALL`: the statements that the worker keeps live there too), where the next caller could run it. Use `prepareStatement` / `runStatement`, which pin a connection.
 - **SQLite** connections refuse `ATTACH` (and so `VACUUM`, which attaches underneath): a call can only ever see and write its own database file. They also refuse setting `writable_schema`, `schema_version`, `ignore_check_constraints`, `trusted_schema`, `legacy_alter_table`, `temp_store_directory` and `data_store_directory` (reading them is fine), and run with double-quoted string literals off, so `"name"` is always an identifier — a misspelt column is an error, not the string `'name'`.
 - **`saveConnection` is not bound to a server.** `testConnection` sends a stored credential only to that connection's own server, but `saveConnection` writes whatever entry it is given: a client allowed to call it can save an entry that points a `secret://` reference the `database` consumer can read at a server of its choosing, and the next connection attempt delivers it. That is the function's purpose (connection editors save new servers), so it is gated by permission instead: agents are denied `saveConnection`, `deleteConnection`, `getConnection` and `testConnection` (`iii-permissions.yaml`); grant them through RBAC only to clients you would let manage your connections, and share secrets with the `database` consumer only when every such client may use them.
-- **Observers.** `database::query`, `execute`, `browseTable`, `insertRow` and the other data functions are ordinary observable functions: an observer capturing `input` / `output` sees other clients' SQL and rows — the same reach as calling `database::query` itself, so grant `observe` on them as you would grant the call. `testConnection`, `saveConnection` and `getConnection` are registered with `observable: false`: observing them fails with `NOT_OBSERVABLE`.
+- **Observers.** `database::query`, `execute`, `browseTable`, `insertRow` and the other data functions are ordinary observable functions: an observer capturing `input` / `output` sees other clients' SQL and rows — the same reach as calling `database::query` itself, so grant `observe` on them as you would grant the call. `testConnection`, `saveConnection`, `getConnection`, `findPrivateConnection`, `checkPrivateConnection` and `addPrivateConnection` are registered with `observable: false`: observing them fails with `NOT_OBSERVABLE`.
 
 ## What a read can still do
 

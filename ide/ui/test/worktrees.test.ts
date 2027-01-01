@@ -275,6 +275,33 @@ describe('worktrees', () => {
     expect(existsSync(child)).toBe(true)
   })
 
+  // Prevents: a folder that is taken for a build's because a file in it has the
+  // right name, and goes without a word, where the worker's clean-up keeps it.
+  it('takes only a real cache tag for one', async () => {
+    commit(repo, '.gitignore', 'build*/\n', 'ignore')
+    const { list, path } = await withBranch('feat/tags')
+    const wt = list.worktrees.find((entry) => entry.path === path)!
+    const signature = 'Signature: 8a477f597d28d172789f06886806bc55'
+    const put = (folder: string, tag: string) => {
+      mkdirSync(join(path, folder), { recursive: true })
+      writeFileSync(join(path, folder, 'CACHEDIR.TAG'), tag)
+      writeFileSync(join(path, folder, 'data.db'), 'x\n')
+    }
+    put('build', `${signature}\n# made by a tool\n`)
+    put('build-crlf', `${signature}\r\n`)
+    put('build [1]', signature)
+    await expect(checkRemovable(host, list, wt, false)).resolves.toBeUndefined()
+
+    put('build-noted', 'Signature: none\n')
+    put('build-second-line', `# not first\n${signature}\n`)
+    mkdirSync(join(path, 'build-link'))
+    symlinkSync(join(path, 'build/CACHEDIR.TAG'), join(path, 'build-link/CACHEDIR.TAG'))
+    await expect(checkRemovable(host, list, wt, false)).rejects.toMatchObject({
+      dirty: true,
+      message: 'repo.feat-tags has files git ignores (build-link/, build-noted/, build-second-line/)',
+    })
+  })
+
   // Prevents: an `.env` that goes with the worktree and nobody was told.
   it('names the files git ignores before they go, but no packages and no caches', async () => {
     commit(repo, '.gitignore', '.env*\nnode_modules\ntarget/\ndist/\n*.log\n', 'ignore')
