@@ -455,8 +455,8 @@ pub struct Sess {
     /// Tool call id -> the function id the Chat shows.
     pub calls: BoundedMap<String, String>,
     /// Who the `SendMessage` calls not answered yet are for, as the call
-    /// says it, by call id (`peer.rs`).
-    pub sends: BoundedMap<String, String>,
+    /// says it, and when it was made, by call id (`peer.rs`).
+    pub sends: BoundedMap<String, (String, u64)>,
     /// Model messages the stream proxy wrote; the transcript fills in only what it missed.
     pub streamed: BoundedSet<String>,
     pub chain: Chain,

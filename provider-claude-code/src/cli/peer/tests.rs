@@ -1072,12 +1072,21 @@ async fn only_the_reply_to_a_message_waits_for_its_line() {
     assert_eq!(w.with("c1", |s| s.peer_prompt), Some(false));
 }
 
-/// The transcript's lines of a `SendMessage` of `c1` to `to`, which Claude
-/// Code answers with `said`; then the result's entry in the Chat.
-async fn sent(w: &Arc<Worker>, call: &str, to: &str, said: &str) -> Value {
+/// What Claude Code answers to a `SendMessage` that went to `to`.
+fn went(to: &str) -> Value {
+    let after = match to.starts_with("uds:") {
+        true => "; in that session's inbox",
+        false => " (another Claude session on this machine; in that session's inbox",
+    };
+    json!({ "success": true, "message": format!("“x” → {to}{after}, not yet read"), "msg_id": "0b0e" })
+}
+
+/// The transcript's lines of a `SendMessage` of `c1` to `to`, made at `made`,
+/// which Claude Code answers with `said`; then the result's entry in the Chat.
+async fn sent(w: &Arc<Worker>, call: &str, to: &str, made: &str, said: Value) -> Value {
     w.on_assistant(
         "c1",
-        &json!({ "type": "assistant", "uuid": call, "message": {
+        &json!({ "type": "assistant", "uuid": call, "timestamp": made, "message": {
             "id": format!("m_{call}"), "role": "assistant", "model": "claude-opus-5-6",
             "content": [{ "type": "tool_use", "id": call, "name": "SendMessage",
                 "input": { "to": to, "summary": "x", "message": "Is the total ready?" } }],
@@ -1085,95 +1094,119 @@ async fn sent(w: &Arc<Worker>, call: &str, to: &str, said: &str) -> Value {
     )
     .await;
     let over = json!([{ "type": "tool_result", "tool_use_id": call,
-        "content": [{ "type": "text", "text": said }] }]);
+        "is_error": said["is_error"] == true,
+        "content": [{ "type": "text", "text": said.to_string() }] }]);
     w.on_tool_results("c1", &over).await;
     let result = calls_to(w, "session::append").pop().unwrap();
     assert_eq!(result["entry_id"], format!("cc_r_{call}"));
-    result["message"].clone()
+    assert_eq!(result["message"]["function_id"], "claude-code::SendMessage");
+    result["message"]["details"]["recipient"].clone()
+}
+
+/// A worker of two conversations: `c1`, and `c2`, which this process runs in
+/// `folder`, by the name "Release checklist" since 21:22:10.
+fn with_a_second(root: &Path, folder: &Path) -> Arc<Worker> {
+    let w = worker(root);
+    let titled = json!({ "meta": { "title": "Phone checkout" } });
+    reply(&w, "session::get", move |_| titled.clone());
+    let pid = std::process::id();
+    let mut second = Sess::new("c2", "/w/acme-api");
+    second.claude_session_id = Some(ID.into());
+    second.bg = Some("ef56ab78".into());
+    second.config_dir = Some(folder.to_path_buf());
+    w.world().sessions.insert("c2".into(), second);
+    let since = ms(&at(10, 0));
+    session_file(
+        folder,
+        pid,
+        json!({ "startedAt": since, "nameSince": since }),
+    );
+    roster(folder, "ef56ab78", pid, started(pid).as_deref());
+    w
 }
 
 // Prevents: a message Claude Code sent shown as gone to a conversation that
 // did not get it, or that nothing says got it.
 #[tokio::test]
 async fn what_claude_sent_says_who_got_it() {
-    const WENT: &str = r#"{"success":true,"message":"x","msg_id":"0b0e"}"#;
+    const NAME: &str = "Release checklist";
     let root = tempfile::tempdir().unwrap();
-    let w = worker(root.path());
-    reply(
-        &w,
-        "session::get",
-        |_| json!({ "meta": { "title": "Phone checkout" } }),
-    );
     let folder = root.path().join("slot");
-    let pid = std::process::id();
-    let socket = format!("uds:/run/{pid}.sock");
-    let mut second = Sess::new("c2", "/w/acme-api");
-    second.claude_session_id = Some(ID.into());
-    second.bg = Some("ab12cd34".into());
-    w.world().sessions.insert("c2".into(), second);
-    session_file(&folder, pid, Value::Null);
-    roster(&folder, "ab12cd34", pid, started(pid).as_deref());
+    let w = with_a_second(root.path(), &folder);
+    let (socket, made) = (format!("uds:/run/{}.sock", std::process::id()), at(20, 0));
+    let c2 = json!({ "session_id": "c2", "name": "Phone checkout" });
 
-    // By its socket, and by the name Claude Code gives it.
-    for (call, to) in [("t1", socket.as_str()), ("t2", "Release checklist")] {
-        let result = sent(&w, call, to, WENT).await;
-        let who = &result["details"]["recipient"];
-        assert_eq!(who["session_id"], "c2", "{to}");
-        assert_eq!(who["name"], "Phone checkout", "{to}");
-        assert_eq!(who["where"], "this_computer", "{to}");
-        assert_eq!(result["function_id"], "claude-code::SendMessage");
-    }
-    // To nobody known, to a sub-agent, or not gone at all.
-    for (call, to, said) in [
-        ("t3", "uds:/run/1.sock", WENT),
-        ("t4", "Release", WENT),
-        (
-            "t5",
-            "Release checklist",
-            r#"{"success":true,"message":"x"}"#,
-        ),
-        (
-            "t6",
-            "Release checklist",
-            r#"{"success":false,"message":"x","msg_id":"0b0e"}"#,
-        ),
-        ("t7", "Release checklist", "x"),
+    // By its socket, by the name Claude Code gives it, and by the name with
+    // what tells it from another.
+    for (call, to, place) in [
+        ("t1", socket.as_str(), socket.as_str()),
+        ("t2", NAME, NAME),
+        ("t3", "Release checklist [3c]", NAME),
     ] {
-        let result = sent(&w, call, to, said).await;
-        assert_eq!(result.get("details"), None, "{call}");
+        assert_eq!(sent(&w, call, to, &made, went(place)).await, c2, "{to}");
     }
+    // To nobody known, to a sub-agent, not gone, failed, sent elsewhere by a
+    // hook (to one whose name begins the same), or in words not known.
+    let with = |key: &str, value: Value| {
+        let mut said = went(NAME);
+        said[key] = value;
+        said
+    };
+    for (call, to, said) in [
+        ("u1", "uds:/run/1.sock", went("uds:/run/1.sock")),
+        ("u2", "Release", went("Release")),
+        ("u3", NAME, with("msg_id", Value::Null)),
+        ("u4", NAME, with("success", json!(false))),
+        ("u5", NAME, with("is_error", json!(true))),
+        ("u6", NAME, went("Release checklist two")),
+        ("u7", NAME, went(&socket)),
+        ("u8", NAME, json!("sent")),
+    ] {
+        assert_eq!(sent(&w, call, to, &made, said).await, Value::Null, "{call}");
+    }
+    // It has the name only since: another had it when the message went, and
+    // ended. The socket is its own all the same.
+    let before = at(5, 0);
+    let late = sent(&w, "v1", NAME, &before, went(NAME)).await;
+    assert_eq!(late, Value::Null);
+    assert_eq!(sent(&w, "v2", &socket, &before, went(&socket)).await, c2);
 
-    // Two of that name: which one got it is not known. The socket is one's.
+    // Two of that name: which one got it is not known.
     let mut other = std::process::Command::new("sleep")
         .arg("60")
         .spawn()
         .unwrap();
     let theirs = json!({ "sessionId": "6f2c1f0e-3f0b-4f5e-9a51-0d6f3a1f7b11" });
     session_file(&folder, other.id(), theirs);
-    let result = sent(&w, "t8", "Release checklist", WENT).await;
-    assert_eq!(result.get("details"), None);
-    let result = sent(&w, "t9", &socket, WENT).await;
-    assert_eq!(result["details"]["recipient"]["session_id"], "c2");
+    let two = sent(&w, "v3", NAME, &made, went(NAME)).await;
+    assert_eq!(two, Value::Null);
+    assert_eq!(sent(&w, "v4", &socket, &made, went(&socket)).await, c2);
     let _ = other.kill();
     let _ = other.wait();
+    assert_eq!(sent(&w, "v5", NAME, &made, went(NAME)).await, c2);
 
-    // One that ended since is nobody's name any more.
-    let result = sent(&w, "t10", "Release checklist", WENT).await;
-    assert_eq!(result["details"]["recipient"]["session_id"], "c2");
+    // A Claude Code that is no conversation here.
+    w.world().sessions.remove("c2");
+    let stranger = sent(&w, "v6", &socket, &made, went(&socket)).await;
+    assert_eq!(stranger, Value::Null);
     assert_eq!(w.with("c1", |s| s.sends.newest(9).len()), Some(0));
+    // Nobody was asked for the accounts.
+    assert_eq!(calls_to(&w, "tmux::accounts::list").len(), 0);
 }
 
-// Prevents: a session of another account, which Claude Code does not find by
-// name, taken for the one that got the message.
-#[test]
-fn a_name_is_looked_for_in_the_senders_own_folder() {
+// Prevents: a conversation of another account, which Claude Code does not
+// find by name, taken for the one that got the message.
+#[tokio::test]
+async fn a_name_is_looked_for_in_the_senders_own_folder() {
+    const NAME: &str = "Release checklist";
     let root = tempfile::tempdir().unwrap();
-    let (main, studio) = (root.path().join("main"), root.path().join("studio"));
-    let folders = [main.clone(), studio.clone()];
-    let pid = std::process::id();
-    session_file(&studio, pid, Value::Null);
-    let by = |own: &Path, to: &str| addressed(&folders, own, to).map(|live| live.pid);
-    assert_eq!(by(&studio, "Release checklist"), Some(pid));
-    assert_eq!(by(&main, "Release checklist"), None);
-    assert_eq!(by(&main, &format!("uds:/run/{pid}.sock")), Some(pid));
+    let studio = root.path().join("studio");
+    let w = with_a_second(root.path(), &studio);
+    let (socket, made) = (format!("uds:/run/{}.sock", std::process::id()), at(20, 0));
+    let named = async |call: &str| sent(&w, call, NAME, &made, went(NAME)).await;
+    assert_eq!(named("t1").await, Value::Null);
+    let by_socket = sent(&w, "t2", &socket, &made, went(&socket)).await;
+    assert_eq!(by_socket["session_id"], "c2");
+    w.with("c1", |s| s.config_dir = Some(studio.clone()));
+    assert_eq!(named("t3").await["session_id"], "c2");
 }

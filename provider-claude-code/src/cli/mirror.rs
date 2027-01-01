@@ -321,7 +321,11 @@ impl Worker {
             ) {
                 self.call_began(id, call, tool, &b["input"]);
                 if let ("SendMessage", Some(to)) = (tool, b["input"]["to"].as_str()) {
-                    self.with(id, |s| s.sends.insert(call.to_string(), to.to_string()));
+                    let made = entry["timestamp"]
+                        .as_str()
+                        .and_then(crate::cli::background::timestamp_ms)
+                        .unwrap_or_else(now_ms);
+                    self.with(id, |s| s.sends.insert(call.into(), (to.into(), made)));
                 }
             }
         }
@@ -433,7 +437,7 @@ impl Worker {
                 "timestamp": now_ms(),
             });
             if let Some(recipient) = self.recipient(id, &call, b).await {
-                result["details"] = json!({ "recipient": recipient.json() });
+                result["details"] = json!({ "recipient": recipient });
             }
             self.append(id, format!("cc_r_{call}"), result).await;
         }
