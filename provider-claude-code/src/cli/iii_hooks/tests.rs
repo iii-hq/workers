@@ -530,7 +530,11 @@ async fn a_session_with_another_id_is_asked_about_as_its_chat() {
         true,
         Some(json!({ "observed": false, "must_answer": false })),
     );
-    assert_eq!(gate(&w, other.clone()).await, None);
+    assert_eq!(
+        decision(&gate(&w, other.clone()).await),
+        "ask",
+        "its hook is gone"
+    );
     // A chat this worker does not have: nobody can ask for it.
     other[CHAT] = json!("c9");
     assert_eq!(decision(&gate(&w, other).await), "deny");
