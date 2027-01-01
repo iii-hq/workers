@@ -53,7 +53,7 @@ async fn the_branch_is_looked_at_when_nothing_else_is_waited_for() {
         day.change(|state| the_pull(state)["base"] = json!("production"));
         drop(busy);
     };
-    let (answer, ()) = tokio::join!(functions::merge(&cfg, asked(merge)), meanwhile);
+    let (answer, ()) = tokio::join!(functions::merge(&cfg, asked(merge), false), meanwhile);
     assert_eq!(code(answer), "base_moved");
     assert_eq!(the_pull(&mut day.state())["state"], "OPEN");
     assert!(s.store().unwrap().read().unwrap().watches["w1"].live());

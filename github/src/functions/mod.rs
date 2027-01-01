@@ -3,6 +3,7 @@
 //! golden-tested in `tests/schemas.rs`.
 
 pub mod actions;
+mod agent_credits;
 pub mod attention;
 pub mod comments;
 pub mod commits;
@@ -10,6 +11,7 @@ pub mod gist;
 pub mod info;
 pub mod issue;
 pub mod lines;
+mod merge_message;
 pub mod passthrough;
 pub mod people;
 pub mod pr;
@@ -316,10 +318,11 @@ fn register_attention(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitte
 
 /// `github::pr::merge`. What the caller saw, the commit and the branch it goes
 /// into, is looked at right before gh runs: with a watch only once nothing else
-/// happens to that.
+/// happens to that. `clean`: without the lines agents write about themselves.
 pub(crate) async fn merge(
     cfg: &Arc<Config>,
     mut req: pr::MergeRequest,
+    clean: bool,
 ) -> Result<pr::MergeResponse, Error> {
     if req.head_sha.is_none() {
         return Err(writes::head_needed(cfg, &req).await);
@@ -330,30 +333,37 @@ pub(crate) async fn merge(
     let watch = watch.map(|id| (id, req.repo.clone(), req.number));
     let cfg = cfg.clone();
     let merge = async move {
-        writes::may_go_in(&cfg, &req).await?;
+        let pull = writes::may_go_in(&cfg, &req, clean).await?;
+        let removed = pull.is_some_and(|p| merge_message::apply(&mut req, &p));
         let args = pr::merge_args(&req);
         let out = gh::run(&cfg, &args, None, None)
             .await
             .map_err(Error::from)?;
         crate::items::wrote(&args, &out.stdout);
         let out = expect_ok(pr::MERGE_ID, out, OK)?;
-        Ok::<_, Error>(TextResponse::of(&out))
+        Ok::<_, Error>((TextResponse::of(&out), removed))
     };
-    let (text, watch) = match watch {
+    let ((text, removed), watch) = match watch {
         Some(watch) => merged::through(watch, merge).await?,
         None => (merge.await?, None),
     };
-    Ok(pr::MergeResponse { text, watch })
+    Ok(pr::MergeResponse {
+        text,
+        agent_credits_removed: removed.then_some(true),
+        watch,
+    })
 }
 
 /// It is hand-registered, since it can refuse.
 fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
     let cell = cell.clone();
     let emitter = emitter.clone();
+    let client = iii.clone();
     iii.register_function(
         pr::MERGE_ID,
         RegisterFunction::new_async(move |req: pr::MergeRequest| {
             let cell = cell.clone();
+            let client = client.clone();
             let emitter = emitter.clone();
             async move {
                 let args = pr::merge_args(&req);
@@ -367,7 +377,10 @@ fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
                     true,
                     async move {
                         let cfg = cell.read().await.clone();
-                        merge(&cfg, req).await
+                        // Asked before the watch is held: it can take seconds.
+                        let clean =
+                            req.head_sha.is_some() && merge_message::enabled(&client, &req).await;
+                        merge(&cfg, req, clean).await
                     },
                 )
                 .await

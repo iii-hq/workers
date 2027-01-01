@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::lines;
+use super::merge_message;
 use super::pr::{MergeRequest, ReviewEvent, ReviewRequest};
 use super::steps::unsent;
 use super::{TextResponse, argv, push_bool, push_opt};
@@ -96,41 +97,53 @@ pub(crate) async fn head_needed(cfg: &Config, r: &MergeRequest) -> Error {
 /// How long GitHub gets to work out whether a pull request can go in.
 const WORKED_OUT_WITHIN: Duration = Duration::from_secs(2);
 
-/// Looks right before a merge, and stops it in two cases.
+/// Looks right before a merge, returning the pull request when the message
+/// was read too. Stops the merge in two cases.
 ///
 /// It goes into another branch than the one that was read: GitHub ties a merge
 /// to a commit and has nothing like it for the branch, so what changes in
 /// between, a moment, still goes in.
 ///
 /// GitHub is still working out whether it can go in: asking again later helps.
-pub(crate) async fn may_go_in(cfg: &Config, r: &MergeRequest) -> Result<(), Error> {
+pub(crate) async fn may_go_in(
+    cfg: &Config,
+    r: &MergeRequest,
+    clean: bool,
+) -> Result<Option<Value>, Error> {
     let waits = r.auto == Some(true);
-    if waits && r.base.is_none() {
-        return Ok(());
-    }
     let repo = Repo::from(&r.repo);
     let path = repo.path(&format!("pulls/{}", r.number));
     let name = format!("{}#{}", repo.full(), r.number);
-    let is_unknown =
-        |now: &Value| !waits && now["state"] == "open" && now["mergeable_state"] == "unknown";
-    let look = || async { rest(cfg, repo.host.as_deref(), &path).await.map_err(unsent) };
-    let mut now = look().await?;
-    if is_unknown(&now) {
+    let look = || async {
+        if clean && let Some(pull) = merge_message::read(cfg, &repo, r).await {
+            let unknown = pull["state"] == "OPEN" && pull["mergeStateStatus"] == "UNKNOWN";
+            return Ok((text(&pull["baseRefName"]), unknown, Some(pull)));
+        }
+        if waits && r.base.is_none() {
+            return Ok((String::new(), false, None));
+        }
+        let now = rest(cfg, repo.host.as_deref(), &path)
+            .await
+            .map_err(unsent)?;
+        let unknown = now["state"] == "open" && now["mergeable_state"] == "unknown";
+        Ok::<_, Error>((text(&now["base"]["ref"]), unknown, None))
+    };
+    let (mut base, mut unknown, mut pull) = look().await?;
+    if !waits && unknown {
         tokio::time::sleep(WORKED_OUT_WITHIN).await;
-        now = look().await?;
+        (base, unknown, pull) = look().await?;
     }
-    let base = text(&now["base"]["ref"]);
     if let Some(read) = r.base.as_deref().filter(|read| *read != base) {
         let why = format!("{name} goes into {base} now, not into {read}. Nothing was merged.");
         return Err(failure(BASE_MOVED, why));
     }
-    if is_unknown(&now) {
+    if !waits && unknown {
         let why = format!(
             "GitHub is still working out whether {name} can go in. Nothing was merged: try again in a moment."
         );
         return Err(failure("merge_unknown", why));
     }
-    Ok(())
+    Ok(pull)
 }
 
 /// A review of the commit that was read. GitHub takes an approval of an older

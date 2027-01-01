@@ -140,6 +140,8 @@ pub(super) fn catalog() -> Vec<FunctionSpec> {
 /// The GraphQL documents, for `reads::documents`.
 pub(crate) fn documents() -> Vec<(&'static str, String)> {
     vec![
+        ("merge message", super::merge_message::MESSAGE.into()),
+        ("merge with body", super::merge_message::WITH_BODY.into()),
         ("pull state", pulls::STATE_QUERY.into()),
         ("pull queue", pulls::QUEUE_QUERY.into()),
         ("leave queue", pulls::LEAVE_MUTATION.into()),

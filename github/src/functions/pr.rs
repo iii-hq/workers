@@ -26,7 +26,7 @@ pub const EDIT_ID: &str = "github::pr::edit";
 pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, labels, assignees, or milestone. Labels and people are added and taken off one by one, so nobody else's change is lost.";
 
 pub const MERGE_ID: &str = "github::pr::merge";
-pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. head_sha is required: the commit you have read, card.pr.head_sha of github::item. With a newer one the call fails with head_moved, with another branch than base with base_moved, and nothing is merged; while GitHub is still working out whether it can go in, and without auto, with merge_unknown: call again in a moment. auto merges now when nothing is missing, or later by itself once requirements pass, with whatever people with write access push until then; github::pr::disable-auto-merge stops it. On a branch with a merge queue it goes into the queue, or, while required checks are missing, auto-merge is turned on, also without auto. commit_title and commit_body are the message of the commit it becomes. Give the watch_id of your own watch of it (github::pr::watch): the watch then ends with the merge and tells no event about it, and `watch` in the answer has what it had found and nobody was told. Without `watch` it goes on, as when the merge waits for a queue or for auto. Whether a person is asked first depends on the chat's permissions.";
+pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. head_sha is required: the commit you have read, card.pr.head_sha of github::item. With a newer one the call fails with head_moved, with another branch than base with base_moved, and nothing is merged; while GitHub is still working out whether it can go in, and without auto, with merge_unknown: call again in a moment. auto merges now when nothing is missing, or later by itself once requirements pass, with whatever people with write access push until then; github::pr::disable-auto-merge stops it. On a branch with a merge queue it goes into the queue, or, while required checks are missing, auto-merge is turned on, also without auto. commit_title and commit_body are the message of the commit it becomes. without_agent_credits removes whole agent credit lines from merge and squash messages, also with auto. It defaults to the repository setting. A rebase or merge queue ignores it. Give the watch_id of your own watch of it (github::pr::watch): the watch then ends with the merge and tells no event about it, and `watch` in the answer has what it had found and nobody was told. Without `watch` it goes on, as when the merge waits for a queue or for auto. Whether a person is asked first depends on the chat's permissions.";
 
 pub const COMMENT_ID: &str = "github::pr::comment";
 pub const COMMENT_DESC: &str = "Comment on a pull request. Returns the URL of the new comment.";
@@ -279,6 +279,9 @@ pub struct MergeRequest {
     pub commit_title: Option<String>,
     /// The rest of that message.
     pub commit_body: Option<String>,
+    /// Remove agent credit lines from the merge or squash message. Defaults
+    /// to the repository setting, or false when it is unavailable.
+    pub without_agent_credits: Option<bool>,
     /// The caller's own watch of this pull request (github::pr::watch), which
     /// ends with the merge: nobody who observes that watch is told of it. It goes
     /// on while the merge waits for a queue or for `auto`. One that is not there
@@ -287,11 +290,15 @@ pub struct MergeRequest {
     pub watch_id: Option<String>,
 }
 
-/// What gh printed, and the caller's watch when the merge ended it.
+/// What gh printed, whether the message was changed, and the caller's watch when
+/// the merge ended it.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct MergeResponse {
     #[serde(flatten)]
     pub text: TextResponse,
+    /// True when agent credit lines were removed from the message sent to gh.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_credits_removed: Option<bool>,
     /// The watch of `watch_id`, when it ended with this merge. Absent while it
     /// goes on.
     #[serde(skip_serializing_if = "Option::is_none")]

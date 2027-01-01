@@ -8,6 +8,10 @@ The github worker itself is Apache-2.0 (see the repository `LICENSE`).
 adapted from T3 Code (`apps/server/src/orchestration-v2/pullRequestWatch.ts`),
 and `src/webhooks/review_bots_tests.rs` uses its examples.
 
+`src/functions/agent_credits.rs` adapts T3 Code's
+`packages/source-control-core/src/server/mergeMessage.ts` and
+`docs/sops/items-for-pages/agent-credits.json` includes its test cases.
+
 MIT License
 
 Copyright (c) 2026 T3 Tools Inc.

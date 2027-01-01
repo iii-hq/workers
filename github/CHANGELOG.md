@@ -58,3 +58,6 @@
 - Watch a pull request or issue without setting up webhooks.
 - `watch`, `unwatch` and `watch-status` return a `title` such as `acme/shop#12`
   for both pull requests and issues.
+- `github::pr::merge` takes `without_agent_credits` to leave agent credit lines
+  out of merge and squash commits, including auto-merge. By default it follows
+  the repository setting.
