@@ -192,6 +192,53 @@ impl TurnSkipPermissions {
     }
 }
 
+/// The setting as a turn's record keeps it. A harness from before the chat's own
+/// mode counted doesn't know the source `chat` and could not read the record, so
+/// it finds `unresolved` there, and beside it what it passes over.
+pub(crate) mod stored {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{SkipPermissionsSource, TurnSkipPermissions};
+
+    #[derive(Serialize, Deserialize)]
+    struct Stored {
+        #[serde(flatten)]
+        setting: TurnSkipPermissions,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picked_in_chat: bool,
+    }
+
+    pub fn serialize<S: Serializer>(
+        setting: &Option<TurnSkipPermissions>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let stored = setting.map(|mut setting| {
+            let picked_in_chat = setting.source == SkipPermissionsSource::Chat;
+            if picked_in_chat {
+                setting.source = SkipPermissionsSource::Unresolved;
+            }
+            Stored {
+                setting,
+                picked_in_chat,
+            }
+        });
+        stored.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<TurnSkipPermissions>, D::Error> {
+        let stored = Option::<Stored>::deserialize(deserializer)?;
+        Ok(stored.map(|stored| {
+            let mut setting = stored.setting;
+            if stored.picked_in_chat {
+                setting.source = SkipPermissionsSource::Chat;
+            }
+            setting
+        }))
+    }
+}
+
 /// The permission mode somebody picked in a chat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Picked {

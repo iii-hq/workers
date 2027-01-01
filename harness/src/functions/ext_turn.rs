@@ -247,7 +247,11 @@ pub struct ExtTurnRecord {
     /// Whether the turn's Claude Code skips permission prompts, and which
     /// level decided (claude-code-skip-permissions §3): set on every turn of
     /// the `claude-code` harness that reached its worker.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::skip_permissions::stored"
+    )]
     pub skip_permissions: Option<crate::skip_permissions::TurnSkipPermissions>,
     /// Why a failed turn failed, when the harness decided it (an account it
     /// could not use) or the worker reported it: what `harness::status`

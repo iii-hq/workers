@@ -5631,3 +5631,72 @@ mod steer;
 
 #[path = "ext_turn_sender_tests.rs"]
 mod sender;
+
+/// Prevents: a conversation that refuses its next message after going back to a
+/// harness that can't read how its last turn was started, and the mode picked in
+/// the chat getting lost on the way through the record.
+#[test]
+fn an_older_harness_reads_a_turn_whose_mode_was_picked() {
+    use crate::skip_permissions::{AskMode, SkipPermissionsSource, TurnSkipPermissions};
+
+    /// The field as the harness read it before a chat's own mode counted.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum SourceBefore {
+        Project,
+        Global,
+        Unresolved,
+    }
+    #[derive(serde::Deserialize)]
+    struct Before {
+        on: bool,
+        source: SourceBefore,
+    }
+
+    let setting = |on, source, mode| TurnSkipPermissions { on, source, mode };
+    for (setting, kept) in [
+        (
+            setting(true, SkipPermissionsSource::Chat, None),
+            json!({ "on": true, "source": "unresolved", "picked_in_chat": true }),
+        ),
+        (
+            setting(false, SkipPermissionsSource::Chat, Some(AskMode::Auto)),
+            json!({ "on": false, "source": "unresolved", "mode": "auto", "picked_in_chat": true }),
+        ),
+        (
+            setting(false, SkipPermissionsSource::Unresolved, None),
+            json!({ "on": false, "source": "unresolved" }),
+        ),
+        (
+            setting(true, SkipPermissionsSource::Project, None),
+            json!({ "on": true, "source": "project" }),
+        ),
+        (
+            setting(false, SkipPermissionsSource::Global, None),
+            json!({ "on": false, "source": "global" }),
+        ),
+    ] {
+        let record = ExtTurnRecord {
+            skip_permissions: Some(setting),
+            ..running("t")
+        };
+        let row = serde_json::to_value(&record).unwrap();
+        assert_eq!(row["skip_permissions"], kept);
+        let before: Before = serde_json::from_value(kept.clone()).unwrap();
+        assert_eq!(before.on, setting.on);
+        assert!(matches!(
+            (before.source, kept["source"].as_str().unwrap()),
+            (SourceBefore::Project, "project")
+                | (SourceBefore::Global, "global")
+                | (SourceBefore::Unresolved, "unresolved")
+        ));
+        assert_eq!(
+            serde_json::from_value::<ExtTurnRecord>(row).unwrap(),
+            record
+        );
+    }
+    let none = serde_json::to_value(running("t")).unwrap();
+    assert_eq!(none.get("skip_permissions"), None);
+    let none: ExtTurnRecord = serde_json::from_value(none).unwrap();
+    assert_eq!(none.skip_permissions, None);
+}
