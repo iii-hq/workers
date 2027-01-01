@@ -239,6 +239,8 @@ const EACH_TIME: &[&str] = &[
     "tailscale::file::send",
     "tailscale::keys::create",
     "tailscale::log*",
+    "tailscale::policy::rollback",
+    "tailscale::policy::set",
     "tailscale::prefs::set",
     "tailscale::serve::add",
     "tailscale::share",

@@ -214,7 +214,7 @@ fp::batch { calls: [
   `kanban::label::convert`; kanban deletes stay refused). 7 more policy-denied
   `database::*` ids are refused only while the approval gate runs.
   `state::claim-namespace`, `provider-openai-codex::state::*`,
-  `security-scan::state::*` and
+  `security-scan::state::*`, `tailscale::state::*` and
   `mcp-client::*` remain operator-only and cannot be pipe steps, even when the
   pipe itself is approved.
 - A state write (`state::set`/`update`/`delete`/`compare-and-set`) in a scope

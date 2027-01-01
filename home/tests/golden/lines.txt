@@ -900,6 +900,11 @@ tailscale::metrics  asks
 tailscale::netcheck  asks
 tailscale::peers::list  read
 tailscale::ping  asks
+tailscale::policy::get  asks
+tailscale::policy::preview  asks
+tailscale::policy::rollback  each time
+tailscale::policy::set  each time
+tailscale::policy::validate  asks
 tailscale::prefs::get  asks
 tailscale::prefs::set  each time
 tailscale::serve::add  each time

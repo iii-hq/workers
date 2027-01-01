@@ -1007,6 +1007,8 @@ rules:
   # approval-gated. Config-reload callback and Console asset are bus-internal.
   - '!tailscale::on-config-change'
   - '!tailscale::ui-content'
+  # The accessors of the policy rollback scope: nobody but the worker writes there.
+  - '!tailscale::state::*'
   - tailscale::status
   - tailscale::configuration
   - tailscale::version
@@ -1036,7 +1038,8 @@ rules:
   # API credential they read every user's login, hostnames, subnet routes, what
   # each auth key and OAuth client may do, internal domains and security
   # settings across the credential's whole inventory, so they fall through to
-  # needs_approval unless an operator grants that access.
+  # needs_approval unless an operator grants that access. Nor has
+  # tailscale::policy::*: the policy file names people, groups and tags.
   # Read-only code surface (coder::*, now served by the shell worker).
   # Mutating ops (create/update/move/delete-file) stay approval-gated, and so
   # does coder::scaffold-worker: it writes a whole worker package, so it has

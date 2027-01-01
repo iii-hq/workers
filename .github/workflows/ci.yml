@@ -483,9 +483,10 @@ jobs:
         run: cargo test --locked
 
       # cron: its saved schedules against an engine and a State that the tests
-      # kill themselves. Without both the suite above skips them.
-      - name: Install pinned iii engine and build State (cron, home)
-        if: matrix.worker == 'cron' || matrix.worker == 'home'
+      # kill themselves. tailscale: the version an access policy rolls back to,
+      # kept by that State. Without both the suite above skips them.
+      - name: Install pinned iii engine and build State (cron, home, tailscale)
+        if: matrix.worker == 'cron' || matrix.worker == 'home' || matrix.worker == 'tailscale'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -544,6 +545,12 @@ jobs:
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
+
+      - name: Policy rollback end to end (tailscale)
+        if: matrix.worker == 'tailscale'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e_policy
 
       # identity, chat-client: several machines against engines the tests start
       # themselves, with real workers next to them. Without those the suite above

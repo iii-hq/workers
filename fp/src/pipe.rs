@@ -363,6 +363,7 @@ fn forbidden_unprefixed_step(
     if function_id == "state::claim-namespace"
         || function_id.starts_with("provider-openai-codex::state::")
         || function_id.starts_with("security-scan::state::")
+        || function_id.starts_with("tailscale::state::")
     {
         return Some("operator-only state functions are not supported in a pipe");
     }
