@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { JsonValue } from '../../tabs/WorkersTab/api'
 import { describeSetting } from './secret'
 
 const login = { type: 'string', writeOnly: true }
@@ -86,6 +87,68 @@ describe('describeSetting', () => {
     expect(describeSetting({ old: { api_key: 'x1' } }, [], null)).toBe(
       '{"old":{"api_key":"Hidden"}}',
     )
+  })
+
+  it.each(['then', 'else'])(
+    'hides what only its %s calls a secret',
+    (branch) => {
+      const conditional = {
+        properties: { mode: { type: 'string' } },
+        if: { properties: { mode: { const: 'password' } } },
+        [branch]: { properties: { login } },
+      }
+      expect(describeSetting('x1', ['login'], conditional)).toBe('Hidden')
+      expect(
+        describeSetting({ mode: 'open', login: 'x1' }, [], conditional),
+      ).toBe('{"mode":"open","login":"Hidden"}')
+    },
+  )
+
+  it('hides a secret beside a reference, and one behind it', () => {
+    const properties = { pin: { type: 'string', format: 'password' } }
+    const account = { $ref: '#/definitions/Account' }
+    const definitions = {
+      ...schema.definitions,
+      Wrapper: { allOf: [account], properties },
+      Beside: { ...account, properties },
+      Either: { anyOf: [{ ...account, properties }] },
+    }
+    for (const both of [
+      { ...account, properties },
+      { allOf: [account], properties },
+      { else: { ...account, properties } },
+      { $ref: '#/definitions/Wrapper' },
+      { $ref: '#/definitions/Beside' },
+      { anyOf: [account, { ...account, properties }] },
+      { $ref: '#/definitions/Either/anyOf/0' },
+    ]) {
+      const root = { ...both, definitions }
+      expect(describeSetting('x1', ['pin'], root)).toBe('Hidden')
+      expect(describeSetting('x1', ['login'], root)).toBe('Hidden')
+      expect(describeSetting('Ada', ['name'], root)).toBe('Ada')
+    }
+  })
+
+  it.each(['prefixItems', 'additionalItems'])(
+    'hides the secrets of %s',
+    (key) => {
+      const list = { [key]: key === 'prefixItems' ? [login] : login }
+      expect(describeSetting(['x1'], [], list)).toBe('["Hidden"]')
+    },
+  )
+
+  it('reads a schema that holds itself, however deep the value is', () => {
+    const child = { allOf: [{ $ref: '#' }], description: 'the same again' }
+    const root = {
+      properties: { login, child },
+      else: { properties: { child: { $ref: '#' } } },
+    }
+    const depth = 40
+    let value: JsonValue = { login: 'x1' }
+    for (let i = 0; i < depth; i += 1) value = { child: value }
+    expect(describeSetting(value, [], root)).toContain('{"login":"Hidden"}')
+    const path = [...Array(depth).fill('child'), 'login']
+    expect(describeSetting('x1', path, root)).toBe('Hidden')
   })
 
   it('hides what a pattern it cannot read may be about', () => {

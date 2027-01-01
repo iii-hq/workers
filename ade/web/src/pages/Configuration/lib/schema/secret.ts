@@ -6,7 +6,7 @@
 
 import type { JsonSchema, JsonValue } from '../../tabs/WorkersTab/api'
 import type { Path } from './path'
-import { resolveSchema } from './ref-resolver'
+import { schemaAt } from './ref-resolver'
 
 export const HIDDEN = 'Hidden'
 
@@ -60,21 +60,36 @@ function isSecretFlag(item: JsonValue | undefined): boolean {
   )
 }
 
-/** The schema and every branch it may take, however deep, refs resolved. */
+function refTarget(
+  { $ref }: JsonSchema,
+  root: JsonSchema,
+): JsonSchema | undefined {
+  if (typeof $ref !== 'string') return undefined
+  return $ref === '#' ? root : schemaAt($ref, root)
+}
+
+/**
+ * The schema and every branch it may take, whether it applies now or not,
+ * however deep, and what each `$ref` points to. Each as written: merged, a
+ * reference and what stands beside it would hide parts of each other.
+ */
 function branches(
   schema: JsonSchema,
   root: JsonSchema,
   seen = new Set<unknown>(),
 ): JsonSchema[] {
-  const resolved = resolveSchema(schema, { root })
-  // `$ref` alone answers the same object each time; a wrapper does not.
-  if (seen.has(schema) || seen.has(resolved)) return []
-  seen.add(schema).add(resolved)
-  const nested = [resolved.oneOf, resolved.anyOf, resolved.allOf]
+  if (seen.has(schema)) return []
+  seen.add(schema)
+  const nested = [
+    schema.oneOf,
+    schema.anyOf,
+    schema.allOf,
+    [schema.then, schema.else, refTarget(schema, root)],
+  ]
     .filter(Array.isArray)
     .flat()
     .filter(isObject)
-  return [resolved, ...nested.flatMap((node) => branches(node, root, seen))]
+  return [schema, ...nested.flatMap((node) => branches(node, root, seen))]
 }
 
 function isSecretSchema(nodes: readonly JsonSchema[]): boolean {
@@ -119,12 +134,16 @@ function childSchemas(
   token: string | number,
   root: JsonSchema,
 ): JsonSchema[] {
+  // One for all: a schema that holds itself would else double at each level.
+  const seen = new Set<unknown>()
   return nodes.flatMap((node) => {
     const children =
       typeof token === 'number'
-        ? [node.items].flat()
+        ? [node.items, node.prefixItems, node.additionalItems].flat()
         : namedSchemas(node, token)
-    return children.filter(isObject).flatMap((child) => branches(child, root))
+    return children
+      .filter(isObject)
+      .flatMap((child) => branches(child, root, seen))
   })
 }
 

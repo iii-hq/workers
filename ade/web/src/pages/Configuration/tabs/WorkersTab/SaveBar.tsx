@@ -23,6 +23,8 @@ interface SaveBarProps {
   onSave: () => void
   onReset: () => void
   status: SaveStatus
+  /** To know beside the status, about another save; the bar stays for it. */
+  note?: string
   /**
    * Disables Save when the form has a structural issue the operator can
    * see (e.g. duplicate dictionary key, empty key). The bar still shows
@@ -51,6 +53,7 @@ export function SaveBar({
   onSave,
   onReset,
   status,
+  note,
   saveDisabled,
   children,
 }: SaveBarProps) {
@@ -59,6 +62,7 @@ export function SaveBar({
   const shouldShow =
     dirty ||
     inFlight ||
+    note !== undefined ||
     status.kind === 'error' ||
     (status.kind === 'warning' && !status.onlyWhileDirty)
   const hidden = reduceMotion
@@ -80,9 +84,17 @@ export function SaveBar({
           className="sticky inset-x-0 bottom-0 border-t border-border bg-background/95 px-5 py-2 backdrop-blur-sm @3xl:px-14"
         >
           {children}
+          {note === undefined ? null : (
+            <p
+              className="max-h-32 overflow-y-auto py-1 text-sm leading-5 break-words text-foreground"
+              role="alert"
+            >
+              {note}
+            </p>
+          )}
           <div className="flex min-h-8 items-center justify-between gap-4">
             <SaveStatusText status={status} dirty={dirty} />
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="ml-auto flex shrink-0 items-center gap-2">
               <Button
                 type="button"
                 variant="secondary"

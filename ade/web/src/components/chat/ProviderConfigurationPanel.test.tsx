@@ -710,11 +710,21 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     })
   })
 
-  it('says what storing a key alone replaced', async () => {
+  it('says what a save and storing a key alone replaced, one beside the other', async () => {
+    const mine = { max_tokens: 3, api_key: secretRef('KEY') }
+    const saveElsewhere = (others: { [id: string]: JsonValue }) => {
+      transport.beforeSet = () => {
+        transport.beforeSet = undefined
+        const { providers } = transport.values.get('team-blue-router') as {
+          providers: { [id: string]: JsonValue }
+        }
+        transport.values.set('team-blue-router', {
+          providers: { ...providers, ...others },
+        })
+      }
+    }
     transport.values.set('team-blue-router', {
-      providers: {
-        'openai-codex': { max_tokens: 3, api_key: secretRef('KEY') },
-      },
+      providers: { 'openai-codex': mine },
     })
     conversationContext.current = {
       presentProviders: [
@@ -725,20 +735,24 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     }
     const view = mount()
     await waitForText('Remove')
-    transport.beforeSet = () => {
-      transport.beforeSet = undefined
-      transport.values.set('team-blue-router', {
-        providers: {
-          'openai-codex': { max_tokens: 3, api_key: secretRef('KEY') },
-          other: { api_key: 'theirs', api_url: 'https://other.example' },
-        },
-      })
-    }
+    const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
+    if (!url) throw new Error('no address field')
+    changeInput(url, 'https://mine.example')
+    saveElsewhere({ one: { api_url: 'https://one.example' } })
+    await clickButton('save')
+    await waitForText('Replaced: providers.one (')
+
+    saveElsewhere({
+      two: { api_key: 'theirs', api_url: 'https://two.example' },
+    })
     await clickButton('remove')
-    await waitForText('over a change from somewhere else')
-    expect(view.textContent).toContain('Replaced: providers.other (')
+    await waitForText('Replaced: providers.two (')
+    expect(view.textContent).toContain('Replaced: providers.one (')
     expect(view.textContent).not.toContain('theirs')
     expect(view.textContent).not.toContain('back in the form')
+
+    await clickButton('reset')
+    await vi.waitFor(() => expect(view.textContent).not.toContain('Replaced:'))
   })
 
   it('names the settings one by one when the provider had none before', async () => {

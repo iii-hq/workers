@@ -69,6 +69,22 @@ export function resolveSchema(
   return schema
 }
 
+/** What a `#/…` pointer names in `root`, as written there. */
+export function schemaAt(
+  ref: string,
+  root: JsonSchema,
+): JsonSchema | undefined {
+  if (!ref.startsWith('#/')) return undefined
+  let current: unknown = root
+  for (const segment of ref.slice(2).split('/')) {
+    const token = decodePointerSegment(segment)
+    if (Array.isArray(current)) current = current[Number(token)]
+    else if (isObject(current)) current = current[token]
+    else return undefined
+  }
+  return isObject(current) ? current : undefined
+}
+
 /**
  * Resolve a `#/…` JSON Pointer against `ctx.root` and recursively walk
  * any nested refs. Returns `{}` for unsupported or broken refs.
@@ -81,22 +97,13 @@ function resolveRef(ref: string, ctx: ResolveContext): JsonSchema {
   if (seen.has(ref)) {
     return { description: `cycle in $ref: ${ref}` }
   }
-  const segments = ref.slice(2).split('/')
-  let current: unknown = ctx.root
-  for (const segment of segments) {
-    const decoded = decodePointerSegment(segment)
-    if (isObject(current)) {
-      current = current[decoded]
-    } else {
-      return {}
-    }
-  }
-  if (!isObject(current)) {
+  const target = schemaAt(ref, ctx.root)
+  if (!target) {
     return {}
   }
   const nextSeen = new Set(seen)
   nextSeen.add(ref)
-  return resolveSchema(current as JsonSchema, {
+  return resolveSchema(target, {
     root: ctx.root,
     seen: nextSeen,
   })

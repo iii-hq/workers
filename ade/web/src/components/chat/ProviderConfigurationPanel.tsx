@@ -354,9 +354,9 @@ export function ProviderConfigurationPanel({
   const [draft, setDraft] = useState<JsonValue | undefined>(undefined)
   const [baseline, setBaseline] = useState<JsonValue | undefined>(undefined)
   const [status, setStatus] = useState<SaveStatus>({ kind: 'idle' })
-  // What storing a key alone replaced. A save of the form has its own word
-  // first: this one waits for it.
-  const [keyWarning, setKeyWarning] = useState<SaveStatus>()
+  // What storing a key alone replaced: shown beside what a save of the form
+  // says, until the next save or reset.
+  const [keyWarning, setKeyWarning] = useState<string>()
   const [serverErrors, setServerErrors] = useState<Map<string, string>>(
     new Map(),
   )
@@ -616,10 +616,7 @@ export function ProviderConfigurationPanel({
       identityRef.current !== saveIdentity ||
       generationRef.current !== saveGeneration
     setStatus({ kind: 'saving' })
-    // Read by now, unless a word about the form stood in its place.
-    if (status.kind === 'idle' || status.kind === 'saved') {
-      setKeyWarning(undefined)
-    }
+    setKeyWarning(undefined)
     setServerErrors(new Map())
     try {
       let read: JsonValue
@@ -793,7 +790,7 @@ export function ProviderConfigurationPanel({
         value === undefined ? value : withApiKey(value, next),
       )
       const replaced = replacedValue(response, read)
-      setKeyWarning(
+      const warning =
         replaced === undefined
           ? undefined
           : describeReplaced({
@@ -802,8 +799,12 @@ export function ProviderConfigurationPanel({
               replaced,
               form: response.new_value,
               schema: schemaQuery.data?.schema ?? null,
-            }),
-      )
+            })
+      if (warning) {
+        setKeyWarning((earlier) =>
+          [earlier, warning.message].filter(Boolean).join(' '),
+        )
+      }
       // Then, in the background, what the wizard does after a key: wait for
       // the router to resolve it and ask the provider for its models — a key
       // the upstream refuses lists none.
@@ -965,11 +966,8 @@ export function ProviderConfigurationPanel({
       </div>
       <SaveBar
         dirty={dirty}
-        status={
-          status.kind === 'idle' || status.kind === 'saved'
-            ? (keyWarning ?? status)
-            : status
-        }
+        status={status}
+        note={keyWarning}
         onSave={() => void save()}
         onReset={handleReset}
         saveDisabled={!canSave}
