@@ -124,6 +124,8 @@ export interface PaletteEntry {
   /** A line of the content that matched, shown under the title: the
    *  message a chat was found by. Replaces `detail` on the row. */
   snippet?: { text: string; ranges: readonly MatchRange[] }
+  /** It opens a page of the palette, which stays. */
+  keepOpen?: boolean
   run: () => void
 }
 

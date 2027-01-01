@@ -12,6 +12,8 @@ import * as ReactDOM from 'react-dom'
 import * as ReactDOMClient from 'react-dom/client'
 import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { ToastProvider } from '@/components/ui/Toast'
+import { ConsoleConfigUpdates } from '@/hooks/use-console-config-updates'
 import { ConsoleDateTime } from '@/hooks/use-console-date-time'
 import {
   normalizeLegacyControlPlaneHash,
@@ -146,9 +148,12 @@ const queryClient = new QueryClient({
 createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
+      <ConsoleConfigUpdates />
       <ConsoleDateTime />
       <TooltipProvider>
-        <Root injectableUiRuntime={injectableUiRuntime} />
+        <ToastProvider>
+          <Root injectableUiRuntime={injectableUiRuntime} />
+        </ToastProvider>
         {DevAgentation ? (
           <React.Suspense fallback={null}>
             <DevAgentation />

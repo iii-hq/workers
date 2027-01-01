@@ -112,6 +112,13 @@
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
+- **"Add project" always shows every source.** GitHub and GitLab are listed without their worker
+  too, and before anybody has signed in: `owner/name` (on GitLab also `group/subgroup/name`) is then
+  cloned from github.com or gitlab.com with the computer's own Git sign-in. "Connect" opens the
+  service's setup, or "Add worker" on the Workers page when the registry has a worker that isn't
+  here. What an older harness or IDE worker can't do is shown, disabled, with what it needs. Another
+  part of the console can open the page at one source:
+  `requestPaletteOpen({ page: 'add-project', source: 'github' })`.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
@@ -121,6 +128,16 @@
   The X on its row discards it, with five seconds to undo.
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
   yellow tint. The open chat isn't marked.
+- **A new chat asks which project it is for.** With several projects, New chat opens a list with the
+  one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
+  folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
+  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
+  "No project" is always in the list and no longer decides the chats after it. With one project or
+  none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
+  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
+  every browser, and one that is open follows at once, as it now does for the tab limit, too. New
+  chat in the command palette now opens what the New chat button does. The quick dialog keeps what
+  you wrote when New chat is pressed again or the list of models changes.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -151,8 +168,26 @@
   in settings search.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
+- **A repository on GitHub can be cloned with the account that is signed in in the `github` worker**,
+  also a private one. "Use your GitHub account" on the page where the folder is chosen is on until
+  somebody turns it off, and this browser remembers it. When the account can't be used, the page says
+  so before there is a project. Later fetches use this computer's Git sign-in. Needs an `ide` with
+  `shell::repository::clone-with-account`.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **"Add project" is a page of the command palette.** It makes a project from a name, a folder on
+  the engine's computer, a Git address, or a repository of yours at a connected service. The
+  sidebar, ⌘O, the palette, a new chat's list of projects, Settings and the page without projects
+  all lead there. The form "New project" is gone; "Edit project" still sets the colour, more
+  folders and accounts. While a repository is being cloned, a banner above its chat's composer
+  shows the progress, also after a reload. What you write there stays, and you can send it once the
+  clone is done. "Cancel" stops it; after that, or when it failed, "Retry" clones again and "Remove
+  project" takes the project out of the list. "Local folder" works with every harness that has
+  projects. Nothing asks where a clone or a new project goes: that is Settings › Chat › "Folder for
+  projects", empty for the home folder, and when the name is taken the next free number follows. The
+  other rows need newer workers: a new project `harness::projects::create-new` and
+  the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
+  worker's `shell::repository::clone`.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -259,6 +294,9 @@
   chat picked before is still being read.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
+  had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
+  opening a chat does.
 - The context pane names a sub-agent once when its title is its display name.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was

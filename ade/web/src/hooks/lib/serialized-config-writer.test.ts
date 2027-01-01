@@ -207,7 +207,7 @@ describe('SerializedConfigWriter', () => {
       count: numeric(value, 'count') + 1,
     }))
     expect(cache).toMatchObject({ count: 1 })
-    await writer.whenIdle()
+    await expect(writer.lastStored()).resolves.toBe(false)
 
     expect(failures).toBe(1)
     await expect(writer.readForQuery()).resolves.toMatchObject({ count: 0 })

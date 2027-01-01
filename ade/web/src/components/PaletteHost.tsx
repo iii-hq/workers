@@ -13,6 +13,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FolderPlus,
   Keyboard,
   LayoutGrid,
   type LucideIcon,
@@ -32,12 +33,18 @@ import { ModelLibraryHost } from '@/components/chat/ModelLibraryHost'
 import { formatProviderLabel } from '@/components/chat/model-picker-presentation'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
 import {
+  AddProjectPage,
+  type AddProjectPageHandle,
+} from '@/components/projects/add-project/AddProjectPage'
+import { useAddProjectHost } from '@/components/projects/add-project/use-add-project-host'
+import { ProjectCloneToastCoordinator } from '@/components/projects/ProjectCloneToastCoordinator'
+import {
   RegistrySearch,
   useRegistryProviders,
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { hideSideChats } from '@/lib/chat-aside'
-import { requestChatShown } from '@/lib/chat-requests'
+import { requestChatDialog, requestChatShown } from '@/lib/chat-requests'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -56,6 +63,7 @@ import {
 } from '@/lib/onboarding/open'
 import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
+import type { PalettePage } from '@/lib/palette/open-request'
 import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import { type HeldChats, withUnlistedChats } from '@/lib/palette/unlisted-chats'
@@ -183,6 +191,9 @@ export interface PaletteHostProps {
   onThemeChange: (theme: 'light' | 'dark') => void
   /** Text the palette opens with this time (`#` for files). */
   initialQuery?: string
+  /** The page it shows instead of its search. */
+  page?: PalettePage | null
+  onPageChange?: (page: PalettePage | null) => void
 }
 
 export function PaletteHost({
@@ -195,17 +206,14 @@ export function PaletteHost({
   theme,
   onThemeChange,
   initialQuery,
+  page = null,
+  onPageChange,
 }: PaletteHostProps) {
   const { screenOptions, extPageTitles } = useScreenOptions()
-  const {
-    conversations,
-    select,
-    createNew,
-    active,
-    backend,
-    presentProviders,
-  } = useConversationsCtx()
+  const { conversations, select, active, backend, presentProviders } =
+    useConversationsCtx()
   const live = backend.id === 'real'
+  const addProjectPage = useRef<AddProjectPageHandle>(null)
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
   const sources = usePaletteSources()
@@ -227,6 +235,11 @@ export function PaletteHost({
     },
     [openScreen],
   )
+  // One that isn't here can be added there.
+  const openWorkerToSetUp = (name: string) => {
+    setPendingWorkerSearch(name, { add: true })
+    openScreen('workers')
+  }
   const openFunction = useCallback(
     (functionId: string, worker: string) => {
       setPendingWorkerSearch(worker || functionId)
@@ -455,10 +468,25 @@ export function PaletteHost({
         keywords: ['conversation', 'session'],
         icon: SquarePen,
         run: () => {
-          requestChatShown(createNew())
           openScreen('chat')
+          requestChatDialog('new-chat')
         },
       },
+      ...(live && onPageChange
+        ? [
+            {
+              id: 'action:add-project',
+              kind: 'action',
+              title: 'Add project',
+              detail: 'Open a folder or clone a repository',
+              keywords: [...(keybinding('project.add').keywords ?? [])],
+              shortcut: bindingsFor('project.add', platform)[0],
+              icon: FolderPlus,
+              keepOpen: true,
+              run: () => onPageChange({ page: 'add-project' }),
+            } satisfies PaletteEntry,
+          ]
+        : []),
       {
         id: 'action:settings',
         kind: 'action',
@@ -560,7 +588,6 @@ export function PaletteHost({
     open,
     conversations,
     openChat,
-    createNew,
     openScreen,
     onOpenSettings,
     onOpenShortcuts,
@@ -569,14 +596,52 @@ export function PaletteHost({
     chromiumMissing,
     presentProviders,
     registryProviders,
+    live,
+    onPageChange,
   ])
+  const closePalette = () => {
+    onOpenChange(false)
+    onPageChange?.(null)
+  }
+  const addProject = useAddProjectHost({
+    live,
+    chatId: page?.chatId,
+    screenOptions,
+    openScreen,
+    openChat,
+    openWorker: openWorkerToSetUp,
+    onClose: closePalette,
+    onExit: () => onPageChange?.(null),
+  })
 
   return (
     <>
       <ModelLibraryHost />
+      <ProjectCloneToastCoordinator
+        enabled={live}
+        onOpenProject={addProject.openExistingProject}
+      />
       <CommandPalette
         open={open}
-        onClose={() => onOpenChange(false)}
+        onClose={closePalette}
+        page={
+          open && page
+            ? {
+                label: 'Add project',
+                content: (
+                  <AddProjectPage
+                    // Another source is another beginning, and one asked for
+                    // before the engine's functions are known begins again.
+                    key={`${page.source ?? ''}/${!page.source || addProject.host.capabilities.loaded}`}
+                    ref={addProjectPage}
+                    source={page.source}
+                    {...addProject.host}
+                  />
+                ),
+                onEscape: () => addProjectPage.current?.back(),
+              }
+            : null
+        }
         registryNotice={
           live &&
           (registry.manualReason || registry.error || registry.searching) ? (

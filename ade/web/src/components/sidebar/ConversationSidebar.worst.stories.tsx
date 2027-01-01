@@ -435,7 +435,6 @@ function SidebarCase({ data, width, narrow }: Args) {
           chatProjects={c.projects}
           finishedUnseen={c.unseen}
           onCreate={fn()}
-          onNewProject={fn()}
           onAddProject={fn()}
           onImport={fn()}
           onCreateInProject={fn()}

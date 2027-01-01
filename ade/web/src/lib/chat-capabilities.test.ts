@@ -55,6 +55,11 @@ describe('chat capabilities (spec §0.2)', () => {
       patchMeta: true,
       folders: true,
       projects: true,
+      cloneProjects: false,
+      createNewProjects: false,
+      cloneRepositories: false,
+      cloneWithAccount: false,
+      createRepositories: false,
       setDescription: true,
       contextItems: true,
       links: true,
@@ -73,6 +78,7 @@ describe('chat capabilities (spec §0.2)', () => {
       sessionHarnesses: [],
       backgroundHarnesses: [],
       optionHarnesses: [],
+      repositorySources: [],
     })
   })
 
@@ -91,6 +97,11 @@ describe('chat capabilities (spec §0.2)', () => {
       patchMeta: true,
       folders: false,
       projects: true,
+      cloneProjects: false,
+      createNewProjects: false,
+      cloneRepositories: false,
+      cloneWithAccount: false,
+      createRepositories: false,
       setDescription: false,
       contextItems: true,
       links: false,
@@ -109,6 +120,33 @@ describe('chat capabilities (spec §0.2)', () => {
       sessionHarnesses: [],
       backgroundHarnesses: [],
       optionHarnesses: [],
+      repositorySources: [],
+    })
+  })
+
+  it('finds the services by what their workers can do', () => {
+    const caps = capabilitiesFromCatalog({
+      functions: [
+        'harness::projects::clone',
+        'shell::repository::clone',
+        'shell::repository::clone-with-account',
+        'github::repo::view',
+        'github::repo::list',
+        'github::search::repos',
+        'forge::repo::view',
+        'other::repo::list',
+      ].map((function_id) => ({ function_id })),
+    })
+    expect(caps).toMatchObject({
+      cloneProjects: true,
+      createNewProjects: false,
+      cloneRepositories: true,
+      cloneWithAccount: true,
+      createRepositories: false,
+      repositorySources: [
+        { worker: 'forge', canList: false, canSearch: false },
+        { worker: 'github', canList: true, canSearch: true },
+      ],
     })
   })
 

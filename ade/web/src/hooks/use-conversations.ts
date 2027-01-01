@@ -49,6 +49,7 @@ import {
   type SystemPromptState,
 } from '@/components/chat/system-prompt-selection'
 import { getChatProjectsState } from '@/hooks/use-chat-projects'
+import { hasDesktopPointer } from '@/hooks/use-media-query'
 import { useUnsentChats } from '@/hooks/use-unsent-chats'
 import {
   createDraftAttachmentStore,
@@ -360,6 +361,8 @@ export function deriveTitle(text: string): string {
 export interface NewDraft {
   text: string
   title?: string
+  /** It starts in no project, whatever the last one was. */
+  noProject?: boolean
   /** A page put it in a column of its own, with words of the page's: it is
       not the person's draft until they write in it. */
   placed?: boolean
@@ -383,6 +386,7 @@ export function emptyConversation(
           ...(draft.placed ? { placedDraft: true as const } : {}),
         }
       : {}),
+    ...(draft?.noProject ? { noProject: true } : {}),
     kind: 'user',
     model: defaultModel,
     thinkingLevel: defaultThinkingLevel,
@@ -392,10 +396,7 @@ export function emptyConversation(
     // folder (harness::filesystem::info) when none was ever picked — both
     // validated against the live shell and always visible in the picker chip,
     // so the folder a chat operates in is never hidden from the user.
-    // Unless the last new chat was set to "No project": then this one
-    // starts unscoped too, and is never pre-filled.
     workingDir: null,
-    ...(loadNewChatNoProject() ? { noProject: true } : {}),
     messages: [],
     started: false,
     status: 'idle',
@@ -2046,8 +2047,9 @@ export interface ConversationsApi {
    * while the chat is still a draft with no dir (an explicit pick or a
    * materialised session wins), and deliberately skips the recent-projects
    * list and the re-scope transcript notice — it is a default, not a choice.
+   * `awaits`: the project that is being cloned to `dir`.
    */
-  prefillWorkingDir: (id: string, dir: string) => void
+  prefillWorkingDir: (id: string, dir: string, awaits?: string) => void
   /**
    * Start a draft with no project: clears its folder and keeps the
    * last-used one from being pre-filled. Ignored once the chat has started.
@@ -2594,7 +2596,10 @@ export function useConversations(
       unsentConversation(blank, chat),
     )
     const legacy = loadLegacyUnsentText()
-    if (legacy) return [{ ...blank, draftText: legacy }, ...unsent]
+    if (legacy) {
+      const noProject = loadNewChatNoProject() || undefined
+      return [{ ...blank, draftText: legacy, noProject }, ...unsent]
+    }
     const open = loadActiveId()
     return unsent.some((c) => c.id === open) ? unsent : [blank, ...unsent]
   })
@@ -4281,7 +4286,8 @@ export function useConversations(
       if (!draft && activeId) claimDraftSend(activeId)
       if (pending) {
         setActiveId(pending.id)
-        requestComposerFocus()
+        // Not on a phone: as when a chat opens, its keyboard waits for a tap.
+        if (hasDesktopPointer()) requestComposerFocus()
         return pending.id
       }
       const next = startChatRef.current(draft)
@@ -4867,7 +4873,11 @@ export function useConversations(
       )
         return
       editMeta(id, (c) => {
-        const next = applyConversationMetadataPatch(c, { workingDir: dir })
+        const next = {
+          ...applyConversationMetadataPatch(c, { workingDir: dir }),
+          workingDirPrefilled: undefined,
+          workingDirAwaits: undefined,
+        }
         // A folder picked for a "No project" draft ends its no-project state.
         return dir && next.noProject ? { ...next, noProject: undefined } : next
       })
@@ -4884,10 +4894,15 @@ export function useConversations(
   )
 
   const prefillWorkingDir = useCallback(
-    (id: string, dir: string) => {
+    (id: string, dir: string, awaits?: string) => {
       patchConversation(id, (c) =>
         c.draft && c.workingDir == null && !c.noProject
-          ? { ...c, workingDir: dir }
+          ? {
+              ...c,
+              workingDir: dir,
+              workingDirPrefilled: true,
+              workingDirAwaits: awaits,
+            }
           : c,
       )
     },
@@ -5141,7 +5156,8 @@ export function useConversations(
 
   const ensureSession = useCallback(
     async (id: string, titleHint?: string) => {
-      const conv = conversations.find((c) => c.id === id)
+      // As it is now: its folder may have changed since the send began.
+      const conv = conversationsRef.current.find((c) => c.id === id)
       if (!serverEnabled || !conv) return
       const metaUpdate = preSendMetaUpdate(conv)
       if (metaUpdate) {
@@ -5228,7 +5244,7 @@ export function useConversations(
         throw err
       }
     },
-    [serverEnabled, conversations, patchConversation, letUnsentGo],
+    [serverEnabled, patchConversation, letUnsentGo],
   )
 
   /* Live mirror for the draft callbacks: they fire from debounce timers and

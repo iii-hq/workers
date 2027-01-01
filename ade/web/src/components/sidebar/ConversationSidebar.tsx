@@ -34,6 +34,7 @@ import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
 import type { SingleConversations } from '@/hooks/use-single-conversations'
 import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
+import { recentFolderPaths } from '@/lib/backend/folders'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
@@ -72,6 +73,7 @@ import {
   type KeybindingActionId,
 } from '@/lib/keybindings/registry'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { projectStartFolder } from '@/lib/new-chat-places'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { cn } from '@/lib/utils'
@@ -109,14 +111,14 @@ interface ConversationSidebarProps {
    * of the New chat row.
    */
   onClose?: () => void
-  /** Browse for a folder to remember in the folder catalogue — the Add folder row. */
+  /** Opens "Add project", the row next to New chat. */
   onAddProject?: () => void
   /** Import conversations from a file — a quiet action beside the list title. */
   onImport?: () => void
   /** Shows above the usage footer. */
   notice?: ReactNode
   /** Start a chat scoped to a project folder — a project header's plus. */
-  onCreateInProject?: (path: string) => void
+  onCreateInProject?: (path: string, orNext?: boolean) => void
   onSelect: (id: string) => void
   /** Add the next page of older chats; absent once every chat is listed. */
   onLoadMore?: () => Promise<void>
@@ -143,8 +145,6 @@ interface ConversationSidebarProps {
   onMoveToProject?: (id: string, projectId: string) => Promise<void>
   /** Show the details' "Let the agent keep it up to date" switch. */
   agentSwitch?: boolean
-  /** "New project", next to New chat. */
-  onNewProject?: () => void
   /** "Edit project" from a project's menu. */
   onEditProject?: (projectId: string) => void
   /** Chats whose last turn finished while the reader was elsewhere. */
@@ -293,7 +293,6 @@ export function ConversationSidebar({
   onSaveDetails,
   onMoveToProject,
   agentSwitch = false,
-  onNewProject,
   onEditProject,
   finishedUnseen,
 }: ConversationSidebarProps) {
@@ -1021,6 +1020,17 @@ export function ConversationSidebar({
     const harness = group.harnessId
       ? harnessEntry(harnessCatalog, group.harnessId)
       : undefined
+    const createInLast = () => {
+      const folder =
+        group.chatProject &&
+        projectStartFolder(
+          group.chatProject,
+          chatProjects ?? [],
+          recentFolderPaths(),
+        )
+      // Nobody named this folder: when it is gone, the next one will do.
+      if (folder) onCreateInProject?.(folder, true)
+    }
     return (
       <ConversationGroupHeader
         label={harness?.name ?? group.label}
@@ -1035,6 +1045,7 @@ export function ConversationSidebar({
         archived={group.archived}
         reorder={reorder}
         onCreateIn={group.archived ? undefined : onCreateInProject}
+        onCreateInLast={createInLast}
         menu={
           group.chatProject ? (
             <ProjectMenu
@@ -1043,10 +1054,7 @@ export function ConversationSidebar({
               // subagents nested under them (spec §1.3.2, P11).
               conversationCount={group.roots.length}
               narrow={narrow}
-              onNewConversation={() => {
-                const folder = group.chatProject?.folders[0]
-                if (folder) onCreateInProject?.(folder)
-              }}
+              onNewConversation={createInLast}
               onEdit={() =>
                 group.chatProject && onEditProject?.(group.chatProject.id)
               }
@@ -1197,25 +1205,14 @@ export function ConversationSidebar({
             ) : null}
           </div>
         ) : null}
-        {onNewProject && projectsMode ? (
-          <Pressable
-            onClick={onNewProject}
-            className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
-          >
-            <Plus className="size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">New project</span>
-          </Pressable>
-        ) : null}
-        {/* New project picks its folder, so with it here Add folder would be a
- second way to the same place; it stays only without projects. */}
-        {onAddProject && !(onNewProject && projectsMode) ? (
+        {onAddProject ? (
           <Pressable
             onClick={onAddProject}
-            title={hoverTitle('Add folder', 'project.add')}
+            title={hoverTitle('Add project', 'project.add')}
             className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
           >
             <Plus className="size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">Add folder</span>
+            <span className="min-w-0 flex-1 truncate">Add project</span>
             {narrow ? null : <ShortcutHint id="project.add" />}
           </Pressable>
         ) : null}

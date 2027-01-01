@@ -52,14 +52,30 @@ export function parseArrangement(value: unknown): ChatListArrangement {
   }
 }
 
+/** The arrangement the browser would not store: it lasts this visit. */
+let unsaved: ChatListArrangement | null = null
+
+// Another window's is newer, also while no list is on screen here.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === CHAT_LIST_ARRANGEMENT_KEY) unsaved = null
+  })
+}
+
 function load(): ChatListArrangement {
   if (typeof window === 'undefined') return EMPTY_ARRANGEMENT
+  if (unsaved) return unsaved
   try {
     const raw = window.localStorage.getItem(CHAT_LIST_ARRANGEMENT_KEY)
     return raw ? parseArrangement(JSON.parse(raw)) : EMPTY_ARRANGEMENT
   } catch {
     return EMPTY_ARRANGEMENT
   }
+}
+
+/** The archived projects' group keys, for a reader outside the list. */
+export function loadArchivedGroups(): ReadonlySet<string> {
+  return new Set(load().archivedGroups)
 }
 
 function save(arrangement: ChatListArrangement): void {
@@ -69,8 +85,10 @@ function save(arrangement: ChatListArrangement): void {
       CHAT_LIST_ARRANGEMENT_KEY,
       JSON.stringify(arrangement),
     )
+    unsaved = null
   } catch {
-    /* Private mode or a full store: the arrangement lasts this visit. */
+    /* Private mode or a full store. */
+    unsaved = arrangement
   }
 }
 

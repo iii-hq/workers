@@ -47,6 +47,7 @@ import {
   registrationFromRow,
 } from '@/components/observer-activity/model'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
+import { OrNoProjects } from '@/components/projects/NoProjectsHero'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -1699,6 +1700,9 @@ export function MessageList({
             worktreePicker,
           },
           ownModelList,
+        )}
+        wrapHero={(hero) => (
+          <OrNoProjects chatId={sessionId}>{hero}</OrNoProjects>
         )}
       />
     )
