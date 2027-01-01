@@ -662,6 +662,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::functions::RESUME_QUEUED_ID
         || function_id == crate::functions::SEND_QUEUED_ID
         || function_id == crate::functions::HOLD_QUEUED_ID
+        // It follows the model the person picked.
+        || function_id == crate::functions::REPICK_QUEUED_ID
         || function_id == crate::functions::STOP_AND_HOLD_ID
         || function_id == crate::functions::TEARDOWN_ID
         // The person's choice on a failed turn, of any session too.
@@ -3600,6 +3602,7 @@ pub(crate) mod tests {
         crate::functions::RESUME_QUEUED_ID,
         crate::functions::SEND_QUEUED_ID,
         crate::functions::HOLD_QUEUED_ID,
+        crate::functions::REPICK_QUEUED_ID,
         crate::functions::STOP_AND_HOLD_ID,
         "harness::ask::answer",
         "harness::ask::settle",
