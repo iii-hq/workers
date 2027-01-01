@@ -180,7 +180,7 @@ fn changed(mut row: Value, change: Value) -> Value {
 
 fn job(id: &str) -> Value {
     let row = work("list_jobs")["answer"]["jobs"][0].clone();
-    changed(row, json!({ "id": format!("{id}@1") }))
+    changed(row, json!({ "id": format!("{id}@1"), "job_id": id }))
 }
 
 fn server(change: Value) -> Value {
