@@ -17,11 +17,13 @@ use crate::config::ChatClientConfig;
 use crate::core::Core;
 use crate::events::{ChatEvent, ON_EVENT};
 use crate::link::{HERE, Link, NOT_A_MEMBER, Server, ask, plain};
+use crate::others::Others;
 use crate::personal::{REMIND, SAVED};
 use crate::session::{Note, Session, Stage, passing};
 use crate::store::{NEWER_DATA, Store, broken};
 use crate::uploads::Uploads;
-use crate::{now_ms, remind, vault, view};
+use crate::voice::Recordings;
+use crate::{agents, now_ms, remind, things, vault, view};
 
 /// The SDK dials again by itself after 2 s; a look twice a second sees every lost connection.
 const WATCH_EVERY: Duration = Duration::from_millis(500);
@@ -30,6 +32,8 @@ const SYNC_EVERY: Duration = Duration::from_secs(45);
 const RETRY_EVERY: Duration = Duration::from_secs(4);
 /// How often it is looked who came and went, and whether a status is over.
 const PEOPLE_EVERY: Duration = Duration::from_secs(1);
+/// How often it is looked for files that were never sent, besides at each connection.
+const SWEEP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a connection that was cut may take to be back before anybody is told.
 const QUIET: Duration = Duration::from_secs(2);
 /// More new messages than this at once are read by the page, not sent to it.
@@ -44,6 +48,8 @@ pub struct Chat {
     outside: RwLock<Outside>,
     wake: Notify,
     pub uploads: Uploads,
+    pub others: Others,
+    pub recordings: Recordings,
 }
 
 #[derive(Clone)]
@@ -92,11 +98,13 @@ pub struct Status {
     /// In `new_machine`, once the open channels can be read here: how many private conversations of this person open
     /// when the machine is let in. Null when nothing can be read yet.
     pub locked: Option<u32>,
-    /// What can be done where the server reads, which an older one refuses. In private conversations all of it can.
+    /// What can be done here: where the server reads, which an older one refuses (in private conversations all of that
+    /// can), and with the other workers of this machine.
     pub can: Can,
 }
 
-/// In the open channels, whose server keeps only what it knows, or says that it keeps the rest.
+/// The first four are about the open channels, whose server keeps only what it knows, or says that it keeps the rest. The
+/// others say whether to show the button at all.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
@@ -108,16 +116,25 @@ pub struct Can {
     pub emoji: bool,
     /// Who is active, and what people say of themselves.
     pub people: bool,
+    /// Cards of another worker can be added (`chat-client::thing::kinds` says of which).
+    pub things: bool,
+    /// Voice messages can be recorded. Whether somebody writes the words down is what `chat-client::voice::begin` says.
+    pub voice: bool,
+    /// A message can be given to an agent.
+    pub agents: bool,
 }
 
 impl Can {
-    fn of(session: &Session) -> Self {
+    fn of(session: &Session, others: &Others) -> Self {
         let new = session.server_does(UNKNOWN);
         Self {
             pins: new,
             bookmarks: new,
             emoji: new,
             people: session.server_does(PEOPLE),
+            things: things::any(others),
+            voice: true,
+            agents: agents::can_run(others),
         }
     }
 }
@@ -182,6 +199,8 @@ impl Chat {
             outside: RwLock::default(),
             wake: Notify::new(),
             uploads: Uploads::default(),
+            others: Others::default(),
+            recordings: Recordings::default(),
         })
     }
 
@@ -268,7 +287,7 @@ impl Chat {
             locked: open.as_ref().and_then(|o| o.session.locked()),
             can: open
                 .as_ref()
-                .map_or_else(Can::default, |o| Can::of(&o.session)),
+                .map_or_else(Can::default, |o| Can::of(&o.session, &self.others)),
         }
     }
 
@@ -623,6 +642,7 @@ impl Chat {
         watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let (mut hello, mut sync) = (Instant::now(), Instant::now());
         let mut again = true;
+        let mut swept: Option<Instant> = None;
         // When what the person keeps may go out: after an error, not at once again.
         let mut own = Instant::now();
         loop {
@@ -661,6 +681,17 @@ impl Chat {
                         again = session.read_again().await.unwrap_or_else(|error| {
                             tracing::warn!(%error, "a conversation is read again later");
                             false
+                        });
+                    }
+                    if session.stage() == Stage::Ready
+                        && swept.is_none_or(|at| at.elapsed() >= SWEEP_EVERY)
+                    {
+                        swept = Some(Instant::now());
+                        let session = session.clone();
+                        tokio::spawn(async move {
+                            if let Err(error) = session.sweep().await {
+                                tracing::debug!(%error, "what was not sent goes later");
+                            }
                         });
                     }
                     let due = session.clone();
@@ -747,6 +778,7 @@ async fn tell(
         let mut typing = Vec::new();
         let mut personal = BTreeSet::new();
         let mut around = BTreeSet::new();
+        let mut held = BTreeSet::new();
         for note in all {
             match note {
                 Note::Status => status = true,
@@ -764,6 +796,10 @@ async fn tell(
                 Note::Personal { keys } => personal.extend(keys),
                 Note::People { people } => around.extend(people),
                 Note::Arrived { ids } => arrived.extend(ids),
+                Note::Held {
+                    conversation,
+                    thread,
+                } => drop(held.insert((conversation, thread))),
                 Note::Machine { name, waiting } => {
                     lists = true;
                     machines.push(ChatEvent::Machine { name, waiting });
@@ -821,6 +857,12 @@ async fn tell(
                     conversation,
                     thread,
                     person: view::person_ref(&core, &person),
+                });
+            }
+            for (conversation, thread) in held {
+                events.push(ChatEvent::Held {
+                    conversation,
+                    thread,
                 });
             }
             let people: Vec<_> = around

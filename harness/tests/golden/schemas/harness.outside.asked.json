@@ -1,0 +1,58 @@
+{
+  "function_id": "harness::outside::asked",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "ask_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "ask_id"
+    ],
+    "title": "AskedRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "by": {
+        "description": "What makes the call, as its worker named it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "card": {
+        "additionalProperties": true,
+        "description": "The permission object of a card: the function and what it is given.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "expires_ms": {
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "waiting": {
+        "description": "`false`: answered with no, used, too old, or never asked.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "waiting"
+    ],
+    "title": "AskedResponse",
+    "type": "object"
+  }
+}
