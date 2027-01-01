@@ -74,7 +74,8 @@ a `harness::ask` call and its result whose `origin` is `{ person_only: true }`.
 No model reads those entries: the harness leaves them out of every read of a
 chat (the context, a compaction, a hand-off to another harness, a side chat), so
 an agent gets the message only when the person delivers it. What its own calls
-return, and what it or a widget observes, comes without the text too. A message
+return, and what it, a widget or a script of it observes, comes without the text
+too. A message
 that can't be shown in the chat is not asked about, and the sender is told.
 
 - **Deliver** gives the message and lets these two chats write to each other

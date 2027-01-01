@@ -255,6 +255,23 @@ pub fn without_person_only(function_id: &str, mut answer: Value) -> Value {
     answer
 }
 
+/// The reads that answer with a conversation's entries. An observer gets their
+/// answers from the engine, past [`without_person_only`].
+const ENTRY_READS: &[&str] = &[
+    "session::messages",
+    "session::messages-range",
+    "session::messages-tail",
+    "session::get-message",
+];
+
+/// What a guest's observer of `source` adds to its own filters: no event about
+/// an entry that only the person sees.
+pub(crate) fn observer_filter(source: &str) -> Option<Value> {
+    source
+        .starts_with("session::on-message-")
+        .then(|| json!({ "input.origin.person_only": { "$ne": true } }))
+}
+
 fn operator_only(function_id: &str) -> String {
     format!("operator-only function `{function_id}` is not available through code-runner")
 }
@@ -419,6 +436,12 @@ pub(crate) fn validate_observe(
     metadata: Option<&Value>,
 ) -> Result<(), String> {
     validate_function(source)?;
+    if ENTRY_READS.contains(&source) {
+        return Err(format!(
+            "observing `{source}` is not available through code-runner: observe \
+             session::on-message-added for what is written, or call it"
+        ));
+    }
     validate_observer_call(target)?;
     match metadata.and_then(harness_mark) {
         Some(mark) => Err(format!(
