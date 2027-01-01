@@ -92,6 +92,9 @@ pub struct Deps {
     /// The spoken messages whose person stopped speaking; see
     /// [`crate::side_chat::consult::talk`].
     pub settled: crate::side_chat::consult::talk::Settled,
+    /// The calls made outside a turn that wait for the person's yes; see
+    /// [`crate::functions::outside`].
+    pub outside: crate::functions::outside::Asks,
 }
 
 impl Deps {
@@ -140,6 +143,7 @@ impl Deps {
             accounts_facade: crate::accounts_facade::Hub::default(),
             consults: crate::side_chat::consult::Consults::default(),
             settled: crate::side_chat::consult::talk::Settled::default(),
+            outside: crate::functions::outside::Asks::default(),
         }
     }
 
