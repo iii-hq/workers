@@ -2693,7 +2693,8 @@ export function useConversations(
         ...choices,
         id: chatId,
         draftText:
-          returned || since === text
+          // The box sends without the blanks around the words.
+          returned || since?.trim() === text.trim()
             ? text
             : [text, since].filter(Boolean).join('\n\n'),
       }
