@@ -103,7 +103,7 @@ const LIST_TIMEOUT_MS = 10_000
 
 /** Requests with more to show than a question: their card in the transcript
  *  answers them. */
-const CARD_OBJECTS = ['permission', 'trust', 'terminal', 'held_message']
+const CARD_OBJECTS = ['permission', 'trust', 'terminal', 'held_message', 'form']
 
 /** The kinds `harness::ask::answer` lets a person dismiss. */
 const DISMISSIBLE_KINDS = new Set(['scope', 'routine', 'run_health'])

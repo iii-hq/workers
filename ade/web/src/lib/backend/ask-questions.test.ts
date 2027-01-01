@@ -61,7 +61,7 @@ describe('a stored question', () => {
     })
   })
 
-  it.each(['permission', 'trust', 'terminal', 'held_message'])(
+  it.each(['permission', 'trust', 'terminal', 'held_message', 'form'])(
     'with a %s object keeps its own card',
     (name) => expect(parseAskEntry(row({ [name]: { v: 2 } }))).toBeNull(),
   )
