@@ -305,6 +305,10 @@ describe('under the words', () => {
     w.emoji = [teamEmoji('lgtm')]
     const { host } = await open(w, {})
     await into(host)
+    // A phone writes the @ itself.
+    expect(host.findAll('mention')).toHaveLength(0)
+    await host.env({ width: 1280, windowClass: 'wide' })
+    await host.tick(20)
     await type(host, 'hi')
     await press(host, 'mention')
     expect(field(host)).toBe('hi @')

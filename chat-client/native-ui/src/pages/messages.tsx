@@ -96,8 +96,13 @@ export function Messages(props: {
   const below = () => over() - 2
   /** How wide the words of a message may be. */
   const room = () => props.column - 2 * props.side - indent()
-  /** A card is no wider than it is worth. On a phone it takes the line. */
-  const width = (most: number) => (isWide() && !props.narrow ? Math.min(most, room() - MENU) : null)
+  /** A card is no wider than it is worth. Where there is no more room than that, as on a phone, it takes the line. */
+  const width = (most: number) => {
+    const free = room() - MENU
+    return free > most ? most : isWide() && !props.narrow ? free : null
+  }
+  /** An open foldable is a phone to the app, and has the room of a small window. */
+  const hasLine = () => isWide() || room() > CARD
   /** It begins at a message and goes on after it. The list is made anew when that changes. */
   const goesOn = props.talk.part() === 'after'
   const title = () =>
@@ -343,7 +348,7 @@ export function Messages(props: {
       selected
       gap={6}
       padding={[7, 11]}
-      alignSelf={isWide() ? 'start' : 'stretch'}
+      alignSelf={hasLine() ? 'start' : 'stretch'}
       onPress={original}
       onLongPress={menu}
     >
@@ -353,7 +358,7 @@ export function Messages(props: {
           visible={p.of.isBrief}
           role="small"
           tone="muted"
-          weight={isWide() ? 0 : 1}
+          weight={hasLine() ? 0 : 1}
           maxLines={1}
           text={p.of.brief}
         />
@@ -391,7 +396,7 @@ export function Messages(props: {
         </Row>
       </Row>
       <Row visible={p.row.hasNote} gap={6} align="center">
-        <Icon name={p.row.noteIcon} size={12} tone={p.row.noteTone} />
+        <Icon visible={p.row.hasNoteIcon} name={p.row.noteIcon} size={12} tone={p.row.noteTone} />
         <Text role="small" tone={p.row.noteTone} weight={1} text={p.row.note} />
         <Button visible={p.row.failed} small text="Send again" onPress={retry} />
       </Row>
@@ -558,9 +563,12 @@ export function Messages(props: {
           (row) => (
             <Column gap={4} padding={[over(), 0, below(), 0]}>
               <Over row={row} />
-              <Row gap={8} padding={[0, 0, 0, indent()]} align="center">
-                <Text visible={row.isEvent} role="small" tone="muted" text={row.name} />
-                <Markdown visible={row.me} weight={1} text={row.text} images={row.images} />
+              <Row visible={row.isEvent} wrap gap={8} justify="center" align="center">
+                <Text testTag="happened" role="small" tone="muted" align="center" text={row.name} />
+                <Timestamp at={row.at} style="time" role="codeSmall" tone="faint" />
+              </Row>
+              <Row visible={row.me} gap={8} padding={[0, 0, 0, indent()]} align="center">
+                <Markdown weight={1} text={row.text} images={row.images} />
                 <Marks row={row} />
                 <More row={row} />
               </Row>

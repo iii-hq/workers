@@ -42,7 +42,7 @@ import { discards, type Field } from '../half-done'
 import { useHeld } from '../held'
 import { closed, goesOn, isOn, lastWord, MARKS, withLink, withMark } from '../marks'
 import { used } from '../own'
-import { hasHeads, joined } from '../parts'
+import { hasHeads, isWide, joined } from '../parts'
 import { Paused } from '../paused'
 import { namesOf, withoutQuestion } from '../question'
 import { quoted, setQuoted } from '../quote'
@@ -97,8 +97,8 @@ export function Composer(props: {
   const text = () => (editing() ? edited() : textIn(key))
   /** How wide it is inside, without its edge and the room beside that. */
   const room = () => props.column - 2 * props.side - 22
-  /** Five of them between the first button and the last, which the smallest phones have less room for. */
-  const tool = () => Math.min(TOOL, Math.floor((room() - 2 * BOX) / 5))
+  /** Up to five of them between the first button and the last, which the smallest phones have less room for. */
+  const tool = () => Math.min(TOOL, Math.floor((room() - 2 * BOX) / (isWide() ? 5 : 4)))
   let told = 0
   drafts.place(key, props.conversation.id, props.thread)
   const cancel = async () => {
@@ -633,14 +633,27 @@ export function Composer(props: {
                   active={formatting()}
                   onPress={() => setFormatting((on) => !on)}
                 />
-                <IconButton
+                {/* The icons of this catalogue have no face: `smile` comes with `MessageField`. */}
+                <Text
                   testTag="add-emoji"
-                  icon="heart"
-                  label="Emoji"
-                  size={tool()}
+                  text="🙂"
+                  a11yLabel="Emoji"
+                  size={18}
+                  align="center"
+                  width={tool()}
+                  padding={[7, 0]}
                   onPress={() => setSheet('emoji')}
                 />
-                <IconButton testTag="mention" icon="at-sign" label="Mention somebody" size={tool()} onPress={mention} />
+                {/* On a phone the keyboard has it, one touch away. */}
+                <Show when={isWide()}>
+                  <IconButton
+                    testTag="mention"
+                    icon="at-sign"
+                    label="Mention somebody"
+                    size={tool()}
+                    onPress={mention}
+                  />
+                </Show>
                 <Show when={!editing() && status()?.can.voice}>
                   <IconButton
                     testTag="speak"
