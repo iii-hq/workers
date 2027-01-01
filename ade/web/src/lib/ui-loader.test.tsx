@@ -816,6 +816,41 @@ describe('injectable page configuration metadata', () => {
 
     harness.stop()
   })
+
+  it('lets a page without that header open its settings, if it has any', async () => {
+    const seen: Record<string, boolean> = {}
+    const pages: UiModule = {
+      default(host) {
+        const register = (id: string, configurationId?: string) =>
+          host.pages.register({
+            id,
+            title: id,
+            configurationId,
+            render: ({ openConfiguration }) => {
+              seen[id] = openConfiguration !== undefined
+              return null
+            },
+          })
+        register('with-settings', 'browser')
+        register('without-settings')
+      },
+    }
+    const harness = createHarness({ importModule: vi.fn(async () => pages) })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'browser/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(getExtPage('without-settings')).toBeDefined())
+    for (const id of ['with-settings', 'without-settings']) {
+      const Page = getExtPage(id)?.render
+      if (!Page) throw new Error(`${id} was not registered`)
+      renderToStaticMarkup(
+        <Page panelSide="left" tabId="tab-1" paneId="tab-1:pane:0" visible />,
+      )
+    }
+    expect(seen).toEqual({ 'with-settings': true, 'without-settings': false })
+    harness.stop()
+  })
 })
 
 describe('injectable UI script updates', () => {

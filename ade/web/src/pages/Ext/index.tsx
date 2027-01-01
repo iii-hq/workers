@@ -13,16 +13,21 @@
  * notice says so and opens Engines.
  */
 
+import { useLayoutEffect, useMemo, useRef } from 'react'
 import { engineUi } from '@/components/engine/engine-ui'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { PageHeader, PageShell } from '@/components/ui/PageChrome'
-import { usePanelContext } from '@/lib/panel-context'
+import { useFreshContext, usePanelContext } from '@/lib/panel-context'
 import {
   useExtPages,
   useWorkerPagesOff,
   WORKER_PAGES_OFF,
 } from '@/lib/ui-slots'
-import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+import type {
+  LentTabs,
+  PageCommandsApi,
+  PanelSide,
+} from '@/types/injectable-ui'
 
 interface ExtPageProps {
   /** The registered page to render. */
@@ -55,11 +60,16 @@ interface ExtPageProps {
    * filesystem-shaped pages can follow the chat's folder.
    */
   workingDir?: string | null
-  /** Active chat id for session-scoped reactive pages. */
+  /** The chat the page belongs to, else the one used last. */
   conversationId?: string | null
+  /** The page is this chat's own: only what that chat sends reaches it. */
+  ownedByChat?: boolean
   /** Report unsaved work so closing the pane or workspace asks first. */
   setDirty?: (dirty: boolean | string) => void
   commands?: PageCommandsApi
+  /** Where a panel's row can show the page's own tabs. */
+  onLendTabs?: (pageTabId: string, tabs: LentTabs | null) => void
+  onBringToFront?: () => void
 }
 
 export function ExtPage({
@@ -71,13 +81,38 @@ export function ExtPage({
   onRequestClose,
   workingDir,
   conversationId,
+  ownedByChat = false,
   setDirty,
   commands,
+  onLendTabs,
+  onBringToFront,
 }: ExtPageProps) {
-  const panelContext = usePanelContext(pageId)
   const pages = useExtPages()
   const pagesOff = useWorkerPagesOff()
   const page = [...pages].reverse().find((p) => p.id === pageId)
+  const owner = ownedByChat ? (conversationId ?? null) : null
+  const panelContext = useFreshContext(
+    paneId,
+    usePanelContext(pageId, owner ?? undefined),
+    owner,
+    page !== undefined,
+  )
+  const lendTabs = useMemo(
+    () => onLendTabs && ((tabs: LentTabs | null) => onLendTabs(paneId, tabs)),
+    [onLendTabs, paneId],
+  )
+  // The same function at every draw, for a page that names it in an effect.
+  const bringRef = useRef(onBringToFront)
+  bringRef.current = onBringToFront
+  const canBring = onBringToFront !== undefined
+  const bringToFront = useMemo(
+    () => (canBring ? () => bringRef.current?.() : undefined),
+    [canBring],
+  )
+  // What a page lends goes with it, also when its worker brings a new one. In
+  // the layout phase: the new one may lend its own in the same commit.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the page is the trigger.
+  useLayoutEffect(() => () => lendTabs?.(null), [lendTabs, page])
 
   if (!page) {
     return (
@@ -118,6 +153,8 @@ export function ExtPage({
         conversationId={conversationId}
         setDirty={setDirty}
         commands={commands}
+        lendTabs={lendTabs}
+        bringToFront={bringToFront}
       />
     </div>
   )

@@ -8,8 +8,15 @@
  */
 
 import { useLayoutEffect, useRef } from 'react'
+import { bringBack } from '@/lib/full-pane'
 
-let requested: string | null = null
+/** With `forChat`, the chat whose pane of that screen is meant. */
+export interface PaneFocusRequest {
+  screen: string
+  forChat?: string | null
+}
+
+let requested: PaneFocusRequest | null = null
 let pending: AbortController | undefined
 
 // A worker may register seconds after the pane opens. Give up as soon as
@@ -45,20 +52,23 @@ function beginRequest(stage: 'layout' | 'screen' | 'target'): AbortSignal {
   return signal
 }
 
-export function requestPaneFocus(screen: string): void {
+export function requestPaneFocus(
+  screen: string,
+  forChat?: string | null,
+): void {
   beginRequest('screen')
-  requested = screen
+  requested = { screen, forChat }
 }
 
-/** The pending screen, if it is among `screens`; consuming clears it. */
+/** The pending request, if its screen is among `screens`; consuming clears it. */
 export function takePaneFocusRequest(
   screens: readonly (string | null)[],
-): string | null {
+): PaneFocusRequest | null {
   if (requested === null) return null
-  if (!screens.includes(requested)) return null
-  const screen = requested
+  if (!screens.includes(requested.screen)) return null
+  const request = requested
   clearPaneFocusRequest()
-  return screen
+  return request
 }
 
 export function clearPaneFocusRequest(): void {
@@ -73,10 +83,16 @@ export function focusPane(root: HTMLElement, restore = false): void {
   // Other tabs stay mounted behind the shown one. Their targets never win,
   // even while the shown page is still waiting for its worker.
   const page = root.querySelector('[data-pane-tab-shown]') ?? root
-  const target = () => page.querySelector<HTMLElement>('[data-autofocus]')
+  // `tab` alone is for a click on one of the page's own tabs: a file that is
+  // open after a reload must not take the first letter somebody presses.
+  const target = () =>
+    page.querySelector<HTMLElement>(
+      '[data-autofocus]:not([data-autofocus="tab"])',
+    )
   const available = () =>
     document.activeElement === document.body || document.activeElement === root
   if (restore && !available()) return
+  bringBack(root)
   const ready = target()
   if (ready) {
     ready.focus({ preventScroll: true })

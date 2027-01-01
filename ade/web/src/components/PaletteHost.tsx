@@ -16,6 +16,7 @@ import {
   Keyboard,
   LayoutGrid,
   type LucideIcon,
+  Maximize2,
   Moon,
   PanelLeft,
   PanelRight,
@@ -36,9 +37,15 @@ import {
   useRegistryProviders,
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import {
+  MOBILE_LAYOUT_QUERY,
+  SINGLE_PANEL_QUERY,
+  useMediaQuery,
+} from '@/hooks/use-media-query'
 import { hideSideChats } from '@/lib/chat-aside'
 import { requestChatShown } from '@/lib/chat-requests'
 import { useConversationsCtx } from '@/lib/conversations-context'
+import { opensFull } from '@/lib/full-pane'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
   bindingsFor,
@@ -85,6 +92,7 @@ type WorkspaceActionId = Extract<
   | 'panel.splitLeft'
   | 'panel.next'
   | 'panel.previous'
+  | 'panel.full'
   | 'workspace.next'
   | 'workspace.previous'
   | 'workspace.close'
@@ -117,6 +125,12 @@ const WORKSPACE_ACTIONS: ReadonlyArray<{
     id: 'panel.previous',
     detail: 'Move focus to the panel on the left',
     icon: ArrowLeftToLine,
+  },
+  {
+    id: 'panel.full',
+    detail:
+      'Fill the workspace with this panel, or the one closed last; again brings all back',
+    icon: Maximize2,
   },
   {
     id: 'workspace.next',
@@ -167,6 +181,8 @@ export interface PaletteWorkspace {
   close: (id: string) => void
   step: (delta: 1 | -1) => void
   split: (side: 'left' | 'right') => void
+  /** Fill the tab with the pane in use, or bring the others back. */
+  toggleFullPane: () => void
   focusPane: (delta: 1 | -1) => void
 }
 
@@ -206,6 +222,8 @@ export function PaletteHost({
     presentProviders,
   } = useConversationsCtx()
   const live = backend.id === 'real'
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  const singlePanel = useMediaQuery(SINGLE_PANEL_QUERY)
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
   const sources = usePaletteSources()
@@ -335,18 +353,22 @@ export function PaletteHost({
       'panel.splitLeft': () => workspace.split('left'),
       'panel.next': () => workspace.focusPane(1),
       'panel.previous': () => workspace.focusPane(-1),
+      'panel.full': workspace.toggleFullPane,
       'workspace.next': () => workspace.step(1),
       'workspace.previous': () => workspace.step(-1),
       'workspace.close': () => workspace.close(workspace.activeTabId),
     }
     const several = workspace.tabs.length > 1
-    const panes = tabColumns(
+    const shown =
       workspace.tabs.find((tab) => tab.id === workspace.activeTabId) ??
-        workspace.tabs[0],
-    )
+      workspace.tabs[0]
+    const panes = tabColumns(shown)
     const offered = (id: WorkspaceActionId): boolean => {
       if (id === 'workspace.create') return workspace.canCreate
       if (id === 'panel.split' || id === 'panel.splitLeft') return true
+      // One panel is all there is room for anyway.
+      if (id === 'panel.full')
+        return !singlePanel && (panes > 1 || opensFull(shown))
       if (id === 'panel.next' || id === 'panel.previous') return panes > 1
       return several
     }
@@ -551,6 +573,7 @@ export function PaletteHost({
 
     return [...actions, ...commands, ...workspaces, ...pages, ...chats]
   }, [
+    phone,
     screenOptions,
     extPageTitles,
     workspace,

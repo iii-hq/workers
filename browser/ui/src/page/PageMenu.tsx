@@ -42,6 +42,9 @@ interface PageMenuProps {
   zoom: number
   devtoolsOpen: boolean
   canSendToChat: boolean
+  /** Other chats' tabs: whether they are shown, and the switch. */
+  otherTabs?: { shown: boolean; show: (all: boolean) => void }
+  onOpenSettings?: () => void
 }
 
 export function PageMenu({
@@ -49,6 +52,8 @@ export function PageMenu({
   zoom,
   devtoolsOpen,
   canSendToChat,
+  otherTabs,
+  onOpenSettings,
 }: PageMenuProps) {
   const row = (
     label: string,
@@ -77,6 +82,11 @@ export function PageMenu({
       <DropdownMenuContent align="end" sideOffset={6} className="br-ui-menu">
         {row('New tab', 'newTab')}
         {row('New incognito tab', 'newIncognitoTab')}
+        {otherTabs ? (
+          <DropdownMenuItem onSelect={() => otherTabs.show(!otherTabs.shown)}>
+            {otherTabs.shown ? "Only this chat's tabs" : 'Show all tabs'}
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuSeparator />
         {row('Downloads', 'showDownloads')}
         {row('Find in page', 'findInPage')}
@@ -140,6 +150,12 @@ export function PageMenu({
         <DropdownMenuSeparator />
         {row('Saved annotations', 'openSavedSets')}
         {row('Browser diagnostics', 'showDiagnostics')}
+        {onOpenSettings ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={onOpenSettings}>Browser settings…</DropdownMenuItem>
+          </>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   )

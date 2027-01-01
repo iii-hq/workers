@@ -204,6 +204,11 @@ interface SessionViewProps {
   onNewTab: (incognito: boolean) => void
   /** A load this pane started began or ended (the tab strip's spinner). */
   onLoadingChange?: (sessionId: string, loading: boolean) => void
+  /** Other chats' tabs, for the menu: whether they are shown, and the switch.
+   * Only where the page draws no strip, which has it otherwise. */
+  otherTabs?: { shown: boolean; show: (all: boolean) => void }
+  /** The browser's settings, for the menu where the page has no header. */
+  onOpenSettings?: () => void
 }
 
 export function SessionView({
@@ -217,6 +222,8 @@ export function SessionView({
   onSessionsRefresh,
   onNewTab,
   onLoadingChange,
+  otherTabs,
+  onOpenSettings,
 }: SessionViewProps) {
   const sessionId = session.session_id
   const asleep = session.active === false
@@ -1264,6 +1271,8 @@ export function SessionView({
             zoom={zoom}
             devtoolsOpen={devtoolsOpen}
             canSendToChat={typeof host.chat?.compose === 'function'}
+            otherTabs={otherTabs}
+            onOpenSettings={onOpenSettings}
             actions={{
               newTab: () => onNewTab(false),
               newIncognitoTab: () => onNewTab(true),

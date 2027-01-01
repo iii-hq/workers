@@ -187,6 +187,32 @@ or when a column starts closing. Older consoles omit it, so check
 separately with `document.visibilityState`. A modal or a change of focus
 leaves the page's layout visibility unchanged.
 
+A page with tabs of its own can lend them to its panel's row with
+`PageRenderProps.lendTabs`, instead of a second row below it:
+
+```tsx
+useEffect(() => {
+  lendTabs?.({
+    tabs: files?.map((file) => ({
+      id: file.path,
+      title: file.name,
+      glyph: 'file',
+      hint: file.path,
+      unsaved: file.dirty,
+    })) ?? null, // still reading
+    activeId: shown,
+    onSelect: show,
+    onClose: close, // resolves with whether the panel may close with the last one
+    onNew: { label: 'New file', run: create },
+  })
+})
+
+return lendTabs ? <Editor /> : <PageShell>{/* header, own tabs */}</PageShell>
+```
+
+The row draws again only when something visible changed, and calls the
+functions given last. `null` takes the tabs back; so does the page going away.
+
 Any workspace screen, a built-in one like `traces` included, opens the same
 local way, placed beside a screen of your choice in the tab the operator is
 looking at, with no bus round trip:

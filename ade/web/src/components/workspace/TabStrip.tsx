@@ -851,12 +851,20 @@ function OverflowMenu({
 }
 
 interface RenameInputProps {
+  label?: string
+  className?: string
   initial: string
   onCommit: (name: string) => void
   onCancel: () => void
 }
 
-function RenameInput({ initial, onCommit, onCancel }: RenameInputProps) {
+export function RenameInput({
+  initial,
+  onCommit,
+  onCancel,
+  label = 'Rename workspace',
+  className = 'w-40 text-sm text-foreground',
+}: RenameInputProps) {
   const [draft, setDraft] = useState(initial)
   const inputRef = useRef<HTMLInputElement>(null)
   const settledRef = useRef(false)
@@ -882,9 +890,9 @@ function RenameInput({ initial, onCommit, onCancel }: RenameInputProps) {
         else if (e.key === 'Escape') settle(false)
       }}
       onBlur={() => settle(true)}
-      aria-label="Rename workspace"
+      aria-label={label}
       name="tab-name"
-      className="w-40 bg-transparent font-inter text-sm text-foreground outline-none"
+      className={cn('bg-transparent font-inter outline-none', className)}
     />
   )
 }

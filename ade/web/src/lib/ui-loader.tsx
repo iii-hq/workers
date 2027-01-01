@@ -29,7 +29,10 @@ import { MESSAGE_BLOCK_TAG } from '@/lib/message-blocks'
 import { registerPageCommands } from '@/lib/page-commands'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
-import { PaneConfigurationProvider } from '@/lib/pane-configuration'
+import {
+  openPaneConfiguration,
+  PaneConfigurationProvider,
+} from '@/lib/pane-configuration'
 import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
@@ -251,15 +254,22 @@ function makeHost(
     pages: {
       register(page) {
         const Body = page.render
+        const { configurationId } = page
+        const openConfiguration = configurationId
+          ? () => void openPaneConfiguration(configurationId)
+          : undefined
         return track(
           registerExtPage({
             ...page,
             scope,
             path,
             render: (renderProps) => (
-              <PaneConfigurationProvider configurationId={page.configurationId}>
+              <PaneConfigurationProvider configurationId={configurationId}>
                 <ScopedExtension scope={scope} path={path}>
-                  <Body {...renderProps} />
+                  <Body
+                    {...renderProps}
+                    openConfiguration={openConfiguration}
+                  />
                 </ScopedExtension>
               </PaneConfigurationProvider>
             ),

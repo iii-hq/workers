@@ -94,6 +94,8 @@ export interface PanelContextEvent<T extends JsonValue = JsonValue> {
   /** Registered page id that owns this context. */
   pageId: string
   context: T
+  /** The chat it was sent from. A chat's own panel gets only that chat's. */
+  conversationId?: string | null
 }
 
 export interface PanelOpenRequest<T extends JsonValue = JsonValue> {
@@ -101,6 +103,11 @@ export interface PanelOpenRequest<T extends JsonValue = JsonValue> {
   pageId: string
   /** Worker-defined, JSON-serializable context delivered to that page. */
   context?: T
+  /**
+   * The chat the page is opened for. Leave it out for the chat the person is
+   * using, which is right for anything they just clicked.
+   */
+  conversationId?: string
 }
 
 /** A workspace screen placed from this browser, in the tab on screen. */
@@ -172,6 +179,82 @@ export interface DecisionChatHandle {
   close(): void
 }
 
+/** A page's own tab as the row of its panel shows it. Data only: the console
+    draws it. */
+export interface LentTab {
+  /** The page's own id for it, unique among the tabs it lends. */
+  id: string
+  /** Shown as plain text. */
+  title: string
+  /** An image as a `data:image/` address of at most 64 KB. Anything else is
+      ignored, and `glyph` shows. */
+  icon?: string
+  /** Shown without an `icon`. Default: the page's own icon. */
+  glyph?: 'globe' | 'private' | 'file' | 'diff' | 'branch' | 'terminal'
+  /** In place of the icon: `loading` a circle, `waiting` a raised hand, for a
+      tab that needs the person. `asleep` is drawn pale. */
+  state?: 'loading' | 'waiting' | 'asleep'
+  /** Who has it, beside the title until the pointer is on the tab. */
+  mark?: 'agent' | 'agent-resting' | 'person'
+  /** What the tooltip and a screen reader add to the title: "An agent works
+      here", a file's full path. */
+  hint?: string
+  /** A small second text after the title, for tabs of the same name: "Staged".
+      Plain text. */
+  detail?: string
+  /** It has unsaved work: a dot where the close is, until one points at it. */
+  unsaved?: boolean
+  /** The next one opened takes its place, unless the person keeps it
+      (`onKeep`). The title is in italics. */
+  preview?: boolean
+  /** The title's colour, by what Git says of the file. `missing` is struck
+      through. */
+  tone?: 'added' | 'modified' | 'renamed' | 'deleted' | 'missing'
+}
+
+/** A row of a lent tab's right-click menu. */
+export interface LentMenuItem {
+  /** Unique in the menu. */
+  id: string
+  label: string
+  disabled?: boolean
+  /** A line above it. */
+  separated?: boolean
+  run(): void
+}
+
+export interface LentTabs {
+  /** `null` while the page is still reading them. With none or `null` the row
+      shows the page's own single tab, so there is always a way to the page. */
+  tabs: readonly LentTab[] | null
+  /** The one the page shows. The row marks it while the page is in front. */
+  activeId: string | null
+  /** The person picked one. The console brings the page to the front, and after
+      a click (not the arrow keys, not a finger) moves the focus to the page's
+      `data-autofocus="tab"` once `activeId` is this one: leave both alone.
+      `"open tab"` is for an element that also takes it when the page opens. */
+  onSelect(id: string): void
+  /** The person closes one; the page may ask first. Resolves with whether the
+      panel may close, as by its own ×, if that was the last one: `false` when
+      the person kept it, or when the page still shows something else, such as
+      a terminal below its files. The row shows what `tabs` says either way. A
+      list that gets empty in any other way closes nothing. */
+  onClose(id: string): Promise<boolean>
+  /** Dropped before `beforeId`, or last (`null`). Without it they stay put. */
+  onMove?(id: string, beforeId: string | null): void
+  /** A double click on a tab with `preview`: it stays. */
+  onKeep?(id: string): void
+  /** The person gave a tab another name, never an empty one. The row draws the
+      field: on a double click (but for a tab with `preview`), and by "Rename"
+      in the right-click menu, which it adds. */
+  onRename?(id: string, title: string): void
+  /** The rows of a tab's right-click menu, asked for when it opens. Holding a
+      finger on a tab picks it up instead, so offer them elsewhere too. */
+  menu?(id: string): readonly LentMenuItem[]
+  /** What the row's + offers for this page. */
+  onNew?: { label: string; run(): void }
+}
+
 /** Props the host passes to every registered page render component. */
 export interface PageRenderProps {
   panelSide: PanelSide
@@ -212,8 +295,16 @@ export interface PageRenderProps {
   workingDir?: string | null
   /** Latest context sent through `host.panels.open()` for this page. */
   panelContext?: PanelContextEvent
-  /** Active chat session id. Reactive pages use it to subscribe to exact
-      Harness turn boundaries without receiving another chat's events. */
+  /**
+   * The chat this page belongs to. A page opened from a chat is that chat's:
+   * it is on screen only beside it, and this never changes under it. A page
+   * every chat shares (`PageRegistration.belongsTo: 'workspace'`, or pinned
+   * by the person) gets the chat used last, which does change.
+   *
+   * Show what belongs to this chat first (its tabs, its terminals, its
+   * files), and never another chat's as if it were this one's. It says what
+   * to show, not what is allowed.
+   */
   conversationId?: string | null
   /**
    * Report unsaved work: `true` or a short label (e.g. the file name) while
@@ -222,6 +313,27 @@ export interface PageRenderProps {
    * asks first. Absent on older consoles; feature-detect before calling.
    */
   setDirty?: (dirty: boolean | string) => void
+  /**
+   * Lend the page's tabs to the row of its panel, where they stand beside the
+   * other pages' tabs, or take them back (`null`). The page then draws neither
+   * a strip of its own nor its header: split, expand and close are at the end
+   * of the row. Call it from an effect, at once with `tabs: null` and again
+   * whenever something shown changes; the last call counts. Absent on older
+   * consoles and where no panel is around the page: it draws its own tabs.
+   */
+  lendTabs?: (tabs: LentTabs | null) => void
+  /**
+   * Open this page's own settings (`PageRegistration.configurationId`), as the
+   * gear of `PageHeader` does: for a page that draws no header, because it
+   * lends its tabs. Absent without a `configurationId` and on older consoles.
+   */
+  openConfiguration?: () => void
+  /**
+   * Bring this page to the front of its panel, before it asks the person
+   * something about one of its lent tabs. It takes no focus. Absent on older
+   * consoles and where no panel is around the page.
+   */
+  bringToFront?: () => void
   /**
    * Contribute commands while mounted: rows in the command palette, and keys
    * that fire only while focus is inside this pane. Register in an effect and
@@ -307,6 +419,15 @@ export interface PageRegistration {
    * configuration button.
    */
   configurationId?: string
+  /**
+   * Whose page this is. `workspace` (the default): the same page whatever
+   * chat is on screen, for content that is no chat's (a board, a schedule, a
+   * database). `chat`: opened from a chat it belongs to that chat and comes
+   * back with it, for a page that shows what one chat is working on (its
+   * browser, its files, its terminals). The person can change either for one
+   * panel. An older console ignores this and shares every page.
+   */
+  belongsTo?: 'chat' | 'workspace'
   /** The page body (right pane). Receives `PageRenderProps` — a plain
       `() => <Page />` render stays valid and simply ignores them. */
   render: React.ComponentType<PageRenderProps>
