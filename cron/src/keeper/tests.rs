@@ -193,6 +193,7 @@ impl World {
 
 /// One worker's connection to the world.
 struct Wire {
+    changes: crate::bus::ChatChanges,
     world: Arc<World>,
     /// The worker was killed: nothing it was doing goes on.
     dead: Arc<AtomicBool>,
@@ -219,6 +220,7 @@ impl Worker {
     fn with(world: &Arc<World>, targets: SavedTargets) -> Self {
         let dead = Arc::new(AtomicBool::new(false));
         let wire = Wire {
+            changes: Default::default(),
             world: world.clone(),
             dead: dead.clone(),
         };
@@ -244,6 +246,10 @@ impl std::ops::Deref for Worker {
 }
 
 impl Bus for Wire {
+    fn chat_changes(&self) -> &crate::bus::ChatChanges {
+        &self.changes
+    }
+
     fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>> {
         let world = self.world.clone();
         Box::pin(async move {

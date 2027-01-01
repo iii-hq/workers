@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::bus::{Bus, Outgoing};
+use crate::chats::{ChatWait, FIRST_LOOK};
 use crate::definition::{AgentWork, Authority, Definition, EachRun, FunctionWork, Work};
 use crate::log::{Log, Reason};
 use crate::quiet;
@@ -43,8 +44,6 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const LAST_LOOK_TIMEOUT: Duration = Duration::from_secs(2);
 /// A fire waits for the answer.
 const AT_WORK_TIMEOUT: Duration = Duration::from_secs(5);
-/// How often an agent's turn is looked at.
-const FOLLOW_EVERY: Duration = Duration::from_secs(5);
 /// How far the harness's clock may be behind: what it observes since a moment
 /// before the run may be the run's.
 const CLOCKS_APART_MS: i64 = 60_000;
@@ -429,6 +428,7 @@ impl Firing<'_> {
                 request["options"]["agent"] = json!(profile);
             }
         }
+        let mut changes = bus.chat_changes().listen(&session_id);
         let mut patience = within(SEND_TIMEOUT);
         // The engine counts in milliseconds.
         if patience.as_millis() == 0 {
@@ -476,7 +476,6 @@ impl Firing<'_> {
         // does not say as what: it stays there.
         let mut waiting = sent["entry_id"].as_str().filter(|_| sent["queued"] == true);
         let mut tries = TAKE_BACK_TRIES;
-        let mut first_look = FOLLOW_EVERY;
         // What is left to say of a prompt nobody can place.
         let mut unplaced = "the prompt may be waiting in its chat, or have started";
         loop {
@@ -487,7 +486,7 @@ impl Firing<'_> {
                 queued: waiting,
                 on_carried: self.on_carried,
             };
-            let ended = follow(bus, chat, first_look, &mut seen, &mut time);
+            let ended = follow(bus, chat, &mut changes, &mut seen, &mut time);
             let why = match ended.await {
                 Some(Outcome::Failed(why)) => Some(why),
                 // Not of this run, while its prompt still waits.
@@ -542,12 +541,13 @@ impl Firing<'_> {
                 // A turn has it. What ended may have been the one before: how
                 // the chat stands now says which.
                 (Some(false), Some(_)) if waited.is_some() => {
-                    first_look = Duration::ZERO;
+                    changes.next_in(Duration::ZERO);
                     continue;
                 }
                 // It may be starting just now.
                 (None, Some(_)) if tries > 1 => {
                     tries -= 1;
+                    changes.next_in(FIRST_LOOK);
                     waiting = waited;
                     continue;
                 }
@@ -746,14 +746,14 @@ struct Followed<'a> {
     on_carried: &'a (dyn Fn(Option<Carried>) + Sync),
 }
 
-/// Looks at a chat until it stops working, the first time after `first_look`,
+/// Looks at a chat until it stops working, whenever it may have changed,
 /// and leaves how it was at the last look in `seen`. `None` when the `time` is
 /// up. While the harness carries the chat on the time stands still, from a look
 /// that says so until the next one.
 async fn follow(
     bus: &dyn Bus,
     chat: Followed<'_>,
-    first_look: Duration,
+    changes: &mut ChatWait,
     seen: &mut Value,
     time: &mut Time,
 ) -> Option<Outcome> {
@@ -765,22 +765,13 @@ async fn follow(
     } = chat;
     // The turn that waited when it was asked whose it is.
     let mut anothers = Value::Null;
-    let mut wait = first_look;
     let mut held = false;
     // The turn that was over at the last look, but for what was observed before.
     let mut over = None;
     loop {
         let from = Instant::now();
-        // Leave time for each answer, without polling faster and faster
-        // in the last fraction of a second. A carried turn has no deadline.
-        if !held {
-            let left = time.up.duration_since(from);
-            wait = wait
-                .min((left / 2).max(Duration::from_millis(250)))
-                .min(left);
-        }
         let look = async {
-            tokio::time::sleep(wait).await;
+            changes.wait((!held).then_some(time.up)).await;
             look(bus, session_id, began, STATUS_TIMEOUT).await
         };
         let status = if held {
@@ -790,7 +781,6 @@ async fn follow(
         } else {
             tokio::time::timeout_at(time.up, look).await.ok()?
         };
-        wait = FOLLOW_EVERY;
         // A harness that does not answer says nothing of that either.
         held = status.as_ref().is_some_and(is_carried_on);
         time.waited |= held;
@@ -827,6 +817,7 @@ async fn follow(
             let turn = Some(seen["turn_id"].clone());
             if over != turn {
                 over = turn;
+                changes.next_in(FIRST_LOOK);
                 continue;
             }
         }
@@ -967,6 +958,8 @@ async fn disconnected(bus: &dyn Bus) {
 
 #[cfg(test)]
 mod tests {
+    mod changes;
+
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -977,6 +970,7 @@ mod tests {
     /// A harness that answers each `harness::status` from a list, the last
     /// one over and over.
     struct Harness {
+        changes: crate::bus::ChatChanges,
         sends: Result<Value, &'static str>,
         statuses: Mutex<VecDeque<Value>>,
         /// What `session::get` answers.
@@ -1019,6 +1013,7 @@ mod tests {
         fn with(statuses: &[Value]) -> Self {
             Self {
                 sends: Ok(json!({ "accepted": true })),
+                changes: Default::default(),
                 statuses: Mutex::new(statuses.iter().cloned().collect()),
                 chat: Ok(json!({ "meta": {} })),
                 calls: Mutex::default(),
@@ -1074,6 +1069,10 @@ mod tests {
     }
 
     impl Bus for Harness {
+        fn chat_changes(&self) -> &crate::bus::ChatChanges {
+            &self.changes
+        }
+
         fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>> {
             let answer = if call.function_id == HARNESS_STATUS_FN {
                 let mut statuses = self.statuses.lock().unwrap();
@@ -1574,7 +1573,7 @@ mod tests {
             let outcome = run(&harness, &schedule).await;
             assert_eq!(outcome == Outcome::Quiet, quiet, "{outcome:?}");
             assert!(matches!(outcome, Outcome::Ok | Outcome::Quiet));
-            assert!(started.elapsed() < 2 * FOLLOW_EVERY);
+            assert!(started.elapsed() < 2 * FIRST_LOOK);
         }
     }
 
@@ -1591,7 +1590,7 @@ mod tests {
         let quick = |status: Value| async move {
             let started = tokio::time::Instant::now();
             let outcome = run(&Harness::with(&[status]), &schedule(None, None)).await;
-            (outcome == Outcome::Ok, started.elapsed() < 3 * FOLLOW_EVERY)
+            (outcome == Outcome::Ok, started.elapsed() < 3 * FIRST_LOOK)
         };
         let old = json!({ "observer_id": "o1", "created_at": 1 });
         assert_eq!(quick(of(json!([old, old]))).await, (true, true));
@@ -1779,8 +1778,8 @@ mod tests {
         let working = json!({ "status": "running", "turn_id": "t-2" });
         let done = json!({ "status": "completed", "turn_id": "t-2" });
         let hours = |after: &[Value]| {
-            // A look every five seconds: three hours at the limit.
-            let mut statuses = vec![at_its_limit(); 3 * 720];
+            // From 5 s to 75 s in four looks, then one a minute.
+            let mut statuses = vec![at_its_limit(); 182];
             statuses.extend_from_slice(after);
             statuses
         };
@@ -1797,7 +1796,8 @@ mod tests {
         let still = "the agent was still working after 1 h; its chat goes on";
         assert_eq!(outcome, Outcome::Failed(still.to_string()));
         let took = started.elapsed().as_secs();
-        assert!((4 * 3600 - 10..4 * 3600 + 10).contains(&took), "{took} s");
+        // The first working answer is at 10,815 s. Time stood still from 5 s.
+        assert_eq!(took, 3600 + 10_815 - 5);
         // The wait ended without another turn: this is how it ended.
         let over = json!({ "status": "failed", "result_error": "limit" });
         let outcome = run(&of(&[at_its_limit(), over]), &schedule).await;
@@ -2172,7 +2172,7 @@ mod tests {
         let running = json!({ "status": "running" });
         let goes_on = "the agent was still working after 1 h; its chat goes on";
         for (chat, why, after) in [
-            (Ok(Value::Null), "its chat was deleted", 10),
+            (Ok(Value::Null), "its chat was deleted", 15),
             // Without a turn, or with nobody to ask, it may still begin.
             (Ok(json!({ "meta": {} })), goes_on, 3600),
             (Err(Error::Timeout), goes_on, 3600),
