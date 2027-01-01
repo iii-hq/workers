@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acp-client"
-version = "0.4.2"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -12,6 +12,7 @@ dependencies = [
  "clap",
  "iii-attachment-download",
  "iii-attachment-names",
+ "iii-caller-session",
  "iii-config-client",
  "iii-console-ui",
  "iii-helpers",
@@ -763,6 +764,14 @@ dependencies = [
  "mention-contract",
  "serde_json",
  "unicode-normalization",
+]
+
+[[package]]
+name = "iii-caller-session"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
