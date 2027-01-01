@@ -202,6 +202,7 @@ async fn check(signal: Option<&str>) {
                         {"id":INTRUDER,"name":"harness","namespace":"default"},
                         {"id":FOREIGN_ROUTER,"name":"llm-router","namespace":"someone-else"}
                     ]}),
+                    "engine::observers::list" => json!({"observers":[]}),
                     _ => json!({}),
                 };
                 replies.push(reply(&frame, result));
@@ -294,8 +295,10 @@ async fn check(signal: Option<&str>) {
         .filter_map(|f| f["id"].as_str())
         .collect();
     let mut expected: BTreeSet<&str> = secrets::api::ids::ALL_FUNCTIONS.into_iter().collect();
+    expected.extend(secrets::form::ids::ALL_FUNCTIONS);
     expected.insert("secrets::on-config-change");
     expected.insert("secrets::on-changed");
+    expected.insert(secrets::form::ids::ON_CHANGED);
     assert_eq!(functions, expected);
     let registration = |id: &str| {
         frames
@@ -337,9 +340,14 @@ async fn check(signal: Option<&str>) {
     assert!(on_changed["request_format"]["properties"]["ref"].is_object());
     // Every secrets::* function refuses observers: an observer gets the
     // input, and a key can be pasted into any field, not only `value`.
-    for id in secrets::api::ids::ALL_FUNCTIONS {
+    let forms = secrets::form::ids::ALL_FUNCTIONS;
+    for id in secrets::api::ids::ALL_FUNCTIONS.into_iter().chain(forms) {
         assert_eq!(registration(id)["observable"], false, "{id}");
     }
+    assert_eq!(
+        registration(secrets::form::ids::ON_CHANGED)["private"],
+        true
+    );
     let references = registration("secrets::backend-references");
     assert_eq!(references["metadata"]["internal"], true);
     assert!(

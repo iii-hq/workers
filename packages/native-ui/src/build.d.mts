@@ -10,6 +10,8 @@ export interface ReadyInfo {
   pages: { name: string; modal: boolean; fullScreen: boolean }[]
   /** Catalogue 4: the widget declarations (absent when the app has none). */
   widgets?: WidgetDeclaration[]
+  /** Catalogue 10: the message declarations (absent when the app has none). */
+  messages?: MessageDeclaration[]
 }
 
 /** A widget as `ready.widgets`, `native.widgets.json` and the descriptor carry it. */
@@ -18,14 +20,29 @@ export interface WidgetDeclaration {
   title: string
   icon: string
   blurb: string
-  sizes: ('S' | 'M' | 'L' | 'XL')[]
-  size: 'S' | 'M' | 'L' | 'XL'
+  /** Absent, as `size`, for one with no place on the Dashboard. */
+  sizes?: ('S' | 'M' | 'L' | 'XL')[]
+  size?: 'S' | 'M' | 'L' | 'XL'
   catalog: number
   params: Record<string, unknown>[]
+  /** Catalogue 10, absent for the Dashboard alone. */
+  places?: ('dashboard' | 'context')[]
+  context?: { of: string; on?: string; pip?: true; reads?: string[] }
+}
+
+/** A message as `ready.messages`, `native.messages.json` and the descriptor carry it. */
+export interface MessageDeclaration {
+  id: string
+  of: string[]
+  when: 'done' | 'started'
+  catalog: number
+  reads?: string[]
 }
 
 /** `native.js` → `native.widgets.json`. */
 export declare function widgetsFileOf(outfile: string): string
+/** `native.js` → `native.messages.json`. */
+export declare function messagesFileOf(outfile: string): string
 
 export interface BuildResult {
   /** Absolute path of the bundle written. */
@@ -42,6 +59,10 @@ export interface BuildResult {
   widgets: WidgetDeclaration[]
   /** Where they were written (`widgetsFileOf(outfile)`), or null when the app has none. */
   widgetsFile: string | null
+  /** The message declarations (empty without messages or without the smoke run). */
+  messages: MessageDeclaration[]
+  /** Where they were written (`messagesFileOf(outfile)`), or null when the app has none. */
+  messagesFile: string | null
 }
 
 export interface BuildOptions {
@@ -99,6 +120,13 @@ export interface BuildOptions {
    * another one, and the build can't see it. Default false.
    */
   shareStrings?: boolean
+  /**
+   * This app never asks for the person's files, though it has the words
+   * `files` and `pick` for something else: the code of `iii.files` (0.9 KiB)
+   * stays out of the bundle. The build fails if the app has `iii.files` or
+   * `files.pick` in it. Default false: without both words it is left out anyway.
+   */
+  dropFiles?: boolean
   /** Keep rebuilding on changes; pairs with the worker's III_<NS>_NATIVE_UI_WATCH poller. */
   watch?: boolean
   log?: Pick<Console, 'info' | 'warn' | 'error'>
@@ -116,5 +144,5 @@ export declare function checkBundle(
 
 /** The esbuild plugin of the build (JSX through babel-preset-solid, universal). */
 export declare function nativeUiPlugin(
-  options?: Pick<BuildOptions, 'dropTestTags' | 'shortChildren' | 'dropUnusedTypes'>,
+  options?: Pick<BuildOptions, 'dropTestTags' | 'shortChildren' | 'dropUnusedTypes' | 'dropFiles'>,
 ): Plugin

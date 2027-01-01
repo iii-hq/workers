@@ -5,9 +5,10 @@
 //! never round-trip through the model; the chat gets a receipt with per-step
 //! sizes and a preview.
 //!
-//! Steps run with THIS worker's authority, not the calling agent's dispatch
-//! policy — the `fp::pipe` call itself is the policy/approval surface
-//! (an approver sees the full step list). `forbidden_step` statically refuses
+//! Steps run with THIS worker's authority. The harness holds the steps of an
+//! agent's pipe to its conversation's dispatch policy before it calls here; the
+//! approval gate is asked about the `fp::pipe` call alone (an approver sees the
+//! full step list). `forbidden_step` statically refuses
 //! every call the root iii-permissions.yaml denies, less a short table of
 //! written exceptions, plus fp's own extra refusals. State writes are among the
 //! exceptions, but not in the scopes that the harness, the approval gate and
@@ -25,7 +26,7 @@ use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use crate::util;
 
 pub const PIPE_ID: &str = "fp::pipe";
-pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, bridge.*, configuration::, oauth::, secrets:: (but list/get/status/detect), identity:: (but team::get and servers::list), chat-client:: (but status and person::list), chat-server:: (but status), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), home:: (but get and look), or any other call the agent policy denies (hooks, terminals, console UI) except state writes (never in the scopes harness_*, approval_* and workflow's own) and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
+pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, bridge.*, configuration::, oauth::, secrets:: (but list/get/status/detect), identity:: (but team::get and servers::list), chat-client:: (but status and person::list), chat-server:: (but status), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), home:: (but get and look), widgets::, or any other call the agent policy denies (hooks, terminals, console UI) except state writes (never in the scopes harness_*, approval_* and workflow's own) and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
 // Worked example (fetch → get → take → state::set) lives in the crate README. shell::*/coder::*
 // steps need the harness-stamped fs_scope and database writes are refused while
 // `approval::gate` is registered — both surface as step errors.
@@ -623,6 +624,15 @@ fn forbidden_unprefixed_step(
              kanban::milestone::list say the same, whole",
         );
     }
+    if ["widget::", "widgets::"]
+        .iter()
+        .any(|prefix| function_id.starts_with(prefix))
+    {
+        return Some(
+            "widgets are not supported in a pipe — a step doesn't say who calls, so another \
+             conversation's would be open to it: call widgets::write from the turn",
+        );
+    }
     if function_id.starts_with("home::") && !HOME_READS.contains(&function_id) {
         return Some(
             "only home::get and home::look are supported in a pipe — a step doesn't say who \
@@ -703,10 +713,12 @@ fn forbidden_unprefixed_step(
                 | "mesh::configuration-id"
                 // It calls any function_id later with the queue worker's
                 // authority, so a step could reach what this list refuses. A
-                // bridge calls any at once, on the engine it is connected to.
+                // bridge calls any at once, on the engine it is connected to,
+                // and an MCP client's request any on this one.
                 | "engine::queue::enqueue"
                 | "bridge.invoke"
                 | "bridge.invoke_async"
+                | "mcp-server::handler"
                 // The queue worker's own names for the `iii::` calls: publish,
                 // put back, throw away. `replace` runs a stored call again
                 // with what the step gives it, and `waiting` reads messages no
@@ -722,6 +734,17 @@ fn forbidden_unprefixed_step(
         )
     {
         return Some("bus-internal functions are not supported in a pipe");
+    }
+    // The secrets worker's own calls: they try what a person typed in a private
+    // form and say where a connection's password goes.
+    if matches!(
+        function_id,
+        "database::checkPrivateConnection" | "database::findPrivateConnection"
+    ) {
+        return Some(
+            "only the secrets worker makes a private form's calls — the policy denies them to \
+             agents, and a step would run them with worker authority",
+        );
     }
     // With an approval gate, only the read-only `database::query` may ride a
     // pipe. Every other `database::*` can WRITE with THIS worker's authority,
@@ -786,6 +809,8 @@ fn forbidden_unprefixed_step(
                 | "computer::journal::picture"
                 // The names a widget's settings offer in the iii app.
                 | "queue::options"
+                // The files a message of the Chat draws, in parts.
+                | "storage::readForMessage"
                 | "ios-simulator::touch"
                 | "ios-simulator::watch"
                 | "ios-simulator::frame"
@@ -1307,6 +1332,22 @@ pub(crate) fn step_request(
     request
 }
 
+/// A `session::*` read without the entries only the person sees
+/// (`origin.person_only`): a message that waits for their answer, which no
+/// agent reads before they give it. The harness does the same for a direct call.
+pub(crate) fn without_person_only(function_id: &str, mut answer: Value) -> Value {
+    let person_only = |entry: &Value| entry["origin"]["person_only"] == true;
+    if function_id.starts_with("session::") {
+        if person_only(&answer["entry"]) {
+            return Value::Null;
+        }
+        if let Some(entries) = answer.get_mut("messages").and_then(Value::as_array_mut) {
+            entries.retain(|entry| !person_only(entry));
+        }
+    }
+    answer
+}
+
 const EXEC_BG: &str = "shell::exec_bg";
 
 /// Execute a pipe: transforms inline, everything else over the bus. The first
@@ -1426,9 +1467,11 @@ pub async fn run(iii: &IIIClient, req: PipeRequest) -> Result<PipeResponse, Stri
                     STEP_TIMEOUT_MS,
                     session.as_deref(),
                 );
-                iii.call(request)
+                let answer = iii
+                    .call(request)
                     .await
-                    .map_err(|e| step_error(i, &step.function, &e.to_string(), &receipts))?
+                    .map_err(|e| step_error(i, &step.function, &e.to_string(), &receipts))?;
+                without_person_only(&step.function, answer)
             }
         };
 
@@ -1609,6 +1652,7 @@ pub(crate) mod tests {
             ("bridge.invoke", "bus-internal"),
             ("bridge.invoke_async", "bus-internal"),
             ("laptop::bridge.invoke", "bus-internal"),
+            ("mcp-server::handler", "bus-internal"),
             ("security-scan::state::get", "operator-only state"),
             ("storage::on-config-change", "lifecycle"),
             ("database::execute", "read-only"),
@@ -1820,6 +1864,41 @@ pub(crate) mod tests {
             // Only a job needs an owner.
             assert!(request.contains("metadata: None"), "{request}");
         }
+    }
+
+    // Prevents: a message that waits for the person's answer read by an agent
+    // before they give it.
+    #[test]
+    fn a_session_read_has_no_entry_only_the_person_sees() {
+        let card = json!({ "entry_id": "e_1", "origin": { "person_only": true } });
+        let said = json!({ "entry_id": "e_2", "origin": { "turn_id": "t_1" } });
+        for read in [
+            "session::messages",
+            "session::messages-tail",
+            "session::messages-range",
+        ] {
+            let page = json!({ "messages": [card, said], "has_more": false });
+            assert_eq!(
+                without_person_only(read, page),
+                json!({ "messages": [said], "has_more": false })
+            );
+        }
+        let entry = |entry: &Value| json!({ "entry": entry });
+        assert_eq!(
+            without_person_only("session::get-message", entry(&card)),
+            Value::Null
+        );
+        assert_eq!(
+            without_person_only("session::get-message", entry(&said)),
+            entry(&said)
+        );
+        // Another function's answer is its own.
+        let other = json!({ "messages": [card] });
+        assert_eq!(without_person_only("shop::list", other.clone()), other);
+        assert_eq!(
+            without_person_only("session::get", json!("text")),
+            json!("text")
+        );
     }
 
     /// A job shows in its session's Chat: an agent's step must not put one in
@@ -2156,6 +2235,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn no_widget_rides_a_pipe() {
+        for prefix in ["", "laptop::", "a::b::"] {
+            for id in ["widgets::write", "widgets::read", "widget::call"] {
+                let id = format!("{prefix}{id}");
+                let reason = forbidden_step(&id, false).unwrap_or_else(|| panic!("{id}"));
+                assert!(reason.contains("from the turn"), "{id}: {reason}");
+            }
+        }
+        assert_eq!(forbidden_step("my-widgets::write", true), None);
+    }
+
+    #[test]
     fn a_step_reads_who_is_on_a_team_and_invites_nobody() {
         for prefix in ["", "laptop::", "a::b::"] {
             for read in IDENTITY_READS {
@@ -2279,6 +2370,8 @@ pub(crate) mod tests {
             ("computer::journal::picture", "console UI"),
             ("queue::options", "console UI"),
             ("queue::native-ui", "console UI"),
+            ("storage::native-ui", "console UI"),
+            ("storage::readForMessage", "console UI"),
             ("a2ui::action", "console UI"),
             ("slack::interactions", "console UI"),
             ("github::repo::options", "console UI"),
@@ -2308,6 +2401,8 @@ pub(crate) mod tests {
             ("approval::let-through", "approval functions"),
             ("voice::models::download", "a speech model"),
             ("voice::models::remove", "a speech model"),
+            ("database::checkPrivateConnection", "private form"),
+            ("database::findPrivateConnection", "private form"),
         ] {
             for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
                 let id = format!("{prefix}{function}");

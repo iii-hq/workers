@@ -1,24 +1,25 @@
 import { Button, IconButton, ImageViewer } from '@iii-dev/console-ui'
-import { formatBytes } from '@iii-dev/console-ui/format'
 import { Download, FileArchive, FileCode, File as FileIcon, FileText, Film, ImageOff, Music } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import type { FileInfo, Message } from './api'
 import { Tile } from './bits'
+import { CodeBlock } from './code'
 import { say } from './say'
 import { useScreen } from './screen'
+import { sizeOf } from './size'
 import { content, isPicture, save } from './transfer'
 
-const MAX_PICTURE = 20 * 1024 * 1024
+export const MAX_PICTURE = 20 * 1024 * 1024
 
-export function FileGlyph({ file }: { file: Pick<FileInfo, 'mime' | 'name'> }) {
+export function FileGlyph({ file, size = 16 }: { file: Pick<FileInfo, 'mime' | 'name'>; size?: number }) {
   const { mime, name } = file
-  if (mime.startsWith('video/')) return <Film size={16} />
-  if (mime.startsWith('audio/')) return <Music size={16} />
-  if (/zip|tar|gzip|7z|rar/.test(mime)) return <FileArchive size={16} />
+  if (mime.startsWith('video/')) return <Film size={size} />
+  if (mime.startsWith('audio/')) return <Music size={size} />
+  if (/zip|tar|gzip|7z|rar/.test(mime)) return <FileArchive size={size} />
   if (/\.(ts|tsx|js|jsx|rs|py|go|java|c|h|cpp|sh|json|ya?ml|toml|css|html|sql)$/i.test(name))
-    return <FileCode size={16} />
-  if (/pdf|text|word|document/.test(mime)) return <FileText size={16} />
-  return <FileIcon size={16} />
+    return <FileCode size={size} />
+  if (/pdf|text|word|document/.test(mime)) return <FileText size={size} />
+  return <FileIcon size={size} />
 }
 
 /** A picture's own size, no larger than the room it gets, so nothing moves when it arrives. */
@@ -28,12 +29,13 @@ function room(file: FileInfo): { width: number; height: number } {
   return { width: Math.max(48, Math.round(w * scale)), height: Math.max(32, Math.round(h * scale)) }
 }
 
-function Picture({ message, file }: { message: Message; file: FileInfo }) {
+/** A file of a message, read once it comes near the eye. `place` is where it is shown. */
+export function useFile<T extends HTMLElement = HTMLElement>(message: Message, file: FileInfo) {
   const { model } = useScreen()
+  const [blob, setBlob] = useState<Blob | null>(null)
   const [url, setUrl] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [open, setOpen] = useState(false)
-  const place = useRef<HTMLButtonElement>(null)
+  const place = useRef<T>(null)
   const [near, setNear] = useState(false)
 
   useEffect(() => {
@@ -55,6 +57,7 @@ function Picture({ message, file }: { message: Message; file: FileInfo }) {
       (blob) => {
         if (gone) return
         link = URL.createObjectURL(blob)
+        setBlob(blob)
         setUrl(link)
         setError(null)
       },
@@ -66,6 +69,14 @@ function Picture({ message, file }: { message: Message; file: FileInfo }) {
     }
   }, [near, model, id, file.id])
 
+  return { place, blob, url, error }
+}
+
+function Picture({ message, file }: { message: Message; file: FileInfo }) {
+  const { model } = useScreen()
+  const { id } = message
+  const { place, url, error } = useFile<HTMLButtonElement>(message, file)
+  const [open, setOpen] = useState(false)
   const size = room(file)
   return (
     <>
@@ -89,7 +100,7 @@ function Picture({ message, file }: { message: Message; file: FileInfo }) {
             </IconButton>
           }
           alt={file.name}
-          description={formatBytes(file.size)}
+          description={sizeOf(file.size)}
           onOpenChange={setOpen}
           open
           src={url}
@@ -107,14 +118,14 @@ function Attachment({ message, file }: { message: Message; file: FileInfo }) {
   return (
     <div className="tc-file">
       <Tile>
-        <FileGlyph file={file} />
+        <FileGlyph file={file} size={20} />
       </Tile>
       <span className="tc-file__about">
         <span className="tc-file__name" title={file.name}>
           {file.name}
         </span>
         <span className="tc-file__size">
-          {progress === null ? formatBytes(file.size) : `Downloading, ${Math.round(progress * 100)}%`}
+          {progress === null ? sizeOf(file.size) : `Downloading, ${Math.round(progress * 100)}%`}
         </span>
       </span>
       <Button
@@ -130,22 +141,60 @@ function Attachment({ message, file }: { message: Message; file: FileInfo }) {
             }
           })
         }
+        className="tc-file__get"
         size="icon-sm"
+        title="Download"
         variant="quiet"
       >
-        <Download size={16} />
+        <Download size={18} />
       </Button>
     </div>
   )
 }
 
+/** This much is read by itself, to show how it begins. */
+const MAX_TEXT = 64 * 1024
+const LINES = 8
+const TEXT =
+  /\.(txt|md|csv|log|ts|tsx|js|jsx|mjs|rs|py|go|java|kt|rb|php|c|h|cpp|cs|sh|json|ya?ml|toml|ini|css|html|xml|sql|diff|patch)$/i
+export const isText = (file: Pick<FileInfo, 'mime' | 'name' | 'size'>) =>
+  file.size > 0 && file.size <= MAX_TEXT && (file.mime.startsWith('text/') || TEXT.test(file.name))
+
+/** How a text file begins, under its name. */
+function Beginning({ message, file }: { message: Message; file: FileInfo }) {
+  const { place, blob } = useFile<HTMLDivElement>(message, file)
+  const [text, setText] = useState<string | null>(null)
+  useEffect(() => {
+    let here = true
+    // What only says that it is text is not shown.
+    void blob?.text().then((read) => here && setText(read.includes('\0') ? null : read.trimEnd()))
+    return () => {
+      here = false
+    }
+  }, [blob])
+  return (
+    <div className="tc-file-text" ref={place}>
+      {text ? (
+        <CodeBlock code={text} fold={LINES} folded={LINES} language={/\.(\w+)$/.exec(file.name)?.[1] ?? ''} />
+      ) : null}
+    </div>
+  )
+}
+
 export function Files({ message }: { message: Message }) {
-  if (message.files.length === 0) return null
+  // What was spoken has a player.
+  const files = message.files.filter((file) => file.id !== message.voice?.file.id)
+  if (files.length === 0) return null
   return (
     <div className="tc-files">
-      {message.files.map((file) =>
+      {files.map((file) =>
         isPicture(file) && file.size <= MAX_PICTURE ? (
           <Picture file={file} key={file.id} message={message} />
+        ) : isText(file) ? (
+          <div className="tc-file-group" key={file.id}>
+            <Attachment file={file} message={message} />
+            <Beginning file={file} message={message} />
+          </div>
         ) : (
           <Attachment file={file} key={file.id} message={message} />
         ),
