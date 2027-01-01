@@ -553,8 +553,15 @@ jobs:
         env:
           III_E2E_REQUIRE: '1'
         run: |
-          cargo test --locked --test dashboard e2e::
-          cargo test --locked --test widgets off_the_dashboard
+          set -euo pipefail
+          # A filter that finds nothing passes: a module that gets another name
+          # would take its tests out of here unseen. `grep` fails then.
+          of_it() {
+            cargo test --locked --test "$1" "$2" -- --list | grep ': test$'
+            cargo test --locked --test "$1" "$2"
+          }
+          of_it dashboard e2e::
+          of_it widgets off_the_dashboard
 
       # identity, chat-client: several machines against engines the tests start
       # themselves, with real workers next to them. Without those the suite above
