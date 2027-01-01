@@ -120,6 +120,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::unlink",
             "harness::links",
             "harness::linked-chats",
+            "harness::tell",
+            "harness::peers",
             "harness::chat-key::register",
             "harness::chat-key::revoke",
             "harness::chat-key::check",
