@@ -104,38 +104,73 @@ export const waitsFor = (
       ? 'Waits its turn'
       : 'Waits for its checks'
 
+const isOpen = ({ state }: Pick<Item, 'state'>) =>
+  state.category === 'open' || state.category === 'draft'
+
+/** What an open pull request can wait for; the first that fits is said. */
+const WAITS_FOR = [
+  'conflict',
+  'failed_checks',
+  'changes_requested',
+  'draft',
+  'my_review',
+  'running_checks',
+  'review',
+  'behind',
+  'queue',
+  'checks',
+  'ready',
+  'blocked',
+] as const
+type WaitsFor = (typeof WAITS_FOR)[number]
+
 /**
- * The service says whether something can go in; it does so also where a check
- * that isn't required has failed or still runs. Of a service that says nothing
- * about it, checks and reviews are all there is to go by.
+ * The same order for a worker that doesn't say it itself. The service knows
+ * whether something can go in; of one that says nothing about it, checks and
+ * reviews are all there is to go by.
  */
-export function isReady({ checks, review, merge }: ItemRow): boolean {
-  const state = checksState(checks)
-  if (state === 'failed' || state === 'running') return false
-  return merge
-    ? merge.state === 'ready'
-    : state === 'passed' && review?.state === 'approved'
+function ownWord(row: ItemRow): WaitsFor | null {
+  const { state, review, merge } = row
+  const checks = checksState(row.checks)
+  if (merge?.state === 'conflict') return 'conflict'
+  if (checks === 'failed') return 'failed_checks'
+  if (review?.state === 'changes_requested') return 'changes_requested'
+  if (state.category === 'draft') return 'draft'
+  if (review?.wants_me) return 'my_review'
+  if (checks === 'running') return 'running_checks'
+  if (review?.state === 'waiting') return 'review'
+  if (!merge)
+    return checks === 'passed' && review?.state === 'approved' ? 'ready' : null
+  if (merge.state === 'waiting') return isQueued(row) ? 'queue' : 'checks'
+  return merge.state === 'unknown' ? null : merge.state
 }
 
-const isOpen = ({ state }: ItemRow) =>
-  state.category === 'open' || state.category === 'draft'
+/** What a row says and is sorted by. A merge goes by a fresh read instead. */
+export function waitsOn(row: ItemRow): WaitsFor | null {
+  if (row.kind !== 'pull_request' || !isOpen(row)) return null
+  return row.waits_for === undefined
+    ? ownWord(row)
+    : (WAITS_FOR.find((word) => word === row.waits_for) ?? null)
+}
 
 function readiness(row: ItemRow): number {
   if (!isOpen(row)) return 3
-  if (row.merge?.state === 'conflict') return 4
+  const word = waitsOn(row)
+  if (word === 'conflict') return 4
   if (row.state.category === 'draft') return 2
-  if (isReady(row)) return 0
+  if (word === 'ready') return 0
   return checksState(row.checks) === 'passed' ? 1 : 2
 }
 
 /** What an author has to do comes first. */
 function authorsTurn(row: ItemRow): number {
   if (!isOpen(row)) return 6
-  if (row.merge?.state === 'conflict') return 0
+  const word = waitsOn(row)
+  if (word === 'conflict') return 0
   if (row.review?.state === 'changes_requested') return 1
   if (checksState(row.checks) === 'failed') return 2
   if (row.state.category === 'draft') return 3
-  return isReady(row) || isQueued(row) ? 5 : 4
+  return word === 'ready' || word === 'queue' ? 5 : 4
 }
 
 const sizeOf = ({ size }: ItemRow) =>

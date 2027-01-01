@@ -92,8 +92,8 @@ describe('the one word of a row', () => {
     }
     const steps: Partial<ItemRow>[] = [
       {},
-      { checks: running },
       { merge: { state: 'unknown' } },
+      { checks: running },
       { review: { state: 'waiting', wants_me: true } },
       { state: { category: 'open' } },
       { review: { state: 'waiting' } },
@@ -112,8 +112,9 @@ describe('the one word of a row', () => {
       return rowStatus(row('1', now))?.label ?? null
     })
     expect(said).toEqual([
-      'Checks failing',
+      // Its checks may be older than the conflict.
       'Has conflicts',
+      'Checks failing',
       'Changes requested',
       'Draft',
       'Your review',
@@ -139,7 +140,39 @@ describe('the one word of a row', () => {
           merge: { state: 'blocked' },
         }),
       )?.label,
-    ).toBe('Approved')
+    ).toBe("Can't be merged yet")
+  })
+
+  it('is what the worker says, whatever the rest looks like', () => {
+    const branch = { head: 'bell', base: 'main', head_sha: 'a1' }
+    const said = (waits_for?: string | null) =>
+      rowStatus(row('1', { branch, checks: failed, waits_for }))?.label
+    expect(
+      [
+        'conflict',
+        'draft',
+        'my_review',
+        'review',
+        'behind',
+        'queue',
+        'ready',
+        'blocked',
+      ].map(said),
+    ).toEqual([
+      'Has conflicts',
+      'Open',
+      'Your review',
+      'Review required',
+      'Behind main',
+      'Waits its turn',
+      'Ready to merge',
+      "Can't be merged yet",
+    ])
+    // It knows the field and has nothing to say, or a word from later.
+    expect(said(null)).toBeUndefined()
+    expect(said('tide')).toBeUndefined()
+    // It doesn't know the field.
+    expect(said(undefined)).toBe('Checks failing')
   })
 })
 
