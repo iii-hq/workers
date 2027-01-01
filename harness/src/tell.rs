@@ -20,6 +20,7 @@ use crate::error::HarnessError;
 use crate::functions::ext_turn::{self, Marks};
 use crate::functions::harnesses::{III, wanted_harness};
 use crate::functions::send::{self, StartOutcome};
+use crate::private_form::{Held, Reader, clean_value, for_the_log};
 use crate::stack::boxed;
 use crate::types::message::AgentMessage;
 use chat::Chat;
@@ -29,6 +30,8 @@ pub const TELL_ID: &str = "harness::tell";
 const MESSAGE_MAX: usize = 20_000;
 /// The most chats one call writes to.
 const TO_MAX: usize = 8;
+/// The longest id of a message that is answered, in characters.
+const REPLY_TO_MAX: usize = 64;
 
 pub const TELL_DESC: &str = "Write to the agent of another chat, in any harness and account. Use it to coordinate \
 work: who changes a file, whether a step is done, a question only that agent can answer. Find chats with \
@@ -138,11 +141,9 @@ pub(crate) fn visible(text: &str) -> String {
 /// iii's own harness is proven ([`calling_chat`]); another harness's names its
 /// chat, which must have a turn running.
 pub(crate) async fn caller(deps: &Deps, named: &str) -> Result<Caller, HarnessError> {
-    let proven = calling_chat::current(deps).await;
+    let proven = calling_chat::id(deps).await;
     let verified = proven.is_some();
-    let id = proven
-        .and_then(|sender| sender.session_id)
-        .unwrap_or_else(|| named.trim().to_string());
+    let id = proven.unwrap_or_else(|| named.trim().to_string());
     if id.is_empty() {
         return Err(invalid(
             "session_id is missing: give your own chat's id, which $III_SESSION_ID holds",
@@ -207,20 +208,58 @@ pub async fn handle(deps: &Deps, req: TellRequest) -> Result<TellResponse, Harne
     if to.is_empty() || to.len() > TO_MAX {
         return Err(invalid(format!("to names 1 to {TO_MAX} chats")));
     }
-    let from = caller(deps, &req.session_id).await?;
-    let reply_to = req
-        .reply_to
-        .map(|id| crate::description::one_line(&visible(&id), 64))
-        .filter(|id| !id.is_empty());
+    let mut from = caller(deps, &req.session_id).await?;
+    let said = Said {
+        text,
+        reply_to: req.reply_to.map(|id| visible(&id)),
+    };
     let mut deliveries = Vec::new();
     for id in to {
-        let message = written(&from, &text, reply_to.as_deref());
-        deliveries.push(one(deps, &from, &id, message).await);
+        deliveries.push(one(deps, &mut from, &id, &said).await);
     }
     Ok(TellResponse { deliveries })
 }
 
-/// The message as `from`'s agent sends it.
+/// What an agent wrote to another chat, without what nobody would see in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Said {
+    text: String,
+    reply_to: Option<String>,
+}
+
+impl Said {
+    /// The same as the chat `to` may get it. An agent of another harness reads
+    /// its workers' answers as they come, so its words can have a private value
+    /// in them. Like a worker's `harness::send`, the message is not taken in when
+    /// nobody could check it.
+    async fn without_private_values(
+        &self,
+        deps: &Deps,
+        from: &Caller,
+        to: &str,
+    ) -> Result<Self, HarnessError> {
+        let Said { text, reply_to } = cut(deps, &from.chat.session_id, to, self).await?;
+        // Shortened after the cut: a part of a value is not known for one.
+        let reply_to = reply_to
+            .map(|id| crate::text::one_line(&id, REPLY_TO_MAX))
+            .filter(|id| !id.is_empty());
+        Ok(Self { text, reply_to })
+    }
+}
+
+/// `said` by the chat `by` as the chat `to` may get it: without private values.
+async fn cut<T>(deps: &Deps, by: &str, to: &str, said: &T) -> Result<T, HarnessError>
+where
+    T: Serialize + serde::de::DeserializeOwned,
+{
+    let clean = clean_value(deps, Reader::sent(Some(to), by), json!(said)).await;
+    let clean = clean.and_then(|it| serde_json::from_value(it).map_err(|_| Held::Unchecked));
+    clean.map_err(send::not_taken_in)
+}
+
+/// The message as `from`'s agent sends it. All that is kept, shown and sent of
+/// it is made from this, so private values are cut before it: out of the words
+/// ([`Said`]), and out of the chat's title and folder ([`chat::told`]).
 fn written(from: &Caller, text: &str, reply_to: Option<&str>) -> Message {
     let id = format!("msg_{}", uuid::Uuid::new_v4().simple());
     let chat = &from.chat;
@@ -248,7 +287,7 @@ fn written(from: &Caller, text: &str, reply_to: Option<&str>) -> Message {
 }
 
 /// Send `message` to the chat `id`, or ask the person, or say why not.
-async fn one(deps: &Deps, from: &Caller, id: &str, message: Message) -> Told {
+async fn one(deps: &Deps, from: &mut Caller, id: &str, said: &Said) -> Told {
     let mut told = Told {
         session_id: id.to_string(),
         title: None,
@@ -256,8 +295,8 @@ async fn one(deps: &Deps, from: &Caller, id: &str, message: Message) -> Told {
         message_id: None,
         detail: None,
     };
-    let message_id = message.id.clone();
-    let to = match deps.session().await.summary(id).await {
+    let own = from.chat.session_id.clone();
+    let mut to = match deps.session().await.summary(id).await {
         Ok(Some(summary)) => Chat::of(&summary),
         Ok(None) => {
             told.detail = Some("There is no such chat. harness::peers lists them.".into());
@@ -270,8 +309,9 @@ async fn one(deps: &Deps, from: &Caller, id: &str, message: Message) -> Told {
             return told;
         }
     };
+    chat::told(deps, &own, &own, std::slice::from_mut(&mut to)).await;
     told.title = Some(to.name().to_string());
-    if to.session_id == from.chat.session_id {
+    if to.session_id == own {
         told.detail = Some("This is your own chat.".into());
         return told;
     }
@@ -279,6 +319,16 @@ async fn one(deps: &Deps, from: &Caller, id: &str, message: Message) -> Told {
         told.detail = Some(format!("It {why}."));
         return told;
     }
+    let said = match said.without_private_values(deps, from, id).await {
+        Ok(said) => said,
+        Err(error) => {
+            told.detail = Some(format!("It was not delivered: {error}"));
+            return told;
+        }
+    };
+    chat::told(deps, &own, id, std::slice::from_mut(&mut from.chat)).await;
+    let message = written(from, &said.text, said.reply_to.as_deref());
+    let message_id = message.id.clone();
     match route(deps, from, &to, message).await {
         Ok((state, detail)) => {
             told.state = state;
@@ -288,7 +338,13 @@ async fn one(deps: &Deps, from: &Caller, id: &str, message: Message) -> Told {
             }
         }
         Err(error) => {
-            tracing::warn!(from = %from.chat.session_id, to = id, %error, "a message to another chat was not delivered");
+            let error = error.to_string();
+            tracing::warn!(
+                from = own,
+                to = id,
+                error = for_the_log(&error),
+                "a message to another chat was not delivered"
+            );
             told.detail = Some(format!("It was not delivered: {error}"));
         }
     }
@@ -347,6 +403,19 @@ async fn inject_once(
         ext_turn::mark_launched(deps, to, entry_id, &sent.turn_id).await;
     }
     Ok(sent)
+}
+
+/// [`deliver`] a message that waited for the person, who said yes. A private
+/// value in it may have been stored since it was cut.
+async fn deliver_after_a_yes(
+    deps: &Deps,
+    to: &str,
+    message: &Message,
+    question_id: &str,
+) -> Result<State, HarnessError> {
+    let by = message.sender.session_id().unwrap_or_default();
+    let message = cut(deps, by, to, message).await?;
+    deliver(deps, to, &message, "person", Some(question_id)).await
 }
 
 /// Give `message` to the chat `to`: once, however often it is tried.

@@ -50,9 +50,16 @@ without a `folder` has nowhere to save one: say so. `database::saveQuery` is
 something else — a console-only snippet list in the `state` worker, not a
 file — so never answer "saved as t3_status.sql" after calling it.
 
+### A database the person has and this worker does not
+
+Never ask for its password in the conversation. Ask with a private form,
+`secrets::form::ask` with `for: "database"`: the description of
+`database::addPrivateConnection` says what it takes. When it is filled, call that
+function with the form's `ref`, and use the `name` you gave it as `db`.
+
 Connections are managed by people (the console, the iii app): agents cannot
-read a stored entry (`getConnection`), save, delete or test one. Never ask for or
-handle database passwords; connections reference them as `secret://NAME`.
+read a stored entry (`getConnection`), save, delete or test one. Never ask for a
+database password in the conversation; connections reference them as `secret://NAME`.
 
 ## When to Use
 
