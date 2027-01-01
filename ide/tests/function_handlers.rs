@@ -206,7 +206,7 @@ async fn exec_bg_spawn_failure_leaves_the_supplied_id_available() {
     )
     .await
     .unwrap_err();
-    assert!(error.contains("spawn:"));
+    assert!(error.contains("spawn \""));
     assert!(jobs::get(&id).await.is_none());
     let response = functions::exec_bg::handle(
         cfg_with_deny(&[]),

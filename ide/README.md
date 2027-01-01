@@ -839,7 +839,7 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S213` | Path already exists. |
 | `S214` | Directory not empty (non-recursive `rm`). |
 | `S215` | Path (or a per-call `cwd`) escapes the `fs.host_roots` jail — exclusively a confinement escape; denylist and permission-denied fold into `S211`. |
-| `S216` | Generic shell-internal failure: host spawn error, channel error, or a bad engine response. |
+| `S216` | Generic shell-internal failure: host spawn error, a folder that doesn't answer in time, channel error, or a bad engine response. |
 | `S217` | Invalid regex passed to `grep`/`sed`. |
 | `S218` | `fs.max_read_bytes` / `fs.max_write_bytes` cap exceeded. |
 | `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary), or an agent's write reaches [what only a person changes](#harness-session-scope-fs_scope). |

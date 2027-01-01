@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use crate::config::ShellConfig;
 use crate::exec::host::parse_argv;
-use crate::exec::policy::{build_overrides, scope_root_for_target};
+use crate::exec::policy::overrides_by;
+use crate::exec::within::deadline_of;
 use crate::exec_dispatch::pick_exec_backend;
 use crate::functions::types::{ExecRequest, ExecResponse};
 
@@ -34,25 +35,14 @@ pub async fn handle(
     // (S215) or an env key in DANGEROUS_ENV_KEYS (S210) rejects here, carrying
     // the S-code to the wire via From<ExecError>. The
     // sandbox backend additionally rejects any populated override (host-only).
-    // `scope_root` only scopes the host working directory: drop it for a sandbox
-    // target so the harness-injected session dir does not surface as a host cwd
-    // override and get rejected (see `scope_root_for_target`).
-    let scope_root =
-        scope_root_for_target(&req.target, crate::fs::scope_anchor(req.fs_scope.as_ref()));
-    let mut overrides = build_overrides(
-        req.cwd.as_deref(),
-        req.env.as_ref(),
-        scope_root,
-        crate::fs::scope_grants(req.fs_scope.as_ref()),
-        crate::fs::scope_boundary(req.fs_scope.as_ref()),
-        &cfg,
-    )
-    .map_err(iii_sdk::errors::Error::from)?;
+    let timeout = cfg.resolve_timeout(req.timeout_ms);
+    let deadline = deadline_of(timeout);
+    let mut overrides =
+        overrides_by(deadline, &req.target, req.cwd, req.env, req.fs_scope, &cfg).await?;
     // stdin needs no gating (opaque input bytes); it is host-only, enforced by
     // the sandbox backend's is_empty() rejection of any populated override.
     overrides.stdin = req.stdin;
 
-    let timeout = cfg.resolve_timeout(req.timeout_ms);
     // `resolve_timeout` clamps a longer request down silently. Remember what
     // was asked for so a kill can say why it happened (see `timeout_note`).
     let requested = req.timeout_ms;
