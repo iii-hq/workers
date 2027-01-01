@@ -968,7 +968,7 @@ widget::call  asks
 widget::feed  asks
 widget::native-ui  asks
 widgets::guide  read
-widgets::keep  asks
+widgets::kept  asks
 widgets::list  read
 widgets::on-change  asks
 widgets::on-event  asks

@@ -5,7 +5,7 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use iii_widgets::broker::Asked;
+use iii_widgets::broker::{Asked, At};
 use iii_widgets::others::{Called, Outcome};
 use iii_widgets::worker::Worker;
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ async fn screen(calls: &[&str]) -> Screen {
     let written = bench.worker.write(writing(calls)).await;
     let written = written.unwrap_or_else(|refusal| panic!("{refusal}"));
     let id = written.widget.id;
-    let pass = bench.worker.open(id.clone()).await.unwrap().pass;
+    let pass = bench.worker.open(id.clone(), At::Chat).await.unwrap().pass;
     // From here on, time goes on when a test says so.
     tokio::time::pause();
     Screen { bench, id, pass }
@@ -151,7 +151,7 @@ async fn a_list_gives_nothing_that_no_widget_has() {
     for id in ["session::get", "harness::outside::answer", "fp::pipe"] {
         std::fs::write(&about, written.replace(CHANGES, id)).unwrap();
         let worker = screen.bench.again();
-        let pass = worker.open(screen.id.clone()).await.unwrap().pass;
+        let pass = worker.open(screen.id.clone(), At::Chat).await.unwrap().pass;
         let asked = Asked {
             pass,
             ..screen.asked(id, Some("tap-1"))
@@ -187,7 +187,7 @@ async fn a_pass_is_of_one_widget_at_one_version() {
     tokio::time::resume();
     assert!(worker.write(again).await.is_ok());
     refused(&screen.call(READS, None).await, "old_version");
-    let pass = worker.open(screen.id.clone()).await.unwrap().pass;
+    let pass = worker.open(screen.id.clone(), At::Chat).await.unwrap().pass;
     let now = Asked {
         pass,
         ..screen.asked(READS, None)
@@ -340,7 +340,7 @@ async fn what_spends_a_quota_is_read_once_as_it_opens_and_once_a_minute_from_the
     screen.pass = screen
         .bench
         .worker
-        .open(screen.id.clone())
+        .open(screen.id.clone(), At::Chat)
         .await
         .unwrap()
         .pass;
@@ -381,7 +381,7 @@ async fn a_conversation_has_so_many_of_them_whichever_of_its_widgets_asks() {
     // Each time with other arguments, from a widget opened anew.
     for n in 0..30 {
         let id = ids[n % 2].clone();
-        screen.pass = screen.bench.worker.open(id).await.unwrap().pass;
+        screen.pass = screen.bench.worker.open(id, At::Chat).await.unwrap().pass;
         let asked = Asked {
             payload: json!({ "parcel": n }),
             ..screen.asked(SPENDS, None)
@@ -390,7 +390,13 @@ async fn a_conversation_has_so_many_of_them_whichever_of_its_widgets_asks() {
         assert_eq!(called.outcome, Outcome::Done, "{n}");
         tokio::time::advance(Duration::from_secs(1)).await;
     }
-    screen.pass = screen.bench.worker.open(ids[0].clone()).await.unwrap().pass;
+    screen.pass = screen
+        .bench
+        .worker
+        .open(ids[0].clone(), At::Chat)
+        .await
+        .unwrap()
+        .pass;
     waits(&screen.call(SPENDS, None).await, 270);
     assert_eq!(
         screen.call(SPENDS, Some("tap-1")).await.outcome,

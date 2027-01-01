@@ -19,6 +19,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use schemars::JsonSchema;
+use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
@@ -64,8 +66,13 @@ pub mod codes {
     pub const TOO_SOON: &str = "too_soon";
     /// The same button was touched, and its first touch has no answer yet.
     pub const STILL_RUNNING: &str = "still_running";
-    /// The conversation was put away: its widgets read, and change nothing.
+    /// The conversation was put away: nothing of it runs, but for the reads of a
+    /// page that the person keeps on the Dashboard.
     pub const ARCHIVED: &str = "archived";
+    /// The person took the page off the Dashboard.
+    pub const NOT_KEPT: &str = crate::error::codes::NOT_KEPT;
+    /// The person hasn't seen that the page on the Dashboard may do this.
+    pub const NOT_SEEN: &str = "not_seen";
     /// Who has to say so isn't here.
     pub const GATE_AWAY: &str = "gate_away";
 }
@@ -78,6 +85,18 @@ pub struct Asked {
     pub payload: Value,
     pub tap: Option<String>,
     pub yes: Option<String>,
+}
+
+/// Where the app draws what a pass is for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum At {
+    /// In its conversation, or beside it.
+    #[default]
+    Chat,
+    /// On the Dashboard, where the person keeps it. That they do is what this
+    /// worker knows from `home`, never what the app says here.
+    Dashboard,
 }
 
 /// One very call.
@@ -93,6 +112,7 @@ struct Touch {
 struct Pass {
     widget_id: String,
     version: u32,
+    at: At,
     used: Instant,
     reads: f64,
     read_at: Instant,
@@ -116,6 +136,7 @@ pub struct Broker {
 pub struct Opened {
     pub widget_id: String,
     pub version: u32,
+    pub at: At,
 }
 
 /// One more call of a pass runs, until this is dropped.
@@ -157,11 +178,17 @@ impl From<No> for Called {
     }
 }
 
-/// Nothing runs for a conversation that was put away, and nothing is told.
-pub async fn not_put_away(others: &dyn Others, session_id: &str) -> Result<(), No> {
+/// Nothing runs for a conversation that was put away, and nothing is told, but
+/// where the person keeps the page: there it still `reads`.
+pub async fn not_put_away(
+    others: &dyn Others,
+    session_id: &str,
+    at: At,
+    reads: bool,
+) -> Result<(), No> {
     let gone = "The conversation of this widget is not here any more.";
     match others.talk(session_id).await {
-        Ok(Some(talk)) if !talk.archived => Ok(()),
+        Ok(Some(talk)) if talk.archived.is_none() || (reads && at == At::Dashboard) => Ok(()),
         Ok(Some(_)) => Err(no(
             codes::ARCHIVED,
             "The conversation of this widget is archived.",
@@ -184,8 +211,8 @@ impl Broker {
         self.passes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A new pass for `widget` as it is now.
-    pub fn open(&self, widget: &Widget) -> String {
+    /// A new pass for `widget` as it is now, drawn `at` a place.
+    pub fn open(&self, widget: &Widget, at: At) -> String {
         let mut passes = self.passes();
         passes.0.retain(|_, pass| pass.used.elapsed() < IDLE);
         if passes.0.len() >= PASSES {
@@ -199,6 +226,7 @@ impl Broker {
         let pass = Pass {
             widget_id: widget.id.clone(),
             version: widget.version(),
+            at,
             used: now,
             reads: READS,
             read_at: now,
@@ -221,6 +249,7 @@ impl Broker {
         Some(Opened {
             widget_id: pass.widget_id.clone(),
             version: pass.version,
+            at: pass.at,
         })
     }
 
@@ -232,12 +261,15 @@ impl Broker {
     }
 
     /// Makes the call, or says why not. `widget` is what the pass is for, as it
-    /// is now.
-    pub async fn call(&self, widget: &Widget, asked: Asked) -> Called {
+    /// is now, and `at` where.
+    pub async fn call(&self, widget: &Widget, at: At, asked: Asked) -> Called {
         let function_id = asked.function_id.as_str();
         if !widget.calls.iter().any(|listed| listed == function_id) {
             let why = format!("'{function_id}' isn't in the widget's `calls`.");
             return no(codes::NOT_LISTED, why).into();
+        }
+        if let Err(refused) = seen(widget, at, function_id, false) {
+            return refused.into();
         }
         // Also what was listed by a worker that knew less.
         if let Some(why) = never(function_id, false) {
@@ -261,7 +293,7 @@ impl Broker {
             // What the person asked for by a touch isn't held back.
             (true, tap) => {
                 let spends = tap.is_none() && spends(function_id, known);
-                self.read(&asked.pass, &made, spends).await
+                self.read(&asked.pass, at, &made, spends).await
             }
             (false, None) => {
                 let what = match more {
@@ -273,11 +305,11 @@ impl Broker {
                 );
                 no(codes::NEEDS_A_TAP, why).into()
             }
-            (false, Some(tap)) => self.change(&asked.pass, &tap, made).await,
+            (false, Some(tap)) => self.change(&asked.pass, at, &tap, made).await,
         }
     }
 
-    async fn read(&self, pass: &str, made: &Made, spends: bool) -> Called {
+    async fn read(&self, pass: &str, at: At, made: &Made, spends: bool) -> Called {
         let _running = match self.read_begins(pass) {
             Ok(running) => running,
             Err(refused) => return refused.into(),
@@ -288,7 +320,7 @@ impl Broker {
             Some(Ok(taken)) => Some(taken),
             None => None,
         };
-        let called = self.make(made).await;
+        let called = self.make(made, at, true).await;
         if let (Some(taken), Outcome::Refused | Outcome::Asks) = (taken, called.outcome) {
             self.quota.give_back(session_id, taken);
         }
@@ -325,7 +357,7 @@ impl Broker {
     }
 
     /// A call the person asked for by touching the widget.
-    async fn change(&self, pass: &str, tap: &str, made: Made) -> Called {
+    async fn change(&self, pass: &str, at: At, tap: &str, made: Made) -> Called {
         let key = key(&made);
         let started = match self.touched(pass, tap, &key) {
             Ok(started) => started,
@@ -336,7 +368,7 @@ impl Broker {
         let ran = started
             .get_or_try_init(async || {
                 let _running = self.change_begins(pass, &key)?;
-                let called = self.make(&made).await;
+                let called = self.make(&made, at, false).await;
                 match called.outcome {
                     Outcome::Done | Outcome::Failed => Ok(called),
                     Outcome::Refused | Outcome::Asks => Err(called),
@@ -435,8 +467,9 @@ impl Broker {
 
     /// By the rules of the conversation, which the harness knows. Without it
     /// nothing runs.
-    async fn make(&self, made: &Made) -> Called {
-        if let Err(refused) = not_put_away(self.others.as_ref(), &made.session_id).await {
+    async fn make(&self, made: &Made, at: At, reads: bool) -> Called {
+        let others = self.others.as_ref();
+        if let Err(refused) = not_put_away(others, &made.session_id, at, reads).await {
             return refused.into();
         }
         match self.others.call(made).await {
@@ -446,6 +479,25 @@ impl Broker {
                 no(codes::GATE_AWAY, refusal.message).into()
             }
         }
+    }
+}
+
+/// On the Dashboard the agent's new version does no more than the person saw.
+pub fn seen(widget: &Widget, at: At, function_id: &str, observe: bool) -> Result<(), No> {
+    if at == At::Chat {
+        return Ok(());
+    }
+    let Some(saw) = &widget.dashboard else {
+        let why = "The person took this page off the Dashboard.";
+        return Err(no(codes::NOT_KEPT, why));
+    };
+    let list = if observe { &saw.observes } else { &saw.calls };
+    match list.contains(function_id) {
+        true => Ok(()),
+        false => Err(no(
+            codes::NOT_SEEN,
+            format!("'{function_id}' is new in this page, and the person hasn't seen it yet."),
+        )),
     }
 }
 

@@ -921,11 +921,11 @@ rules:
   - '!palette::picked'
   # widgets: agents write widgets in their own conversation; what one does
   # later is its conversation's to allow.
-  # The iii app's: it opens a widget to draw it, says where the person keeps it
-  # and what went wrong on their screen. A pass of widgets::open is what the
-  # calls of a widget go with.
+  # The iii app's: it opens a widget to draw it, asks what the person keeps on
+  # the Dashboard, and says what went wrong on their screen. A pass of
+  # widgets::open is what the calls of a widget go with.
   - '!widgets::open'
-  - '!widgets::keep'
+  - '!widgets::kept'
   - '!widgets::report'
   # What this worker observes with.
   - '!widgets::on-event'

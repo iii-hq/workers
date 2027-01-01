@@ -690,12 +690,12 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
-        // The person's app draws, keeps and reports a widget with these, by its
-        // id alone; the last two take what the engine tells `widgets`.
+        // The person's app draws and reports a widget with these, and asks what
+        // is on the Dashboard, by its id alone; the last two take what the engine tells `widgets`.
         || matches!(
             function_id,
             "widgets::open"
-                | "widgets::keep"
+                | "widgets::kept"
                 | "widgets::report"
                 | "widgets::on-event"
                 | "widgets::on-conversation-deleted"
@@ -3604,7 +3604,7 @@ pub(crate) mod tests {
         "widget::call",
         "widget::feed",
         "widgets::open",
-        "widgets::keep",
+        "widgets::kept",
         "widgets::report",
         "widgets::on-event",
         "widgets::on-conversation-deleted",
