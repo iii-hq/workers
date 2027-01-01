@@ -62,7 +62,10 @@ import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { expandAttachments } from '@/lib/attachments'
-import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
+import {
+  type DraftAttachmentChange,
+  withLateFiles,
+} from '@/lib/attachments/draft-attachments'
 import {
   hydrateDraftAttachments,
   needsHydration,
@@ -170,6 +173,7 @@ import {
   limitDismissed,
 } from '@/lib/limit-card'
 import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
+import { onDraftReplaced } from '@/lib/live-drafts'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
   type ProviderListEntry,
@@ -211,6 +215,7 @@ import {
   useExtSessionChips,
   useExtSessionTurnSummaries,
 } from '@/lib/ui-slots'
+import { isNameOnly, withBytes } from '@/lib/unsent-files'
 import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
@@ -1284,7 +1289,9 @@ export function ChatView({
     }
     const refills = composerRefills.get(conversation.id) ?? new Set()
     composerRefills.set(conversation.id, refills.add(refill))
+    const off = onDraftReplaced(conversation.id, refill)
     return () => {
+      off()
       refills.delete(refill)
       if (refills.size === 0) composerRefills.delete(conversation.id)
     }
@@ -2680,13 +2687,23 @@ export function ChatView({
     : conversation.draftAttachments
   const handleComposerAttachmentsChange = useCallback(
     (attachments: Attachment[], change: DraftAttachmentChange) => {
-      conversationsCtx?.setDraftAttachments(
-        conversation.id,
+      if (composerGeneration === composerGenerationRef.current) {
+        conversationsCtx?.setDraftAttachments(
+          conversation.id,
+          attachments,
+          change,
+        )
+        return
+      }
+      const all = withLateFiles(
+        conversationsCtx?.getDraftAttachments(conversation.id) ?? [],
         attachments,
-        change,
       )
+      if (!all) return
+      conversationsCtx?.setDraftAttachments(conversation.id, all, change)
+      for (const refill of composerRefills.get(conversation.id) ?? []) refill()
     },
-    [conversationsCtx, conversation.id],
+    [conversationsCtx, conversation.id, composerGeneration],
   )
   // Chips restored from a parked draft arrive as name/type/size only. Fetch
   // their bytes in the background and rebuild the `File` (and thumbnail) so a
@@ -2696,37 +2713,42 @@ export function ChatView({
   // render, and re-running on each would start duplicate fetches.
   const getDraftAttachments = conversationsCtx?.getDraftAttachments
   const setDraftAttachments = conversationsCtx?.setDraftAttachments
-  const hydratingRef = useRef(new Set<string>())
+  // By which chips lack theirs: one can get its stored copy long after the chat
+  // was opened, when its session takes over what was written before.
+  const unfetched = getDraftAttachments?.(conversation.id)
+    ?.filter(needsHydration)
+    .map((a) => a.id)
+    .join(' ')
   useEffect(() => {
     if (backend.id !== 'real' || !getDraftAttachments || !setDraftAttachments)
       return
     const conversationId = conversation.id
     const chips = getDraftAttachments(conversationId)
-    if (!chips?.some(needsHydration)) return
-    if (hydratingRef.current.has(conversationId)) return
-    hydratingRef.current.add(conversationId)
+    if (!unfetched || !chips) return
     let cancelled = false
-    void hydrateDraftAttachments(conversationId, chips)
-      .then((patches) => {
-        if (cancelled || patches.size === 0) return
-        // Re-read: the user may have attached or removed chips meanwhile.
-        const live = getDraftAttachments(conversationId) ?? []
-        setDraftAttachments(
-          conversationId,
-          live.map((a) => {
-            const patch = patches.get(a.id)
-            return patch && !a.file ? { ...a, ...patch } : a
-          }),
-          { reason: 'hydrate' },
-        )
-      })
-      .finally(() => {
-        hydratingRef.current.delete(conversationId)
-      })
+    void hydrateDraftAttachments(conversationId, chips).then((patches) => {
+      if (cancelled || patches.size === 0) return
+      // Re-read: the user may have attached or removed chips meanwhile.
+      const live = getDraftAttachments(conversationId) ?? []
+      setDraftAttachments(
+        conversationId,
+        live.map((a) => {
+          const patch = patches.get(a.id)
+          return patch && !a.file ? { ...a, ...patch } : a
+        }),
+        { reason: 'hydrate' },
+      )
+    })
     return () => {
       cancelled = true
     }
-  }, [backend.id, conversation.id, getDraftAttachments, setDraftAttachments])
+  }, [
+    backend.id,
+    conversation.id,
+    unfetched,
+    getDraftAttachments,
+    setDraftAttachments,
+  ])
 
   const importStatusPendingRef = useRef(false)
   // The side chat quote riding on the submit in flight. It is reported sent
@@ -2747,6 +2769,7 @@ export function ChatView({
       // A send the composer still has to make clears the draft: that comes
       // first, or it would clear this one.
       flushSync(() => {})
+      conversationsCtx.endFirstSend?.(conversation.id)
       const prefix = sendingQuoteRef.current?.prefix
       const lead = prefix && payload.text.startsWith(prefix) ? prefix.length : 0
       // Added to what is there: the composer may hold newer text, and a
@@ -2774,10 +2797,16 @@ export function ChatView({
   const sideLockedModel = side?.locked?.model ?? null
   /** Tells the composer that the send being prepared is with the harness. */
   const handedOverRef = useRef<() => void>(() => {})
+  const beginFirstSend = conversationsCtx?.beginFirstSend
   const submit = useCallback(
-    async (payload: ComposerSubmitPayload) => {
+    async (submitted: ComposerSubmitPayload) => {
       const handedOver = handedOverRef.current
       handedOverRef.current = () => {}
+      const conversationId = conversation.id
+      let payload = submitted
+      // Before anything waits: the composer empties itself next, which is not
+      // the person throwing the unsent chat and its files away.
+      if (conversation.draft) beginFirstSend?.(conversationId)
       if (submitBlockedRef.current) {
         await composerCleared()
         restoreDraft(payload)
@@ -2790,7 +2819,23 @@ export function ChatView({
         )
         return
       }
-      const conversationId = conversation.id
+      // Also right after it got its session: the bytes are the browser's until
+      // the session has them.
+      if (payload.attachments.some(isNameOnly)) {
+        const read = await withBytes(conversationId, payload.attachments)
+        if (read.lost.length > 0) {
+          restoreDraft(payload)
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              `${read.lost.join(', ')} could not be read back, so nothing was sent. Remove it and attach it again.`,
+              'warn',
+            ),
+          )
+          return
+        }
+        payload = { ...payload, attachments: read.attachments }
+      }
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
       const stopsBefore = stops.get(conversationId) ?? 0
@@ -3769,6 +3814,8 @@ export function ChatView({
       sideLocked,
       sideLockedModel,
       harnessSwitch.followMove,
+      beginFirstSend,
+      conversation.draft,
     ],
   )
 

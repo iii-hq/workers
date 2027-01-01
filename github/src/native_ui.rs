@@ -1,12 +1,13 @@
 //! The github worker's native UI for the iii app (the authoring SOP is
 //! `docs/sops/native-ui.md`): what waits for the person in each repository,
 //! one at a time, a repository, a pull request with its artifacts, checks and
-//! files, and an issue, with widgets for Home.
+//! files, and an issue, with widgets for Home; and what the Chat shows where
+//! an agent opened or merged a pull request.
 //!
 //! Registers `github::native-ui`: internal, with the `native_ui` descriptor
-//! in its metadata, serving `{path: "github/native.js"}`. The bundle and the
-//! widgets' declarations are built from `native-ui/` by `build.rs` and
-//! embedded at compile time, as the console UI in `ui.rs` is.
+//! in its metadata, serving `{path: "github/native.js"}`. The bundle and its
+//! declarations are built from `native-ui/` by `build.rs` and embedded at
+//! compile time, as the console UI in `ui.rs` is.
 //!
 //! The screens read with [`crate::reads`] and write with the typed functions
 //! an agent has; they never see the token, and pictures and videos reach them
@@ -36,6 +37,12 @@ const WIDGETS: &str = include_str!(concat!(
     "/native-ui/dist/native.widgets.json"
 ));
 
+/// The message's declaration, from the same build.
+const MESSAGES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/native-ui/dist/native.messages.json"
+));
+
 fn native_ui() -> NativeUi {
     NativeUi::new("github")
         .app(
@@ -46,6 +53,7 @@ fn native_ui() -> NativeUi {
         .bundle(BUNDLE_PATH, BUNDLE)
         .catalog(CATALOG)
         .widgets(WIDGETS)
+        .messages(MESSAGES)
 }
 
 /// Registers the native UI. Call once, after the functions it calls; keep the
@@ -71,6 +79,12 @@ mod tests {
         assert_eq!(app["bundle"]["path"], BUNDLE_PATH);
         assert_eq!(app["bundle"]["hash"], iii_native_ui::sha256_hex(BUNDLE));
         assert_eq!(app["catalog"], CATALOG);
+        // An older iii app shows the screens, and the rows of the calls where
+        // the message would be.
+        let messages = app["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["id"], "pull");
+        assert_eq!(messages[0]["catalog"], 10);
     }
 
     /// A function renamed here and not there would be a page that never
@@ -92,6 +106,7 @@ mod tests {
         for widget in serde_json::from_str::<Vec<Value>>(WIDGETS).unwrap() {
             called.extend(quoted(&widget.to_string()));
         }
+        called.extend(quoted(MESSAGES));
         assert!(called.len() > 20, "{called:?}");
         for id in called {
             assert!(served.contains(&id.as_str()), "{id} is not served");

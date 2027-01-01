@@ -77,6 +77,7 @@ function controller(
     },
     scanning: false,
     refresh: async () => undefined,
+    reread: async () => undefined,
     activity: [],
     running: null,
     run,
@@ -279,11 +280,8 @@ describe('ModelsStep choices', () => {
 
 describe('ModelsStep optional sign-ins', () => {
   const NOT_SIGNED_IN: ToolScan = { ...CODEX, signed_in: false }
-  const MISSING: ToolScan = {
-    ...CLAUDE,
-    installed: false,
-    signed_in: false,
-  }
+  // A missing Claude Code is installed from here: ModelsStep.claude-install.test.
+  const MISSING: ToolScan = { ...CODEX, installed: false, signed_in: false }
 
   it('shows the commands for a coding agent once it is ticked, and leaves it out of Connect', async () => {
     const run = vi.fn(
@@ -325,18 +323,16 @@ describe('ModelsStep optional sign-ins', () => {
     act(() =>
       root.render(
         <ModelsStep
-          onboarding={controller({ tools: [MISSING, CODEX] })}
+          onboarding={controller({ tools: [CLAUDE, MISSING] })}
           onBack={() => undefined}
           onNext={() => undefined}
         />,
       ),
     )
     expect(container.textContent).not.toContain('npm install -g')
-    act(() => checkbox('Claude Code').click())
-    expect(container.textContent).toContain(
-      'npm install -g @anthropic-ai/claude-code',
-    )
-    expect(container.textContent).toContain('then type /login')
+    act(() => checkbox('Codex').click())
+    expect(container.textContent).toContain('npm install -g @openai/codex')
+    expect(container.textContent).toContain('codex login')
   })
 
   it('opens the GitHub sign-in only when GitHub Copilot is ticked', () => {
