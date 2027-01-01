@@ -39,7 +39,7 @@ describe('createSchedule', () => {
     expect(scheduleSessionAllow('state::get')).toContain('state::get')
 
     const { host, call } = fakeHost({ 'harness::send': () => ({ session_id: 's1' }) })
-    await createSchedule(host, { title: 't', instruction: 'i', model: 'm', target: 'state::get' })
+    await createSchedule(host, { sessionId: 's1', title: 't', instruction: 'i', model: 'm', target: 'state::get' })
     const payload = call.mock.calls[0][1] as { options: { functions: { allow: string[] } } }
     expect(payload.options.functions.allow).toEqual([
       'harness::observe',

@@ -321,9 +321,10 @@ export function scheduleSessionAllow(target?: string): string[] {
     operator asked for this by pressing the button. */
 export async function createSchedule(
   host: Host,
-  input: { title: string; instruction: string; model: string; target?: string },
+  input: { sessionId: string; title: string; instruction: string; model: string; target?: string },
 ): Promise<string> {
   const response = await host.iii.call('harness::send', {
+    session_id: input.sessionId,
     message: input.instruction,
     model: input.model,
     session: {

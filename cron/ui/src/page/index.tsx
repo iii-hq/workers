@@ -34,8 +34,6 @@ import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { ChevronLeft, Clock, Plus, RefreshCw, Sparkles, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  allowScheduleCalls,
-  createSchedule,
   type FunctionSummary,
   listAllSchedules,
   listFunctions,
@@ -50,6 +48,7 @@ import {
   waitForSchedule,
 } from '../lib/api'
 import { nextCronRun } from '../lib/cron'
+import { ownChat } from '../lib/own-chat'
 import {
   createSchedulePrompt,
   manualSchedulePrompt,
@@ -168,14 +167,6 @@ export function CronSchedulesPage({
   )
   const { ref: layoutRef, narrow } = useContainerNarrow({ below: 760 })
   const [now, setNow] = useState(() => new Date())
-  /** The schedule session a send is waiting on. `harness::send` resolves only
-      when the whole turn is done, so following its answer would leave the
-      operator on an unrelated chat for the length of a turn.
-      `session::on-created` is called as soon as the session exists, which is both
-      the moment worth following and the last moment before the turn's first
-      call meets the approval gate. */
-  const awaitedSession = useRef<{ title: string; since: number } | null>(null)
-
   const instanceId = useRef(++mountSequence)
   const tasksRequest = useRef(0)
   const observersRequest = useRef(0)
@@ -185,6 +176,7 @@ export function CronSchedulesPage({
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const openConversationRef = useRef<(sessionId: string) => void>(() => {})
+  const newChat = useMemo(() => ownChat(host, (sessionId) => openConversationRef.current(sessionId)), [host])
 
   /** A schedule runs in a session of its own, and a session that has never
       taken a turn inherits no model — so a send has to name one. The operator's
@@ -332,7 +324,7 @@ export function CronSchedulesPage({
 
   useEffect(
     () =>
-      subscribe<{ session_id?: string; title?: string; created_at?: number }>(
+      subscribe<{ session_id?: string }>(
         host,
         `iii::cron_ui_session_created_${instanceId.current}`,
         {
@@ -344,17 +336,9 @@ export function CronSchedulesPage({
             ]),
           ),
         },
-        (event) => {
-          const awaited = awaitedSession.current
-          if (!awaited || !event?.session_id) return
-          if (event.title !== awaited.title) return
-          if ((event.created_at ?? 0) < awaited.since) return
-          awaitedSession.current = null
-          void allowScheduleCalls(host, event.session_id)
-          openConversationRef.current(event.session_id)
-        },
+        (event) => newChat.created(event?.session_id),
       ),
-    [host],
+    [host, newChat],
   )
 
   useEffect(() => {
@@ -429,16 +413,7 @@ export function CronSchedulesPage({
         openConversation(replacing.sessionId)
       } else {
         const title = taskRequest.slice(0, 72)
-        awaitedSession.current = { title, since: Date.now() }
-        const sessionId = await createSchedule(host, {
-          title,
-          instruction,
-          model,
-        })
-        // Usually the observer got there first; this covers a session-manager
-        // that does not host session::on-created.
-        awaitedSession.current = null
-        openConversation(sessionId)
+        const sessionId = await newChat.start({ title, instruction, model })
         if (request !== sendRequest.current) return
         setComposer('')
         setReplacementTask(null)
@@ -484,15 +459,12 @@ export function CronSchedulesPage({
       }
       const model = requireModel()
       if (!model) return
-      awaitedSession.current = { title: spec.label, since: Date.now() }
-      const sessionId = await createSchedule(host, {
+      const sessionId = await newChat.start({
         title: spec.label,
         instruction: manualSchedulePrompt(observation),
         model,
         target: spec.delivery === 'call' ? spec.functionId : undefined,
       })
-      awaitedSession.current = null
-      openConversation(sessionId)
       if (request !== sendRequest.current) return
       closeInspector()
       setSending(false)
