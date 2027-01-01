@@ -214,29 +214,20 @@ function $exportList(list: ListNode, indent: string): string {
 function $exportInline(node: ElementNode): string {
   let out = ''
   let code = ''
-  let isBehindSkill = false
-  const add = (piece: string, isSkill = false) => {
-    if (piece === '') return
-    const joins = isSkill
-      ? joinsSkillBefore(out.replaceAll(CHIP_MARK, '').slice(-2))
-      : isBehindSkill && joinsSkillBehind(piece)
-    out += joins ? ` ${piece}` : piece
-    isBehindSkill = isSkill || (isBehindSkill && piece === CHIP_MARK)
-  }
   const flush = () => {
-    if (code.length > 0) add(wrapInlineCode(code))
+    if (code.length > 0) out += wrapInlineCode(code)
     code = ''
   }
   for (const child of node.getChildren()) {
     if ($isLineBreakNode(child)) {
       flush()
-      add('\n')
+      out += '\n'
     } else if ($isTextNode(child)) {
       if (child.hasFormat('code')) {
         code += child.getTextContent()
       } else {
         flush()
-        add(child.getTextContent())
+        out += child.getTextContent()
       }
     } else {
       flush()
@@ -244,7 +235,23 @@ function $exportInline(node: ElementNode): string {
       const text = $isElementNode(child)
         ? $exportInline(child)
         : (markChip?.(child) ?? child.getTextContent())
-      add(text, $isSlashCommandNode(child) && text.startsWith(SKILL_PREFIX))
+      if (!$isSlashCommandNode(child) || !text.startsWith(SKILL_PREFIX)) {
+        out += text
+        continue
+      }
+      // What stands on either side of a skill, without the files' chips.
+      const before = out.replaceAll(CHIP_MARK, '')
+      const after = child
+        .getNextSiblings()
+        .map((node) =>
+          $isTextNode(node) && node.hasFormat('code')
+            ? wrapInlineCode(node.getTextContent())
+            : node.getTextContent(),
+        )
+        .join('')
+      if (joinsSkillBefore(before, after)) out += ' '
+      out += text
+      if (joinsSkillBehind(after)) out += ' '
     }
   }
   flush()
