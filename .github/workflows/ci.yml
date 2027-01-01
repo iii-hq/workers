@@ -411,15 +411,15 @@ jobs:
           # The tests have no default server: they write keys and ACL users.
           echo "III_REDIS_URL=redis://localhost:6379" >> "$GITHUB_ENV"
 
-      # iii-cloud and oauth: their real-engine tests (delivery, traces: a secret
-      # value is not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
+      # iii-cloud: its real-engine tests (delivery, traces: a secret value is
+      # not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
       # (observers, accounts, the ask relay), two of them an iii 0.28 or later
       # (tests/support/engine.rs). provider-claude-code: so does its test of
       # who receives an install's status (src/register.rs). widgets: a widget
       # from the agent that writes it to the finger that touches it
       # (tests/whole.rs). Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud, harness, oauth, provider-claude-code, widgets)
-        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'oauth' || matrix.worker == 'provider-claude-code' || matrix.worker == 'widgets'
+      - name: Install pinned iii engine (iii-cloud, harness, provider-claude-code, widgets)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'provider-claude-code' || matrix.worker == 'widgets'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
@@ -545,19 +545,33 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
 
-      # oauth: a sign-in through the real secrets and http of this checkout.
-      # Without them the suite above skips it.
+      # oauth: its tests on a real engine, and a sign-in through the real secrets
+      # and http of this checkout. Without them the suite above skips both.
+      - name: Install pinned iii engine and build secrets and http (oauth)
+        if: matrix.worker == 'oauth'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          for worker in secrets http; do
+            cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker" --target-dir "$RUNNER_TEMP/workers"
+          done
+          {
+            echo "III_ENGINE_BIN=$engine_bin"
+            echo "III_WORKERS_BIN=$RUNNER_TEMP/workers/debug"
+          } >> "$GITHUB_ENV"
+
       - name: End to end (oauth)
         if: matrix.worker == 'oauth'
         env:
           III_E2E_REQUIRE: '1'
-          III_WORKERS_BIN: ${{ runner.temp }}/workers/debug
-        run: |
-          set -euo pipefail
-          for worker in secrets http; do
-            cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker" --target-dir "$RUNNER_TEMP/workers"
-          done
-          cargo test --locked --test end_to_end
+        run: cargo test --locked --test on_an_engine --test end_to_end
 
       # identity, chat-client: several machines against engines the tests start
       # themselves, with real workers next to them. Without those the suite above
