@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { ConversationRow } from '@/components/sidebar/ConversationRow'
 import { shortAge } from '@/lib/short-age'
+import { ConsoleScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import type { ListProps } from './ChatListPart'
@@ -23,6 +24,8 @@ interface RowState {
   age: string
   active: boolean
   unseen: boolean
+  /** What waits unsent in its message box. */
+  unsentText: string | undefined
   pinned: boolean
   /** Filed under Archived, by itself or with its project. */
   archived: boolean
@@ -36,15 +39,18 @@ interface Filing {
   pinned: ReadonlySet<string>
   archived: ReadonlySet<string>
   archivedChats: ReadonlySet<string>
+  unsent: ReadonlyMap<string, string>
   togglePin: (id: string) => void
-  toggleArchiveChat: (id: string) => void
+  toggleArchive: (id: string) => void
 }
 
 interface Rows {
   subscribe(listener: () => void): () => void
   state(id: string): RowState | undefined
-  /** The newest props, read when a row draws or acts. */
+  /** The newest props on screen, read when a row acts. */
   list(): ListProps
+  /** The props its state is from, read when a row draws. */
+  drawn(): ListProps
   togglePin(id: string): void
   toggleArchive(id: string): void
 }
@@ -65,7 +71,7 @@ export const Row = memo(function Row({ chatId }: { chatId: string }) {
   }, [rows, chatId])
   const state = rows.state(chatId)
   if (!state) return null
-  const list = rows.list()
+  const list = rows.drawn()
   const main = !state.conversation.parentId
   return (
     // The row takes its measures from the tree around it.
@@ -73,34 +79,39 @@ export const Row = memo(function Row({ chatId }: { chatId: string }) {
       className={cn(uiClasses.tree, 'conversation-tree')}
       data-narrow={state.narrow || undefined}
     >
-      <ConversationRow
-        conversation={state.conversation}
-        conversations={list.conversations}
-        active={state.active}
-        onSelect={() => rows.list().onSelect(chatId)}
-        onRename={(title) => rows.list().onRename(chatId, title)}
-        onRemove={() => rows.list().onRemove(chatId)}
-        onSaveDetails={
-          list.onSaveDetails
-            ? (draft) => rows.list().onSaveDetails?.(chatId, draft)
-            : undefined
-        }
-        // As in the ADE's own list: its place under a chat, and no project of
-        // its own.
-        depth={main ? 0 : 1}
-        projects={main ? state.projects : undefined}
-        onMoveToProject={
-          main && state.projects && list.onMoveToProject
-            ? (projectId) => rows.list().onMoveToProject?.(chatId, projectId)
-            : undefined
-        }
-        agentSwitch={state.agentSwitch}
-        finishedUnseen={state.unseen}
-        pinned={state.pinned}
-        onTogglePin={state.archived ? undefined : () => rows.togglePin(chatId)}
-        archived={state.archivedItself}
-        onToggleArchive={main ? () => rows.toggleArchive(chatId) : undefined}
-      />
+      <ConsoleScope>
+        <ConversationRow
+          conversation={state.conversation}
+          conversations={list.conversations}
+          active={state.active}
+          onSelect={() => rows.list().onSelect(chatId)}
+          onRename={(title) => rows.list().onRename(chatId, title)}
+          onRemove={() => rows.list().onRemove(chatId)}
+          onSaveDetails={
+            list.onSaveDetails
+              ? (draft) => rows.list().onSaveDetails?.(chatId, draft)
+              : undefined
+          }
+          // As in the ADE's own list: its place under a chat, and no project of
+          // its own.
+          depth={main ? 0 : 1}
+          projects={main ? state.projects : undefined}
+          onMoveToProject={
+            main && state.projects && list.onMoveToProject
+              ? (projectId) => rows.list().onMoveToProject?.(chatId, projectId)
+              : undefined
+          }
+          agentSwitch={state.agentSwitch}
+          finishedUnseen={state.unseen}
+          unsentText={state.unsentText}
+          pinned={state.pinned}
+          onTogglePin={
+            state.archived ? undefined : () => rows.togglePin(chatId)
+          }
+          archived={state.archivedItself}
+          onToggleArchive={main ? () => rows.toggleArchive(chatId) : undefined}
+        />
+      </ConsoleScope>
     </div>
   )
 })
@@ -110,6 +121,7 @@ export function useRows(props: ListProps, filing: Filing): Rows {
   const [store] = useState(() => {
     const listeners = new Set<() => void>()
     let states: ReadonlyMap<string, RowState> = new Map()
+    let taken = props
     const rows: Rows = {
       subscribe(listener) {
         listeners.add(listener)
@@ -117,14 +129,9 @@ export function useRows(props: ListProps, filing: Filing): Rows {
       },
       state: (id) => states.get(id),
       list: () => now.current.props,
+      drawn: () => taken,
       togglePin: (id) => now.current.filing.togglePin(id),
-      toggleArchive(id) {
-        const { pinned, archivedChats, togglePin, toggleArchiveChat } =
-          now.current.filing
-        // An archived chat leaves Pinned too: it is out of the way.
-        if (!archivedChats.has(id) && pinned.has(id)) togglePin(id)
-        toggleArchiveChat(id)
-      },
+      toggleArchive: (id) => now.current.filing.toggleArchive(id),
     }
     return {
       rows,
@@ -144,6 +151,7 @@ export function useRows(props: ListProps, filing: Filing): Rows {
             age: shortAge(conversation.updatedAt),
             active: id === props.activeId,
             unseen: props.finishedUnseen?.has(id) ?? false,
+            unsentText: filing.unsent.get(id),
             pinned: filing.pinned.has(id),
             archived: filing.archived.has(id),
             archivedItself: filing.archivedChats.has(id),
@@ -154,6 +162,7 @@ export function useRows(props: ListProps, filing: Filing): Rows {
           next.set(id, old && same(old, state) ? old : state)
         }
         states = next
+        taken = props
       },
       tell() {
         for (const listener of [...listeners]) listener()

@@ -770,8 +770,18 @@ export function startUiLoader(
   }
 
   function dispose(path: string) {
+    if (drop(path)) refreshChatLists(path.split('/')[0])
+  }
+
+  /** Whether it was a module, which the looks of its worker may be made of. */
+  function drop(path: string): boolean {
+    const wasModule = modules.delete(path)
+    dropLoaded(path)
+    return wasModule
+  }
+
+  function dropLoaded(path: string) {
     releaseBlob(path)
-    modules.delete(path)
     const entry = loaded.get(path)
     if (!entry) return
     loaded.delete(path)
@@ -880,12 +890,12 @@ export function startUiLoader(
     // what it was first.
     if (kind === 'module') {
       const changed = modules.get(path) !== hash
-      dispose(path)
+      drop(path)
       modules.set(path, hash)
       if (changed) refreshChatLists(path.split('/')[0])
       return
     }
-    modules.delete(path)
+    if (modules.delete(path)) refreshChatLists(path.split('/')[0])
     const current = loaded.get(path)
     if (current?.hash === hash) return // dedupe (replay, reconnect sync)
     if (kind === 'style') {

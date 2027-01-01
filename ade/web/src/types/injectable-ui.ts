@@ -803,7 +803,10 @@ export interface ChatListItem {
   id: string
   title: string
   /**
-   * `needs-you`: it, or a sub-agent, stands still for an answer or a yes. `waiting`: an observer will wake it up.
+   * `needs-you`: it, or a chat under it, needs something only the person can
+   * give or do: a yes, an answer, a step somewhere else. Mostly it stands still
+   * until then; an agent that asked a question may go on working meanwhile.
+   * `waiting`: it goes on once an observer notifies it.
    * `finished`: done while the person was elsewhere, not opened since.
    */
   state: 'working' | 'needs-you' | 'waiting' | 'failed' | 'finished' | 'idle'

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_chat_protocol::entry::{self, App, Content, Text};
+use iii_chat_protocol::parts::{Ask, Mark, Row, Thing, Tone, Voice};
 use iii_chat_protocol::{ChatError, Res};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ use super::{
 };
 use crate::chat::{self, Chat};
 use crate::forward;
+use crate::parts::Parts;
 use crate::search::{self, Hit};
 use crate::session::Session;
 use crate::store::{Item, Message};
@@ -89,9 +91,153 @@ struct SendInput {
     /// Ids that `chat-client::file::add` gave for this conversation.
     #[serde(default)]
     files: Vec<String>,
+    /// A question that the others answer by pressing.
+    #[serde(default)]
+    ask: Option<AskInput>,
+    /// Up to 5 cards, as `chat-client::thing::get` gives them.
+    #[serde(default)]
+    things: Vec<ThingInput>,
+    /// What `chat-client::voice::end` gave.
+    #[serde(default)]
+    voice: Option<VoiceInput>,
     /// A new uuid for the message. With it the same call can be made again and the message is sent once.
     #[serde(default)]
     id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AskInput {
+    /// One line of up to 300 characters. `@name` asks a person.
+    question: String,
+    /// 2 to 5 answers to choose from, each up to 60 characters.
+    options: Vec<String>,
+    /// A person may choose more than one.
+    #[serde(default)]
+    several: bool,
+    /// An answer says how many, 1 to 999.
+    #[serde(default)]
+    count: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ThingInput {
+    /// `ticket`, `pull` or `rows`.
+    kind: String,
+    #[serde(default)]
+    id: String,
+    /// Such as `WEB-31`.
+    #[serde(default)]
+    key: String,
+    title: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    state: String,
+    /// `neutral`, `info`, `success`, `warning` or `danger`.
+    #[serde(default)]
+    tone: Tone,
+    /// Opens it: https, http or iii.
+    #[serde(default)]
+    url: String,
+    /// The columns a ticket goes through, up to 6.
+    #[serde(default)]
+    lanes: Vec<String>,
+    /// The checks of a pull request, up to 12.
+    #[serde(default)]
+    marks: Vec<MarkInput>,
+    /// Up to 12.
+    #[serde(default)]
+    rows: Vec<RowInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct MarkInput {
+    name: String,
+    #[serde(default)]
+    tone: Tone,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct RowInput {
+    name: String,
+    #[serde(default)]
+    value: f64,
+    /// The value as it is read.
+    #[serde(default)]
+    shown: String,
+}
+
+impl From<ThingInput> for Thing {
+    fn from(input: ThingInput) -> Self {
+        let mark = |mark: MarkInput| Mark {
+            name: mark.name,
+            tone: mark.tone,
+        };
+        let row = |row: RowInput| Row {
+            name: row.name,
+            value: row.value,
+            shown: row.shown,
+        };
+        Self {
+            kind: input.kind,
+            id: input.id,
+            key: input.key,
+            title: entry::line(&input.title, usize::MAX),
+            text: entry::line(&input.text, usize::MAX),
+            state: input.state,
+            tone: input.tone,
+            url: input.url,
+            lanes: input.lanes,
+            marks: input.marks.into_iter().map(mark).collect(),
+            rows: input.rows.into_iter().map(row).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct VoiceInput {
+    /// The sound: a file of this conversation, by its id.
+    file: String,
+    seconds: u32,
+    /// How loud it is from its beginning to its end: up to 96 numbers, 0 to 100.
+    #[serde(default)]
+    peaks: Vec<u8>,
+    /// What was said.
+    #[serde(default)]
+    words: String,
+}
+
+/// What a message carries, as it was asked for.
+fn parts(ask: Option<AskInput>, things: Vec<ThingInput>, voice: Option<VoiceInput>) -> Parts {
+    Parts {
+        ask: ask.map(|ask| Ask {
+            question: ask.question,
+            options: ask.options,
+            several: ask.several,
+            count: ask.count,
+        }),
+        things: things.into_iter().map(Thing::from).collect(),
+        voice: voice.map(|voice| Voice {
+            file: voice.file,
+            seconds: voice.seconds,
+            peaks: voice.peaks,
+            words: voice.words.trim().to_owned(),
+        }),
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AnswerInput {
+    /// The message that asks, by its id.
+    message: String,
+    /// Which answer, counted from 0.
+    option: usize,
+    /// False takes it back.
+    #[serde(default = "yes")]
+    on: bool,
+    /// How many, 1 to 999. Needed when the question asks that (`ask.count`), and refused when it does not.
+    #[serde(default)]
+    number: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -180,7 +326,7 @@ pub(super) async fn sent(session: &Session, conversation: &str, id: &str) -> Res
     Ok(Sent { message })
 }
 
-async fn send(chat: Arc<Chat>, input: SendInput) -> Res<Sent> {
+async fn send(chat: Arc<Chat>, mut input: SendInput) -> Res<Sent> {
     let agent = by_agent();
     let session = chat.session()?;
     let id = conversation(&session, &input.conversation, true).await?;
@@ -188,6 +334,12 @@ async fn send(chat: Arc<Chat>, input: SendInput) -> Res<Sent> {
         && session.knows(known)?
     {
         return sent(&session, &id, known).await;
+    }
+    let parts = parts(input.ask, input.things, input.voice);
+    if let Some(voice) = &parts.voice
+        && !input.files.contains(&voice.file)
+    {
+        input.files.push(voice.file.clone());
     }
     let files = session.uploaded(&id, &input.files)?;
     let thread = thread(&session, input.thread.as_ref())?;
@@ -199,6 +351,7 @@ async fn send(chat: Arc<Chat>, input: SendInput) -> Res<Sent> {
         }),
         ..session.content(&input.text, thread.clone(), files, agent)
     };
+    let text = session.with_parts(text, parts);
     let own = !agent && text.app.is_none();
     let saying = session.begin(input.id, &id, Content::Text(text))?;
     if own {
@@ -348,7 +501,7 @@ pub(super) fn register(chat: &Arc<Chat>) {
         chat,
         "chat-client::message::send",
         Some("Send a message"),
-        "Send a message as this person, to a channel or to a person, or as an answer in a thread. A program that posts for them says its name in `app`; what an agent sends is marked as such. Without the server it waits and goes out later.",
+        "Send a message as this person, to a channel or to a person, or as an answer in a thread. A program that posts for them says its name in `app`; what an agent sends is marked as such. `ask` puts a question to be answered by pressing, `things` shows cards of other workers. Without the server it waits and goes out later.",
         send,
     );
     add(
@@ -396,6 +549,18 @@ pub(super) fn register(chat: &Arc<Chat>) {
                 on: input.on,
             })
             .await
+        },
+    );
+    add(
+        chat,
+        "chat-client::message::answer",
+        Some("Answer a question"),
+        "Answer a question that a message asks (its `ask`), by the place of the answer: the first one is 0. A new answer takes the place of the one before, or of the one to the same choice where several can be chosen. `on: false` takes it back.",
+        async |chat: Arc<Chat>, input: AnswerInput| {
+            let session = chat.session()?;
+            let target = the_message(&session, &input.message)?;
+            session.answer(&target, input.option, input.on, input.number)?;
+            sent(&session, &target.conversation, &target.id).await
         },
     );
     add(

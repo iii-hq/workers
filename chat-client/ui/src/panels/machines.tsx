@@ -1,4 +1,4 @@
-import { Badge, Button, IconButton, ListItem, StatusPanel, useConfirm } from '@iii-dev/console-ui'
+import { Button, IconButton, ListItem, StatusPanel, useConfirm } from '@iii-dev/console-ui'
 import { Info, KeyRound, Laptop, LogOut, X } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { type Invite, THIS_ENGINE } from '../api'
@@ -135,7 +135,7 @@ export function Machines({ onClose }: { onClose: () => void }) {
                     <Laptop size={16} />
                   </Tile>
                 }
-                trailing={fresh.has(m.id) ? <Badge variant="accent">New</Badge> : null}
+                trailing={fresh.has(m.id) ? <span className="tc-count">New</span> : null}
               />
               {m.this ? null : (
                 <IconButton

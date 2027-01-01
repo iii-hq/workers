@@ -6,6 +6,7 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { errorCode } from '@iii-dev/console-ui/format'
 import { useCallback, useSyncExternalStore } from 'react'
+import type { Press } from './answers'
 import type {
   Ask,
   ChatEvent,
@@ -21,16 +22,23 @@ import type {
   Prefs,
   Scheduled,
   Section,
+  Spoken,
   Status,
   TeamEmoji,
+  Thing,
+  ThingKind,
   ThreadItem,
 } from './api'
 import { inside, inTheList, onlyLooks, touches } from './api'
+import type { Asking } from './ask'
 import { readingDrafts, saveDrafts, savesDrafts, takeDrafts } from './drafts'
+import { Errands } from './errands'
+import { paint } from './hue'
 import { lastSeq, merge, withEvent, withNewer } from './order'
 import { Leaving, takenOut } from './out'
 import { asMessage, drop, keep, later, load, type Outbound } from './outbox'
 import { lastWins, oneAtATime } from './reads'
+import { Recorder } from './recorder'
 import { say } from './say'
 import { uuid } from './uuid'
 
@@ -97,6 +105,8 @@ export interface State {
   scheduled: readonly Scheduled[]
   /** Where somebody took this person out, as it was before. */
   out: readonly Conversation[]
+  /** What can be added to a message from the other workers on this engine. */
+  kinds: readonly ThingKind[]
   /** The emoji that the team added. */
   emoji: readonly TeamEmoji[]
   /** Who writes, by conversation or thread. */
@@ -155,6 +165,7 @@ export class ChatModel {
     begun: [],
     scheduled: [],
     out: [],
+    kinds: [],
     emoji: [],
     typing: {},
     recovery: null,
@@ -187,6 +198,11 @@ export class ChatModel {
   #postponed = false
   /** Where the person is and how they read the time: the worker says "tomorrow at 9:00". */
   #clock = { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, hour12: false }
+
+  /** What is said into this device for a message. */
+  readonly recorder = new Recorder(this)
+  /** What the person's agents were given. */
+  readonly errands = new Errands(this)
 
   constructor(readonly iii: ExtensionIii) {
     savesDrafts((draft) => this.call<{ text: string }>('draft::set', { ...draft }))
@@ -332,6 +348,7 @@ export class ChatModel {
     void this.#readDrafts().then(saveDrafts)
     void this.#readScheduled()
     void this.#readEmoji()
+    void this.readKinds()
     await this.#readLists()
     const { talks, threads } = this.#state
     await Promise.all([
@@ -359,6 +376,7 @@ export class ChatModel {
       case 'status': {
         const before = this.#state.status
         if (!this.#stand(event.status)) break
+        if (before?.can.things !== event.status.can.things) void this.readKinds()
         const team = (status: Status | null) =>
           `${status?.team?.id} ${status?.team?.name} ${status?.stage} ${status?.locked}`
         if (team(before) === team(event.status)) break
@@ -398,6 +416,12 @@ export class ChatModel {
         void this.#readConversations()
         for (const listener of this.#personal) listener([`remind:${event.item.id}`])
         for (const listener of this.#news) listener(event)
+        break
+      case 'voice':
+        this.recorder.hear(event)
+        break
+      case 'held':
+        void this.errands.hear(event)
         break
       case 'typing':
         this.#typing(event.thread ?? event.conversation, event.person)
@@ -478,6 +502,7 @@ export class ChatModel {
       begun: [],
       scheduled: [],
       out: [],
+      kinds: [],
       emoji: [],
       typing: {},
       recovery: null,
@@ -502,6 +527,7 @@ export class ChatModel {
         this.call<{ machines: Machine[]; waiting: Ask[] }>('machine::list'),
         this.call<{ threads: ThreadItem[] }>('thread::list'),
       ])
+      paint(people.people)
       return { ...conversations, ...people, ...machines, mine: threads }
     }),
   )
@@ -531,6 +557,15 @@ export class ChatModel {
     this.#beside(async () => {
       const { emoji } = await this.call<{ emoji: TeamEmoji[] }>('emoji::list')
       return () => ({ emoji })
+    }),
+  )
+
+  /** The page asks when it knows of another worker, and when the person looks at what there is. */
+  readKinds = oneAtATime(() =>
+    this.#beside(async () => {
+      if (!this.#state.status?.can.things) return () => ({ kinds: [] })
+      const { kinds } = await this.call<{ kinds: ThingKind[] }>('thing::kinds')
+      return () => ({ kinds })
     }),
   )
 
@@ -831,9 +866,23 @@ export class ChatModel {
     also?: boolean
     text: string
     files: FileInfo[]
+    ask?: Asking
+    things?: readonly Thing[]
+    voice?: Spoken
   }): void {
     this.#put({ ...content, id: uuid(), as: this.#as(), at: Date.now() })
     void this.#send()
+  }
+
+  /** Chooses in a question, or takes it back. What came of it is on screen when this is done. */
+  async answer(m: Message, { option, on, number }: Press): Promise<void> {
+    const { message } = await this.call<{ message: Message | null }>('message::answer', {
+      message: m.id,
+      option,
+      on,
+      ...(on && number !== undefined ? { number } : {}),
+    })
+    if (message) this.#take({ type: 'messages', conversation: m.conversation, messages: [message], gone: [] })
   }
 
   #put(out: Outbound): void {
@@ -857,7 +906,7 @@ export class ChatModel {
     for (;;) {
       const out = [...this.#outbox.values()].find((o) => !o.error && o.as === this.#as())
       if (!out) break
-      const { id, conversation, thread, also, text } = out
+      const { id, conversation, thread, also, text, ask, things, voice } = out
       const files = out.files.map((f) => f.id)
       try {
         const { message } = await this.call<{ message: Message | null }>('message::send', {
@@ -867,6 +916,9 @@ export class ChatModel {
           files,
           ...(thread ? { thread } : {}),
           ...(also ? { also } : {}),
+          ...(ask ? { ask } : {}),
+          ...(things?.length ? { things } : {}),
+          ...(voice ? { voice } : {}),
         })
         this.#taken(id)
         this.#take({ type: 'messages', conversation, messages: message ? [message] : [], gone: message ? [] : [id] })

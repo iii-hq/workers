@@ -37,6 +37,7 @@ import {
 import { loadApprovalGateDefaults } from './approval-gate-config'
 import { onTurnAutocompact } from './autocompact'
 import { compactionWindow, latestCompactionAnchor } from './compaction-window'
+import { everySessionDoorbell } from './every-session-doorbell'
 import {
   getTurnStatus,
   type HarnessFunctionPolicy,
@@ -51,6 +52,7 @@ import {
   toSkillOptions,
   toSystemPromptOptions,
 } from './harness-send'
+import { listNeedsYou, startNeedsYouSubscription } from './needs-you'
 import {
   disposeSessionObserver,
   listSessionObservers,
@@ -829,26 +831,14 @@ function realOnObserversChanged(
   }
 }
 
-/** `harness::on-observers-changed` for every session, with the same
- *  reconnect catch-up as `realOnObserversChanged`. */
-function realOnAnyObserversChanged(onEvent: () => void): () => void {
-  let disposed = false
-  let off: (() => void) | null = null
-  let offConn: (() => void) | null = null
-  getIiiClient()
-    .then((client) => {
-      if (disposed) return
-      off = startAnyObserversChangedSubscription(client, onEvent)
-      offConn = client.addConnectionStateListener((state) => {
-        if (state === 'connected') onEvent()
-      })
-    })
-    .catch(() => {})
-  return () => {
-    disposed = true
-    off?.()
-    offConn?.()
-  }
+const realOnAnyObserversChanged = everySessionDoorbell(
+  startAnyObserversChangedSubscription,
+)
+
+const realOnNeedsYouChanged = everySessionDoorbell(startNeedsYouSubscription)
+
+async function realListNeedsYou() {
+  return listNeedsYou(await getIiiClient())
 }
 
 async function realListWaitingSessions() {
@@ -1270,6 +1260,8 @@ export const realBackend: ChatBackend = {
   onObserversChanged: realOnObserversChanged,
   listWaitingSessions: realListWaitingSessions,
   onAnyObserversChanged: realOnAnyObserversChanged,
+  listNeedsYou: realListNeedsYou,
+  onNeedsYouChanged: realOnNeedsYouChanged,
   askStates: realAskStates,
   onAskChanged: realOnAskChanged,
   dismissAsk: realDismissAsk,

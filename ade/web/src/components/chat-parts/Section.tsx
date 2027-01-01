@@ -2,6 +2,7 @@ import { CircleAlert } from '@iii-workers/icons'
 import { createContext, useContext } from 'react'
 import { ConversationGroupHeader } from '@/components/sidebar/ConversationGroupHeader'
 import { useFold } from '@/lib/chat-list-folds'
+import { ConsoleScope } from '@/lib/ui-scope'
 import type { ChatListItem, ChatListSectionProps } from '@/types/injectable-ui'
 
 export const SectionsContext = createContext<{
@@ -30,13 +31,15 @@ export function Section({
   return (
     <section aria-label={title}>
       <h2 className="flex items-center">
-        <ConversationGroupHeader
-          label={title}
-          count={chatIds.length}
-          collapsed={folded}
-          onToggle={toggle}
-          narrow={list.narrow}
-        />
+        <ConsoleScope>
+          <ConversationGroupHeader
+            label={title}
+            count={chatIds.length}
+            collapsed={folded}
+            onToggle={toggle}
+            narrow={list.narrow}
+          />
+        </ConsoleScope>
         {waiting > 0 && (
           <span
             role="img"

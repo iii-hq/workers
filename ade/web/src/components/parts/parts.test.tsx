@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { partCommands } from '@/lib/parts/part-commands'
 import { createPartKind, type PartOffer } from '@/lib/parts/part-kind'
 import { ForcePart, PartLook, type ReadyPart } from './PartLook'
 import { PartQuestion } from './PartQuestion'
@@ -104,6 +105,25 @@ it('says in Settings that a part follows the style, or that it is not here', () 
   act(() => kind.choose(null))
   act(() => kind.followStyle('w/away'))
   expect(host.textContent).toContain('w/away, not running')
+})
+
+it('can take the one that only stands in from the palette', () => {
+  const kind = createPartKind<PartOffer>({
+    entry: 'console-test',
+    standard: 'ade:own',
+  })
+  kind.offer({ key: 'ade:own', title: 'Own' })
+  kind.offer({ key: 'w/it', title: 'It', path: 'w/page.js' })
+  const words = { id: 'list', label: 'List', detail: 'How', keywords: [] }
+  const own = () => partCommands(kind, words)[0]
+  expect(own().enabled?.()).toBe(false)
+  // Another device chose, and nobody has said yes to it here.
+  kind.receive('w/it')
+  expect(kind.view().wanted).toBe('ade:own')
+  expect(own().enabled?.()).toBe(true)
+  void own().run()
+  expect(kind.view().question).toBeUndefined()
+  expect(own().enabled?.()).toBe(false)
 })
 
 it('asks one question at a time, and names where the look comes from', () => {

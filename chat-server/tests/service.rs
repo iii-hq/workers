@@ -595,6 +595,66 @@ fn a_file_stays_in_its_conversation_and_under_the_limit() {
 }
 
 #[test]
+fn a_file_that_no_message_has_is_taken_away_by_who_put_it() {
+    let world = World::new();
+    let open = id_of("ana", "general", Kind::Open, &["ana", "bia"]);
+    world
+        .channel("ana", "general", Kind::Open, &["ana", "bia"], vec![], &open)
+        .unwrap();
+    let (sealed, _) = world.direct();
+    for chat in [&open, &sealed] {
+        let file = id();
+        let put =
+            json!({ "conversation": chat, "id": file, "index": 0, "total": 1, "data": "aGk" });
+        world.call("ana", api::FILE_PUT, put).unwrap();
+        let drop = |name: &str, chat: &str| {
+            let drop = json!({ "conversation": chat, "id": file });
+            world.call(name, api::FILE_DROP, drop).map(|(done, _)| done)
+        };
+        assert_eq!(drop("bia", chat).unwrap_err(), "NOT_ALLOWED");
+        assert_eq!(drop("ana", "elsewhere").unwrap_err(), "NOT_ALLOWED");
+        assert_eq!(world.service.counts().unwrap().3, 1);
+        // Again, as when the answer was lost.
+        for _ in 0..2 {
+            assert_eq!(drop("ana", chat).unwrap(), json!({ "ok": true }));
+        }
+        assert_eq!(world.service.counts().unwrap().3, 0);
+        let get = json!({ "conversation": chat, "id": file, "index": 0 });
+        assert_eq!(
+            world.call("ana", api::FILE_GET, get).unwrap_err(),
+            "FILE_GONE"
+        );
+    }
+
+    // What a message has stays, where the server can read it.
+    let file = id();
+    let put = json!({ "conversation": open, "id": file, "index": 0, "total": 1, "data": "aGk" });
+    world.call("ana", api::FILE_PUT, put).unwrap();
+    let content = Content::Text(Text {
+        files: vec![FileRef {
+            id: file.clone(),
+            name: "a.txt".into(),
+            mime: "text/plain".into(),
+            size: 2,
+            sha256: String::new(),
+            key: None,
+            width: None,
+            height: None,
+        }],
+        ..Text::default()
+    });
+    let message = id();
+    let entry = world.author("ana", &open, &message);
+    let entry = entry.content(Kind::Open, None, &content).unwrap();
+    world.append("ana", entry, vec![]).unwrap();
+    let drop = json!({ "conversation": open, "id": file });
+    assert_eq!(
+        world.call("ana", api::FILE_DROP, drop).unwrap_err(),
+        "FILE_IN_USE"
+    );
+}
+
+#[test]
 fn a_new_machine_asks_is_let_in_and_can_be_removed() {
     let mut world = World::new();
     let phone = MachineKeys::generate();
@@ -1172,6 +1232,39 @@ fn a_kind_that_is_not_known_is_kept_word_for_word() {
         world.append("ana", dance, vec![]).unwrap_err(),
         "OTHER_VERSION"
     );
+}
+
+#[test]
+fn a_message_with_a_part_that_is_not_well_made_is_kept_for_its_words() {
+    let world = World::new();
+    let open = id_of("ana", "general", Kind::Open, &["ana"]);
+    world
+        .channel("ana", "general", Kind::Open, &["ana"], vec![], &open)
+        .unwrap();
+    let ask = json!({ "question": "Lunch?", "options": ["yes", "no"] });
+    // The second is a question as a later version may ask it.
+    let later = json!({ "question": "Lunch?", "options": ["1", "2", "3", "4", "5", "6"] });
+    for ask in [ask, later, json!({ "question": 7 })] {
+        let content = json!({ "type": "text", "text": "Lunch?", "ask": ask, "voice": "loud" });
+        let signed = from_later(
+            &world,
+            "ana",
+            &open,
+            json!({ "is": "open", "content": content }),
+        );
+        world.append("ana", signed.clone(), vec![]).unwrap();
+        let kept = world.entries("bia", &open).pop().unwrap().signed.unwrap();
+        assert_eq!(kept, signed);
+    }
+    // What is wrong with the words is still refused.
+    let empty = json!({ "type": "text", "text": " ", "ask": { "question": "Lunch?", "options": ["yes", "no"] } });
+    let empty = from_later(
+        &world,
+        "ana",
+        &open,
+        json!({ "is": "open", "content": empty }),
+    );
+    assert_eq!(world.append("ana", empty, vec![]).unwrap_err(), "INVALID");
 }
 
 #[test]

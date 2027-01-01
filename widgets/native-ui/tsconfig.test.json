@@ -1,0 +1,5 @@
+{
+  "extends": "@iii-dev/native-ui/tsconfig.test.json",
+  "compilerOptions": { "allowJs": true },
+  "include": ["test", "vitest.config.mjs"]
+}

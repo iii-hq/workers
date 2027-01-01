@@ -893,6 +893,9 @@ describe('injectable UI script updates', () => {
     await vi.waitFor(() =>
       expect(offeredChatLists()[0].revision).not.toBe(before),
     )
+    // Its module goes: what is offered is without it at once.
+    harness.emit({ op: 'delete', path: 'mywork/list.js' })
+    await vi.waitFor(() => expect(offeredChatLists()[0].revision).toBe(before))
     const seen = vi.fn(() => titles())
     set('two')
     await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(2))

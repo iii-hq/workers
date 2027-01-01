@@ -1,13 +1,13 @@
 /** Gives the team an emoji: a small picture under a name. */
 
 import { Button, Input } from '@iii-dev/console-ui'
-import { formatBytes } from '@iii-dev/console-ui/format'
 import { useEffect, useRef, useState } from 'react'
 import { useTeamEmoji } from './custom'
 import { asEmojiName, emojiName } from './emoji'
 import { Field, Foot, FormDialog, useSubmit } from './form'
 import { say } from './say'
 import { useScreen } from './screen'
+import { sizeOf } from './size'
 import { toBase64 } from './transfer'
 
 const MOST = 256 * 1024
@@ -25,7 +25,7 @@ interface Picture {
 async function small(file: File): Promise<Blob> {
   if (!KINDS.split(',').includes(file.type)) throw new Error('Choose a PNG, GIF, JPEG or WebP.')
   if (file.type === 'image/gif') {
-    if (file.size > MOST) throw new Error(`This GIF has ${formatBytes(file.size)}. Up to 256 KB fit.`)
+    if (file.size > MOST) throw new Error(`This GIF has ${sizeOf(file.size)}. Up to 256 KB fit.`)
     return file
   }
   const picture = await createImageBitmap(file).catch(() => {
@@ -119,7 +119,7 @@ export function AddEmoji({ onClose }: { onClose: () => void }) {
           </span>
           <span className="tc-file__about">
             <span className="tc-file__name">{picture?.name ?? 'No picture'}</span>
-            {picture ? <span className="tc-file__size">{formatBytes(picture.blob.size)}</span> : null}
+            {picture ? <span className="tc-file__size">{sizeOf(picture.blob.size)}</span> : null}
           </span>
           <input
             accept={KINDS}
