@@ -236,8 +236,16 @@ mod tests {
             ("claude-opus-4-6[1m]", Some(500_000), Some(1_000_000)),
             ("gateway-model", Some(500_000), None),
         ] {
-            assert_eq!(window_of(&[chosen.clone()], model), sized, "{model}");
-            assert_eq!(window_of(&[none.clone()], model), unsized_, "{model}");
+            assert_eq!(
+                window_of(std::slice::from_ref(&chosen), model),
+                sized,
+                "{model}"
+            );
+            assert_eq!(
+                window_of(std::slice::from_ref(&none), model),
+                unsized_,
+                "{model}"
+            );
         }
     }
 
