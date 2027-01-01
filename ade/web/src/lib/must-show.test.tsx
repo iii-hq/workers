@@ -13,7 +13,10 @@ import { FunctionCallCard } from '@/components/function-call/FunctionCallCard'
 import { FilesystemAccessPrompt } from '@/components/permissions/FilesystemAccessPrompt'
 import { FullModeConfirmDialog } from '@/components/permissions/FullModeConfirmDialog'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { Button } from '@/components/ui/Button'
+import { Checkbox } from '@/components/ui/Checkbox'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { Input } from '@/components/ui/Input'
 
 let root: Root
 
@@ -164,4 +167,28 @@ it('marks Stop, for an answer and for what runs in the background', async () => 
     'stop generating',
     'Stop shell 1',
   ])
+})
+
+// The harness draws an agent's question with these, and marks each of them.
+it('lets a worker mark the box, the field and the button a person sees', async () => {
+  await show(
+    <>
+      <Checkbox data-iii-must-show="question" label="Blue" />
+      <Input
+        data-iii-must-show="question"
+        aria-label="Your answer"
+        value=""
+        onChange={none}
+      />
+      <Button data-iii-must-show="question">Send</Button>
+    </>,
+  )
+  const controls = [
+    ...document.querySelectorAll('[data-iii-must-show="question"]'),
+  ]
+  expect(
+    controls.map((control) => control.getAttribute('data-iii-part')),
+  ).toEqual(['checkbox', 'input', 'button'])
+  for (const control of controls)
+    expect(control.closest('[aria-hidden="true"], [hidden]')).toBeNull()
 })
