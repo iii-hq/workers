@@ -95,6 +95,8 @@ pub(crate) struct Data {
     /// What `secrets` keeps, and whether it fails to cut it.
     pub(crate) private: Option<&'static str>,
     pub(crate) fail_scrub: bool,
+    /// It never answers.
+    pub(crate) silent_scrub: bool,
 }
 
 /// An entry as session-manager reads it back: a custom one is flat.
@@ -313,6 +315,7 @@ impl Data {
                     |entry| json!({ "entry": stored(entry) }),
                 )),
             "session::append" if self.fail_append => Err("store unavailable".into()),
+            "secrets::form::scrub" if self.silent_scrub => Err(NO_REPLY.into()),
             "secrets::form::scrub" if self.fail_scrub => Err("the vault is locked".into()),
             "secrets::form::scrub" => Ok(crate::private_form::tests::scrubbed(p, self.private)),
             "session::append" => {
