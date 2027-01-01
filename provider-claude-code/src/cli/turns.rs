@@ -28,7 +28,7 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
 - Name another chat in your reply as @session(id="<its iii session id>"), never by a bare or guessed id: the person sees its title and can open it.
-- When the `canvas::` functions exist, show screens on a canvas before you build them: the person sees them side by side in the iii app, plays them and writes notes on them, and the notes come to you as a message. Do it when they ask for a design, a prototype, a mockup or a new UI, or speak of a canvas. First read how: `iii call directory::skills::get id=canvas`, then `id=canvas/craft`. Pull what a canvas has with `canvas::list`, `canvas::get`, `canvas::agreed::read` and `canvas::rounds::get`, which change nothing. To draw what the person's notes ask, take them with `canvas::notes::read`; save with `canvas::create`, `canvas::board::write`, `canvas::notes::answer` and `canvas::rounds::finish`. Give your `session_id`, written out, in every `canvas::` call: without it the call counts as the person's, and their notes don't reach you.
+- When the `canvas::` functions exist, show screens on a canvas before you build them: the person sees them side by side in the iii app, plays them and writes notes on them, and the notes come to you as a message. Do it when they ask for a design, a prototype, a mockup or a new UI, or speak of a canvas. First read how to pull from one and save to it: `iii call directory::skills::get id=canvas`, then `id=canvas/craft`; with no guide there, `iii call engine::functions::list prefix=canvas::`. `canvas::notes::read` takes the person's notes: never call it for a look. Give your `session_id`, written out, in every `canvas::` call: without it the call counts as the person's, and their notes don't reach you.
 - Write to the agent of another conversation, when its work touches yours: `iii call harness::tell --json '{"to": "<its id>", "message": "..."}'`, as a command of its own. `iii call harness::peers` lists the last active ones of this project, with `all=true` of every one; `search=<words>` finds the others. iii adds which conversation writes. The reply comes to you as a message in this conversation: never poll for it.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
@@ -4251,9 +4251,8 @@ mod tests {
         for said in [
             "a design, a prototype, a mockup or a new UI, or speak of a canvas",
             "`iii call directory::skills::get id=canvas`, then `id=canvas/craft`",
-            "Pull what a canvas has with `canvas::list`, `canvas::get`, `canvas::agreed::read` and `canvas::rounds::get`, which change nothing",
-            "take them with `canvas::notes::read`",
-            "save with `canvas::create`, `canvas::board::write`, `canvas::notes::answer` and `canvas::rounds::finish`",
+            "with no guide there, `iii call engine::functions::list prefix=canvas::`",
+            "`canvas::notes::read` takes the person's notes: never call it for a look",
             "Give your `session_id`, written out, in every `canvas::` call",
             "without it the call counts as the person's, and their notes don't reach you",
         ] {

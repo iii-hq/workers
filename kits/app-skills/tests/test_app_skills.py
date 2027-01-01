@@ -740,8 +740,15 @@ class CanvasTests(FakeEngineCase):
             0, f'{self.CANVAS}  "Checkout \\"in one page\\""  project: Acme  screens: 2\n'
                'menu-9f00  "Menu"  project: none  screens: 1\n'))
         self.assertEqual([json.loads(call[3]) for call in self.calls()], [{"text": "the user's"}])
-        self.scenario({"49200": {"canvas": {"canvas::list": {"canvases": []}}}})
+        self.scenario({"49200": {"canvas": {"canvas::list": {"canvases": [], "total": 0}}}})
         self.assertEqual(self.each(CANVAS_PULL, ENGINE=self.ENGINE), (0, "none: no canvas matches\n"))
+
+    def test_a_list_cut_short_says_so(self):
+        row = {"canvas_id": "menu-9f00", "title": "Menu", "board_count": 1}
+        self.scenario({"49200": {"canvas": {"canvas::list": {"canvases": [row], "total": 51, "cursor": "1:menu-9f00"}}}})
+        self.assertEqual(self.each(CANVAS_PULL, ENGINE=self.ENGINE), (
+            0, 'menu-9f00  "Menu"  project: none  screens: 1\n'
+               'more: 51 match, these are the last changed; narrow WORDS\n'))
 
     def test_a_pull_says_all_there_is_as_the_conversation_and_only_reads(self):
         self.scenario({"49200": {"canvas": self.WORKER}})

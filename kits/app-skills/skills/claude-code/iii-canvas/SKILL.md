@@ -165,7 +165,8 @@ ask() {  # <function> <its fields, in JSON>: the answer, or why there is none
 if [ -z "$CANVAS" ]; then
   list=$(ask canvas::list "$(jq -nc --arg t "$WORDS" 'if $t == "" then {} else {text: $t} end')") || exit 1
   printf '%s\n' "$list" | jq -r 'if (.canvases | length) == 0 then "none: no canvas matches" else .canvases[]
-    | "\(.canvas_id)  \(.title | tojson)  project: \(.project // "none")  screens: \(.board_count)" end'
+    | "\(.canvas_id)  \(.title | tojson)  project: \(.project // "none")  screens: \(.board_count)" end,
+    if .cursor then "more: \(.total) match, these are the last changed; narrow WORDS" else empty end'
   exit 0
 fi
 id=$(jq -nc --arg c "$CANVAS" '{canvas_id: $c}')

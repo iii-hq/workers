@@ -730,9 +730,8 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
         // How to work with a canvas, and as whom.
         "- When the `canvas::` functions exist, show screens on a canvas before you build them",
         "`iii call directory::skills::get id=canvas`, then `id=canvas/craft`",
-        "Pull what a canvas has with `canvas::list`, `canvas::get`, `canvas::agreed::read` and `canvas::rounds::get`, which change nothing",
-        "take them with `canvas::notes::read`",
-        "save with `canvas::create`, `canvas::board::write`, `canvas::notes::answer` and `canvas::rounds::finish`",
+        "with no guide there, `iii call engine::functions::list prefix=canvas::`",
+        "`canvas::notes::read` takes the person's notes: never call it for a look",
         "Give your `session_id`, written out as `printenv III_SESSION_ID` prints it, in every `canvas::` call",
         "without it the call counts as the person's, and their notes don't reach you",
     ] {
