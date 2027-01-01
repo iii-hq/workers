@@ -132,6 +132,7 @@ async fn run(
             sql,
             params,
             timeout_ms,
+            show: None,
             record_history: false,
             max_rows: None,
         },

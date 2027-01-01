@@ -5,6 +5,9 @@ use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use serde_json::Value;
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::prelude::*;
 
 mod background;
 mod calls;
@@ -20,6 +23,7 @@ mod functions;
 mod git_events;
 mod job_events;
 mod jobs;
+mod kept_secrets;
 mod observed;
 mod path;
 mod pty;
@@ -180,14 +184,27 @@ fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t>
     (soft < target).then_some(target)
 }
 
+/// Logs what `filter` asks for, without the websocket library's own lines
+/// and the terminal library's, which stay off whatever it says: the first are
+/// whole messages, the second a command line that did not start.
+fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
+    let no_websocket = filter_fn(|meta| {
+        let library = meta.target().split("::").next();
+        !matches!(
+            library,
+            Some("tungstenite" | "tokio_tungstenite" | "portable_pty")
+        )
+    });
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .finish()
+        .with(no_websocket)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    log_subscriber(filter).init();
 
     #[cfg(unix)]
     raise_nofile_limit();
@@ -259,6 +276,9 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading shell configuration")?;
+
+    // The engine answered, so the SDK's tracer provider is in place.
+    iii_quiet_traces::install(&pty::TERMINALS_OWN);
 
     let runtime = configuration::build_runtime(&cfg, &iii)
         .map_err(anyhow::Error::msg)
@@ -1124,8 +1144,24 @@ async fn wait_for_shutdown_signal() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, ws_host_port};
+    use super::{Cli, EnvFilter, log_subscriber, ws_host_port};
     use clap::Parser;
+    use tracing::Level;
+
+    #[test]
+    fn the_websocket_librarys_lines_stay_off() {
+        let filter = EnvFilter::new(
+            "trace,tungstenite=trace,tungstenite::protocol=trace,tokio_tungstenite=trace",
+        );
+        tracing::subscriber::with_default(log_subscriber(filter), || {
+            assert!(!tracing::enabled!(target: "tungstenite", Level::ERROR));
+            assert!(!tracing::enabled!(target: "tungstenite::protocol", Level::TRACE));
+            assert!(!tracing::enabled!(target: "tungstenite::protocol::frame", Level::TRACE));
+            assert!(!tracing::enabled!(target: "tokio_tungstenite", Level::DEBUG));
+            assert!(!tracing::enabled!(target: "portable_pty::win::psuedocon", Level::ERROR));
+            assert!(tracing::enabled!(target: "ide", Level::TRACE));
+        });
+    }
 
     #[cfg(unix)]
     #[test]
