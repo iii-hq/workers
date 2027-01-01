@@ -137,6 +137,8 @@ const WORKER_NAMESPACES: &[&str] = &[
     "vscode",
     "web",
     "whatsapp",
+    "widget",
+    "widgets",
     "worker",
     "workflow",
     "workflow-result",

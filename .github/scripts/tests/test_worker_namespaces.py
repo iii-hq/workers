@@ -45,6 +45,7 @@ NOT_WORKERS: dict[str, str] = {
     "bench": "sandbox-libkrun's load test",
     "generated-a2ui": "the worker a2ui writes for a person who exports a surface",
     "my-worker": "the worker of the project template that ide's own tests read",
+    "photos": "a made-up worker that the harness's own tests observe",
     "test": "the harness's own tests",
 }
 
