@@ -41,7 +41,10 @@ To look at a size by hand: `pnpm dev`, then open
 It proves in a real layout what jsdom cannot: the mounted rows stay bounded while
 a session grows, and scrolling, history landing and jumps keep the reader's
 place. The same page with `?sidebar=300` does the same for `ConversationSidebar`.
-It asserts behaviour, not timings, so it has no budgets.
+It asserts behaviour, not timings. Its one budget is `MAX_MOUNTED_ROWS`, held at
+every moment of a burst and of a fast scroll. That test also prints the main
+thread's work for both: run it several times to compare two builds on the same
+machine.
 
 ## Cold start
 

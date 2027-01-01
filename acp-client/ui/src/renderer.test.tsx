@@ -453,7 +453,6 @@ describe('renderer', () => {
   it('declares_a_row_summary_for_what_it_owns', () => {
     expect(renderer.rowSummary?.(CLAUDE_OK)).toEqual({
       title: 'List connected iii workers',
-      subtitle: 'iii call engine::workers::list',
     })
     expect(renderer.rowSummary?.({ ...CLAUDE_OK, functionId: 'agent::call' })).toBeNull()
     expect(renderer.rowSummary?.({ ...CLAUDE_OK, pendingApproval: true })).toBeNull()

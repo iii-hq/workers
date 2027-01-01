@@ -78,6 +78,8 @@ No provider key or network access is required.
 | UI-006 | `console-set-description` | playground | a Console turn whose reply comes with `harness::set-description`: the description reaches the header and the sidebar, the transcript shows no call, and the turn ends on the reply with one model call (`work_remains: false`) |
 | UI-007 | `console-side-chat` | playground | after the conversation's turn, the Console opens a side chat at its reply (`harness::side-chat::open`) and sends in it with no model or effort; the run waits for that second generation (`await_generations`). Its request carries the conversation's system prompt, system sections and tools, its history starts with the conversation's, nothing reaches the conversation, and the run makes exactly two model calls |
 | UI-008 | `console-account-usage-limit` | playground | Playwright stands in for tmux (`tmux::accounts::list` and the rest, registered with iii-browser-sdk; the fixture has no stand-in of its own) with `personal` global, and a setup call creates the project `acme-web` over the send's folder, following the global. The turn runs on `personal` and the router answers its five-hour usage limit; the Console's limit card ("Continue in Work") writes `claude_account: default` and calls `harness::retry`, and the turn runs again on `default` with no second user message. `verify` is INT-048's |
+| UI-013 | `console-held-call` | playground | Playwright starts the real approval-gate beside the stack, in mode `manual`. The turn's one call is held and shown once in the Console with approve and deny; another client allows it with `approval::resolve`, it runs once, the turn completes, and after a reload the Console shows it once, finished, without asking again |
+| UI-014 | `console-held-call-same-id` | playground | UI-013's turn, then a second one whose held call has the same function-call id. The Console asks on the second row while the first stays finished; approved there, the call runs once with its own arguments, and two rows remain |
 | UI-SEC-001 | `adversarial-content-rendering` | playground | hostile-looking user, model, function-argument, and function-result content remains inert across persistence, rendering, and reload |
 
 Each fixture is defined end to end in its own `src/scenarios/*.rs` file with a
@@ -169,6 +171,11 @@ scripted provider answers `Eight would outlast the delivery receipt's
 expiry.` The run holds until that second generation was served, then takes
 the shutdown and grades it.
 
+UI-013 (`console-held-call`) and UI-014 (`console-held-call-same-id`) need the
+approval gate, which the runner does not start: run `approval-gate --url
+<engine_url>` with the manifest's engine URL before the send. Without it the
+calls run unasked and the run fails.
+
 ## Validate fixtures
 
 ```bash
@@ -179,8 +186,8 @@ cargo clippy --manifest-path harness/Cargo.toml \
 ```
 
 `validate --scenario all` checks every fixture. `run --scenario all` executes
-all direct scenarios; UI-001 through UI-008 and UI-SEC-001 must use
-`playground`. INT-003 produces
+all direct scenarios; UI-001 through UI-008, UI-013, UI-014 and UI-SEC-001 must
+use `playground`. INT-003 produces
 two terminal turns from one send: generation 1
 steers a message into the running session (it parks durably) and then fails,
 so the harness's failed finalize drains the parked row and reseeds a turn to
