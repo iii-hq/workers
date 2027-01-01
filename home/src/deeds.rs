@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use serde_json::Value;
 
 use crate::change::Record;
-use crate::model::View;
+use crate::model::{PAGE, View};
 use crate::said::{Telling, text};
 use crate::words::line;
 
@@ -162,6 +162,9 @@ fn sentence(telling: &Telling<'_>, record: &Record, deed: &Deed<'_>) -> String {
         (count, _) => widgets(count),
     };
     match deed.verb {
+        "add_view" if deed.ops.iter().any(|op| op[PAGE].is_string()) => {
+            format!("Kept the page {}", view())
+        }
         "add_view" => format!("Made the view {}", with_count(telling, deed.view)),
         "remove_view" => format!("Removed the view {}", view()),
         "move_view" => format!("Moved the view {}", view()),

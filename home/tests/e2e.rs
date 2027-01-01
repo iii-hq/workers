@@ -211,6 +211,7 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
     let brought = brought.unwrap();
     let view = brought["view"].as_str().unwrap().to_string();
     assert_eq!(brought["board"]["views"][0]["name"], "Today");
+    assert_eq!(brought["board"]["takes"], json!(["page"]));
     assert_eq!(
         brought["board"]["views"][0]["made_by"]["device"]["name"],
         "Ana's Mac"
@@ -594,6 +595,81 @@ async fn the_person_is_only_who_is_known_to_be_one_of_their_apps() {
     let named = json!({ "change_id": "tmux" });
     let undone = live.cli(false, "home::undo", &named).unwrap();
     assert_eq!(undone["change"]["ops"][0]["id"], "tmux");
+}
+
+/// A page that an agent made, on Home: the person puts it there, and the worker
+/// that has the page takes it off when it is gone.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_page_is_kept_by_the_person_and_taken_off_by_its_worker() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let desktop = live.connect_to_home("iii-desktop-1a2b3c4d").await;
+    let brought = call(&desktop, "home::import", today(&["chat"])).await;
+    brought.unwrap();
+    let there = call(&desktop, "home::get", json!({})).await.unwrap();
+    assert_eq!(there["takes"], json!(["page"]));
+
+    let keep = |id: &str| {
+        let op = json!({ "op": "add_view", "id": id, "name": "The winter sale", "items": [],
+            "on": ["computer"], "page": "widgets/w_1", "saw": { "calls": ["shop::sales"], "observes": [] } });
+        json!({ "ops": [op], "strict": false })
+    };
+    let off = |view: &str| json!({ "ops": [{ "op": "remove_view", "view": view }] });
+    let widgets = live.connect("widgets").await;
+    let billing = live.connect("billing").await;
+    for (who, kept) in [
+        (
+            "an agent",
+            call_as_agent(&desktop, "home::apply", keep("a")).await,
+        ),
+        ("a worker", call(&billing, "home::apply", keep("b")).await),
+    ] {
+        let skipped = &kept.unwrap()["skipped"][0]["code"];
+        assert_eq!(skipped, "HOME_PERSON_ONLY", "{who}");
+    }
+    let refused = live.cli(false, "home::apply", &keep("c")).unwrap();
+    assert_eq!(refused["skipped"][0]["code"], "HOME_PERSON_ONLY");
+    let refused = call(&widgets, "home::apply", keep("d")).await;
+    assert_eq!(code(refused), "HOME_PERSON_ONLY");
+    assert_eq!(get(&desktop).await.views.len(), 1);
+
+    let kept = call(&desktop, "home::apply", keep("sale")).await.unwrap();
+    assert_eq!(kept["change"]["did"], "Kept the page The winter sale");
+    let view = &get(&desktop).await.views[1];
+    assert_eq!(view.page(), Some("widgets/w_1"));
+    let look = json!({ "view": "sale" });
+    let said = call_as_agent(&desktop, "home::look", look).await.unwrap();
+    let said = said["text"].as_str().unwrap();
+    assert!(
+        said.contains("(id sale): a page, only on computer"),
+        "{said}"
+    );
+    assert!(said.contains("It takes no widgets."), "{said}");
+    let fits = json!({ "view": "sale" });
+    let fits = call(&desktop, "home::widgets", fits).await.unwrap();
+    assert_eq!(fits["fits"], json!([]));
+
+    // Its worker takes off that one and nothing else, and does nothing more.
+    for wrong in [
+        off("today"),
+        json!({ "ops": [{ "op": "remove_view", "view": "sale" }, { "op": "remove_view", "view": "Today" }] }),
+        json!({ "ops": [{ "op": "set_view", "view": "sale", "name": "Mine" }] }),
+    ] {
+        let refused = call(&widgets, "home::apply", wrong).await;
+        assert_eq!(code(refused), "HOME_PERSON_ONLY");
+    }
+    assert_eq!(get(&desktop).await.views.len(), 2);
+    let gone = call(&widgets, "home::apply", off("sale")).await.unwrap();
+    assert_eq!(get(&desktop).await.views.len(), 1);
+
+    // Whoever takes the change back brings back all of it.
+    let undo = json!({ "change_id": gone["change"]["id"] });
+    call_as_agent(&desktop, "home::undo", undo).await.unwrap();
+    let view = &get(&desktop).await.views[1];
+    assert_eq!(view.page(), Some("widgets/w_1"));
+    assert_eq!(view.extra["saw"]["calls"], json!(["shop::sales"]));
 }
 
 fn phone(id: &str) -> Value {

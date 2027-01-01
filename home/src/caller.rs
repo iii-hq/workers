@@ -46,6 +46,8 @@ pub struct Caller {
     pub who: Who,
     /// The agent's chat, as far as it is known.
     pub session: Option<String>,
+    /// The name of a worker that calls for itself.
+    pub worker: Option<String>,
 }
 
 impl Caller {
@@ -68,6 +70,7 @@ impl Caller {
         Ok((!stamp.is_null() || said.is_some()).then(|| Self {
             who: Who::Agent,
             session: stamp.as_str().or(said).map(str::to_string),
+            worker: None,
         }))
     }
 
@@ -124,9 +127,11 @@ impl Callers {
             (None, Some(connection)) => self.name_of(&connection).await,
             (name, _) => name,
         };
+        let who = who(name.as_deref());
         Ok(Caller {
-            who: who(name.as_deref()),
+            who,
             session: None,
+            worker: name.filter(|_| who == Who::Worker),
         })
     }
 

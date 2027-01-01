@@ -12,9 +12,10 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use crate::kinds::{Kinds, is_built_in};
-use crate::model::{Board, By, Item, Opens, Temp, View};
+use crate::model::{Board, By, Item, Opens, PAGE, SAW, Temp, View, Who};
 use crate::refusal::{
-    BAD_PARAMS, LAST_VIEW, LIMIT, Refusal, UNKNOWN_VIEW, UNKNOWN_WIDGET, bad_op, joined, quoted,
+    BAD_PARAMS, LAST_VIEW, LIMIT, PERSON_ONLY, Refusal, UNKNOWN_VIEW, UNKNOWN_WIDGET, bad_op,
+    joined, quoted,
 };
 
 /// Views, the temporary ones apart.
@@ -40,6 +41,10 @@ const MAX_KIND: usize = 128;
 const MAX_SIZE: usize = 16;
 /// Kinds of screen that a view shows on.
 const MAX_ON: usize = 8;
+/// Functions that a page on Home may call and observe, and the characters of
+/// one: more than `widgets` takes.
+const MAX_SAW: usize = 64;
+const MAX_FUNCTION: usize = 200;
 
 /// How ops are put on a board, and what they may read besides it.
 pub struct Putting<'a> {
@@ -208,6 +213,13 @@ impl Doing<'_> {
                 "there is no op \"{name}\"; the ops are {names}"
             )));
         };
+        let of_a_page = name.ends_with("_view") && (op.contains_key(PAGE) || op.contains_key(SAW));
+        if of_a_page && !self.how.undo && self.how.by.kind != Who::Person {
+            return Err(Refusal::new(
+                PERSON_ONLY,
+                "only the person keeps a page on Home, with Keep above it in the iii app; they can ask for it there",
+            ));
+        }
         if self.how.strict
             && let Some(key) = op
                 .keys()
@@ -240,6 +252,7 @@ impl Doing<'_> {
     fn add(&mut self, op: &Op) -> Result<(), Refusal> {
         let at_view = self.view(op, "view")?;
         let view = &self.board.views[at_view];
+        self.takes_widgets(view)?;
         let order: Vec<_> = view.items.iter().map(|item| item.id.clone()).collect();
         let place = self.place(op, &order, "widget")?;
         room(view.items.len() + 1, &view.name)?;
@@ -276,6 +289,9 @@ impl Doing<'_> {
         };
         let id = self.board.views[from].items[was_at].id.clone();
         let target = &self.board.views[to];
+        if to != from {
+            self.takes_widgets(target)?;
+        }
         let others: Vec<_> = target
             .items
             .iter()
@@ -401,6 +417,9 @@ impl Doing<'_> {
         let opens = opens(op)?.flatten();
         let mut extra = extra(op);
         extra.retain(|_, value| !value.is_null());
+        if !self.how.undo {
+            page(&extra, &items)?;
+        }
         light_view(&name, &extra)?;
         let order = self.board.order();
         let mut at = self.place(op, &order, "view")?;
@@ -472,11 +491,17 @@ impl Doing<'_> {
                 ));
             }
         }
+        if op.contains_key(PAGE) && !self.how.undo {
+            return Err(bad_op("a view is a page from the start: add_view makes it"));
+        }
         for (key, value) in extra(op) {
             match value {
                 Value::Null => view.extra.remove(&key),
                 value => view.extra.insert(key, value),
             };
+        }
+        if op.contains_key(SAW) && !self.how.undo {
+            page(&view.extra, &view.items)?;
         }
         if view.extra != self.board.views[at].extra {
             light_view(&view.name, &view.extra)?;
@@ -525,6 +550,18 @@ impl Doing<'_> {
         let id = self.board.views[at].id.clone();
         self.take_view(&id);
         Ok(())
+    }
+
+    /// Nothing goes beside the page that fills a view, unless an undo brings
+    /// it back.
+    fn takes_widgets(&self, view: &View) -> Result<(), Refusal> {
+        match view.page() {
+            Some(_) if !self.how.undo => Err(bad_op(format!(
+                "\"{}\" is a page and takes no widgets: use another view",
+                view.name
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// Whether another view stays when the one `at` does not: Home keeps one,
@@ -712,7 +749,14 @@ impl Doing<'_> {
             (Some(_), None) => return Err(bad_op("items is a list of {kind, size?, params?}")),
             (None, Some(_)) => {
                 let from = self.view(op, "copy")?;
-                let items = self.board.views[from].items.iter().cloned();
+                let from = &self.board.views[from];
+                if from.page().is_some() {
+                    return Err(bad_op(format!(
+                        "\"{}\" is a page and has no widgets to copy",
+                        from.name
+                    )));
+                }
+                let items = from.items.iter().cloned();
                 let copied = items.map(|mut item| {
                     item.id.clear();
                     let mut item = json!(item);
@@ -891,6 +935,43 @@ fn light_view(name: &str, extra: &Op) -> Result<(), Refusal> {
         "the keys nobody here knows of \"{name}\" take {bytes} bytes; {MAX_BYTES} is the most"
     );
     Err(Refusal::new(LIMIT, message))
+}
+
+/// Whether `extra`, of a view with `items`, says well that it is a page, when it
+/// says so.
+fn page(extra: &Op, items: &[Item]) -> Result<(), Refusal> {
+    let Some(page) = extra.get(PAGE) else {
+        return match extra.contains_key(SAW) {
+            true => Err(bad_op("only a page has functions that the person saw")),
+            false => Ok(()),
+        };
+    };
+    let page = text(page, MAX_KIND).filter(|page| {
+        let parts = page.split_once('/');
+        parts.is_some_and(|(worker, id)| !worker.is_empty() && !id.is_empty())
+    });
+    if page.is_none() {
+        return Err(bad_op(
+            "page is a worker and its page, like \"widgets/w_1\"",
+        ));
+    }
+    if !items.is_empty() {
+        return Err(bad_op("a view is a page or has widgets, not both"));
+    }
+    let lists = |saw: &Value| {
+        let lists = ["calls", "observes"].map(|key| saw[key].as_array());
+        let [Some(calls), Some(observes)] = lists else {
+            return false;
+        };
+        let mut all = calls.iter().chain(observes);
+        calls.len() + observes.len() <= MAX_SAW && all.all(|id| text(id, MAX_FUNCTION).is_some())
+    };
+    match extra.get(SAW).is_some_and(lists) {
+        true => Ok(()),
+        false => Err(bad_op(
+            "a page needs saw, {calls, observes}: the functions of each that the person saw",
+        )),
+    }
 }
 
 /// Why a widget could not be made.

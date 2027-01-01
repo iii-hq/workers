@@ -60,6 +60,10 @@ fn describe(
     text.part(views(board, view));
     text.part(
         std::iter::once(match view.items.len() {
+            _ if view.page().is_some() => format!(
+                "\"{}\" is a page that an agent made and the person keeps. It takes no widgets.",
+                name(&view.name)
+            ),
             0 => format!("\"{}\" has no widgets yet.", name(&view.name)),
             _ => format!(
                 "\"{}\", its widgets in reading order (id | widget | size | settings | fed by):",
@@ -134,6 +138,7 @@ fn who(board: &Board, looking: &[Looking]) -> Vec<String> {
 fn views(board: &Board, open: &View) -> Vec<String> {
     let each = board.views.iter().map(|view| {
         let count = match view.items.len() {
+            _ if view.page().is_some() => "a page".to_string(),
             1 => "1 widget".to_string(),
             count => format!("{count} widgets"),
         };
