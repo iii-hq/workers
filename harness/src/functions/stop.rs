@@ -43,7 +43,7 @@ pub async fn handle_call(deps: &Deps, req: StopRequest) -> Result<StopResponse, 
     // Before anything is awaited: what a person sends from here on is not what
     // was stopped.
     let asked_at = deps.cancels.tick(None);
-    let by = crate::calling_chat::current(deps).await;
+    let by = crate::calling_chat::current(deps, Some(&req.session_id)).await;
     // Boxed: a stop's future is deep.
     boxed(|| handle_by(deps, req, asked_at, by.as_ref())).await
 }
