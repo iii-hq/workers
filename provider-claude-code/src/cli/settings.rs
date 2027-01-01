@@ -268,7 +268,7 @@ impl Worker {
         if way == Way::Stream {
             crate::cli::link::asked::without_hooks(&mut settings);
             let off = match checked {
-                Some(scan) => scan.off.names.clone(),
+                Some(scan) => scan.off.clone(),
                 None => self.with(id, |s| s.servers_off.clone()).unwrap_or_default(),
             };
             crate::cli::link::servers::turn_off(&mut settings, &off);

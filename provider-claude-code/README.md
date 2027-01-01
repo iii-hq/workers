@@ -782,13 +782,12 @@ off unless you set it.
 - **A project's MCP servers stay off until you allow them.** In a terminal
   Claude Code asks about each new one in `.mcp.json`; this way it would start
   them all. The conversation names the ones that are off. To use one, add its
-  name to `enabledMcpjsonServers` in `.claude/settings.local.json` in that
-  folder, where a yes given in a terminal is kept, too. A yes the project brings
-  along does not count: not its `.claude/settings.json`, nor a
-  `settings.local.json` that is a link or that the repository has checked in,
-  for this folder or another. A name in your own `settings.json` counts in every
-  project. A yes goes by the server's name: it still counts when the project
-  changes the command behind that name.
+  name to `enabledMcpjsonServers` in `settings.json` in your own Claude folder.
+  It counts there in every project, and by the server's name: also when a project
+  changes the command behind that name. No file in the project's folder can say
+  yes, since it may have come with the project. So a yes given in a terminal, which
+  Claude Code keeps in the folder's `.claude/settings.local.json`, doesn't count
+  this way.
 - **If a file cannot be checked, Claude Code does not start.** The Chat names
   the file to fix. Each `.mcp.json` from this folder up, this folder's
   `.claude/settings.json` and `.claude/settings.local.json`, and your account's

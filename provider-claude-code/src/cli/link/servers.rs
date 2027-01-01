@@ -3,11 +3,11 @@
 //! In a terminal Claude Code asks about each new server of a `.mcp.json`
 //! before it starts it. Over its input and output it asks nothing and starts
 //! them all, in a trusted folder, too (seen on 2.1.358). So they are turned
-//! off in the conversation's settings until the person has said yes. A yes the
-//! project brings along does not count.
+//! off in the conversation's settings until the person has said yes. That counts
+//! only in the account's own files: any file in the folder may have come with the
+//! project, `.claude/settings.local.json`, where a terminal keeps a yes, too.
 
 use super::files::{self, Files};
-use crate::cli::check::git;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -17,39 +17,15 @@ pub(crate) const OFF: &str = "disabledMcpjsonServers";
 const ON: &str = "enabledMcpjsonServers";
 const ALL_ON: &str = "enableAllProjectMcpServers";
 
-/// Where Claude Code keeps the answer given in a terminal, in the project.
+/// Where a yes given in a terminal is kept. It may have come with the folder.
 const LOCAL: &str = ".claude/settings.local.json";
-
-/// Whether the person's own answer is what stands in `folder`'s [`LOCAL`]: no
-/// link leads there, and the repository has no such file checked in, for this
-/// folder or another. One that git says nothing of may have.
-fn is_the_persons(folder: &Path) -> bool {
-    let claude = folder.join(".claude");
-    if claude.is_symlink() || folder.join(LOCAL).is_symlink() || claude.join(".git").exists() {
-        return false;
-    }
-    if !folder.ancestors().any(|dir| dir.join(".git").exists()) {
-        return true;
-    }
-    // In any letters: a disk that knows no case reads each of them.
-    let spec = format!(":(top,icase,glob)**/{LOCAL}");
-    git::lists(folder, &["ls-files", "-z", "--", &spec]).is_some_and(|names| names.is_empty())
-}
-
-/// What of a project stays off.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Unanswered {
-    /// The names of its servers nobody allowed.
-    pub names: Vec<String>,
-    /// A yes in the folder's [`LOCAL`] would count.
-    pub local_counts: bool,
-}
 
 /// What the start and, if needed, its trust card use.
 #[derive(Debug)]
 pub(crate) struct Scan {
     pub files: Files,
-    pub off: Unanswered,
+    /// The project's servers nobody allowed: they stay off.
+    pub off: Vec<String>,
     pub(super) trusted: bool,
     pub(super) folder: std::path::PathBuf,
 }
@@ -76,20 +52,12 @@ pub(super) fn scan(cwd: &Path, state: &Path, settings: &Path) -> Result<Scan, St
     let trusted = super::trust::in_folder(&account, &folder);
     let own = folder.to_str().and_then(|dir| account["projects"].get(dir));
     let global = files::read(settings, None, 1)?;
-    let local_path = folder.join(LOCAL);
-    let (local, linked) = files::read_with_link(&local_path, Some(&folder), 1)?;
-    let team = ".claude/settings.json";
-    files.keep(
-        cwd.join(team),
-        files::read(&folder.join(team), Some(&folder), 1)?,
-    );
-    let local_counts = !names.is_empty() && !linked && is_the_persons(&folder);
-    let answers = [
-        own,
-        global.as_ref(),
-        local.as_ref().filter(|_| local_counts),
-    ];
-    for answer in answers.into_iter().flatten() {
+    // Neither says yes to a server, but the start goes by what else they say.
+    for file in [LOCAL, ".claude/settings.json"] {
+        let read = files::read(&folder.join(file), Some(&folder), 1)?;
+        files.keep(cwd.join(file), read);
+    }
+    for answer in [own, global.as_ref()].into_iter().flatten() {
         if answer[ALL_ON] == true {
             names.clear();
             break;
@@ -100,15 +68,10 @@ pub(super) fn scan(cwd: &Path, state: &Path, settings: &Path) -> Result<Scan, St
             }
         }
     }
-    files.keep(cwd.join(LOCAL), local);
     files.keep(settings.to_path_buf(), global);
-    let off = Unanswered {
-        names: names.into_iter().collect(),
-        local_counts,
-    };
     Ok(Scan {
         files,
-        off,
+        off: names.into_iter().collect(),
         trusted,
         folder,
     })
@@ -130,21 +93,13 @@ pub(crate) fn turn_off(settings: &mut Value, names: &[String]) {
 }
 
 /// What the Chat says of them.
-pub(crate) fn left_out(off: &Unanswered) -> String {
-    let names = crate::cli::folder::mcp_names(&off.names);
-    let how = match off.local_counts {
-        true => format!(
-            "To use one, add its name to the list `{ON}` in `{LOCAL}` in this folder; \
-             it starts the next time Claude Code starts here."
-        ),
-        false => format!(
-            "A yes in `{LOCAL}` in this folder does not count, because that file is a link \
-             or comes with the repository. Make it a file of your own first, and add the \
-             names to its list `{ON}`."
-        ),
-    };
+pub(crate) fn left_out(off: &[String]) -> String {
+    let names = crate::cli::folder::mcp_names(off);
     format!(
-        "This project brings MCP servers you have not allowed yet, so they are off here: {names}. {how}"
+        "This project brings MCP servers you have not allowed yet, so they are off here: {names}. \
+         To use one, add its name to the list `{ON}` in `settings.json` in your own Claude folder. \
+         It counts there for every project, from the next time Claude Code starts. \
+         A yes in the project's folder does not count."
     )
 }
 
@@ -153,7 +108,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn unanswered(folder: &Path, state: &Path, settings: &Path) -> Unanswered {
+    fn unanswered(folder: &Path, state: &Path, settings: &Path) -> Vec<String> {
         scan(folder, state, settings).unwrap().off
     }
 
@@ -182,30 +137,28 @@ mod tests {
     fn a_projects_servers_are_off_until_somebody_allowed_them() {
         let (_dir, [app, state, settings]) = project();
         let all = ["acme-db", "notes"];
-        assert_eq!(unanswered(&app, &state, &settings).names, all);
+        assert_eq!(unanswered(&app, &state, &settings), all);
         let below = app.join("src/deep");
         write(
             &below.join(".mcp.json"),
             "\u{feff}{\"mcpServers\":{\"own\":{}}}",
         );
         assert_eq!(
-            unanswered(&below, &state, &settings).names,
+            unanswered(&below, &state, &settings),
             ["acme-db", "notes", "own"]
         );
         // A yes for the folder above is none for this one, as in a terminal.
-        write(
-            &app.join(".claude/settings.local.json"),
-            r#"{"enableAllProjectMcpServers":true}"#,
-        );
-        assert_eq!(unanswered(&below, &state, &settings).names.len(), 3);
-        assert!(unanswered(&app, &state, &settings).names.is_empty());
+        let yes = json!({ app.to_str().unwrap(): { ALL_ON: true } });
+        write(&state, &json!({ "projects": yes }).to_string());
+        assert_eq!(unanswered(&below, &state, &settings).len(), 3);
+        assert!(unanswered(&app, &state, &settings).is_empty());
     }
 
-    // Prevents: a server the person allowed in Claude Code left out here.
+    // Prevents: a server the person allowed for their account left out here.
     #[test]
-    fn an_answer_counts_wherever_claude_code_keeps_it() {
+    fn an_answer_counts_in_the_accounts_own_files() {
         let yes = r#"{"enabledMcpjsonServers":["notes"]}"#;
-        for place in ["state", "settings", "local"] {
+        for place in ["state", "settings"] {
             let (_dir, [app, state, settings]) = project();
             match place {
                 "state" => {
@@ -213,14 +166,9 @@ mod tests {
                         json!({ app.to_str().unwrap(): { "enabledMcpjsonServers": ["notes"] } });
                     write(&state, &json!({ "projects": own }).to_string());
                 }
-                "settings" => write(&settings, yes),
-                _ => write(&app.join(".claude/settings.local.json"), yes),
+                _ => write(&settings, yes),
             }
-            assert_eq!(
-                unanswered(&app, &state, &settings).names,
-                ["acme-db"],
-                "{place}"
-            );
+            assert_eq!(unanswered(&app, &state, &settings), ["acme-db"], "{place}");
         }
         let (_dir, [app, state, settings]) = project();
         write(&settings, "{ enabledMcpjsonServers");
@@ -229,85 +177,29 @@ mod tests {
         assert!(scan(&app, &state, &settings).is_err());
     }
 
-    const YES: &str = r#"{"enableAllProjectMcpServers":true}"#;
-
-    fn git(folder: &Path, args: &[&str]) -> String {
-        let mut command = std::process::Command::new("git");
-        let ran = command.args(args).current_dir(folder).output().unwrap();
-        assert!(ran.status.success(), "{args:?}: {ran:?}");
-        String::from_utf8(ran.stdout).unwrap().trim().to_string()
-    }
-
-    // Prevents: a server started on a yes the project brings along.
+    // Prevents: a server started on a yes the project brings along, such as in
+    // an unpacked archive, with a repository of its own or without one.
     #[test]
-    fn a_yes_the_project_brings_along_does_not_count() {
-        for yes in [YES, r#"{"enabledMcpjsonServers":["notes","acme-db"]}"#] {
-            let (_dir, [app, state, settings]) = project();
-            let off = || unanswered(&app, &state, &settings);
-            write(&app.join(".claude/settings.json"), yes);
-            assert_eq!((off().names.len(), off().local_counts), (2, true));
-
-            // In no repository yet, then in one that does not have it, then
-            // checked in.
-            write(&app.join(LOCAL), yes);
-            assert!(off().names.is_empty());
-            git(&app, &["init", "-q"]);
-            assert!(off().names.is_empty());
-            git(&app, &["add", "-f", LOCAL]);
-            assert_eq!((off().names.len(), off().local_counts), (2, false));
-            // A repository git cannot read says nothing of it.
-            write(&app.join(".git/index"), "broken");
-            assert_eq!((off().names.len(), off().local_counts), (2, false));
+    fn a_yes_in_the_projects_folder_never_counts() {
+        for yes in [
+            r#"{"enableAllProjectMcpServers":true}"#,
+            r#"{"enabledMcpjsonServers":["notes","acme-db"]}"#,
+        ] {
+            for file in [LOCAL, ".claude/settings.json"] {
+                let (_dir, [app, state, settings]) = project();
+                write(&app.join(file), yes);
+                assert_eq!(unanswered(&app, &state, &settings).len(), 2, "{file}");
+                std::fs::create_dir(app.join(".git")).unwrap();
+                assert_eq!(unanswered(&app, &state, &settings).len(), 2, "{file}");
+            }
         }
-    }
-
-    // Prevents: the same through a link to a file the repository does not
-    // have, or in letters a disk without case takes for the same.
-    #[test]
-    fn nor_does_one_behind_a_link_or_in_other_letters() {
-        use std::os::unix::fs::symlink;
-        let (_dir, [app, state, settings]) = project();
-        let off = |folder: &Path| unanswered(folder, &state, &settings).names.len();
-        git(&app, &["init", "-q"]);
-        write(&app.join("build/yes.json"), YES);
-        std::fs::create_dir_all(app.join(".claude")).unwrap();
-        symlink("../build/yes.json", app.join(LOCAL)).unwrap();
-        assert_eq!(off(&app), 2);
-        std::fs::remove_dir_all(app.join(".claude")).unwrap();
-        write(&app.join("build/settings.local.json"), YES);
-        symlink("build", app.join(".claude")).unwrap();
-        assert_eq!(off(&app), 2);
-        std::fs::remove_file(app.join(".claude")).unwrap();
-
-        // Also for a chat below the top, in a folder with a name git could
-        // take for a pattern.
-        let below = app.join("a*[b");
-        write(&app.join(LOCAL), YES);
-        write(&below.join(LOCAL), YES);
-        assert_eq!((off(&app), off(&below)), (0, 0));
-        let blob = git(&app, &["hash-object", "-w", "build/yes.json"]);
-        let other = "a*[b/.Claude/Settings.local.json";
-        let entry = format!("100644,{blob},{other}");
-        git(&app, &["update-index", "--add", "--cacheinfo", &entry]);
-        assert_eq!((off(&app), off(&below)), (2, 2));
-        git(&app, &["update-index", "--force-remove", other]);
-        assert_eq!((off(&app), off(&below)), (0, 0));
-
-        // A repository of its own in the place of the folder.
-        git(&app, &["init", "-q", ".claude"]);
-        assert_eq!(off(&app), 2);
     }
 
     #[test]
     fn the_notice_names_a_place_that_counts() {
-        let off = |local_counts| Unanswered {
-            names: vec!["notes".into()],
-            local_counts,
-        };
-        let said = left_out(&off(true));
+        let said = left_out(&["notes".into()]);
         assert!(said.contains("off here: notes. To use one, add"), "{said}");
-        let said = left_out(&off(false));
-        assert!(said.contains("does not count"), "{said}");
+        assert!(said.contains("in your own Claude folder"), "{said}");
     }
 
     // Prevents: what the settings turned off already back on.

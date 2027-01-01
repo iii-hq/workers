@@ -29,16 +29,8 @@ fn absent(path: &Path, folder: Option<&Path>) -> bool {
     false
 }
 
-pub(super) fn read(path: &Path, folder: Option<&Path>, mib: u64) -> Result<Option<Value>, String> {
-    read_with_link(path, folder, mib).map(|(value, _)| value)
-}
-
 /// Check the opened file as well as the name. A pipe must not wait for a writer.
-pub(super) fn read_with_link(
-    path: &Path,
-    folder: Option<&Path>,
-    mib: u64,
-) -> Result<(Option<Value>, bool), String> {
+pub(super) fn read(path: &Path, folder: Option<&Path>, mib: u64) -> Result<Option<Value>, String> {
     let why = || {
         let name = crate::cli::labels::sanitize(&path.to_string_lossy(), false);
         let where_ = if folder.is_some() {
@@ -53,7 +45,7 @@ pub(super) fn read_with_link(
     let real = match path.canonicalize() {
         Ok(real) => real,
         Err(e) if e.kind() == ErrorKind::NotFound && absent(path, folder) => {
-            return Ok((None, false));
+            return Ok(None);
         }
         Err(_) => return Err(why()),
     };
@@ -86,8 +78,7 @@ pub(super) fn read_with_link(
         return Err(why());
     }
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    let value = serde_json::from_slice(bytes).map_err(|_| why())?;
-    Ok((Some(value), real != path))
+    serde_json::from_slice(bytes).map(Some).map_err(|_| why())
 }
 
 /// The settings used by the start. Keep missing files too.
@@ -133,7 +124,7 @@ mod tests {
     #[test]
     fn only_a_missing_file_counts_as_absent() {
         let (_dir, app, state, settings) = project();
-        assert_eq!(scan(&app, &state, &settings).unwrap().off.names, ["notes"]);
+        assert_eq!(scan(&app, &state, &settings).unwrap().off, ["notes"]);
         let deep = format!(r#"{{"a":{}0{}}}"#, "[".repeat(129), "]".repeat(129));
         for path in [
             app.join(".mcp.json"),
@@ -217,7 +208,7 @@ mod tests {
         let large = dir.path().join("history");
         fs::write(&large, format!("{{}}{}", " ".repeat(MIB as usize))).unwrap();
         symlink(&large, &state).unwrap();
-        assert!(scan(&app, &state, &settings).unwrap().off.names.is_empty());
+        assert!(scan(&app, &state, &settings).unwrap().off.is_empty());
         for path in [
             app.join(".claude/settings.local.json"),
             app.join(".mcp.json"),
@@ -245,6 +236,6 @@ mod tests {
         let found = crate::cli::folder::found_in(&app, |path| checked.files.get(path));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0]["what"], "1 MCP server: notes");
-        assert_eq!(checked.off.names, ["notes"]);
+        assert_eq!(checked.off, ["notes"]);
     }
 }
