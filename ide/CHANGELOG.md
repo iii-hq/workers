@@ -248,6 +248,8 @@
   card and tells the agent what to ask the person.
   Other settings files, reads and what a person does in the IDE page stay as
   they were.
+- The IDE page says itself that it belongs to its chat (`belongsTo`). Before, the
+  ADE knew it by name.
 - **Generate writes commit messages in your style.** With no
   `commit_messages.model` set, `router::draft` writes them with the router's
   small model instead of the chat's, and the style and the settings for the
