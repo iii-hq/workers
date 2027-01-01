@@ -9,7 +9,10 @@
 //! was given is read from the conversation, so a run without a transcript
 //! fails and does not pass by accident.
 
+use std::sync::Mutex;
+
 use iii_sdk::RegisterFunction;
+use iii_sdk::runtime::FunctionRef;
 use serde_json::{Value, json};
 
 use crate::context::E2eContext;
@@ -25,6 +28,9 @@ pub const INSTRUCTION: &str = "recording_instruction";
 pub const WITHOUT_WORDS: &str = "recording_without_words";
 const KEY: &str = "spoken_order";
 const TRANSCRIBE: &str = "voice::transcribe";
+/// The stand-in of this run. The next one brings its own words, and a
+/// connection registers a function once: [`cleanup`] takes it out again.
+static STAND_IN: Mutex<Option<FunctionRef>> = Mutex::new(None);
 /// Base64 of `RIFF made up`: the stand-in never decodes it.
 const FILE: &str = "UklGRiBtYWRlIHVw";
 const WORDS: &str = "What is this recording about? One or two sentences are enough.";
@@ -110,7 +116,7 @@ pub async fn message(
 fn setup<'a>(context: &'a E2eContext, run_id: &'a str) -> CleanupFuture<'a> {
     Box::pin(async move {
         let said = json!({ "text": spoken(run_id), "backend": "local", "segments": [] });
-        context.client().register_function(
+        let stand_in = context.client().register_function(
             TRANSCRIBE,
             RegisterFunction::new_async(move |_: Value| {
                 let said = said.clone();
@@ -122,6 +128,7 @@ fn setup<'a>(context: &'a E2eContext, run_id: &'a str) -> CleanupFuture<'a> {
             } }))
             .description("E2E stand-in: the same transcript for every recording."),
         );
+        *STAND_IN.lock().unwrap() = Some(stand_in);
         Ok(())
     })
 }
@@ -188,6 +195,9 @@ fn assess(
 
 fn cleanup<'a>(context: &'a E2eContext, run_id: &'a str) -> CleanupFuture<'a> {
     Box::pin(async move {
+        if let Some(stand_in) = STAND_IN.lock().unwrap().take() {
+            stand_in.unregister();
+        }
         let _: Value = context
             .call(
                 "state::delete",
