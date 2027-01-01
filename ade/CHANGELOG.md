@@ -107,6 +107,8 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **A chat whose agent goes on beside its question reads as working.** A card with
+  `keep_working` no longer makes it say "waiting for your answer" while the agent works.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,

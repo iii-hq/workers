@@ -241,6 +241,8 @@ async fn ask(
         about: request.about,
         expires_in_min: None,
         on_expiry: request.on_expiry,
+        keep_working: request.keep_working,
+        takes_files: request.takes_files,
         card,
     };
     let function_id = crate::functions::ASK_ID;
@@ -314,6 +316,7 @@ fn card(message: &Message, why: Ask) -> (AskRequest, CardObjects) {
     let option = |label: &str, description: &str| AskOption {
         label: label.into(),
         description: Some(description.into()),
+        preview: None,
         recommended: false,
     };
     let request = AskRequest {
@@ -334,6 +337,8 @@ fn card(message: &Message, why: Ask) -> (AskRequest, CardObjects) {
         },
         expires_in_min: None,
         on_expiry: Default::default(),
+        keep_working: false,
+        takes_files: false,
     };
     let card = CardObjects {
         held_message: held.as_object().cloned(),

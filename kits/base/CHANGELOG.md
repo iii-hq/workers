@@ -2,6 +2,9 @@
 
 ## 0.1.4
 
+- **Default lets a sub-agent ask the user.** `agents/default.md` said that sub-agents cannot ask and report blocked
+  instead. With a harness that takes a sub-agent's question they can; an older one still refuses, and says to report
+  blocked. Structured-output turns still cannot ask. It also says that `keep_working` leaves the turn running.
 - **Default links the chats it names.** It writes `@session(id="…")` for a chat, which the console shows as the
   chat's title and opens on a click, also on an engine without the `judge` worker. Before, only the list `judge` adds
   told it which names it may write.

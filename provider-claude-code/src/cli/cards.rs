@@ -1011,6 +1011,20 @@ impl Worker {
         }
     }
 
+    /// Saves the files of each answer where Claude Code reads them, as a
+    /// message's are, and names them in the item's `attached`. Here and not in
+    /// `on_answer`, which has seconds to say that it took the answer.
+    async fn save_answer_files(self: &Arc<Self>, id: &str, answers: &mut Value) {
+        for item in answers.as_array_mut().into_iter().flatten() {
+            let files = item["attachments"].as_array().cloned().unwrap_or_default();
+            if files.is_empty() {
+                continue;
+            }
+            let text = self.message_text(id, &json!({ "content": files })).await;
+            item["attached"] = Value::String(text.attached);
+        }
+    }
+
     /// AskUserQuestion: the questions as a card; the answer goes back as the tool's `answers`.
     async fn ask_questions(
         self: &Arc<Self>,
@@ -1030,7 +1044,7 @@ impl Worker {
                 .as_str()
                 .or_else(|| event[crate::cli::hooks::REQUEST_ID].as_str()),
         );
-        let answer = self
+        let mut answer = self
             .open_card(id, &question, card.request.clone(), abort)
             .await?;
         if answer.cancelled || answer.dismissed {
@@ -1047,6 +1061,7 @@ impl Worker {
                 },
             }));
         }
+        self.save_answer_files(id, &mut answer.answers).await;
         let answers =
             crate::cli::ask::claude_answers(&input["questions"], &card, &card_answer_json(&answer));
         tracing::info!(count = answers.len(), "question card answered in the Chat");
@@ -1509,6 +1524,59 @@ mod tests {
             1,
             "no second card"
         );
+    }
+
+    // Prevents: a file of an answer that never gets to Claude Code, or a path
+    // to it with nothing there.
+    #[tokio::test]
+    async fn the_files_of_an_answer_are_saved_and_named() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        tests_support::reply(&w, "session::get-attachment", |p| {
+            // "plan" and "shot"
+            let data = if p["attachment_id"] == "a1" {
+                "cGxhbg=="
+            } else {
+                "c2hvdA=="
+            };
+            json!({ "data": data, "attachment": {} })
+        });
+        let options = json!([{ "label": "Yes" }, { "label": "No" }]);
+        let event = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "AskUserQuestion",
+            "tool_use_id": "toolu_1",
+            "session_id": "u1",
+            "cwd": w.with("c1", |s| s.cwd.clone()).unwrap(),
+            "tool_input": { "questions": [
+                { "question": "Is this it?", "header": "Plan", "options": options },
+                { "question": "How does it look?", "header": "Look", "options": options },
+            ] },
+        });
+        let hook = asked(&w, event).await;
+        let answer = w
+            .on_answer(json!({
+                "session_id": "c1", "question_id": "cc_q_toolu_1",
+                "answers": [
+                    { "header": "Plan", "choice": "Yes", "attachments": [
+                        { "type": "file", "attachment_id": "a1", "name": "plan.md", "mime": "text/markdown" }] },
+                    { "header": "Look", "attachments": [
+                        { "type": "image", "attachment_id": "a2", "mime": "image/png" }] },
+                ],
+            }))
+            .await;
+        assert_eq!(answer, json!({ "delivered": true }));
+        let output = hook.await.unwrap().unwrap();
+        let answers = &output["hookSpecificOutput"]["updatedInput"]["answers"];
+        let plan = answers["Is this it?"].as_str().unwrap();
+        assert!(plan.starts_with("Yes\n\n"), "{plan}");
+        for (said, bytes) in [
+            (plan, "plan"),
+            (answers["How does it look?"].as_str().unwrap(), "shot"),
+        ] {
+            let path = said.trim_end().rsplit("\n- ").next().unwrap();
+            assert_eq!(std::fs::read_to_string(path).unwrap(), bytes, "{said}");
+        }
     }
 
     // Prevents: a deny's note lost, or Stop while the card waits letting

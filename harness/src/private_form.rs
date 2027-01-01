@@ -458,6 +458,7 @@ fn question(form: &Form) -> AskRequest {
             options: vec![AskOption {
                 label: NOT_NOW.into(),
                 description: Some("The agent goes on without it".into()),
+                preview: None,
                 recommended: false,
             }],
             free_text: false,
@@ -468,6 +469,8 @@ fn question(form: &Form) -> AskRequest {
         },
         expires_in_min: None,
         on_expiry: Default::default(),
+        keep_working: false,
+        takes_files: false,
     }
 }
 
