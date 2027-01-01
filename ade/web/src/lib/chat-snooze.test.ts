@@ -178,6 +178,14 @@ it('a turn that failed or asks wakes its chat, one that is done does not', () =>
     true,
   )
   expect(endWakes({ status: 'done' })).toBe(false)
+  // At a limit it goes on after, where chats do.
+  const limited = {
+    status: 'error',
+    statusFailure: { code: 'llm.usage_limit' },
+  } as const
+  expect(endWakes(limited, true)).toBe(false)
+  expect(endWakes(limited, false)).toBe(true)
+  expect(endWakes({ status: 'error' }, true)).toBe(true)
 })
 
 it('an undo brings back the earlier time, and none that has passed', () => {

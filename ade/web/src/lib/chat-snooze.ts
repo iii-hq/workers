@@ -14,6 +14,7 @@
 import { isAwaitingAnswer } from '@/lib/chat-activity'
 import { sideChatOf } from '@/lib/chat-aside'
 import { chatStance } from '@/lib/chat-row-activity'
+import { isLimited } from '@/lib/status-failure'
 import type { Conversation } from '@/types/chat'
 
 /** `metadata.snoozed` of a main chat (epoch ms). */
@@ -149,10 +150,18 @@ export function asksAfter(
   )
 }
 
-/** A usage-limit failure is decided separately, once its record arrives. */
+/**
+ * A turn that ends like this wakes the chat; any other lets it sleep on. One at
+ * its usage limit sleeps on where chats carry on by themselves (`carryOn`): the
+ * harness's record of that comes later than the end of the turn.
+ */
 export const endWakes = (
-  chat: Pick<Conversation, 'status' | 'statusReason'>,
-) => chat.status === 'error' || isAwaitingAnswer(chat)
+  chat: Pick<Conversation, 'status' | 'statusReason' | 'statusFailure'>,
+  carryOn = false,
+) =>
+  chat.status === 'error'
+    ? !(carryOn && isLimited(chat))
+    : isAwaitingAnswer(chat)
 
 /**
  * The snooze of every main row that is out of the way: its own, or for a side
