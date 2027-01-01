@@ -5,6 +5,7 @@ import {
   parseEngineAddress,
   type SavedEngine,
   serverOf,
+  shownAddress,
   splitToken,
 } from './engines'
 
@@ -94,8 +95,9 @@ export function editedEngine(
   const token = edit.token.trim() || pasted || kept
   const namespace = edit.namespace.trim()
   const { token: _t, namespace: _n, trusted, given, ...rest } = engine
-  // Trust and its own name belong to the server, like the token.
-  const same = serverOf(url) === serverOf(engine.url)
+  // Trust and its own name belong to one engine, and another path on the same
+  // server can lead to another one. As with the yes to open it: the whole address.
+  const same = url === shownAddress(engine)
   return {
     ...rest,
     ...(same && trusted ? { trusted } : {}),

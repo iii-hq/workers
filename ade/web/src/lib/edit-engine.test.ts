@@ -38,6 +38,32 @@ describe('editing an engine', () => {
     })
   })
 
+  it('keeps trust and its own name only for exactly the same address', () => {
+    const trusted = {
+      ...engine,
+      url: 'ws://10.0.0.2:49134/alice?tenant=a',
+      trusted: true,
+      given: 'Workshop',
+    }
+    const same = { trusted: true, given: 'Workshop' }
+    expect(change({ namespace: 'other' }, trusted)).toMatchObject(same)
+    // A token isn't part of it, and neither is how the address is written.
+    const again = 'ws://10.0.0.2:49134/alice?tenant=a&token=new'
+    expect(change({ address: again }, trusted)).toMatchObject(same)
+    for (const address of [
+      'ws://10.0.0.2:49134/bob?tenant=a',
+      'ws://10.0.0.2:49134/alice?tenant=b',
+      'ws://10.0.0.2:49134/alice',
+      'ws://10.0.0.2:49134',
+      'ws://10.0.0.9:49134/alice?tenant=a',
+    ]) {
+      const next = change({ address }, trusted)
+      expect(next).toMatchObject({ url: expect.stringContaining('10.0.0.') })
+      expect(next).not.toHaveProperty('trusted')
+      expect(next).not.toHaveProperty('given')
+    }
+  })
+
   it.each([
     ['another host', 'ws://10.0.0.9:49134'],
     ['another port', 'ws://10.0.0.2:49135'],
