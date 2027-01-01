@@ -437,7 +437,7 @@ harness::status  read
 harness::stop  asks
 harness::switch  asks
 harness::system-prompt::get  asks
-harness::tell  asks
+harness::tell  each time
 harness::todo  asks
 harness::turn  each time
 harness::turn::report  each time
