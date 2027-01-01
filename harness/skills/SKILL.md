@@ -168,7 +168,9 @@ Console and app control-plane (internal, list them with
 `name_taken`, `folder_taken`, `bad_name`, `bad_color`, `no_folders`,
 `too_many_folders`, `folder_not_absolute`, `not_found`), `harness::context-items`
 (the context pane: subagents, pull requests, links, attachments, images and side
-chats of a conversation, newest first), `harness::chat-settings::get` / `set`,
+chats of a conversation, newest first), `harness::context-widgets` (what the
+workers know of a conversation, each in a widget of its own beside it; nothing
+is asked of an agent for it), `harness::chat-settings::get` / `set`,
 and the side chats: `harness::side-chat::open { session_id, entry_id?, quote? }`
 (fork a conversation at an entry into a side chat that runs on its model,
 effort and account, locked by `harness::send`: a send naming other options
@@ -180,9 +182,24 @@ reply's entry id joins `side_chat_summaries`). Their refusals:
 `nested_side_chat`, `nothing_to_fork`, `side_chat_locked`, `side_chat_busy`,
 `not_side_chat`, `not_found`. Agents are denied the writes and the side-chat
 functions, and no approval changes that. The same for
-`harness::filesystem::grant` and for `configuration::set` (`register`,
-`ensure`, `migrate`) on the entries `approval-gate`, `harness` and
-`harness-chat`: tell the person what to change in the console. Write files with
+`harness::filesystem::grant` and `revoke` and for `configuration::set`
+(`register`, `ensure`, `migrate`) on the entries `approval-gate`, `harness` and
+`harness-chat`: tell the person what to change in the console. What a chat holds
+is the person's as well, your own chat's included: `session::*` but its reads,
+`harness::compact`, and `/compact` sent with `harness::send` or by a schedule.
+Tell the person what to add, rename, delete or compact. Denied as well:
+`engine::queue::enqueue`, `fp::pipe` or `fp::batch` of a function you may not call
+yourself, or of `harness::*`, `workflow::start` or `workflow-result::submit` (call them
+directly), a queued schedule that starts an agent, or a queued function that another
+step's result names (write the name in the message), an `iii call` in a shell command of
+a function your policy denies,
+`queue::replace` (queue a corrected message with `engine::queue::enqueue` and
+discard the old one with `queue::discard`, or ask the person), a worker's
+private state (`<worker>::state::get`, `list`, `compare-and-set`) and state
+writes in the scopes `harness_*`, `approval_*` and workflow's own. You still read
+and search chats, observe `session::on-*`, call `session::archive` and
+`session::unarchive`, describe your own chat with `harness::set-description`,
+and start an agent with `harness::spawn`. Write files with
 your own `coder::*` or `shell::fs::*` call or as a step of `fp::pipe` or
 `fp::batch`; from a schedule, a queued message, a bridge or `iii call` in a
 shell it is refused.
@@ -209,7 +226,7 @@ trusted `fs_scope { root, grants, boundary }` onto every `shell::*` /
   boundary").
 
 The `filesystem_boundary` config picks it: `auto` (the default) is
-`workspace` only while approval-gate's access watch is bound; `workspace` or
+`workspace` only in a project that has approval-gate; `workspace` or
 `configured_roots` pins it. A send may ask for `workspace` for its own session
 with `options.metadata.fs_scope.boundary: "workspace"`, whatever the
 configuration is. That only narrows: any other value is ignored, and the
@@ -447,10 +464,13 @@ on_error?, inject_prompt?, ... }`; at each point the harness calls the function
 and its observers' targets run in `priority` order in the turn's critical path,
 where the harness acts on their answers (veto / hold / mutate).
 `on-pre-call` / `on-post-call` observers take a `functions` glob list to scope
-which calls they gate. Each hook function's `request_format` and
+which calls they gate. An `on-post-call` target that removes something from a
+result answers both `content` and `details` and asks for
+`on_error: "fail_closed"`. Each hook function's `request_format` and
 `response_format` (`engine::functions::info`) are the input its observers'
 targets receive; the harness gets back the chain's merged outcome. These are for operator-trusted policy siblings
 (`approval-gate` observes `on-pre-call`); ordinary consumers do not observe
 hooks. An agent may observe `on-post-turn` for its own session or for the
 children it names under the `<session_id>-` prefix, with a validator as the
-target.
+target. On an engine with approval-gate, the validator must be a function the gate
+allows without asking.

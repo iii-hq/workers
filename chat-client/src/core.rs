@@ -4,21 +4,24 @@
 //!
 //! The server is not believed on who somebody is, who is in a private
 //! conversation or which key a message was written with. Those come from
-//! signatures ([`Core::take_state`], [`Core::take_entry`]).
+//! signatures ([`Core::take_state`], and [`Core::take_entry`] in [`crate::entries`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use iii_chat_protocol::api::{
-    ASK_DOMAIN, Ask, FullState, LEAVE_DOMAIN, Leave, Member, PersonRecord, Stored, StoredKeys,
+    ASK_DOMAIN, Ask, FullState, LEAVE_DOMAIN, Leave, Member, PersonRecord, StoredKeys,
 };
 use iii_chat_protocol::chain::{Chain, MachineState, PersonBox, link_hash};
-use iii_chat_protocol::conversation::{Conversation, KEY_DOMAIN, KeyBatch, Kind};
-use iii_chat_protocol::entry::{Author, Body, Content, Entry};
+use iii_chat_protocol::conversation::{Conversation, KEY_DOMAIN, KeyBatch, Kind, direct_id};
+use iii_chat_protocol::entry::{Author, Body};
 use iii_chat_protocol::keys::{DataKey, Machine, MachineKeys, MachineKind, SealKeys};
-use iii_chat_protocol::{ChatError, Res, Signed, check_id, codes};
+use iii_chat_protocol::{ChatError, Res, Signed, codes};
 
-use crate::store::{Item, Message, Outgoing, Pin, Store, Talk, Trust, Voucher};
+use crate::entries::Touched;
+use crate::people::Around;
+use crate::session::newer_here;
+use crate::store::{Item, Outgoing, Pin, Store};
 
 /// Clocks of two machines may differ by this much before a date means something.
 const SLACK_MS: i64 = 10 * 60 * 1000;
@@ -49,7 +52,7 @@ impl Person {
     }
 
     /// Where a machine is: the place of its chain, and what the chain says of it.
-    fn find(&self, machine: &str) -> Option<(usize, &MachineState)> {
+    pub(crate) fn find(&self, machine: &str) -> Option<(usize, &MachineState)> {
         (0..self.chains.len())
             .rev()
             .find_map(|at| Some((at, self.chains[at].machine(machine)?)))
@@ -62,7 +65,11 @@ impl Person {
     }
 
     /// Whether what this machine signs is believed when it came at `at`.
-    fn doubt(&self, (place, machine): (usize, &MachineState), at: i64) -> Option<&'static str> {
+    pub(crate) fn doubt(
+        &self,
+        (place, machine): (usize, &MachineState),
+        at: i64,
+    ) -> Option<&'static str> {
         if !self.believed.contains(&place) {
             return Some(DOUBT_CHANGED);
         }
@@ -93,6 +100,8 @@ impl Person {
 /// The entry with the ids of the machines the person has seen in their list.
 const KNOWN_MACHINES: &str = "known_machines";
 const PEOPLE: &str = "people";
+/// The entry that says that the person opened the conversation with themselves on this machine.
+pub const NOTES_OPENED: &str = "notes_opened";
 
 /// A machine of the chat: the person, their chain, its id.
 type Signer = (String, String, String);
@@ -130,21 +139,11 @@ pub struct Core {
     pub asks: Vec<Ask>,
     /// This person's machines that said they go, for one that stays to take out.
     pub left: Vec<String>,
+    /// While this machine waits to be let in and reads the open channels: how many private conversations wait with it.
+    pub locked: Option<u32>,
     secrets: Vec<(String, u32, SealKeys)>,
     rings: HashMap<String, Ring>,
-}
-
-/// What came of an entry.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Taken {
-    /// It is in; these messages changed.
-    In(Vec<String>),
-    /// It was there already.
-    Before,
-    /// Others come first.
-    Gap,
-    /// Signed by a machine this one has not heard of.
-    Stranger,
+    pub around: Around,
 }
 
 impl Core {
@@ -163,11 +162,23 @@ impl Core {
             refused: BTreeSet::new(),
             asks: Vec::new(),
             left: Vec::new(),
+            locked: None,
             secrets: Vec::new(),
             rings: HashMap::new(),
+            around: Around::default(),
         };
         if let Err(error) = core.known_people() {
             tracing::warn!(%error, "people are known again once the server answers");
+        }
+        // The worker may have stopped while it sent one.
+        if let Err(error) = core.store.hold_scheduled_back() {
+            tracing::warn!(%error, "a scheduled message may go though it was changed");
+        }
+        if let Err(error) = core.store.read_what_others_took() {
+            tracing::warn!(%error, "what an older version left out stays out");
+        }
+        if let Err(error) = core.read_unknown() {
+            tracing::warn!(%error, "what a newer version wrote stays as it is");
         }
         core
     }
@@ -343,8 +354,8 @@ impl Core {
             .collect())
     }
 
-    /// The person accepted that this one's machines are others now.
-    pub fn trust(&mut self, name: &str) -> Res<()> {
+    /// The person accepted that this one's machines are others now. Answers what is shown since then.
+    pub fn trust(&mut self, name: &str) -> Res<Vec<Touched>> {
         let person = self.people.get_mut(name).ok_or_else(|| not_in_chat(name))?;
         let last = person.chains.len();
         // When the one known before is not among them, those before the last are not hers to vouch for.
@@ -357,7 +368,8 @@ impl Core {
         person.changed = false;
         person.verified = false;
         self.store.pin(name, &person.pin(false))?;
-        self.store.clear_doubt(name, DOUBT_CHANGED)
+        self.store.clear_doubt(name, DOUBT_CHANGED)?;
+        self.read_accepted(name)
     }
 
     pub fn set_verified(&mut self, name: &str, verified: bool) -> Res<()> {
@@ -384,6 +396,14 @@ impl Core {
             .iter()
             .find(|m| m.name == name)
             .map_or_else(|| name.to_owned(), |m| m.display_name.clone())
+    }
+
+    /// The conversation with oneself can be there for what the person keeps ([`crate::personal`]) alone. It is in no list
+    /// until they opened it here, or wrote in it anywhere.
+    pub fn is_hidden(&self, conversation: &str) -> Res<bool> {
+        Ok(conversation == direct_id([self.me.as_str()])
+            && self.store.get(NOTES_OPENED)?.is_none()
+            && self.store.last(conversation)?.is_none())
     }
 
     /* the server's state */
@@ -421,6 +441,7 @@ impl Core {
             });
             left.collect()
         };
+        self.locked = full.locked;
         self.version = Some(version);
         Ok(())
     }
@@ -517,6 +538,9 @@ impl Core {
     /// Whom the key of a private conversation is given to: its members who are still on the team. An error says why
     /// nothing can be written now: a key changed, or such a key brought somebody in.
     pub fn readers(&self, conversation: &Conversation) -> Res<Vec<&Chain>> {
+        if conversation.newer {
+            return Err(newer_here());
+        }
         let here: Vec<&String> = conversation
             .members
             .iter()
@@ -603,6 +627,10 @@ impl Core {
         })
     }
 
+    pub(crate) fn key(&self, conversation: &str, epoch: u32) -> Option<&DataKey> {
+        self.rings.get(conversation)?.keys.get(&epoch)
+    }
+
     pub fn author<'a>(&'a self, conversation: &'a str, id: &'a str, at: i64) -> Author<'a> {
         Author {
             keys: &self.keys,
@@ -611,235 +639,6 @@ impl Core {
             id,
             at,
         }
-    }
-
-    /* entries */
-
-    /// Takes the next entry of a conversation in. `sure`: the server's state is current, so a machine that is not
-    /// known now will not be known in a moment.
-    pub fn take_entry(&self, stored: &Stored, sure: bool) -> Res<Taken> {
-        self.store.add_talk(&stored.conversation)?;
-        let talk = self.store.talk(&stored.conversation)?.unwrap_or_default();
-        if stored.seq <= talk.cursor {
-            return Ok(Taken::Before);
-        }
-        if stored.seq != talk.cursor + 1 {
-            return Ok(Taken::Gap);
-        }
-        let mut talk = Talk {
-            id: stored.conversation.clone(),
-            ..talk
-        };
-        let touched = match self.read_entry(stored, &mut talk, sure) {
-            Ok(Some(touched)) => touched,
-            Ok(None) => return Ok(Taken::Stranger),
-            Err(error) if error.code == "STORAGE" => return Err(error),
-            Err(error) => {
-                tracing::warn!(conversation = stored.conversation, seq = stored.seq, %error, "an entry was left out");
-                Vec::new()
-            }
-        };
-        talk.cursor = stored.seq;
-        talk.trust.latest = talk.trust.latest.max(stored.at);
-        self.store.save_talk(&talk)?;
-        Ok(Taken::In(touched))
-    }
-
-    fn read_entry(&self, stored: &Stored, talk: &mut Talk, sure: bool) -> Res<Option<Vec<String>>> {
-        let Some(signed) = &stored.signed else {
-            // Taken back by its author. The entry that did it comes later and says so.
-            let Some(id) = &stored.id else {
-                return Ok(Some(Vec::new()));
-            };
-            check_id(id)?;
-            if !self.store.take(&stored.conversation, id)? {
-                return Ok(Some(Vec::new()));
-            }
-            self.store.add_message(&Message {
-                deleted: true,
-                ..blank(stored, id, "")
-            })?;
-            return Ok(Some(vec![id.clone()]));
-        };
-        let claimed: Entry = signed.read()?;
-        let person = self.people.get(&claimed.person);
-        let Some((person, found)) = person.and_then(|p| Some((p, p.find(&claimed.machine)?)))
-        else {
-            if !sure {
-                return Ok(None);
-            }
-            return Err(ChatError::untrusted(DOUBT_UNKNOWN));
-        };
-        let entry = Entry::check(signed, &found.1.machine.sign_key)?;
-        if entry.conversation != stored.conversation {
-            return Err(ChatError::untrusted(
-                "this entry is of another conversation",
-            ));
-        }
-        if !self.store.take(&entry.conversation, &entry.id)? {
-            return Err(ChatError::untrusted("this entry came before"));
-        }
-        // Neither who writes nor the server can date it before what was there already.
-        let at = stored.at.max(entry.at).max(talk.trust.latest);
-        let doubt = person.doubt(found, at);
-
-        if let Body::Op { change, .. } = &entry.body {
-            let next = Conversation::follow(talk.conversation.as_ref(), &entry, signed)?;
-            if next.kind.sealed() {
-                let genesis = person.chains[found.0].genesis.clone();
-                let voucher = Voucher {
-                    person: entry.person.clone(),
-                    genesis,
-                    removed: doubt == Some(DOUBT_REMOVED),
-                };
-                let before = talk.conversation.as_ref().map(|c| &c.members);
-                follow_people(&mut talk.trust, before, &next.members, &voucher, stored.seq);
-            }
-            self.store.add_message(&Message {
-                change: Some(change.clone()),
-                doubt: doubt.map(str::to_owned),
-                ..blank(stored, &entry.id, &entry.person)
-            })?;
-            talk.conversation = Some(next);
-            return Ok(Some(vec![entry.id]));
-        }
-        let conversation = talk
-            .conversation
-            .as_ref()
-            .ok_or_else(|| ChatError::untrusted("a conversation begins with its creation"))?;
-        if !conversation.members.contains(&entry.person) {
-            return Err(ChatError::untrusted("written by somebody who is not in it"));
-        }
-        if !conversation.kind.sealed() && matches!(entry.body, Body::Sealed { .. })
-            || conversation.kind.sealed() && matches!(entry.body, Body::Open { .. })
-        {
-            return Err(ChatError::untrusted("not the form this conversation takes"));
-        }
-        self.read_body(stored, &entry, doubt, at).map(Some)
-    }
-
-    /// The content of an entry that checked. What has no key yet, or changes a message that has none, waits.
-    fn read_body(
-        &self,
-        stored: &Stored,
-        entry: &Entry,
-        doubt: Option<&str>,
-        at: i64,
-    ) -> Res<Vec<String>> {
-        let wait = || {
-            self.store.wait(stored, at)?;
-            Ok(Vec::new())
-        };
-        let content = match &entry.body {
-            Body::Open { content } => content.clone(),
-            Body::Sealed { epoch, .. } => {
-                let key = self
-                    .rings
-                    .get(&entry.conversation)
-                    .and_then(|ring| ring.keys.get(epoch));
-                match key {
-                    Some(key) => entry.open(key)?,
-                    None => return wait(),
-                }
-            }
-            Body::Delete { target, .. } => {
-                let Some(message) = self.store.message(target)? else {
-                    return wait();
-                };
-                let own = message.person == entry.person || message.person.is_empty();
-                if !own || message.conversation != entry.conversation {
-                    return Err(ChatError::untrusted("only who wrote a message deletes it"));
-                }
-                self.store.delete(&message, &entry.person)?;
-                return Ok(vec![target.clone()]);
-            }
-            Body::Op { .. } => return Ok(Vec::new()),
-        };
-        content.check()?;
-        match content {
-            Content::Text {
-                text,
-                thread,
-                files,
-                mentions,
-                agent,
-            } => {
-                let root = thread.as_deref().map(|root| self.store.message(root));
-                if let Some(root) = root.transpose()?.flatten()
-                    && root.conversation != entry.conversation
-                {
-                    return Err(ChatError::untrusted(
-                        "a reply is in the conversation of what it answers",
-                    ));
-                }
-                self.store.add_message(&Message {
-                    text,
-                    files,
-                    mentions,
-                    agent,
-                    doubt: doubt.map(str::to_owned),
-                    thread: thread.clone(),
-                    ..blank(stored, &entry.id, &entry.person)
-                })?;
-                Ok(std::iter::once(entry.id.clone()).chain(thread).collect())
-            }
-            Content::Edit {
-                target,
-                text,
-                mentions,
-            } => {
-                let Some(message) = self.store.message(&target)? else {
-                    return wait();
-                };
-                if message.person != entry.person || message.conversation != entry.conversation {
-                    return Err(ChatError::untrusted("only who wrote a message edits it"));
-                }
-                if !message.deleted {
-                    self.store
-                        .edit(&message, &entry.id, &text, &mentions, stored.at)?;
-                }
-                Ok(vec![target])
-            }
-            Content::React { target, emoji, on } => {
-                let Some(message) = self.store.message(&target)? else {
-                    return wait();
-                };
-                if message.conversation == entry.conversation && !message.deleted {
-                    self.store
-                        .react(&target, &emoji, &entry.person, on, stored.seq)?;
-                }
-                Ok(vec![target])
-            }
-        }
-    }
-
-    /// Tries again what waited for a key. Answers the messages that changed, by conversation.
-    pub fn retry_waiting(&self) -> Res<BTreeMap<String, Vec<String>>> {
-        let mut changed: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (stored, at) in self.store.waiting()? {
-            let Some(signed) = &stored.signed else {
-                self.store.waited(&stored)?;
-                continue;
-            };
-            let entry: Entry = signed.read()?;
-            self.store.waited(&stored)?;
-            // Its signature was checked when it came; it goes back to waiting when it still can not be opened.
-            let person = self.people.get(&entry.person);
-            let doubt = person.map_or(Some(DOUBT_UNKNOWN), |p| {
-                p.find(&entry.machine)
-                    .map_or(Some(DOUBT_UNKNOWN), |found| p.doubt(found, at))
-            });
-            match self.read_body(&stored, &entry, doubt, at) {
-                Ok(touched) if touched.is_empty() => {}
-                Ok(touched) => changed
-                    .entry(stored.conversation)
-                    .or_default()
-                    .extend(touched),
-                Err(error) if error.code == "STORAGE" => return Err(error),
-                Err(error) => tracing::warn!(%error, "an entry that waited was left out"),
-            }
-        }
-        Ok(changed)
     }
 
     /// What an item of the outbox becomes on the wire.
@@ -862,44 +661,6 @@ impl Core {
                 files: files.clone(),
             }),
         }
-    }
-}
-
-/// Notes who brought in whoever is new, and that somebody went.
-fn follow_people(
-    trust: &mut Trust,
-    before: Option<&BTreeSet<String>>,
-    after: &BTreeSet<String>,
-    voucher: &Voucher,
-    seq: u64,
-) {
-    let was = |name: &String| before.is_some_and(|before| before.contains(name));
-    for name in after.iter().filter(|name| !was(name)) {
-        trust.by.insert(name.clone(), voucher.clone());
-    }
-    for name in before.into_iter().flatten().filter(|n| !after.contains(*n)) {
-        trust.by.remove(name);
-        trust.out = seq;
-    }
-}
-
-fn blank(stored: &Stored, id: &str, person: &str) -> Message {
-    Message {
-        id: id.to_owned(),
-        conversation: stored.conversation.clone(),
-        seq: stored.seq,
-        person: person.to_owned(),
-        at: stored.at,
-        text: String::new(),
-        thread: None,
-        files: Vec::new(),
-        mentions: Vec::new(),
-        agent: false,
-        edited: None,
-        deleted: false,
-        change: None,
-        doubt: None,
-        edits: Vec::new(),
     }
 }
 

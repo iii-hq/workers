@@ -102,7 +102,11 @@ messages, branching/fork, attachments, archive) is documented in the spec and on
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
 Two functions write a session's title, description and metadata.
-`session::set-meta` replaces the whole metadata map with the one it is given.
+`session::set-meta` replaces the whole metadata map with the one it is given,
+all but two keys that others write while a client holds its copy of the map:
+`archived_at` (below) and `context_kept`, what is kept in the conversation's
+Context, stay as stored, present or absent, and `session::patch-meta` is how
+`context_kept` changes.
 `session::patch-meta { session_id, title?, description?, set?, unset?, touch? }`
 merges on the server, under the session's write lock: each key in `set`
 replaces that top-level key whole, each key in `unset` is removed, and every
@@ -237,17 +241,42 @@ root.
 
 `session::search` finds chats by what was said in them: every query word
 must land in the session's title or the text of its user/assistant messages
-(function calls, their results and thinking are not indexed), as a whole
-word, a word's start, or a typo away (one edit from four letters, two from
-eight, first letter fixed). Hits rank title matches first, then a message
+(function calls, their results and thinking are not indexed, but for the pull
+request a `github::pr::create` made, see below), as a whole word, a word's
+start, or a typo away (one edit from four letters, two from eight, first letter fixed). Hits rank title matches first, then a message
 holding the words as a phrase, then a message holding them all, then looser
 matches, newest first within each; each carries the title's matched ranges
 and, for a message match, a snippet of the best message with its matched
 words marked (UTF-16 ranges). `kinds` defaults to `["user"]`; `roots: true`
-leaves sub-agents out. A number never matches with a typo. A query is at most 256 characters and 16 words;
-longer is `session/invalid_request`. The per-session text is cached and
+leaves sub-agents out. A word of digits only never matches with a typo. A
+query is at most 256 characters and 16 words; longer is
+`session/invalid_request`. The per-session text is cached and
 rebuilt when the session's `updated_at` or `message_count` moves or this
 instance writes to its transcript.
+
+A query that is only a pull request, as `#12`, `owner/repo#12` or its GitHub
+link, finds first the chats that created it with `github::pr::create`, then
+the ones whose messages link it. Such a hit has `matched_in: "pull_request"`,
+the `pull_request` it matched (`{ repo, number, url, source }`, `source` being
+`created` or `mentioned`) and, when a message links it, a snippet of the
+newest one that does. A fork or a side chat did not create what its source did:
+it mentions it. Chats that write the pull request another way follow as
+ordinary hits: `owner/repo#12`, the address without `https://` or a link in the
+title, and for the query `#12` also `#12`, `PR 12` and `pull request 12` of any
+repository. So does a chat whose pull request the person dismissed from the
+context pane, when its text names it. A bare `12` is a word like any other.
+With `origin`, only the words of the messages in scope count.
+
+A chat is also found by the branch its folder was on at its last turn, in any
+case, by the whole name or from the start of any word in it (`feat/login`,
+`login-fix`): a query of one word (`main`, `fix`) finds chats by branch only
+below every title and message hit; one of several words joined as in `login-fix`
+puts the whole name first, and a start or part of a name below the messages that
+hold the query as it stands. Such a hit has `matched_in: "branch"` and the
+`branch`. The harness keeps the branch in the session's metadata as
+`git: { folder, branch, … }`; it counts only while `folder` is the session's
+`fs_scope.root`, is read at each search, and is left out under an `origin`
+filter. A query that reads as a pull request is never looked for as a branch.
 
 Each hit also says where it sits, so a client can nest sub-agents and side
 chats under their conversation: `parent_session_id` (`metadata.parent_session_id`,
@@ -417,13 +446,16 @@ Two adapters, selected by an `adapter` block (a `name` plus a nested
 - **`fs`** (default) — one append-only JSONL file per session under
   `data_dir` (`<encoded_session_id>.jsonl`): typed `meta` / `entry` /
   `leaf` records, replayed last-wins on startup, file removed on
-  session delete. This is the durable, single-instance setup. An append
-  is one `append` record (entry, leaf and metadata together) with a
-  `commit` marker per committed entry; a build from before these record
-  types skips them as malformed lines, so **do not roll back to an older
-  session-manager once this version has written to a `data_dir`**: the
-  entries appended since would not replay, and older metadata would
-  return without an error.
+  session delete. This is the durable, single-instance setup. Every 30
+  seconds, while it is connected to its engine, the worker looks for
+  files that hold 16 MiB or more of superseded records, and more of
+  them than live ones, and rewrites each with the live ones alone. An
+  append is one `append` record (entry, leaf and metadata together)
+  with a `commit` marker per committed entry; a build from before these
+  record types skips them as malformed lines, so **do not roll back to
+  an older session-manager once this version has written to a
+  `data_dir`**: the entries appended since would not replay, and older
+  metadata would return without an error.
 - **`bridge`** — this instance keeps all domain logic (idempotency,
   revisions, branching, locks) but stores through a **main** instance
   running its own session-manager (`adapter name: fs`) on another iii
@@ -504,6 +536,14 @@ invalid bridge `config` is still rejected at parse time, and at boot a
 misconfigured bridge is fatal (it never silently falls back to a local fs store).
 Switching `data_dir` or bridge `url` changes the backing storage immediately and
 does not migrate existing sessions.
+
+**One worker per `data_dir`.** Only one session-manager may use a folder at a
+time, and it takes no lock on it. Two of them do not see each other's writes,
+and each rewrites files: chats that the other one has open then fail to read
+until it restarts, and what it writes meanwhile can be lost. This includes a
+worker that still runs after its engine died: it rewrites no file by itself
+while it has no engine, but stop it before another one starts on the folder.
+To share chats between engines, use the `bridge` adapter.
 
 **Index cache.** The `fs` store keeps, per cached session, where each entry
 sits in its JSONL file and a short summary of it (parent, role, custom type),

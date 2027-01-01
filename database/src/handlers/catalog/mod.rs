@@ -136,6 +136,7 @@ pub async fn run(
             params,
             timeout_ms,
             // Catalog reads are the page's plumbing, not the user's queries.
+            show: None,
             record_history: false,
             max_rows: None,
         },

@@ -367,6 +367,7 @@ mod tests {
             _data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
+            _stamp: Option<crate::stamp::Stamp>,
         ) {
             self.enqueue_calls.fetch_add(1, Ordering::SeqCst);
         }
@@ -472,7 +473,7 @@ mod tests {
         // one live behind the `SwappableAdapter`.
         assert_eq!(mock.shutdown_calls.load(Ordering::SeqCst), 0);
         assert_eq!(adapter.current_name().await, "mock");
-        adapter.enqueue("demo", Value::Null, None, None).await;
+        adapter.enqueue("demo", Value::Null, None, None, None).await;
         assert_eq!(mock.enqueue_calls.load(Ordering::SeqCst), 1);
     }
 

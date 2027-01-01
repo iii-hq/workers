@@ -4,7 +4,7 @@ exclude = ["vendor/cssselect", "vendor/curl_impersonate_sys", "vendor/rustpython
 
 [package]
 name = "browser"
-version = "0.3.23"
+version = "0.3.25"
 edition = "2024"
 publish = false
 
@@ -25,6 +25,7 @@ iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-config-client = { path = "../crates/config-client" }
 iii-console-ui = { path = "../crates/console-ui" }
+iii-quiet-traces = { path = "../crates/quiet-traces" }
 # The native app for the iii app (src/native_ui.rs): descriptor, bundle, hot reload.
 iii-native-ui = { path = "../crates/native-ui" }
 # Typed judge::evaluate messages for browser::run; the judge worker itself is
@@ -92,6 +93,7 @@ sha2 = "0.10"
 tar = { version = "0.4.46", default-features = false }
 
 [dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde_json = "1"
 which = "8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal", "test-util"] }

@@ -94,6 +94,7 @@ async fn main() -> Result<()> {
             ..InitOptions::default()
         },
     ));
+    harness::limits::shell::speaks_to(iii.address());
     debug_assert_eq!(
         iii.namespace().unwrap_or_else(|| "default".into()),
         harness::clients::engine::own_namespace()
@@ -120,6 +121,8 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("registering harness configuration schema")?;
+    // The engine answered, so the SDK's tracer provider is in place.
+    harness::quiet_traces::install();
     let cfg = configuration::fetch_config(&iii)
         .await
         .map_err(anyhow::Error::msg)

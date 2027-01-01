@@ -27,12 +27,15 @@ use crate::call_card::{self, Always, CallCard, function_name};
 use crate::configuration::{chat_config_id, config_id};
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::observe::agents_never_call;
+use crate::functions::observe::{agents_never_call, own_turn_only};
+use crate::functions::send::is_compact_command;
 use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::consult::judge as consulted;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
-use judged::{Asks, Called, Judged, judged};
+use judged::{Asks, By, Called, Judged, Made, judged};
+
+pub(crate) use judged::{FILES_ONLY, also_calls, in_another_stack, starts_elsewhere};
 
 pub mod check;
 mod judged;
@@ -124,15 +127,16 @@ fn allowed_here(each: bool, always: &[String], function_id: &str, namespace: &st
 
 /// The function of `family` (`state::`) that `function_id` is, on whichever
 /// machine.
-fn function_of<'a>(family: &str, function_id: &'a str) -> Option<&'a str> {
+pub(crate) fn function_of<'a>(family: &str, function_id: &'a str) -> Option<&'a str> {
     let (machine, function) = function_id.rsplit_once(family)?;
     (machine.is_empty() || machine.ends_with("::")).then_some(function)
 }
 
 /// Whether `function_id` writes state.
 fn writes_state(function_id: &str) -> bool {
-    function_of("state::", function_id)
-        .is_some_and(|function| !["get", "list", "list_keys", "entries"].contains(&function))
+    function_of("state::", function_id).is_some_and(|function| {
+        !["get", "list", "list_keys", "entries", "watchers"].contains(&function)
+    })
 }
 
 /// Whether `function_id` changes files through the ide. One that is added there
@@ -155,15 +159,77 @@ fn writes_files(function_id: &str) -> bool {
         || function_of("shell::turns::", function_id) == Some("revert")
 }
 
+/// Whether `function_id` changes what a chat holds: its messages, its files,
+/// its metadata, whether it exists. One that is added to the session-manager
+/// counts until it is listed here among those that don't. `devin::session::*`
+/// are the conversations of Devin's cloud, not chats.
+fn writes_session(function_id: &str) -> bool {
+    const OPEN: [&str; 19] = [
+        "get",
+        "list",
+        "messages",
+        "messages-range",
+        "messages-tail",
+        "get-message",
+        "search",
+        "sizes",
+        "get-attachment",
+        "list-attachments",
+        "read-attachment",
+        "upload-status",
+        "config-status",
+        "mention::search",
+        "mention::get",
+        "attachments::mention::search",
+        "attachments::mention::get",
+        // They can be undone: the chat's mode says who decides.
+        "archive",
+        "unarchive",
+    ];
+    function_of("devin::session::", function_id).is_none()
+        && function_of("session::", function_id).is_some_and(|function| {
+            // Its events, which a shell's `iii observe` may name.
+            !OPEN.contains(&function) && !function.starts_with("on-")
+        })
+}
+
+/// Whether the call has a chat compacted by a message, now or when its schedule
+/// is due.
+fn sends_compact(function_id: &str, payload: &Value) -> bool {
+    if function_of("harness::", function_id) == Some("send") {
+        return is_compact_command(payload);
+    }
+    let schedule = function_of("cron::schedules::", function_id);
+    let prompt = payload["target"]["agent"]["prompt"].as_str();
+    matches!(schedule, Some("create" | "update"))
+        && prompt.is_some_and(crate::compaction::compacts_somewhere)
+}
+
+/// The scopes workflow keeps its runs in (`workflow/src/state.rs`). By their
+/// whole names: a scope that only begins alike is the agent's own.
+const WORKFLOW_SCOPES: [&str; 5] = [
+    "workflow_run",
+    "workflow_def",
+    "workflow_node_result",
+    "workflow_session_index",
+    "workflow_idem",
+];
+
 /// Why a call that would write what this harness and approval-gate keep of
-/// their conversations is refused, whatever the policy says: with it an agent
-/// writes itself another policy, or the person's yes.
+/// their conversations, or workflow of its runs, is refused, whatever the
+/// policy says: with it an agent writes itself another policy, or the person's
+/// yes. fp refuses the same scopes to every step (`kept_state_write` in
+/// `fp/src/pipe.rs`): keep both alike.
 fn own_records(function_id: &str, payload: &Value) -> Option<String> {
     let scope = payload["scope"].as_str()?;
-    (writes_state(function_id) && (scope.starts_with("harness_") || scope.starts_with("approval_")))
-        .then(|| {
-            "That scope is what the engine keeps of its conversations: no agent writes it.".into()
-        })
+    let kept = scope.starts_with("harness_")
+        || scope.starts_with("approval_")
+        || WORKFLOW_SCOPES.contains(&scope);
+    (writes_state(function_id) && kept).then(|| {
+        "That scope is what the engine keeps of its conversations and of workflow runs: no agent \
+         writes it."
+            .into()
+    })
 }
 
 /// Whether the settings entry `id` says what an agent may do: approval-gate's,
@@ -189,9 +255,10 @@ fn is_permission_entry(id: &str) -> bool {
 }
 
 /// Why no agent makes this call, whatever its policy says and whoever would
-/// allow it: it changes what only a person changes, in the console. In every
-/// namespace: another one's harness answers to the same person. A payload that
-/// can't be read for that ([`judged::by_place`]) is refused too.
+/// allow it: it changes what only a person changes, in the console, the
+/// agent's own chat included, or a call it doesn't name (`queue::replace`). In
+/// every namespace: another one's harness answers to the same person. A payload
+/// that can't be read for that ([`judged::by_place`]) is refused too.
 fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
     if judged::by_place(function_id, payload) {
         return Some(format!(
@@ -202,13 +269,36 @@ fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
     let is = |family: &str, functions: &[&str]| {
         function_of(family, function_id).is_some_and(|function| functions.contains(&function))
     };
+    // What will run is stored in the queue, so nobody can judge it from here.
+    if is("queue::", &["replace"]) {
+        return Some(format!(
+            "{function_id} was not called: an agent doesn't change a failed message in place. \
+             Queue a corrected one with engine::queue::enqueue and discard the old one with \
+             queue::discard, or ask the person to correct it."
+        ));
+    }
+    if sends_compact(function_id, payload) {
+        return Some(format!(
+            "{function_id} was not called: `/compact` is the person's command, and no approval \
+             lets an agent send it, in any conversation. Ask the person to send it."
+        ));
+    }
     let changes = |family| function_of(family, function_id).is_some_and(|f| f != "list");
     let what = if changes("harness::projects::") || changes("harness::folders::") {
         "the chat projects".to_string()
     } else if is("harness::chat-settings::", &["set"]) {
         "the Chat settings".to_string()
-    } else if is("harness::filesystem::", &["grant"]) {
+    } else if is("harness::filesystem::", &["grant", "revoke"]) {
         "the folders a chat may use".to_string()
+    } else if is("harness::", &["compact"]) {
+        "what a chat holds".to_string()
+    } else if writes_session(function_id) {
+        "what a chat holds (`session::*`, on any machine)".to_string()
+    } else if function_of("harness::side-chat::", function_id)
+        // Which a side chat's own agent reads.
+        .is_some_and(|function| !function.starts_with("source::"))
+    {
+        "the side chats".to_string()
     } else if is("configuration::", &["set", "register", "ensure", "migrate"]) {
         let ids = ["id", "from_id", "to_id"].map(|key| payload[key].as_str());
         let id = ids
@@ -245,6 +335,98 @@ fn refused(function_id: &str, payload: &Value, in_folder: bool) -> Option<String
         payload,
     };
     judged::persons_only(call, in_folder, 0)
+}
+
+/// Refuse a pipe, a batch or a call to a queue that would make a call that the
+/// conversation could not make itself, with limits or without: what its policy
+/// refuses, and what only its own turn calls ([`own_turn_only`]). A queue calls
+/// it later, where approval-gate isn't asked: what that denies isn't queued, nor
+/// is a call of a function that can't be read: an agent of a schedule, or what
+/// another step's result names.
+///
+/// A shell command that is plainly one `iii call` is refused for what the policy
+/// denies, and not for what an allow list only doesn't name. One that can't be
+/// read in full is not refused for that.
+///
+/// `policy` is `None` where the conversation's is not known. What the gate
+/// would only ask about is left to what it says of the outer call.
+pub(crate) async fn inner_calls(
+    deps: &Deps,
+    session_id: &str,
+    policy: Option<&CompiledPolicy>,
+    function_id: &str,
+    namespace: Option<&str>,
+    payload: &Value,
+) -> Result<(), String> {
+    let made = made(function_id, namespace, payload)?;
+    for Made { inner, by } in &made {
+        let how = match by {
+            By::Queue => "not from a queue",
+            By::Step => "by itself, not as a step",
+            By::Command => continue,
+        };
+        if let Some(reason) = own_turn_only(&inner.function_id) {
+            return Err(format!("{function_id} was not called: {reason}, {how}."));
+        }
+    }
+    if let Some(reason) = policy.and_then(|policy| refused_inside(policy, &made)) {
+        return Err(reason);
+    }
+    let limited = policy.is_some_and(CompiledPolicy::asks);
+    for Made { inner, .. } in made.iter().filter(|made| made.by == By::Queue) {
+        let denied = crate::functions::observe::approval_denies(
+            deps,
+            &inner.function_id,
+            &inner.namespace,
+            session_id,
+            &inner.payload,
+            limited,
+        );
+        if let Some(reason) = denied.await {
+            return Err(format!(
+                "{function_id} was not called: a queue doesn't call {} for you either. {reason}",
+                inner.function_id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The half of [`inner_calls`] that `policy` says.
+pub(crate) fn inner_calls_refused(
+    policy: &CompiledPolicy,
+    function_id: &str,
+    payload: &Value,
+) -> Option<String> {
+    match made(function_id, None, payload) {
+        Ok(made) => refused_inside(policy, &made),
+        Err(reason) => Some(reason),
+    }
+}
+
+fn refused_inside(policy: &CompiledPolicy, made: &[Made]) -> Option<String> {
+    made.iter().find_map(|Made { inner, by }| {
+        let (namespace, id) = (&inner.namespace, &inner.function_id);
+        let reason = match by {
+            By::Command => policy
+                .denies_in(namespace, id)
+                .then(|| judged::denied_in_a_command(id)),
+            By::Step | By::Queue => {
+                (!policy.offers_in(namespace, id)).then(|| judged::not_allowed(id))
+            }
+        }?;
+        let scaffold = inner.started_by.as_deref();
+        Some(scaffold.map_or(reason, judged::starts_a_worker))
+    })
+}
+
+fn made(function_id: &str, namespace: Option<&str>, payload: &Value) -> Result<Vec<Made>, String> {
+    let namespace = &crate::clients::engine::resolve_namespace(function_id, namespace);
+    judged::made(Called {
+        function_id,
+        namespace,
+        payload,
+    })
 }
 
 /// What no agent calls, whatever it would give it.
@@ -296,20 +478,38 @@ pub fn still_runs(
     let Some(limits) = now.filter(|policy| policy.asks()) else {
         return Ok(());
     };
+    unattended(&CompiledPolicy::from(Some(limits)), function_id, payload)
+}
+
+/// Whether `policy` runs `function_id`, and what it calls, with nobody asked:
+/// what it only asks about never runs where nobody can be. A policy without
+/// `ask` lists says so of each call itself ([`inner_calls`]).
+pub(crate) fn runs_unattended(
+    policy: &CompiledPolicy,
+    function_id: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    match policy.asks() {
+        true => unattended(policy, function_id, payload),
+        false => Ok(()),
+    }
+}
+
+fn unattended(policy: &CompiledPolicy, function_id: &str, payload: &Value) -> Result<(), String> {
     let namespace = crate::clients::engine::resolve_namespace(function_id, None);
     let call = Called {
         function_id,
         namespace: &namespace,
         payload,
     };
-    match judged(&CompiledPolicy::from(Some(limits)), call, &[], true) {
+    match judged(policy, call, &[], true) {
         Judged::Runs => Ok(()),
         Judged::Refused(reason) => Err(reason),
         Judged::Asks(asks) => {
             let named = asks.inside.join("`, `");
             let named = if asks.itself { function_id } else { &named };
             Err(format!(
-                "`{named}` does not run by itself in this conversation any more"
+                "`{named}` does not run by itself in this conversation"
             ))
         }
     }
@@ -342,6 +542,21 @@ pub async fn pre_call(
     may_hold: bool,
 ) -> PreCallOutcome {
     if let Some(reason) = persons_only(function_id, arguments) {
+        return PreCallOutcome::Deny(reason);
+    }
+    // Before the hooks, so that nobody is asked about what is then refused.
+    let policy = CompiledPolicy::from(record.options.functions.as_ref());
+    let session_id = &record.session_id;
+    if let Err(reason) = inner_calls(
+        deps,
+        session_id,
+        Some(&policy),
+        function_id,
+        Some(namespace),
+        arguments,
+    )
+    .await
+    {
         return PreCallOutcome::Deny(reason);
     }
     let hooked = consulted::pre_call(
@@ -411,6 +626,58 @@ pub async fn release(
     judge(deps, record, call_id, function_id, namespace, hooked, asked).await
 }
 
+/// What the limits of a conversation say of a call that no turn holds
+/// ([`crate::functions::outside`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OutsideTurn {
+    Runs,
+    /// The person has to say yes to it.
+    Asks,
+    /// Why, for the agent.
+    Refused(String),
+}
+
+/// Judge a call that no turn holds, by the policy of the conversation's last
+/// turn and what the person always allows in it. `from_outside`: another program
+/// makes it, and not this harness itself.
+pub(crate) async fn outside_turn(
+    deps: &Deps,
+    record: &TurnRecord,
+    function_id: &str,
+    namespace: &str,
+    arguments: &Value,
+    from_outside: bool,
+) -> OutsideTurn {
+    if let Some(reason) = persons_only(function_id, arguments) {
+        return OutsideTurn::Refused(reason);
+    }
+    let policy = record.options.functions.as_ref();
+    let asks = policy.is_some_and(FunctionPolicy::asks);
+    let policy = CompiledPolicy::from(policy);
+    let call = Called {
+        function_id,
+        namespace,
+        payload: arguments,
+    };
+    // Without the limits only the lists speak, and a call in a call is the
+    // gate's to judge, as in a turn.
+    if !asks {
+        return match judged::itself(&policy, function_id, namespace, &[], false) {
+            Ok(_) => OutsideTurn::Runs,
+            Err(reason) => OutsideTurn::Refused(reason),
+        };
+    }
+    let always = always(deps, &record.session_id).await.unwrap_or_else(|error| {
+        tracing::warn!(session_id = %record.session_id, %error, "could not read what a conversation always allows; the person is asked");
+        Vec::new()
+    });
+    match judged(&policy, call, &always, from_outside) {
+        Judged::Runs => OutsideTurn::Runs,
+        Judged::Asks(_) => OutsideTurn::Asks,
+        Judged::Refused(reason) => OutsideTurn::Refused(reason),
+    }
+}
+
 async fn judge(
     deps: &Deps,
     record: &TurnRecord,
@@ -423,11 +690,25 @@ async fn judge(
     let PreCallOutcome::Continue { arguments, .. } = &hooked else {
         return hooked;
     };
-    let policy = record.options.functions.as_ref();
-    if !policy.is_some_and(|policy| policy.asks()) {
+    let policy = CompiledPolicy::from(record.options.functions.as_ref());
+    // As the hooks left it, and by what the conversation allows by now.
+    let session_id = &record.session_id;
+    if let Err(reason) = inner_calls(
+        deps,
+        session_id,
+        Some(&policy),
+        function_id,
+        Some(namespace),
+        arguments,
+    )
+    .await
+    {
+        return PreCallOutcome::Deny(reason);
+    }
+    let functions = record.options.functions.as_ref();
+    if !functions.is_some_and(FunctionPolicy::asks) {
         return hooked;
     }
-    let policy = CompiledPolicy::from(policy);
     // A tool of the turn, which reaches nothing but it.
     if [crate::todo::TODO_ID, crate::description::SET_DESCRIPTION_ID].contains(&function_id)
         && call_card::is_here(function_id, namespace)

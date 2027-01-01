@@ -1,0 +1,82 @@
+/* reactions and replies */
+
+[data-iii-ui="chat-client"] .tc-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+[data-iii-ui="chat-client"] .tc-reaction {
+  gap: 7px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  background: var(--color-tc-bar);
+  box-shadow: none;
+  font-size: 14px;
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-reaction:hover {
+  border-color: var(--color-control-edge);
+  background: var(--color-tc-bar);
+}
+[data-iii-ui="chat-client"] .tc-reaction__count {
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+/* The person is one of them. */
+[data-iii-ui="chat-client"] .tc-reaction[aria-pressed="true"] {
+  border-color: var(--color-tc-teal);
+  background: var(--color-tc-teal-wash);
+}
+[data-iii-ui="chat-client"] .tc-reaction[aria-pressed="true"] .tc-reaction__count {
+  color: var(--color-tc-teal-words);
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="chat-client"] .tc-reaction__emoji {
+  transition: scale var(--motion-duration-control) var(--motion-ease-standard);
+}
+[data-iii-ui="chat-client"] .tc-reaction:active .tc-reaction__emoji {
+  scale: 1.35;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-reaction {
+  height: 32px;
+  border-radius: var(--radius-tc-chip);
+}
+[data-iii-ui="chat-client"] .tc-replies {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  margin-left: -4px;
+  padding: 0 10px 0 4px;
+  border: 0;
+  border-radius: var(--radius-tc-row);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-replies:hover {
+  background: var(--color-surface-selected);
+}
+[data-iii-ui="chat-client"] .tc-replies strong {
+  color: var(--color-ink);
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="chat-client"] .tc-replies__people {
+  display: flex;
+}
+[data-iii-ui="chat-client"] .tc-replies__people > * + * {
+  margin-left: -4px;
+  box-shadow: 0 0 0 2px var(--color-bg);
+}
+[data-iii-ui="chat-client"] .tc-replies__when {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
