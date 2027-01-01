@@ -22,8 +22,9 @@ pub const LIST_DESC: &str = "Internal: the notices that are open, { notices, rev
      last brought something new: a notice closed or rung at that one or later stays so. chats names \
      the conversations of a bundle of done ones. A notice holds no title and no word of a conversation.";
 pub const ON_CHANGED_FN: &str = "harness::notices::on-changed";
-pub const ON_CHANGED_DESC: &str = "A notice has to be shown (op show) or has to go (op take-back): { op, notice, ring?, \
-     show_on? }. ring is the one device that shows it and makes the sound; show_on all: every open \
+pub const ON_CHANGED_DESC: &str = "A notice has to be shown (op show) or has to go (op take-back): { event_id, op, notice, ring?, \
+     show_on? }. event_id is the same when the same is told again, and another one when another device \
+     is to ring. ring is the one device that shows it and makes the sound; show_on all: every open \
      console shows it, and only ring makes a sound. With neither, a notice that is shown somewhere \
      changed, and nobody is told. notice.revision rises with every change. For UIs and infrastructure \
      only: agents cannot observe it.";
@@ -197,6 +198,8 @@ pub enum ShowOn {
 /// `harness::notices::on-changed`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChangedEvent {
+    /// This event: the notice, its revision, and who is to show it how.
+    pub event_id: String,
     pub op: ChangeOp,
     pub notice: Notice,
     /// The one device that shows it and makes the sound.
@@ -205,4 +208,61 @@ pub struct ChangedEvent {
     /// `all`: every open console shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_on: Option<ShowOn>,
+}
+
+impl ChangedEvent {
+    pub(crate) fn of(op: ChangeOp, notice: Notice, ring: Option<String>, all: bool) -> Self {
+        let change = match op {
+            ChangeOp::Show => "show",
+            ChangeOp::TakeBack => "take-back",
+        };
+        let mut event_id = format!("{}:{}:{change}", notice.id, notice.revision);
+        for more in ring.as_deref().into_iter().chain(all.then_some("all")) {
+            event_id.push(':');
+            event_id.push_str(more);
+        }
+        Self {
+            event_id,
+            op,
+            notice,
+            ring,
+            show_on: all.then_some(ShowOn::All),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Prevents: an observer that acts once on each event missing that another
+    // device is asked now.
+    #[test]
+    fn what_is_told_again_has_the_same_event_id_and_nothing_else_has() {
+        let id = |op, revision, ring: Option<&str>, all| {
+            let notice = Notice {
+                id: "n7".into(),
+                session_id: "s_1".into(),
+                kind: Kind::Failed,
+                asks: None,
+                revision,
+                news: 7,
+                at_ms: 7,
+                chats: Vec::new(),
+            };
+            ChangedEvent::of(op, notice, ring.map(String::from), all).event_id
+        };
+        let first = id(ChangeOp::Show, 7, Some("desk"), false);
+        assert_eq!(first, id(ChangeOp::Show, 7, Some("desk"), false));
+        let others = [
+            id(ChangeOp::Show, 7, Some("laptop"), false),
+            id(ChangeOp::Show, 7, Some("desk"), true),
+            id(ChangeOp::Show, 7, None, true),
+            id(ChangeOp::Show, 7, None, false),
+            id(ChangeOp::Show, 8, Some("desk"), false),
+            id(ChangeOp::TakeBack, 7, None, false),
+        ];
+        let all: std::collections::BTreeSet<_> = others.iter().chain([&first]).collect();
+        assert_eq!(all.len(), others.len() + 1, "{all:?}");
+    }
 }

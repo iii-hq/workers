@@ -114,6 +114,10 @@
     },
     "description": "`harness::notices::on-changed`.",
     "properties": {
+      "event_id": {
+        "description": "This event: the notice, its revision, and who is to show it how.",
+        "type": "string"
+      },
       "notice": {
         "$ref": "#/definitions/Notice"
       },
@@ -140,6 +144,7 @@
       }
     },
     "required": [
+      "event_id",
       "notice",
       "op"
     ],
@@ -260,6 +265,10 @@
     },
     "description": "`harness::notices::on-changed`.",
     "properties": {
+      "event_id": {
+        "description": "This event: the notice, its revision, and who is to show it how.",
+        "type": "string"
+      },
       "notice": {
         "$ref": "#/definitions/Notice"
       },
@@ -286,6 +295,7 @@
       }
     },
     "required": [
+      "event_id",
       "notice",
       "op"
     ],

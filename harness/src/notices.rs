@@ -296,12 +296,7 @@ async fn act(deps: &Deps, action: Action) {
         Action::Phone(call) => return call_phone(deps, call),
     };
     tracing::debug!(id = %notice.id, revision = notice.revision, kind = ?notice.kind, ?op, ?ring, all, "notice");
-    let event = ChangedEvent {
-        op,
-        notice,
-        ring,
-        show_on: all.then_some(ShowOn::All),
-    };
+    let event = ChangedEvent::of(op, notice, ring, all);
     let payload = serde_json::to_value(event).unwrap_or(Value::Null);
     crate::events::emit_void(&deps.iii, ON_CHANGED_FN, payload).await;
 }

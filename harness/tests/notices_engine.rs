@@ -270,6 +270,7 @@ async fn an_approval_rings_once_and_goes_from_every_console() {
     assert_eq!(
         event,
         json!({
+            "event_id": format!("{}:{}:show:desk:all", notice["id"].as_str().unwrap(), notice["revision"]),
             "op": "show", "ring": "desk", "show_on": "all",
             "notice": { "id": notice["id"], "revision": notice["revision"],
                 "news": notice["revision"], "at_ms": notice["at_ms"],
