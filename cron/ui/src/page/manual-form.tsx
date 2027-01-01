@@ -104,7 +104,9 @@ export function ManualTaskForm({
       .map(([label, options]) => ({ label, options }))
   }, [functions])
 
-  const available = !catalogError && functions.some((fn) => fn.functionId === functionId)
+  const isListed = !catalogError && functions.some((fn) => fn.functionId === functionId)
+  // While the list is read again, the function may just have gone.
+  const available = isListed && !catalog.loading
   const submit = () => {
     if (!label.trim()) {
       setFormError('Describe what the task should do.')
@@ -224,7 +226,7 @@ export function ManualTaskForm({
 
       {delivery === 'call' ? (
         <>
-          {catalogLoading ? <span>Updating functions…</span> : catalogError || (functionId && !available) ? (
+          {catalogLoading ? <span>Updating functions…</span> : catalogError || (functionId && !isListed) ? (
             <StatusPanel
               variant="warn"
               headline={catalogError ? 'Could not read functions' : 'Choose an available function'}

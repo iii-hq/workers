@@ -146,7 +146,7 @@ it('reads the functions for a new schedule only, and follows them while it is op
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const node = document.createElement('div')
   const root = createRoot(node)
-  let functions: { function_id: string }[] = []
+  let functions: { function_id: string }[] | Promise<{ function_id: string }[]> = []
   const lists = vi.fn()
   const handlers = new Map<string, () => void>()
   const observed = new Map<string, string>()
@@ -156,7 +156,7 @@ it('reads the functions for a new schedule only, and follows them while it is op
       call: async (id: string) => {
         if (id !== 'engine::functions::list') return {}
         lists()
-        return { functions }
+        return { functions: await functions }
       },
       on: (id: string, handler: () => void) => {
         handlers.set(`${id}::test`, handler)
@@ -181,6 +181,13 @@ it('reads the functions for a new schedule only, and follows them while it is op
     await act(() => handlers.get(observed.get('engine::on-functions-changed')!)!())
     expect(lists).toHaveBeenCalledTimes(2)
     expect(button('Create schedule').disabled).toBe(false)
+    // It goes again, and nobody can choose it while the list is on its way.
+    let answer!: (functions: { function_id: string }[]) => void
+    functions = new Promise((done) => { answer = done })
+    await act(() => handlers.get(observed.get('engine::on-functions-changed')!)!())
+    expect(button('Create schedule').disabled).toBe(true)
+    await act(() => answer([]))
+    expect(button('Create schedule').disabled).toBe(true)
   } finally {
     await act(() => root.unmount())
     vi.unstubAllGlobals()

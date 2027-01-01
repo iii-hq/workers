@@ -72,20 +72,27 @@ interface CatalogState<T> {
   error: boolean
 }
 
-function useCatalog<T>(
+export function useCatalog<T>(
   host: Host,
   name: string,
   /** The events after which the list is another one. */
   sources: readonly string[],
   fetch: (host: Host) => Promise<T[]>,
 ): CatalogState<T> {
-  const { data, error } = useWorkerLive({
+  const { data, error, refresh } = useWorkerLive({
     iii: host.iii,
     handlerId: `iii::iii-directory-ui::picker-${name}`,
     sources,
     remember: ['directory::agent-picker', name],
     fetch: () => fetch(host),
   })
+  // A refused read is only asked again after the next event: also when the
+  // person comes back to the window.
+  useEffect(() => {
+    if (!error) return
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [error, refresh])
   return { items: data, error: !!error }
 }
 
