@@ -16,9 +16,7 @@ race. Never interval-poll PRs: the worker looks at GitHub itself, but only while
 somebody observes the watch.
 
 Inspect `status` and `health.last_error`: `preparing` is not active ingress;
-`cleanup_pending` is not successful cleanup. "No look at GitHub until …" there
-means that the worker's own looks wait for the login's next hour: the watch goes
-on, and what happens meanwhile is told then. Do not poll in its place. `unwatch` and manual `recover`
+`cleanup_pending` is not successful cleanup. `unwatch` and manual `recover`
 are mutations requiring approval. Internal `github::webhooks::*` functions
 must not be called by an agent. Observer targets must dedupe `event_id`; the
 observer's metadata reaches its target, and a target's error keeps the
@@ -91,17 +89,14 @@ an address: another host is refused unless a person listed it in
   conversation, checks and what the login may do: `github::item`.
 - See what a repository has open and what goes out next:
   `github::repo::overview`.
-- Read why a run failed without downloading its log: `github::run::failed-log`,
-  with `job_id` in place of `run_id` for one job, also while others still run.
+- Read why a run failed without downloading its log: `github::run::failed-log`.
 - Read the reports attached to a pull request: `github::pr::artifacts`, then
   `github::pr::artifact`.
 - Change a few files without a checkout: `github::branch::create`, then
   `github::commit::create`, then `github::pr::create`.
 - Open or shepherd a PR: `github::pr::create` / `review` / `merge`.
-- Stack PRs only when asked: `github::pr::stack { repo, number }` with the top one.
-  Report the stack's URL and `added`, or `reason` when there is none. On
-  `stack_branched`, stop and say which PR is above already. A stacked PR is
-  merged on GitHub's page, with all those below it, not by `github::pr::merge`.
+- Stack PRs only when asked: `github::pr::stack`. Stacked ones are merged on
+  GitHub's page, not by `github::pr::merge`.
 - Take a PR out of draft and ask for reviews in one call:
   `github::pr::ready { repo, number, reviewers? }`; `undo: true` makes it a draft
   again. When `not_asked` is there, it is out of draft but nobody was asked:
@@ -115,8 +110,7 @@ an address: another host is refused unless a person listed it in
 - File and triage issues: `github::issue::create` / `list` / `comment` /
   `close`.
 - Watch or poke CI: `github::run::list` / `view` / `rerun` / `cancel`;
-  dispatch with `github::workflow::run`. `rerun` takes `run_id`, or `job_id` for
-  one job and those that need it.
+  dispatch with `github::workflow::run`.
 - Cut or inspect releases: `github::release::create` / `list` / `view`.
 - Find things org-wide: `github::search::repos` / `issues` / `prs` / `code`
   (qualifiers like `repo:o/r is:open` go in the query string).
@@ -198,76 +192,25 @@ start an automation. To follow one pull request or issue until it is done, watch
 that one instead (`github::pr::watch`, `github::issue::watch`): only a watch
 tells failed checks and conflicts, and that it is over.
 
-```typescript
-iii.observe(
-  { function_id: 'github::on-notification', filters: { 'input.reason': { $eq: 'mention' } } },
-  'triage::on-mention',
-)
-```
-
 Agents observe with `harness::observe`, again at the end of each turn.
 
 `github::items::on-change` is for a list or a page on a screen, and no watch: never
 wait with it for an answer or a check.
 
-## Actionable PR notifications (`agent_actionable`)
+## What a watched pull request tells
 
-The default `webhooks.notifications.profile` in `config.yaml` delivers only what
-needs an agent action, as one `kind: "digest"` payload per watch:
+Each event is a digest of what needs an agent: failed checks, comments and reviews
+by others, a conflict or a needed rebase, and the merge or close. Passing checks,
+progress, pushes and labels are not told, so read the checks with
+`github::pr::checks` when you act. `github::pr::event-detail` has an item's full
+event.
 
-- `ci.failed` items: `failure`, `timed_out`, `startup_failure`, `action_required`
-  on the current head. A failed workflow is dropped when its failed job is
-  already reported. Failures of a superseded head are dropped at delivery.
-- New comments and reviews (created/submitted, approved, changes requested,
-  unresolved threads), excluding edits by people, deletions, the agent's own login
-  (`ignore_self`, discovered via `GET /user`) and known bot noise.
-- A conflict and a needed rebase, once per commit.
-- `merged` / closed lifecycle, delivered immediately with anything pending.
-
-When you merge it yourself, give `github::pr::merge` your `watch_id`: the watch ends
-with the merge, nobody who observes that `watch_id` gets an event about it, and
-`watch.untold` in the answer has what you were not told yet. Without `watch` in the
-answer the watch goes on and tells the merge: observe again.
-
-Observe again, with the same `watch_id`, at the end of each turn.
-
-Never delivered: CI success (unless your `notifications` ask for it with
-`notify_all_passed`, which without webhooks also tells `ci:required_passed`: only
-optional checks have not passed, and `ci:not_reported`: checks that never came; both
-name them in `detail.body`) or progress, cancelled/skipped/neutral runs, pushes,
-labels, assignments. The agent checks current CI with `github::pr::checks` when it
-acts. Every item carries `event_id`; fetch the full event with
-`github::pr::event-detail`.
-
-Timing: a digest is sent after `quiet_ms` (15s) without new items, and never
-later than `max_wait_ms` (2min) after its first item. `max_items` (30) bounds the
-payload; extra items are counted in `omitted_items`, failed checks before the rest.
-A comment that a bot edits again and again comes once, with its last text, when it
-stands still; the result of a known review bot comes at once. With more than five
-pull requests watched and no webhooks, a changed comment can be seen up to 15
-minutes late, and later still while few of the login's points are left.
-
-## Watch lifetime follows its listeners
-
-A watch is kept alive by the `github::pr::on-event` observers that name it with
-`watch_id`.
-
-- When the last such observer goes away (its chat was deleted, or it was
-  disposed), the watch is marked orphaned. If none observes it again
-  within `webhooks.orphan_grace_minutes` (default 60), maintenance stops it,
-  releases its tunnel lease and deletes the repository hook once no live
-  watch remains there; the tunnel stops with its last lease. One-shot observers
-  are disposed right after they fire, or at their deadline (10 minutes unless
-  `lifecycle.expires_in_ms` sets another), so observe again before the grace
-  period ends.
-- Observers disposed while the worker was offline are reconciled at most every
-  five minutes: a subscriber with no observer at two reconciliations in a row
-  is dropped.
-- Has it ended, `stopped_because` says why. Tell the person what is in `untold`
-  of `github::pr::watch-status`: no event may follow for it. After `no_observer`
-  you were away too long: observe, then call `github::pr::watch` again with the
-  same `watch_id`. After any other end, such as `no_progress` (nothing but
-  comments, ten digests in a row), start it again only if the person wants it.
-- `expires_at` must be within `webhooks.max_watch_days` (1..=90, default 90).
-  With webhooks a pull request is never watched for more than 30 days: the watch
-  holds a tunnel lease, and leases last at most that long.
+- A watch goes on only while an observer names its `watch_id`. Observe again, with
+  the same one, at the end of each turn.
+- When you merge the pull request yourself, give `github::pr::merge` your
+  `watch_id`, so that the merge does not come back to you as news. Without `watch`
+  in the answer, observe again.
+- When a watch has ended, tell the person what is in its `untold`: no event may
+  follow for it. After `no_observer`, observe and call `github::pr::watch` again with
+  the same `watch_id`. After any other end, start it again only if the person wants
+  it.
