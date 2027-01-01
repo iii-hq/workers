@@ -76,7 +76,7 @@ function engine(over: Record<string, (p: never) => unknown> = {}) {
       chats.set(session, { draft: payload.draft as string, files })
       return {
         draft: payload.draft ?? null,
-        attachments: files.map((id) => ({ id })),
+        attachments: files.map((attachment_id) => ({ attachment_id })),
       }
     }
     if (id === 'session::delete') return { deleted: chats.delete(session) }
@@ -199,6 +199,11 @@ describe('taking a draft along', () => {
       'What you wrote didn’t arrive whole.',
     ],
     [
+      'the right number of files came back with another id',
+      { 'session::set-draft': () => ({ draft: 'some words', attachments: [{ attachment_id: 'other' }] }) },
+      'What you wrote didn’t arrive whole.',
+    ],
+    [
       'the connection ends',
       {
         'session::set-draft': () => {
@@ -220,6 +225,11 @@ describe('taking a draft along', () => {
       expect(there.chats.size).toBe(0)
     },
   )
+
+  it('keeps indentation when verifying the saved words', async () => {
+    const there = engine({ 'session::set-draft': () => ({ draft: 'some words' }) })
+    await expect(carryDraft(draft({ text: '  some words' }), there.call)).rejects.toThrow('What you wrote didn’t arrive whole.')
+  })
 
   it('writes nothing when a file isn’t here any more', async () => {
     const there = engine()

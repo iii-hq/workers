@@ -121,14 +121,18 @@ export async function carryDraft(
   })) as SetDraftResponse
   // A session-manager from before parked files answers without them.
   const files = kept.attachments ?? []
-  if (!sameText(kept.draft, draft.text) || files.length !== stored.length) {
+  if (
+    !sameText(kept.draft, draft.text) ||
+    files.length !== stored.length ||
+    files.some((file, i) => file.attachment_id !== stored[i])
+  ) {
     throw new Error('What you wrote didn’t arrive whole.')
   }
 }
 
-/** The store keeps no white space around the words. */
+/** The store clears whitespace-only drafts and keeps all other text intact. */
 function sameText(a: string | null | undefined, b: string): boolean {
-  return (a ?? '').trim() === b.trim()
+  return (a ?? '') === b || (!a?.trim() && !b.trim())
 }
 
 // Not `#/chat/<id>`: that is the address of a chat itself, which has to stay for
