@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::ask::{AskAbout, AskClass, AskExpiry, AskQuestion, AskRequest, CardObjects};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::sent_from::SentFrom;
 use crate::types::message::AgentMessage;
 
 pub const SCOPE: &str = "harness_ask";
@@ -173,6 +174,9 @@ pub struct Entry {
     pub answer_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<AnswerBy>,
+    /// The device the person answered on, as their client said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<SentFrom>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,6 +237,10 @@ pub struct AnswerRequest {
     #[serde(default)]
     pub dismissed: bool,
     pub by: AnswerBy,
+    /// The device and app the person answers on, as `options.from` of
+    /// `harness::send`: the answer is their next message.
+    #[serde(default)]
+    pub from: Option<SentFrom>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -476,6 +484,7 @@ pub async fn accept_card(
         answers: None,
         answer_text: None,
         by: None,
+        from: None,
         outcome: None,
         settled_at: None,
         deliver_to,
@@ -675,6 +684,7 @@ fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
         answers: req.answers,
         answer_text: Some(text),
         by: Some(req.by),
+        from: req.from,
         outcome: Some(if req.dismissed {
             Outcome::Dismissed
         } else {
@@ -684,7 +694,8 @@ fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
     })
 }
 
-pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessError> {
+pub async fn answer(deps: &Deps, mut req: AnswerRequest) -> Result<Entry, HarnessError> {
+    req.from = crate::sent_from::of_send(&*deps.cfg().await, req.from.as_ref(), None);
     loop {
         let before = get(deps, &req.session_id, &req.question_id).await?;
         let next = reserve(&before, req.clone())?;
@@ -773,7 +784,7 @@ async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, Ha
     if exists {
         let request = serde_json::from_value(json!({ "session_id": entry.session_id, "message": entry.answer_text,
                 "idempotency_key": format!("{}:{}", if block { "ask-expiry" } else { "ask" }, entry.key()),
-                "options": { "require_existing_session": true } }))
+                "options": { "require_existing_session": true, "from": entry.from } }))
             .map_err(|error| HarnessError::State(format!("ask delivery request: {error}")))?;
         let sent = crate::functions::send::handle_ask(deps, request).await;
         if let Err(error) = sent {
@@ -2060,6 +2071,16 @@ pub async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     Ok(())
 }
 
+const DEFAULTED: &str = " min; default applied)";
+const UNANSWERED: &str = "No answer within ";
+const UNANSWERED_END: &str = ". Do not decide it yourself. If you cannot go on without it, finish blocked; the answer will arrive as a message.";
+
+/// Whether `text` is what the harness sends for a question whose time ran out:
+/// no person wrote it, and nothing else on the message says so.
+pub(crate) fn ran_out(text: &str) -> bool {
+    text.ends_with(DEFAULTED) || text.starts_with(UNANSWERED) && text.ends_with(UNANSWERED_END)
+}
+
 fn expiry_reservation(entry: &Entry) -> Result<Entry, HarnessError> {
     let minutes = entry
         .expires_in_min
@@ -2083,12 +2104,14 @@ fn expiry_reservation(entry: &Entry) -> Result<Entry, HarnessError> {
                         channel: Channel::Expiry,
                         user: None,
                     },
+                    from: None,
                 },
             )?;
             next.outcome = Some(Outcome::ExpiredDefault);
-            next.answer_text.as_mut().unwrap().push_str(&format!(
-                " (no answer within {minutes} min; default applied)"
-            ));
+            next.answer_text
+                .as_mut()
+                .unwrap()
+                .push_str(&format!(" (no answer within {minutes}{DEFAULTED}"));
             Ok(next)
         }
         AskExpiry::Block(_) => Ok(Entry {
@@ -2099,7 +2122,7 @@ fn expiry_reservation(entry: &Entry) -> Result<Entry, HarnessError> {
                 user: None,
             }),
             answer_text: Some(format!(
-                "No answer within {minutes} min to: {}. Do not decide it yourself. If you cannot go on without it, finish blocked; the answer will arrive as a message.",
+                "{UNANSWERED}{minutes} min to: {}{UNANSWERED_END}",
                 entry
                     .questions
                     .iter()

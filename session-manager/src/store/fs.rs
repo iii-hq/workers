@@ -73,7 +73,7 @@ enum Record {
     },
     Append {
         entry: SessionEntry,
-        meta: SessionMeta,
+        meta: Box<SessionMeta>,
     },
     Commit {
         entry_id: String,
@@ -211,7 +211,7 @@ impl LoadedSession {
                 let id = self.index(&entry, loc);
                 self.leaf = Some(id.to_string());
                 self.meta_bytes = json_len(&meta);
-                self.meta = Some(meta);
+                self.meta = Some(*meta);
                 self.meta_at = Some(loc);
                 self.committed.insert(id);
                 self.pending_legacy_append = false;
@@ -245,6 +245,7 @@ fn with_parent(entry: &SessionEntry, parent_id: Option<String>) -> SessionEntry 
             revision,
             origin,
             sender,
+            from,
             message,
             ..
         } => SessionEntry::Message {
@@ -254,6 +255,7 @@ fn with_parent(entry: &SessionEntry, parent_id: Option<String>) -> SessionEntry 
             revision: *revision,
             origin: origin.clone(),
             sender: sender.clone(),
+            from: from.clone(),
             message: message.clone(),
         },
         SessionEntry::Custom {
@@ -1588,7 +1590,8 @@ impl FsStore {
         // record replay would accept counts (an `append` without its
         // `entry` is rejected there, so here too).
         match serde_json::from_slice::<Record>(line).ok()? {
-            Record::Meta { meta } | Record::Append { meta, .. } => Some(meta),
+            Record::Meta { meta } => Some(meta),
+            Record::Append { meta, .. } => Some(*meta),
             _ => None,
         }
     }
@@ -2348,7 +2351,7 @@ impl SessionStore for FsStore {
         meta.updated_at = entry.timestamp();
         let record = Record::Append {
             entry: entry.clone(),
-            meta: meta.clone(),
+            meta: Box::new(meta.clone()),
         };
         let (loc, _) = self.append_record(session_id, &record)?;
         self.applied(&mut cache, session_id, record, loc);
@@ -2891,6 +2894,7 @@ mod tests {
             revision,
             origin: None,
             sender: None,
+            from: None,
             message: Box::new(AgentMessage::User {
                 content: vec![ContentBlock::Text { text: text.into() }],
                 timestamp: 1,
@@ -5350,7 +5354,7 @@ mod tests {
             let last = lines.iter().filter(|byte| **byte == b'\n').count();
             let record = Record::Append {
                 entry: entry("e_late", Some("e_2"), "late", 0),
-                meta: meta("s_1", "session"),
+                meta: Box::new(meta("s_1", "session")),
             };
             let line = serde_json::to_string(&record).unwrap() + "\n";
             let read = std::sync::atomic::AtomicUsize::new(0);
@@ -6130,7 +6134,7 @@ mod tests {
         append("s_1", &format!("{unknown}\n"));
         let mut newer = serde_json::to_value(Record::Append {
             entry: entry("e_new", None, "new", 0),
-            meta: meta("s_2", "torn"),
+            meta: Box::new(meta("s_2", "torn")),
         })
         .unwrap();
         newer["entry"]["later_field"] = "kept".into();
@@ -6171,7 +6175,7 @@ mod tests {
             },
             Record::Append {
                 entry: entry("e_new", None, "new", 0),
-                meta: meta("s_1", "newer"),
+                meta: Box::new(meta("s_1", "newer")),
             },
         ] {
             let dir = tempfile::tempdir().unwrap();

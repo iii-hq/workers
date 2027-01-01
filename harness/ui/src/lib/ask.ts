@@ -288,6 +288,22 @@ export function structuredAnswers(view: AskView, selections: readonly AskSelecti
   return answers
 }
 
+/** What the card sends to `harness::ask::answer`; the device where the console tells it. */
+export function answerPayload(
+  host: Pick<Host, 'sentFrom'>,
+  view: AskView,
+  outcome: AskOutcome,
+  selections: readonly AskSelection[],
+) {
+  return {
+    session_id: view.sessionId,
+    question_id: view.questionId,
+    ...(outcome === 'dismissed' ? { dismissed: true } : { answers: structuredAnswers(view, selections) }),
+    by: { channel: 'chat' },
+    ...(host.sentFrom ? { from: host.sentFrom() } : {}),
+  }
+}
+
 /** Exact text used by the pre-deploy card and by harness::ask::answer. */
 export function formatAnswer(view: AskView, selections: readonly AskSelection[]): string | null {
   const answers = structuredAnswers(view, selections)

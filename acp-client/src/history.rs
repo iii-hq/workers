@@ -46,6 +46,9 @@ pub const FRAMING: &str = "This is the earlier part of this conversation, given 
 const EARLIER_OPEN: &str = "<earlier_conversation>";
 const EARLIER_CLOSE: &str = "</earlier_conversation>";
 const LEFT_OUT: &str = "Items left out for size:";
+/// How the line about the person's device begins (harness/src/sent_from.rs,
+/// `HEAD`).
+pub const SENT_FROM: &str = "[This message was sent from ";
 /// How the block of what was said aloud begins (harness/src/said.rs, `HEAD`).
 pub const SAID_ALOUD: &str = "[Said aloud here since ";
 
@@ -156,13 +159,30 @@ fn content_item(text: String) -> Value {
     json!([{"type": "content", "content": {"type": "text", "text": text}}])
 }
 
+/// `piece` without the line about the person's device at its end: some agents
+/// keep it in one text with the message.
+fn without_device(piece: &str) -> &str {
+    let Some(at) = piece.rfind(SENT_FROM) else {
+        return piece;
+    };
+    // The harness's line: one bracket to the end, with none in it.
+    let line = piece[at..].trim_end();
+    let inside = line.strip_prefix('[').and_then(|l| l.strip_suffix(".]"));
+    match inside.is_some_and(|inside| !inside.contains(['[', ']', '\n'])) {
+        true => piece[..at].trim_end(),
+        false => piece,
+    }
+}
+
 /// A piece of the person's message without the note and the earlier
-/// conversation iii put before it, or what was said aloud after it; `""` when
+/// conversation iii put before it, or what iii put after it (what was said
+/// aloud, the device it was written on); `""` when
 /// nothing of the person's is left.
 pub fn strip_iii(piece: &str) -> String {
     if piece.starts_with(SAID_ALOUD) {
         return String::new();
     }
+    let piece = without_device(piece);
     let mut rest = piece;
     let mut cut = false;
     if let Some(after) = rest.strip_prefix(NOTE_HEAD) {

@@ -43,6 +43,7 @@ import { attachedFileLabel, parseAttachedFileHeader } from '@/lib/file-mentions'
 import { parseMemoryNote } from '@/lib/memory-note'
 import { isProvidersNote, parseMentionsNote } from '@/lib/mentions/notes'
 import { observerNoticeHeadline } from '@/lib/observer-notice'
+import { parseSentFrom } from '@/lib/sent-from'
 import { parseSkillUpdate } from '@/lib/skill-update'
 import { parseSlashBlockHeader, slashChip } from '@/lib/slash-commands'
 import type {
@@ -1005,6 +1006,7 @@ export function entrySegments(
       const isValidation =
         origin?.validation === true || /_nudge_\d+$/.test(item.entry_id)
       const split = isReaction ? splitReactionTask(text) : { task: text }
+      const from = parseSentFrom(item.from)
       const msg: UserMessage = {
         id: item.entry_id,
         role: 'user',
@@ -1017,6 +1019,7 @@ export function entrySegments(
         ...(isSpawn ? { spawn: true } : {}),
         ...(isValidation ? { validation: true } : {}),
         ...(split.appendix ? { reactionEvent: split.appendix } : {}),
+        ...(from ? { from } : {}),
       }
       return [msg]
     }
@@ -1491,6 +1494,15 @@ export function applyEntryUpsert(
   }
 
   let segments = entrySegments(item, opts?.sessionId)
+
+  // An update names no device: the message keeps the one it came with.
+  segments = segments.map((segment) => {
+    if (segment.role !== 'user' || segment.from) return segment
+    const existing = messages.find((m) => m.id === segment.id)
+    return existing?.role === 'user' && existing.from
+      ? { ...segment, from: existing.from }
+      : segment
+  })
 
   // Carry over transient/local state for function-call segments and drop the
   // locally-created rows they replace (pending-approval fallback rows, which

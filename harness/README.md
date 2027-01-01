@@ -280,6 +280,7 @@ folder_preload:                  # contracts a conversation in a folder starts w
   - shell::exec
   - web::fetch
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
+tell_device: true                # agents are told which device a message was written on (harness::chat-settings::set changes it)
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
 ```
@@ -476,6 +477,43 @@ a tap. Nor is it ever a command:
 `/compact` said aloud is plain words, and in a conversation of another harness,
 whose terminal would read them as one, such words are refused
 (`spoken_command`).
+
+`options.from: { device?: { name?, form? }, system?, app? }` says which device and
+app the person wrote this message on, so that "here" in their words means that
+device. Every field is optional and a client sends what it knows:
+
+```json
+{ "device": { "name": "Studio Mac", "form": "computer" }, "system": "macOS", "app": "iii Mobile" }
+```
+
+- `device.name` is what the person calls it. Send one only when they named it.
+  `device.form` is `computer`, `phone`, `tablet` or the client's own word.
+- Send it with **every** message of a person, also with `harness::edit_queued` and
+  `harness::ask::answer` (their `from`), and leave out what isn't known. No address, no
+  location. An app without a
+  device (`{ "app": "Slack" }`) is fine.
+- It is stored with the message, as `from` on its entry and on its queued row. A message
+  another chat's agent sent (`sender`) has none.
+- **The model is told when it changes,** not with each message: one line at the head of
+  the message, `[This message was sent from "Studio Mac" (computer, macOS, iii Mobile). …]`,
+  made with the request and never stored. Later requests repeat it at the same place, so
+  the prompt cache keeps its prefix. It is told again with the first message of a person that a
+  compaction keeps, and taken back once when a person's next message names no device. Pre-generate hooks get the messages without it.
+  A conversation handed to another agent (`harness::handoff::render`) has the lines too.
+- **Another harness's agent** gets the line beside the message (`said`) where its harness
+  declares that, else before the words, and never with a command (`/…`, `!…`, `&…`, `#…`). It is
+  said again after a turn that was stopped or failed, in another folder or on another
+  account, and once the agent's context window has shrunk.
+- **It is a claim, not a proof.** Whoever may send can say any device. Use it to understand
+  words, never for a permission: no policy, limit, approval or key in the harness reads
+  it. The texts are somebody's own: one line each, cut to 40 (name), 20 (form), 40
+  (system) and 60 characters (app), without brackets, quotes or tags.
+- The Chat setting `tell_device` (`harness::chat-settings`, on by default) turns it off for
+  every device at once: the harness then drops the field from new messages. Those sent
+  before keep theirs, and the model goes on reading it there.
+- A page in the Console gets it from `host.sentFrom()`.
+- Whether a real model understands the line is tried every Monday:
+  [`evals/sent-from`](evals/sent-from/README.md).
 
 A conversation in a folder (`metadata.fs_scope.root` on its first send) starts
 with the `folder_preload` contracts in a `<preloaded_functions>` block, those
@@ -1132,7 +1170,8 @@ still accepts a late answer. Closed entries retain the question, `about`,
 answer text, `by`, and outcome until the session is deleted.
 
 People answer through `harness::ask::answer { session_id, question_id,
-answers | dismissed, by }`. `answers` has one row per question, in question order:
+answers | dismissed, by, from? }`. `from` is the device the person answers on, the
+same as `options.from` of `harness::send`. `answers` has one row per question, in question order:
 
 ```json
 { "answers": [
@@ -1603,15 +1642,20 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions, auto_compact } }`
+claude_code: { skip_permissions, auto_compact }, tell_device }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `descriptions` and `autocompact` into the
-`harness` entry and `default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
+`harness` entry and `default_model`, `claude_code` and `tell_device` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
+
+`tell_device` (`true` until someone turns it off) decides whether agents are told
+which device a message was written on (`options.from`); `true` or `null` turns it on
+again, which is not stored. A client hides its switch on a harness whose answer has
+no such key.
 
 `claude_code.skip_permissions` (claude-code-skip-permissions) is the global
 default of whether the `claude-code` harness's Claude Code skips its
@@ -3279,7 +3323,7 @@ summary, risk, subagent?, quick? }`:
 
 | `kind` | Source | `summary` | `risk` / `quick` |
 |---|---|---|---|
-| `permission` | an open or answering card with `permission` | `permission.plain` | `normal` only when `permission.risk.level` is `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`, else `high`; `quick` (two `harness::ask::answer` call templates, `allow_once` and `deny` labels; the client adds `by` before it calls) only at `normal`, for an open card with one single-select question (none once its answer is reserved) |
+| `permission` | an open or answering card with `permission` | `permission.plain` | `normal` only when `permission.risk.level` is `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`, else `high`; `quick` (two `harness::ask::answer` call templates, `allow_once` and `deny` labels; the client adds `by`, and `from` when it knows its device, before it calls) only at `normal`, for an open card with one single-select question (none once its answer is reserved) |
 | `trust` | … with `trust` | `Trust ‹display›` | `high`, none |
 | `terminal` | … with `terminal` | `Needs you in the terminal` | `normal`, none |
 | `message` | … with `held_message` | `Message from ‹sender.name›` | `high`, none: it is read before it is answered |

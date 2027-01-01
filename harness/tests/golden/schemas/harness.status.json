@@ -648,6 +648,25 @@
         ],
         "type": "string"
       },
+      "Device": {
+        "properties": {
+          "form": {
+            "description": "`computer`, `phone`, `tablet`, or the client's own word.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What the person calls it. Send one only when they named it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ErrorDetails": {
         "description": "The details of a provider error that its kind does not carry (chat-projects contract C). The kind stays `rate_limited`: a usage limit is that kind with `usage_limit: true`, and neither the router nor the harness's transient resume retries it.",
         "properties": {
@@ -928,6 +947,17 @@
             "description": "Deterministic transcript entry id the drain appends under, so a redelivered drain is a no-op.",
             "type": "string"
           },
+          "from": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SentFrom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device a person wrote it on, as their client said."
+          },
           "id": {
             "type": "string"
           },
@@ -1063,6 +1093,36 @@
         "required": [
           "kind"
         ],
+        "type": "object"
+      },
+      "SentFrom": {
+        "description": "The device and app a message was written on, as the client that sent it says. Understanding \"here\" is all it is for: nothing is allowed because of it. Texts are cut to one short line.",
+        "properties": {
+          "app": {
+            "description": "The app it was written in: `iii in Chrome`, `iii Mobile`, `Slack`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Device"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system": {
+            "description": "Its operating system: `macOS`, `Android`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "SkipPermissionsSource": {

@@ -33,6 +33,29 @@ const assistantMessage: AssistantMessage = {
   createdAt: 0,
 }
 
+describe('the device a message was written on', () => {
+  const actions = (from?: UserMessage['from']) => {
+    const host = document.createElement('div')
+    host.innerHTML = renderToStaticMarkup(
+      <Message
+        message={{ id: 'u1', role: 'user', content: 'Hi', createdAt: 0, from }}
+      />,
+    )
+    return [...host.querySelectorAll('.chat-user-actions button')].map(
+      (button) => button.getAttribute('aria-label'),
+    )
+  }
+
+  it('stands in the row under the bubble, before the copy', () => {
+    const from = { device: { name: 'Studio Mac' }, system: 'macOS' }
+    expect(actions(from)).toEqual([
+      'Sent from Studio Mac · macOS',
+      'copy message',
+    ])
+    expect(actions()).toEqual(['copy message'])
+  })
+})
+
 describe('what a person attached', () => {
   const picture = (id: string, offset?: number) => ({
     id,

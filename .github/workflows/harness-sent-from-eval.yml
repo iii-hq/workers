@@ -1,0 +1,41 @@
+name: Harness sent-from eval
+run-name: Eval · harness_sent_from · ${{ github.event_name }}
+
+# Whether a real model takes "here" for the device a message was written on,
+# with and without the harness's line. The result is in the run's summary. 60
+# short calls to a small model.
+
+on:
+  schedule:
+    - cron: '47 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "A model of Anthropic's"
+        required: false
+        default: 'claude-haiku-5-5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-sent-from-eval
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    name: The cases with a real model
+    # A fork has no key.
+    if: github.repository == 'iii-hq/workers'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Run the cases
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODEL: ${{ inputs.model || 'claude-haiku-5-5' }}
+        run: python3 harness/evals/sent-from/run.py --model "$MODEL"

@@ -154,6 +154,14 @@ pub struct AskEntry {
     pub settled_at: Option<i64>,
 }
 
+impl AskEntry {
+    /// The device the person answered on, with the name they gave it, is for
+    /// their own agent: a team's server gets the answer without it.
+    pub fn keep_device_here(&mut self) {
+        self.question.extra.remove("from");
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct AskPage {
     entries: Vec<AskEntry>,
@@ -580,6 +588,9 @@ pub struct AnswerInput {
     #[serde(default)]
     pub dismissed: bool,
     pub user: String,
+    /// The device the person answers on, as `harness::ask::answer` takes it.
+    #[serde(default)]
+    pub from: Option<Value>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -625,6 +636,9 @@ fn answer_request_on(ticket: &Ticket, input: &AnswerInput) -> Result<Value, Stri
         request["dismissed"] = json!(true);
     } else {
         request["answers"] = json!(input.answers);
+    }
+    if let Some(from) = &input.from {
+        request["from"] = from.clone();
     }
     Ok(request)
 }
@@ -759,6 +773,7 @@ async fn mirror_all_here(
         }
         if which == Which::Team {
             row.open = asked_now;
+            row.entry.keep_device_here();
             there.push(row);
             continue;
         }

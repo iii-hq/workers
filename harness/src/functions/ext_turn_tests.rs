@@ -273,8 +273,10 @@ impl Data {
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
                     let mut entry = json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]});
-                    if !p["sender"].is_null() {
-                        entry["sender"] = p["sender"].clone();
+                    for own in ["sender", "from"] {
+                        if !p[own].is_null() {
+                            entry[own] = p[own].clone();
+                        }
                     }
                     entries.push(entry);
                 }
@@ -1077,6 +1079,8 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         instructions: None,
         limits: None,
         person: false,
+        told_from: None,
+        launched_on: None,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1216,6 +1220,8 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         instructions: None,
         limits: None,
         person: false,
+        told_from: None,
+        launched_on: None,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -2046,6 +2052,8 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         instructions: None,
         limits: None,
         person: false,
+        told_from: None,
+        launched_on: None,
     }
 }
 
@@ -5209,6 +5217,8 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 
 #[path = "ext_turn_aloud_tests.rs"]
 mod aloud;
+#[path = "ext_turn_device_tests.rs"]
+mod device;
 #[path = "ext_turn_limits_tests.rs"]
 mod limits;
 #[path = "ext_turn_steer_tests.rs"]

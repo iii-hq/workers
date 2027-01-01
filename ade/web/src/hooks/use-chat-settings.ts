@@ -185,6 +185,12 @@ export interface ChatSettingsApi {
    * (off), never shown as what applies.
    */
   loaded: boolean
+  /**
+   * Agents are told which device a message was written on (`tell_device`);
+   * null until the settings are read, and on a harness without it.
+   */
+  tellDevice: boolean | null
+  setTellDevice: (on: boolean) => Promise<void>
   /** Agents write descriptions (`descriptions.agent_writes`, default true). */
   agentWrites: boolean
   setAgentWrites: (on: boolean) => Promise<void>
@@ -231,6 +237,20 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       available,
       settings: current.settings,
       loaded: current.settings !== null,
+      tellDevice:
+        typeof current.settings?.tell_device === 'boolean'
+          ? current.settings.tell_device
+          : null,
+      setTellDevice: async (on: boolean) => {
+        const before = current.settings
+        if (before) set({ ...before, tell_device: on })
+        try {
+          set(await setChatSettings({ tell_device: on }))
+        } catch (err) {
+          set(before)
+          throw err
+        }
+      },
       agentWrites: current.settings?.descriptions.agent_writes ?? true,
       setAgentWrites: async (on: boolean) => {
         const before = current.settings

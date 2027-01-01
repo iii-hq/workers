@@ -65,8 +65,8 @@
   max-width: calc(50% + var(--spacing) * 5.5);
 }
 
-/* The person's message is the bubble; its copy sits on the bubble's top
-   edge, inside the right corner, and shows on hover.
+/* The person's message is the bubble; its copy stands under it and shows
+   on hover.
 
    The row spans the column so the bubble's 80% cap resolves against the
    transcript width. Inside a shrink-to-fit row the percentage resolved
@@ -155,6 +155,27 @@
   }
 }
 
+/* Under the bubble, at its end. The row takes no room of its own: it lies in the
+   space between two messages, and what stands under a bubble makes room for it. */
+.chat-user-actions {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 1;
+  display: flex;
+  gap: calc(var(--spacing) * 0.5);
+}
+
+/* As high as the space between two messages of a narrow pane. */
+.chat-message .chat-user-actions .chat-message-action {
+  height: var(--spacing-control-xs);
+}
+
+.chat-user-row:not(:last-child) {
+  margin-bottom: calc(var(--spacing) * 4);
+}
+
+/* A message without a bubble has its copy above its first block. */
 .chat-user-copy {
   position: absolute;
   top: -12px;
@@ -180,17 +201,23 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .chat-user-copy {
+  .chat-user-copy,
+  .chat-user-actions {
     opacity: 0;
-    transform: translateY(2px);
     transition:
       opacity 140ms ease-out,
       transform 140ms ease-out,
       color 140ms ease-out;
   }
 
-  .chat-message[data-message-role="user"]:hover .chat-user-copy,
-  .chat-message[data-message-role="user"]:focus-within .chat-user-copy {
+  /* The row under a bubble doesn't rise: at the end of the chat it would make the
+     list longer. */
+  .chat-user-copy {
+    transform: translateY(2px);
+  }
+
+  .chat-message[data-message-role="user"]:is(:hover, :focus-within)
+    :is(.chat-user-copy, .chat-user-actions) {
     opacity: 1;
     transform: none;
   }
@@ -200,8 +227,13 @@
    would sit on every sent bubble for good. It stays off there; a long
    press still selects the text. */
 @media not ((hover: hover) and (pointer: fine)) {
-  .chat-user-copy {
+  .chat-user-copy,
+  .chat-user-actions {
     display: none;
+  }
+
+  .chat-user-row:not(:last-child) {
+    margin-bottom: 0;
   }
 }
 
@@ -992,6 +1024,7 @@
   .chat-message-action,
   .chat-message-actions,
   .chat-user-copy,
+  .chat-user-actions,
   .composer-shell .composer-card {
     transition: none;
   }

@@ -77,6 +77,16 @@ function resultItem(
 }
 
 describe('entrySegments', () => {
+  it('keeps the device a message was written on, and nothing odd', () => {
+    const from = { device: { name: 'Studio Mac', form: 'computer' } }
+    const [msg] = entrySegments({ ...userItem('m', 'hello'), from })
+    expect(msg).toMatchObject({ from })
+    const [odd] = entrySegments({ ...userItem('m', 'hello'), from: 'mac' })
+    expect(odd).not.toHaveProperty('from')
+    const [updated] = applyEntryUpsert([msg], userItem('m', 'new words'))
+    expect(updated).toMatchObject({ content: 'new words', from })
+  })
+
   it('maps a user entry to one user message whose id IS the entry id', () => {
     const [msg] = entrySegments(userItem('msg-1-user-0', 'hello'))
     expect(msg).toMatchObject({

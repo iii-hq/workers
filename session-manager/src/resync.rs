@@ -198,6 +198,7 @@ fn entry_event(
             timestamp,
             origin,
             sender,
+            from,
             message,
             ..
         } => SessionEvent::MessageAdded(MessageAddedEvent {
@@ -208,6 +209,7 @@ fn entry_event(
             custom: None,
             origin: origin.clone(),
             sender: sender.clone(),
+            from: from.clone(),
             timestamp: *timestamp,
         }),
         // Custom bookkeeping entry: always replayed as an add (update-message
@@ -231,6 +233,7 @@ fn entry_event(
             }),
             origin: origin.clone(),
             sender: None,
+            from: None,
             timestamp: *timestamp,
         }),
     };
@@ -278,6 +281,7 @@ mod tests {
             revision,
             origin: None,
             sender: None,
+            from: None,
             message: Box::new(AgentMessage::User {
                 content: vec![],
                 timestamp: 2,

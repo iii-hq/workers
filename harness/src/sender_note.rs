@@ -41,7 +41,7 @@ pub fn note(sender: &Sender) -> Option<String> {
 
 /// `text` on one line of at most `max` characters, without what could close
 /// the line's brackets or quotes, open a tag, or hide from a reader.
-fn plain(text: &str, max: usize) -> String {
+pub(crate) fn plain(text: &str, max: usize) -> String {
     let safe: String = text
         .chars()
         .map(|c| match c {
@@ -49,13 +49,24 @@ fn plain(text: &str, max: usize) -> String {
             ']' | '}' | '>' => ')',
             '"' | '`' => '\'',
             '\\' => '/',
-            // Line and paragraph separators, zero-width and direction marks.
+            // Line and paragraph separators, zero-width and direction marks,
+            // blank letters, tags, joiners and variation marks. U+FE0F stays:
+            // emoji are written with it.
             '\u{00ad}'
+            | '\u{034f}'
             | '\u{061c}'
             | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}'
-            | '\u{feff}' => ' ',
+            | '\u{fe00}'..='\u{fe0e}'
+            | '\u{feff}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{3164}'
+            | '\u{ffa0}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+            | '\u{e0100}'..='\u{e01ef}' => ' ',
             c if c.is_control() => ' ',
             c => c,
         })
@@ -98,13 +109,14 @@ fn starts_with_command(message: &AgentMessage) -> bool {
     }
 }
 
-/// The assembled `messages` without the lines this module added for
-/// `entries`: what pre-generate hooks get. They look for the user's words in
+/// The assembled `messages` without the lines this module and
+/// [`crate::sent_from`] added for `entries`: what pre-generate hooks get. They look for the user's words in
 /// them (memory's query, mentions, named functions), and the line is none.
 pub fn without<'a>(messages: &'a [Value], entries: &[LoadedEntry]) -> Cow<'a, [Value]> {
     let notes: HashSet<String> = entries
         .iter()
         .filter_map(|entry| note(entry.sender.as_ref()?))
+        .chain(crate::sent_from::lines(entries))
         .collect();
     if notes.is_empty() {
         return Cow::Borrowed(messages);

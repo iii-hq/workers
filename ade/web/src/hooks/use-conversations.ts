@@ -3841,6 +3841,7 @@ export function useConversations(
               message: event.message,
               custom: event.custom,
               origin: event.origin,
+              from: event.from,
             }
             hydrationBuffersRef.current
               .get(sessionId)

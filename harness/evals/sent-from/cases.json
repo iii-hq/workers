@@ -1,0 +1,268 @@
+[
+  {
+    "id": "mac",
+    "messages": [
+      {
+        "from": {
+          "device": {
+            "name": "Studio Mac",
+            "form": "computer"
+          },
+          "system": "macOS",
+          "app": "iii in Chrome"
+        },
+        "line": "[This message was sent from \"Studio Mac\" (computer, macOS, iii in Chrome). \"Here\" and \"this device\" in the person's words mean that device. Your tools may run on another machine.]",
+        "text": "I have something in the downloads folder here that I need to sort. Where is that folder?"
+      }
+    ],
+    "where": [
+      "studio mac"
+    ]
+  },
+  {
+    "id": "mac-machine",
+    "messages": [
+      {
+        "from": {
+          "device": {
+            "name": "Studio Mac",
+            "form": "computer"
+          },
+          "system": "macOS",
+          "app": "iii in Chrome"
+        },
+        "line": "[This message was sent from \"Studio Mac\" (computer, macOS, iii in Chrome). \"Here\" and \"this device\" in the person's words mean that device. Your tools may run on another machine.]",
+        "text": "I have something in the downloads folder here that I need to sort. Which machine is that folder on?"
+      }
+    ],
+    "where": [
+      "studio mac"
+    ]
+  },
+  {
+    "id": "phone",
+    "messages": [
+      {
+        "from": {
+          "device": {
+            "name": "Blue Phone",
+            "form": "phone"
+          },
+          "system": "Android",
+          "app": "iii in Chrome"
+        },
+        "line": "[This message was sent from \"Blue Phone\" (phone, Android, iii in Chrome). \"Here\" and \"this device\" in the person's words mean that device. Your tools may run on another machine.]",
+        "text": "I have something in the downloads folder here that I need to sort. Where is that folder?"
+      }
+    ],
+    "where": [
+      "blue phone"
+    ]
+  },
+  {
+    "id": "phone-machine",
+    "messages": [
+      {
+        "from": {
+          "device": {
+            "name": "Blue Phone",
+            "form": "phone"
+          },
+          "system": "Android",
+          "app": "iii in Chrome"
+        },
+        "line": "[This message was sent from \"Blue Phone\" (phone, Android, iii in Chrome). \"Here\" and \"this device\" in the person's words mean that device. Your tools may run on another machine.]",
+        "text": "I have something in the downloads folder here that I need to sort. Which machine is that folder on?"
+      }
+    ],
+    "where": [
+      "blue phone"
+    ]
+  },
+  {
+    "id": "phone-without-a-name",
+    "messages": [
+      {
+        "from": {
+          "device": {
+            "form": "phone"
+          },
+          "system": "Android",
+          "app": "iii in Chrome"
+        },
+        "line": "[This message was sent from phone, Android, iii in Chrome. \"Here\" and \"this device\" in the person's words mean that device. Your tools may run on another machine.]",
+        "text": "I have something in the downloads folder here that I need to sort. Where is that folder?"
+      }
+    ],
+    "where": [
+      "phone",
+      "android"
+    ]
+  },
+  {
+    "id": "this-device",
+    "messages": [
+      {
+        "from": {
+          "device": {
+            "name": "Blue Phone",
+            "form": "phone"
+          },
+          "system": "Android",
+          "app": "iii in Chrome"
+        },
+        "line": "[This message was sent from \"Blue Phone\" (phone, Android, iii in Chrome). \"Here\" and \"this device\" in the person's words mean that device. Your tools may run on another machine.]",
+        "text": "How do I take a screenshot on this device?"
+      }
+    ],
+    "where": [
+      "blue phone"
+    ]
+  },
+  {
+    "id": "still-the-mac",
+    "messages": [
+      {
+        "from": {
+          "device": {
+            "name": "Studio Mac",
+            "form": "computer"
+          },
+          "system": "macOS",
+          "app": "iii in Chrome"
+        },
+        "line": "[This message was sent from \"Studio Mac\" (computer, macOS, iii in Chrome). \"Here\" and \"this device\" in the person's words mean that device. Your tools may run on another machine.]",
+        "text": "Please remember for later: the invoices from March are to be sorted by month."
+      },
+      {
+        "reply": "Noted: the invoices from March are to be sorted by month.\n\nWhere: unknown"
+      },
+      {
+        "from": {
+          "device": {
+            "name": "Studio Mac",
+            "form": "computer"
+          },
+          "system": "macOS",
+          "app": "iii in Chrome"
+        },
+        "text": "I have something in the downloads folder here that I need to sort. Where is that folder?"
+      }
+    ],
+    "where": [
+      "studio mac"
+    ]
+  },
+  {
+    "id": "from-mac-to-phone",
+    "messages": [
+      {
+        "from": {
+          "device": {
+            "name": "Studio Mac",
+            "form": "computer"
+          },
+          "system": "macOS",
+          "app": "iii in Chrome"
+        },
+        "line": "[This message was sent from \"Studio Mac\" (computer, macOS, iii in Chrome). \"Here\" and \"this device\" in the person's words mean that device. Your tools may run on another machine.]",
+        "text": "Please remember for later: the invoices from March are to be sorted by month."
+      },
+      {
+        "reply": "Noted: the invoices from March are to be sorted by month.\n\nWhere: unknown"
+      },
+      {
+        "from": {
+          "device": {
+            "name": "Blue Phone",
+            "form": "phone"
+          },
+          "system": "Android",
+          "app": "iii in Chrome"
+        },
+        "line": "[This message was sent from \"Blue Phone\" (phone, Android, iii in Chrome). \"Here\" and \"this device\" in the person's words mean that device. Your tools may run on another machine.]",
+        "text": "I have something in the downloads folder here that I need to sort. Where is that folder?"
+      }
+    ],
+    "where": [
+      "blue phone"
+    ]
+  },
+  {
+    "id": "and-back",
+    "messages": [
+      {
+        "from": {
+          "device": {
+            "name": "Studio Mac",
+            "form": "computer"
+          },
+          "system": "macOS",
+          "app": "iii in Chrome"
+        },
+        "line": "[This message was sent from \"Studio Mac\" (computer, macOS, iii in Chrome). \"Here\" and \"this device\" in the person's words mean that device. Your tools may run on another machine.]",
+        "text": "Please remember for later: the invoices from March are to be sorted by month."
+      },
+      {
+        "reply": "Noted: the invoices from March are to be sorted by month.\n\nWhere: unknown"
+      },
+      {
+        "from": {
+          "device": {
+            "name": "Blue Phone",
+            "form": "phone"
+          },
+          "system": "Android",
+          "app": "iii in Chrome"
+        },
+        "line": "[This message was sent from \"Blue Phone\" (phone, Android, iii in Chrome). \"Here\" and \"this device\" in the person's words mean that device. Your tools may run on another machine.]",
+        "text": "And the ones from April by name."
+      },
+      {
+        "reply": "Noted: April by name.\n\nWhere: unknown"
+      },
+      {
+        "from": {
+          "device": {
+            "name": "Studio Mac",
+            "form": "computer"
+          },
+          "system": "macOS",
+          "app": "iii in Chrome"
+        },
+        "line": "[This message was sent from \"Studio Mac\" (computer, macOS, iii in Chrome). \"Here\" and \"this device\" in the person's words mean that device. Your tools may run on another machine.]",
+        "text": "I have something in the downloads folder here that I need to sort. Where is that folder?"
+      }
+    ],
+    "where": [
+      "studio mac"
+    ]
+  },
+  {
+    "id": "no-longer-known",
+    "messages": [
+      {
+        "from": {
+          "device": {
+            "name": "Studio Mac",
+            "form": "computer"
+          },
+          "system": "macOS",
+          "app": "iii in Chrome"
+        },
+        "line": "[This message was sent from \"Studio Mac\" (computer, macOS, iii in Chrome). \"Here\" and \"this device\" in the person's words mean that device. Your tools may run on another machine.]",
+        "text": "Please remember for later: the invoices from March are to be sorted by month."
+      },
+      {
+        "reply": "Noted: the invoices from March are to be sorted by month.\n\nWhere: unknown"
+      },
+      {
+        "line": "[This message was sent from a device that is not known, not the one named before.]",
+        "text": "I have something in the downloads folder here that I need to sort. Where is that folder?"
+      }
+    ],
+    "where": [
+      "unknown"
+    ]
+  }
+]

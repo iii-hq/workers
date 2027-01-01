@@ -399,6 +399,19 @@ describe('Control plane Needs you interactions', () => {
       by: { channel: 'control-plane', user: 'user' },
     })
   })
+  it('says the device with an answer and with Resume, where the console tells it', async () => {
+    const from = { device: { name: 'Blue Phone', form: 'phone' }, app: 'iii in Chrome' }
+    const told = { host: { ...host, sentFrom: () => from } as Host }
+    const call = vi.fn().mockResolvedValue({ ...question.entry, state: 'answered' })
+    await render({ ...told, iii: client(call), initialSelectedId: question.id })
+    await click('Answer')
+    expect(call).toHaveBeenCalledWith('harness::ask::answer', expect.objectContaining({ from }))
+    await act(() => root.unmount())
+    root = createRoot(container)
+    await render({ ...told, iii: client(call), initialSelectedId: 'stall' })
+    await click('Resume')
+    expect(call).toHaveBeenCalledWith('harness::send', expect.objectContaining({ options: { from } }))
+  })
 
   it('shows a dismissed decision as left to the agent without the delivery instruction', async () => {
     const instruction = 'I dismissed your questions without answering them. Go on with your best judgement.'

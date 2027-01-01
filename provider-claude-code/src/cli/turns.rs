@@ -1631,7 +1631,11 @@ impl Worker {
                 }
                 (Some(plan), message, entry)
             }
-            None => (None, Value::Null, None),
+            None => {
+                self.with(&session_id, forget_device);
+                self.save_state();
+                (None, Value::Null, None)
+            }
         };
         match plan {
             Some(Plan::Follow { wake, ended }) => {
@@ -2230,6 +2234,7 @@ impl Worker {
             expected
         };
         let mut dropped = false;
+        let mut unheard = false;
         let Some((turn, asks, failure, model)) = self
             .with(id, |s| {
                 if expected.is_some_and(|e| s.turn.as_ref().is_none_or(|t| t.id != e)) {
@@ -2241,6 +2246,12 @@ impl Worker {
                 }
                 dropped =
                     status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
+                // Its message never got there: what it said of its device is
+                // not the next one's.
+                unheard = turn.untyped && !turn.borrowed && status != "completed" && !keep_cards;
+                if unheard {
+                    forget_device(s);
+                }
                 s.last_end = Some(LastEnd {
                     at: now_ms(),
                     wake: turn.wake,
@@ -2259,7 +2270,7 @@ impl Worker {
         else {
             return;
         };
-        if turn.waited.is_some() {
+        if turn.waited.is_some() || unheard {
             // Stopped or dropped, it is not typed by the next worker.
             self.save_state();
         }
@@ -4082,6 +4093,10 @@ pub(crate) fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> V
     payload
 }
 
+/// How the harness's line about the device a message was written on begins
+/// (harness/src/sent_from.rs, `HEAD`).
+pub(crate) const SENT_FROM: &str = "[This message was sent from ";
+
 /// Keeps a turn's `said`, or a steer's, for the hook of the next prompt: typed
 /// with the message, Claude Code would show its model the whole as text that
 /// the person pasted. Whether there was any.
@@ -4089,12 +4104,26 @@ pub(crate) fn keep_said(s: &mut Sess, payload: &Value) -> bool {
     let Some(said) = payload["said"].as_str().filter(|said| !said.is_empty()) else {
         return false;
     };
+    // One that no prompt took yet is of an earlier message: the newest device
+    // counts.
+    if said.lines().any(|line| line.starts_with(SENT_FROM)) {
+        forget_device(s);
+    }
     let kept = s.said.get_or_insert_default();
     if !kept.is_empty() {
         kept.push('\n');
     }
     kept.push_str(said);
     true
+}
+
+/// Takes the line about a device out of what waits for the next prompt: the
+/// message it came with is refused, or a newer one names its own.
+fn forget_device(s: &mut Sess) {
+    s.said = s.said.take().and_then(|said| {
+        let others = said.lines().filter(|line| !line.starts_with(SENT_FROM));
+        Some(others.collect::<Vec<_>>().join("\n")).filter(|said| !said.is_empty())
+    });
 }
 
 /// What a turn types (or answers a card with), and whether that is the
@@ -4283,6 +4312,30 @@ mod tests {
         assert!(iii_on_path("bin", dir.path()));
     }
 
+    // Prevents: the device of a message that never reached Claude Code (its
+    // start failed) told with the next one.
+    #[tokio::test]
+    async fn a_turn_that_ends_untyped_takes_its_device_along() {
+        use crate::cli::worker::tests_support::{record_calls, worker};
+        let said = format!("Said aloud: hi\n{SENT_FROM}Mac.]");
+        for (untyped, left) in [(true, "Said aloud: hi"), (false, said.as_str())] {
+            let dir = tempfile::tempdir().unwrap();
+            let w = worker(dir.path());
+            record_calls(&w);
+            let mut s = crate::cli::sess::Sess::new("c1", "/w");
+            let mut turn = Turn::new("t1", now_ms());
+            turn.untyped = untyped;
+            s.turn = Some(turn);
+            s.said = Some(said.clone());
+            w.world().sessions.insert("c1".into(), s);
+            w.end_turn("c1", "failed", json!({ "reason": "no start" }), false)
+                .await;
+            let kept = w.with("c1", |s| s.said.clone()).flatten();
+            assert_eq!(kept.as_deref(), Some(left));
+            w.stop();
+        }
+    }
+
     // Prevents: a message sent as the worker starts failing after 10 s. The
     // start took its turn for one the last run left, and its report waited
     // for the harness, which waited for the start.
@@ -4329,8 +4382,12 @@ mod tests {
             assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(!ends));
             if ends {
                 // Handed over only now: the harness ends it on that report.
-                let late = json!({ "session_id": "c1", "turn_id": "t1", "message": "hello", "user_entry_id": "e1" });
+                // What it said of its device is not the next message's.
+                let said = format!("Said aloud: hi\n{SENT_FROM}Mac.]");
+                let late = json!({ "session_id": "c1", "turn_id": "t1", "message": "hello", "user_entry_id": "e1", "said": said });
                 assert_eq!(w.on_turn(late).await, json!({ "accepted": false }));
+                let left = w.with("c1", |s| s.said.clone()).flatten();
+                assert_eq!(left.as_deref(), Some("Said aloud: hi"));
                 assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(false));
             }
             w.stop();

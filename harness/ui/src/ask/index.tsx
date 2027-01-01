@@ -13,6 +13,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check } from '@iii-workers/icons'
 import { type FocusEvent, type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
+  answerPayload,
   askCardState,
   DETAIL_FOLD_CHARS,
   dismissText,
@@ -21,7 +22,6 @@ import {
   mayDismiss,
   readAskEntry,
   recommendedSelection,
-  structuredAnswers,
   type AskOutcome,
   type AskQuestionView,
   type AskSelection,
@@ -578,12 +578,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
       const current = await readAskEntry(host.iii, view.sessionId, view.questionId)
       if (current !== null || entry) {
         if (current !== null) acceptEntry(current)
-        const answered = await host.iii.call('harness::ask::answer', {
-          session_id: view.sessionId,
-          question_id: view.questionId,
-          ...(outcome === 'dismissed' ? { dismissed: true } : { answers: structuredAnswers(view, selections) }),
-          by: { channel: 'chat' },
-        })
+        const answered = await host.iii.call('harness::ask::answer', answerPayload(host, view, outcome, selections))
         acceptEntry(answered as AskEntry)
         pending.current = false
         return

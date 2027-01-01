@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mayDismiss, pickOption, questionAnswers, textSelection, type AskQuestion, type Question } from './src/question-rules.ts'
+import { answerPayload, mayDismiss, pickOption, questionAnswers, textSelection, type AskQuestion, type Question } from './src/question-rules.ts'
 
 const question: AskQuestion = {
   header: 'Builds', question: 'Where should builds run?', multi_select: false,
@@ -28,4 +28,8 @@ for (const klass of ['scope', 'routine', 'run_health', 'security', 'publish', 'e
   assert.equal(mayDismiss({ about: { class: klass } } as Question), ['scope', 'routine', 'run_health'].includes(klass), klass)
 }
 assert.equal(mayDismiss({ about: null } as Question), true, 'missing about defaults to scope')
+const from = { device: { name: 'Blue Phone' }, app: 'iii in Chrome' }
+const sent = { ticket_id: 't', comment_id: 'c', user: 'user', dismissed: true }
+assert.deepEqual(answerPayload({ sentFrom: () => from }, 't', 'c', { dismissed: true }), { ...sent, from }, 'an answer says its device')
+assert.deepEqual(answerPayload({}, 't', 'c', { dismissed: true }), sent, 'an older console tells none')
 console.log('questions: selection, structured answers and dismissal checks passed')

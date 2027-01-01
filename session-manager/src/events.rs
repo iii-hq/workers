@@ -147,6 +147,9 @@ pub struct MessageAddedEvent {
     /// Who sent the message, as on `session::messages`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender: Option<crate::sender::MessageSender>,
+    /// The device and app a person wrote it on, as on `session::messages`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Box<crate::sender::SentFrom>>,
     pub timestamp: i64,
 }
 
@@ -826,6 +829,7 @@ mod tests {
                     serde_json::from_value(json!({ "kind": "session", "session_id": "s_2" }))
                         .unwrap(),
                 ),
+                from: None,
                 timestamp: 2,
             }),
             session_metadata: Some(map(json!({ "owner": "u_1" }))),

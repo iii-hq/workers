@@ -222,6 +222,11 @@ pub struct WorkerConfig {
     /// entry, as `default_model`.
     #[serde(skip)]
     pub claude_code: ClaudeCodeConfig,
+
+    /// [`ChatEntry::tell_device`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip, default = "default_tell_device")]
+    pub tell_device: bool,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -267,6 +272,22 @@ pub struct ChatEntry {
     /// out while it is the default.
     #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
     pub claude_code: ClaudeCodeConfig,
+
+    /// Agents are told which device and app a message was written on
+    /// (`options.from` of `harness::send`), when the client says so. Off drops
+    /// it from every new message, whatever device it comes from. Read and written
+    /// by devices through `harness::chat-settings::get|set`. Left out while it
+    /// is on, the default.
+    #[serde(default = "default_tell_device", skip_serializing_if = "is_on")]
+    pub tell_device: bool,
+}
+
+fn default_tell_device() -> bool {
+    true
+}
+
+fn is_on(on: &bool) -> bool {
+    *on
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -280,6 +301,7 @@ impl Default for ChatEntry {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            tell_device: default_tell_device(),
         }
     }
 }
@@ -330,6 +352,15 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("tell_device") {
+            None | Some(Value::Null) => {}
+            Some(Value::Bool(on)) => entry.tell_device = *on,
+            // Somebody meant to change it: say less, not more.
+            Some(_) => {
+                tracing::warn!("unreadable tell_device in the harness chat entry; it is off");
+                entry.tell_device = false;
+            }
+        }
         entry
     }
 
@@ -339,6 +370,7 @@ impl ChatEntry {
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
             claude_code: cfg.claude_code.clone(),
+            tell_device: cfg.tell_device,
         }
     }
 
@@ -348,6 +380,7 @@ impl ChatEntry {
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
         cfg.claude_code = self.claude_code;
+        cfg.tell_device = self.tell_device;
     }
 
     pub fn to_json(&self) -> Value {
@@ -764,6 +797,7 @@ impl Default for WorkerConfig {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            tell_device: default_tell_device(),
         }
     }
 }

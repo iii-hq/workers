@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::sender::MessageSender;
+use crate::sender::{MessageSender, SentFrom};
 
 /// JSON object used for app-defined metadata / origin correlation.
 pub type JsonMap = serde_json::Map<String, Value>;
@@ -654,6 +654,10 @@ pub enum SessionEntry {
         /// harness: another chat). Absent proves nothing about who wrote it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sender: Option<MessageSender>,
+        /// The device and app a person wrote it on, as their client said
+        /// ([`crate::sender::SentFrom`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<Box<SentFrom>>,
         message: Box<AgentMessage>,
     },
     /// Bookkeeping *about* the conversation that is not a message at

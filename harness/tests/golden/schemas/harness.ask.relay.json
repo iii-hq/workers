@@ -284,6 +284,25 @@
         ],
         "type": "string"
       },
+      "Device": {
+        "properties": {
+          "form": {
+            "description": "`computer`, `phone`, `tablet`, or the client's own word.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What the person calls it. Send one only when they named it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Outcome": {
         "enum": [
           "answered",
@@ -358,6 +377,36 @@
             "type": "string"
           }
         ]
+      },
+      "SentFrom": {
+        "description": "The device and app a message was written on, as the client that sent it says. Understanding \"here\" is all it is for: nothing is allowed because of it. Texts are cut to one short line.",
+        "properties": {
+          "app": {
+            "description": "The app it was written in: `iii in Chrome`, `iii Mobile`, `Slack`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Device"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system": {
+            "description": "Its operating system: `macOS`, `Android`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
       },
       "WithdrawReason": {
         "description": "Why a worker withdrew its card (permission-requests §6.2).",
@@ -485,6 +534,17 @@
           "integer",
           "null"
         ]
+      },
+      "from": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SentFrom"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The device the person answered on, as their client said."
       },
       "held_message": {
         "additionalProperties": true,

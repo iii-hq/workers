@@ -19,6 +19,8 @@ export const GENERAL_ANCHOR = {
   sendKey: 'settings-general-send-key',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
+  tellDevice: 'settings-general-tell-device',
+  deviceName: 'settings-general-device-name',
   claudeAccounts: 'settings-general-claude-accounts',
   skipPermissions: 'settings-general-skip-permissions',
   terminalSessions: 'settings-general-terminal-sessions',
@@ -37,6 +39,9 @@ export const GENERAL_ANCHOR = {
   filesystem: 'settings-general-filesystem',
   permanentRoots: 'settings-general-permanent-roots',
 } as const
+
+export const TELL_DEVICE_TITLE = 'Tell agents which device you write on'
+export const DEVICE_NAME_TITLE = 'Name of this device'
 
 const A = GENERAL_ANCHOR
 
@@ -156,6 +161,24 @@ const DESCRIPTION_FIELDS: SettingsSearchField[] = [
       'up to date',
     ],
     anchor: A.sessionDescriptions,
+  },
+  {
+    key: 'tell-device',
+    label: TELL_DEVICE_TITLE,
+    trail: ['Chat'],
+    description: 'So that "here" means the device you write on.',
+    keywords: ['device', 'here', 'computer', 'phone', 'privacy', 'sent from'],
+    anchor: A.tellDevice,
+    fallbackAnchor: A.chat,
+  },
+  {
+    key: 'device-name',
+    label: DEVICE_NAME_TITLE,
+    trail: ['Chat'],
+    description: 'What agents call the device you write on.',
+    keywords: ['device', 'name', 'computer', 'phone', 'sent from'],
+    anchor: A.deviceName,
+    fallbackAnchor: A.chat,
   },
 ]
 

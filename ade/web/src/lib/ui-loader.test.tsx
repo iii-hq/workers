@@ -23,6 +23,7 @@ import {
   resetPanelContextForTests,
   subscribeScreenOpen,
 } from './panel-context'
+import { saveDeviceName, thisDevice } from './sent-from'
 import {
   type ConversationAdapter,
   ON_ASSETS_CHANGED_FN,
@@ -159,6 +160,28 @@ function createHarness({
     stop,
   }
 }
+
+it("tells a worker's page the device it is open on, as it is called now", async () => {
+  let host: Parameters<SetupFn>[0] | undefined
+  const harness = createHarness({
+    importModule: async () => ({
+      default: (given) => {
+        host = given
+      },
+    }),
+  })
+  harness.emit({
+    op: 'sync',
+    assets: [{ path: 'kanban/page.js', kind: 'script', hash: 'one' }],
+  })
+  await vi.waitFor(() => expect(host).toBeDefined())
+  saveDeviceName('Studio Mac')
+  expect(host?.sentFrom?.()).toEqual(thisDevice())
+  expect(host?.sentFrom?.().device?.name).toBe('Studio Mac')
+  saveDeviceName('')
+  expect(host?.sentFrom?.().device?.name).toBeUndefined()
+  harness.stop()
+})
 
 function renderCurrentForm(): string {
   const registration = getExtConfigForm('llm-router')

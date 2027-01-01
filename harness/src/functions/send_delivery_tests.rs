@@ -262,8 +262,10 @@ impl Data {
                 if !entries.iter().any(|e| e["entry_id"] == id) {
                     let mut entry =
                         json!({"entry_id":id,"message":p["message"],"origin":p["origin"]});
-                    if !p["sender"].is_null() {
-                        entry["sender"] = p["sender"].clone();
+                    for own in ["sender", "from"] {
+                        if !p[own].is_null() {
+                            entry[own] = p[own].clone();
+                        }
                     }
                     entries.push(entry);
                 }
@@ -1230,6 +1232,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             entry_id: None,
             origin: None,
             sender: None,
+            from: None,
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -1272,6 +1275,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         entry_id: None,
         origin: None,
         sender: None,
+        from: None,
         lineage: &TurnLineage::default(),
         caller_holds_session_lock: false,
         skills_explicit: false,
@@ -3383,6 +3387,7 @@ async fn deliver_on_ledger(
             entry_id: None,
             origin: None,
             sender: None,
+            from: None,
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -5836,6 +5841,7 @@ mod sent_again_after_a_crash {
                 entry_id: Some(&entry_id),
                 origin: None,
                 sender: None,
+                from: None,
                 lineage: &TurnLineage::default(),
                 caller_holds_session_lock: false,
                 skills_explicit: false,

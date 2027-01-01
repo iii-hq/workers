@@ -1,6 +1,7 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { MemoryNote } from '@/lib/memory-note'
+import type { SentFrom } from '@/lib/sent-from'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
 export const CATALOG_MODEL_KEY_SEP = '::' as const
@@ -181,6 +182,8 @@ export interface UserMessage extends BaseMessage {
    * split off by the entry mapper: rendered as collapsible JSON, not prose.
    */
   reactionEvent?: { label: 'event' | 'inputs'; json: string }
+  /** The device and app it was written on, as the person's client said. */
+  from?: SentFrom
   /**
    * A console slash command the client handled itself (`/compact`): shown as
    * what the user typed, but no harness turn follows, so it must never mark

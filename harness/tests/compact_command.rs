@@ -867,6 +867,7 @@ async fn a_queued_message_cannot_be_edited_into_the_command() {
             session_id: SESSION.into(),
             entry_id: "e_idem_queued".into(),
             message: MessageInput::Text("/compact keep the ids".into()),
+            from: None,
         },
     )
     .await

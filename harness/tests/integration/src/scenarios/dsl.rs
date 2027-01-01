@@ -1550,7 +1550,25 @@ impl Response {
 
 pub(super) struct Message;
 
+/// What the model reads of a message sent from the Console, in the browser
+/// `CHROME_ON_LINUX` of `ade/web/e2e/harness-stack.ts`.
+const FROM_CONSOLE: &str = "[This message was sent from computer, Linux, iii in Chrome. \"Here\" \
+     and \"this device\" in the person's words mean that device. Your tools may run on another \
+     machine.]";
+
 impl Message {
+    /// The person's first message from the Console: it opens with their device.
+    /// The next one from the same device is a plain [`Message::user`].
+    pub(super) fn user_in_console(text: &str) -> Value {
+        json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": FROM_CONSOLE },
+                { "type": "text", "text": text }
+            ]
+        })
+    }
+
     pub(super) fn user(text: &str) -> Value {
         json!({
             "role": "user",

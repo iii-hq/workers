@@ -84,6 +84,21 @@ struct Item {
     text: String,
     /// A message from the person: a user entry with no origin.
     person: bool,
+    /// The line about the device it was written on ([`Teller::here`]).
+    device: Option<String>,
+}
+
+impl Item {
+    /// The device's line, where the message that has it was left out.
+    fn says_device(&mut self) {
+        let Some(line) = self.device.as_deref() else {
+            return;
+        };
+        let head = self.text.find('\n').unwrap_or(self.text.len());
+        if !self.text[head..].trim_start().starts_with(line) {
+            self.text.insert_str(head, &format!("\n{line}"));
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -151,7 +166,7 @@ pub fn render_entries(
     answers: &HashMap<String, String>,
     budget: usize,
 ) -> Option<Handoff> {
-    let items = items(entries, before_entry_id, answers, Limits::of(budget));
+    let mut items = items(entries, before_entry_id, answers, Limits::of(budget));
     if items.is_empty() {
         return None;
     }
@@ -162,6 +177,10 @@ pub fn render_entries(
         .position(|item| item.person)
         .map_or(0, |i| i + 1);
     let mut total: usize = items[..head].iter().map(cost).sum();
+    // Room for a device's line put on a message: at most one gets it, as what
+    // follows `asked` outside the tail is never the person's.
+    let line = |item: &Item| item.device.as_ref().map_or(0, |line| line.len() + 1);
+    let room = items.iter().map(line).max().unwrap_or(0);
     let mut kept_head = head;
     let mut tail = items.len();
     // What the person asked for last comes before what is newest: several
@@ -173,14 +192,14 @@ pub fn render_entries(
         asked = items
             .iter()
             .rposition(|item| item.person)
-            .filter(|&i| i >= head && total + cost(&items[i]) <= budget);
+            .filter(|&i| i >= head && total + room + cost(&items[i]) <= budget);
         total += asked.map_or(0, |i| cost(&items[i]));
         while tail > head {
             let more = match asked == Some(tail - 1) {
                 true => 0,
                 false => cost(&items[tail - 1]),
             };
-            if total + more > budget {
+            if total + room + more > budget {
                 break;
             }
             total += more;
@@ -188,6 +207,15 @@ pub fn render_entries(
         }
     }
     let asked = asked.filter(|&i| i < tail);
+    // Each kept message of the person's says its device, unless the one before
+    // it that was kept did.
+    let mut told = None;
+    for i in (0..kept_head).chain(asked).chain(tail..items.len()) {
+        if items[i].person && items[i].device.is_some() && items[i].device != told {
+            items[i].says_device();
+            told = items[i].device.clone();
+        }
+    }
     let left_out: Vec<&Item> = (kept_head..tail)
         .filter(|&i| asked != Some(i))
         .map(|i| &items[i])
@@ -248,17 +276,21 @@ fn items(
         })
         .collect();
     let mut items = Vec::new();
+    let mut devices = crate::sent_from::Teller::default();
     let mut files = FileNames::default();
     for entry in entries
         .iter()
         .take_while(|entry| entry.entry_id != before_entry_id)
     {
         let id = &entry.entry_id;
+        let line = devices.line(entry);
+        let device = devices.here(entry);
         let mut push = |text: String, person: bool| {
             items.push(Item {
                 entry_id: id.clone(),
                 text: escape_close_tags(&text),
                 person,
+                device: device.clone(),
             });
         };
         match (&entry.message, &entry.custom) {
@@ -269,6 +301,7 @@ fn items(
                     Some(_) => "teammate message",
                 };
                 let mut lines = vec![format!("[{kind}] {id}")];
+                lines.extend(line);
                 let content = listed(&user.content, &files, Reader::Agent);
                 let body = ContentBlock::join_text(&content);
                 if !body.is_empty() {

@@ -1,5 +1,11 @@
 import type { Page } from '@playwright/test'
-import { expect, expectPassingResult, openSession, test } from './harness-stack'
+import {
+  CHROME_ON_LINUX,
+  expect,
+  expectPassingResult,
+  openSession,
+  test,
+} from './harness-stack'
 
 const cases = [
   {
@@ -57,7 +63,7 @@ async function expectFailureNotice(page: Page) {
 
 for (const fixture of cases) {
   test.describe(`${fixture.family} provider failure`, () => {
-    test.use({ scenario: fixture.scenario })
+    test.use({ scenario: fixture.scenario, userAgent: CHROME_ON_LINUX })
 
     test('renders a durable human-readable error with technical details', async ({
       page,

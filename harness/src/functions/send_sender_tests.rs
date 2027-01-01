@@ -269,10 +269,109 @@ async fn a_message_a_person_edits_in_the_queue_is_theirs() {
         session_id: "s".into(),
         entry_id: ids::idem_user_entry_id("k"),
         message: MessageInput::Text("No, keep it".into()),
+        from: None,
     };
     assert!(edit_queued(&stack.deps, edit).await.unwrap().updated);
     assert_eq!(stack.drain("s").await, 1);
     assert_eq!(sender_of(&stack, "s", "No, keep it"), Value::Null);
+}
+
+/// The device a person wrote on is on the queued row and on the entry; an edit
+/// is written on the editor's. Another chat's message has none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_keeps_the_device_it_was_written_on() {
+    let stack = stack().await;
+    stack.reset("s", TurnStatus::Running).await;
+    let device = |name: &str| json!({ "device": { "name": name }, "app": "iii Mobile" });
+    let send = |key: &str| {
+        let mut req = request("s", key, Some(key), None);
+        let from = serde_json::from_value(device("Phone")).unwrap();
+        req.options.get_or_insert_default().from = Some(from);
+        req
+    };
+    for key in ["kept", "edited"] {
+        Box::pin(handle(&stack.deps, send(key))).await.unwrap();
+    }
+    send_as(&stack, call_of("other", OWN), send("theirs")).await;
+    let edit = json!({ "session_id": "s", "entry_id": ids::idem_user_entry_id("edited"),
+        "message": "new words", "from": device("Studio Mac") });
+    let edit = serde_json::from_value(edit).unwrap();
+    assert!(edit_queued(&stack.deps, edit).await.unwrap().updated);
+    assert_eq!(stack.drain("s").await, 3);
+    let from = |key: &str| entry(&stack, &ids::idem_user_entry_id(key))["from"].clone();
+    assert_eq!(from("kept"), device("Phone"));
+    assert_eq!(from("edited"), device("Studio Mac"));
+    assert_eq!(from("theirs"), Value::Null);
+}
+
+/// Prevents: "here" lost with every answered question: the answer is the
+/// person's next message, and says its device like any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_keeps_the_device_it_was_given_on() {
+    let phone = json!({ "device": { "form": "phone" }, "system": "Android" });
+    for (from, kept) in [(phone.clone(), phone), (Value::Null, Value::Null)] {
+        let stack = stack().await;
+        stack.reset("s", TurnStatus::Running).await;
+        let asked = json!({ "questions": [{ "header": "Builds", "question": "How?",
+            "options": [{ "label": "Isolate" }, { "label": "Allow-list" }] }] });
+        let asked = serde_json::from_value(asked).unwrap();
+        crate::ask_store::accept(&stack.deps, "s", "t", "q", &asked)
+            .await
+            .unwrap();
+        let answer = json!({ "session_id": "s", "question_id": "q", "by": { "channel": "chat" },
+            "answers": [{ "header": "Builds", "choice": "Isolate" }], "from": from });
+        let answer = serde_json::from_value(answer).unwrap();
+        let closed = crate::ask_store::answer(&stack.deps, answer).await.unwrap();
+        assert_eq!(serde_json::to_value(&closed.from).unwrap(), kept);
+        assert_eq!(stack.drain("s").await, 1);
+        let sent = entry(&stack, &ids::idem_user_entry_id("ask:s/q"));
+        assert_eq!(sent["from"], kept);
+    }
+}
+
+/// The device is a claim, never used for a permission: a message with one is
+/// taken for whose it is, and runs under what it may do, as without.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_changes_nothing_of_what_a_message_may_do() {
+    let callers = || {
+        [
+            ("a person's app", invocation_from("ade"), true),
+            ("a workflow", invocation_from("workflow"), false),
+            ("an agent", call_of("other", "conn-forger"), false),
+        ]
+    };
+    for (who, _, person) in callers() {
+        let mut got = Vec::new();
+        for from in [Value::Null, json!({ "device": { "name": "Studio Mac" } })] {
+            let stack = stack().await;
+            let send = async |key: &str| {
+                let (_, ctx, _) = callers().into_iter().find(|it| it.0 == who).unwrap();
+                let req = json!({ "session_id": "s", "message": "hello", "idempotency_key": key,
+                    "options": { "from": from, "functions": { "allow": ["state::get"] } } });
+                let req = serde_json::from_value(req).unwrap();
+                let sent = iii_sdk::scope(ctx, Box::pin(handle_call(&stack.deps, req))).await;
+                sent.unwrap()
+            };
+            stack.reset("s", TurnStatus::Completed).await;
+            send("starts").await;
+            let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+            let options = json!(turn.unwrap().unwrap().options);
+            stack.reset("s", TurnStatus::Running).await;
+            assert_eq!(send("waits").await.queued, Some(true), "{who}");
+            let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000).await;
+            let row = rows.unwrap().remove(0);
+            assert_eq!(row.from.is_some(), !from.is_null(), "{who}");
+            got.push(json!([
+                options,
+                row.channel,
+                row.origin,
+                row.sender,
+                row.written_at.is_some()
+            ]));
+        }
+        assert_eq!(got[0], got[1], "{who}");
+        assert_eq!(got[0][4], person, "{who}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

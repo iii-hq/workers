@@ -234,6 +234,11 @@ it, `session::on-message-added`, `messages-tail` and `messages-range` carry it,
 and a fork copies it; `content: "usage"` leaves it out. It is a field of its own
 because an `origin` marks a message as nobody's own words.
 
+In the same places, `from` is the device and app a person wrote the message on,
+as their client said: `{ device?: { name?, form? }, system?, app? }`. A claim, not a
+proof, and text somebody typed: show it as text, and allow nothing because of it.
+Search does not look in it.
+
 `session::messages { start_at }` opens the first page somewhere on the
 path other than its root: `{ "latest_custom_type": "compaction" }` (the
 latest entry of that custom type), `{ "first_custom_type": "…" }`, or
@@ -390,7 +395,7 @@ deletion.
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
 | `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
-| `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, sender?, timestamp, session_metadata? }` |
+| `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, sender?, from?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | none; filter as `session::on-message-added` | A message's content changes (streaming deltas) | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
 | `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |

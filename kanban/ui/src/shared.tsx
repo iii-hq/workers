@@ -1,10 +1,10 @@
-import { type ExtensionIii, ShadcnBadge, StatusDot } from '@iii-dev/console-ui'
+import { type ExtensionIii, type SentFrom, ShadcnBadge, StatusDot } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import * as lucide from '@iii-workers/icons'
 import { type LucideIcon, Tag } from '@iii-workers/icons'
 import { useSyncExternalStore } from 'react'
 import { type StatusStep, statusStep } from './board-state'
-import type { Question, QuestionAnswer, QuestionAnswerResult, StructuredAnswer } from './question-rules'
+import type { Attempt, Question, QuestionAnswer, QuestionAnswerResult } from './question-rules'
 import { ColumnStatusIcon, PriorityIcon, priorityRank } from './ui/glyphs'
 import { PriorityMenu, StatusMenu } from './ui/properties'
 import { humanize } from './ui/tone'
@@ -473,10 +473,7 @@ export const api = {
     iii.call<{ comment: Comment; ticket: Ticket }>('kanban::comment::create', payload),
   answerQuestion: (
     iii: ExtensionIii,
-    payload: { ticket_id: string; comment_id: string; user: string } & (
-      | { answers: StructuredAnswer[] }
-      | { dismissed: true }
-    ),
+    payload: { ticket_id: string; comment_id: string; user: string; from?: SentFrom } & Attempt,
   ) => iii.call<QuestionAnswerResult>('kanban::question::answer', payload),
   links: (iii: ExtensionIii, id: string) => iii.call<TicketLinks>('kanban::ticket::links', { id }),
   projects: (iii: ExtensionIii, includeArchived = true) =>

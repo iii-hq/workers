@@ -1405,6 +1405,7 @@ impl SessionService {
                         revision: 0,
                         origin: req.origin.clone(),
                         sender: req.sender,
+                        from: req.from,
                         message,
                     },
                     Body::Custom(custom) => SessionEntry::Custom {
@@ -1435,13 +1436,14 @@ impl SessionService {
             return Ok((response, vec![]));
         }
         // The stored entry and the metadata move into the event.
-        let (event_message, event_custom, origin, sender) = match entry {
+        let (event_message, event_custom, origin, sender, from) = match entry {
             SessionEntry::Message {
                 message,
                 origin,
                 sender,
+                from,
                 ..
-            } => (Some(*message), None, origin, sender),
+            } => (Some(*message), None, origin, sender, from),
             SessionEntry::Custom {
                 custom_type,
                 data,
@@ -1451,6 +1453,7 @@ impl SessionService {
                 None,
                 Some(CustomPayload { custom_type, data }),
                 origin,
+                None,
                 None,
             ),
         };
@@ -1464,6 +1467,7 @@ impl SessionService {
                 custom: event_custom,
                 origin,
                 sender,
+                from,
                 timestamp: response.timestamp,
             }),
             session_metadata: meta.metadata,
@@ -1519,6 +1523,7 @@ impl SessionService {
                 revision: 0,
                 origin: req.origin.clone(),
                 sender: None,
+                from: None,
                 message: Box::new(message),
             };
             self.store.put_entry(&req.session_id, &entry).await?;
@@ -1546,6 +1551,7 @@ impl SessionService {
                         custom: None,
                         origin,
                         sender: None,
+                        from: None,
                         timestamp: now,
                     }),
                     session_metadata: meta.metadata.clone(),
@@ -1604,6 +1610,7 @@ impl SessionService {
             revision,
             origin,
             sender,
+            from,
             mut message,
         } = entry
         else {
@@ -1689,6 +1696,7 @@ impl SessionService {
             revision: new_revision,
             origin,
             sender,
+            from,
             message,
         };
         self.store
@@ -1865,6 +1873,7 @@ impl SessionService {
                     message,
                     origin,
                     sender,
+                    from,
                     ..
                 } => {
                     let mut message = (**message).clone();
@@ -1879,6 +1888,7 @@ impl SessionService {
                         custom: None,
                         origin: if usage_only { None } else { origin.clone() },
                         sender: if usage_only { None } else { sender.clone() },
+                        from: if usage_only { None } else { from.clone() },
                     }
                 }
                 SessionEntry::Custom {
@@ -1895,6 +1905,7 @@ impl SessionService {
                     }),
                     origin: None,
                     sender: None,
+                    from: None,
                 },
             })
             .collect();
@@ -2646,6 +2657,7 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
             message,
             origin,
             sender,
+            from,
             ..
         } => {
             let mut message = (**message).clone();
@@ -2661,6 +2673,7 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
                 custom: None,
                 origin: origin.clone(),
                 sender: sender.clone(),
+                from: from.clone(),
                 elided: elide.then_some(true),
             }
         }
@@ -2678,6 +2691,7 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
             }),
             origin: None,
             sender: None,
+            from: None,
             elided: None,
         },
     }
@@ -2790,6 +2804,7 @@ fn fork_copy(
             timestamp,
             origin,
             sender,
+            from,
             message,
             ..
         } => SessionEntry::Message {
@@ -2800,6 +2815,7 @@ fn fork_copy(
             revision: 0,
             origin: origin.clone(),
             sender: sender.clone(),
+            from: from.clone(),
             message: message.clone(),
         },
         SessionEntry::Custom {
@@ -3420,6 +3436,7 @@ mod tests {
                 entry_id: None,
                 origin: None,
                 sender: None,
+                from: None,
             };
             service.append(request, false).await.expect("append");
         }
@@ -3466,6 +3483,7 @@ mod tests {
                         entry_id: None,
                         origin: None,
                         sender: None,
+                        from: None,
                     },
                     false,
                 )
@@ -3538,6 +3556,7 @@ mod tests {
                     entry_id: None,
                     origin: None,
                     sender: None,
+                    from: None,
                 },
                 false,
             )
@@ -3654,6 +3673,7 @@ mod tests {
                         entry_id: None,
                         origin: None,
                         sender: None,
+                        from: None,
                     },
                     false,
                 )
@@ -3756,6 +3776,7 @@ mod tests {
                         entry_id: None,
                         origin: None,
                         sender: None,
+                        from: None,
                     },
                     false,
                 )
@@ -3912,6 +3933,7 @@ mod tests {
                             entry_id: None,
                             origin,
                             sender: None,
+                            from: None,
                         },
                         false,
                     )
@@ -4053,6 +4075,7 @@ mod tests {
                     entry_id: Some(format!("e{}", 9 - n)),
                     origin: None,
                     sender: None,
+                    from: None,
                 };
                 service.append(request, false).await.expect("append");
             }
@@ -4322,6 +4345,7 @@ mod tests {
                         entry_id: None,
                         origin: None,
                         sender: None,
+                        from: None,
                     },
                     false,
                 )
@@ -4643,6 +4667,7 @@ mod tests {
                         entry_id: None,
                         origin: None,
                         sender: None,
+                        from: None,
                     },
                     false,
                 )

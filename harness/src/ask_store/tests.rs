@@ -598,7 +598,9 @@ async fn expiry_block_is_claimed_once_and_still_accepts_a_late_answer() {
         db.lock().unwrap().sends["ask-expiry:s/q"],
         "No answer within 1 min to: Builds. Do not decide it yourself. If you cannot go on without it, finish blocked; the answer will arrive as a message."
     );
+    assert!(ran_out(&db.lock().unwrap().sends["ask-expiry:s/q"]));
     answer(&deps, response("s", "q")).await.unwrap();
+    assert!(!ran_out(&db.lock().unwrap().sends["ask:s/q"]));
     assert_eq!(
         db.lock().unwrap().idem_reads,
         ["ask-expiry:s/q", "ask-expiry:s/q", "ask:s/q", "ask:s/q"]
@@ -637,6 +639,7 @@ async fn timer_armed_again_at_boot_applies_the_validated_default() {
         db.lock().unwrap().sends["ask:s/q"],
         "Builds: Isolate (no answer within 1 min; default applied)"
     );
+    assert!(ran_out(&db.lock().unwrap().sends["ask:s/q"]));
     server.abort();
 }
 

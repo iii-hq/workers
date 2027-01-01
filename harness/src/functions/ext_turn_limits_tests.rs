@@ -638,6 +638,43 @@ async fn the_worker_knows_which_messages_a_person_wrote() {
     assert_eq!(person(last_turn(&stack)), None);
 }
 
+// The device is a claim, never used for a permission: whoever sends, the
+// worker is told the same of a message with one as of the same without.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_with_a_device_gets_the_rights_it_gets_without() {
+    for (text, key) in [
+        ("!ls", Some("k1")),
+        ("!ls", None),
+        ("hello", Some("k1")),
+        ("hello", None),
+    ] {
+        let mut told = Vec::new();
+        for from in [
+            Value::Null,
+            json!({ "device": { "name": "Studio Mac", "form": "computer" }, "app": "iii Mobile" }),
+        ] {
+            let stack = harness(json!({ "limits": true, "said": true })).await;
+            let mut sent = json!({ "session_id": "s1", "message": text,
+                "options": { "functions": limits(), "from": from } });
+            if let Some(key) = key {
+                sent["idempotency_key"] = json!(key);
+            }
+            handle(&stack.deps, request(sent)).await.unwrap();
+            let mut turn = last_turn(&stack);
+            let turn = turn.as_object_mut().unwrap();
+            // The line for the agent, and ids made anew.
+            for own in ["said", "turn_id", "user_entry_id"] {
+                turn.remove(own);
+            }
+            turn["message"]["timestamp"] = json!(0);
+            let record = stack.record("s1").await;
+            told.push(json!([turn, record.person, record.limits]));
+        }
+        assert_eq!(told[0], told[1], "{text} {key:?}");
+        assert_eq!(told[0][1], json!(key.is_some()), "{text} {key:?}");
+    }
+}
+
 // Prevents: a person's command refused when their message runs again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_that_waits_or_runs_again_is_still_the_persons() {

@@ -102,6 +102,47 @@ async fn a_sender_reaches_every_reader_and_survives_an_update() {
     assert_eq!(copied["messages"][0]["sender"], sender());
 }
 
+/// Prevents: a reader, a fork or an update that loses the device a message was
+/// written on, or one that takes it for a sender or an origin.
+#[tokio::test]
+async fn the_device_it_was_written_on_reaches_every_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path());
+    let id = chat(&service).await;
+    let from = json!({ "device": { "name": "Studio Mac", "form": "computer" },
+        "system": "macOS", "app": "iii in Chrome", "later": { "kept": true } });
+    let append = json!({ "session_id": id, "entry_id": "e_1", "message": user("walrus"),
+        "from": from });
+    let (_, events) = service.append(req(append), true).await.unwrap();
+    assert_eq!(events[0].payload()["from"], from);
+    let update = json!({ "session_id": id, "entry_id": "e_1",
+        "content": [{ "type": "text", "text": "walrus two" }] });
+    service.update_message(req(update), false).await.unwrap();
+    let (fork, _) = service
+        .fork(req(json!({ "session_id": id, "entry_id": "e_1" })))
+        .await
+        .unwrap();
+    for id in [&id, &fork.session_id] {
+        let one = json!({ "session_id": id });
+        let (messages, _) = service.messages(req(one.clone())).await.unwrap();
+        let tail = service.messages_tail(req(one)).await.unwrap();
+        for page in [
+            serde_json::to_value(messages).unwrap(),
+            serde_json::to_value(tail).unwrap(),
+        ] {
+            let item = &page["messages"][0];
+            assert_eq!(item["from"], from);
+            assert!(item.get("sender").is_none() && item.get("origin").is_none());
+        }
+    }
+    let usage = json!({ "session_id": id, "content": "usage" });
+    let (usage, _) = service.messages(req(usage)).await.unwrap();
+    let usage = serde_json::to_value(usage).unwrap();
+    assert!(usage["messages"][0].get("from").is_none());
+    let found = service.search(req(json!({ "query": "Studio" }))).await;
+    assert!(found.unwrap().results.is_empty(), "a device is no words");
+}
+
 /// Search reads a user message without an `origin` as the person's words: one
 /// another chat sent is found just the same, with and without a filter.
 #[tokio::test]

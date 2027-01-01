@@ -37,6 +37,8 @@
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
+- **The copy button of your own message stands under the bubble.** It lay over the upper edge of
+  the bubble, and on a message of one line it covered the last words. It still shows on hover.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -121,6 +123,12 @@
   The X on its row discards it, with five seconds to undo.
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
   yellow tint. The open chat isn't marked.
+- **Agents know which device you write on.** Each message says whether it comes from a
+  computer, a phone or a tablet, its system and the browser, so "the downloads folder here"
+  means the one in front of you. Settings › General › Chat names this device, and
+  turns it off for new messages from all your devices. An answer to a question says it too.
+  Point at a message to see where it was written. A worker's page gets the device from
+  `host.sentFrom()`, to send it with what a person writes or answers there.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its

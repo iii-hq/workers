@@ -77,6 +77,7 @@ async fn incomplete_user_entry(
                 revision: 0,
                 origin: None,
                 sender: None,
+                from: None,
                 message: Box::new(AgentMessage::User {
                     content: vec![ContentBlock::Text { text }],
                     timestamp: 0,

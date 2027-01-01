@@ -44,8 +44,8 @@ pub struct MessagesRequest {
     /// content a usage reader never looks at: assistant content keeps only
     /// its `function_call` blocks (with `arguments: null`); user, function
     /// result and custom-role content is empty and their `details` null;
-    /// `origin` and `sender` are left out. Role, usage, model/provider, stop reason,
-    /// timestamps, `is_error` and `function_id` stay, so every message
+    /// `origin`, `sender` and `from` are left out. Role, usage, model/provider,
+    /// stop reason, timestamps, `is_error` and `function_id` stay, so every message
     /// still parses as an `AgentMessage`. `kind: "custom"` entries
     /// (`include_custom`) come back as stored.
     pub content: Option<ContentProjection>,
@@ -102,6 +102,11 @@ pub struct MessageItem {
     /// Absent proves nothing about who wrote it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender: Option<crate::sender::MessageSender>,
+    /// The device and app a person wrote the message on, as their client
+    /// said: `{ device?: { name?, form? }, system?, app? }`. A claim, never a
+    /// proof, and somebody's own text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<Box<crate::sender::SentFrom>>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

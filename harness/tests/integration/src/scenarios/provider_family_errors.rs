@@ -83,7 +83,7 @@ fn scenario(case: FamilyCase) -> ScenarioFixture {
                 Request::new()
                     .turn_request()
                     .system_prompt_regex("agent_call")
-                    .messages_exact([Message::user(&message)])
+                    .messages_exact([Message::user_in_console(&message)])
                     .tools_subset([Tool::named("agent_call")]),
             )
             .fails(case.reason),
@@ -95,7 +95,7 @@ fn scenario(case: FamilyCase) -> ScenarioFixture {
                     .turn_request_step(0)
                     .system_prompt_regex("agent_call")
                     .messages_exact([
-                        Message::user(&message),
+                        Message::user_in_console(&message),
                         Message::user(RECOVERY_MESSAGE),
                     ])
                     .tools_subset([Tool::named("agent_call")]),

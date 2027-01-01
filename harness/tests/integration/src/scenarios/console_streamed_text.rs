@@ -1,4 +1,5 @@
 //! UI-001 — Playwright sends a Console turn and validates the rendered result.
+//! The model is told which device it was written on.
 
 use super::ScenarioDriver;
 use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send, Tool};
@@ -27,7 +28,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                 Request::new()
                     .turn_request()
                     .system_prompt_regex("agent_call")
-                    .messages_exact([Message::user(MESSAGE)])
+                    .messages_exact([Message::user_in_console(MESSAGE)])
                     .tools_subset([Tool::named("agent_call")]),
             )
             .respond(Response::streamed_text(

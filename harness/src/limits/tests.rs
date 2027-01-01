@@ -493,6 +493,7 @@ async fn a_turn_nobody_sent_keeps_the_limits() {
                 entry_id: Some("e_fired"),
                 origin: None,
                 sender: None,
+                from: None,
                 lineage: &send::TurnLineage::default(),
                 caller_holds_session_lock: false,
                 skills_explicit: false,

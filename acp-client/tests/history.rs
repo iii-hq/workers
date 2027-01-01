@@ -8,7 +8,8 @@ mod support;
 use std::time::{Duration, Instant};
 
 use acp_client::history::{
-    FRAMING, History, Loaded, MAX_UPDATE_BYTES, Replay, SAID_ALOUD, batches, from_replay, strip_iii,
+    FRAMING, History, Loaded, MAX_UPDATE_BYTES, Replay, SAID_ALOUD, SENT_FROM, batches,
+    from_replay, strip_iii,
 };
 use acp_client::turn::{
     NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT, iii_cli_note, iii_cli_note_before_context,
@@ -172,6 +173,28 @@ fn what_was_said_aloud_is_known_by_the_harnesss_own_words() {
     ));
     let head = format!("const HEAD: &str = \"{SAID_ALOUD}");
     assert!(harness.contains(&head), "{head}");
+}
+
+// Prevents: the line about the person's device shown as their words.
+#[test]
+fn the_line_about_the_device_is_known_by_the_harnesss_own_words() {
+    let harness = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../harness/src/sent_from.rs"
+    ));
+    let head = format!("const HEAD: &str = \"{SENT_FROM}");
+    assert!(harness.contains(&head), "{head}");
+    let line = format!("{SENT_FROM}\"Studio Mac\". Your tools may run on another machine.]");
+    assert_eq!(strip_iii(&line), "");
+    // In one text with the message, as OpenCode keeps it.
+    assert_eq!(strip_iii(&format!("Look here{line}")), "Look here");
+    assert_eq!(strip_iii(&format!("Look here\n{line}\n")), "Look here");
+    for own in [
+        format!("{SENT_FROM}my phone"),
+        format!("{line} What is this?"),
+    ] {
+        assert_eq!(strip_iii(&own), own, "the person's own words stay");
+    }
 }
 
 #[test]

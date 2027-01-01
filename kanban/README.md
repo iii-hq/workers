@@ -864,9 +864,10 @@ and release views derive `open_questions` from questions without an answer
 reply.
 
 `kanban::question::answer { ticket_id, comment_id, answers | dismissed,
-user }` validates that the comment is the ticket's mirrored question, then
+user, from? }` validates that the comment is the ticket's mirrored question, then
 forwards it to `harness::ask::answer` with
-`by: { channel: "kanban", user }`. `answers` is the harness's structured list:
+`by: { channel: "kanban", user }` and `from`, the device the person answers on.
+`answers` is the harness's structured list:
 each item has `header` and the appropriate `choice`, `choices`, `other` or
 `skipped` field. This is a person-only action; harness delivery and settlement
 remain authoritative.

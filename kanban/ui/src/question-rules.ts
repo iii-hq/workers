@@ -1,3 +1,5 @@
+import type { Host } from '@iii-dev/console-ui'
+
 export type AskQuestion = {
   header: string
   question: string
@@ -70,4 +72,17 @@ export function questionAnswers(questions: AskQuestion[], selections: Selection[
 
 export function mayDismiss(question: Question): boolean {
   return ['scope', 'routine', 'run_health'].includes(question.about?.class ?? 'scope')
+}
+
+export type Attempt = { answers: StructuredAnswer[] } | { dismissed: true }
+
+/** What the card sends to `kanban::question::answer`; the device where the console tells it. */
+export function answerPayload(host: Pick<Host, 'sentFrom'>, ticketId: string, commentId: string, attempt: Attempt) {
+  return {
+    ticket_id: ticketId,
+    comment_id: commentId,
+    user: 'user',
+    ...attempt,
+    ...(host.sentFrom ? { from: host.sentFrom() } : {}),
+  }
 }

@@ -2,19 +2,18 @@ import { Button, Card, CardBody, CardHeader, type Host, Input, StatusDot } from 
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
 import { useEffect, useId, useRef, useState } from 'react'
 import {
+  type Attempt,
+  answerPayload,
   mayDismiss,
   pickOption,
   type Question,
   type QuestionAnswer,
   questionAnswers,
-  type StructuredAnswer,
   textSelection,
 } from '../question-rules'
 import { type AgentProfile, api, type Comment } from '../shared'
 import { signedName } from '../ui/avatar'
 import { Notice } from '../ui/feedback'
-
-type Attempt = { answers: StructuredAnswer[] } | { dismissed: true }
 
 export function QuestionCard({
   host,
@@ -67,12 +66,7 @@ export function QuestionCard({
     setPhase('sending')
     setFailure('')
     try {
-      const delivered = await api.answerQuestion(host.iii, {
-        ticket_id: ticketId,
-        comment_id: comment.id,
-        user: 'user',
-        ...next,
-      })
+      const delivered = await api.answerQuestion(host.iii, answerPayload(host, ticketId, comment.id, next))
       setResult(delivered)
       setPhase('idle')
       onRefresh()

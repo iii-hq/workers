@@ -107,6 +107,11 @@
           "descriptions": {
             "$ref": "#/definitions/DescriptionsSettings"
           },
+          "tell_device": {
+            "default": true,
+            "description": "Agents are told which device and app a message was written on, when the client says so (`options.from` of `harness::send`): true by default. An older harness's answer has no such key: clients hide the switch.",
+            "type": "boolean"
+          },
           "titles": {
             "allOf": [
               {

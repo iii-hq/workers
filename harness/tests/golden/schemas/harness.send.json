@@ -56,6 +56,25 @@
         },
         "type": "object"
       },
+      "Device": {
+        "properties": {
+          "form": {
+            "description": "`computer`, `phone`, `tablet`, or the client's own word.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What the person calls it. Send one only when they named it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ExposeMode": {
         "description": "How allowed functions reach the model (harness.md § Exposure modes).",
         "enum": [
@@ -209,6 +228,17 @@
               "null"
             ]
           },
+          "from": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SentFrom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device and app the person wrote this message on, so that the agent knows what \"here\" means: `{ device: { name, form }, system, app }`, each optional. Told to the model when it changes. The client's own word, so nothing is allowed because of it; dropped when another chat sent the message and while the Chat setting `tell_device` is off."
+          },
           "functions": {
             "anyOf": [
               {
@@ -355,6 +385,36 @@
               }
             ],
             "description": "The message was said aloud and its reply will be read aloud. In a side chat a notice asks for a short reply that names file and line; anywhere else it changes nothing. Such a message never answers a question of the agent: that takes a tap."
+          }
+        },
+        "type": "object"
+      },
+      "SentFrom": {
+        "description": "The device and app a message was written on, as the client that sent it says. Understanding \"here\" is all it is for: nothing is allowed because of it. Texts are cut to one short line.",
+        "properties": {
+          "app": {
+            "description": "The app it was written in: `iii in Chrome`, `iii Mobile`, `Slack`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Device"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system": {
+            "description": "Its operating system: `macOS`, `Android`.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"

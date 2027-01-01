@@ -552,6 +552,7 @@ async fn a_delivered_row_left_queued_cannot_rewrite_its_recall_receipt() {
             session_id: id.into(),
             entry_id: rows[0].entry_id.clone(),
             message: crate::functions::send::MessageInput::Text("Replacement".into()),
+            from: None,
         },
     )
     .await
@@ -642,6 +643,7 @@ async fn recall_authorized_direct_edit_preserves_channel_without_promoting_other
             session_id: "direct-edit".into(),
             entry_id: row.entry_id.clone(),
             message: crate::functions::send::MessageInput::Text("Edited direct query".into()),
+            from: None,
         },
     )
     .await
@@ -658,6 +660,7 @@ async fn recall_authorized_direct_edit_preserves_channel_without_promoting_other
             session_id: "different-session".into(),
             entry_id: row.entry_id.clone(),
             message: crate::functions::send::MessageInput::Text("Cross edit".into()),
+            from: None,
         },
     )
     .await
@@ -750,6 +753,7 @@ async fn edit_text(stack: &Stack, row: &crate::state::QueuedMessage, text: &str)
             session_id: row.session_id.clone(),
             entry_id: row.entry_id.clone(),
             message: crate::functions::send::MessageInput::Text(text.into()),
+            from: None,
         },
     )
     .await
@@ -1291,6 +1295,7 @@ async fn recall_delivery_queue_drain_recovery_retains_internal_notification_chan
             message: crate::functions::send::MessageInput::Text(
                 "Ledgerly PostgreSQL edited".into(),
             ),
+            from: None,
         },
     )
     .await
@@ -1339,6 +1344,7 @@ async fn recall_delivery_child_lineage_stays_agent_and_legacy_has_no_authority()
             entry_id: Some("child-entry"),
             origin: Some(&json!({"kind":"direct"})),
             sender: None,
+            from: None,
             lineage: &lineage,
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -1594,6 +1600,7 @@ async fn recall_edit_guard_denies_agents_before_rpc_and_preserves_operator_edit(
             session_id: victim.into(),
             entry_id: row.entry_id.clone(),
             message: crate::functions::send::MessageInput::Text("Operator replacement".into()),
+            from: None,
         },
     )
     .await

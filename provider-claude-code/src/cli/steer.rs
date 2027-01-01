@@ -92,6 +92,10 @@ impl Worker {
         });
         if let Some((question, choice)) = chosen.flatten() {
             tracing::info!(session = %id, turn = %turn_id, "a message sent into the turn answers a held message's card");
+            // Told with the next prompt: the harness counts it as given.
+            if self.with(&id, |s| crate::cli::turns::keep_said(s, &payload)) == Some(true) {
+                self.save_state();
+            }
             let me = self.clone();
             tokio::spawn(async move { me.answer_held_by_message(&id, &question, choice).await });
             return json!({ "accepted": true });
@@ -1148,6 +1152,29 @@ mod tests {
         assert_eq!(w.with("s1", |s| s.steers.len()), Some(0));
         // The harness keeps it for the turn that the message starts.
         assert_eq!(w.with("s1", |s| s.said.clone()), Some(None));
+    }
+
+    // Prevents: a device no prompt took (the answer to a card, a turn that is
+    // tried again) told beside the next message, against its own.
+    #[tokio::test]
+    async fn only_the_newest_device_waits_for_the_next_prompt() {
+        use crate::cli::turns::{SENT_FROM, keep_said};
+        let harness = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../harness/src/sent_from.rs"
+        ));
+        let head = format!("const HEAD: &str = \"{SENT_FROM}");
+        assert!(harness.contains(&head), "{head}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let w = crate::cli::worker::tests_support::worker(dir.path());
+        w.world().sessions.insert("s1".into(), running("t1"));
+        let (phone, mac) = (format!("{SENT_FROM}phone.]"), format!("{SENT_FROM}Mac.]"));
+        for said in ["Said aloud: hello", &phone, "Voice: hi", &mac] {
+            w.with("s1", |s| keep_said(s, &json!({ "said": said })));
+        }
+        let kept = w.with("s1", |s| s.said.clone()).flatten().unwrap();
+        assert_eq!(kept, format!("Said aloud: hello\nVoice: hi\n{mac}"));
     }
 
     // Prevents: a message on its way to a Claude Code that is started again

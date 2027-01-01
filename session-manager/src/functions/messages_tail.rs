@@ -55,6 +55,9 @@ pub struct TailItem {
     /// Who sent the message, as on `session::messages`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender: Option<crate::sender::MessageSender>,
+    /// The device and app it was written on, as on `session::messages`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<Box<crate::sender::SentFrom>>,
     /// Present and true when this entry sits inside a collapsed activity
     /// run and the heavy parts of its message were left out: `function_call`
     /// blocks keep `id` + `function_id` but carry `arguments: {}` (an

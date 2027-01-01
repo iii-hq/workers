@@ -1,7 +1,7 @@
 //! `harness::chat-settings::get|set|on-changed` (chat-projects §1.2.5): the
 //! Chat settings devices show, kept in the harness's configuration entries:
 //! `descriptions` and `autocompact` in its own (`configuration::get|set {id:
-//! "harness"}`), `default_model` and `claude_code` in its chat entry (`{id:
+//! "harness"}`), `default_model`, `claude_code` and `tell_device` in its chat entry (`{id:
 //! "harness-chat"}`, [`crate::config::ChatEntry`]), where a harness older
 //! than 1.15 never reads them. `set` reads the stored entries, merges the
 //! patch and writes what changed on the server, so a device never sends the
@@ -24,7 +24,7 @@ pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
      \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions, \
-     auto_compact } }. `default_model` is the model new conversations start with on this engine (the harness does not \
+     auto_compact }, tell_device }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
      harness names a new conversation after its first turn (`title_by: \"harness\"`) unless the person \
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
@@ -33,14 +33,16 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      { mode: \"on\" | \"off\" } overrides it), and `claude_code.auto_compact` says where its \
      conversations compact when no autocompact size applies: \"default\" (400,000 tokens on a 1M model, \
      unless the person's Claude Code settings name a size) or \"model_limit\"; `claude_code` is always \
-     there on a harness that has it.";
+     there on a harness that has it. \
+     `tell_device` (true by default) tells agents which device and app a message was written on, when the \
+     client says so (`options.from` of harness::send).";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
      | null, claude_code: { skip_permissions: true | false | null, auto_compact: \"default\" | \
-     \"model_limit\" | null } } }, merged into the harness \
+     \"model_limit\" | null }, tell_device: true | false | null } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
-     whole, null clears it; null resets a claude_code field to its default). Refused with `bad_setting` (an \
+     whole, null clears it; null resets a claude_code field to its default and tell_device to true). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
      of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code \
      that is not an object, holds another key or a value the field does not take; \
@@ -73,6 +75,15 @@ pub struct ChatSettings {
     /// (D8), which reads here as the default.
     #[serde(default)]
     pub claude_code: ClaudeCodeConfig,
+    /// Agents are told which device and app a message was written on, when
+    /// the client says so (`options.from` of `harness::send`): true by default.
+    /// An older harness's answer has no such key: clients hide the switch.
+    #[serde(default = "on")]
+    pub tell_device: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 /// [`ChatSettings::titles`].
@@ -101,6 +112,7 @@ impl ChatSettings {
             default_model: cfg.default_model.clone(),
             titles: Titles::Harness,
             claude_code: cfg.claude_code.clone(),
+            tell_device: cfg.tell_device,
         }
     }
 
@@ -179,7 +191,7 @@ pub async fn get(
 pub struct StoredSettings {
     /// The harness entry: `descriptions`, `autocompact`.
     pub harness: Value,
-    /// The chat entry: `default_model`, `claude_code`.
+    /// The chat entry: `default_model`, `claude_code`, `tell_device`.
     pub chat: Value,
 }
 
@@ -351,10 +363,24 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
                 chat.insert("default_model".into(), stored);
             }
             "claude_code" => merge_claude_code(&mut chat, value)?,
+            // On is the default, and left out of the entry.
+            "tell_device" if value.is_null() || *value == json!(true) => {
+                chat.remove("tell_device");
+            }
+            "tell_device" if *value == json!(false) => {
+                chat.insert("tell_device".into(), json!(false));
+            }
+            "tell_device" => {
+                return Err(HarnessError::rejected(
+                    "bad_setting",
+                    "Telling agents the device is true or false.",
+                    json!({ "field": "tell_device", "value": value }),
+                ));
+            }
             other => {
                 return Err(HarnessError::InvalidRequest(format!(
                     "unknown chat setting `{other}`; this harness has: descriptions, autocompact, \
-                     default_model, claude_code"
+                     default_model, claude_code, tell_device"
                 )));
             }
         }
@@ -407,7 +433,8 @@ pub async fn set(
         Some(Value::Null) | None => None,
         Some(value) => Some(validate_default_model(value)?),
     };
-    let claude_code = crate::config::ChatEntry::from_stored(&merged.chat).claude_code;
+    let entry = crate::config::ChatEntry::from_stored(&merged.chat);
+    let (claude_code, tell_device) = (entry.claude_code, entry.tell_device);
     if merged.harness != stored.harness {
         crate::configuration::write_stored(&deps.iii, merged.harness)
             .await
@@ -427,6 +454,7 @@ pub async fn set(
             default_model,
             titles: Titles::Harness,
             claude_code,
+            tell_device,
         },
     })
 }
@@ -475,7 +503,8 @@ mod tests {
             serde_json::to_value(settings).unwrap(),
             json!({ "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
                     "default_model": null, "titles": "harness",
-                    "claude_code": { "skip_permissions": false, "auto_compact": "default" } })
+                    "claude_code": { "skip_permissions": false, "auto_compact": "default" },
+                    "tell_device": true })
         );
         let stored: WorkerConfig = serde_json::from_value(json!({})).unwrap();
         assert!(stored.descriptions.agent_writes);
@@ -981,6 +1010,25 @@ mod tests {
             );
             assert_eq!(refused_field(&error).as_deref(), Some(field), "{patch}");
         }
+    }
+
+    /// On is the default and never stored, so an entry nobody touched stays
+    /// as it is; anything but a boolean is refused.
+    #[test]
+    fn telling_the_device_is_on_until_somebody_turns_it_off() {
+        let off = merge_chat(&Value::Null, &json!({ "tell_device": false })).unwrap();
+        assert_eq!(off, json!({ "tell_device": false }));
+        assert!(!ChatSettings::of(&with_chat(&off)).tell_device);
+        for on in [json!(true), Value::Null] {
+            let on = merge_chat(&off, &json!({ "tell_device": on })).unwrap();
+            assert!(ChatSettings::of(&with_chat(&on)).tell_device);
+            assert_eq!(on, json!({}));
+        }
+        let refused = merge_chat(&off, &json!({ "tell_device": "no" })).unwrap_err();
+        assert!(format!("{refused:?}").contains("bad_setting"), "{refused}");
+        let odd = with_chat(&json!({ "tell_device": "no" }));
+        assert!(!odd.tell_device, "unreadable says less, not more");
+        assert!(with_chat(&Value::Null).tell_device);
     }
 
     /// D8's probe: `get` and `on-changed` always carry `claude_code`, the

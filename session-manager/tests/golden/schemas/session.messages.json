@@ -83,7 +83,7 @@
             "type": "null"
           }
         ],
-        "description": "Default `\"full\"`. `\"usage\"` returns each message without the content a usage reader never looks at: assistant content keeps only its `function_call` blocks (with `arguments: null`); user, function result and custom-role content is empty and their `details` null; `origin` and `sender` are left out. Role, usage, model/provider, stop reason, timestamps, `is_error` and `function_id` stay, so every message still parses as an `AgentMessage`. `kind: \"custom\"` entries (`include_custom`) come back as stored."
+        "description": "Default `\"full\"`. `\"usage\"` returns each message without the content a usage reader never looks at: assistant content keeps only its `function_call` blocks (with `arguments: null`); user, function result and custom-role content is empty and their `details` null; `origin`, `sender` and `from` are left out. Role, usage, model/provider, stop reason, timestamps, `is_error` and `function_id` stay, so every message still parses as an `AgentMessage`. `kind: \"custom\"` entries (`include_custom`) come back as stored."
       },
       "cursor": {
         "description": "Opaque pagination cursor from a previous response.",
@@ -593,6 +593,17 @@
           "entry_id": {
             "type": "string"
           },
+          "from": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SentFrom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device and app a person wrote the message on, as their client said: `{ device?: { name?, form? }, system?, app? }`. A claim, never a proof, and somebody's own text."
+          },
           "message": {
             "anyOf": [
               {
@@ -654,6 +665,57 @@
         "required": [
           "kind"
         ],
+        "type": "object"
+      },
+      "SentFrom": {
+        "additionalProperties": true,
+        "description": "The device and app a person wrote a message on, as their client said. Kept as written; whoever shows it or tells a model of it bounds it.",
+        "properties": {
+          "app": {
+            "description": "The app it was written in: `iii in Chrome`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SentFromDevice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system": {
+            "description": "Its operating system: `macOS`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SentFromDevice": {
+        "additionalProperties": true,
+        "properties": {
+          "form": {
+            "description": "`computer`, `phone`, `tablet` or the client's own word.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What the person calls it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "StopReason": {
