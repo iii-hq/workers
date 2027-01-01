@@ -72,7 +72,8 @@ stays.",
 #[serde(deny_unknown_fields)]
 pub struct GuideRequest {
     /// Components, functions or types of the SDK, by name: `["Chart", "iii"]`.
-    /// `["components"]` lists them all, `["icons"]` the icons.
+    /// `["components"]` lists them all, `["icons"]` the icons, and `["page"]`
+    /// is how a page is written.
     #[serde(default)]
     pub of: Vec<String>,
     /// Your conversation, only if you run outside iii: what
@@ -123,8 +124,9 @@ pub struct WriteRequest {
     /// The functions it observes, by their ids. Up to 8.
     #[serde(default)]
     pub observes: Option<Vec<String>>,
-    /// Where it was made to be drawn. Leave it out: the conversation, unless the
-    /// person asked for another place.
+    /// Where it was made to be drawn. Leave it out for the conversation.
+    /// `["page"]`: a page beside it, for which `widgets::guide` has
+    /// `{ of: ["page"] }`. Another only when the person asked for it.
     #[serde(default)]
     pub places: Option<Vec<Place>>,
 }
@@ -135,6 +137,9 @@ pub struct WriteResponse {
     /// Send it with the next write of this widget.
     pub version: u32,
     pub title: String,
+    /// Where it is drawn.
+    // The app reads it here: a change may leave it out.
+    pub places: Vec<Place>,
     /// What the person is told that it can do.
     pub can: Vec<Can>,
     /// It was written, and these deserve a look.
@@ -163,6 +168,7 @@ async fn write(worker: Arc<Worker>, caller: Caller, req: WriteRequest) -> Res<Wr
         version: written.widget.version(),
         widget_id: written.widget.id,
         title: written.widget.title,
+        places: written.widget.places,
         can: written.can,
         warnings: written.warnings,
     })

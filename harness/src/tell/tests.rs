@@ -976,3 +976,179 @@ async fn a_deleted_chats_card_is_closed_when_it_can_be() {
     until(async || pair().await == held::Pair::default()).await;
     assert_eq!(cards(&stack).await[0].state, AskState::Withdrawn);
 }
+
+const KEY: &str = crate::private_form::tests::KEY;
+
+/// A stack where a person gave `secrets` the key, and a turn of `shop` runs,
+/// whose title and folder have it: with a mark nobody sees in it, which hides
+/// it from who looks for it and is gone when the title is shown.
+async fn with_a_key() -> Stack {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    let mut data = stack.data.lock().unwrap();
+    data.private = Some(KEY);
+    let (one, other) = KEY.split_at(9);
+    let shop = data.sessions.get_mut("shop").unwrap();
+    shop["title"] = json!(format!("Pay with {one}\u{200b}{other}"));
+    shop["metadata"]["fs_scope"]["root"] = json!(format!("/work/{one}\u{200b}{other}"));
+    data.calls.clear();
+    drop(data);
+    crate::private_form::tests::stores_one(&stack.deps);
+    stack
+}
+
+/// What went out of the harness, and what it keeps, but for the questions to
+/// `secrets`.
+fn all_of_it(stack: &Stack) -> String {
+    let data = stack.data.lock().unwrap();
+    let calls = data.calls.iter();
+    let calls: Vec<_> = calls.filter(|(f, _)| f != "secrets::form::scrub").collect();
+    format!("{calls:?} {:?} {:?}", data.state, data.messages)
+}
+
+// Prevents: a private value in the words, the title or the folder of a chat
+// that writes to another: in that chat, in what its agent is handed, on the
+// card, and in the row that waits for the person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_to_another_chat_has_no_private_value() {
+    let (one, other) = KEY.split_at(9);
+    let hidden = format!("{one}\u{200b}{other}");
+    for (to, working, state) in [
+        ("api", false, State::Started),
+        ("api", true, State::ReadNext),
+        ("docs", false, State::WaitingForPerson),
+    ] {
+        let stack = with_a_key().await;
+        if working {
+            works(&stack, to, "k2").await;
+        }
+        let req = json!({ "session_id": "shop", "to": to, "message": format!("Use {hidden} now"),
+            "reply_to": format!("{} {KEY}", "x".repeat(50)) });
+        let told = handle(&stack.deps, serde_json::from_value(req).unwrap()).await;
+        assert_eq!(told.unwrap().deliveries[0].state, state);
+
+        let all = all_of_it(&stack);
+        for part in [KEY, &hidden, one] {
+            assert!(!all.contains(part), "{to} {part}: {all}");
+        }
+        if state == State::WaitingForPerson {
+            let card = open_card(&stack).await;
+            let held = card.card.held_message.as_ref().unwrap();
+            assert_eq!(held["body"], "Use [private] now");
+            assert_eq!(held["sender"]["name"], "Pay with [private]");
+            assert_eq!(held["sender"]["folder_name"], "[private]");
+            answer(&stack, &card, "Deliver").await;
+            assert!(!all_of_it(&stack).contains(one));
+        }
+        let (text, entry) = last(&stack, to);
+        assert_eq!(
+            text,
+            "[notification] Message from Pay with [private]\n\nUse [private] now"
+        );
+        assert_eq!(entry["sender"]["title"], "Pay with [private]");
+        let peer = &entry["origin"]["peer_message"]["sender"];
+        assert_eq!(peer["folder"], "/work/[private]");
+    }
+}
+
+// Prevents: a private value in a message that waited for the person while they
+// stored it: in its words, and in the title and folder of the chat that wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_waited_has_no_value_stored_meanwhile() {
+    let stack = with_a_key().await;
+    stack.data.lock().unwrap().private = None;
+    tell(&stack, "shop", "docs", &format!("Use {KEY} now")).await;
+    let card = open_card(&stack).await;
+    let held = card.card.held_message.as_ref().unwrap();
+    assert_eq!(held["body"], format!("Use {KEY} now"), "nothing is stored");
+
+    stack.data.lock().unwrap().private = Some(KEY);
+    crate::private_form::tests::stores_one(&stack.deps);
+    answer(&stack, &card, "Deliver").await;
+    let (text, entry) = last(&stack, "docs");
+    assert!(text.ends_with("Use [private] now"), "{text}");
+    assert_eq!(entry["sender"]["title"], "Pay with [private]");
+    assert!(!entry.to_string().contains(KEY), "{entry}");
+}
+
+// Prevents: half of a value left where a title is shortened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_title_is_shortened_after_its_private_values_are_cut() {
+    let stack = with_a_key().await;
+    let title = format!("{} {KEY}", "x".repeat(190));
+    stack.data.lock().unwrap().sessions.get_mut("shop").unwrap()["title"] = json!(title);
+    tell(&stack, "shop", "api", "Done").await;
+    let (_, entry) = last(&stack, "api");
+    let title = entry["sender"]["title"].as_str().unwrap();
+    assert!(
+        title.starts_with("xxx") && !title.contains("qy_"),
+        "{title}"
+    );
+    assert!(title.chars().count() <= 200);
+}
+
+// Prevents: words nobody could check in another chat, and a chat whose name
+// says that it could not be checked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_nobody_could_check_goes_nowhere() {
+    let stack = with_a_key().await;
+    // It said that it keeps something.
+    tell(&stack, "shop", "api", "First").await;
+    stack.data.lock().unwrap().fail_scrub = true;
+    for to in ["api", "docs"] {
+        let told = tell(&stack, "shop", to, "Second").await;
+        assert_eq!((told.state, told.message_id), (State::Refused, None));
+        assert_eq!(told.title.as_deref(), Some("Untitled conversation"));
+        let detail = told.detail.unwrap();
+        assert!(detail.contains("was not taken in"), "{detail}");
+    }
+    assert!(!all_of_it(&stack).contains("Second"));
+    let mut came = agent_reads(&stack, "api");
+    // Besides the line that says to the person that `secrets` does not answer.
+    came.retain(|entry| !entry["origin"]["peer_message"].is_null());
+    assert_eq!((came.len(), cards(&stack).await.len()), (1, 0));
+}
+
+// Prevents: a search that says whether a guess is a part of a private value in
+// another chat's title or folder, and one question to `secrets` for each chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peers_finds_no_chat_by_a_private_value() {
+    let stack = with_a_key().await;
+    works(&stack, "api", "k2").await;
+    let list = async |more: Value| {
+        let mut req = json!({ "session_id": "api", "all": true });
+        let fields = req.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        stack.data.lock().unwrap().calls.clear();
+        let req = serde_json::from_value(req).unwrap();
+        let mut found = peers::handle(&stack.deps, req).await.unwrap().peers;
+        found.sort_by(|one, other| other.session_id.cmp(&one.session_id));
+        found
+    };
+    let all = list(json!({})).await;
+    assert_eq!(
+        (all.len(), all[0].title.as_str()),
+        (2, "Pay with [private]")
+    );
+    assert_eq!(all[0].folder.as_deref(), Some("/work/[private]"));
+    assert_eq!(stack.calls("secrets::form::scrub").len(), 1);
+    for guess in ["qy_live", "canary", KEY] {
+        assert_eq!(list(json!({ "search": guess })).await, [], "{guess}");
+    }
+    let found = list(json!({ "search": "pay with" })).await;
+    assert_eq!((found.len(), found[0].session_id.as_str()), (1, "shop"));
+
+    stack.data.lock().unwrap().fail_scrub = true;
+    let unchecked = list(json!({})).await;
+    let names: Vec<_> = unchecked
+        .iter()
+        .map(|peer| (peer.title.as_str(), &peer.folder))
+        .collect();
+    assert_eq!(names, [("Untitled conversation", &None); 2]);
+    assert_eq!(
+        list(json!({ "search": "docs" })).await.len(),
+        1,
+        "by its id"
+    );
+    assert_eq!(list(json!({ "search": "docs site" })).await, []);
+}
