@@ -931,6 +931,7 @@ async fn recall_delivery_real_send_invoked_and_notification_ignore_claims() {
             .deps
             .hooks
             .run_pre_generate(
+                &stack.deps,
                 &record,
                 0,
                 None,

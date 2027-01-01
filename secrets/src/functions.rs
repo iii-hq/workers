@@ -24,6 +24,8 @@ use crate::detect::{Detector, SourceKind};
 use crate::envwatch::EnvWatch;
 use crate::error::{SecretsError, codes};
 use crate::events::{self, ChangedEvent};
+use crate::form::form_codes;
+use crate::form::forms::Forms;
 use crate::manager::ManagerToken;
 use crate::names::{parse_reference, validate_name};
 use crate::secret::SecretString;
@@ -37,6 +39,8 @@ const CALLER_FIELD: &str = "_caller_worker_id";
 pub struct Ctx {
     pub iii: Arc<IIIClient>,
     pub store: Arc<Store>,
+    /// What people typed in private forms.
+    pub forms: Forms,
     pub callers: CallerDirectory,
     /// What lets a call change any secret.
     pub manager: ManagerToken,
@@ -60,7 +64,7 @@ impl Ctx {
     /// `secrets::compare-and-set`; otherwise it could add itself to a
     /// secret's consumers and resolve it, or give a consumer a value of its
     /// choosing.
-    async fn manager_only(
+    pub(crate) async fn manager_only(
         &self,
         token: Option<&SecretString>,
         caller_worker_id: Option<&str>,
@@ -89,6 +93,18 @@ impl Ctx {
         )
     }
 
+    /// The vault stores nothing under a name a person's private form holds:
+    /// `secret://NAME` would mean two things.
+    async fn no_form_holds(&self, name: &str) -> Result<(), SecretsError> {
+        if self.forms.holds(name).await? {
+            return Err(SecretsError::new(
+                form_codes::NAME_TAKEN,
+                "a person gave a value under this name in a private form; remove it in Settings, Private, or use another name",
+            ));
+        }
+        Ok(())
+    }
+
     /// Log one change and call `secrets::on-changed` with it.
     pub fn changed(&self, event: &ChangedEvent) {
         tracing::info!(name = event.name, action = ?event.action, "secret changed");
@@ -111,9 +127,14 @@ fn not_worker_created(record: Option<&SecretRecord>) -> Result<(), SecretsError>
     }
 }
 
-/// Register `secrets::on-changed` and every function.
-pub fn register(ctx: &Arc<Ctx>) {
+/// Register the events and every function. Values go out by `RESOLVE`, by the
+/// form's check (`secrets::form::fill`) and, where another worker keeps the vault,
+/// by `SET`, `COMPARE_AND_SET` and `IMPORT`: all of them come after
+/// [`announce`](crate::form::handlers::announce).
+pub async fn register(ctx: &Arc<Ctx>) {
     events::register(&ctx.iii);
+    crate::form::handlers::announce(ctx).await;
+    crate::form::handlers::register(ctx);
     register_fn::<SetRequest, SecretMeta, _, _>(
         ctx,
         ids::SET,
@@ -182,7 +203,7 @@ pub fn register(ctx: &Arc<Ctx>) {
     );
 }
 
-fn register_fn<Req, Resp, F, Fut>(
+pub(crate) fn register_fn<Req, Resp, F, Fut>(
     ctx: &Arc<Ctx>,
     id: &'static str,
     description: &'static str,
@@ -214,9 +235,14 @@ fn register_fn<Req, Resp, F, Fut>(
     .request_format(schema::<Req>())
     .response_format(schema::<Resp>())
     // An observer gets a copy of the input and output: a value, or a key
-    // pasted into any other field. Changes are announced by secrets::on-changed.
+    // pasted into any other field. Changes are announced by
+    // secrets::on-changed and secrets::form::on-changed.
     .observable(false);
-    let registration = if id == ids::BACKEND_REFERENCES {
+    // An agent asks for a form and may look for who reads it; the rest is
+    // between the app, the harness and this worker.
+    let forms = crate::form::ids::ALL_FUNCTIONS.contains(&id)
+        && ![crate::form::ids::ASK, crate::form::ids::READERS].contains(&id);
+    let registration = if id == ids::BACKEND_REFERENCES || forms {
         registration.metadata(serde_json::json!({"internal": true}))
     } else {
         registration
@@ -279,6 +305,9 @@ async fn set(ctx: Arc<Ctx>, request: SetRequest) -> Result<SecretMeta, SecretsEr
         "set a secret",
     )
     .await?;
+    if request.store == StoreKind::Vault {
+        ctx.no_form_holds(&request.name).await?;
+    }
     let (meta, event) = match request.store {
         StoreKind::Vault => {
             ctx.store
@@ -314,6 +343,7 @@ async fn compare_and_set(
     // included.
     let started = std::time::Instant::now();
     let manager = ctx.manager.proves(request.manager_token.as_ref())?;
+    ctx.no_form_holds(&request.name).await?;
     let caller = ctx
         .callers
         .name_of(request.caller_worker_id.as_deref())
@@ -438,6 +468,10 @@ async fn list(ctx: Arc<Ctx>, _: EmptyRequest) -> Result<ListResponse, SecretsErr
 
 async fn resolve(ctx: Arc<Ctx>, request: ResolveRequest) -> Result<ResolveResponse, SecretsError> {
     let (store, name) = parse_reference(&request.reference)?;
+    if store == StoreKind::Vault && ctx.forms.holds(name).await? {
+        return crate::form::handlers::resolve(&ctx, name, request.caller_worker_id.as_deref())
+            .await;
+    }
     // A bare NAME may be a raw credential a caller forgot to wrap: name it in
     // errors only once it is known to be a stored secret's name.
     let consumers = match store {
@@ -469,6 +503,7 @@ async fn resolve(ctx: Arc<Ctx>, request: ResolveRequest) -> Result<ResolveRespon
     Ok(ResolveResponse {
         name: name.to_owned(),
         value,
+        fields: None,
     })
 }
 
@@ -486,6 +521,9 @@ async fn import(ctx: Arc<Ctx>, request: ImportRequest) -> Result<SecretMeta, Sec
     )
     .await?;
     validate_name(&request.name)?;
+    if request.store == StoreKind::Vault {
+        ctx.no_form_holds(&request.name).await?;
+    }
     let names = [request.name.clone()];
     let found = ctx
         .detector()

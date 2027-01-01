@@ -715,6 +715,9 @@ async fn deliver(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
 }
 
 async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
+    if is_form(&entry) {
+        return Box::pin(crate::private_form::put_off(deps, &entry)).await;
+    }
     let block = entry.outcome.is_none();
     let delivered = match entry.deliver_to.as_deref() {
         // A side chat's own card: its call is held here.
@@ -761,6 +764,51 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
             return Ok(current);
         }
         before = current;
+    }
+}
+
+/// The card of a private form: `secrets` says what becomes of it, whoever
+/// closes the card.
+fn is_form(entry: &Entry) -> bool {
+    entry.deliver_to.as_deref() == Some(crate::private_form::DELIVER_TO)
+}
+
+/// Close a private form's card with the state `secrets` gave the form.
+pub(crate) async fn close_form(
+    deps: &Deps,
+    entry: &Entry,
+    form_state: &str,
+    outcome: Outcome,
+    delivered: bool,
+) -> Result<Entry, HarnessError> {
+    let mut before = entry.clone();
+    loop {
+        let mut closed = Entry {
+            state: match outcome {
+                Outcome::Answered => AskState::Answered,
+                Outcome::Dismissed => AskState::Dismissed,
+                _ => AskState::Withdrawn,
+            },
+            outcome: Some(if delivered {
+                outcome
+            } else {
+                Outcome::NotDelivered
+            }),
+            settled_at: Some(AgentMessage::now_ms()),
+            ..before.clone()
+        };
+        if let Some(form) = &mut closed.card.form {
+            form.insert("state".into(), json!(form_state));
+        }
+        if cas(deps, Some(&before), &closed).await? {
+            announce(deps, crate::events::ON_ASK_SETTLED_FN, &closed).await;
+            crate::needs_you::note_ask(deps, &closed.session_id, &closed.question_id).await;
+            return Ok(closed);
+        }
+        before = get(deps, &before.session_id, &before.question_id).await?;
+        if !before.is_open() && before.state != AskState::Answering {
+            return Ok(before);
+        }
     }
 }
 
@@ -827,6 +875,8 @@ async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> bool {
     match tokio::time::timeout(timeout, call).await {
         Ok(Ok(answer)) => answer.get("delivered") == Some(&Value::Bool(true)),
         Ok(Err(error)) => {
+            let error = error.to_string();
+            let error = crate::private_form::for_the_log(&error);
             tracing::warn!(%function_id, %error, "a worker's question answer failed");
             false
         }
@@ -844,6 +894,9 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
     let before = get(deps, &req.session_id, &req.question_id).await?;
     if !before.is_open() {
         return Err(before.already_answered());
+    }
+    if is_form(&before) {
+        return Box::pin(crate::private_form::take_back(deps, &before)).await;
     }
     let withdraw = (req.reason.is_some() || req.detail.is_some()).then(|| Withdrawal {
         reason: req.reason,
@@ -1233,6 +1286,9 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     let before = get(deps, &req.session_id, &req.question_id).await?;
     if !before.is_open() {
         return Err(before.already_answered());
+    }
+    if is_form(&before) {
+        return Box::pin(crate::private_form::put_off(deps, &before)).await;
     }
     // Another chat's message: its sender has to hear the no, so it is carried
     // out as an answer is.

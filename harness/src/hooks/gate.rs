@@ -235,6 +235,7 @@ impl HookRegistry {
     #[allow(clippy::too_many_arguments)]
     pub async fn run_pre_call(
         &self,
+        deps: &crate::deps::Deps,
         record: &TurnRecord,
         step: u64,
         call_id: &str,
@@ -254,6 +255,7 @@ impl HookRegistry {
         };
         let outcome = self
             .pre_call_chain(
+                deps,
                 record,
                 step,
                 call_id,
