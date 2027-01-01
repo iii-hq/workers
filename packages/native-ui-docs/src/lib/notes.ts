@@ -218,6 +218,7 @@ defineApp({ pages: { root: Root }, messages: [report] })
 - Its colours are the kind's, the same in both themes. Words over it go on a \`Band\` with \`ground="black"\`.
 - \`pictures\` are lighter copies of a picture, or a frame of a film: without one a film shows its ending and a play sign.
 - It says nothing when it can't read: the ending and the name stand there, as they do until it has.
+- **What may hold keys is never read**: \`.env\`, \`id_rsa\`, \`server.pem\`, \`credentials.json\` and the other names of \`face.secretNames\` are their ending and their name, also when the page calls the file something else and its \`payload\` has such a \`key\`, \`path\` or \`name\`.
 `,
   Mosaic: `
 - The rule says how large the first pieces are, one by one, and the rows after them, over and over. \`row\` is a part of the Mosaic's height on a computer, and of a column on a phone.

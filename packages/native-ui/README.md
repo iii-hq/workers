@@ -1683,7 +1683,9 @@ somewhere (Build, below).
   strips of a palette, the wave of a sound, its first words. The app reads the file (`file`, as in an `Image`) and
   draws it, in colours that are the same in both themes; the script gives the `name`, the `mime` and the `size` it
   knows. It never spins: until something is read, and when nothing can be, the ending and the name stand there. It
-  fills the box it is in, so that has a height. One node a file, and no byte of it in the script.
+  fills the box it is in, so that has a height. One node a file, and no byte of it in the script. A file whose name
+  says that it may hold keys (`.env`, `id_rsa`, `credentials.json`: `face.secretNames`) is never read, whatever the
+  script calls it.
   `pictures` are lighter copies of a picture or a frame of a film, `over` the words over one that stands for more.
 - **`Mosaic`** is pieces of different sizes that touch, as many as a List holds. The items are a `createList`'s, and
   a rule says how large the first pieces are and the rows after them; the app places them, moves them and finds the
@@ -1719,6 +1721,14 @@ somewhere (Build, below).
 
   `iii.env.sendsFiles` is true where the app can do that, which is on a computer. `?upload=files` and `?upload=folder`
   let the person choose instead of dropping.
+
+  **Why only Storage's addresses.** What takes the files is the upload that the iii app has for Storage: whole folders,
+  files over 100 MB, a question for each name that is there, and it goes on after the page is closed. A request of a
+  script's does none of the four, so the node only says where. An address of any other worker's takes nothing, and
+  `iii.env.sendsFiles` is `false` for that worker, so its button isn't shown. **Any other worker has `iii.files`**
+  (catalogue 11, above): the person chooses, and `sendTo` sends each file to a function of the worker's. To have
+  `filesTo` too, a worker would have to tell the app which of its functions say whether a name is there and take a
+  folder's files in pieces; there is no declaration for that yet.
 
 ### Home widgets (catalogue 4)
 

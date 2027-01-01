@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { COLORS, faceOf, kindOf } from '../src/face.mjs'
+import { COLORS, faceOf, isSecretName, kindOf } from '../src/face.mjs'
 import { boundsOf, held, placesOf, unitsOf, wrongRule } from '../src/mosaic.mjs'
 import type { TestHost } from '../src/testing/index.mjs'
 import type { MosaicRule } from '../src/types'
@@ -26,6 +26,18 @@ describe('what catalogue 12 adds to the schema', () => {
       const named = [...JSON.stringify(catalog).matchAll(new RegExp(`\\b${part}\\.([a-z]+)\\b`, 'g'))].map(([, k]) => k)
       for (const key of named) if (key !== 'mjs' && key !== 'json') expect(catalog[part], key).toHaveProperty(key)
     }
+  })
+
+  it('the names that may hold keys: each has a star at one end at most, and the vectors have both answers', () => {
+    const names: string[] = catalog.face.secretNames
+    for (const name of names) {
+      expect(name).toMatch(/^\*?[^*]+$|^[^*]+\*$/)
+      expect(name).toBe(name.toLowerCase())
+      expect(isSecretName(`acme/${name.replace('*', 'quay')}`), name).toBe(true)
+    }
+    const { secrets } = JSON.parse(readFileSync(join(pkg, 'vectors/face.json'), 'utf8'))
+    const said = (secret: boolean) => secrets.filter((c: { secret: boolean }) => c.secret === secret).length
+    expect([said(true), said(false)]).toEqual([21, 11])
   })
 
   it('has a colour for every kind, and its words are read on it', () => {

@@ -26,6 +26,8 @@ export declare const COLORS: Record<FaceKind, { back: string; ink: string; bar?:
 export declare const READS: Record<string, number> & { sound: { places: number; bytes: number } }
 export declare function endingOf(name: string): string
 export declare function kindOf(name: string, mime?: string | null): FaceKind
+export declare function isSecretName(name: string): boolean
+export declare function isSecret(name: string, payload?: unknown): boolean
 export declare function faceOf(
   name: string,
   mime: string | null,
