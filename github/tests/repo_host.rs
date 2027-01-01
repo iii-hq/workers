@@ -559,6 +559,21 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
     // without asking writes nothing, any other did write, but for the reads
     // in `ASKED_ABOUT`.
     let mut texts = Vec::new();
+    // One item, with what is put in the place of its own, beside one that is
+    // still asked for.
+    let linked = |with: &[(&str, &str)]| {
+        let good = json!({ "id": "x", "kind": "issue", "host": "github.com", "scope": "acme/shop", "key": "1" });
+        let mut item = good.clone();
+        with.iter()
+            .for_each(|(name, text)| item[*name] = json!(text));
+        json!({ "items": [item, good] })
+    };
+    for name in ["host", "scope", "key"] {
+        texts.extend(addresses(host).iter().map(|text| {
+            let id = "github::linked-items::read".to_string();
+            (id, "items".to_string(), linked(&[(name, text.as_str())]))
+        }));
+    }
     let real = |id: &str, mut full: Value| {
         for (name, like) in [
             ("repo", "acme/shop"),
@@ -591,6 +606,10 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             "github::pr::ready" => full["undo"] = json!(false),
             "github::issue::reopen" => full["number"] = json!(CLOSED),
             "github::pr::revert" => full["number"] = json!(MERGED),
+            "github::linked-items::read" => full = linked(&[]),
+            "github::linked-items::find" => {
+                full = json!({ "host": "github.com", "scope": "acme/shop", "branch": "feat/x" });
+            }
             _ => {}
         }
         // A gist is named by its hex id; an edit names what to do to a file.
@@ -694,6 +713,25 @@ async fn with_one_login_on_another_host_github_com_is_a_host_to_list() {
     assert_eq!(hosts(&internet.asked()), BTreeSet::from(["ghe.example"]));
     assert!(view("github.com/acme/shop").await.is_err());
     assert!(internet.asked().is_empty());
+    // Of a list, what is on github.com is refused, and nobody is asked for it.
+    let item = |host: &str| json!({ "id": host, "kind": "issue", "host": host, "scope": "acme/shop", "key": "1" });
+    let list = json!({ "items": [item("github.com"), item("ghe.example")] });
+    let got = worker
+        .call("github::linked-items::read", list)
+        .await
+        .unwrap();
+    assert_eq!(got["items"].as_array().unwrap().len(), 1);
+    assert_eq!(got["items"][0]["id"], "ghe.example");
+    let list = json!({ "items": [item("github.com")] });
+    let got = worker.call("github::linked-items::read", list).await;
+    // Refused and not `unread`: asking again would not help.
+    let got = got.unwrap();
+    assert_eq!((&got["items"], &got["unread"]), (&json!([]), &json!([])));
+    assert_eq!(got["refused"][0]["id"], "github.com");
+    assert_eq!(got["refused"][0]["reason"], "other_host");
+    let message = got["refused"][0]["message"].as_str().unwrap();
+    assert!(message.contains("ghe.example"), "{message}");
+    assert_eq!(hosts(&internet.asked()), BTreeSet::from(["ghe.example"]));
     worker.list_hosts(json!(["github.com"])).await;
     // Whatever it is told there: this gh has no login on github.com.
     let _ = view("github.com/acme/shop").await;

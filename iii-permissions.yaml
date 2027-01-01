@@ -1123,6 +1123,10 @@ rules:
   - github::pr::artifact
   - github::pr::artifact-media
   - github::run::failed-log
+  # How the pull requests and issues that a chat links to stand, and which
+  # pull requests a branch has.
+  - github::linked-items::read
+  - github::linked-items::find
   # web::fetch is load-bearing for the system prompt's SDK-reference gate and
   # for verifying `http::on-request` observers; it enforces size/timeout caps
   # and server-side SSRF protection, so it is allowed by default.

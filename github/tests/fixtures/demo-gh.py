@@ -604,7 +604,8 @@ class Graph:
             mergeable='UNKNOWN' if unknown else 'CONFLICTING' if i['conflicts'] else 'MERGEABLE', mergeStateStatus=merge, reviewDecision=decision,
             autoMergeRequest={'mergeMethod': i['auto']} if i['auto'] else None, reviewRequests=[{'requestedReviewer': self.person(w)} for w in waits],
             latestOpinionatedReviews=opinions, reviewThreads=threads, closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
-            commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=False, isInMergeQueue=False,
+            commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False,
+            baseRepository=lambda: self.repo(repo), headRepository=lambda: self.repo(repo), baseRef=lambda: self.ref(repo, i.get('base', 'main')), stack=None, stackEntry=None, isMergeQueueEnabled=False, isInMergeQueue=False,
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
             mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED',
             suggestedReviewers=[{'isAuthor': wrote, 'isCommenter': read, 'reviewer': self.person(who)} for who, wrote, read in i.get('suggested', [])],
@@ -635,7 +636,7 @@ class Graph:
             'milestones': [self.milestone(name, m['title']) for m in r['milestones']],
             'labels': [{'name': n, 'color': c, 'description': d} for n, (c, d) in sorted(self.labels().items())],
             'assignableUsers': [PEOPLE[p] for p in ('ana', 'leo', 'mira')],
-            'defaultBranchRef': None if self.s.get('headless') else {'name': 'main'}, 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'object': lambda expression: self.ends(name, expression),
+            'parent': None, 'defaultBranchRef': None if self.s.get('headless') else {'name': 'main'}, 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'object': lambda expression: self.ends(name, expression),
         }
 
     def branches(self, repo):
@@ -647,7 +648,8 @@ class Graph:
 
     def ref(self, repo, name):
         at = self.branches(repo).get(name.removeprefix('refs/heads/'))
-        return at and {'__typename': 'Ref', 'id': f"REF_{repo}_{name.removeprefix('refs/heads/')}", 'target': {'oid': at}}
+        return at and {'__typename': 'Ref', 'id': f"REF_{repo}_{name.removeprefix('refs/heads/')}", 'target': {'oid': at},
+                      'associatedPullRequests': lambda: [self.item(i) for i in self.s['items'] if (i['repo'], i['kind'], i.get('head')) == (repo, 'pr', name.removeprefix('refs/heads/'))]}
 
     def ends(self, repo, expression):
         found = self.branches(repo)
@@ -688,6 +690,8 @@ class Graph:
                     'is': lambda: v == i['kind'] or v == ('open' if i['state'] == 'OPEN' else 'closed'),
                     'repo': lambda: v == f"acme/{i['repo']}", 'author': lambda: v == i['author'], 'assignee': lambda: v in i['assignees'],
                     'mentions': lambda: any('@' + v in t.get('body', '') for t in i['talk'] + [i]), 'archived': lambda: True, 'sort': lambda: True,
+                    # Also `main-next` for `base:main`, as on GitHub.
+                    'base': lambda: i['kind'] == 'pr' and i.get('base', 'main').startswith(v),
                     'updated': lambda: self.item(i)['updatedAt'] <= v.removeprefix('<='),
                     'label': lambda: v in i['labels'],
                     'review-requested': lambda: i['kind'] == 'pr' and any(r['requestedReviewer']['login'] == v for r in self.item(i)['reviewRequests']),
@@ -782,7 +786,7 @@ def parse(text):
 
 
 CONNECTION = {'nodes', 'edges', 'totalCount', 'pageInfo', 'issueCount', 'checkRunCountsByState', 'statusContextCountsByState'}
-KINDS = {'Actor': {'User', 'Bot'}}
+KINDS = {'Actor': {'User', 'Bot'}, 'IssueOrPullRequest': {'Issue', 'PullRequest'}}
 
 
 def carry_out(graph, query, variables):
@@ -802,6 +806,10 @@ def carry_out(graph, query, variables):
         states = args.get('states')
         if states:
             rows = [r for r in rows if r.get('state', 'OPEN') in (states if isinstance(states, list) else [states])]
+        if 'headRefName' in args:
+            rows = [r for r in rows if r['headRefName'] == args['headRefName']]
+        if 'baseRefName' in args:
+            rows = [r for r in rows if r['baseRefName'] == args['baseRefName']]
         if 'itemTypes' in args:
             wanted = {''.join(p.capitalize() for p in t.split('_')) for t in args['itemTypes']}
             rows = [r for r in rows if r['__typename'] in wanted]

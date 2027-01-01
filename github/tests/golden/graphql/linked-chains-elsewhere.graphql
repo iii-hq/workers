@@ -1,0 +1,8 @@
+query($s0: String!, $o0: String!, $n0: String!, $b0: String!) {
+  r0: search(query: $s0, type: ISSUE, first: 50) { nodes { ...Layer } }
+  c0: repository(owner: $o0, name: $n0) { open: pullRequests(states: OPEN) { totalCount } main: pullRequests(states: OPEN, baseRefName: $b0) { totalCount } }
+}
+fragment Layer on PullRequest {
+  number state baseRefName
+  baseRef { associatedPullRequests(states: OPEN, first: 10) { nodes { number isCrossRepository } } }
+}

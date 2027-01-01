@@ -1,0 +1,33 @@
+query($owner: String!, $name: String!, $branch: String!, $ref: String!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner defaultBranchRef { name }
+    ref(qualifiedName: $ref) {
+      associatedPullRequests(states: OPEN, first: 5, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { headRefOid ...Linked } }
+    }
+    ...Ended
+    parent { ...Ended }
+  }
+}
+fragment Ended on Repository {
+  pullRequests(headRefName: $branch, states: [CLOSED, MERGED], first: 10, orderBy: { field: CREATED_AT, direction: DESC }) {
+    nodes { createdAt headRefOid headRepository { nameWithOwner } ...Linked }
+  }
+}
+fragment Linked on IssueOrPullRequest {
+  ... on PullRequest {
+    title url state isDraft
+    number isCrossRepository baseRefName baseRepository { nameWithOwner defaultBranchRef { name } }
+    stack { id size } stackEntry { position }
+    commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
+      totalCount
+      checkRunCountsByState { state count }
+      statusContextCountsByState { state count }
+      nodes {
+        __typename
+        ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } }
+        ... on StatusContext { context state createdAt }
+      }
+    } } } } }
+  }
+  ... on Issue { title url issueState: state stateReason }
+}

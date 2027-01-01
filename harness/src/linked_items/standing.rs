@@ -270,7 +270,7 @@ async fn forget(deps: &Deps, chat: &str) -> Result<(), HarnessError> {
 /// `session_id` was deleted: so is its record, once whoever changes it now is
 /// done.
 pub(crate) async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
-    let _guard = super::lock(deps, session_id).await;
+    let _guard = super::hold_own(deps, session_id).await;
     forget(deps, session_id).await
 }
 
