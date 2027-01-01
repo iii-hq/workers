@@ -191,7 +191,7 @@ async fn main() -> Result<()> {
                         .map_err(iii_sdk::errors::Error::from)
                 }
             })
-            .description("Run a read-only SQL query and return the result rows."),
+            .description(query::DESCRIPTION),
         );
     }
     {
@@ -897,6 +897,7 @@ async fn main() -> Result<()> {
     // Injectable console UI (function-call renderer) — after the
     // database::* functions so the console can attribute the assets.
     database::ui::register(&iii);
+    let _native_ui = database::native_ui::register(&iii);
 
     tracing::info!("database worker registered 39 functions, waiting for invocations");
     wait_for_shutdown_signal().await?;

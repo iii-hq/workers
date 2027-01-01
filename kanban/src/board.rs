@@ -1023,6 +1023,7 @@ pub(crate) fn record(
         },
         comment_id,
         session_id: caller.as_ref().map(|c| c.session_id.clone()),
+        session_known: caller.as_ref().is_some_and(|c| c.known),
         turn_id: caller.and_then(|c| c.turn_id),
         extra: Extra::new(),
     });

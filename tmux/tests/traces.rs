@@ -186,6 +186,12 @@ async fn no_payload_goes_to_the_traces() {
         ("accounts::login_code", json!(CODE)),
         ("terminal::write", json!(CODE)),
         ("terminal::upload", json!(CODE)),
+        // Not in the worker's list: only the switch for the whole worker keeps
+        // its key out of the traces. Too narrow, so its error is about the size.
+        (
+            "terminal::resize",
+            json!({ "terminal_id": "none", "access_key": "made-up-key", "cols": 1, "rows": 24 }),
+        ),
     ] {
         let function_id = format!("tmux::{name}");
         frame(&wire, &function_id, |f| {
@@ -207,6 +213,7 @@ async fn no_payload_goes_to_the_traces() {
         ("accounts::login_code", 4),
         ("terminal::write", 3),
         ("terminal::upload", 2),
+        ("terminal::resize", 1),
     ] {
         let span = format!("execute tmux::{name}");
         for _ in 0..1200 {
@@ -227,6 +234,15 @@ async fn no_payload_goes_to_the_traces() {
             !refused.iter().any(|error| error.contains(told)),
             "{refused:?}"
         );
+    }
+    // It names the field that was wrong.
+    for (at, field) in [
+        (1, "`code`"),
+        (2, "`secret_code`"),
+        (4, "`data`"),
+        (5, "`data`"),
+    ] {
+        assert!(refused[at].contains(field), "{refused:?}");
     }
     let wire = wire.lock().unwrap();
     let traced = |what: &str| {

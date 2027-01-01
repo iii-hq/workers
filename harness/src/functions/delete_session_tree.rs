@@ -543,7 +543,7 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
             session_id: id.clone(),
             ..Default::default()
         };
-        if let Err(error) = super::ext_turn::stop(deps, &stop).await {
+        if let Err(error) = super::ext_turn::stop(deps, &stop, None).await {
             tracing::warn!(session_id = %id, %error, "could not stop a foreign member before its deletion");
         }
     }
@@ -744,6 +744,7 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     crate::side_chat::delete_lock(deps, id).await?;
     crate::file_ledger::forget(deps, id, timeout).await?;
     deps.context_items.forget(id);
+    deps.context_widgets.forget(id);
     // Approval owns its data. Its existing purge is best effort; explicitly
     // read the inbox afterwards so a failed purge cannot be reported completed.
     // No approval gate on this stack: nothing of it to purge (as the
@@ -921,6 +922,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         entry_id: entry_id.clone(),
         message: AgentMessage::user_text(notification(op)),
         origin: Some(json!({"deletion_operation_id": op.snapshot.operation_id})),
+        sender: None,
         channel: Some(crate::functions::send::DeliveryChannel::Notification),
         written_at: None,
         turn_opts: None,

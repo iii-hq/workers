@@ -1,0 +1,144 @@
+/*
+ * The chat's own colours, corners and shadows, each defined once here and read by name everywhere else.
+ *
+ * `light-dark(light, dark)`: the console sets `color-scheme` with its theme. Menus and dialogs are drawn at the end of
+ * the document under the same attribute, so they follow, too. The console's tokens are pointed at the chat's colours
+ * for what stands in the chat, so that its buttons, menus, switches and fields are of one piece with the page.
+ */
+
+[data-iii-ui="chat-client"] {
+  /* What must be seen: a count of what is unread, a mention of the person, their own reactions. */
+  --color-tc-teal: light-dark(#068c7d, #15c3af);
+  --color-tc-teal-wash: light-dark(#dcefed, #052f2a);
+  --color-tc-teal-words: light-dark(#04685d, #15c3af);
+  --color-tc-on-teal: light-dark(#ffffff, #0a0a0a);
+
+  /* A colour for each person. `hue.ts` has the same ones by name, for the app. The letters on them are black. */
+  --color-tc-hue-blue: #62adff;
+  --color-tc-hue-cyan: #17bcdf;
+  --color-tc-hue-teal: #15c3af;
+  --color-tc-hue-green: #4bc56f;
+  --color-tc-hue-lime: #94ba2f;
+  --color-tc-hue-yellow: #cba508;
+  --color-tc-hue-orange: #f38c1c;
+  --color-tc-hue-red: #f26a60;
+  --color-tc-hue-pink: #f579b4;
+  --color-tc-hue-fuchsia: #dd81e0;
+  --color-tc-hue-purple: #bb8ffe;
+  --color-tc-hue-indigo: #94a0fe;
+  --color-tc-on-hue: #0a0a0a;
+  /* Four of them behind a glyph of their own, for the workers that something can be taken from. */
+  --color-tc-wash-blue: light-dark(#dcecfa, #182a3d);
+  --color-tc-wash-lime: light-dark(#eaeedc, #242d0b);
+  --color-tc-wash-fuchsia: light-dark(#f4e5f4, #351f36);
+  --color-tc-wash-indigo: light-dark(#e9eafc, #24263d);
+  --color-tc-glyph-blue: light-dark(#067ad9, #62adff);
+  --color-tc-glyph-lime: light-dark(#688602, #94ba2f);
+  --color-tc-glyph-fuchsia: light-dark(#af46b3, #dd81e0);
+  --color-tc-glyph-indigo: light-dark(#6166e6, #94a0fe);
+
+  --color-tc-bar: light-dark(#f5f5f5, #171717);
+  --color-tc-second: light-dark(#262626, #d4d4d4);
+  --color-tc-field: light-dark(#ffffff, #1e1e1e);
+  --color-tc-field-edge: light-dark(#dedede, #3a3a3a);
+  --color-tc-add: light-dark(#ffffff, rgb(255 255 255 / 0.04));
+  --color-tc-tray: light-dark(#f4f4f4, #111111);
+  --color-tc-veil: rgb(0 0 0 / 0.6);
+
+  /* the console's names, for what stands in the chat */
+  --color-ink: light-dark(#0a0a0a, #ededed);
+  --color-ink-faint: light-dark(#5f5f5f, #a6a6a6);
+  --color-ink-ghost: light-dark(#6b6b6b, #8e8e8e);
+  --color-ink-disabled: light-dark(#a3a3a3, #5c5c5c);
+  --color-bg: light-dark(#ffffff, #000000);
+  --color-panel: var(--color-bg);
+  --color-sidebar: var(--color-bg);
+  --color-panel-raised: light-dark(#fafafa, #0a0a0a);
+  --color-card-surface: var(--color-panel-raised);
+  --color-popover-surface: light-dark(#ffffff, #171717);
+  --color-dialog-surface: var(--color-popover-surface);
+  --color-surface: var(--color-tc-bar);
+  --color-surface-hover: light-dark(#f0f0f0, #262626);
+  --color-surface-selected: light-dark(#ebebeb, #2b2b2b);
+  --color-surface-active: light-dark(#e0e0e0, #333333);
+  --color-edge: light-dark(#e5e5e5, #1f1f1f);
+  --color-rule: var(--color-edge);
+  --color-card-edge: var(--color-edge);
+  --color-control-edge: light-dark(#d4d4d4, #333333);
+  --color-rule-strong: var(--color-control-edge);
+  --color-popover-edge: var(--color-control-edge);
+  --color-dialog-edge: var(--color-control-edge);
+  --color-ok: light-dark(#2d6a35, #36c98f);
+  --color-alert: light-dark(#c60021, #f87171);
+  --color-alert-strong: var(--color-alert);
+  --color-alert-muted: light-dark(#fde8e8, #2a1010);
+  --color-warn: light-dark(#7a5700, #fccc55);
+  --color-warn-strong: var(--color-warn);
+  --color-warn-muted: light-dark(#fbf3dc, #1e1708);
+  --color-accent: var(--color-ink);
+  --color-accent-fg: light-dark(#fafafa, #0a0a0a);
+  --color-accent-hover: light-dark(#262626, #d4d4d4);
+  --color-accent-muted: var(--color-tc-teal-wash);
+  --color-accent-ink: var(--color-tc-teal-words);
+  --color-accent-border: var(--color-tc-teal);
+  --color-pick: var(--color-tc-teal);
+  --color-pick-wash: var(--color-tc-teal-wash);
+  --color-muted-foreground: var(--color-ink-faint);
+
+  /* and those of its shared components */
+  --background: var(--color-bg);
+  --foreground: var(--color-ink);
+  --card: var(--color-panel-raised);
+  --card-foreground: var(--color-ink);
+  --popover: var(--color-popover-surface);
+  --popover-foreground: var(--color-ink);
+  --primary: var(--color-ink);
+  --primary-foreground: var(--color-accent-fg);
+  --secondary: var(--color-surface-selected);
+  --secondary-foreground: var(--color-ink);
+  --muted: var(--color-surface);
+  --muted-foreground: var(--color-ink-faint);
+  --accent: var(--color-surface-hover);
+  --accent-foreground: var(--color-ink);
+  --border: var(--color-edge);
+  --input: var(--color-control-edge);
+  --destructive: var(--color-alert);
+  --destructive-ink: var(--color-alert);
+  --sidebar: var(--color-bg);
+  --sidebar-foreground: var(--color-ink);
+  --sidebar-border: var(--color-edge);
+
+  /* The console writes a little bolder than the chat is drawn. */
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+
+  /* The corners that the console's scale does not have. */
+  --radius-tc-code: 5px;
+  --radius-tc-tile: 7px;
+  --radius-tc-row: 9px;
+  --radius-tc-bar: 11px;
+  --radius-tc-card: 12px;
+  --radius-tc-chip: 15px;
+  --radius-tc-field: 16px;
+
+  /* One round of the three dots of who is writing. */
+  --tc-writing: 1s;
+  /* A question that is being made: a choice grows, a figure drops on it, and hops while it waits. */
+  --tc-grow: 0.7s;
+  --tc-drop: 0.55s;
+  --tc-hop: 0.8s;
+  --tc-step: 0.16s;
+  --tc-spring: cubic-bezier(0.3, 1.4, 0.5, 1);
+  /* One beat of the dot that says a recording runs. */
+  --tc-beat: 1.4s;
+
+  --shadow-tc-menu: 0 18px 48px light-dark(rgb(0 0 0 / 0.18), rgb(0 0 0 / 0.7));
+  --shadow-floating: var(--shadow-tc-menu), 0 0 0 1px var(--color-popover-edge);
+  /* In the light it has an edge around it; in the dark a pale one inside, as it is lighter than the page. */
+  --shadow-tc-field:
+    0 0 0 1px light-dark(#dedede, transparent), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 0.05)),
+    0 1px 2px light-dark(transparent, rgb(0 0 0 / 0.4)), 0 12px 30px -14px light-dark(rgb(0 0 0 / 0.18), transparent),
+    0 16px 36px -14px light-dark(transparent, rgb(0 0 0 / 0.6));
+  --shadow-tc-chosen: 0 0 0 2px var(--color-panel-raised), 0 0 0 4px var(--color-ink);
+  --shadow-tc-field-focus: inset 0 0 0 1px var(--color-tc-field-edge), 0 16px 36px -14px rgb(0 0 0 / 0.4);
+}
