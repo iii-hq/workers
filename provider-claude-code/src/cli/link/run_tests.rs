@@ -30,6 +30,7 @@ agents)
   fi ;;
 stop) touch "$root/stopped" ;;
 --output-format*)
+  [ -e "$root/ending" ] && touch "$root/overlap"
   for arg in "$@"; do case "$arg" in --session-id=*|--resume=*) session=${arg#*=} ;; esac; done
   file="PROJECT/$session.jsonl"
   trap '[ -e "$root/says-cut" ] && echo "{\"type\":\"user\",\"uuid\":\"cut\",\"message\":{\"role\":\"user\",\"content\":\"[Request interrupted by user]\"}}" >> "$file"; exit 143' TERM
@@ -87,7 +88,14 @@ stop) touch "$root/stopped" ;;
       said="{\"type\":\"assistant\",\"uuid\":\"a-$uuid\",\"message\":{\"id\":\"msg-$uuid\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\"}}"
       echo "$said" >> "$file"
       echo "$said"
-      printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid" ;;
+      printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid"
+      case "$line" in *close-output*)
+        touch "$root/ending"
+        exec >&-
+        sleep 1
+        rm "$root/ending"
+        exit ;;
+      esac ;;
     esac
   done ;;
 esac
@@ -536,6 +544,26 @@ async fn a_late_end_is_none_of_what_claude_does_next() {
     assert!(w.turn_is("c1", "w1"));
     open.stop().await.unwrap();
     end_of(&w, "w1").await;
+    w.stop();
+}
+
+#[tokio::test]
+async fn a_new_start_waits_for_the_process_that_closed_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "close-output").await;
+    assert_eq!(end_of(&w, "t1").await["status"], "completed");
+    for _ in 0..200 {
+        if w.links.get("c1").is_none_or(|open| open.ending()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    send(&w, "t2", "bake").await;
+    assert_eq!(end_of(&w, "t2").await["status"], "completed");
+    assert_eq!(starts(&root).len(), 2);
+    assert!(!root.join("overlap").exists());
     w.stop();
 }
 

@@ -144,8 +144,9 @@ impl Worker {
 
     /// Ends the Claude Code the conversation talks to, if it does.
     pub(crate) async fn end_link(&self, id: &str) {
-        if let Some(open) = self.links.take(id) {
+        if let Some(open) = self.links.get(id) {
             open.end().await;
+            self.links.drop_ended(id, &open);
         }
     }
 

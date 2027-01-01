@@ -99,10 +99,6 @@ impl Links {
         true
     }
 
-    pub fn take(&self, id: &str) -> Option<Arc<Open>> {
-        self.lock().remove(id)
-    }
-
     /// Takes `open` out, unless a later one is in its place.
     pub fn drop_ended(&self, id: &str, open: &Arc<Open>) {
         let mut links = self.lock();
@@ -521,9 +517,9 @@ impl Open {
         self.running.try_lock().ok()?.as_ref()?.pid()
     }
 
-    /// Whether [`Open::end`] was called: nothing new goes to this one.
+    /// Once the output ends or we start closing, nothing new goes here.
     pub fn ending(&self) -> bool {
-        self.ending.load(Ordering::SeqCst)
+        self.ending.load(Ordering::SeqCst) || self.link.ended()
     }
 }
 

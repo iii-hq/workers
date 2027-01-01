@@ -94,6 +94,10 @@ pub fn connect(
 }
 
 impl Link {
+    pub(super) fn ended(&self) -> bool {
+        self.requests.lock().is_none()
+    }
+
     /// A request of this worker's, and its answer.
     pub async fn ask(
         &self,

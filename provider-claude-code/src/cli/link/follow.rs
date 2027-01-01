@@ -63,10 +63,10 @@ impl Worker {
         if self.links.closed() {
             return;
         }
-        // First: a turn that starts now starts another.
+        // A new turn sees it ending and waits for the same child.
+        open.end().await;
         self.links.drop_ended(&id, &open);
         self.on_news(&id, &open, open.gone()).await;
-        open.end().await;
         tracing::info!(session = %id, "Claude Code ended");
     }
 
