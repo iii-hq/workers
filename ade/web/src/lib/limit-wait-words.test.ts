@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { TimeStyle } from '@/lib/claude-accounts-words'
-import { limitWaitRowWords } from './limit-wait-words'
+import {
+  limitWaitRowWords,
+} from './limit-wait-words'
 import { type LimitWait, parseLimitWait } from './limit-waits'
 
 const at = (iso: string) => Date.parse(`2026-12-${iso}:00Z`)

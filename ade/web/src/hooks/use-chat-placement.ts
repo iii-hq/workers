@@ -11,13 +11,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import {
-  canReadLimits,
-  carriesOnByItself,
-  limitBells,
-  limitRecord,
-  useLimitWatch,
-} from '@/hooks/use-limit-waits'
+import { carriesOnByItself, useLimitWatch } from '@/hooks/use-limit-waits'
 import {
   listNeedsYou,
   subscribeWakesSnoozed,
@@ -44,8 +38,9 @@ import type {
   SessionMeta,
   StatusChangedEvent,
 } from '@/lib/sessions/types'
-import { isLimited, statusFailureOf } from '@/lib/status-failure'
+import { statusFailureOf } from '@/lib/status-failure'
 import type { Conversation } from '@/types/chat'
+import { useChatSettings } from './use-chat-settings'
 import { usePlacedSessions } from './use-placed-sessions'
 
 /** Asleep until then, for good (`{}`), or awake (`null`). */
@@ -91,7 +86,6 @@ export function createChatPlaces() {
     heard: ({ session_id, metadata, timestamp }: MetaUpdatedEvent) =>
       snoozes.heard(session_id, metadata, timestamp),
     forget(id: string) {
-      limitBells.forget(id)
       snoozes.forget(id)
     },
   }
@@ -133,6 +127,7 @@ export function useChatPlacement({
         .then(listNeedsYou)
         .catch(() => {})
   }, [possible, listReads])
+  const { carryOn } = useChatSettings(available)
   // The bell rings on pages without a chat list too.
   useLimitWatch(available)
   const version = useSyncExternalStore(snoozes.subscribe, snoozes.getSnapshot)
@@ -202,30 +197,26 @@ export function useChatPlacement({
     () => ({ available, set, now }),
     [available, set, now],
   )
-  /** Only a confirmed retry keeps a failure quiet. Keep the original bell
-   * until the harness reports the outcome for this turn. */
+  /** Whether the chat sleeps on although its turn ended: nobody is told. */
   const sleepsThrough = useCallback(
-    (event: StatusChangedEvent, ring: () => void) => {
-      const { session_id: id, status, status_reason, status_failure } = event
-      const asleep = snoozeHolds(now(id), Date.now())
-      const wait = limitRecord(id)
-      limitBells.status(event, wait, asleep)
-      if (!asleep) return false
-      if (
-        isLimited({ status, statusFailure: statusFailureOf(status_failure) })
-      ) {
-        if (event.previous_status === 'working')
-          limitBells.hold(event, wait, canReadLimits(), () => {
-            if (!isArchived(id)) ring()
-          })
-        return true
-      }
-      return (
-        (status === 'error' && carriesOnByItself(id)) ||
-        !endWakes({ status, statusReason: status_reason })
-      )
-    },
-    [now, isArchived],
+    ({
+      session_id,
+      status,
+      status_reason,
+      status_failure,
+    }: StatusChangedEvent) =>
+      snoozeHolds(now(session_id), Date.now()) &&
+      // A try that failed is not the end of it: it would ring every hour.
+      ((status === 'error' && carriesOnByItself(session_id)) ||
+        !endWakes(
+          {
+            status,
+            statusReason: status_reason,
+            statusFailure: statusFailureOf(status_failure),
+          },
+          carryOn === true,
+        )),
+    [now, carryOn],
   )
   return { snoozing, placed, sleepsThrough }
 }

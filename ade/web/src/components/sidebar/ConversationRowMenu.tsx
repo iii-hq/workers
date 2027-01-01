@@ -79,11 +79,7 @@ export function ConversationRowMenu({
               }}
             >
               {projects.map((project) => (
-                <ChatMenuRadioItem
-                  key={project.id}
-                  value={project.id}
-                  label={project.name}
-                >
+                <ChatMenuRadioItem key={project.id} value={project.id} label={project.name}>
                   <ProjectIcon project={project} />
                   <span className="truncate">{project.name}</span>
                 </ChatMenuRadioItem>

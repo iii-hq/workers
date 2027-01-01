@@ -18,6 +18,7 @@ import {
 } from '@/lib/sessions/api'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
+import { seedChatSettingsForTests } from './use-chat-settings'
 import { type ConversationsApi, useConversations } from './use-conversations'
 import { resetLimitWaitsForTests } from './use-limit-waits'
 
@@ -290,13 +291,26 @@ it('a sleeping chat does not ring when its turn ends, but when it needs the pers
   expect(rang()).toEqual(['b'])
   await ends('a', { status: 'error' })
   expect(rang()).toEqual(['b', 'a'])
-  // Without a harness record the failure must reach the bell.
-  await ends('a', {
+  // At its usage limit it goes on by itself, where chats do.
+  const limit = {
     status: 'error',
-    timestamp: 200,
     status_failure: { code: 'llm.usage_limit' },
-  })
+  }
+  const settings = (carry_on: boolean) =>
+    act(async () =>
+      seedChatSettingsForTests({
+        limits: { carry_on },
+        descriptions: {},
+      } as never),
+    )
+  await settings(true)
+  await ends('a', { status: 'working', previous_status: 'error' })
+  await ends('a', { ...limit, timestamp: 200 })
+  expect(rang()).toHaveLength(2)
+  await settings(false)
+  await ends('a', { ...limit, timestamp: 300 })
   expect(rang()).toEqual(['b', 'a', 'a'])
+  await settings(null as never)
 })
 
 // Prevents: a sleeping chat that rings every hour while its provider is away, also
@@ -361,56 +375,4 @@ it('an engine without snooze is asked for nothing, and shows none', async () => 
   expect(listSnoozedSessions).not.toHaveBeenCalled()
   expect(api.snoozing.available).toBe(false)
   expect(api.conversations.every((c) => !('snoozed' in c))).toBe(true)
-})
-
-it('rings for the original snoozed failure when the harness gives up, once', async () => {
-  const sleeps = {
-    ...session('a', { at: 1, until: LATER }),
-    status: 'working' as const,
-  }
-  vi.mocked(listSessions).mockResolvedValue([sleeps])
-  vi.mocked(listSnoozedSessions).mockResolvedValue(page(sleeps))
-  let changed: (payload: unknown) => void = () => {}
-  vi.mocked(getIiiClient).mockResolvedValue({
-    call: async (id: string) =>
-      id === 'harness::needs-you::list' ? needsYou : { waits: [] },
-    on: (id: string, listener: typeof changed) => {
-      if (id.startsWith('ade::limits-watch')) changed = listener
-      return () => {}
-    },
-    observe: () => () => {},
-    addConnectionStateListener: (listener: typeof connect) => {
-      listener('connected')
-      return () => {}
-    },
-  } as never)
-  await boot({ snooze: true, needsYou: true, limits: true })
-  const failed = {
-    session_id: 'a',
-    status: 'error',
-    previous_status: 'working',
-    timestamp: 100,
-    status_failure: { code: 'llm.usage_limit' },
-  } as const
-  await act(async () => {
-    vi.mocked(subscribeSessionDirectory)
-      .mock.calls.at(-1)?.[1]
-      .onStatusChanged?.(failed)
-  })
-  const report = (state: string) =>
-    act(async () => {
-      changed({
-        session_id: 'a',
-        wait: { session_id: 'a', turn_id: 't', state, due_at_ms: 200 },
-      })
-    })
-  await report('waiting')
-  expect(ringForCompletionEvent).not.toHaveBeenCalled()
-  await report('gave_up')
-  await report('gave_up')
-  expect(ringForCompletionEvent).toHaveBeenCalledExactlyOnceWith(
-    failed,
-    expect.objectContaining({ status: 'working' }),
-  )
-  await act(async () => resetLimitWaitsForTests())
 })

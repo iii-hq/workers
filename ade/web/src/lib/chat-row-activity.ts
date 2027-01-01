@@ -100,10 +100,7 @@ export function rowActivity(
     return holds ? 'question' : activity
   }
   if (status === 'error') {
-    if (conversation.carriesOn) {
-      if (needsYou === 'action') return 'action'
-      return needsYou ? 'question' : 'limit-wait'
-    }
+    if (conversation.carriesOn) return needsYou === 'action' ? 'action' : needsYou ? 'question' : 'limit-wait'
     return isLimited(conversation) ? 'limited' : 'error'
   }
   if (isAwaitingAnswer(conversation)) return 'question'

@@ -1,8 +1,4 @@
-import {
-  daysBetween,
-  resetCompact,
-  type TimeStyle,
-} from '@/lib/claude-accounts-words'
+import { daysBetween, resetCompact, type TimeStyle } from '@/lib/claude-accounts-words'
 import type { LimitWait } from '@/lib/limit-waits'
 
 const REACHED = 'Usage limit reached'
