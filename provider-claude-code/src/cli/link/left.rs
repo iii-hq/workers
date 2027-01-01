@@ -28,6 +28,15 @@ impl Mark {
         Self::now(self.pid).as_ref() == Some(self)
     }
 
+    fn leader_gone(&self) -> bool {
+        let Ok(pid) = i32::try_from(self.pid) else {
+            return false;
+        };
+        // SAFETY: signal 0 only checks existence. No permission is not gone.
+        let result = unsafe { libc::kill(pid, 0) };
+        result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+
     /// Signals the group it leads.
     fn signal(&self, signal: i32) {
         // 0 would be this worker's own group, 1 everybody's.
@@ -42,6 +51,10 @@ impl Mark {
         for signal in [libc::SIGTERM, libc::SIGKILL] {
             let until = std::time::Instant::now() + PATIENCE;
             if !self.runs() {
+                // Only after our TERM. A surviving group still owns its number.
+                if signal == libc::SIGKILL && self.leader_gone() {
+                    self.signal(signal);
+                }
                 return;
             }
             self.signal(signal);
@@ -93,6 +106,39 @@ impl Worker {
 mod tests {
     use super::*;
     use std::os::unix::process::CommandExt;
+
+    #[tokio::test]
+    async fn the_group_ends_even_when_its_leader_exits_first() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        let mut leader = Command::new("/bin/sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mark = Mark::now(leader.id()).unwrap();
+        let mut other = Command::new("/bin/sh")
+            .args(["-c", "trap '' TERM; printf x; exec sleep 30"])
+            .process_group(leader.id() as i32)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        other.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
+        let waits = tokio::task::spawn_blocking(move || leader.wait().unwrap());
+        mark.end().await;
+        assert!(!waits.await.unwrap().success());
+        for _ in 0..100 {
+            if let Some(status) = other.try_wait().unwrap() {
+                use std::os::unix::process::ExitStatusExt;
+                assert_eq!(status.signal(), Some(libc::SIGKILL));
+                return;
+            }
+            tokio::time::sleep(PAUSE).await;
+        }
+        other.kill().unwrap();
+        other.wait().unwrap();
+        panic!("a group member survived");
+    }
 
     // Prevents: another program ended for having the number a Claude Code had.
     #[tokio::test]
