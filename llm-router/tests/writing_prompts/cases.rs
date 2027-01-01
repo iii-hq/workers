@@ -196,6 +196,7 @@ pub fn all() -> Vec<Case> {
     let mut cases = titles();
     cases.extend(drafts());
     cases.extend(names());
+    cases.extend(crate::everyday::all());
     cases.extend(crate::items::all());
     cases
 }

@@ -122,4 +122,6 @@ host_can_chat: false          # let who works at this machine chat from this sam
   have kept.
 - There is no forward secrecy: who takes a machine's keys can read what that
   machine could.
-- A deleted message is erased from the disk, with its files.
+- A deleted message is erased from the disk, with its files. So is a file that
+  was never sent, once the machine that put it there says so: at once, or after
+  7 days.

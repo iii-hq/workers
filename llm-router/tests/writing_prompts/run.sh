@@ -5,7 +5,7 @@
 #
 # Needs cargo, node, an iii CLI (III_BIN, or iii on the PATH) and
 # ANTHROPIC_API_KEY. Starts an engine of its own with iii's released llm-router
-# and provider-anthropic. About 270 short calls; every text is made up.
+# and provider-anthropic. About 330 short calls; every text is made up.
 #
 #   WRITING_MODEL        another model (provider::model), of Anthropic's
 #   WRITING_API_URL      another address for it, such as a made-up server

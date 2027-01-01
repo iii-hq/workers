@@ -13,12 +13,12 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use iii_chat_protocol::api::{
-    APPEND, ASK_DOMAIN, Append, Appended, Ask, ENTRIES, EntriesAnswer, EntriesGet, Event, FILE_GET,
-    FILE_PUT, FileChunk, FileGet, FilePut, KEYS_ADD, KeysAdd, LEAVE_DOMAIN, Leave, MACHINE_ASK,
-    MACHINE_DISMISS, MACHINE_LEAVE, MUTE, MachineAsk, MachineDismiss, MachineLeave, MuteSet,
-    PERSON_CREATE, PERSON_EXTEND, PERSON_GET, PersonCreate, PersonExtend, PersonGet,
-    PersonGetAnswer, READ, STATE, StateAnswer, StateGet, Stored, TYPING, ThreadRead, Typing,
-    UNKNOWN,
+    APPEND, ASK_DOMAIN, Append, Appended, Ask, ENTRIES, EntriesAnswer, EntriesGet, Event,
+    FILE_DROP, FILE_GET, FILE_PUT, FileChunk, FileDrop, FileGet, FilePut, KEYS_ADD, KeysAdd,
+    LEAVE_DOMAIN, Leave, MACHINE_ASK, MACHINE_DISMISS, MACHINE_LEAVE, MUTE, MachineAsk,
+    MachineDismiss, MachineLeave, MuteSet, PERSON_CREATE, PERSON_EXTEND, PERSON_GET, PersonCreate,
+    PersonExtend, PersonGet, PersonGetAnswer, READ, STATE, StateAnswer, StateGet, Stored, TYPING,
+    ThreadRead, Typing, UNKNOWN,
 };
 use iii_chat_protocol::chain::{self, Chain, LinkBody, PersonBox, PersonKey};
 use iii_chat_protocol::conversation::{
@@ -101,6 +101,11 @@ pub enum Note {
         name: String,
         waiting: bool,
     },
+    /// What an agent wrote for the person to send is another there.
+    Held {
+        conversation: String,
+        thread: Option<String>,
+    },
 }
 
 pub struct Session {
@@ -141,6 +146,8 @@ const FEATURES: &str = "features";
 const ASK_AGAIN_MS: i64 = 50 * 60 * 1000;
 /// How long a machine that waits reads the open channels before it shows its code: mostly they are there at once.
 const LOOK_FIRST: Duration = Duration::from_secs(2);
+/// A file that was put and is not sent by then goes.
+const UNSENT_FOR: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The server can not be reached now; the same call may work later.
 pub const OFFLINE: &str = "OFFLINE";
@@ -912,7 +919,8 @@ impl Session {
         Ok(known)
     }
 
-    pub(crate) fn tell_touched(&self, all: Vec<Touched>) {
+    pub(crate) fn tell_touched(&self, mut all: Vec<Touched>) {
+        self.say_answers_gone(&mut all);
         let mut messages: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let (mut new, mut personal) = (Vec::new(), Vec::new());
         let (mut lists, mut emoji) = (false, false);
@@ -1755,6 +1763,50 @@ impl Session {
                 })
             })
             .collect()
+    }
+
+    /// Takes away a file that was put here and is sent in no message, on this machine and on the server. One that is not
+    /// known is as good as gone.
+    pub async fn drop_file(&self, id: &str) -> Res<()> {
+        self.need_ready()?;
+        check_id(id)?;
+        let conversation = {
+            let core = self.core();
+            if core.store.is_sent(id)? {
+                return Err(ChatError::new("FILE_IN_USE", "A message has this file."));
+            }
+            let Some(conversation) = core.store.upload_to(id)? else {
+                return Ok(());
+            };
+            let _ = std::fs::remove_file(core.store.file_path(id)?);
+            conversation
+        };
+        let id = id.to_owned();
+        let drop = FileDrop {
+            conversation,
+            id: id.clone(),
+        };
+        match self.ask::<Value>(FILE_DROP, drop).await {
+            // The server is away: it stays known here, for [`Self::sweep`].
+            Err(error) if passing(&error) => Ok(()),
+            // Or it does not know how, and keeps it.
+            _ => self.core().store.drop_upload(&id),
+        }
+    }
+
+    /// Takes away the files that were put here long ago and never sent. Only who put them can tell: the server can not
+    /// read which files a private message has.
+    pub async fn sweep(&self) -> Res<()> {
+        let old = self.core().store.uploads_before(now_ms() - UNSENT_FOR)?;
+        for id in old {
+            match self.drop_file(&id).await {
+                Err(error) if error.code == "FILE_IN_USE" => {
+                    self.core().store.drop_upload(&id)?;
+                }
+                other => other?,
+            }
+        }
+        Ok(())
     }
 
     /// The names of `people` that are not in the chat yet, so that a caller can say it before trying.
