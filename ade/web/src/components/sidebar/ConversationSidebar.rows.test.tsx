@@ -97,6 +97,26 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('the chats of saved schedules', () => {
+  const conversations = [
+    chat('Loose'),
+    chat('Digest', {
+      kind: 'automation',
+      sessionMetadata: { cron_schedule: 'a1' },
+    }),
+  ]
+
+  it('are listed in a view saved before their tick, and not once it is off', () => {
+    render({ grouping: 'recent' }, { conversations })
+    expect(row('Digest')).not.toBeNull()
+    act(() => root.unmount())
+    root = createRoot(host)
+    render({ grouping: 'recent', schedules: false }, { conversations })
+    expect(row('Digest')).toBeNull()
+    expect(row('Loose')).not.toBeNull()
+  })
+})
+
 describe('the chat list’s row forms', () => {
   it('gives a view saved before the setting detailed rows', () => {
     render({ grouping: 'recent' })

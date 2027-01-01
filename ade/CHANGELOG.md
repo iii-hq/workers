@@ -23,6 +23,9 @@
   conversations, and the sub-agents and side chats beside them no longer count, a workflow's
   included. Older ones come with "Load more" at the end of the list, and the number on a group counts
   its conversations only.
+- **Schedules have a tick of their own in the chat list.** The chats your saved schedules run in
+  are still listed with yours; to hide them, untick Schedules under Type in the list's view options.
+  Automation no longer counts them in.
 - **An agent settles where a worker's new page opens before it writes one.** The iii app doesn't show
   an ADE page and the ADE doesn't draw a native screen, and the skills said neither. When the person
   didn't say, the agent looks at where the conversation comes from: in the iii app it makes the native

@@ -61,7 +61,7 @@ import {
   type ConversationListView,
   DEFAULT_CONVERSATION_LIST_VIEW,
   effectiveConversationKind,
-  filterConversationsByKind,
+  filterConversationsByType,
   parseConversationListView,
   sortConversationRoots,
 } from '@/lib/conversation-view'
@@ -637,8 +637,8 @@ export function ConversationSidebar({
     [conversations],
   )
   const visible = useMemo(
-    () => filterConversationsByKind(started, view.kinds),
-    [started, view.kinds],
+    () => filterConversationsByType(started, view),
+    [started, view],
   )
   const byId = useMemo(
     () => new Map(conversations.map((c) => [c.id, c])),
