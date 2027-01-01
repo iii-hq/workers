@@ -158,5 +158,10 @@ it('marks Stop, for an answer and for what runs in the background', async () => 
       />
     </>,
   )
-  expect(marked('stop')).toEqual(['stop generating', 'Stop shell 1'])
+  // The message box draws its button for a phone and for a wide screen.
+  expect(marked('stop')).toEqual([
+    'stop generating',
+    'stop generating',
+    'Stop shell 1',
+  ])
 })

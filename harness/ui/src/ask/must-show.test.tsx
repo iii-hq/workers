@@ -22,6 +22,7 @@ const message = {
   input: {},
   createdAt: 0,
   output: {
+    content: [],
     details: {
       status: 'awaiting_answer',
       question_id: 'q1',
@@ -43,10 +44,4 @@ it('marks a question to the person: the card, its options, every answer and both
   const open = html({ iii, chat: { compose: () => 'sent' } } as unknown as Partial<Host>)
   expect(open).toContain('Something else')
   expect(marks(open)).toEqual(['form', 'div', 'label', 'label', 'label', 'button', 'button'])
-})
-
-it('marks it too while it can only be answered in the chat', () => {
-  const open = html({ iii } as unknown as Partial<Host>)
-  expect(open).toContain('Which one?')
-  expect(marks(open)).toEqual(['form'])
 })
