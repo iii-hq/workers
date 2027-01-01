@@ -83,7 +83,7 @@
             "type": "null"
           }
         ],
-        "description": "Default `\"full\"`. `\"usage\"` returns each message without the content a usage reader never looks at: assistant content keeps only its `function_call` blocks (with `arguments: null`); user, function result and custom-role content is empty and their `details` null; `origin` is left out. Role, usage, model/provider, stop reason, timestamps, `is_error` and `function_id` stay, so every message still parses as an `AgentMessage`. `kind: \"custom\"` entries (`include_custom`) come back as stored."
+        "description": "Default `\"full\"`. `\"usage\"` returns each message without the content a usage reader never looks at: assistant content keeps only its `function_call` blocks (with `arguments: null`); user, function result and custom-role content is empty and their `details` null; `origin` and `sender` are left out. Role, usage, model/provider, stop reason, timestamps, `is_error` and `function_id` stay, so every message still parses as an `AgentMessage`. `kind: \"custom\"` entries (`include_custom`) come back as stored."
       },
       "cursor": {
         "description": "Opaque pagination cursor from a previous response.",
@@ -610,10 +610,49 @@
               "object",
               "null"
             ]
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MessageSender"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who sent the message, when the writer knew it was not a person here: `{ kind: \"session\", session_id, title }` for another chat's agent. Absent proves nothing about who wrote it."
           }
         },
         "required": [
           "entry_id"
+        ],
+        "type": "object"
+      },
+      "MessageSender": {
+        "additionalProperties": true,
+        "description": "What sent a message. Kept as written: this worker reads none of it, so a kind it does not know is stored and handed out like any other.",
+        "properties": {
+          "kind": {
+            "description": "`session`: the agent of a chat. A reader ignores a kind it does not know.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "`session`: the chat that sent it, this one included.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "`session`: that chat's title when it sent the message. Only for a chat that is gone; a reader shows the live title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
         ],
         "type": "object"
       },

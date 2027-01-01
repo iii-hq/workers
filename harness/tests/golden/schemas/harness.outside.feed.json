@@ -1,0 +1,57 @@
+{
+  "args_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "args": true,
+      "by": {
+        "description": "What observes, by one name for one thing at one version (`widget:<id>@<version>`).",
+        "type": "string"
+      },
+      "filters": true,
+      "function_id": {
+        "description": "The function to observe.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "by",
+      "function_id",
+      "session_id"
+    ],
+    "title": "FeedArgs",
+    "type": "object"
+  },
+  "function_id": "harness::outside::feed",
+  "request_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "One event, for one observer.",
+    "properties": {
+      "event": true,
+      "observer": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "event",
+      "observer"
+    ],
+    "title": "Feeding",
+    "type": "object"
+  },
+  "response_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "What the observer gets of it.",
+    "properties": {
+      "event": true
+    },
+    "required": [
+      "event"
+    ],
+    "title": "Fed",
+    "type": "object"
+  }
+}
