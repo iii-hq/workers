@@ -527,11 +527,18 @@ describe('one chat', () => {
   it('sends nothing for a chat that is deleted while it starts', async () => {
     mocks.startNewChat.mockReturnValue(new Promise(() => {}))
     const draft = chat()
+    // Only a start that is over lets go of what was made for the chat.
+    const starting: boolean[] = []
+    mocks.notSent.mockImplementationOnce((id: string) => {
+      starting.push(isChatStarting(id))
+    })
     const run = startInBackground(message, [draft], deps)
     await vi.waitFor(() => expect(mocks.startNewChat).toHaveBeenCalled())
     list = []
     stopChatStart(draft.id)
     expect((await run)[0].state).toBe('deleted')
+    expect(mocks.notSent).toHaveBeenCalledWith(draft.id)
+    expect(starting).toEqual([false])
     expect(send).not.toHaveBeenCalled()
     expect(texts.size).toBe(0)
     expect(heldMessages()).toEqual([])

@@ -258,7 +258,7 @@ async function startOne(
     // What was made while it was written is taken; with a place it has its own.
     if (place) notSent(id)
     else messageGoesOut(id)
-    const start = place ?? (await orStop(startWatched(draft, message.text)))
+    const start = place ?? (await startWatched(draft, message.text, orStop))
     const folder = start?.folder ?? draft.workingDir ?? null
     if (folder && !start?.worktree) await orStop(checkFolder(folder))
     await orStop(
@@ -336,6 +336,9 @@ async function startOne(
     goesOn = false
     if (!deps.chats.hasConversation(id)) {
       releaseMessage(id)
+      // What was made for it goes too, now that this start has let go of it.
+      begun.end()
+      notSent(id)
       return { chatId: id, state: 'deleted', notices }
     }
     // Made for this chat, and nothing has run in it: its next try gets it.
@@ -378,6 +381,7 @@ export async function noticeInterruptedSends(
 async function startWatched(
   draft: Conversation,
   title: string,
+  orStop: <T>(work: Promise<T>) => Promise<T>,
 ): Promise<ChatStart | null> {
   const chatId = draft.id
   let asks = false
@@ -395,7 +399,7 @@ async function startWatched(
     look(folderSetup(chatId)?.phase === 'failed'),
   )
   try {
-    return await startNewChat(draft)
+    return await orStop(startNewChat(draft))
   } finally {
     off()
     look(false)
