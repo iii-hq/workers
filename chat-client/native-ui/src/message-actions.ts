@@ -4,8 +4,10 @@ import type { Linked, Message } from './api'
 import { act, call } from './api'
 import { pickFile } from './pages/files'
 import { forwardMessage } from './pages/forward'
+import { joined } from './parts'
 import { quoteIn } from './quote'
 import { outside, status } from './state'
+import { hasTickets } from './things'
 
 /** The message, and what an entry can use. */
 export interface OnMessage {
@@ -18,10 +20,14 @@ export interface OnMessage {
   edit(): void
   /** Opens the usual moments to choose from. */
   remind(): void
+  /** Chooses an agent for it. */
+  agent(): void
+  /** Looks its title over. */
+  ticket(): void
 }
 
 /** In the order they are listed, with a line between them, as in the ADE. */
-const GROUPS = ['waiting', 'answer', 'keep', 'change'] as const
+const GROUPS = ['waiting', 'answer', 'keep', 'hand', 'change'] as const
 
 export interface MessageAction {
   id: string
@@ -39,8 +45,7 @@ export interface MessageAction {
 const sent = ({ message: m }: OnMessage) => !m.sending && !m.error
 
 /** What it says, or what the message it passed on says. */
-export const wordsOf = (m: Message) =>
-  m.forward ? [m.forward.note, m.forward.text].filter(Boolean).join('\n\n') : m.text
+export const wordsOf = (m: Message) => (m.forward ? joined('\n\n', m.forward.note, m.forward.text) : m.text)
 
 export const copyLink = (message: string) =>
   act(async () => {
@@ -88,7 +93,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
     id: 'forward',
     label: 'Forward…',
-    icon: 'arrow-right',
+    icon: 'send',
     group: 'answer',
     when: () => !outside(),
     run: ({ message: m }) => forwardMessage(m),
@@ -128,7 +133,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
     id: 'remind',
     label: (m) => (m.reminder === null ? 'Remind me…' : 'Remove the reminder'),
-    icon: 'timer',
+    icon: 'clock',
     group: 'keep',
     when: () => !outside(),
     run: (on) =>
@@ -147,7 +152,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
     id: 'unread',
     label: 'Mark unread from here',
-    icon: 'eye-off',
+    icon: 'inbox',
     group: 'keep',
     when: (on) => !on.message.mine,
     run: ({ message: m }) =>
@@ -157,11 +162,27 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
       }),
   },
   {
+    id: 'agent',
+    label: 'Give it to an agent',
+    icon: 'bot',
+    group: 'hand',
+    when: () => !outside() && !!status()?.can.agents,
+    run: (on) => on.agent(),
+  },
+  {
+    id: 'ticket',
+    label: 'Make a ticket of it',
+    icon: 'kanban',
+    group: 'hand',
+    when: () => !outside() && hasTickets(),
+    run: (on) => on.ticket(),
+  },
+  {
     id: 'edit',
     label: 'Edit',
     icon: 'pencil',
     group: 'change',
-    when: (on) => on.message.mine && on.writable && (on.message.text !== '' || !!on.message.forward),
+    when: (on) => on.message.mine && on.writable && (on.message.said !== '' || !!on.message.forward),
     run: (on) => on.edit(),
   },
   {

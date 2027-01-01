@@ -1,0 +1,915 @@
+{
+  "conversations": {
+    "c_NHg4cSxBrdHXMqV8Zb1tKd5c": {
+      "conversation": {
+        "archived": false,
+        "at": 1798745173136,
+        "blocked": null,
+        "bookmarks": [],
+        "bookmarks_refused": null,
+        "created_at": 1798745173126,
+        "created_by": {
+          "display_name": "Ana",
+          "name": "ana"
+        },
+        "draft": true,
+        "id": "c_NHg4cSxBrdHXMqV8Zb1tKd5c",
+        "kind": "private",
+        "last": {
+          "at": 1798745173136,
+          "mine": true,
+          "person": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "text": "look again\n\nWhen?\n1️⃣ now"
+        },
+        "level": null,
+        "locked": 0,
+        "main": false,
+        "member": true,
+        "mentions": 1,
+        "muted": false,
+        "people": [
+          {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          {
+            "display_name": "Bia",
+            "name": "bia"
+          }
+        ],
+        "pins": 1,
+        "section": null,
+        "seen": 0,
+        "starred": false,
+        "title": "finance",
+        "topic": "the books",
+        "unread": 1
+      },
+      "messages": [
+        {
+          "about": null,
+          "agent": false,
+          "also": false,
+          "app": null,
+          "at": 1798745173126,
+          "conversation": "c_NHg4cSxBrdHXMqV8Zb1tKd5c",
+          "deleted": false,
+          "doubt": null,
+          "edited": false,
+          "error": null,
+          "files": [],
+          "forward": null,
+          "happened": "created #finance and added Bia",
+          "id": "c09b8aab-7015-45bd-9ba6-edb9a660fb9a",
+          "me": false,
+          "mentions_me": false,
+          "mine": true,
+          "outbox_id": null,
+          "person": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "pinned": null,
+          "previews": [],
+          "reactions": [],
+          "reminder": null,
+          "replies": null,
+          "saved": false,
+          "sending": null,
+          "seq": 1,
+          "text": "",
+          "thread": null
+        },
+        {
+          "about": null,
+          "agent": false,
+          "also": false,
+          "app": null,
+          "at": 1798745173134,
+          "conversation": "c_NHg4cSxBrdHXMqV8Zb1tKd5c",
+          "deleted": false,
+          "doubt": null,
+          "edited": false,
+          "error": null,
+          "files": [],
+          "forward": null,
+          "happened": null,
+          "id": "1ad3c16b-7861-421f-b40d-45e57f45be0b",
+          "me": false,
+          "mentions_me": true,
+          "mine": false,
+          "outbox_id": null,
+          "person": {
+            "display_name": "Bia",
+            "name": "bia"
+          },
+          "pinned": null,
+          "previews": [],
+          "reactions": [
+            {
+              "emoji": "1️⃣",
+              "mine": true,
+              "people": [
+                {
+                  "display_name": "Ana",
+                  "name": "ana"
+                }
+              ]
+            },
+            {
+              "emoji": "👍",
+              "mine": true,
+              "people": [
+                {
+                  "display_name": "Ana",
+                  "name": "ana"
+                }
+              ]
+            }
+          ],
+          "reminder": null,
+          "replies": null,
+          "saved": false,
+          "sending": null,
+          "seq": 2,
+          "text": "1️⃣ or 2️⃣, @ana?",
+          "thread": null
+        },
+        {
+          "about": null,
+          "agent": false,
+          "also": false,
+          "app": {
+            "icon": "🚀",
+            "name": "Deploys"
+          },
+          "at": 1798745173136,
+          "conversation": "c_NHg4cSxBrdHXMqV8Zb1tKd5c",
+          "deleted": false,
+          "doubt": null,
+          "edited": true,
+          "error": null,
+          "files": [
+            {
+              "height": null,
+              "id": "3a53625c-8a11-4bbf-95da-b7e068363402",
+              "mime": "audio/wav",
+              "name": "sound.wav",
+              "size": 5,
+              "width": null
+            }
+          ],
+          "forward": null,
+          "happened": null,
+          "id": "c886b7e2-39c8-4774-894c-a57608d76937",
+          "me": false,
+          "mentions_me": false,
+          "mine": true,
+          "outbox_id": null,
+          "person": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "pinned": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "previews": [
+            {
+              "image": null,
+              "site": "",
+              "text": "",
+              "title": "iii",
+              "url": "https://iii.dev"
+            }
+          ],
+          "reactions": [],
+          "reminder": null,
+          "replies": {
+            "count": 1,
+            "last_at": 1798745173138,
+            "people": [
+              {
+                "display_name": "Bia",
+                "name": "bia"
+              }
+            ],
+            "unread": 1
+          },
+          "saved": true,
+          "sending": null,
+          "seq": 7,
+          "text": "look again\n\nWhen?\n1️⃣ now",
+          "thread": null
+        }
+      ],
+      "threads": [
+        [],
+        [],
+        [
+          {
+            "about": null,
+            "agent": false,
+            "also": false,
+            "app": null,
+            "at": 1798745173138,
+            "conversation": "c_NHg4cSxBrdHXMqV8Zb1tKd5c",
+            "deleted": false,
+            "doubt": null,
+            "edited": false,
+            "error": null,
+            "files": [],
+            "forward": null,
+            "happened": null,
+            "id": "c18df975-cff5-4155-95a9-9bc17b530005",
+            "me": false,
+            "mentions_me": false,
+            "mine": false,
+            "outbox_id": null,
+            "person": {
+              "display_name": "Bia",
+              "name": "bia"
+            },
+            "pinned": null,
+            "previews": [],
+            "reactions": [],
+            "reminder": null,
+            "replies": null,
+            "saved": false,
+            "sending": null,
+            "seq": 10,
+            "text": "an answer",
+            "thread": "c886b7e2-39c8-4774-894c-a57608d76937"
+          }
+        ]
+      ]
+    },
+    "c_a4aHdclJJmvQyJvipaORxC5c": {
+      "conversation": {
+        "archived": false,
+        "at": 1798745173131,
+        "blocked": null,
+        "bookmarks": [],
+        "bookmarks_refused": null,
+        "created_at": 1798745173121,
+        "created_by": {
+          "display_name": "Ana",
+          "name": "ana"
+        },
+        "draft": true,
+        "id": "c_a4aHdclJJmvQyJvipaORxC5c",
+        "kind": "open",
+        "last": {
+          "at": 1798745173131,
+          "mine": true,
+          "person": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "text": "look again\n\nWhen?\n1️⃣ now"
+        },
+        "level": null,
+        "locked": 0,
+        "main": true,
+        "member": true,
+        "mentions": 1,
+        "muted": false,
+        "people": [
+          {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          {
+            "display_name": "Bia",
+            "name": "bia"
+          }
+        ],
+        "pins": 1,
+        "section": null,
+        "seen": 0,
+        "starred": true,
+        "title": "general",
+        "topic": "For everyone on the team",
+        "unread": 1
+      },
+      "messages": [
+        {
+          "about": null,
+          "agent": false,
+          "also": false,
+          "app": null,
+          "at": 1798745173121,
+          "conversation": "c_a4aHdclJJmvQyJvipaORxC5c",
+          "deleted": false,
+          "doubt": null,
+          "edited": false,
+          "error": null,
+          "files": [],
+          "forward": null,
+          "happened": "opened the team's chat",
+          "id": "f436f73e-e308-4782-b7cc-c78a3c65b14a",
+          "me": false,
+          "mentions_me": false,
+          "mine": true,
+          "outbox_id": null,
+          "person": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "pinned": null,
+          "previews": [],
+          "reactions": [],
+          "reminder": null,
+          "replies": null,
+          "saved": false,
+          "sending": null,
+          "seq": 1,
+          "text": "",
+          "thread": null
+        },
+        {
+          "about": null,
+          "agent": false,
+          "also": false,
+          "app": null,
+          "at": 1798745173125,
+          "conversation": "c_a4aHdclJJmvQyJvipaORxC5c",
+          "deleted": false,
+          "doubt": null,
+          "edited": false,
+          "error": null,
+          "files": [],
+          "forward": null,
+          "happened": "joined",
+          "id": "863535f4-a506-49e5-9c99-eefff6dd6bf4",
+          "me": false,
+          "mentions_me": false,
+          "mine": false,
+          "outbox_id": null,
+          "person": {
+            "display_name": "Bia",
+            "name": "bia"
+          },
+          "pinned": null,
+          "previews": [],
+          "reactions": [],
+          "reminder": null,
+          "replies": null,
+          "saved": false,
+          "sending": null,
+          "seq": 2,
+          "text": "",
+          "thread": null
+        },
+        {
+          "about": null,
+          "agent": false,
+          "also": false,
+          "app": null,
+          "at": 1798745173129,
+          "conversation": "c_a4aHdclJJmvQyJvipaORxC5c",
+          "deleted": false,
+          "doubt": null,
+          "edited": false,
+          "error": null,
+          "files": [],
+          "forward": null,
+          "happened": null,
+          "id": "3ac82108-995d-4347-9bb7-8e9951c35d38",
+          "me": false,
+          "mentions_me": true,
+          "mine": false,
+          "outbox_id": null,
+          "person": {
+            "display_name": "Bia",
+            "name": "bia"
+          },
+          "pinned": null,
+          "previews": [],
+          "reactions": [
+            {
+              "emoji": "1️⃣",
+              "mine": true,
+              "people": [
+                {
+                  "display_name": "Ana",
+                  "name": "ana"
+                }
+              ]
+            },
+            {
+              "emoji": "👍",
+              "mine": true,
+              "people": [
+                {
+                  "display_name": "Ana",
+                  "name": "ana"
+                }
+              ]
+            }
+          ],
+          "reminder": null,
+          "replies": null,
+          "saved": false,
+          "sending": null,
+          "seq": 3,
+          "text": "1️⃣ or 2️⃣, @ana?",
+          "thread": null
+        },
+        {
+          "about": null,
+          "agent": false,
+          "also": false,
+          "app": {
+            "icon": "🚀",
+            "name": "Deploys"
+          },
+          "at": 1798745173131,
+          "conversation": "c_a4aHdclJJmvQyJvipaORxC5c",
+          "deleted": false,
+          "doubt": null,
+          "edited": true,
+          "error": null,
+          "files": [
+            {
+              "height": null,
+              "id": "e69acf57-5f53-452b-8dae-023b9c8b6be2",
+              "mime": "audio/wav",
+              "name": "sound.wav",
+              "size": 5,
+              "width": null
+            }
+          ],
+          "forward": null,
+          "happened": null,
+          "id": "c178108b-1f34-4713-8feb-d3cc14b96156",
+          "me": false,
+          "mentions_me": false,
+          "mine": true,
+          "outbox_id": null,
+          "person": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "pinned": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "previews": [
+            {
+              "image": null,
+              "site": "",
+              "text": "",
+              "title": "iii",
+              "url": "https://iii.dev"
+            }
+          ],
+          "reactions": [],
+          "reminder": null,
+          "replies": {
+            "count": 1,
+            "last_at": 1798745173133,
+            "people": [
+              {
+                "display_name": "Bia",
+                "name": "bia"
+              }
+            ],
+            "unread": 1
+          },
+          "saved": true,
+          "sending": null,
+          "seq": 8,
+          "text": "look again\n\nWhen?\n1️⃣ now",
+          "thread": null
+        },
+        {
+          "about": null,
+          "agent": false,
+          "also": false,
+          "app": null,
+          "at": 1798745173144,
+          "conversation": "c_a4aHdclJJmvQyJvipaORxC5c",
+          "deleted": false,
+          "doubt": null,
+          "edited": false,
+          "error": null,
+          "files": [],
+          "forward": null,
+          "happened": null,
+          "id": "a4e551bc-22d1-4487-80be-adeca29ea646",
+          "me": false,
+          "mentions_me": false,
+          "mine": true,
+          "outbox_id": "a4e551bc-22d1-4487-80be-adeca29ea646",
+          "person": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "pinned": null,
+          "previews": [],
+          "reactions": [],
+          "reminder": null,
+          "replies": null,
+          "saved": false,
+          "sending": "waiting",
+          "seq": 0,
+          "text": "written on the way",
+          "thread": null
+        }
+      ],
+      "threads": [
+        [],
+        [],
+        [],
+        [
+          {
+            "about": null,
+            "agent": false,
+            "also": false,
+            "app": null,
+            "at": 1798745173133,
+            "conversation": "c_a4aHdclJJmvQyJvipaORxC5c",
+            "deleted": false,
+            "doubt": null,
+            "edited": false,
+            "error": null,
+            "files": [],
+            "forward": null,
+            "happened": null,
+            "id": "716bf599-6eb5-44e1-a4d8-3f8464f20911",
+            "me": false,
+            "mentions_me": false,
+            "mine": false,
+            "outbox_id": null,
+            "person": {
+              "display_name": "Bia",
+              "name": "bia"
+            },
+            "pinned": null,
+            "previews": [],
+            "reactions": [],
+            "reminder": null,
+            "replies": null,
+            "saved": false,
+            "sending": null,
+            "seq": 11,
+            "text": "an answer",
+            "thread": "c178108b-1f34-4713-8feb-d3cc14b96156"
+          }
+        ]
+      ]
+    },
+    "d_2cFTlyiVPCkOVMc5p9N9CH39": {
+      "conversation": {
+        "archived": false,
+        "at": 1798745173143,
+        "blocked": null,
+        "bookmarks": [],
+        "bookmarks_refused": null,
+        "created_at": 1798745173127,
+        "created_by": {
+          "display_name": "Ana",
+          "name": "ana"
+        },
+        "draft": true,
+        "id": "d_2cFTlyiVPCkOVMc5p9N9CH39",
+        "kind": "direct",
+        "last": {
+          "at": 1798745173143,
+          "mine": true,
+          "person": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "text": "from the books\n\n> look again\n>\n> When?\n> 1️⃣ now"
+        },
+        "level": null,
+        "locked": 0,
+        "main": false,
+        "member": true,
+        "mentions": 1,
+        "muted": false,
+        "people": [
+          {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          {
+            "display_name": "Bia",
+            "name": "bia"
+          }
+        ],
+        "pins": 1,
+        "section": null,
+        "seen": 0,
+        "starred": false,
+        "title": "Bia",
+        "topic": "",
+        "unread": 1
+      },
+      "messages": [
+        {
+          "about": null,
+          "agent": false,
+          "also": false,
+          "app": null,
+          "at": 1798745173127,
+          "conversation": "d_2cFTlyiVPCkOVMc5p9N9CH39",
+          "deleted": false,
+          "doubt": null,
+          "edited": false,
+          "error": null,
+          "files": [],
+          "forward": null,
+          "happened": "started this conversation",
+          "id": "9f48531f-5f66-47ba-81cb-cb0751c45d8a",
+          "me": false,
+          "mentions_me": false,
+          "mine": true,
+          "outbox_id": null,
+          "person": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "pinned": null,
+          "previews": [],
+          "reactions": [],
+          "reminder": null,
+          "replies": null,
+          "saved": false,
+          "sending": null,
+          "seq": 1,
+          "text": "",
+          "thread": null
+        },
+        {
+          "about": null,
+          "agent": false,
+          "also": false,
+          "app": null,
+          "at": 1798745173138,
+          "conversation": "d_2cFTlyiVPCkOVMc5p9N9CH39",
+          "deleted": false,
+          "doubt": null,
+          "edited": false,
+          "error": null,
+          "files": [],
+          "forward": null,
+          "happened": null,
+          "id": "e77a597d-8f78-465e-8312-a8c42f89de28",
+          "me": false,
+          "mentions_me": true,
+          "mine": false,
+          "outbox_id": null,
+          "person": {
+            "display_name": "Bia",
+            "name": "bia"
+          },
+          "pinned": null,
+          "previews": [],
+          "reactions": [
+            {
+              "emoji": "1️⃣",
+              "mine": true,
+              "people": [
+                {
+                  "display_name": "Ana",
+                  "name": "ana"
+                }
+              ]
+            },
+            {
+              "emoji": "👍",
+              "mine": true,
+              "people": [
+                {
+                  "display_name": "Ana",
+                  "name": "ana"
+                }
+              ]
+            }
+          ],
+          "reminder": null,
+          "replies": null,
+          "saved": false,
+          "sending": null,
+          "seq": 2,
+          "text": "1️⃣ or 2️⃣, @ana?",
+          "thread": null
+        },
+        {
+          "about": null,
+          "agent": false,
+          "also": false,
+          "app": {
+            "icon": "🚀",
+            "name": "Deploys"
+          },
+          "at": 1798745173140,
+          "conversation": "d_2cFTlyiVPCkOVMc5p9N9CH39",
+          "deleted": false,
+          "doubt": null,
+          "edited": true,
+          "error": null,
+          "files": [
+            {
+              "height": null,
+              "id": "afb81621-4fd6-462c-965b-7a07ac46eea2",
+              "mime": "audio/wav",
+              "name": "sound.wav",
+              "size": 5,
+              "width": null
+            }
+          ],
+          "forward": null,
+          "happened": null,
+          "id": "76fe2380-b144-405e-9ffa-e46bb96084ed",
+          "me": false,
+          "mentions_me": false,
+          "mine": true,
+          "outbox_id": null,
+          "person": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "pinned": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "previews": [
+            {
+              "image": null,
+              "site": "",
+              "text": "",
+              "title": "iii",
+              "url": "https://iii.dev"
+            }
+          ],
+          "reactions": [],
+          "reminder": null,
+          "replies": {
+            "count": 1,
+            "last_at": 1798745173142,
+            "people": [
+              {
+                "display_name": "Bia",
+                "name": "bia"
+              }
+            ],
+            "unread": 1
+          },
+          "saved": true,
+          "sending": null,
+          "seq": 7,
+          "text": "look again\n\nWhen?\n1️⃣ now",
+          "thread": null
+        },
+        {
+          "about": null,
+          "agent": false,
+          "also": false,
+          "app": null,
+          "at": 1798745173143,
+          "conversation": "d_2cFTlyiVPCkOVMc5p9N9CH39",
+          "deleted": false,
+          "doubt": null,
+          "edited": false,
+          "error": null,
+          "files": [
+            {
+              "height": null,
+              "id": "e12ec6a2-d273-472c-8e6d-242d9cb986fd",
+              "mime": "audio/wav",
+              "name": "sound.wav",
+              "size": 5,
+              "width": null
+            }
+          ],
+          "forward": {
+            "at": 1798745173136,
+            "can_open": true,
+            "conversation": "c_NHg4cSxBrdHXMqV8Zb1tKd5c",
+            "deleted": false,
+            "message": "c886b7e2-39c8-4774-894c-a57608d76937",
+            "note": "from the books",
+            "person": {
+              "display_name": "Ana",
+              "name": "ana"
+            },
+            "text": "look again\n\nWhen?\n1️⃣ now",
+            "title": "#finance"
+          },
+          "happened": null,
+          "id": "e2109de9-2a63-425c-8203-fd0dfb2ff35d",
+          "me": false,
+          "mentions_me": false,
+          "mine": true,
+          "outbox_id": null,
+          "person": {
+            "display_name": "Ana",
+            "name": "ana"
+          },
+          "pinned": null,
+          "previews": [
+            {
+              "image": null,
+              "site": "",
+              "text": "",
+              "title": "iii",
+              "url": "https://iii.dev"
+            }
+          ],
+          "reactions": [],
+          "reminder": null,
+          "replies": null,
+          "saved": false,
+          "sending": null,
+          "seq": 11,
+          "text": "from the books\n\n> look again\n>\n> When?\n> 1️⃣ now",
+          "thread": null
+        }
+      ],
+      "threads": [
+        [],
+        [],
+        [
+          {
+            "about": null,
+            "agent": false,
+            "also": false,
+            "app": null,
+            "at": 1798745173142,
+            "conversation": "d_2cFTlyiVPCkOVMc5p9N9CH39",
+            "deleted": false,
+            "doubt": null,
+            "edited": false,
+            "error": null,
+            "files": [],
+            "forward": null,
+            "happened": null,
+            "id": "10505379-a617-4da1-ac33-e23ba0dffd8b",
+            "me": false,
+            "mentions_me": false,
+            "mine": false,
+            "outbox_id": null,
+            "person": {
+              "display_name": "Bia",
+              "name": "bia"
+            },
+            "pinned": null,
+            "previews": [],
+            "reactions": [],
+            "reminder": null,
+            "replies": null,
+            "saved": false,
+            "sending": null,
+            "seq": 10,
+            "text": "an answer",
+            "thread": "76fe2380-b144-405e-9ffa-e46bb96084ed"
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "own": {
+    "draft:c_NHg4cSxBrdHXMqV8Zb1tKd5c": {
+      "at": 1798745173138,
+      "text": "begun here"
+    },
+    "draft:c_a4aHdclJJmvQyJvipaORxC5c": {
+      "at": 1798745173133,
+      "text": "begun here"
+    },
+    "draft:d_2cFTlyiVPCkOVMc5p9N9CH39": {
+      "at": 1798745173143,
+      "text": "begun here"
+    },
+    "prefs": {
+      "keywords": [
+        "books"
+      ],
+      "level": "mentions"
+    },
+    "saved:76fe2380-b144-405e-9ffa-e46bb96084ed": {
+      "at": 1798745173143,
+      "conversation": "d_2cFTlyiVPCkOVMc5p9N9CH39",
+      "done": false
+    },
+    "saved:c178108b-1f34-4713-8feb-d3cc14b96156": {
+      "at": 1798745173133,
+      "conversation": "c_a4aHdclJJmvQyJvipaORxC5c",
+      "done": false
+    },
+    "saved:c886b7e2-39c8-4774-894c-a57608d76937": {
+      "at": 1798745173138,
+      "conversation": "c_NHg4cSxBrdHXMqV8Zb1tKd5c",
+      "done": false
+    },
+    "star:c_a4aHdclJJmvQyJvipaORxC5c": true
+  }
+}

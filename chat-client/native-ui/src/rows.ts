@@ -1,17 +1,21 @@
-import type { HostFile, IconName, MarkdownImages, Tone } from '@iii-dev/native-ui'
+import { type HostFile, type Hue, type IconName, iii, type MarkdownImages, type Tone } from '@iii-dev/native-ui'
+import { colourOfOption, figureOf, standing } from '../../ui/src/ask'
 import { follows } from '../../ui/src/order'
 import { changeOf } from '../../ui/src/telling'
-import type { Day, Message, Person, PersonRef, TeamEmoji } from './api'
+import type { Day, Message, Person, PersonRef, TeamEmoji, Thing } from './api'
 import { isToday } from './days'
+import { crewOf, faceOf, figureOn, groundOf, pairOf } from './face'
 import { literal, withLinks } from './links'
 import { named, withNames } from './names'
-import { firstName } from './parts'
+import { dots, firstName, joined, QUESTION, tall } from './parts'
 
 /** A reaction, drawn as a chip: `on` is false for the places a message has no reaction for. */
 export interface Reaction {
   on: boolean
   text: string
   mine: boolean
+  /** The chat's colour, on what the person said, too. */
+  hue: 'teal' | 'none'
 }
 
 export interface Attached {
@@ -24,11 +28,15 @@ export interface Attached {
 /** What a page behind a link says of itself. */
 export interface Card {
   on: boolean
+  /** Whose page it is, where the words of the message do not say it. */
   site: string
+  hasSite: boolean
   title: string
   text: string
   picture: HostFile | null
   hasPicture: boolean
+  /** Nearer to the edge beside a picture. */
+  room: [number, number, number, number]
   /** The person can take it away. */
   mine: boolean
 }
@@ -36,12 +44,91 @@ export interface Card {
 /** What was passed on, as it was said there. */
 export interface Passed {
   on: boolean
-  name: string
-  from: string
+  /** "Caio Lima, in #general" */
+  by: string
   at: number
+  /** A few words, in one line with who said them. */
+  brief: string
+  isBrief: boolean
+  /** Any other, whole. */
+  isLong: boolean
   text: string
   images: MarkdownImages
   hasText: boolean
+}
+
+/** One of the answers to a question. */
+export interface Choice {
+  on: boolean
+  text: string
+  ground: string | null
+  /** The number of it, large, in black. */
+  figure: string | null
+  hasFigure: boolean
+  /** Those who chose it, as figures. */
+  crew: string | null
+  hasCrew: boolean
+  /** Who chose it, under it, and how many of it they want together. */
+  who: string
+  mine: 'accent' | 'default'
+  /** For who hears it. */
+  label: string
+}
+
+export interface Asked {
+  on: boolean
+  question: string
+  choice0: Choice
+  choice1: Choice
+  choice2: Choice
+  choice3: Choice
+  choice4: Choice
+  /** How wide it is. */
+  room: number
+  /** How wide each answer is: where so many have no room side by side, some stand under the others. */
+  wide: number
+  /** How wide the numbers are drawn. */
+  size: number
+  /** Whom it waits for, or how it stands. */
+  foot: string
+}
+
+/** Something of another worker, as it was when it was sent. */
+export interface Shown {
+  on: boolean
+  icon: IconName
+  hue: Hue
+  /** "Kanban" */
+  worker: string
+  key: string
+  title: string
+  text: string
+  hasText: boolean
+  state: string
+  stateTone: Tone
+  /** With `lanes` they say it. */
+  hasState: boolean
+  /** The columns that a ticket goes through, and where it is. */
+  lanes: { title: string; state: 'done' | 'active' | 'pending' }[]
+  hasLanes: boolean
+  /** The checks of a pull request: one part for each. */
+  checks: number[]
+  checkTones: Tone[]
+  checkNames: string[]
+  hasChecks: boolean
+  /** The rows of a database, as bars. */
+  bars: number[]
+  barNames: string[]
+  hasBars: boolean
+  opens: boolean
+}
+
+export interface Spoken {
+  on: boolean
+  peaks: number[]
+  length: string
+  words: string
+  hasWords: boolean
 }
 
 /**
@@ -53,23 +140,25 @@ export interface Row {
   /** 0: a message with its author, 1: one more of the same person, 2: something that happened or that they do, 3: a line. */
   kind: 0 | 1 | 2 | 3
   name: string
-  /** The emoji of their status. */
+  /** The person's, as `Avatar` takes it. */
+  face: string | null
+  /** The emoji of their status, or the one of a program. */
   status: string
   hasStatus: boolean
-  agent: boolean
-  /** A program posted it: its emoji stands in place of the face. */
-  isApp: boolean
+  /** An agent or a program wrote it: it has two eyes in place of a face. */
+  isBot: boolean
   isPerson: boolean
-  app: string
-  forWho: string
+  /** "Pinned by Ana", "app, for Ana" */
+  tag: string
+  hasTag: boolean
+  /** In a line of its own: beside the name there is no room for it. */
+  hasLongTag: boolean
   at: number
   saved: boolean
   remind: number
   /** Of another day the day is said, too. */
   remindStyle: 'time' | 'dateTime'
   hasRemind: boolean
-  pinned: string
-  hasPinned: boolean
   /** That it stands in the thread and in the conversation. */
   also: string
   hasAlso: boolean
@@ -85,6 +174,13 @@ export interface Row {
   card0: Card
   card1: Card
   card2: Card
+  asked: Asked
+  thing0: Shown
+  thing1: Shown
+  thing2: Shown
+  thing3: Shown
+  thing4: Shown
+  voice: Spoken
   text: string
   /** The team's emoji in it. */
   images: MarkdownImages
@@ -110,10 +206,11 @@ export interface Row {
   hasReactions: boolean
   replies: string
   hasReplies: boolean
-  /** The first two who answered, for their pictures. */
-  replier0: string
-  replier1: string
-  hasReplier1: boolean
+  /** The first two who answered, as one picture, and how wide it is. */
+  repliers: string | null
+  repliersWidth: number
+  lastReply: number
+  lastStyle: 'time' | 'dateTime'
   fresh: string
   hasFresh: boolean
   note: string
@@ -248,10 +345,73 @@ function note(m: Message): [string, IconName, Tone] {
   return m.edited && !m.deleted ? ['Edited', 'pencil', 'faint'] : ['', 'pencil', 'faint']
 }
 
-const NO_FILE: Attached = { on: false, name: '', size: '', icon: 'file' }
-const NO_REACTION: Reaction = { on: false, text: '', mine: false }
-const NO_CARD: Card = { on: false, site: '', title: '', text: '', picture: null, hasPicture: false, mine: false }
-const NOT_PASSED: Passed = { on: false, name: '', from: '', at: 0, text: '', images: {}, hasText: false }
+/** A place of a row with nothing in it. What it does not say is nothing to the app, too. */
+const OFF: unknown = { on: false }
+
+/** The workers that a card can be of, with what the page knows of any other. */
+export const WORKERS: Record<string, { worker: string; icon: IconName; hue: Hue }> = {
+  ticket: { worker: 'Kanban', icon: 'kanban', hue: 'purple' },
+  pull: { worker: 'GitHub', icon: 'git-pull-request', hue: 'blue' },
+  file: { worker: 'Storage', icon: 'hard-drive', hue: 'green' },
+  rows: { worker: 'Database', icon: 'database', hue: 'rose' },
+}
+export const workerOf = (kind: string) =>
+  WORKERS[kind] ?? { worker: kind.charAt(0).toUpperCase() + kind.slice(1), icon: 'box', hue: 'none' as const }
+
+const TONES: Record<string, Tone> = { info: 'accent', success: 'success', warning: 'warning', danger: 'danger' }
+
+/** Whether a press leads there. A page of the sender's own computer is on none of the phones. */
+export const opens = (url: string) =>
+  /^https?:/i.test(url) &&
+  (!/^https?:\/\/(localhost|127\.)/i.test(url) || !['ios', 'android'].includes(iii.env.platform))
+
+/** The checks in words: what failed is named, and the others are counted. */
+const checked = (marks: Thing['marks']): string => {
+  const bad = marks.filter((m) => m.tone === 'danger').map((m) => m.name)
+  const good = marks.filter((m) => m.tone === 'success').length
+  return dots(
+    bad.length > 0 ? `Failed: ${bad.join(', ')}` : '',
+    good > 0 ? `${good} of ${marks.length} checks passed` : bad.length > 0 ? '' : `${marks.length} checks`,
+  )
+}
+
+export const shownOf = (t: Thing | undefined): Shown => {
+  if (!t) return OFF as Shown
+  const { kind, key, title, text, state, lanes, marks, rows } = t
+  const at = lanes.indexOf(state)
+  const tone = (of: string): Tone => TONES[of] ?? 'muted'
+  const words = joined(
+    '\n',
+    text,
+    marks.length > 0 && checked(marks),
+    rows.map((r) => `${r.name} ${r.shown || r.value}`).join(' · '),
+  )
+  return {
+    on: true,
+    ...workerOf(kind),
+    key,
+    title,
+    text: words,
+    hasText: words !== '',
+    state,
+    stateTone: tone(t.tone),
+    hasState: state !== '' && at < 0,
+    lanes: lanes.map((lane, i) => ({ title: lane, state: i < at ? 'done' : i === at ? 'active' : 'pending' })),
+    hasLanes: at >= 0,
+    checks: marks.map(() => 1),
+    checkTones: marks.map((m) => tone(m.tone)),
+    checkNames: marks.map((m) => m.name),
+    hasChecks: marks.length > 0,
+    bars: rows.map((r) => r.value),
+    barNames: rows.map((r) => r.name),
+    hasBars: rows.length > 0,
+    opens: opens(t.url),
+  }
+}
+
+/** Minutes and seconds of a sound: `1:08`. */
+export const clock = (seconds: number) =>
+  `${Math.floor(seconds / 60)}:${String(Math.floor(seconds) % 60).padStart(2, '0')}`
 
 /** Somebody else wrote it: only a page of the web is a link. Each has its place in the row. */
 export const pagesOf = (m: Message) => (m.deleted ? [] : m.previews.filter((p) => /^https?:\/\//i.test(p.url)))
@@ -273,6 +433,12 @@ export interface Around {
   /** The team's own emoji. */
   team: readonly TeamEmoji[]
   people: readonly Person[]
+  /** How large the faces are. */
+  face: number
+  /** So many letters have room beside a face, before the time. */
+  letters: number
+  /** How wide what stands under the name may be. */
+  room: number
   /** The message that somebody looked for: it is told from the others. */
   found: string | null
 }
@@ -282,21 +448,28 @@ const written = (text: string, { people, me }: Around) => withNames(withLinks(te
 
 /** Where something was said that was passed on. A direct message is called by the other's name, who may have said it. */
 export const fromOf = ({ title }: Pick<NonNullable<Message['forward']>, 'title'>) => {
-  if (title === null) return 'from a private conversation'
-  return title.startsWith('#') ? `from ${title}` : 'in a direct message'
+  if (title === null) return 'in a private conversation'
+  return title.startsWith('#') ? `in ${title}` : 'in a direct message'
 }
+
+/** So many letters of what was passed on stand in one line with who said it. */
+const BRIEF = 100
 
 const passed = (m: Message, words: string, around: Around): Passed => {
   const { forward: f } = m
-  if (!f || m.deleted) return NOT_PASSED
+  if (!f || m.deleted) return OFF as Passed
   const { text, images } = f.deleted
     ? { text: '_The message was deleted_', images: {} }
     : withPictures(written(markdown(words), around), around.team)
+  // What does not fit in the line is a press away, where the person may go there.
+  const isBrief = f.can_open && !f.deleted && f.text.length <= BRIEF && !/[\n`]/.test(f.text.trim()) && text !== ''
   return {
     on: true,
-    name: f.person.display_name,
-    from: fromOf(f),
+    by: `${f.person.display_name}, ${fromOf(f)}`,
     at: f.at,
+    brief: named(f.text),
+    isBrief,
+    isLong: !isBrief,
     text,
     images,
     hasText: text !== '',
@@ -304,6 +477,56 @@ const passed = (m: Message, words: string, around: Around): Passed => {
 }
 
 const name = (p: PersonRef, me: string | undefined) => (p.name === me ? 'you' : firstName(p.display_name))
+
+/** The button for more stands beside what follows another message of the same person, and takes so much of its line. */
+export const MENU = 36
+
+/** What a day of the week needs, and so much more on both sides. */
+const LEAST = 72
+
+const asked = ({ ask, deleted }: Message, { me }: Around, most: number): Asked => {
+  if (!ask || deleted) return OFF as Asked
+  const room = Math.min(QUESTION, most)
+  const many = ask.options.length
+  // Without its edge and the room beside that.
+  const beside = (room - 24) / many < LEAST ? Math.ceil(many / 2) : many
+  const wide = Math.floor((room - 18 - 6 * beside) / beside)
+  const choice = (at: number): Choice => {
+    const o = ask.options[at]
+    if (!o) return OFF as Choice
+    const number = figureOf(o.text)
+    const [figure, crew] = [number && figureOn(number), crewOf(o.people.length)]
+    return {
+      on: true,
+      text: o.text,
+      ground: groundOf(colourOfOption(o.text, at), wide - 8, tall()),
+      figure,
+      hasFigure: !!figure,
+      crew,
+      hasCrew: !!crew,
+      who: dots(
+        o.total > 0 && `${o.total}`,
+        o.people.map((p) => (p.name === me ? 'You' : firstName(p.display_name))).join(', ') ||
+          (ask.answered > 0 ? 'Nobody' : ''),
+      ),
+      mine: o.mine ? 'accent' : 'default',
+      label: o.mine ? `${o.text}, your answer` : o.text,
+    }
+  }
+  return {
+    on: true,
+    question: named(ask.question),
+    choice0: choice(0),
+    choice1: choice(1),
+    choice2: choice(2),
+    choice3: choice(3),
+    choice4: choice(4),
+    room,
+    wide,
+    size: Math.min(48, wide - 18),
+    foot: standing(ask, (p) => name(p, me)),
+  }
+}
 
 function also(m: Message, { inside, title }: Around): string {
   if (!m.also || m.deleted) return ''
@@ -317,43 +540,55 @@ export function happened(m: Message, people: readonly Person[]): string {
   return `${m.mine ? 'You' : m.person.display_name} ${says}${topic}`
 }
 
+/** What is drawn of the files: the first picture, and those that have a line. The sound of a voice message is neither. */
+export function filesOf(m: Message) {
+  const all = m.deleted ? [] : m.files.filter((f) => f.id !== m.voice?.file.id)
+  const picture = all.find(isPicture)
+  return { picture, others: all.filter((f) => f !== picture) }
+}
+
 export function row(m: Message, before: Message | undefined, first: boolean, around: Around): Row {
   const { inside } = around
-  const picture = m.deleted ? undefined : m.files.find(isPicture)
-  const others = m.deleted ? [] : m.files.filter((f) => f !== picture)
+  const { picture, others } = filesOf(m)
   const file = (at: number): Attached => {
     const f = others[at]
-    return f ? { on: true, name: f.name, size: size(f.size), icon: fileIcon(f) } : NO_FILE
+    return f ? { on: true, name: f.name, size: size(f.size), icon: fileIcon(f) } : (OFF as Attached)
   }
   const reaction = (at: number): Reaction => {
     const r = m.reactions[at]
-    return r ? { on: true, text: `${r.emoji} ${r.people.length}`, mine: r.mine } : NO_REACTION
+    return r
+      ? { on: true, text: `${r.emoji} ${r.people.length}`, mine: r.mine, hue: r.mine ? 'teal' : 'none' }
+      : (OFF as Reaction)
   }
   const pages = pagesOf(m)
   const card = (at: number): Card => {
     const p = pages[at]
-    if (!p) return NO_CARD
+    if (!p) return OFF as Card
     const { site, title, text, image } = p
     return {
       on: true,
       site,
+      hasSite: !m.said.includes(site),
       title: title || p.url,
       text,
       picture: image ? hostFile(m.id, image.id) : null,
       hasPicture: !!image,
+      room: image ? [6, 14, 6, 6] : [12, 14, 12, 14],
       mine: m.mine && around.writable && m.seq > 0,
     }
   }
   const [told, noteIcon, noteTone] = note(m)
   const who = m.app?.name ?? m.person.display_name
   const does = m.me && !m.deleted
-  const words = m.forward?.note ?? m.text
+  const words = m.forward?.note ?? m.said
+  const spoken = m.deleted ? null : m.voice
+  const thing = (at: number) => shownOf(m.deleted ? undefined : m.things[at])
   const short = (text: string): [string, number] => (around.whole(m.id) || m.deleted ? [text, 0] : folded(text))
   const [cut, own] = short(words)
   const [cutThere, there] = short(m.forward?.text ?? '')
   const lines = Math.max(own, there)
   const said = does
-    ? `_${literal(who)} ${written(m.text.replace(/\s+/g, ' ').trim(), around)}_`
+    ? `_${literal(who)} ${written(words.replace(/\s+/g, ' ').trim(), around)}_`
     : written(markdown(cut), around)
   const { text, images } = m.deleted
     ? { text: '_This message was deleted_', images: {} }
@@ -362,25 +597,29 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
   const answered = !inside && m.replies?.count ? m.replies : null
   const pinned = m.pinned && !m.deleted ? `Pinned by ${name(m.pinned, around.me)}` : ''
   const beside = also(m, around)
-  const status = m.app ? '' : around.status(m.person.name)
+  // A robot says no more than the two eyes do.
+  const status = m.app ? m.app.icon.replace('🤖', '') : around.status(m.person.name)
+  const tag = dots(m.app ? `app, for ${name(m.person, around.me)}` : m.agent ? 'agent' : '', pinned)
+  const isLong = !does && who.length + tag.length > around.letters
+  const [first0, first1] = answered?.people ?? []
+  const kind = m.happened || does ? 2 : !first && follows(before, m) ? 1 : 0
   return {
     key: m.id,
-    kind: m.happened || does ? 2 : !first && follows(before, m) ? 1 : 0,
+    kind,
     name: m.happened ? happened(m, around.people) : who,
     status,
     hasStatus: status !== '',
-    agent: m.agent && !m.app,
-    isApp: !!m.app,
-    isPerson: !m.app,
-    app: m.app?.icon ?? '',
-    forWho: m.app ? `for ${name(m.person, around.me)}` : '',
+    face: m.agent || m.app || m.happened || !m.person.name ? null : faceOf(m.person, around.face),
+    isBot: m.agent || !!m.app,
+    isPerson: !m.agent && !m.app,
+    tag,
+    hasTag: tag !== '' && !isLong,
+    hasLongTag: tag !== '' && isLong,
     at: m.at,
     saved: m.saved,
     remind: m.reminder ?? 0,
     remindStyle: isToday(m.reminder ?? 0) ? 'time' : 'dateTime',
     hasRemind: m.reminder !== null,
-    pinned,
-    hasPinned: pinned !== '',
     also: beside,
     hasAlso: beside !== '',
     me: does,
@@ -393,6 +632,21 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     card0: card(0),
     card1: card(1),
     card2: card(2),
+    asked: asked(m, around, around.room - (kind === 1 ? MENU : 0)),
+    thing0: thing(0),
+    thing1: thing(1),
+    thing2: thing(2),
+    thing3: thing(3),
+    thing4: thing(4),
+    voice: spoken
+      ? {
+          on: true,
+          peaks: spoken.peaks.map((peak) => peak / 100),
+          length: clock(spoken.seconds),
+          words: spoken.words,
+          hasWords: spoken.words !== '',
+        }
+      : (OFF as Spoken),
     text,
     images,
     hasText: text !== '',
@@ -416,9 +670,10 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     hasReactions: m.reactions.length > 0 && !m.deleted,
     replies: answered ? (answered.count === 1 ? '1 reply' : `${answered.count} replies`) : '',
     hasReplies: !!answered,
-    replier0: answered?.people[0]?.display_name ?? '',
-    replier1: answered?.people[1]?.display_name ?? '',
-    hasReplier1: (answered?.people.length ?? 0) > 1,
+    repliers: first1 ? pairOf(first0.name, first1.name) : first0 ? pairOf(first0.name) : null,
+    repliersWidth: first1 ? 28 : 20,
+    lastReply: answered?.last_at ?? 0,
+    lastStyle: isToday(answered?.last_at ?? 0) ? 'time' : 'dateTime',
     fresh: answered?.unread ? `${answered.unread} new` : '',
     hasFresh: !!answered?.unread,
     note: told,
@@ -429,37 +684,9 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
   }
 }
 
-const NOBODY = {
-  id: '',
-  person: { name: '', display_name: '' },
-  files: [],
-  previews: [],
-  reactions: [],
-  text: '',
-  at: 0,
-}
-const NOWHERE: Around = {
-  inside: false,
-  title: '',
-  me: undefined,
-  day: () => undefined,
-  status: () => '',
-  writable: false,
-  whole: () => true,
-  team: [],
-  people: [],
-  found: null,
-}
-
-/** A line across the messages. */
-const line = (key: string, words: string, tone: Tone): Row => ({
-  ...row({ ...NOBODY, reminder: null } as unknown as Message, undefined, true, NOWHERE),
-  key,
-  kind: 3,
-  line: words,
-  hasLine: words !== '',
-  lineTone: tone,
-})
+/** A line across the messages. Of the rest of a row it has nothing. */
+const line = (key: string, words: string, lineTone: Tone) =>
+  ({ key, kind: 3, line: words, hasLine: words !== '', lineTone }) as Row
 
 export function rows(messages: readonly Message[], newAfter: number, around: Around): Row[] {
   const out: Row[] = []
@@ -477,7 +704,7 @@ export function rows(messages: readonly Message[], newAfter: number, around: Aro
     if (!marked && m.seq > newAfter && !m.mine) {
       marked = true
       // At the top of what was loaded there is nothing read above it to tell it from.
-      if (i > 0) out.push(line('new', 'New messages', 'accent'))
+      if (i > 0) out.push(line('new', 'New messages', 'muted'))
       first = true
     }
     if (m.id === around.found) {

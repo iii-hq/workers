@@ -45,7 +45,7 @@ pub async fn handle_call(deps: &Deps, req: StopRequest) -> Result<StopResponse, 
     let asked_at = deps.cancels.tick(None);
     let by = crate::calling_chat::current(deps).await;
     // Boxed: a stop's future is deep.
-    Box::pin(handle_by(deps, req, asked_at, by.as_ref())).await
+    boxed(|| handle_by(deps, req, asked_at, by.as_ref())).await
 }
 
 async fn handle_by(

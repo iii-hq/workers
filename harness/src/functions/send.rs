@@ -371,15 +371,9 @@ impl StartOutcome {
 
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
     // Boxed, as below: a send's future is deep, and callers wrap this one.
-    Box::pin(handle_with_delivery_lock(
-        deps,
-        req,
-        false,
-        DeliveryChannel::Direct,
-        false,
-        None,
-        None,
-    ))
+    boxed(|| {
+        handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, None, None)
+    })
     .await
 }
 
@@ -539,15 +533,17 @@ pub(crate) async fn handle_from_invoke(
         caller_holds_session_lock,
     );
     // Boxed: the turn loop's own future is around this one.
-    Box::pin(handle_with_delivery_lock(
-        deps,
-        req,
-        caller_holds_target_session_lock,
-        DeliveryChannel::InvokedAgent,
-        false,
-        None,
-        sender,
-    ))
+    boxed(|| {
+        handle_with_delivery_lock(
+            deps,
+            req,
+            caller_holds_target_session_lock,
+            DeliveryChannel::InvokedAgent,
+            false,
+            None,
+            sender,
+        )
+    })
     .await
 }
 
@@ -1074,7 +1070,7 @@ async fn start_with_delivery_lock(
             .await?;
         }
     }
-    let agent =
+    let mut agent =
         boxed(|| resolve_send_agent(deps, &cfg, &req, prev.as_ref(), &mut functions)).await?;
 
     // A profile-associated model is authoritative for that profile. Console
@@ -1105,10 +1101,21 @@ async fn start_with_delivery_lock(
     let inherits_prompt = prev.is_some() && prompt_fields_omitted(req.options.as_ref());
     // A profile IS the identity, so the stored/embedded default is only
     // fetched (a directory round trip) when no profile is set.
-    let identity = if agent.is_some() {
-        String::new()
-    } else {
-        crate::prompt::effective_default(deps).await.identity
+    let identity = match agent.as_mut() {
+        Some(agent) => {
+            if agent.iiis_words {
+                agent.prompt = with_lines(deps, functions.as_ref(), None, &agent.prompt).await;
+            }
+            String::new()
+        }
+        None => {
+            let default = crate::prompt::effective_default(deps).await;
+            let prev = prev.as_ref().map(|turn| &turn.options);
+            match default.stored {
+                true => default.identity,
+                false => with_lines(deps, functions.as_ref(), prev, &default.identity).await,
+            }
+        }
     };
     let mut options = build_options(&cfg, &req, model, provider, agent.as_ref(), &identity);
     // A new session that names neither reasoning field starts on the
@@ -1416,41 +1423,44 @@ async fn start_with_delivery_lock(
     // Queue path: a `Running` step may be streaming — park the message as a
     // durable queue row the loop drains after the stream ends, instead of
     // appending mid-transcript.
+    let lineage = TurnLineage::default();
     let (outcome, entry) = tag_failed_send_with_session(
         &session_id,
-        Box::pin(deliver(
-            deps,
-            &cfg,
-            &session_id,
-            options,
-            Delivery {
-                channel,
-                continuation_entry_id: req
-                    .options
-                    .as_ref()
-                    .and_then(|o| o.continuation_entry_id.as_deref()),
-                message: &message,
-                entry_id: entry_id.as_deref(),
-                origin: None,
-                sender,
-                from: from.as_ref(),
-                lineage: &TurnLineage::default(),
-                caller_holds_session_lock: caller_holds_target_session_lock,
-                skills_explicit: req
-                    .options
-                    .as_ref()
-                    .is_some_and(|options| options.skills.is_some()),
-                written_at,
-                keyed: req.idempotency_key.is_some(),
-                inherits_prompt,
-                budget_ledger: req
-                    .options
-                    .as_ref()
-                    .and_then(|options| options.budget_ledger.as_ref())
-                    .map(|ledger| ledger.id.as_str()),
-                voice: voice.as_ref(),
-            },
-        ))
+        boxed(|| {
+            deliver(
+                deps,
+                &cfg,
+                &session_id,
+                options,
+                Delivery {
+                    channel,
+                    continuation_entry_id: req
+                        .options
+                        .as_ref()
+                        .and_then(|o| o.continuation_entry_id.as_deref()),
+                    message: &message,
+                    entry_id: entry_id.as_deref(),
+                    origin: None,
+                    sender,
+                    from: from.as_ref(),
+                    lineage: &lineage,
+                    caller_holds_session_lock: caller_holds_target_session_lock,
+                    skills_explicit: req
+                        .options
+                        .as_ref()
+                        .is_some_and(|options| options.skills.is_some()),
+                    written_at,
+                    keyed: req.idempotency_key.is_some(),
+                    inherits_prompt,
+                    budget_ledger: req
+                        .options
+                        .as_ref()
+                        .and_then(|options| options.budget_ledger.as_ref())
+                        .map(|ledger| ledger.id.as_str()),
+                    voice: voice.as_ref(),
+                },
+            )
+        })
         .await,
     )?;
 
@@ -1535,10 +1545,8 @@ pub async fn inject(
             != super::harnesses::III
         {
             // Boxed like the delivery below: an observer's fire wraps this.
-            return Box::pin(super::ext_turn::inject(
-                deps, session_id, message, entry_id, origin,
-            ))
-            .await;
+            return boxed(|| super::ext_turn::inject(deps, session_id, message, entry_id, origin))
+                .await;
         }
     }
     let cfg = deps.cfg().await;
@@ -1553,29 +1561,32 @@ pub async fn inject(
             ))
         })?;
 
-    Box::pin(deliver(
-        deps,
-        &cfg,
-        session_id,
-        options,
-        Delivery {
-            channel: DeliveryChannel::Notification,
-            continuation_entry_id: None,
-            message: &message,
-            entry_id,
-            origin,
-            sender: None,
-            from: None,
-            lineage: &TurnLineage::default(),
-            caller_holds_session_lock: false,
-            skills_explicit: false,
-            written_at: None,
-            keyed: false,
-            inherits_prompt: true,
-            budget_ledger: None,
-            voice: None,
-        },
-    ))
+    let lineage = TurnLineage::default();
+    boxed(|| {
+        deliver(
+            deps,
+            &cfg,
+            session_id,
+            options,
+            Delivery {
+                channel: DeliveryChannel::Notification,
+                continuation_entry_id: None,
+                message: &message,
+                entry_id,
+                origin,
+                sender: None,
+                from: None,
+                lineage: &lineage,
+                caller_holds_session_lock: false,
+                skills_explicit: false,
+                written_at: None,
+                keyed: false,
+                inherits_prompt: true,
+                budget_ledger: None,
+                voice: None,
+            },
+        )
+    })
     .await
     .map(|(outcome, _)| outcome)
 }
@@ -3067,6 +3078,23 @@ fn names_reasoning_level(
 fn inherit_prior_reasoning(options: &mut TurnOptions, prev: &TurnOptions) {
     options.thinking_level = prev.thinking_level;
     options.provider_options = prev.provider_options.clone();
+}
+
+/// iii's own prompt with what it says of functions that are there. The first
+/// prompt of a conversation decides, by the engine and by `functions`; one that
+/// is resolved again (`prev`) keeps what the conversation has.
+pub(super) async fn with_lines(
+    deps: &Deps,
+    functions: Option<&FunctionPolicy>,
+    prev: Option<&TurnOptions>,
+    prompt: &str,
+) -> String {
+    if let Some(prev) = prev {
+        return prompt::with_lines_of(prompt, prev.system_prompt.as_deref());
+    }
+    let registry = deps.functions().await;
+    let policy = crate::policy::CompiledPolicy::from(functions);
+    prompt::with_lines(prompt, |id| registry.lists(id) && policy.offers(id))
 }
 
 /// Resolve `options.agent` for this send, or `None` when absent, clamping
@@ -5544,6 +5572,7 @@ mod tests {
 
     fn resolved_agent(model: Option<&str>) -> crate::agents::ResolvedAgent {
         crate::agents::ResolvedAgent {
+            iiis_words: false,
             identity: crate::types::turn::AgentIdentity {
                 id: "tech-leader".into(),
                 name: Some("Tech Leader".into()),
