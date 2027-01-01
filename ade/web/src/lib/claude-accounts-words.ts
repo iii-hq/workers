@@ -88,7 +88,7 @@ function parts(ms: number, style: TimeStyle) {
 }
 
 /** Calendar days from `now` to `at` in the style's zone (0 today, 1 tomorrow). */
-function daysBetween(at: number, style: TimeStyle): number {
+export function daysBetween(at: number, style: TimeStyle): number {
   const a = parts(at, style)
   const b = parts(style.now, style)
   const day = (p: Record<string, string>) =>
@@ -111,14 +111,14 @@ export function clock(ms: number, style: TimeStyle): string {
   })
 }
 
-function weekday(ms: number, style: TimeStyle): string {
+export function weekday(ms: number, style: TimeStyle): string {
   return new Intl.DateTimeFormat(style.locale ?? 'en-US', {
     timeZone: style.timeZone,
     weekday: 'short',
   }).format(new Date(ms))
 }
 
-function monthDay(ms: number, style: TimeStyle): string {
+export function monthDay(ms: number, style: TimeStyle): string {
   return formatDateTime(ms, {
     locale: style.locale ?? 'en-US',
     timeZone: style.timeZone,

@@ -47,6 +47,7 @@ describe('ChatPanel conversationId', () => {
   beforeEach(() => {
     mocks.useConversationsCtx.mockReturnValue({
       conversations: [active, child],
+      archivedConversations: { chats: [], below: [] },
       activeId: active.id,
       active,
       watchConversation: vi.fn(() => vi.fn()),

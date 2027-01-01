@@ -13,7 +13,8 @@ export function nextStatusSince(
   event: Pick<
     StatusChangedEvent,
     'status' | 'previous_status' | 'status_reason'
-  >,
+  > &
+    Partial<Pick<StatusChangedEvent, 'timestamp'>>,
   /** This browser's clock, which the minutes are counted on: the engine's can
    *  be ahead of it or behind. */
   now: number,
@@ -24,6 +25,8 @@ export function nextStatusSince(
     status,
     // An event with the same status only changes the phase: the start stays.
     since: event.previous_status === status ? held?.since : now,
+    // The session's own time of it moves with every write, a rename too.
+    at: event.previous_status === status ? held?.at : event.timestamp,
     reason,
     // Delivery is at least once: the same phase again keeps its start.
     reasonSince: held && held.reason === reason ? held.reasonSince : now,

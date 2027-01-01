@@ -4,21 +4,12 @@ import {
   ArchiveRestore,
   ChevronRight,
   Ellipsis,
-  FolderInput,
-  Pencil,
   Pin,
-  PinOff,
-  Trash2,
-  X,
 } from '@iii-workers/icons'
 import type { CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
-import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import {
   DropdownMenu,
-  DropdownMenuRadioGroup,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
 import {
@@ -26,32 +17,30 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import {
-  ChatMenuContent,
-  ChatMenuItem,
-  ChatMenuRadioItem,
-  ChatMenuSubContent,
-  ChatMenuSubTrigger,
-} from '@/components/ui/ChatMenu'
+import { ChatMenuContent } from '@/components/ui/ChatMenu'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
-import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
+import { useClockValue } from '@/hooks/use-clock-value'
+import type { ChatProject } from '@/lib/backend/projects'
 import { rowActivity, rowActivityLabel } from '@/lib/chat-row-activity'
 import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
+import { limitWaitRowWords } from '@/lib/limit-wait-words'
+import { snoozedUntilText } from '@/lib/snooze-times'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
-import { ArrangeMenuItems } from './ArrangeMenu'
+import { ConversationRowMenu } from './ConversationRowMenu'
 import {
   COMPACT_ROW_VIEW,
   type ConversationRowView,
   conversationThread,
 } from './conversation-thread'
 import { RowDetailsDialog } from './RowDetailsDialog'
+import { type RowSnoozeActions, RowSnoozeButton } from './RowSnooze'
 import { SidebarThreadRow } from './thread-row/SidebarThreadRow'
 
-interface ConversationRowProps {
+export interface ConversationRowProps {
   conversation: Conversation
   active: boolean
   onSelect: () => void
@@ -110,6 +99,14 @@ interface ConversationRowProps {
   archived?: boolean
   /** Archive or unarchive from the row's menu. */
   onToggleArchive?: () => void
+  /** Why it can't be archived by itself (`ArrangeMenuItems`). */
+  archivedWith?: string
+  /** Putting it to sleep and waking it; absent on an engine without snooze. */
+  snooze?: RowSnoozeActions
+  /** When it wakes, while it is asleep; absent: not by itself. */
+  wakesAt?: number
+  /** It woke by itself and was not opened since. */
+  woke?: boolean
   /** What waits unsent in its composer: its first words, or its files. */
   unsentText?: string
   /** `keyboard`: the button had the focus, and is gone with the draft. */
@@ -147,6 +144,10 @@ export function ConversationRow({
   failureSeen = false,
   archived = false,
   onToggleArchive,
+  archivedWith,
+  snooze,
+  wakesAt,
+  woke = false,
   unsentText,
   onDiscardDraft,
   onDropFiles,
@@ -159,6 +160,7 @@ export function ConversationRow({
   const [detailsUsed, setDetailsUsed] = useState(false)
   if (renaming && !detailsUsed) setDetailsUsed(true)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [snoozeOpen, setSnoozeOpen] = useState(false)
   /* Where a right-click opened the menu; else it hangs from its ⋯. */
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
   const rowRef = useRef<HTMLDivElement>(null)
@@ -170,15 +172,24 @@ export function ConversationRow({
     runningSubagentCount: view.runningSubagentCount,
   })
   const activity = rowActivity(conversation, { depth, finishedUnseen })
-  const activityLabel = rowActivityLabel(activity, conversation)
+  const carriesOn =
+    activity === 'limit-wait' ? conversation.carriesOn : undefined
+  const carriesOnAt = carriesOn?.untilMs
+  // The time in it is worded by the clock ("tomorrow 09:00", "at 09:00").
+  const waitLine = useClockValue((now) =>
+    carriesOnAt === undefined
+      ? ''
+      : limitWaitRowWords(carriesOnAt, { now }, carriesOn?.reason).long,
+  )
+  const activityLabel = waitLine || rowActivityLabel(activity, conversation)
   // A failure that was looked at rests, as a finish does.
   const status =
     activity === 'error' && failureSeen ? null : rowStatus(activity)
   const { project } = view
+  const asleep = snooze?.asleep === true
+  const sleep = asleep ? { until: wakesAt } : undefined
   const handedOffFrom = thread.providerInstanceHistory
   const kindTag = kind ? CONVERSATION_KIND_TAGS[kind] : undefined
-  const PinIcon = pinned ? PinOff : Pin
-  const currentProject = conversation.projectId ?? NO_PROJECT
   const saveDetails = (draft: ConversationDetailsDraft) =>
     onSaveDetails
       ? onSaveDetails(draft)
@@ -214,24 +225,28 @@ export function ConversationRow({
 
   const archiveLabel = archived ? 'Unarchive' : 'Archive'
   const ArchiveIcon = archived ? ArchiveRestore : Archive
-  const archiveShortcut = onToggleArchive ? (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <TreeItemAction
-            data-pointer="fine"
-            aria-label={`${archiveLabel.toLowerCase()} ${conversation.title}`}
-            onClick={onToggleArchive}
-          >
-            <ArchiveIcon aria-hidden />
-          </TreeItemAction>
-        }
-      />
-      <TooltipContent side="bottom" sideOffset={8}>
-        {archiveLabel}
-      </TooltipContent>
-    </Tooltip>
-  ) : null
+  /* A third button beside the caret of its sub-agents reaches the middle of a
+     line: there archiving is only in the menu. */
+  const archiveFits = card || !hasChildren || !snooze
+  const archiveShortcut =
+    onToggleArchive && archiveFits ? (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <TreeItemAction
+              data-pointer="fine"
+              aria-label={`${archiveLabel.toLowerCase()} ${conversation.title}`}
+              onClick={onToggleArchive}
+            >
+              <ArchiveIcon aria-hidden />
+            </TreeItemAction>
+          }
+        />
+        <TooltipContent side="bottom" sideOffset={8}>
+          {archiveLabel}
+        </TooltipContent>
+      </Tooltip>
+    ) : null
 
   const controls = (
     // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a propagation boundary around the row's buttons and their menu, not a control; keys go on to the app's shortcuts.
@@ -242,6 +257,14 @@ export function ConversationRow({
       onContextMenu={(e) => e.stopPropagation()}
     >
       {pinShortcut}
+      {snooze ? (
+        <RowSnoozeButton
+          {...snooze}
+          title={conversation.title}
+          open={snoozeOpen}
+          onOpenChange={setSnoozeOpen}
+        />
+      ) : null}
       {archiveShortcut}
       <DropdownMenu
         open={menuOpen}
@@ -281,69 +304,22 @@ export function ConversationRow({
           data-row-menu=""
           className="min-w-44"
         >
-          <ChatMenuItem onClick={() => setRenaming(true)}>
-            <Pencil aria-hidden />
-            Conversation details
-          </ChatMenuItem>
-          {projects && onMoveToProject && depth === 0 ? (
-            <DropdownMenuSub>
-              <ChatMenuSubTrigger>
-                <FolderInput aria-hidden />
-                Move to project
-              </ChatMenuSubTrigger>
-              <ChatMenuSubContent data-row-menu="" className="min-w-48">
-                <DropdownMenuRadioGroup
-                  value={currentProject}
-                  onValueChange={(value) => {
-                    if (typeof value !== 'string') return
-                    if (value !== currentProject) {
-                      void Promise.resolve(onMoveToProject(value)).catch(
-                        () => undefined,
-                      )
-                    }
-                  }}
-                >
-                  {projects.map((project) => (
-                    <ChatMenuRadioItem
-                      key={project.id}
-                      value={project.id}
-                      // Typing finds it by its name, not by the letters
-                      // of its icon.
-                      label={project.name}
-                    >
-                      <ProjectIcon project={project} />
-                      <span className="truncate">{project.name}</span>
-                    </ChatMenuRadioItem>
-                  ))}
-                  <ChatMenuRadioItem value={NO_PROJECT}>
-                    No project
-                  </ChatMenuRadioItem>
-                </DropdownMenuRadioGroup>
-              </ChatMenuSubContent>
-            </DropdownMenuSub>
-          ) : null}
-          <ChatMenuItem disabled={!onTogglePin} onClick={() => onTogglePin?.()}>
-            <PinIcon aria-hidden />
-            {pinned ? 'Unpin' : 'Pin'}
-          </ChatMenuItem>
-          <ArrangeMenuItems
-            move={reorder}
+          <ConversationRowMenu
+            conversation={conversation}
+            depth={depth}
+            pinned={pinned}
+            onTogglePin={onTogglePin}
+            projects={projects}
+            onMoveToProject={onMoveToProject}
+            snooze={snooze}
+            reorder={reorder}
             archived={archived}
             onToggleArchive={onToggleArchive}
+            archivedWith={archivedWith}
+            onDiscardDraft={(!card || view.touch) && unsentText ? onDiscardDraft : undefined}
+            onRemove={onRemove}
+            onDetails={() => setRenaming(true)}
           />
-          <DropdownMenuSeparator className="my-1.5" />
-          {(!card || view.touch) && unsentText && onDiscardDraft ? (
-            <ChatMenuItem
-              onClick={(event) => onDiscardDraft(event.detail === 0)}
-            >
-              <X aria-hidden />
-              Discard draft
-            </ChatMenuItem>
-          ) : null}
-          <ChatMenuItem variant="destructive" onClick={onRemove}>
-            <Trash2 aria-hidden />
-            Delete
-          </ChatMenuItem>
         </ChatMenuContent>
       </DropdownMenu>
     </span>
@@ -392,6 +368,8 @@ export function ConversationRow({
         isPinned={pinned}
         // Filed away, or a sub-agent that is done for now: quieter than the rest.
         isSettled={archived || activity === 'inactive'}
+        snooze={sleep}
+        hasWoken={woke}
         unsentDraft={unsentText}
         pullRequestBadge={view.badges?.pullRequests}
         issueBadge={view.badges?.issues}
@@ -417,7 +395,7 @@ export function ConversationRow({
         }}
         onFileDropThreads={onDropFiles}
         controls={controls}
-        controlsHeld={menuOpen}
+        controlsHeld={menuOpen || snoozeOpen}
         tag={
           kindTag ? (
             <span
@@ -436,7 +414,9 @@ export function ConversationRow({
           'aria-label': `open ${conversation.title}`,
           'aria-description':
             [
+              sleep ? snoozedUntilText(sleep.until) : null,
               status ? spokenRowStatus(status, activityLabel) : null,
+              woke && !status && !sleep ? 'woke from snooze' : null,
               project && !view.underProject ? `in ${project.name}` : null,
               view.harnessName ? `on ${view.harnessName}` : null,
               view.badges?.label || null,
@@ -455,6 +435,7 @@ export function ConversationRow({
           'data-menu-open': menuOpen || undefined,
           'data-pinned': pinned || undefined,
           'data-archived': archived || undefined,
+          'data-asleep': asleep || undefined,
           'data-depth': depth,
           'data-activity': activity,
           'data-dragging': reorder?.dragging || undefined,

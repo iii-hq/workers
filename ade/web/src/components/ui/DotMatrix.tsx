@@ -144,6 +144,14 @@ export const PATTERNS: Record<RowActivity, Pattern> = {
     on: [],
     lit: HOURGLASS,
   },
+  // The same hourglass in grey, breathing: it goes on by itself.
+  'limit-wait': {
+    tone: 'grey',
+    mode: 'breathe',
+    duration: 2600,
+    on: [[at(2, 2), 0]],
+    lit: HOURGLASS,
+  },
   // A steady ✕ under a glitch of uneven flicker.
   error: {
     tone: 'red',

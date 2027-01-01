@@ -7,6 +7,7 @@
  * T3's minute and second ticks, plain words.
  */
 import {
+  BellRing,
   CircleAlert,
   CircleCheck,
   CircleDashed,
@@ -16,6 +17,7 @@ import {
   ShieldAlert,
 } from '@iii-workers/icons'
 import { useClockValue } from '@/hooks/use-clock-value'
+import { limitWaitRowWords } from '@/lib/limit-wait-words'
 import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import {
@@ -56,6 +58,11 @@ function WorkingDuration({ startedAt }: { startedAt: string }) {
   const startedMs = Date.parse(startedAt)
   if (Number.isNaN(startedMs)) return null
   return <WorkingDurationLabel startedMs={startedMs} />
+}
+
+/** "Waits until 23:00", drawn again only when the words change. */
+function CarriesOnLabel({ untilMs }: { untilMs: number }) {
+  return useClockValue((now) => limitWaitRowWords(untilMs, { now }).short)
 }
 
 /** A thread's status as rows show it: label, icon and color. Null when there is nothing to show. */
@@ -118,6 +125,19 @@ function resolveThreadStatusPresentation(input: {
   }
 }
 
+/** Back from a snooze, for a row that has nothing stronger to say. */
+export function WokeLabel({ iconOnly = false }: { iconOnly?: boolean }) {
+  return (
+    <span
+      data-status="woke"
+      className="inline-flex items-center gap-1 font-medium text-accent-ink"
+    >
+      <BellRing aria-hidden className="size-4 shrink-0" />
+      <span className={iconOnly ? 'sr-only' : 'contents'}>Woke</span>
+    </span>
+  )
+}
+
 /** Resolves a thread row's status and top-right badge; null `topStatus` leaves the slot to time. */
 export function resolveSidebarThreadStatus(thread: SidebarThreadSummary) {
   const isUnread = hasUnseenCompletion(thread)
@@ -145,6 +165,7 @@ export function ThreadTopStatusLabel({
   thread: Pick<SidebarThreadSummary, 'latestRun' | 'runtime'>
 }) {
   const Icon = TOP_STATUS_ICONS[topStatus.icon]
+  const carriesOnAt = thread.runtime?.carriesOnAt
   const durationStart =
     status === 'preparing' || status === 'working'
       ? (thread.runtime?.activityStartedAt ?? null)
@@ -154,18 +175,20 @@ export function ThreadTopStatusLabel({
   return (
     <span
       data-status={status === 'ready' ? 'done' : status}
-      title={iconOnly ? topStatus.label : undefined}
+      title={iconOnly && !carriesOnAt ? topStatus.label : undefined}
       className={cn(
         'inline-flex items-center gap-1 font-medium',
         topStatus.className,
       )}
     >
       <Icon aria-hidden className="size-4 shrink-0" />
-      {iconOnly ? (
-        <span className="sr-only">{topStatus.label}</span>
-      ) : (
-        topStatus.label
-      )}
+      <span className={iconOnly ? 'sr-only' : 'contents'}>
+        {carriesOnAt ? (
+          <CarriesOnLabel untilMs={Date.parse(carriesOnAt)} />
+        ) : (
+          topStatus.label
+        )}
+      </span>
       {durationStart !== null && !iconOnly ? (
         <span aria-hidden className="thread-row__duration">
           <WorkingDuration startedAt={durationStart} />

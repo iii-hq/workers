@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { limitWaitRowWords } from '@/lib/limit-wait-words'
 import type { Conversation } from '@/types/chat'
 import { ConversationRow } from './ConversationRow'
 import {
@@ -152,6 +153,39 @@ describe('ConversationRow row actions', () => {
     )
     // A plain finish that was seen rests.
     expect(renderRow('D', { status: 'done' })).toContain('data-activity="idle"')
+  })
+
+  it('says until when a chat waits for its limit', () => {
+    const untilMs = new Date().setHours(23, 59, 0, 0) + 86_400_000
+    const limited = {
+      status: 'error',
+      statusFailure: { code: 'llm.usage_limit' },
+      carriesOn: { untilMs },
+    } as const
+    const html = renderRow('Port the tests', limited)
+    const { short, long } = limitWaitRowWords(untilMs, { now: Date.now() })
+    expect(html).toContain('data-status="waiting"')
+    expect(html).toContain(short)
+    expect(html).toContain(`waiting: ${long.toLowerCase()}`)
+    expect(html).not.toContain('Limited')
+    const past = renderRow('Port the tests', {
+      ...limited,
+      carriesOn: { untilMs: 1 },
+    })
+    expect(past).toContain('Waits to carry on')
+    const provider = renderRow('Check the nightly build', {
+      status: 'error',
+      carriesOn: { untilMs, reason: 'provider_away' },
+    })
+    expect(provider).toContain('data-status="waiting"')
+    expect(provider).toContain(short)
+    expect(provider).toContain('waiting: no answer came through. tries again')
+    expect(provider).not.toMatch(/Failed|usage limit/i)
+    // For the moment before the harness has named a time.
+    const soon = renderRow('Port the tests', { ...limited, carriesOn: {} })
+    expect(soon).toContain('data-status="waiting"')
+    expect(soon).toContain('waiting: usage limit reached. carries on by itself')
+    expect(soon).not.toContain('Limited')
   })
 
   it('exposes a named menu trigger, and on a card a pin shortcut', () => {
@@ -594,6 +628,23 @@ describe('ConversationRow gestures', () => {
       ])
     },
   )
+
+  it('counts the snooze button in: beside a caret, archive is in the menu', () => {
+    const snooze = { asleep: false, onSnooze: vi.fn(), onWake: vi.fn() }
+    const view: typeof CARD = { ...CARD, variant: 'folder' }
+    const names = ['snooze', 'archive', 'more actions for'].map(
+      (name) => `${name} Mobile chat`,
+    )
+    expect(buttons({ ...full, view, snooze })).toEqual(names)
+    expect(buttons({ ...full, view, snooze, hasChildren: true })).toEqual([
+      names[0],
+      names[2],
+      'collapse sub-agents',
+    ])
+    expect(
+      buttons({ ...full, view: CARD, snooze, hasChildren: true }),
+    ).toContain('archive Mobile chat')
+  })
 
   it('has in the menu of a one-line row what it has no button for', () => {
     const onDiscardDraft = vi.fn()
