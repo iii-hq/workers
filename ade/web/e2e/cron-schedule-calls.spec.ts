@@ -91,9 +91,10 @@ test('the Cron page releases the calls its button asked for, and no other', asyn
 
     // The other calls of the same turn came first and still wait. The gate
     // drops a released call from the list only after the call ran.
+    // Sorted: two calls held in the same millisecond have no order of their own.
     await expect
-      .poll(() => heldCalls(stack))
-      .toEqual(['call-other-function', 'call-other-target', 'call-conditioned'])
+      .poll(async () => (await heldCalls(stack)).sort())
+      .toEqual(['call-conditioned', 'call-other-function', 'call-other-target'])
     await answer(page, STATE_SET, 'deny')
     await answer(page, OBSERVE, 'deny')
     await expect.poll(() => heldCalls(stack)).toHaveLength(1)

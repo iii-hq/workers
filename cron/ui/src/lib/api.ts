@@ -479,6 +479,8 @@ export async function releaseScheduleCalls(
       }),
     )
     // Once, for what happened before the page listened.
+    // shortcut: a call held after this read and before the observer is active waits
+    // on its card; closing that needs the page host's `observe` to say when it is active.
     host.iii.call(LIST_PENDING_FN, session).then(
       (response) => rows(response, 'pending').forEach(release),
       () => {},
