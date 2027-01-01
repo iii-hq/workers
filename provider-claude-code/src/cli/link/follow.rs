@@ -96,7 +96,13 @@ impl Worker {
                     let (current, to_be_read) = current.flatten().unzip();
                     // The Chat's turn is about a message still to be sent, or
                     // about what Claude Code does next: this end is not its own.
-                    if to_be_read == Some(true) {
+                    // Another process may have taken over while we read the transcript.
+                    if to_be_read == Some(true)
+                        || self
+                            .links
+                            .get(id)
+                            .is_some_and(|now| !std::ptr::eq(now.as_ref(), open))
+                    {
                         continue;
                     }
                     let goes_on = open.at_work();

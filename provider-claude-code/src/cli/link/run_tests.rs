@@ -577,6 +577,43 @@ async fn a_late_end_is_none_of_what_claude_does_next() {
 }
 
 #[tokio::test]
+async fn an_old_follower_cannot_end_the_replacements_turn() {
+    use super::open::News;
+    use super::turns::End;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "bake").await;
+    end_of(&w, "t1").await;
+    let old = free(&w).await;
+    w.end_link("c1").await;
+    send(&w, "t2", "wait").await;
+    let current = w.links.get("c1").unwrap();
+    assert!(!Arc::ptr_eq(&old, &current));
+    for _ in 0..100 {
+        w.poll_session("c1").await;
+        if w.with("c1", |s| s.turn.as_ref().is_some_and(|t| t.prompt_seen)) == Some(true) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        w.with("c1", |s| s.turn.as_ref().unwrap().prompt_seen)
+            .unwrap()
+    );
+    let mut failure = super::failure::Failure::gone();
+    failure.kind = super::failure::Kind::Other;
+    let late = vec![
+        News::Ended(None, End::Failed(failure)),
+        News::Ended(Some("t1".into()), End::Done),
+    ];
+    w.on_news("c1", &old, late).await;
+    assert!(w.turn_is("c1", "t2"));
+    assert!(w.with("c1", |s| s.failure.is_none()).unwrap());
+    w.stop();
+}
+
+#[tokio::test]
 async fn a_failed_write_ends_the_process_that_kept_its_output_open() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
