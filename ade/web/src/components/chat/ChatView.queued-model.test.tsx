@@ -113,7 +113,6 @@ const backend = {
   resumeState: async () => ({
     how: 'continue',
     turnId: 't',
-    untilMs: null,
     passing: false,
   }),
   resumeTurn: async (_id: string, { model }: { model?: string }) => {
