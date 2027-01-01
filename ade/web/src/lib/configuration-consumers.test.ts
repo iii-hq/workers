@@ -100,6 +100,7 @@ describe('namespace-scoped configuration consumers', () => {
   it('reads no approval-gate configuration when no approval-gate worker runs', async () => {
     vi.mocked(functionRegistered).mockResolvedValue(false)
     expect(await loadApprovalGateConfig()).toEqual({
+      has_gate: false,
       default_mode: 'manual',
       rules: [],
     })

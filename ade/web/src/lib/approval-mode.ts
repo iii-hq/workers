@@ -29,7 +29,7 @@ export class ApprovalGateGone extends Error {
   name = 'ApprovalGateGone'
   constructor() {
     super(
-      'the approval gate or the harness went away before the mode was confirmed',
+      'the approval gate or the harness is still starting, or went away. Try again in a moment',
     )
   }
 }
@@ -91,9 +91,10 @@ function chatOf(sessionId: string): Chat {
   return chat
 }
 
-/** Nothing is kept of a chat that is closed and has nothing under way. */
+/** Nothing is kept of a chat that is closed and has nothing under way, except
+    that a pick failed: the person may have left before it was shown. */
 function drop(sessionId: string, chat: Chat): void {
-  if (chat.out > 0 || chat.viewers.size > 0) return
+  if (chat.out > 0 || chat.viewers.size > 0 || chat.state.refused) return
   if (chats.get(sessionId) === chat) chats.delete(sessionId)
 }
 
@@ -115,6 +116,9 @@ function enqueue(
     (settings) => {
       chat.out--
       keepsModes = true
+      // The gate has that pick after all.
+      if (chat.state.refused?.mode === settings.mode)
+        show(chat, { refused: undefined })
       if (chat.last === mine) show(chat, { settings, status: 'known' })
     },
     (err) => {
@@ -184,7 +188,6 @@ export async function readApprovalMode(
       mode = settings.mode
       return settings
     })
-    if (chat.state.refused?.mode === mode) show(chat, { refused: undefined })
     return mode
   } catch (err) {
     if (isFunctionNotFound(err)) {

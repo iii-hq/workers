@@ -15,6 +15,8 @@ import {
 } from '@/pages/Configuration/tabs/WorkersTab/api'
 
 export interface ApprovalGateConfigView {
+  /** False: none was asked, and the rest is what holds without one. */
+  has_gate: boolean
   default_mode: PermissionMode
   rules: JsonValue[]
 }
@@ -91,7 +93,7 @@ export function deriveFunctionPolicy(
  *  structural floor as `FALLBACK_FUNCTION_POLICY`. */
 export async function loadApprovalGateConfig(): Promise<ApprovalGateConfigView> {
   if (!(await functionRegistered('approval-gate::configuration-id'))) {
-    return { default_mode: 'manual', rules: [] }
+    return { has_gate: false, default_mode: 'manual', rules: [] }
   }
   const id = await resolveConfigurationId(await getIiiClient(), 'approval-gate')
   const raw = await getConfiguration(id)
@@ -103,6 +105,7 @@ export async function loadApprovalGateConfig(): Promise<ApprovalGateConfigView> 
     ? obj.default_mode
     : 'manual'
   return {
+    has_gate: true,
     default_mode,
     rules: asRulesArray(obj.rules),
   }
@@ -143,6 +146,7 @@ export async function saveApprovalGateDefaults(
   }
   await setConfiguration({ id, value: payload })
   return {
+    has_gate: true,
     default_mode: defaultMode,
     rules: nextRules,
   }
@@ -150,12 +154,14 @@ export async function saveApprovalGateDefaults(
 
 /** Derive UI defaults and the function-policy floor from the addressed gate's stored rules. */
 export async function loadApprovalGateDefaults(): Promise<{
+  hasGate: boolean
   defaultMode: PermissionMode
   allowlist: string[]
   functionPolicy: HarnessFunctionPolicy
 }> {
   const cfg = await loadApprovalGateConfig()
   return {
+    hasGate: cfg.has_gate,
     defaultMode: cfg.default_mode,
     allowlist: autoAllowSeedFromRules(cfg.rules),
     functionPolicy: deriveFunctionPolicy(cfg.rules),

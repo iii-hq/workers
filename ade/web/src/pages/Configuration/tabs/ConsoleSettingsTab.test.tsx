@@ -18,6 +18,20 @@ import { ConsoleSettingsTab } from './ConsoleSettingsTab'
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
 
+const gate = vi.hoisted(() => ({
+  available: true,
+  load: vi.fn<() => Promise<unknown>>(),
+}))
+vi.mock('@/lib/backend/approval-gate-config', async (original) => ({
+  ...(await original<typeof import('@/lib/backend/approval-gate-config')>()),
+  loadApprovalGateDefaults: gate.load,
+}))
+vi.mock('@/lib/conversations-context', async (original) => ({
+  ...(await original<typeof import('@/lib/conversations-context')>()),
+  useConversationsCtxOptional: () =>
+    gate.available ? null : { approvalGateAvailable: false },
+}))
+
 // No engine here: every call fails, so the seeded stores stand.
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
@@ -32,8 +46,11 @@ vi.mock('@/lib/iii-client', () => ({
 
 let root: Root | null = null
 let host: HTMLElement | null = null
+let show = () => {}
 
 beforeEach(() => {
+  gate.available = true
+  gate.load.mockReset().mockImplementation(() => new Promise(() => {}))
   setChatCapabilitiesForTests({
     chatSettings: true,
     setDescription: true,
@@ -50,15 +67,17 @@ beforeEach(() => {
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  act(() => {
-    root?.render(
-      <QueryClientProvider client={queries}>
-        <TooltipProvider delay={0}>
-          <ConsoleSettingsTab theme="system" onThemeChange={vi.fn()} />
-        </TooltipProvider>
-      </QueryClientProvider>,
-    )
-  })
+  show = () =>
+    act(() => {
+      root?.render(
+        <QueryClientProvider client={queries}>
+          <TooltipProvider delay={0}>
+            <ConsoleSettingsTab theme="system" onThemeChange={vi.fn()} />
+          </TooltipProvider>
+        </QueryClientProvider>,
+      )
+    })
+  show()
 })
 
 afterEach(() => {
@@ -74,10 +93,43 @@ afterEach(() => {
 describe('the default permission mode', () => {
   const shown = () =>
     host?.querySelector('[aria-label="Default permission mode"]')?.textContent
-
-  it('names none that was not read', async () => {
+  const full = { hasGate: true, defaultMode: 'full', allowlist: [] }
+  /** The gate goes away and is back; its next answer is `answer`. */
+  const again = async (answer: () => Promise<unknown>) => {
+    gate.available = false
+    show()
+    expect(shown()).toBeUndefined()
+    gate.available = true
+    let go = () => {}
+    gate.load.mockImplementationOnce(() =>
+      new Promise<void>((resolve) => {
+        go = resolve
+      }).then(answer),
+    )
+    show()
     expect(shown()).toBe('Loading')
-    await vi.waitFor(() => expect(shown()).toBe('Unknown'))
+    await act(async () => go())
+  }
+
+  it('names none that was not read, also when the gate comes back', async () => {
+    expect(shown()).toBe('Loading')
+    await again(async () => full)
+    expect(shown()).toBe('Full')
+    await again(async () => {
+      throw new Error('no answer')
+    })
+    expect(shown()).toBe('Unknown')
+    await again(async () => full)
+    expect(shown()).toBe('Full')
+  })
+
+  it('does not take the defaults without a gate for what it read', async () => {
+    await again(async () => ({
+      hasGate: false,
+      defaultMode: 'manual',
+      allowlist: [],
+    }))
+    expect(shown()).toBe('Unknown')
   })
 })
 

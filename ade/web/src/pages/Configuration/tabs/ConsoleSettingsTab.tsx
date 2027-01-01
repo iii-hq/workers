@@ -222,6 +222,8 @@ export function ConsoleSettingsTab({
       try {
         const cfg = await loadApprovalGateDefaults()
         if (cancelled) return
+        // Connected, and its functions are not there yet: nothing was read.
+        if (!cfg.hasGate) throw new Error('the approval gate is still starting')
         setDefaultMode(cfg.defaultMode)
         setAllowlist(cfg.allowlist)
         setLoaded(true)
@@ -235,6 +237,9 @@ export function ConsoleSettingsTab({
     })()
     return () => {
       cancelled = true
+      // What was read from a gate that went away is read again.
+      setLoaded(false)
+      setUnread(false)
     }
   }, [approvalGateAvailable])
 

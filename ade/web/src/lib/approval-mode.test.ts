@@ -87,6 +87,7 @@ beforeEach(() => {
   vi.mocked(loadApprovalGateDefaults).mockResolvedValue({
     defaultMode: 'full',
     allowlist: ['shell::ls'],
+    hasGate: true,
     functionPolicy: {} as never,
   })
 })
@@ -197,7 +198,7 @@ describe('what is shown, and what a message waits for', () => {
   })
 
   it('sends nothing when the gate is gone before it was asked', async () => {
-    const gone = 'went away before the mode was confirmed'
+    const gone = 'still starting, or went away'
     vi.mocked(getApprovalSettings).mockRejectedValue({
       code: 'function_not_found',
       message: 'no such function',
@@ -361,10 +362,48 @@ describe('why a pick was not taken', () => {
       set({ mode })
       throw new Error('no answer')
     })
+    const seen: unknown[] = []
+    watchApprovalState('s', () => seen.push(refused()))
     await pick('auto')
+    await answers()
+    expect(seen).toContainEqual({ mode: 'auto', reason: 'no answer' })
+    expect(shown()).toBe('auto')
+    expect(refused()).toBeUndefined()
+  })
+
+  it('is over once any answer names the mode, and does not come back', async () => {
+    vi.mocked(setApprovalMode).mockImplementationOnce(async (_id, mode) => {
+      set({ mode })
+      throw new Error('no answer')
+    })
+    void pick('auto')
+    // Asked before the pick failed, so nothing is read for it.
+    void changeAllowlist(
+      's',
+      (settings) => settings,
+      async () => record,
+    )
     await answers()
     expect(shown()).toBe('auto')
     expect(refused()).toBeUndefined()
+    set({ mode: 'manual' })
+    await readApprovalMode('s')
+    expect(refused()).toBeUndefined()
+  })
+
+  it('is still there when the chat is opened again', async () => {
+    const leave = watchApprovalState('closed', () => {})
+    await answers()
+    refuseNext()
+    void pickApprovalMode('closed', 'auto').catch(() => {})
+    leave()
+    await answers()
+    watchApprovalState('closed', () => {})
+    await answers()
+    expect(approvalStateOf('closed')).toMatchObject({
+      settings: { mode: 'manual' },
+      refused: { mode: 'auto', reason: 'not today' },
+    })
   })
 })
 
