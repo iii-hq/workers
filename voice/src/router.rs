@@ -300,18 +300,6 @@ fn text_of(error: &Error) -> String {
     }
 }
 
-/// The service has nothing at the address it was asked at. A voice that is gone
-/// has a code of its own.
-fn has_no_such_address(error: &Error) -> bool {
-    let text = text_of(error);
-    let coded = text.split_once("provider/");
-    let said = coded.and_then(|(_, coded)| coded.split_once(": "));
-    said.is_some_and(|(code, said)| {
-        let missing = ["HTTP 404", "HTTP 405"];
-        code != "voice_not_found" && missing.iter().any(|status| said.starts_with(status))
-    })
-}
-
 /// A failed call to a service, for the person. The code goes to the log.
 fn problem_of(side: Side, model: &str, function_id: &str, error: &Error) -> Problem {
     if is_not_found(error) {
@@ -688,17 +676,14 @@ pub async fn speak(
     opts: SpeakOptions<'_>,
 ) -> Result<Speech, String> {
     let deadline = Instant::now() + Duration::from_millis(SPEAK_TIMEOUT_MS);
-    let ask = |opts| {
-        let payload = speak_payload(cfg, text, opts);
-        invoke(iii, "router::speak", payload, SPEAK_TIMEOUT_MS)
-    };
-    let mut reply = ask(opts).await;
-    if opts.words && reply.as_ref().is_err_and(has_no_such_address) {
-        // A server that is only like the service may read and know no times.
-        // Nothing was read at an address that isn't there, so nothing is paid twice.
-        let words = false;
-        reply = ask(SpeakOptions { words, ..opts }).await;
-    }
+    // One call only. A 404 or 405 can still be a paid request (provider-elevenlabs's
+    // README warns of exactly this), so a refusal of word times is never re-asked
+    // without them: that would charge the same read twice. A provider that cannot
+    // give times should say so beforehand through a capability, not through a failed
+    // paid call (a later step); the player estimates them when a reply carries none
+    // (voice/ui/src/read/reader.ts).
+    let payload = speak_payload(cfg, text, opts);
+    let reply = invoke(iii, "router::speak", payload, SPEAK_TIMEOUT_MS).await;
     let reply = match reply {
         Ok(reply) => reply,
         Err(e) => {
