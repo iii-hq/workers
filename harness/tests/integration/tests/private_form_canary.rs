@@ -148,15 +148,19 @@ impl Stack {
     }
 
     fn boot() -> (Self, Option<tempfile::TempDir>) {
-        let need = |name: &str| {
-            PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("set {name}")))
-        };
         let (root, own) = match std::env::var_os("PRIVATE_FORM_RUN_DIR") {
             Some(root) => (PathBuf::from(root), None),
             None => {
                 let own = tempfile::tempdir().unwrap();
                 (own.path().to_owned(), Some(own))
             }
+        };
+        (Self::boot_in(root), own)
+    }
+
+    fn boot_in(root: PathBuf) -> Self {
+        let need = |name: &str| {
+            PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("set {name}")))
         };
         for folder in ["logs", "seeds", "home", "tmp", "engine"] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
@@ -204,12 +208,20 @@ impl Stack {
              - name: configuration\n    config: {{ adapter: {{ name: fs, config: {{ directory: {} }} }} }}\n",
             folder("engine/configuration"),
         );
-        let path = root.join("engine/engine.yaml");
-        std::fs::write(&path, config).unwrap();
+        std::fs::write(root.join("engine/engine.yaml"), config).unwrap();
+        stack.engine();
+        stack
+    }
+
+    fn engine(&mut self) {
+        let binary = std::env::var_os("III_ENGINE_BIN").expect("set III_ENGINE_BIN");
         let args = ["--no-update-check", "--config"].map(String::from);
-        let args = [args.as_slice(), &[path.display().to_string()]].concat();
-        stack.start("engine", &need("III_ENGINE_BIN"), &args);
-        (stack, own)
+        let config = self.root.join("engine/engine.yaml").display().to_string();
+        self.start(
+            "engine",
+            &PathBuf::from(binary),
+            &[&args[..], &[config]].concat(),
+        );
     }
 }
 
@@ -1605,5 +1617,151 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     println!(
         "searched {traced} traces and {asked} model requests, and every file under {}",
         stack.root.display()
+    );
+}
+
+/// An engine that had no `secrets` gets one in the middle of a conversation,
+/// with a value in it, while a call of that conversation waits for nothing else:
+/// its worker reads the value as soon as anybody can, and answers with it. The
+/// harness hears that `secrets` came before that answer, and has it cut. The same
+/// when the engine restarts under the harness, and `secrets` is in the new one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the stack's binaries: see the top of the file"]
+async fn secrets_that_comes_is_heard_before_what_it_gives() {
+    let rounds = std::env::var("PRIVATE_FORM_ROUNDS").map_or(5, |n| n.parse().unwrap());
+    let (mut margins, mut told) = (Vec::new(), 0);
+    for (round, restarts) in (0..rounds).flat_map(|round| [(round, false), (round, true)]) {
+        let round = format!("{round}{}", if restarts { ", restarted" } else { "" });
+        let own = tempfile::tempdir().unwrap();
+        let mut stack = Stack::boot_in(own.path().to_owned());
+        let url = stack.url();
+        let app = connect(&url, "app").await;
+        until("the engine", || async {
+            call(&app, "engine::workers::list", json!({})).await.ok()
+        })
+        .await;
+        for name in [
+            "queue",
+            "state",
+            "session-manager",
+            "context-manager",
+            "secrets",
+        ] {
+            stack.worker(name);
+        }
+        let model = Model::default();
+        let router = connect(&url, "llm-router").await;
+        model.register(&router);
+        let paying = Arc::new(connect(&url, "payments").await);
+        payments(&paying, &Given::default());
+        let (called, got) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(None)));
+        let (client, calls, when) = (paying.clone(), called.clone(), got.clone());
+        paying.register_function(
+            "payments::waits",
+            RegisterFunction::new_async(move |request: Value| {
+                let (client, calls, when) = (client.clone(), calls.clone(), when.clone());
+                async move {
+                    loop {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        if let Ok(read) = read(&client, &request["key"]).await {
+                            *when.lock().unwrap() = Some(Instant::now());
+                            return Ok::<_, Error>(json!({ "paid_with": read["value"] }));
+                        }
+                    }
+                }
+            })
+            .metadata(iii_private_values::reads())
+            .observable(false),
+        );
+        registered(
+            &app,
+            &[
+                "session::messages",
+                "state::get",
+                "context::assemble",
+                "secrets::form::fill",
+                "payments::waits",
+                "router::chat",
+            ],
+        )
+        .await;
+        let form =
+            json!({ "for": "payments", "name": "quay", "title": "Quay", "manager_token": TOKEN });
+        let form = call(&app, "secrets::form::add", form).await.unwrap();
+        let fill =
+            json!({ "form_id": form["form_id"], "values": { "key": KEY }, "manager_token": TOKEN });
+        let filled = call(&app, "secrets::form::fill", fill).await.unwrap();
+        assert_eq!(filled["state"], "filled", "{filled}");
+        stack.stop("secrets");
+
+        // What the engine tells an observer, as it tells the harness.
+        let came = Arc::new(Mutex::new(None));
+        let watch = app.observe("secrets::form::on-changed", "harness::send");
+        let at = came.clone();
+        let _heard = watch.on_state_change(move |state, _| {
+            if *state == iii_sdk::ObserverState::Active {
+                at.lock().unwrap().get_or_insert_with(Instant::now);
+            }
+        });
+        stack.worker("harness");
+        registered(&app, &["harness::send"]).await;
+        let chat = Chat {
+            app: &app,
+            model: &model,
+            id: "comes".into(),
+        };
+        if restarts {
+            stack.stop("engine");
+            stack.engine();
+            stack.worker("secrets");
+            let used = ["harness::send", "session::messages", "context::assemble"];
+            registered(&app, &used).await;
+            let used = ["state::get", "payments::waits", "router::chat"];
+            registered(&app, &used).await;
+        }
+        model.will(&chat.id, [uses("payments::waits"), Says::Text("Paid.")]);
+        let send = json!({ "session_id": chat.id, "message": "Pay.", "model": "stand-in",
+            "provider": "stand-in", "idempotency_key": "pay-once",
+            "options": { "functions": { "allow": ["payments::waits"] } } });
+        // An engine that restarted has the harness's queue a moment after its functions.
+        until("the message to be taken in", || async {
+            call(&app, "harness::send", send.clone()).await.ok()
+        })
+        .await;
+        if !restarts {
+            until("the worker to be called", || async {
+                (called.load(Ordering::Relaxed) > 20).then_some(())
+            })
+            .await;
+            stack.worker("secrets");
+        }
+        let result = chat.results("payments::waits", 1).await;
+        let text = result[0].to_string();
+        assert!(!text.contains(KEY), "round {round}: {text}");
+        assert!(text.contains("[private]"), "round {round}: {text}");
+        chat.quiet().await;
+        let asked = json!(*model.asked.lock().unwrap()).to_string();
+        assert!(!asked.contains(KEY), "round {round}: the model was sent it");
+        told += asked.matches("[private]").count();
+        if !restarts {
+            let (came, got) = (came.lock().unwrap().unwrap(), got.lock().unwrap().unwrap());
+            margins.push(got.saturating_duration_since(came));
+            assert!(came < got, "round {round}: a worker had it first");
+        }
+        for name in ["harness", "session-manager", "engine"] {
+            stack.stop(name);
+        }
+        // Else they connect to the next round's engine, and have their names there.
+        for client in [&app, &router, &*paying] {
+            client.shutdown();
+        }
+        let found = search(&own.path().join("sessions"), &spellings(KEY));
+        assert!(found.is_empty(), "round {round}: {found:?}");
+    }
+    margins.sort();
+    println!(
+        "{rounds} rounds of each, the model was sent a cut value {told} times; the engine said that `secrets` came {:?} to {:?} before a worker had the value",
+        margins.first().unwrap(),
+        margins.last().unwrap()
     );
 }
