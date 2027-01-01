@@ -155,6 +155,12 @@ fn mistakes_that_agents_make_have_words_of_their_own() {
         "",
         &["a widget has no Mosaic.", "after widgets did"],
     );
+    let view = "import { FileView } from '@iii-dev/native-ui'";
+    says(
+        view,
+        "<FileView onStep={() => {}} />",
+        &["a widget has no FileView.", "after widgets did"],
+    );
     let files = "<Button text=\"x\" filesTo=\"y\" />";
     says("", files, &["a widget's Button has no filesTo."]);
     let band = "import { Band } from '@iii-dev/native-ui'";

@@ -47,6 +47,17 @@ test('a prop, a slot or an event that a component of before got', () => {
   expect(Object.keys(propsNotHad(NEWER)).sort()).toEqual([...later, 'Image.file'].sort())
 })
 
+test('the newest component and its event, in the SDK as it is', () => {
+  expect(whyNot('FileView')).toContain('after widgets did')
+  const without = Object.keys(propsNotHad(catalog))
+  expect(without).not.toContain('Band.onStep')
+  // As when a component of before hears it too.
+  const types = catalog.types.map((type) =>
+    type.name === 'Band' ? { ...type, events: [...type.events, 'step'] } : type,
+  )
+  expect(Object.keys(propsNotHad({ ...catalog, types })).sort()).toEqual([...without, 'Band.onStep'].sort())
+})
+
 test('what it says of a component is there', () => {
   for (const [name, { type, prop, slot, events }] of Object.entries(had.types)) {
     const its = catalog.types.find((one) => one.tag === type)
@@ -61,7 +72,8 @@ test('what it says of a component is there', () => {
 
 test('the table that the worker embeds has none of them', () => {
   const { components, left_out } = JSON.parse(readFileSync(new URL('../dist/sdk.json', import.meta.url), 'utf8'))
-  for (const name of ['Mosaic', 'FileFace', 'filesTo', 'Band.ground']) expect(name in left_out, name).toBe(true)
+  for (const name of ['Mosaic', 'FileFace', 'FileView', 'filesTo', 'Band.ground'])
+    expect(name in left_out, name).toBe(true)
   const has = Object.entries<{ props: object }>(components).flatMap(([name, { props }]) =>
     Object.keys(props).flatMap((prop) => [prop, `${name}.${prop}`]),
   )
