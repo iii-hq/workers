@@ -403,7 +403,10 @@ mod tests {
     async fn build_store_defaults_to_in_memory_without_adapter() {
         let config = QueueConfig::default();
         let store = build_store(&config).await.unwrap();
-        store.enqueue("demo", json!({"ok": true})).await.unwrap();
+        store
+            .enqueue("demo", json!({"ok": true}), None)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -416,7 +419,10 @@ mod tests {
             ..QueueConfig::default()
         };
         let store = build_store(&config).await.unwrap();
-        store.enqueue("demo", json!({"ok": true})).await.unwrap();
+        store
+            .enqueue("demo", json!({"ok": true}), None)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -434,7 +440,10 @@ mod tests {
             ..QueueConfig::default()
         };
         let store = build_store(&config).await.unwrap();
-        store.enqueue("demo", json!({"ok": true})).await.unwrap();
+        store
+            .enqueue("demo", json!({"ok": true}), None)
+            .await
+            .unwrap();
         assert!(dir.join("queue_store.json").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -462,7 +471,7 @@ mod tests {
             .await
             .unwrap();
         adapter
-            .enqueue("demo", json!({"ok": true}), None, None)
+            .enqueue("demo", json!({"ok": true}), None, None, None)
             .await;
     }
 
@@ -560,7 +569,7 @@ mod tests {
         };
         let adapter = build_adapter(&config, noop_invoker()).await.unwrap();
         adapter
-            .enqueue("demo", json!({"ok": true}), None, None)
+            .enqueue("demo", json!({"ok": true}), None, None, None)
             .await;
     }
 

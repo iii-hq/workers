@@ -174,25 +174,33 @@ pub(crate) struct Teller {
 }
 
 impl Teller {
-    /// The line told last.
-    pub(crate) fn told(&self) -> Option<&str> {
-        self.told.as_deref()
-    }
-
     /// The line that goes with the message of `entry`.
     pub(crate) fn line(&mut self, entry: &LoadedEntry) -> Option<String> {
-        let Some(AgentMessage::User(user)) = &entry.message else {
-            return None;
-        };
-        let (from, sender) = (entry.from.as_ref(), entry.sender.as_ref());
-        if from.is_none() && is_the_harness_own(&ContentBlock::join_text(&user.content)) {
-            return None;
-        }
-        let said = said(from, sender, entry.origin.as_ref());
-        let line = changed(self.told.as_deref(), said)?;
+        let line = changed(self.told.as_deref(), said_by(entry))?;
         self.told = Some(line.clone());
         Some(line)
     }
+
+    /// The line that counts for the message of `entry`, once [`line`](Self::line)
+    /// has read it: also where it isn't told again. None for what no person wrote.
+    pub(crate) fn here(&self, entry: &LoadedEntry) -> Option<String> {
+        match said_by(entry) {
+            Said::Nothing => None,
+            _ => self.told.clone(),
+        }
+    }
+}
+
+/// What a stored entry says of its device.
+fn said_by(entry: &LoadedEntry) -> Said {
+    let Some(AgentMessage::User(user)) = &entry.message else {
+        return Said::Nothing;
+    };
+    if entry.from.is_none() && is_the_harness_own(&ContentBlock::join_text(&user.content)) {
+        return Said::Nothing;
+    }
+    let (from, sender) = (entry.from.as_ref(), entry.sender.as_ref());
+    said(from, sender, entry.origin.as_ref())
 }
 
 /// Put the line at the head of each message of the window `shown` whose device

@@ -31,6 +31,8 @@ mod page_ratio;
 mod previews;
 #[path = "support/private_home.rs"]
 mod private_home;
+#[path = "native_viewer/recording.rs"]
+mod recording;
 #[path = "support/required.rs"]
 mod required;
 #[path = "native_viewer/steps.rs"]

@@ -313,6 +313,61 @@ fn a_hand_over_cut_for_size_still_says_the_last_device() {
     assert_eq!(render(&entries).matches(MAC).count(), 1);
 }
 
+/// Prevents: the person's last message, kept alone out of what was cut, read as
+/// written on the device before it, and another chat's message given a device.
+#[test]
+fn what_is_kept_out_of_the_middle_says_its_device() {
+    let long = |id: &str| {
+        let mut long = reply(id);
+        let mut said = empty_assistant("m", "p");
+        said.content = vec![ContentBlock::text("x".repeat(300))];
+        long.message = Some(AgentMessage::Assistant(said));
+        long
+    };
+    let mut entries = vec![
+        entry("u1", Some(mac())),
+        entry("u2", Some(phone())),
+        long("a1"),
+        // On the phone still: in the whole conversation it needs no line.
+        entry("u3", Some(phone())),
+        long("a2"),
+        long("a3"),
+        long("a4"),
+    ];
+    let render = |entries: &[LoadedEntry], budget| {
+        let handed = crate::handoff::render_entries(entries, "u9", &HashMap::new(), budget);
+        handed.unwrap().text
+    };
+    let text = render(&entries, 1_300);
+    assert!(text.contains("except u3, which is above"), "{text}");
+    assert!(!text.contains("[person] u2"), "{text}");
+    assert!(text.contains(&format!("[person] u1\n{MAC}\nu1")), "{text}");
+    assert!(
+        text.contains(&format!("[person] u3\n{PHONE}\nu3")),
+        "{text}"
+    );
+    assert_eq!(text.matches(HEAD).count(), 2, "{text}");
+    // Whole, the line stands where the device changed.
+    let text = render(&entries, 64_000);
+    assert!(
+        text.contains(&format!("[person] u2\n{PHONE}\nu2")),
+        "{text}"
+    );
+    assert!(text.contains("[person] u3\nu3"), "{text}");
+    assert_eq!(text.matches(HEAD).count(), 2, "{text}");
+    // Another chat's message, kept in the same way, has none.
+    let mut chat = entry("c1", None);
+    chat.sender = Some(Sender::session("s_2", None));
+    entries.insert(4, chat);
+    let text = render(&entries, 1_300);
+    assert!(text.contains("except c1, which is above"), "{text}");
+    assert!(
+        text.contains("\nc1\n") && !text.contains("[person] u3"),
+        "{text}"
+    );
+    assert_eq!(text.matches(HEAD).count(), 1, "{text}");
+}
+
 /// Prevents: memory, mentions and other hooks reading the line as the
 /// person's words.
 #[test]
