@@ -14,9 +14,10 @@ use async_trait::async_trait;
 use iii_widgets::compiler::child::Compiler;
 use iii_widgets::error::{Res, codes, refuse};
 use iii_widgets::others::{
-    Called, Decision, Function, Harness, Judged, Made, Others, Outcome, Talk,
+    Called, Decision, Function, Harness, Judged, Kept, Made, Others, Outcome, Talk,
 };
-use iii_widgets::worker::{Worker, Writing};
+use iii_widgets::shelf::Saw;
+use iii_widgets::worker::{App, Worker, Writing};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
@@ -37,6 +38,10 @@ pub struct Said {
     pub answers: HashMap<String, Called>,
     pub made: Vec<Made>,
     pub told: Vec<(String, String, String)>,
+    /// The Dashboard. `None`: `home` is away.
+    pub dashboard: Option<Vec<Kept>>,
+    /// Home keeps its last view: it takes none off now.
+    pub last_view: bool,
 }
 
 pub struct Fake {
@@ -49,7 +54,8 @@ impl Fake {
     pub fn new() -> Arc<Self> {
         let talk = Talk {
             busy: true,
-            archived: false,
+            archived: None,
+            above: Vec::new(),
         };
         let functions = [
             ("orders::by-day", "Read the orders of each day", true),
@@ -76,8 +82,14 @@ impl Fake {
             more_with: more_with.clone(),
             ..Function::default()
         });
+        let spends = Function {
+            read_only: true,
+            spends_quota: true,
+            ..Function::default()
+        };
         let functions = functions.into_iter().chain(
             [
+                ("parcels::where-is", spends),
                 ("orders::on-new", tells),
                 ("orders::list", reads),
                 ("orders::on-each", tells_more),
@@ -88,6 +100,7 @@ impl Fake {
             said: Mutex::new(Said {
                 talks: Some(HashMap::from([(TALK.to_string(), talk)])),
                 functions: functions.collect(),
+                dashboard: Some(Vec::new()),
                 ..Said::default()
             }),
             gate: Semaphore::new(Semaphore::MAX_PERMITS),
@@ -99,7 +112,21 @@ impl Fake {
     }
 
     pub fn talk(&self, busy: bool, archived: bool) {
-        let talk = Talk { busy, archived };
+        let talk = Talk {
+            busy,
+            archived: archived.then(|| TALK.to_string()),
+            above: Vec::new(),
+        };
+        self.say(|said| said.talks = Some(HashMap::from([(TALK.to_string(), talk)])));
+    }
+
+    /// The conversation was started from `above`, which is in the archive or not.
+    pub fn talk_under(&self, above: &str, archived: bool) {
+        let talk = Talk {
+            busy: false,
+            archived: archived.then(|| above.to_string()),
+            above: vec![above.to_string()],
+        };
         self.say(|said| said.talks = Some(HashMap::from([(TALK.to_string(), talk)])));
     }
 
@@ -116,6 +143,37 @@ impl Fake {
         self.say(|said| said.answers.insert(id.to_string(), called));
     }
 
+    /// The person has `widget_id` on the Dashboard, in `view`, and saw `calls` and
+    /// `observes` there.
+    pub fn keep(&self, view: &str, widget_id: &str, calls: &[&str], observes: &[&str]) {
+        let [calls, observes] =
+            [calls, observes].map(|ids| ids.iter().map(ToString::to_string).collect());
+        let kept = Kept {
+            view: view.to_string(),
+            widget_id: widget_id.to_string(),
+            saw: Saw { calls, observes },
+        };
+        self.say(|said| {
+            let dashboard = said.dashboard.as_mut().unwrap();
+            dashboard.retain(|one| one.view != view);
+            dashboard.push(kept);
+        });
+    }
+
+    pub fn views(&self) -> Vec<String> {
+        let views = |said: &mut Said| said.dashboard.clone().unwrap_or_default();
+        self.say(views).into_iter().map(|one| one.view).collect()
+    }
+
+    pub fn take_off(&self, view: &str) {
+        self.say(|said| {
+            said.dashboard
+                .as_mut()
+                .unwrap()
+                .retain(|one| one.view != view)
+        });
+    }
+
     pub fn made(&self) -> Vec<Made> {
         self.say(|said| said.made.clone())
     }
@@ -129,6 +187,7 @@ pub fn done(value: Value) -> Called {
         message: None,
         ask_id: None,
         expires_ms: None,
+        retry_ms: None,
     }
 }
 
@@ -146,7 +205,7 @@ impl Others for Fake {
 
     async fn talk(&self, session_id: &str) -> Res<Option<Talk>> {
         self.say(|said| match &said.talks {
-            Some(talks) => Ok(talks.get(session_id).copied()),
+            Some(talks) => Ok(talks.get(session_id).cloned()),
             None => Err(refuse(codes::OFFLINE, "session-manager is away")),
         })
     }
@@ -189,6 +248,22 @@ impl Others for Fake {
         self.say(|said| said.told.push(told));
         Ok(())
     }
+
+    async fn kept(&self) -> Res<Vec<Kept>> {
+        let kept = self.say(|said| said.dashboard.clone());
+        kept.ok_or_else(|| refuse(codes::OFFLINE, "home is away"))
+    }
+
+    async fn take_off(&self, view: &str) -> Res<()> {
+        self.say(|said| match &mut said.dashboard {
+            Some(_) if said.last_view => Err(refuse(codes::OFFLINE, "home: the last view")),
+            Some(dashboard) => {
+                dashboard.retain(|one| one.view != view);
+                Ok(())
+            }
+            None => Err(refuse(codes::OFFLINE, "home is away")),
+        })
+    }
 }
 
 pub struct Bench {
@@ -217,13 +292,21 @@ impl Bench {
     }
 }
 
+/// An app that draws widgets up to the catalogue `draws`, and has no pages.
+pub fn draws(draws: u32) -> App {
+    App {
+        draws,
+        pages: false,
+    }
+}
+
 /// The app of the bench, which draws widgets.
 pub const PHONE: &str = "phone";
 
 fn start(folder: &TempDir, fake: &Arc<Fake>) -> Arc<Worker> {
     let compiler = Compiler::new(env!("CARGO_BIN_EXE_widgets").into());
     let worker = Worker::new(folder.path().join("widgets"), compiler, fake.clone()).unwrap();
-    worker.app_came(PHONE, 10);
+    worker.app_came(PHONE, draws(10));
     worker
 }
 

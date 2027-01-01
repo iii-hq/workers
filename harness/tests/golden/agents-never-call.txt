@@ -93,7 +93,7 @@ shell::kill-session-jobs
 state::claim-namespace
 widget::call
 widget::feed
-widgets::keep
+widgets::kept
 widgets::on-conversation-deleted
 widgets::on-event
 widgets::open

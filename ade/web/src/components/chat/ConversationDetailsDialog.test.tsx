@@ -52,21 +52,24 @@ function render(
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
-  act(() => {
-    root?.render(
-      <TooltipProvider delay={0}>
-        <ConversationDetailsDialog
-          open
-          conversation={conversation}
-          onOpenChange={onOpenChange}
-          onSave={onSave}
-          projects={projects}
-          {...props}
-        />
-      </TooltipProvider>,
-    )
-  })
-  return { onSave, onOpenChange }
+  const draw = (more: typeof props = {}) =>
+    act(() => {
+      root?.render(
+        <TooltipProvider delay={0}>
+          <ConversationDetailsDialog
+            open
+            conversation={conversation}
+            onOpenChange={onOpenChange}
+            onSave={onSave}
+            projects={projects}
+            {...props}
+            {...more}
+          />
+        </TooltipProvider>,
+      )
+    })
+  draw()
+  return { onSave, onOpenChange, draw }
 }
 
 const dialog = () =>
@@ -133,6 +136,21 @@ describe('Conversation details (§1.3.5)', () => {
       projectId: 'prj_web',
     })
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  // Prevents: an old title or project written back, and the title as one the
+  // person typed, by a save that was about something else.
+  it('leaves alone what changed elsewhere while it was open', async () => {
+    const { onSave, draw } = render()
+    const elsewhere = { title: 'Retry queue', projectId: 'none' }
+    draw({ conversation: { ...conversation, ...elsewhere } })
+    await act(async () => button('Save')?.click())
+    expect(onSave).toHaveBeenLastCalledWith(elsewhere)
+
+    // What they typed counts, also over the newer one.
+    type(field('conversation-title'), 'Retries')
+    await act(async () => button('Save')?.click())
+    expect(onSave).toHaveBeenLastCalledWith({ ...elsewhere, title: 'Retries' })
   })
 
   it('keeps the dialog open on an error', async () => {

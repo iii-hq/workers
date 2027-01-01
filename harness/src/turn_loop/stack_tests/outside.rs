@@ -35,13 +35,13 @@ pub(super) async fn from_widgets(deps: &Deps, req: CallRequest) -> CallResponse 
     call(deps, req, worker("widgets")).await.unwrap()
 }
 
-/// The agent of `s` was told of `key` as often as it may be, and is told no more. Its
+/// The agent of `session` was told of `key` as often as it may be, and is told no more. Its
 /// widgets were told nothing yet.
-pub(super) async fn the_agent_read_enough(deps: &Deps, key: &str) {
+pub(super) async fn the_agent_read_enough(deps: &Deps, session: &str, key: &str) {
     use crate::private_form::{Reader, clean_text};
     let mut last = String::new();
     for n in 0..9 {
-        last = clean_text(deps, Reader::agent("s"), format!("{key}, {n}")).await;
+        last = clean_text(deps, Reader::agent(session), format!("{key}, {n}")).await;
     }
     assert!(!last.contains("[private]"), "it reads on: {last}");
 }
@@ -311,7 +311,7 @@ async fn no_private_value_reaches_a_widget_in_the_words_of_a_hook_or_of_the_gate
         engine["private"] = json!(KEY);
         engine["photos::list"] = json!({ "photos": [] });
         let (answer, _) = on(engine, |deps| async move {
-            the_agent_read_enough(&deps, KEY).await;
+            the_agent_read_enough(&deps, "s", KEY).await;
             from_widgets(&deps, of("photos::list")).await
         })
         .await;

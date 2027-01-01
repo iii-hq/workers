@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::{Refusal, Res, codes, refuse};
+use crate::shelf::Saw;
 
 /// A question about what is there.
 const ASK_MS: u64 = 10_000;
@@ -21,6 +22,8 @@ const ASK_MS: u64 = 10_000;
 pub const CALL_MS: u64 = 120_000;
 /// What a function is hardly changes.
 const KNOWN: Duration = Duration::from_secs(60);
+/// In front of a widget's id, in the `page` of a view of the Dashboard.
+const OURS: &str = "widgets/";
 /// Conversations one above the other: each was started by the next.
 const ABOVE: usize = 16;
 
@@ -87,6 +90,9 @@ pub struct Called {
     /// `asks`: until when it can be answered, in epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_ms: Option<i64>,
+    /// `refused` with `too_soon`: in how many ms it may be asked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_ms: Option<u64>,
 }
 
 impl Called {
@@ -98,6 +104,7 @@ impl Called {
             message: Some(message.into()),
             ask_id: None,
             expires_ms: None,
+            retry_ms: None,
         }
     }
 }
@@ -108,6 +115,8 @@ pub struct Function {
     pub title: Option<String>,
     /// Its worker says that it changes nothing.
     pub read_only: bool,
+    /// And that each call spends the quota of a service outside.
+    pub spends_quota: bool,
     /// Its worker says that observing it does nothing but hear of its calls.
     pub tells_only: bool,
     /// What its worker says makes more of either.
@@ -126,12 +135,22 @@ pub enum Harness {
 }
 
 /// A conversation.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Talk {
     /// Its agent is at work.
     pub busy: bool,
-    /// It, or the one it was started from, was put away.
-    pub archived: bool,
+    /// The one that was put away: it, or one it was started from.
+    pub archived: Option<String>,
+    /// The ones it was started from. It is deleted with each of them.
+    pub above: Vec<String>,
+}
+
+/// A view of the Dashboard that a widget fills.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub view: String,
+    pub widget_id: String,
+    pub saw: Saw,
 }
 
 #[async_trait]
@@ -146,6 +165,10 @@ pub trait Others: Send + Sync {
     async fn functions(&self, ids: &[String]) -> Res<HashMap<String, Function>>;
     /// Says something to the agent of a conversation that is at work.
     async fn tell(&self, session_id: &str, text: &str, key: &str) -> Res<()>;
+    /// What the person keeps on the Dashboard. Refused while `home` can't say.
+    async fn kept(&self) -> Res<Vec<Kept>>;
+    /// Takes a view whose widget is gone off the Dashboard.
+    async fn take_off(&self, view: &str) -> Res<()>;
 }
 
 pub struct Engine {
@@ -252,16 +275,22 @@ impl Others for Engine {
                 let why = "session-manager: what session::get answered can't be read";
                 return Err(refuse(codes::OFFLINE, why.to_string()));
             }
-            let of_this = talk.get_or_insert(Talk {
-                busy: meta["status"] == "working",
-                archived: false,
-            });
             let more = &meta["metadata"];
-            if more["archived_at"].is_number() {
-                of_this.archived = true;
-                break;
+            let archived = more["archived_at"].is_number().then(|| id.clone());
+            match &mut talk {
+                None => {
+                    talk = Some(Talk {
+                        busy: meta["status"] == "working",
+                        archived,
+                        above: Vec::new(),
+                    });
+                }
+                Some(talk) => {
+                    talk.archived = talk.archived.take().or(archived);
+                    talk.above.push(id);
+                }
             }
-            next = text(&more["parent_session_id"]);
+            next = text(&more["parent_session_id"]).or_else(|| text(&more["side_chat_of"]));
         }
         Ok(talk)
     }
@@ -338,6 +367,7 @@ impl Others for Engine {
                 read_only: iii_read_functions::says_it_reads(&row["metadata"]),
                 tells_only: iii_read_functions::says_it_tells(&row["metadata"]),
                 more_with: iii_read_functions::says_more_with(&row["metadata"]),
+                spends_quota: iii_read_functions::says_it_spends(&row["metadata"]),
             };
             // One that says neither may be about to: an agent that was refused for it
             // registers its function again.
@@ -357,5 +387,30 @@ impl Others for Engine {
             "options": { "require_existing_session": true },
         });
         self.ask("harness::send", ask, ASK_MS).await.map(|_| ())
+    }
+
+    async fn kept(&self) -> Res<Vec<Kept>> {
+        let home = self.ask("home::get", json!({}), ASK_MS).await?;
+        let views = home["views"].as_array().ok_or_else(|| {
+            let why = "home: what home::get answered can't be read";
+            refuse(codes::OFFLINE, why)
+        })?;
+        let kept = |view: &Value| {
+            Some(Kept {
+                view: view["id"].as_str()?.to_string(),
+                widget_id: view["page"].as_str()?.strip_prefix(OURS)?.to_string(),
+                // Without it the person saw nothing, and nothing runs.
+                saw: serde_json::from_value(view["saw"].clone()).unwrap_or_default(),
+            })
+        };
+        Ok(views.iter().filter_map(kept).collect())
+    }
+
+    async fn take_off(&self, view: &str) -> Res<()> {
+        let ask = json!({
+            "ops": [{ "op": "remove_view", "view": view }],
+            "note": "Its conversation was deleted",
+        });
+        self.ask("home::apply", ask, ASK_MS).await.map(|_| ())
     }
 }

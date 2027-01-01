@@ -72,7 +72,8 @@ stays.",
 #[serde(deny_unknown_fields)]
 pub struct GuideRequest {
     /// Components, functions or types of the SDK, by name: `["Chart", "iii"]`.
-    /// `["components"]` lists them all, `["icons"]` the icons.
+    /// `["components"]` lists them all, `["icons"]` the icons, and `["page"]`
+    /// is how a page is written.
     #[serde(default)]
     pub of: Vec<String>,
     /// Your conversation, only if you run outside iii: what
@@ -123,8 +124,9 @@ pub struct WriteRequest {
     /// The functions it observes, by their ids. Up to 8.
     #[serde(default)]
     pub observes: Option<Vec<String>>,
-    /// Where it was made to be drawn. Leave it out: the conversation, unless the
-    /// person asked for another place.
+    /// Where it was made to be drawn. Leave it out for the conversation.
+    /// `["page"]`: a page beside it, for which `widgets::guide` has
+    /// `{ of: ["page"] }`. Another only when the person asked for it.
     #[serde(default)]
     pub places: Option<Vec<Place>>,
 }
@@ -135,6 +137,9 @@ pub struct WriteResponse {
     /// Send it with the next write of this widget.
     pub version: u32,
     pub title: String,
+    /// Where it is drawn.
+    // The app reads it here: a change may leave it out.
+    pub places: Vec<Place>,
     /// What the person is told that it can do.
     pub can: Vec<Can>,
     /// It was written, and these deserve a look.
@@ -163,6 +168,7 @@ async fn write(worker: Arc<Worker>, caller: Caller, req: WriteRequest) -> Res<Wr
         version: written.widget.version(),
         widget_id: written.widget.id,
         title: written.widget.title,
+        places: written.widget.places,
         can: written.can,
         warnings: written.warnings,
     })
@@ -202,7 +208,8 @@ pub struct Row {
     pub observes: Vec<String>,
     pub places: Vec<Place>,
     pub written_ms: i64,
-    /// The person keeps it somewhere: it stays when the conversation goes.
+    /// The person keeps it on the Dashboard: only they remove it. It goes with its
+    /// conversation all the same.
     pub kept: bool,
     /// What went wrong with this version on the person's screen.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -214,7 +221,7 @@ impl From<Widget> for Row {
         Self {
             version: widget.version(),
             written_ms: widget.now().written_ms,
-            kept: !widget.kept.is_empty(),
+            kept: widget.dashboard.is_some(),
             widget_id: widget.id,
             session_id: widget.session_id,
             title: widget.title,
@@ -295,8 +302,8 @@ pub struct RemoveResponse {
 
 async fn remove(worker: Arc<Worker>, caller: Caller, req: RemoveRequest) -> Res<RemoveResponse> {
     let widget = own(&worker, &caller, req.widget_id).await?;
-    if caller.agent && !widget.kept.is_empty() {
-        let why = "the person keeps this widget somewhere: only they remove it";
+    if caller.agent && widget.dashboard.is_some() {
+        let why = "the person keeps this widget on the Dashboard: only they remove it";
         return Err(refuse(codes::FORBIDDEN, why));
     }
     worker.remove(widget.id).await?;

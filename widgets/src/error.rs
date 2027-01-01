@@ -26,6 +26,8 @@ pub mod codes {
     pub const CHANGED: &str = "changed_meanwhile";
     /// The widget is another conversation's.
     pub const NOT_YOURS: &str = "not_yours";
+    /// It is to be drawn on the Dashboard, and isn't there.
+    pub const NOT_KEPT: &str = "not_kept";
     /// Not for an agent.
     pub const FORBIDDEN: &str = "forbidden";
     /// The conversation is one in which a widget can't call or observe.
