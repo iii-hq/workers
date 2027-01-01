@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { FOLDER_SETTLE_MS } from '@/hooks/use-folder-changes'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import type { Conversation } from '@/types/chat'
@@ -22,6 +23,8 @@ const mocks = vi.hoisted(() => {
     // What `git rev-parse` prints: the top folder, `true`, the git dir, the
     // common dir.
     revParse: '',
+    // The same two for another folder, by its path.
+    others: {} as Record<string, { status: string[]; revParse: string }>,
     client: {
       browserId: 'tab',
       call: vi.fn(),
@@ -71,7 +74,7 @@ const wait = (ms: number) =>
     await new Promise((resolve) => setTimeout(resolve, ms))
   })
 
-async function render(active = true) {
+async function render(active = true, conversation = chat) {
   container ??= document.createElement('div')
   document.body.appendChild(container)
   root ??= createRoot(container)
@@ -79,8 +82,8 @@ async function render(active = true) {
     root?.render(
       <TooltipProvider delay={0}>
         <ChatContextPanel
-          conversation={chat}
-          conversations={[chat]}
+          conversation={conversation}
+          conversations={[conversation]}
           connectionState="connected"
           observers={[]}
           onDisposeObserver={vi.fn()}
@@ -115,22 +118,24 @@ beforeEach(() => {
   window.localStorage.clear()
   resetFoldedGroups()
   mocks.status = []
+  mocks.others = {}
   mocks.revParse = '/work/repo\ntrue\n.git\n.git\n'
   mocks.observed.length = 0
   mocks.handlers.clear()
   mocks.client.call.mockReset()
   mocks.client.call.mockImplementation(
-    (fn: string, payload: { args?: string[] }) => {
+    (fn: string, payload: { args?: string[]; cwd?: string }) => {
       if (fn !== 'shell::exec') return Promise.resolve({ items: [] })
       const args = payload.args ?? []
+      const { status, revParse } = mocks.others[payload.cwd ?? ''] ?? mocks
       if (args.includes('status')) {
         return Promise.resolve({
           exit_code: 0,
-          stdout: ['## main', ...mocks.status].join('\n'),
+          stdout: ['## main', ...status].join('\n'),
         })
       }
       if (args.includes('--show-toplevel'))
-        return Promise.resolve({ exit_code: 0, stdout: mocks.revParse })
+        return Promise.resolve({ exit_code: 0, stdout: revParse })
       return Promise.resolve({ exit_code: 1, stdout: '' })
     },
   )
@@ -210,5 +215,89 @@ describe('ChatContextPanel Project, in a worktree', () => {
     const row = folderRow(await render())
     expect(row?.textContent).not.toContain('Worktree')
     expect(row?.getAttribute('aria-label')).toBe('Folder /work/repo')
+  })
+})
+
+describe('ChatContextPanel Changes, beside the project', () => {
+  const inShop = { ...chat, projectId: 'shop' }
+  const changes = (view: HTMLElement) =>
+    view.querySelector('section[aria-label="Changes"]')?.textContent
+
+  beforeEach(() => {
+    seedChatProjectsForTests([
+      {
+        id: 'shop',
+        name: 'Shop',
+        color: 'teal',
+        folders: ['/work/shop/web', '/work/shop.other', '/work/docs'],
+        created_at_ms: 1,
+        updated_at_ms: 1,
+      },
+    ])
+    mocks.others = {
+      '/work/shop/web': {
+        status: [' M web/half-done.ts'],
+        revParse: '/work/shop\ntrue\n/work/shop/.git\n/work/shop/.git\n',
+      },
+      '/work/shop.other': {
+        status: [' M elsewhere.ts'],
+        revParse:
+          '/work/shop.other\ntrue\n/work/shop/.git/worktrees/other\n/work/shop/.git\n',
+      },
+      '/work/docs': {
+        status: [' M guide.md'],
+        revParse: '/work/docs\ntrue\n.git\n.git\n',
+      },
+    }
+  })
+  afterEach(() => seedChatProjectsForTests(null))
+
+  it('leaves out what is changed in other checkouts of its repository', async () => {
+    mocks.revParse =
+      '/work/repo\ntrue\n/work/shop/.git/worktrees/repo\n/work/shop/.git\n'
+    mocks.status = [' M mine.ts']
+    const listed = changes(await render(true, inShop))
+    expect(listed).toContain('mine.ts')
+    // Another repository of the project's stays.
+    expect(listed).toContain('guide.md')
+    expect(listed).not.toContain('half-done.ts')
+    expect(listed).not.toContain('elsewhere.ts')
+  })
+
+  it('lists every repository of the project for a chat in none of its worktrees', async () => {
+    const listed = changes(await render(true, inShop))
+    expect(listed).toContain('guide.md')
+    expect(listed).toContain('half-done.ts')
+    expect(listed).toContain('elsewhere.ts')
+  })
+
+  it("names the folder when the only changes are not in the chat's own", async () => {
+    const named = (view: HTMLElement) =>
+      view.querySelector('[aria-label="docs, 1 changed"]')
+    mocks.revParse =
+      '/work/repo\ntrue\n/work/shop/.git/worktrees/repo\n/work/shop/.git\n'
+    expect(named(await render(true, inShop))).not.toBeNull()
+  })
+
+  it('waits until it knows whose worktree the folder is', async () => {
+    const answer = mocks.client.call.getMockImplementation()
+    let arrive = () => {}
+    const later = new Promise<void>((done) => {
+      arrive = done
+    })
+    mocks.client.call.mockImplementation(
+      async (fn: string, payload: { cwd?: string }) => {
+        if (payload.cwd === '/work/repo') await later
+        return answer?.(fn, payload)
+      },
+    )
+    mocks.revParse =
+      '/work/repo\ntrue\n/work/shop/.git/worktrees/repo\n/work/shop/.git\n'
+    const view = await render(true, inShop)
+    expect(changes(view)).toBeUndefined()
+    arrive()
+    await wait(0)
+    expect(changes(view)).toContain('guide.md')
+    expect(changes(view)).not.toContain('half-done.ts')
   })
 })

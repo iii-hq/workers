@@ -371,6 +371,17 @@
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
+- **A big deletion no longer hides the files a call writes after it.** A turn
+  records 400 files. When a command removed a big folder that git doesn't
+  ignore, the workspace watch filled the record with it, and a file written
+  later in that turn with `coder::update-file` was missing from the Timeline
+  and from "Revert". Files that calls write now have 400 places of their own.
+  In a turn that reached the limit, "Revert" no longer removes a file that
+  wasn't there when the turn started but that a call read before changing it.
+  It puts back what the call read, so a file that a command created can stay, and
+  the question before a revert says so. What was read from a binary file or one
+  over 64 KB isn't kept: such a file stays as the call left it, and "Revert" says
+  that it couldn't take it back.
 - **A generated commit message is no longer lost** when you open another view
   while it is written, and no longer lands on a branch you switched to
   meanwhile. A failure is read out by screen readers.

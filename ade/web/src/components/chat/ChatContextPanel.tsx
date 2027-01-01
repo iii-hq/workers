@@ -520,9 +520,23 @@ export function ChatContextPanel({
       repos.push({ root, summary: read })
     }
     if (workingDir) add(workingDir, summary)
-    for (const dir of otherDirs) add(dir, otherGit[dir])
+    // Which checkout the working folder is a worktree of is not known yet.
+    if (gitLoading) return repos
+    // A chat in a worktree works beside the repository's other checkouts, not
+    // in them: what is changed there, mostly in the project's folder, is
+    // somebody else's.
+    const main = summary?.worktreeOf ?? null
+    for (const dir of otherDirs) {
+      const read = otherGit[dir]
+      if (main && (read?.root === main || read?.worktreeOf === main)) continue
+      add(dir, read)
+    }
     return repos
-  }, [workingDir, summary, otherDirs, otherGit])
+  }, [workingDir, summary, gitLoading, otherDirs, otherGit])
+  // Alone and without its folder's name, another folder's changes would pass
+  // for the chat's own.
+  const nameChangedRepos =
+    changedRepos.length > 1 || changedRepos.some((r) => r.summary !== summary)
   const changedFiles = changedRepos.reduce(
     (total, repo) => total + repo.summary.files.length,
     0,
@@ -1419,9 +1433,9 @@ export function ChatContextPanel({
             )
             return (
               <div key={root} className="flex flex-col">
-                {/* Several repositories: each under its own folder row,
- which opens its Source control. */}
-                {changedRepos.length > 1 ? (
+                {/* Several repositories, or another than the chat's: each
+ under its own folder row, which opens its Source control. */}
+                {nameChangedRepos ? (
                   <Row
                     icon={<FolderGlyph />}
                     label={basename(root)}
